@@ -1057,7 +1057,7 @@ export function mergeOpaqueByMaterial(
         cellKey = '|' + optCellKey(center.x, center.y, center.z, cellSize);
       }
       const key =
-        parent.uuid + '|' + material.uuid + '|' + sig + '|' + mesh.renderOrder + '|' + mesh.layers.mask + cellKey;
+        parent.uuid + '|' + materialMergeKey(material) + '|' + sig + '|' + mesh.renderOrder + '|' + mesh.layers.mask + cellKey;
       let bucket = buckets.get(key);
       if (!bucket) {
         bucket = { material, parent, renderOrder: mesh.renderOrder, layersMask: mesh.layers.mask, slots: [] };
@@ -1100,22 +1100,28 @@ export function mergeOpaqueByMaterial(
     return stats;
   }
 
-  // ② 只保留「全部槽都会进多槽桶」的 mesh：落在单槽桶里的 mesh 原样保留，避免合并副本 + 原 mesh
-  //    重复绘制（同一三角形画两遍虽不可见，但白花一次 draw；也会让 draw 统计失真）。
+  // ② 只保留「至少还有一个共享槽（slots >= 2）」的 mesh：
+  //    多材质 mesh 即使自带 1 个独有槽，只要其它槽参与共享，独有槽也能安全独立拆出（不再整块连坐退回）。
   for (;;) {
-    let single: Bucket | null = null;
+    const hasShared = new Set<THREE.Mesh>();
+    const activeMeshes = new Set<THREE.Mesh>();
     for (const b of buckets.values()) {
-      if (b.slots.length === 1) { single = b; break; }
+      const shared = b.slots.length >= 2;
+      for (const s of b.slots) {
+        activeMeshes.add(s.mesh);
+        if (shared) hasShared.add(s.mesh);
+      }
     }
-    if (!single) break;
-    const mesh = single.slots[0].mesh;
-    const keys = Array.from(buckets.keys());
-    for (const k of keys) {
-      const b = buckets.get(k);
-      if (!b) continue;
-      b.slots = b.slots.filter((s) => s.mesh !== mesh);
-      if (b.slots.length === 0) buckets.delete(k);
+    let evicted = false;
+    for (const mesh of activeMeshes) {
+      if (hasShared.has(mesh)) continue;
+      evicted = true;
+      for (const [k, b] of buckets) {
+        b.slots = b.slots.filter((s) => s.mesh !== mesh);
+        if (b.slots.length === 0) buckets.delete(k);
+      }
     }
+    if (!evicted) break;
   }
 
   // ③ 逐桶合并：mergeGeometries 合成单材质 Mesh（无 groups ⇒ 1 draw）。
@@ -1125,12 +1131,17 @@ export function mergeOpaqueByMaterial(
     const tables = bucket.slots.map(
       (s) => s.table ?? buildSourceTable([s.geometry], [meshSourceSeed(s.mesh)]),
     );
-    let merged = mergeGeometries(geoms, false);
+    let merged: THREE.BufferGeometry | null;
     let tableGeoms = geoms;
-    if (!merged) {
-      const norm = normalizeMergeGroup(geoms);
-      merged = mergeGeometries(norm, false);
-      if (merged) tableGeoms = norm;
+    if (geoms.length === 1) {
+      merged = geoms[0].clone();
+    } else {
+      merged = mergeGeometries(geoms, false);
+      if (!merged) {
+        const norm = normalizeMergeGroup(geoms);
+        merged = mergeGeometries(norm, false);
+        if (merged) tableGeoms = norm;
+      }
     }
     if (!merged) {
       // 合并失败：该桶原样保留（没有 mergedSlots 记账，原 mesh 不会被摘除）。
@@ -1261,4 +1272,214 @@ function sliceSourceTable(table: MergeSourceTable, start: number, count: number)
     ranges.push({ start: s - from, count: e - s, meshName: r.meshName, faceIndex: r.faceIndex, vbsp: r.vbsp });
   }
   return ranges.length > 0 ? { indexed: table.indexed, ranges } : null;
+}
+
+/**
+ * 安全的材质合批键：仅对未挂 `onBeforeCompile` 与自定义 shader extras 的纯 `MeshBasicMaterial`
+ * 按视觉属性归并（解决同一材质被克隆出多个 uuid 无法合批的问题）；其余一律按 `mat.uuid` 严格隔离。
+ */
+function materialMergeKey(mat: THREE.Material): string {
+  if (
+    mat.type !== 'MeshBasicMaterial' ||
+    mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile
+  ) {
+    return mat.uuid;
+  }
+  const ud = mat.userData as Record<string, unknown> | undefined;
+  if (
+    ud &&
+    (ud.vbsp_water !== undefined ||
+      ud.vbsp_refract !== undefined ||
+      ud.vbsp_world_transition !== undefined ||
+      ud.vbsp_detail !== undefined ||
+      ud.vbsp_bumpmap !== undefined ||
+      ud.vbspAmbientCube !== undefined)
+  ) {
+    return mat.uuid;
+  }
+  const b = mat as THREE.MeshBasicMaterial;
+  const map = b.map;
+  const mapXform = map
+    ? `${map.offset.x.toFixed(4)},${map.offset.y.toFixed(4)},${map.repeat.x.toFixed(4)},${map.repeat.y.toFixed(4)},${map.rotation.toFixed(4)}`
+    : '-';
+  return [
+    'basic',
+    map?.uuid ?? '-',
+    mapXform,
+    b.alphaMap?.uuid ?? '-',
+    b.envMap?.uuid ?? '-',
+    b.lightMap?.uuid ?? '-',
+    b.color?.getHexString() ?? '-',
+    b.opacity.toFixed(4),
+    b.transparent ? 1 : 0,
+    b.depthWrite ? 1 : 0,
+    b.depthTest ? 1 : 0,
+    b.blending,
+    b.side,
+    b.alphaTest.toFixed(4),
+    b.vertexColors ? 1 : 0,
+    b.fog ? 1 : 0,
+    b.toneMapped ? 1 : 0,
+    b.polygonOffset ? `${b.polygonOffsetFactor},${b.polygonOffsetUnits}` : '0',
+  ].join('|');
+}
+
+export interface OrderIndependentMergeOptions {
+  /** 空间分桶边长（HU，默认 4096；0 = 全图合并）。保持局部视锥/PVS 剔除粒度。 */
+  spatialCell?: number;
+  /** 允许合并带 `vbspRot` 的网格（仅用于单个刚性 `rot-button` pivot 内部合批）。 */
+  allowRot?: boolean;
+  /** 合并完成后回调（供调用方更新 Refract 网格注册表等）。 */
+  onReplaced?: (removed: THREE.Mesh[], added: THREE.Mesh[]) => void;
+}
+
+/**
+ * 顺序无关材质（静态 AdditiveBlending / 写深度静态 Refract）按材质 + 空间格子合批。
+ * 不碰 NormalBlending 半透明（水/玻璃/冰坡）与流动 Refract（depthWrite=false）。
+ */
+export function mergeOrderIndependentByMaterial(
+  root: THREE.Object3D,
+  opts?: OrderIndependentMergeOptions,
+): OpaqueMatMergeStats | null {
+  const globals = globalThis as unknown as { __vbspOrderIndependentMergeOff?: boolean };
+  if (globals.__vbspOrderIndependentMergeOff === true) return null;
+  const cellSize = opts?.spatialCell === undefined ? 4096 : Math.max(0, Math.round(opts.spatialCell));
+  const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+  const skipped: Record<string, number> = {};
+  const why = (k: string): void => {
+    skipped[k] = (skipped[k] ?? 0) + 1;
+  };
+  const stats: OpaqueMatMergeStats = {
+    meshes: 0, slots: 0, materials: 0, mergedMeshes: 0, drawCallsAfter: 0, removedMeshes: 0,
+    failed: 0, tris: 0, ms: 0, skipped,
+  };
+
+  interface OiSlot {
+    mesh: THREE.Mesh;
+    parent: THREE.Object3D;
+    geometry: THREE.BufferGeometry;
+    table: MergeSourceTable | null;
+    tempGeom: THREE.BufferGeometry | null;
+  }
+  interface OiBucket {
+    material: THREE.Material;
+    parent: THREE.Object3D;
+    renderOrder: number;
+    layersMask: number;
+    noGlow: boolean;
+    slots: OiSlot[];
+  }
+  const buckets = new Map<string, OiBucket>();
+  const materialSet = new Set<string>();
+  const center = new THREE.Vector3();
+  root.updateMatrixWorld(true);
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh) return;
+    const geom = mesh.geometry as THREE.BufferGeometry | undefined;
+    if (!geom || !geom.getAttribute('position')) return;
+    if (!opts?.allowRot && (mesh.userData as { vbspRot?: unknown })?.vbspRot) { why('rot'); return; }
+    if ((mesh.userData as { vbspDynamicEntity?: unknown })?.vbspDynamicEntity !== undefined) {
+      why('dynamic');
+      return;
+    }
+    if (Object.keys(geom.morphAttributes).length > 0) { why('morph'); return; }
+    if ((mesh as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh) { why('skinned'); return; }
+    if ((mesh as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) { why('instanced'); return; }
+    if (mesh.visible === false) { why('hidden'); return; }
+    if (Array.isArray(mesh.material)) { why('multiMat'); return; }
+    const mat = mesh.material;
+    if (!mat || mat.visible === false) { why('noMaterial'); return; }
+    if ((mat.userData as { vbspNoMatMerge?: boolean })?.vbspNoMatMerge === true) { why('optOut'); return; }
+    const isAdditive = mat.blending === THREE.AdditiveBlending && mat.depthWrite === false;
+    const isStaticRefract =
+      (mat as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject === true && mat.depthWrite === true;
+    if (!isAdditive && !isStaticRefract) { why('notOrderIndependent'); return; }
+
+    stats.meshes++;
+    stats.slots++;
+    materialSet.add(mat.uuid);
+    const parent = mesh.parent ?? root;
+    const srcTable = (geom.userData?.[MERGE_SOURCE_TABLE_KEY] as MergeSourceTable | undefined) ?? null;
+    let baked = geom;
+    let tempGeom: THREE.BufferGeometry | null = null;
+    mesh.updateMatrix();
+    if (!isIdentityMatrix(mesh.matrix)) {
+      baked = geom.clone();
+      baked.applyMatrix4(mesh.matrix);
+      tempGeom = baked;
+    }
+    const sig = optGeometrySignature(baked);
+    let cellKey = '';
+    if (cellSize > 0) {
+      if (!baked.boundingBox) baked.computeBoundingBox();
+      baked.boundingBox?.getCenter(center);
+      cellKey = '|' + optCellKey(center.x, center.y, center.z, cellSize);
+    }
+    const noGlow = Boolean((mesh.userData as { vbspNoGlow?: unknown })?.vbspNoGlow);
+    const key =
+      parent.uuid + '|' + materialMergeKey(mat) + '|' + sig + '|' + mesh.renderOrder + '|' + mesh.layers.mask + '|' + (noGlow ? 1 : 0) + cellKey;
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = { material: mat, parent, renderOrder: mesh.renderOrder, layersMask: mesh.layers.mask, noGlow, slots: [] };
+      buckets.set(key, bucket);
+    }
+    bucket.slots.push({ mesh, parent, geometry: baked, table: srcTable, tempGeom });
+  });
+
+  const removedMeshes: THREE.Mesh[] = [];
+  const addedMeshes: THREE.Mesh[] = [];
+  let keptDraws = 0;
+
+  for (const bucket of buckets.values()) {
+    if (bucket.slots.length < 2) {
+      for (const s of bucket.slots) s.tempGeom?.dispose();
+      keptDraws += bucket.slots.length;
+      continue;
+    }
+    const geoms = bucket.slots.map((s) => s.geometry);
+    const tables = bucket.slots.map(
+      (s) => s.table ?? buildSourceTable([s.geometry], [meshSourceSeed(s.mesh)]),
+    );
+    let merged = mergeGeometries(geoms, false);
+    let tableGeoms = geoms;
+    if (!merged) {
+      const norm = normalizeMergeGroup(geoms);
+      merged = mergeGeometries(norm, false);
+      if (merged) tableGeoms = norm;
+    }
+    for (const s of bucket.slots) s.tempGeom?.dispose();
+    if (!merged) {
+      stats.failed++;
+      keptDraws += bucket.slots.length;
+      continue;
+    }
+    merged.computeBoundingSphere();
+    merged.computeBoundingBox();
+    if (merged.boundingSphere) (merged.boundingSphere as THREE.Sphere).radius *= FRUSTUM_PAD;
+    const newMesh = new THREE.Mesh(merged, bucket.material);
+    newMesh.name = `oiBatch:${bucket.material.name || bucket.material.uuid}`;
+    newMesh.renderOrder = bucket.renderOrder;
+    newMesh.layers.mask = bucket.layersMask;
+    if (bucket.noGlow) newMesh.userData.vbspNoGlow = true;
+    attachSourceTable(merged, concatSourceTables(tableGeoms, tables));
+    bucket.parent.add(newMesh);
+    addedMeshes.push(newMesh);
+    stats.mergedMeshes++;
+    stats.tris += merged.index ? merged.index.count / 3 : (merged.getAttribute('position') as THREE.BufferAttribute).count / 3;
+    for (const s of bucket.slots) {
+      s.parent.remove(s.mesh);
+      s.mesh.geometry.dispose();
+      removedMeshes.push(s.mesh);
+      stats.removedMeshes++;
+    }
+  }
+
+  if (removedMeshes.length > 0 || addedMeshes.length > 0) {
+    opts?.onReplaced?.(removedMeshes, addedMeshes);
+  }
+  stats.drawCallsAfter = stats.mergedMeshes + keptDraws;
+  stats.materials = materialSet.size;
+  stats.ms = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
+  return stats;
 }

@@ -359,6 +359,12 @@ export function registerRefractMesh(mesh: THREE.Mesh): void {
   refrMeshes.add(mesh);
 }
 
+/** 注销被合批替换掉的旧 `Refract` 材质网格。 */
+export function unregisterRefractMesh(mesh: THREE.Mesh): void {
+  refrMeshes.delete(mesh);
+  refrBoxes.delete(mesh);
+}
+
 /** 是否有任一可见的 `Refract` 网格（用于在无常规 Water 的地图中按需触发折射 RT）。 */
 export function hasVisibleRefractMeshes(camera: THREE.Camera): boolean {
   if (refrMeshes.size === 0) return false;

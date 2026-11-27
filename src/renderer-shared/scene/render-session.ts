@@ -24,7 +24,7 @@ import { createRenderer, precompileScene } from '../render/create-renderer.js';
 import { installRenderProbe } from '../render/render-probe.js';
 import { assembleScene } from './assemble-scene.js';
 import { detectDxtCapabilities, type VbspDxtStats } from './dxt-texture.js';
-import { mergeStatsOf, type MergeStats } from './scene-optimizer.js';
+import { mergeOrderIndependentByMaterial, mergeStatsOf, type MergeStats } from './scene-optimizer.js';
 import { disposeObject } from './dispose.js';
 import { resetWaterShaders, renderWaterFramePasses } from '../shader/water.js';
 import {
@@ -500,7 +500,19 @@ export class RenderSession {
     // 保留下来（`rot-buttons.ts` 打标 + `mergeMain` 的 exclude），这里把它们挂到各自 pivot 上。
     this.rotButtons = setupRotButtons(asm.root);
     if (this.rotButtons.length > 0) {
-      console.info(`[${this.app}][rot] 旋转实体 ${this.rotButtons.length} 个 pivot`);
+      let rotMergedBefore = 0;
+      let rotMergedAfter = 0;
+      for (const rb of this.rotButtons) {
+        const s = mergeOrderIndependentByMaterial(rb.pivot, { spatialCell: 0, allowRot: true });
+        if (s && s.mergedMeshes > 0) {
+          rotMergedBefore += s.removedMeshes;
+          rotMergedAfter += s.mergedMeshes;
+        }
+      }
+      console.info(
+        `[${this.app}][rot] 旋转实体 ${this.rotButtons.length} 个 pivot` +
+          (rotMergedBefore > 0 ? `（旋钮内合批：${rotMergedBefore} mesh → ${rotMergedAfter} 块）` : ''),
+      );
     }
     // 诊断口：主根之外的可见 mesh（道具/实体）统计——PVS 只覆盖主根，这些不受它约束。
     (globalThis as { __vbspSceneStats?: unknown }).__vbspSceneStats = () => this.drawnChunkStats();

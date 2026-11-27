@@ -135,7 +135,7 @@ const { createRenderFrameContext } = await loadTsBundle('src/renderer-shared/sce
 const { VisibilityController } = await loadTsBundle('src/renderer-shared/scene/visibility-controller.ts', 'visibility-controller');
 const { applyObliqueWaterClip } = await loadTsBundle('src/renderer-shared/shader/water/planar-reflect.ts', 'planar-reflect');
 const { TransparentSorter } = await loadTsBundle('src/renderer-shared/scene/transparent-sorter.ts', 'transparent-sorter');
-const { mergeIntoChunks } = await loadTsBundle('src/renderer-shared/scene/scene-optimizer.ts', 'scene-optimizer');
+const { mergeIntoChunks, mergeOpaqueByMaterial, mergeOrderIndependentByMaterial } = await loadTsBundle('src/renderer-shared/scene/scene-optimizer.ts', 'scene-optimizer');
 const { mergeWaterSurfaces } = await loadTsBundle('src/renderer-shared/scene/water-merge.ts', 'water-merge');
 const { SpriteGlows } = await loadTsBundle('src/renderer-shared/scene/entity-extras/sprites.ts', 'entity-sprites');
 const { Beams } = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'entity-beams');
@@ -1355,6 +1355,104 @@ test('跨通道错峰令牌与 Bloom 空间分块深度代理视锥/距离剔除
   assert.equal(renderCalls.length, 2, '次帧 heavyPassUsed=false 时 Bloom 应立即补画');
   fx.dispose();
   resetWaterShaders();
+});
+
+test('mergeOpaqueByMaterial 不因单个独有槽连坐退回，且 mergeOrderIndependentByMaterial 仅合并静态 Additive/Refract', () => {
+  // 1. 多材质 mesh 带 1 个共享槽 + 1 个独有槽：共享槽仍应合批，独有槽拆出保留，不连坐退回
+  const sharedMat = new THREE.MeshBasicMaterial({ name: 'shared_rock', color: 0x888888 });
+  const uniqueMatA = new THREE.MeshBasicMaterial({ name: 'unique_a', color: 0xff0000 });
+  const uniqueMatB = new THREE.MeshBasicMaterial({ name: 'unique_b', color: 0x00ff00 });
+
+  const mkTwoGroupGeo = () => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([
+      0, 0, 0,  1, 0, 0,  0, 1, 0,
+      2, 0, 0,  3, 0, 0,  2, 1, 0,
+    ], 3));
+    g.addGroup(0, 3, 0);
+    g.addGroup(3, 3, 1);
+    return g;
+  };
+  const opRoot = new THREE.Group();
+  const mA = new THREE.Mesh(mkTwoGroupGeo(), [sharedMat, uniqueMatA]);
+  const mB = new THREE.Mesh(mkTwoGroupGeo(), [sharedMat, uniqueMatB]);
+  const pureUnique = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial({ name: 'only_once' }));
+  opRoot.add(mA, mB, pureUnique);
+
+  const opStats = mergeOpaqueByMaterial(opRoot);
+  assert.ok(opStats && opStats.removedMeshes === 2, `两只混合多材质 mesh 应被替换，实际 removed=${opStats?.removedMeshes}`);
+  assert.equal(opStats.mergedMeshes, 3, '应产出 1 个 shared_rock + 2 个独有单槽');
+  assert.ok(opRoot.children.includes(pureUnique), '纯独有单材质 mesh 应原样保留');
+
+  // 2. mergeOrderIndependentByMaterial：合并静态 AdditiveBlending 与 depthWrite=true 的 Refract，跳过 NormalBlending / vbspRot / dynamic
+  const oiRoot = new THREE.Group();
+  const addMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  const refrMat = new THREE.ShaderMaterial({ transparent: true, depthWrite: true });
+  refrMat.__vbspRefractInject = true;
+  const normalTransMat = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, blending: THREE.NormalBlending });
+
+  for (let i = 0; i < 4; i++) {
+    const a = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), addMat);
+    a.position.set(i * 10, 0, 0);
+    const r = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), refrMat);
+    r.position.set(i * 10, 10, 0);
+    oiRoot.add(a, r);
+  }
+  const rotMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), addMat);
+  rotMesh.userData.vbspRot = true;
+  const dynMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), addMat);
+  dynMesh.userData.vbspDynamicEntity = 1;
+  const glassMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), normalTransMat);
+  oiRoot.add(rotMesh, dynMesh, glassMesh);
+
+  let replacedRemoved = 0;
+  let replacedAdded = 0;
+  const oiStats = mergeOrderIndependentByMaterial(oiRoot, {
+    spatialCell: 4096,
+    onReplaced: (rem, add) => { replacedRemoved = rem.length; replacedAdded = add.length; },
+  });
+  assert.equal(oiStats?.removedMeshes, 8);
+  assert.equal(oiStats?.mergedMeshes, 2);
+  assert.equal(replacedRemoved, 8);
+  assert.equal(replacedAdded, 2);
+  assert.ok(oiRoot.children.includes(rotMesh), 'vbspRot 不得参与合批');
+  assert.ok(oiRoot.children.includes(dynMesh), '动态实体不得参与合批');
+  assert.ok(oiRoot.children.includes(glassMesh), 'NormalBlending 半透明不得参与合批');
+
+  // 3. 同视觉属性但不同 uuid 的纯 MeshBasicMaterial 应合并；带自定义 onBeforeCompile 的不得合并
+  const dupRoot = new THREE.Group();
+  const tex = new THREE.DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const cloneA = new THREE.MeshBasicMaterial({ map: tex, color: 0xc9a8ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  const cloneB = new THREE.MeshBasicMaterial({ map: tex, color: 0xc9a8ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  const customCompile = new THREE.MeshBasicMaterial({ map: tex, color: 0xc9a8ff, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending });
+  customCompile.onBeforeCompile = () => {};
+  const m1 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), cloneA);
+  const m2 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), cloneB);
+  const m3 = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), customCompile);
+  dupRoot.add(m1, m2, m3);
+  const dupStats = mergeOrderIndependentByMaterial(dupRoot, { spatialCell: 8192 });
+  assert.equal(dupStats?.removedMeshes, 2, '相同纯 MeshBasicMaterial 克隆体应合批');
+  assert.equal(dupStats?.mergedMeshes, 1);
+  assert.ok(dupRoot.children.includes(m3), '带自定义 onBeforeCompile 的材质不得参与去重合并');
+
+  // 4. allowRot=true 时刚性 rot-button pivot 内应按局部矩阵烘焙合并
+  const rotPivot = new THREE.Group();
+  rotPivot.position.set(100, 20, -50);
+  rotPivot.rotation.y = Math.PI / 2;
+  const r1 = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), cloneA);
+  r1.position.set(10, 0, 0);
+  r1.userData.vbspRot = true;
+  const r2 = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), cloneB);
+  r2.position.set(-10, 0, 0);
+  r2.userData.vbspRot = true;
+  rotPivot.add(r1, r2);
+  rotPivot.updateMatrixWorld(true);
+  const rotStats = mergeOrderIndependentByMaterial(rotPivot, { spatialCell: 0, allowRot: true });
+  assert.equal(rotStats?.removedMeshes, 2);
+  assert.equal(rotStats?.mergedMeshes, 1);
+  assert.equal(rotPivot.children.length, 1);
+  const rotBox = rotPivot.children[0].geometry.boundingBox;
+  assert.ok(rotBox && rotBox.min.x <= -10.9 && rotBox.max.x >= 10.9, 'rot-button 内部应按局部矩阵而非世界矩阵烘焙');
 });
 
 test('VisibilityController 静态块缓存世界包围盒且动态位移后立即刷新', () => {

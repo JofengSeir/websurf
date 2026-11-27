@@ -22,7 +22,7 @@ import { applyLightmap, buildMapScene } from './scene-builder.js';
 import { applySceneAnisotropy, type DxtCapabilities } from './dxt-texture.js';
 import { expandInstancedProps } from './instanced-props.js';
 import { buildSpotBeams, type PunctualSpot } from './spot-beams.js';
-import { mergeIntoChunks, padBoundingSpheres } from './scene-optimizer.js';
+import { mergeIntoChunks, mergeOrderIndependentByMaterial, padBoundingSpheres } from './scene-optimizer.js';
 import { markRotButtons } from './rot-buttons.js';
 import { extractSkyArea, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import { applyWorldTransitionShaders, collectWorldTransitionTextures } from '../shader/world-transition.js';
@@ -30,6 +30,7 @@ import { applyBumpShaders, collectBumpTextures } from '../shader/bumpmap.js';
 import { applyDetailShaders, collectDetailTextures } from '../shader/detail.js';
 import { applyRefractShaders, collectRefractTextures } from '../shader/refract.js';
 import { applyWaterShaders } from '../shader/water.js';
+import { registerRefractMesh, unregisterRefractMesh } from '../shader/water/refract-underwater.js';
 import { mergeWaterSurfaces } from './water-merge.js';
 import { fullbrightUnlitLitMaterials } from '../shader/lightmap-shader.js';
 
@@ -398,6 +399,26 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   if (seededRiver > 0) console.info('[' + opts.logPrefix + '][water] 河道补水面参数：' + seededRiver + ' 槽');
   // 反射扰动注入必须在**合并之后**：合并按材质实例分组，早注入会漏掉合并新建的实例。
   applyBumpShaders(root);
+  const oiStats = mergeOrderIndependentByMaterial(root, {
+    spatialCell: 8192,
+    onReplaced: (removed, added) => {
+      const isRefractMat = (m: THREE.Material | THREE.Material[]): boolean => {
+        const list = Array.isArray(m) ? m : [m];
+        return list.some((x) => Boolean((x as unknown as { __vbspRefractInject?: boolean })?.__vbspRefractInject));
+      };
+      for (const oldMesh of removed) {
+        if (isRefractMat(oldMesh.material)) unregisterRefractMesh(oldMesh);
+      }
+      for (const newMesh of added) {
+        if (isRefractMat(newMesh.material)) registerRefractMesh(newMesh);
+      }
+    },
+  });
+  if (oiStats && oiStats.mergedMeshes > 0) {
+    console.info(
+      `[${opts.logPrefix}][optimizeScene] 顺序无关合批(Additive/Refract): ${oiStats.removedMeshes} mesh → ${oiStats.mergedMeshes} 块（${oiStats.tris} 三角，${oiStats.ms.toFixed(1)}ms）`,
+    );
+  }
   if (maxAniso > 1) applySceneAnisotropy(root, maxAniso);
   __mark('shaders');
   let skyConverged = 0;
