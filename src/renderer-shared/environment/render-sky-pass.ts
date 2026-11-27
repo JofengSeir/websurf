@@ -20,6 +20,7 @@
  *     也走 `createMapFog`，故 `apps/**` 不得再直接 import 该函数。
  */
 import * as THREE from 'three';
+import { optimizeFlag } from '../config/optimize-flags.js';
 import { setFogMaxDensity } from '../shader/lightmap-shader.js';
 import { syncSkyCamera, type SkyCameraParams } from './miniature-sky.js';
 
@@ -108,9 +109,23 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   const { renderer, scene, camera, skyCamera, skyGroup, skyParams } = input;
   let skyFog = input.skyFog;
   if (!renderer || !scene || !camera) return skyFog;
-  if (!skyCamera || !skyGroup || !skyParams) {
+  const dbg = (globalThis as { __vbspDrawDebug?: { on?: boolean } }).__vbspDrawDebug?.on;
+  if (!skyCamera || !skyGroup || !skyParams || optimizeFlag('skip3dSkybox')) {
     renderer.autoClear = true;
+    const tMain = dbg ? performance.now() : 0;
     renderer.render(scene, camera);
+    if (dbg) {
+      (globalThis as { __vbspPassDraws?: unknown }).__vbspPassDraws = {
+        sky: 0,
+        skyTris: 0,
+        main: renderer.info.render.calls,
+        mainTris: renderer.info.render.triangles,
+      };
+      (globalThis as { __vbspPassTimes?: unknown }).__vbspPassTimes = {
+        sky: 0,
+        main: +(performance.now() - tMain).toFixed(2),
+      };
+    }
     return skyFog;
   }
   syncSkyCamera(skyCamera, camera, skyParams);
@@ -128,7 +143,6 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   }
   renderer.autoClear = false;
   renderer.clear();
-  const dbg = (globalThis as { __vbspDrawDebug?: { on?: boolean } }).__vbspDrawDebug?.on;
   const tSky = dbg ? performance.now() : 0;
   renderer.render(scene, skyCamera);
   const skyMs = dbg ? performance.now() - tSky : 0;

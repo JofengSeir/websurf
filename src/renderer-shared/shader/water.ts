@@ -121,6 +121,9 @@ function refrCadence(level: number): number {
 let mirrorSinceRender = 0;
 let mirrorRenderSeq = 0;
 let framesSinceAnyPass = 999;
+let skipWaterRtActive = false;
+let savedRefrOn = 1;
+let savedReflOn = 1;
 
 /**
  * 当前镜面 RT 的重渲间隔（帧）。默认 2 = 隔帧。
@@ -262,6 +265,28 @@ export function renderWaterFramePasses(
   camera: THREE.Camera,
   frame?: RenderFrameContext,
 ): void {
+  if (optimizeFlag('skipWaterRt')) {
+    if (!skipWaterRtActive) {
+      skipWaterRtActive = true;
+      savedRefrOn = refrOnUniform.value;
+      savedReflOn = reflOnUniform.value;
+      refrOnUniform.value = 0;
+      reflOnUniform.value = 0;
+    }
+    if (waterMaterials.size > 0) {
+      advanceWaterAnimation();
+      cullBeneathMaterials(camera);
+    }
+    return;
+  }
+  if (skipWaterRtActive) {
+    skipWaterRtActive = false;
+    refrOnUniform.value = savedRefrOn;
+    reflOnUniform.value = savedReflOn;
+    _rtLastPos.set(Number.NaN, Number.NaN, Number.NaN);
+    _mirrorLastPos.set(Number.NaN, Number.NaN, Number.NaN);
+    framesSinceAnyPass = 999;
+  }
   if (waterMaterials.size === 0) {
     renderRefractOnlyPass(renderer, scene, camera, frame);
     return;
@@ -466,6 +491,9 @@ export function resetWaterShaders(): void {
   mirrorSinceRender = 0;
   mirrorRenderSeq = 0;
   framesSinceAnyPass = 999;
+  skipWaterRtActive = false;
+  savedRefrOn = 1;
+  savedReflOn = 1;
   _rtLastPos.set(Number.NaN, Number.NaN, Number.NaN);
   _mirrorLastPos.set(Number.NaN, Number.NaN, Number.NaN);
 }

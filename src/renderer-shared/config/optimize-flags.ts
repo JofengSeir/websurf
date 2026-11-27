@@ -10,6 +10,14 @@
  *   实现：`src/renderer-shared/environment/post-fx.ts`。
  * - `mirrorLowRes`：水面镜面 RT 用半分辨率（1024² → 512²）渲染后再拉伸采样。
  *   实现：`src/renderer-shared/shader/water.ts`。
+ * - `skipWaterRt`：主动跳过水面折射/深度/镜面整场景 RT 渲染，水体改用静态环境反射回落。
+ *   实现：`src/renderer-shared/shader/water.ts` & `glsl.ts`。
+ * - `skipBloom`：主动跳过整条泛光后处理链（深度预渲 + 光效缓冲 + 模糊/叠加）。
+ *   实现：`src/renderer-shared/environment/post-fx.ts`。
+ * - `skip3dSkybox`：跳过 3D 微缩天空盒 pass，仅保留 2D 天空背景。
+ *   实现：`src/renderer-shared/environment/render-sky-pass.ts`。
+ * - `skipDecorEffects`：隐藏并暂停更新装饰性粒子/激光/聚光束/资产标牌，不影响玩法实体。
+ *   实现：`src/renderer-shared/scene/render-session.ts`。
  *
  * 数据来源：两端 config 的 `optimize` 段（debug `apps/debug/src/config.ts`、
  * game `apps/game/src/config.ts`），由 config-sync 下发到这里；面板勾选即改 config 再同步。
@@ -23,13 +31,25 @@ export interface OptimizeFlags {
   bloomDirect: boolean;
   /** 水面镜面 RT 降为一半分辨率。 */
   mirrorLowRes: boolean;
+  /** 主动关闭水面实时折射与镜面 RT（水体改用静态环境反射）。 */
+  skipWaterRt: boolean;
+  /** 主动关闭泛光后处理（跳过深度预渲与模糊叠加）。 */
+  skipBloom: boolean;
+  /** 关闭 3D 天空盒（仅保留 2D 天空背景）。 */
+  skip3dSkybox: boolean;
+  /** 关闭装饰性粒子/激光/聚光束/资产标牌（不影响玩法实体）。 */
+  skipDecorEffects: boolean;
 }
 
-/** 默认全关：这些都是有画面代价的兜底手段，必须由用户显式打开。 */
+/** 默认全关：这些都是有画面代价的兜底/精简手段，必须由用户显式打开。 */
 export const OPTIMIZE_DEFAULTS: Readonly<OptimizeFlags> = Object.freeze({
   waterRtReuse: false,
   bloomDirect: false,
   mirrorLowRes: false,
+  skipWaterRt: false,
+  skipBloom: false,
+  skip3dSkybox: false,
+  skipDecorEffects: false,
 });
 
 let current: OptimizeFlags = { ...OPTIMIZE_DEFAULTS };
@@ -41,6 +61,10 @@ export function setOptimizeFlags(patch: Partial<OptimizeFlags> | null | undefine
   if (typeof patch.waterRtReuse === 'boolean') next.waterRtReuse = patch.waterRtReuse;
   if (typeof patch.bloomDirect === 'boolean') next.bloomDirect = patch.bloomDirect;
   if (typeof patch.mirrorLowRes === 'boolean') next.mirrorLowRes = patch.mirrorLowRes;
+  if (typeof patch.skipWaterRt === 'boolean') next.skipWaterRt = patch.skipWaterRt;
+  if (typeof patch.skipBloom === 'boolean') next.skipBloom = patch.skipBloom;
+  if (typeof patch.skip3dSkybox === 'boolean') next.skip3dSkybox = patch.skip3dSkybox;
+  if (typeof patch.skipDecorEffects === 'boolean') next.skipDecorEffects = patch.skipDecorEffects;
   current = next;
 }
 

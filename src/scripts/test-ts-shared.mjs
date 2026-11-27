@@ -103,6 +103,7 @@ async function loadTs(relPath, name) {
 const { createSimClock } = await loadTs('src/ts-shared/app/sim-clock.ts', 'sim-clock');
 const sharedState = await loadTs('src/ts-shared/auth/shared-state.ts', 'shared-state');
 const { createConfigSync } = await loadTs('src/ts-shared/app/config-sync.ts', 'config-sync');
+const optimizeFlagsMod = await loadTs('src/renderer-shared/config/optimize-flags.ts', 'optimize-flags');
 // 门平移换算是 `classes/brush.ts` 的一部分（独立成模块会让 debug 端的 `__esm` 包装差异
 // 触发 shared-artifacts 的跨端文本分叉判定），因此打包该文件后 import。
 const {
@@ -2548,6 +2549,52 @@ test('mergeIntoChunks 隔离不同半透明材质，且 mergeWaterSurfaces 支�
   mRoot.add(mkMixed(0, true), mkMixed(50, true), mkMixed(100, false), mkMixed(150, false));
   const mStats = mergeWaterSurfaces(mRoot);
   assert.ok(mStats && mStats.groups === 2 && mStats.mergedMeshes === 2 && mStats.removedMeshes === 4, '混合属性水面应按属性签名分子桶全部归并');
+});
+
+test('optimize-flags: 7 项开关默认全 false、局部合并忽略非布尔值并支持 reset', () => {
+  const {
+    OPTIMIZE_DEFAULTS,
+    setOptimizeFlags,
+    optimizeFlags,
+    optimizeFlag,
+    resetOptimizeFlags,
+  } = optimizeFlagsMod;
+
+  resetOptimizeFlags();
+  const expectedKeys = [
+    'waterRtReuse',
+    'bloomDirect',
+    'mirrorLowRes',
+    'skipWaterRt',
+    'skipBloom',
+    'skip3dSkybox',
+    'skipDecorEffects',
+  ];
+  assert.deepEqual(Object.keys(OPTIMIZE_DEFAULTS).sort(), [...expectedKeys].sort());
+  for (const key of expectedKeys) {
+    assert.equal(OPTIMIZE_DEFAULTS[key], false, `OPTIMIZE_DEFAULTS.${key} 必须默认 false`);
+    assert.equal(optimizeFlag(key), false);
+  }
+
+  setOptimizeFlags({ skipWaterRt: true, skip3dSkybox: true });
+  assert.equal(optimizeFlag('skipWaterRt'), true);
+  assert.equal(optimizeFlag('skip3dSkybox'), true);
+  assert.equal(optimizeFlag('skipBloom'), false);
+  assert.equal(optimizeFlag('skipDecorEffects'), false);
+  assert.equal(optimizeFlags().waterRtReuse, false);
+
+  // 非布尔值与 null/undefined 应被忽略，不破坏已有状态
+  setOptimizeFlags(null);
+  setOptimizeFlags(undefined);
+  setOptimizeFlags({ skipBloom: 'yes', skipWaterRt: 0, skipDecorEffects: true });
+  assert.equal(optimizeFlag('skipBloom'), false);
+  assert.equal(optimizeFlag('skipWaterRt'), true);
+  assert.equal(optimizeFlag('skipDecorEffects'), true);
+
+  resetOptimizeFlags();
+  for (const key of expectedKeys) {
+    assert.equal(optimizeFlag(key), false, `resetOptimizeFlags 后 ${key} 应回到 false`);
+  }
 });
 
 

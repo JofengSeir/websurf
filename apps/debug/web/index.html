@@ -1061,6 +1061,28 @@
                 <input type="checkbox" id="optMirrorLowRes" />
                 <label for="optMirrorLowRes" title="水面镜面反射 RT 从 1024² 降到 512²（像素量 1/4，倒影略糊）">镜面反射半分辨率</label>
               </div>
+
+              <div class="ctrl-full acc-section-title" style="margin-top:6px;">竞速精简（主动关闭 · 稳帧优先）</div>
+
+              <div class="ctrl-checkbox-row ctrl-full">
+                <input type="checkbox" id="optSkipWaterRt" />
+                <label for="optSkipWaterRt" title="主动跳过水面折射/深度/镜面整场景 RT 渲染，水面改用静态环境反射">关闭水面实时折射/倒影</label>
+              </div>
+
+              <div class="ctrl-checkbox-row ctrl-full">
+                <input type="checkbox" id="optSkipBloom" />
+                <label for="optSkipBloom" title="主动跳过整条泛光后处理链（深度预渲 + 光效缓冲 + 模糊叠加）">关闭泛光后处理</label>
+              </div>
+
+              <div class="ctrl-checkbox-row ctrl-full">
+                <input type="checkbox" id="optSkip3dSkybox" />
+                <label for="optSkip3dSkybox" title="跳过 3D 微缩天空盒 pass，仅保留 2D 天空背景">关闭 3D 天空盒</label>
+              </div>
+
+              <div class="ctrl-checkbox-row ctrl-full">
+                <input type="checkbox" id="optSkipDecorEffects" />
+                <label for="optSkipDecorEffects" title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束</label>
+              </div>
             </div>
           </div>
         </details>

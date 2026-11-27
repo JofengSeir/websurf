@@ -21,7 +21,7 @@ import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../src/renderer-shared/sha
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../src/ts-shared/phys/params.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { COMPUTE_CAP_DEFAULT } from '../../../src/ts-shared/app/compute-cap.js';
-import { OPTIMIZE_DEFAULTS } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { OPTIMIZE_DEFAULTS, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 
 export interface PhysicsConfig {
   /** 物理模式：physics（权威物理）/ noclip（自由视角，禁物理/传送）。
@@ -170,23 +170,13 @@ export interface LightingConfig {
   mode: 'baked' | 'texture';
 }
 
-/** 「优化处理」配置：三个默认全关的性能兜底开关（都有画面代价，用户显式打开后才生效）。
+/** 「优化处理」配置：默认全关的性能兜底/竞速精简开关（都有画面代价，用户显式打开后才生效）。
  *  键名与 `src/renderer-shared/config/optimize-flags.ts` 的 `OptimizeFlags` 一一对应，
  *  默认值取该模块的 `OPTIMIZE_DEFAULTS`（全 false）。
- *  读点：`apps/game/src/panel/panel-controller.ts` 的三个复选框 + `vbsp:panelPrefs` 偏好、
+ *  读点：`apps/game/src/panel/panel-controller.ts` 的复选框 + `vbsp:panelPrefs` 偏好、
  *  `apps/game/src/input/input-bridge.ts` 的 `sendConfig('optimize', …)`（本端副本 + Worker 副本）、
  *  `apps/game/src/app.ts` 传给面板的 `setOptimizeFlags` 回调（写共享层运行时开关）。 */
-export interface OptimizeConfig {
-  /** 帧预算不足时跳过水面 RT 更新、复用上一帧（画面滞后 1 帧）。
-   *  实现：`src/renderer-shared/shader/water.ts` 的 `optimizeFlag('waterRtReuse')`。 */
-  waterRtReuse: boolean;
-  /** 帧预算不足时跳过光晕层直出（光效减弱）。
-   *  实现：`src/renderer-shared/environment/post-fx.ts` 的 `bloomDirectSkip`。 */
-  bloomDirect: boolean;
-  /** 水面镜面 RT 降为一半分辨率（1024² → 512²，倒影变糊）。
-   *  实现：`src/renderer-shared/shader/water.ts` 的镜面 RT 边长选取。 */
-  mirrorLowRes: boolean;
-}
+export interface OptimizeConfig extends OptimizeFlags {}
 
 export interface RuntimeConfig {
   /** 锁定 tick 频率：true = `physics.tickRate` 固定为 `LOCKED_TICK_RATE` 且面板控件禁用；

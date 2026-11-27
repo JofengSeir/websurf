@@ -542,6 +542,10 @@ export class PanelController {
     this.bindCheckbox('waterRtReuse', (v) => this.setOptimizeFlag('waterRtReuse', v));
     this.bindCheckbox('bloomDirect', (v) => this.setOptimizeFlag('bloomDirect', v));
     this.bindCheckbox('mirrorLowRes', (v) => this.setOptimizeFlag('mirrorLowRes', v));
+    this.bindCheckbox('skipWaterRt', (v) => this.setOptimizeFlag('skipWaterRt', v));
+    this.bindCheckbox('skipBloom', (v) => this.setOptimizeFlag('skipBloom', v));
+    this.bindCheckbox('skip3dSkybox', (v) => this.setOptimizeFlag('skip3dSkybox', v));
+    this.bindCheckbox('skipDecorEffects', (v) => this.setOptimizeFlag('skipDecorEffects', v));
 
     // noclip 开关按钮：`active` 类即状态；切换后写 physics.mode、发全量物理参数、通知预测实例
     const noclipBtn = document.getElementById('noclipToggle') as HTMLButtonElement | null;
@@ -809,10 +813,14 @@ export class PanelController {
     // 视野（config.hud.fov / renderDistance）
     setVal('fov', String(p.hud.fov));
     setVal('renderDistance', String(p.hud.renderDistance));
-    // 优化处理（config.optimize：三个帧预算兜底开关，默认全关）
+    // 优化处理（config.optimize：帧预算兜底 + 竞速精简开关，默认全关）
     setChecked('waterRtReuse', p.optimize.waterRtReuse);
     setChecked('bloomDirect', p.optimize.bloomDirect);
     setChecked('mirrorLowRes', p.optimize.mirrorLowRes);
+    setChecked('skipWaterRt', p.optimize.skipWaterRt);
+    setChecked('skipBloom', p.optimize.skipBloom);
+    setChecked('skip3dSkybox', p.optimize.skip3dSkybox);
+    setChecked('skipDecorEffects', p.optimize.skipDecorEffects);
   }
 
   /** 把加载后的偏好整体下发：4 条 sendConfig（physics / player / input / optimize）+ 预测参数与体型 + 渲染侧各 setter。 */
@@ -984,8 +992,8 @@ export class PanelController {
       { section: 'lighting', keys: ['exposure', 'lightGamma', 'ambientScale', 'mode'] },
     ],
     view: [{ section: 'physics', keys: ['mode'] }, { section: 'input', keys: ['noclipSpeed'] }],
-    // 「优化处理」的三个兜底开关（默认全关）：恢复默认 = 全部取消勾选
-    optimize: [{ section: 'optimize', keys: ['waterRtReuse', 'bloomDirect', 'mirrorLowRes'] }],
+    // 「优化处理」的所有开关（默认全关）：恢复默认 = 全部取消勾选
+    optimize: [{ section: 'optimize', keys: ['waterRtReuse', 'bloomDirect', 'mirrorLowRes', 'skipWaterRt', 'skipBloom', 'skip3dSkybox', 'skipDecorEffects'] }],
   };
 
   /** 给每个有可调项的面板注入一个「恢复默认」按钮（已有 `[data-reset-pane]` 的不重复注入）。 */

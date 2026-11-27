@@ -376,7 +376,7 @@ export const WATER_VERTEX_HEADER =
       '	diffuseColor.a = min( diffuseColor.a, vbspWaterAlphaCap );',
       // 没有水下几何（RT alpha=0）⇒ 水几乎透明，让主画面的冰/岩透出来；
       // 不能铺雾蓝，否则就是 owner 看到的“整片蓝板”。
-      'if ( vbspNoGeom ) diffuseColor.a = min( diffuseColor.a, 0.25 );',
+      'if ( vbspWaterRefrOn > 0.5 && vbspNoGeom ) diffuseColor.a = min( diffuseColor.a, 0.25 );',
       // ② 没有平面反射时退回天空盒 envMap（近白，形同环境光；仅作兜底）
       '	#ifdef USE_ENVMAP',
       '		if ( vbspWaterReflOn < 0.5 ) {',

@@ -478,6 +478,13 @@ export class BloomPostFx {
     pvsRow?: Uint8Array | null,
   ): void {
     if (!this.enabled) return;
+    if (optimizeFlag('skipBloom')) {
+      this.skipBloomThisFrame = true;
+      this.bloomDirectStreak += 1;
+      bloomDirectStats.skipped += 1;
+      bloomDirectStats.streak = this.bloomDirectStreak;
+      return;
+    }
     const maxGlowDist = glowMeshes !== undefined
       ? this.visibleGlowMaxDist(camera, glowMeshes)
       : Number.POSITIVE_INFINITY;

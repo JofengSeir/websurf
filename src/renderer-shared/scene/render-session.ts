@@ -50,6 +50,7 @@ import {
   type TextureQualityResult,
 } from './texture-quality.js';
 import { applyRenderPrefs, readRenderPrefs } from '../config/render-prefs.js';
+import { optimizeFlag, optimizeFlags, setOptimizeFlags } from '../config/optimize-flags.js';
 
 /**
  * 渲染代码版本标记：`__vbspCulling.state().rev` 会带出来。
@@ -263,6 +264,8 @@ export class RenderSession {
   private skyGroup: THREE.Group | null = null;
   /** spot 光源的可见光柱（`point_spotlight`）；null = 本图没有 spot。 */
   private spotBeams: THREE.Group | null = null;
+  /** 「优化处理」skipDecorEffects 当前是否处于隐藏状态（避免每帧重复改 visible）。 */
+  private decorHiddenByOpt = false;
   /** 每帧 Top-8 spot / Top-2 dlight 筛选（见 `SpotLightSelector`，零分配）。 */
   private readonly spots = new SpotLightSelector();
   /** 动态实体实时光照：节流重采 BSP leaf ambientCube + 平滑插值。 */
@@ -799,23 +802,34 @@ export class RenderSession {
 
   /** 载图期整帧预热：实现见 `prewarm.ts`（T-P2-2c 搬出，逻辑零改动）。 */
   prewarmPasses(): void {
-    runPrewarmPasses({
-      app: this.app,
-      renderer: this.renderer,
-      scene: this.scene,
-      camera: this.camera,
-      nearPlane: this.nearPlane,
-      visibility: this.visibility,
-      frameCtx: this.frameCtx,
-      budget: this.budget,
-      getRoot: () => this.root,
-      getPvsOverride: () => this.pvsOverride,
-      setPvsOverride: (v) => { this.pvsOverride = v; },
-      getPvsAutoCull: () => this.pvsAutoCull,
-      setPvsAutoCull: (v) => { this.pvsAutoCull = v; },
-      updateVisibility: () => this.updateVisibility(),
-      frame: (o) => this.frame(o),
+    const savedOpt = { ...optimizeFlags() };
+    setOptimizeFlags({
+      skipWaterRt: false,
+      skipBloom: false,
+      skip3dSkybox: false,
+      skipDecorEffects: false,
     });
+    try {
+      runPrewarmPasses({
+        app: this.app,
+        renderer: this.renderer,
+        scene: this.scene,
+        camera: this.camera,
+        nearPlane: this.nearPlane,
+        visibility: this.visibility,
+        frameCtx: this.frameCtx,
+        budget: this.budget,
+        getRoot: () => this.root,
+        getPvsOverride: () => this.pvsOverride,
+        setPvsOverride: (v) => { this.pvsOverride = v; },
+        getPvsAutoCull: () => this.pvsAutoCull,
+        setPvsAutoCull: (v) => { this.pvsAutoCull = v; },
+        updateVisibility: () => this.updateVisibility(),
+        frame: (o) => this.frame(o),
+      });
+    } finally {
+      setOptimizeFlags(savedOpt);
+    }
   }
 
   /** 换图/卸载：释放根、天空组、环境与渲染列表；renderer/scene/camera 本身复用。 */
@@ -874,6 +888,7 @@ export class RenderSession {
     this.applyGlowDepthProxy(null);
     // 场景扩展（激光 / 粒子）也属于旧图，换图时一起释放。
     this.disposeSceneExtras();
+    this.decorHiddenByOpt = false;
     this.glowDirty = true;
   }
 
@@ -953,6 +968,7 @@ export class RenderSession {
       console.warn(`[${this.app}][extras] 场景扩展装配失败（跳过）：`, err);
       this.disposeSceneExtras();
     } finally {
+      this.decorHiddenByOpt = false;
       this.glowDirty = true;
     }
   }
@@ -1281,8 +1297,16 @@ export class RenderSession {
     // 先刷新相机世界矩阵：保证后续 entityExtras、spotBeams、可见性与排序读到本帧最新位姿
     // （`scene.matrixWorldAutoUpdate` 在构造函数里已关闭）。
     this.camera.updateMatrixWorld();
+    const skipDecor = optimizeFlag('skipDecorEffects');
+    if (skipDecor !== this.decorHiddenByOpt) {
+      this.decorHiddenByOpt = skipDecor;
+      if (this.particleSystems) this.particleSystems.root.visible = !skipDecor;
+      if (this.laserBeams) this.laserBeams.root.visible = !skipDecor;
+      if (this.entityExtras) this.entityExtras.root.visible = !skipDecor;
+      if (this.spotBeams) this.spotBeams.visible = !skipDecor;
+    }
     const extrasAnimating =
-      this.laserBeams !== null || this.particleSystems !== null || this.entityExtras !== null;
+      !skipDecor && (this.laserBeams !== null || this.particleSystems !== null || this.entityExtras !== null);
     if (this.textureScrolls.length > 0 || this.rotButtons.length > 0 || extrasAnimating) {
       const dt = this.lastFrameAt > 0 ? Math.min(0.1, (frameNow - this.lastFrameAt) / 1000) : 0;
       this.lastFrameAt = frameNow;
@@ -1290,15 +1314,19 @@ export class RenderSession {
       const animDt = dt > 0 ? dt : 1 / 64;
       if (this.textureScrolls.length > 0) updateTextureScrolls(this.textureScrolls, dt);
       if (this.rotButtons.length > 0) updateRotButtons(this.rotButtons, dt);
-      if (this.laserBeams) this.laserBeams.update(animDt, this.camera);
-      if (this.particleSystems) this.particleSystems.update(animDt, this.camera);
-      // 资产实体图元（sprite/文字/beam）是屏幕朝向的：相机一动就要重写四边形顶点。
-      if (this.entityExtras) {
-        this.entityExtras.update(this.camera, activePvs);
+      if (!skipDecor) {
+        if (this.laserBeams) this.laserBeams.update(animDt, this.camera);
+        if (this.particleSystems) this.particleSystems.update(animDt, this.camera);
+        // 资产实体图元（sprite/文字/beam）是屏幕朝向的：相机一动就要重写四边形顶点。
+        if (this.entityExtras) {
+          this.entityExtras.update(this.camera, activePvs);
+        }
       }
     }
     this.dynamicAmbient.update(this.pvs, frameNow);
-    (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.updateOcclusion(this.camera, this.laserPhysTrace, frameNow, activePvs);
+    if (!skipDecor) {
+      (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.updateOcclusion(this.camera, this.laserPhysTrace, frameNow, activePvs);
+    }
     // 动态对象（旋钮 pivot 等）刚改过变换：本帧在这里刷新一次世界矩阵，后面 6~9 趟
     // `renderer.render` 直接复用（`scene.matrixWorldAutoUpdate` 在构造函数里关掉了）。
     this.scene.updateMatrixWorld();
