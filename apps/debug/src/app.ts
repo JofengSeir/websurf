@@ -186,6 +186,7 @@ const dom = {
 	optSkipBloomChk: document.getElementById('optSkipBloom') as HTMLInputElement | null,
 	optSkip3dSkyboxChk: document.getElementById('optSkip3dSkybox') as HTMLInputElement | null,
 	optSkipDecorEffectsChk: document.getElementById('optSkipDecorEffects') as HTMLInputElement | null,
+	optPredictiveBudgetChk: document.getElementById('optPredictiveBudget') as HTMLInputElement | null,
 	// 「增强插件（实验）」区：默认全关；勾选 → EnhanceHost.setEnabled → 动态 import 插件
 	enhRuntimeTeleportChk: document.getElementById('enhRuntimeTeleport') as HTMLInputElement | null,
 	enhBrushVisibilityChk: document.getElementById('enhBrushVisibility') as HTMLInputElement | null,
@@ -1637,6 +1638,7 @@ function syncPrefsControls(): void {
 	setChk('optSkipBloom', config.optimize.skipBloom);
 	setChk('optSkip3dSkybox', config.optimize.skip3dSkybox);
 	setChk('optSkipDecorEffects', config.optimize.skipDecorEffects);
+	setChk('optPredictiveBudget', config.optimize.predictiveBudget);
 	if (dom.hudVisibleChk) dom.hudVisibleChk.checked = config.hud.visible;
 	if (dom.showCrosshairChk) dom.showCrosshairChk.checked = config.hud.showCrosshair;
 	if (dom.chColor) dom.chColor.value = config.hud.crosshair.color;
@@ -2136,6 +2138,9 @@ function bindUI(): void {
 	});
 	dom.optSkipDecorEffectsChk?.addEventListener('change', (e) => {
 		applyOptimizePatch({ skipDecorEffects: (e.target as HTMLInputElement).checked });
+	});
+	dom.optPredictiveBudgetChk?.addEventListener('change', (e) => {
+		applyOptimizePatch({ predictiveBudget: (e.target as HTMLInputElement).checked });
 	});
 
 	// 「增强插件（实验）」：默认全关；勾选 → EnhanceHost.setEnabled（落盘 + 动态 import + 订阅实体事件）。

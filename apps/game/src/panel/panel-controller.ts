@@ -546,6 +546,7 @@ export class PanelController {
     this.bindCheckbox('skipBloom', (v) => this.setOptimizeFlag('skipBloom', v));
     this.bindCheckbox('skip3dSkybox', (v) => this.setOptimizeFlag('skip3dSkybox', v));
     this.bindCheckbox('skipDecorEffects', (v) => this.setOptimizeFlag('skipDecorEffects', v));
+    this.bindCheckbox('predictiveBudget', (v) => this.setOptimizeFlag('predictiveBudget', v));
 
     // noclip 开关按钮：`active` 类即状态；切换后写 physics.mode、发全量物理参数、通知预测实例
     const noclipBtn = document.getElementById('noclipToggle') as HTMLButtonElement | null;
@@ -821,6 +822,7 @@ export class PanelController {
     setChecked('skipBloom', p.optimize.skipBloom);
     setChecked('skip3dSkybox', p.optimize.skip3dSkybox);
     setChecked('skipDecorEffects', p.optimize.skipDecorEffects);
+    setChecked('predictiveBudget', p.optimize.predictiveBudget);
   }
 
   /** 把加载后的偏好整体下发：4 条 sendConfig（physics / player / input / optimize）+ 预测参数与体型 + 渲染侧各 setter。 */
@@ -993,7 +995,7 @@ export class PanelController {
     ],
     view: [{ section: 'physics', keys: ['mode'] }, { section: 'input', keys: ['noclipSpeed'] }],
     // 「优化处理」的所有开关（默认全关）：恢复默认 = 全部取消勾选
-    optimize: [{ section: 'optimize', keys: ['waterRtReuse', 'bloomDirect', 'mirrorLowRes', 'skipWaterRt', 'skipBloom', 'skip3dSkybox', 'skipDecorEffects'] }],
+    optimize: [{ section: 'optimize', keys: ['waterRtReuse', 'bloomDirect', 'mirrorLowRes', 'skipWaterRt', 'skipBloom', 'skip3dSkybox', 'skipDecorEffects', 'predictiveBudget'] }],
   };
 
   /** 给每个有可调项的面板注入一个「恢复默认」按钮（已有 `[data-reset-pane]` 的不重复注入）。 */
