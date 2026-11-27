@@ -87,6 +87,8 @@ import { FrameBudgetController } from './frame-budget.js';
 import { runPrewarmPasses } from './prewarm.js';
 import { resetWorldTransitionTextures } from '../shader/world-transition.js';
 import { resetBumpTextures } from '../shader/bumpmap.js';
+import { resetDetailTextures } from '../shader/detail.js';
+import { advanceRefractAnimation, resetRefractTextures } from '../shader/refract.js';
 import { collectLaserBeams, LaserBeams } from './lasers.js';
 import { collectParticleEntities, parseEntityIoBlocks, ParticleSystems, type EntityBlockRecords } from './particles.js';
 import {
@@ -835,6 +837,8 @@ export class RenderSession {
     // 这两个注册表是模块级强引用，不在这里清就会把上一张图的整批贴图留在显存里。
     resetWorldTransitionTextures();
     resetBumpTextures();
+    resetDetailTextures();
+    resetRefractTextures();
     this.sorter.clear();
     clearSceneEnvironment(this.scene, { disposeBackground: true });
     this.renderer.renderLists.dispose();
@@ -1300,6 +1304,7 @@ export class RenderSession {
     mark('sort');
     // 水面折射/深度 RT：必须在主渲染**之前**的干净上下文渲染（T-650 v4：原先嵌套在
     // 水面 onBeforeRender 里，嵌套 render 状态被外层半途状态污染且随视角变化，§12.9）。
+    advanceRefractAnimation();
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
     mark('water');
     // 泛光：场景先画进半浮点缓冲（天空两遍法也画进去），再统一合成到画布。

@@ -57,6 +57,7 @@ import {
   advanceWaterAnimation,
   cullBeneathMaterials,
   hasRefractionTarget,
+  hasVisibleRefractMeshes,
   needsRefractionDepthPass,
   renderRefraction,
   resetRefractionState,
@@ -232,7 +233,19 @@ export function renderWaterFramePasses(
   camera: THREE.Camera,
   frame?: RenderFrameContext,
 ): void {
-  if (waterMaterials.size === 0) return;
+  if (waterMaterials.size === 0) {
+    if (refrOnUniform.value > 0.5 && hasVisibleRefractMeshes(camera)) {
+      updateRefrUniforms(camera, renderer);
+      refrSinceRender++;
+      const moved = refrCameraMoved(camera);
+      if (moved && (refrSinceRender >= 2 || !hasRefractionTarget())) {
+        refrSinceRender = 0;
+        renderRefraction(renderer, scene, camera, true);
+        markRefrPose(camera);
+      }
+    }
+    return;
+  }
   advanceWaterAnimation();
   if (refrOnUniform.value <= 0.5) return;
   // 水下底面（`*_beneath`，源 `$bottommaterial`）的面朝下：相机在水面之上时它们被背面剔除，

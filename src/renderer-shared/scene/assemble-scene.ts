@@ -19,7 +19,7 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { applyLightmap, buildMapScene } from './scene-builder.js';
-import type { DxtCapabilities } from './dxt-texture.js';
+import { applySceneAnisotropy, type DxtCapabilities } from './dxt-texture.js';
 import { expandInstancedProps } from './instanced-props.js';
 import { buildSpotBeams, type PunctualSpot } from './spot-beams.js';
 import { mergeIntoChunks, padBoundingSpheres } from './scene-optimizer.js';
@@ -27,6 +27,8 @@ import { markRotButtons } from './rot-buttons.js';
 import { extractSkyArea, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import { applyWorldTransitionShaders, collectWorldTransitionTextures } from '../shader/world-transition.js';
 import { applyBumpShaders, collectBumpTextures } from '../shader/bumpmap.js';
+import { applyDetailShaders, collectDetailTextures } from '../shader/detail.js';
+import { applyRefractShaders, collectRefractTextures } from '../shader/refract.js';
 import { applyWaterShaders } from '../shader/water.js';
 import { mergeWaterSurfaces } from './water-merge.js';
 import { fullbrightUnlitLitMaterials } from '../shader/lightmap-shader.js';
@@ -325,11 +327,14 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   if (tintedEntities > 0) {
     console.info(`[${opts.logPrefix}][entity-color] 实体染色 ${tintedEntities} 个 mesh`);
   }
-  await collectWorldTransitionTextures(gltf, mapRoot);
+  const maxAniso = opts.dxtCaps?.maxAnisotropy ?? 1;
+  await collectWorldTransitionTextures(gltf, mapRoot, maxAniso);
   __mark('worldTransition');
-  // `$bumpmap`（T-627/P8）登记必须同样早于 lightmap：lightmap 会另建材质、不搬 userData，
-  // 但第一贴图实例被沿用（注册表以它为键），所以要在建材质之前把贴图实例取到手。
-  await collectBumpTextures(gltf, mapRoot);
+  // `$bumpmap`（T-627/P8）、`$detail`、`Refract` 登记必须同样早于 lightmap：lightmap 会另建材质、不搬 userData，
+  // 但第一贴图实例被沿用，所以要在建材质之前把贴图实例取到手。
+  await collectBumpTextures(gltf, mapRoot, maxAniso);
+  await collectDetailTextures(gltf, mapRoot, maxAniso);
+  await collectRefractTextures(gltf, mapRoot, maxAniso);
   __mark('bumpTextures');
   opts.onRootReady?.(mapRoot, gltf);
 
@@ -384,23 +389,28 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
 
   const converged = fullbrightUnlitLitMaterials(root);
   applyWorldTransitionShaders(root);
-  // 水面材质整槽替换：必须在**合并之后**（合并按材质实例分组，早替换会被合并丢掉），
-  // 也要**早于** bump（bump 会把水面着色器改写成法线注入）。
+  applyDetailShaders(root);
+  // Refract / 水面材质整槽替换：必须在**合并之后**，也要**早于** bump。
+  applyRefractShaders(root);
   const seededRiver = seedRiverWater(root);
   applyWaterShaders(root);
   tintTexturelessWater(root);
   if (seededRiver > 0) console.info('[' + opts.logPrefix + '][water] 河道补水面参数：' + seededRiver + ' 槽');
   // 反射扰动注入必须在**合并之后**：合并按材质实例分组，早注入会漏掉合并新建的实例。
   applyBumpShaders(root);
+  if (maxAniso > 1) applySceneAnisotropy(root, maxAniso);
   __mark('shaders');
   let skyConverged = 0;
   if (skyGroup) {
     skyConverged = fullbrightUnlitLitMaterials(skyGroup);
     applyWorldTransitionShaders(skyGroup);
+    applyDetailShaders(skyGroup);
+    applyRefractShaders(skyGroup);
     seedRiverWater(skyGroup);
     applyWaterShaders(skyGroup);
     tintTexturelessWater(skyGroup);
     applyBumpShaders(skyGroup);
+    if (maxAniso > 1) applySceneAnisotropy(skyGroup, maxAniso);
   }
   if (converged > 0) {
     console.info(

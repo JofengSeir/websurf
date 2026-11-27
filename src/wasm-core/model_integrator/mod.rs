@@ -146,6 +146,9 @@ pub struct InMemoryResources {
     /// 渲染端据此挂 env_cubemap 近似反射。
     pub material_bumpmap: std::collections::HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：键指向 `textures` 里的 `$bumpmap` PNG；`push_material` 据此推贴图并把纹理下标写进 extras `vbsp_bumpmap`
     pub material_envmap: std::collections::HashMap<String, [f32; 3]>,
+    pub material_detail_tex: std::collections::HashMap<String, String>,
+    pub material_detail: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::DetailParams>,
+    pub material_envmap_mask: std::collections::HashMap<String, u8>,
     /// `材质名 → WaterParams`（仅 `Water` / `%compilewater` 材质）：写进 extras `vbsp_water`，
     /// 让模型内部的水体也走水面着色器（涟漪/反射）。来源同 `parse_vmt`。
     pub material_water: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::WaterParams>,
@@ -733,6 +736,12 @@ impl ModelIntegrator {
                 .get(&material_name)
                 .and_then(|k| self.push_texture(buffer, gltf, k));
 
+            let detail_texture_index = self
+                .in_memory
+                .material_detail_tex
+                .get(&material_name)
+                .and_then(|k| self.push_texture(buffer, gltf, k));
+
             // 有真实贴图时基色必须为白（否则给贴图叠加染色）；
             // 无贴图时才回退到「按材质名生成的可区分颜色」。
             let color = if texture_index.is_some() {
@@ -815,6 +824,24 @@ impl ModelIntegrator {
             // `$bumpmap` 材质：把**纹理下标**交给渲染端（`material.userData.vbsp_bumpmap`）。
             if let Some(idx) = bump_texture_index {
                 ex.insert("vbsp_bumpmap".into(), serde_json::json!(idx));
+            }
+            if let Some(&mask) = self.in_memory.material_envmap_mask.get(&material_name) {
+                let kind = if mask == 2 { "bump_alpha" } else { "base_alpha" };
+                ex.insert("vbsp_envmap_mask".into(), serde_json::json!(kind));
+            }
+            if let (Some(d), Some(idx)) = (
+                self.in_memory.material_detail.get(&material_name),
+                detail_texture_index,
+            ) {
+                ex.insert(
+                    "vbsp_detail".into(),
+                    serde_json::json!({
+                        "tex": idx,
+                        "scale": d.scale,
+                        "factor": d.blend_factor,
+                        "mode": d.blend_mode,
+                    }),
+                );
             }
             // 透明标记（T-650）：与世界面同一套键名，验收脚本按 extras 判定而不必反推 alphaMode。
             if alpha_key == 1 {

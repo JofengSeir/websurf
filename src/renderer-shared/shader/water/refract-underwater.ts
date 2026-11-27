@@ -351,6 +351,41 @@ const sceneDistUniform = { value: null as THREE.Texture | null };
 const refrUniform = { value: null as THREE.Texture | null };
 export const refrOnUniform = { value: 0 };
 const refrScreen = { value: new THREE.Vector2(1, 1) };
+const refrMeshes = new Set<THREE.Mesh>();
+
+/** 登记 `Refract` 材质网格，使折射 RT 渲染时将其临时隐藏避免自采样。 */
+export function registerRefractMesh(mesh: THREE.Mesh): void {
+  refrMeshes.add(mesh);
+}
+
+/** 是否有任一可见的 `Refract` 网格（用于在无常规 Water 的地图中按需触发折射 RT）。 */
+export function hasVisibleRefractMeshes(camera: THREE.Camera): boolean {
+  if (refrMeshes.size === 0) return false;
+  const cam = camera as THREE.PerspectiveCamera;
+  cam.updateMatrixWorld();
+  _waterProjScreen.multiplyMatrices(cam.projectionMatrix, cam.matrixWorldInverse);
+  _waterFrustum.setFromProjectionMatrix(_waterProjScreen);
+  for (const mesh of refrMeshes) {
+    if (!mesh.visible) continue;
+    const geo = mesh.geometry;
+    if (!geo) continue;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    if (!geo.boundingBox) return true;
+    mesh.updateMatrixWorld();
+    _waterBox.copy(geo.boundingBox).applyMatrix4(mesh.matrixWorld);
+    if (_waterFrustum.intersectsBox(_waterBox)) return true;
+  }
+  return false;
+}
+
+/** 获取共享屏幕折射 RT 与投影尺寸 uniform（供 `shader/refract.ts` 复用）。 */
+export function getSharedRefractionUniforms(): {
+  refrTex: { value: THREE.Texture | null };
+  refrOn: { value: number };
+  refrScreen: { value: THREE.Vector2 };
+} {
+  return { refrTex: refrUniform, refrOn: refrOnUniform, refrScreen };
+}
 const refrProjInv = { value: new THREE.Matrix4() };
 const refrViewInv = { value: new THREE.Matrix4() };
 const refrCamPos = { value: new THREE.Vector3() };
@@ -559,6 +594,12 @@ export function renderRefraction(
         _refrHidden.push(c.mesh);
       }
     }
+  }
+  // 同时隐藏 `Refract` 材质网格（瀑布 / 河流），避免折射 RT 采样到自身
+  for (const rMesh of refrMeshes) {
+    if (!rMesh.visible) continue;
+    rMesh.visible = false;
+    _refrHidden.push(rMesh);
   }
   const prevTarget = renderer.getRenderTarget();
   refrRendering = true;
@@ -876,9 +917,9 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
   }
   const baseColor = darkFog ? fog.clone().convertSRGBToLinear() : new THREE.Color(0.12, 0.52, 0.72);
   const tintDefault = darkFog ? 0.06 : 0;
-  const alphaFloorDefault = darkFog ? 0.25 : 0;
+  const alphaFloorDefault = darkFog ? 0.30 : 0;
   // 亮色 fog（boreas）保留原来的反射强度/深度 gate；暗色 fog（666）线性水下提高反射质感同时保持通透。
-  const reflectDefault = darkFog ? 0.62 : 0.12;
+  const reflectDefault = darkFog ? 0.68 : 0.12;
   const depthGateDefault = darkFog ? 0 : 1;
   material.color.copy(baseColor);
   // 调试：覆盖基色（isolate 判断波纹形状时用明显颜色）
@@ -895,7 +936,7 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
   const grazAtt = darkFog ? 1.0 : Math.min(1, Math.max(0, num(g.__vbspWaterGrazAtt, 0.35)));
   // R4 反射限幅：混合权重 clamp 上限；暗雾流线性水放宽至 0.36 增强液体反射质感，亮雾流保持 0.25。
   const reflCap = darkFog
-    ? Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.36)))
+    ? Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.40)))
     : Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.25)));
   // R5 真·打空像素：只在亮雾流启用；回落色缺省 = 本材质 fog 线性值 ×0.25，
   // 装配完成后按「最近下方 beneath 材质的 $fogcolor 原值（按线性使用）」回填。
@@ -943,10 +984,13 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
       value: Math.max(0, Math.min(1, num(g.__vbspWaterAlphaFloor, alphaFloorDefault))),
     };
     shader.uniforms.vbspWaterAlphaCap = {
-      value: Math.min(1, Math.max(0.05, num(g.__vbspWaterAlphaCap, darkFog ? 0.90 : 1.0))),
+      value: Math.min(1, Math.max(0.05, num(g.__vbspWaterAlphaCap, darkFog ? 0.92 : 1.0))),
     };
     shader.uniforms.vbspWaterRtDecode = {
       value: num(g.__vbspWaterRtDecode, darkFog ? 1 : 0),
+    };
+    shader.uniforms.vbspWaterSurfaceVeil = {
+      value: darkFog ? Math.max(0, Math.min(0.25, num((g as { __vbspWaterSurfaceVeil?: unknown }).__vbspWaterSurfaceVeil, 0.048))) : 0,
     };
     // 水体色（最终往它收敛）+ 收敛强度
     shader.uniforms.vbspWaterBaseColor = { value: new THREE.Vector3(baseColor.r, baseColor.g, baseColor.b) };
@@ -1385,6 +1429,7 @@ export function hasRefractionTarget(): boolean {
 export function resetRefractionState(): void {
   waterMaterials.clear();
   waterMeshes.clear();
+  refrMeshes.clear();
   waterBoxes.clear();
   beneathMaterials.clear();
   aboveRefrCandidates.length = 0;

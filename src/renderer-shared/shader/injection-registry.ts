@@ -42,6 +42,7 @@ export type InjectionTag =
 	| 'ambient-cube'
 	| 'world-transition'
 	| 'bumpmap'
+	| 'detail'
 	| 'fog';
 
 interface InjectionRecord {

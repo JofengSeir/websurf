@@ -19,6 +19,7 @@ export type VdxtFormat = 1 | 2 | 3 | 5;
 export interface DxtCapabilities {
   s3tc: boolean;
   s3tcSrgb: boolean;
+  maxAnisotropy?: number;
 }
 
 export interface ParsedVdxtMip {
@@ -44,14 +45,16 @@ export interface VbspDxtStats {
 
 /** 检测 WebGLRenderer 是否同时支持 S3TC 与 S3TC_SRGB（Three.js 0.165 sRGB 压缩纹理必须两者兼具）。 */
 export function detectDxtCapabilities(webglRenderer?: THREE.WebGLRenderer | null): DxtCapabilities {
+  const maxAnisotropy = Math.min(8, Math.max(1, webglRenderer?.capabilities?.getMaxAnisotropy?.() ?? 1));
   if ((globalThis as { __vbspDxtCpuFallback?: boolean }).__vbspDxtCpuFallback === true) {
-    return { s3tc: false, s3tcSrgb: false };
+    return { s3tc: false, s3tcSrgb: false, maxAnisotropy };
   }
   const exts = webglRenderer?.extensions;
-  if (!exts) return { s3tc: false, s3tcSrgb: false };
+  if (!exts) return { s3tc: false, s3tcSrgb: false, maxAnisotropy };
   return {
     s3tc: Boolean(exts.get('WEBGL_compressed_texture_s3tc')),
     s3tcSrgb: Boolean(exts.get('WEBGL_compressed_texture_s3tc_srgb')),
+    maxAnisotropy,
   };
 }
 
@@ -252,6 +255,9 @@ export function createDxtTexture(
     tex.flipY = false;
     tex.wrapS = THREE.RepeatWrapping;
     tex.wrapT = THREE.RepeatWrapping;
+    if (parsed.mipmaps.length > 1 && (caps.maxAnisotropy ?? 1) > 1) {
+      tex.anisotropy = Math.max(1, Math.min(8, caps.maxAnisotropy ?? 1));
+    }
     tex.needsUpdate = true;
     return { texture: tex, isCompressed: true };
   }
@@ -264,8 +270,48 @@ export function createDxtTexture(
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
+  if ((caps.maxAnisotropy ?? 1) > 1) {
+    tex.anisotropy = Math.max(1, Math.min(8, caps.maxAnisotropy ?? 1));
+  }
   tex.needsUpdate = true;
   return { texture: tex, isCompressed: false };
+}
+
+/** 为场景中所有带 mipmap 的漫反射/透明贴图启用各向异性过滤（上限 8×），跳过 lightmap 与无 mip 贴图。 */
+export function applySceneAnisotropy(root: THREE.Object3D, maxAnisotropy: number): number {
+  const target = Math.max(1, Math.min(8, Math.floor(maxAnisotropy || 1)));
+  if (target <= 1) return 0;
+  const updated = new Set<THREE.Texture>();
+  const applyTex = (tex: THREE.Texture | null | undefined): void => {
+    if (!tex || updated.has(tex)) return;
+    if (tex.name === '__vbsp_lightmap_atlas__') return;
+    const isMip =
+      tex.minFilter === THREE.LinearMipmapLinearFilter ||
+      tex.minFilter === THREE.LinearMipmapNearestFilter ||
+      tex.minFilter === THREE.NearestMipmapLinearFilter ||
+      tex.minFilter === THREE.NearestMipmapNearestFilter;
+    if (!isMip) return;
+    if ((tex as THREE.CompressedTexture).isCompressedTexture) {
+      const mips = (tex as THREE.CompressedTexture).mipmaps;
+      if (!Array.isArray(mips) || mips.length <= 1) return;
+    }
+    if (tex.anisotropy < target) {
+      tex.anisotropy = target;
+      tex.needsUpdate = true;
+      updated.add(tex);
+    }
+  };
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.material) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const m of mats) {
+      const mb = m as THREE.MeshBasicMaterial;
+      applyTex(mb.map);
+      applyTex(mb.alphaMap);
+    }
+  });
+  return updated.size;
 }
 
 const VDXT_WEBGL_WRAPPINGS: Record<number, THREE.Wrapping> = {

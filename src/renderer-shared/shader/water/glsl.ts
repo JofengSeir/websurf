@@ -115,6 +115,7 @@ export const WATER_VERTEX_HEADER =
       'uniform float vbspWaterDeepV;',
       'uniform float vbspWaterContentLift;',
       'uniform float vbspWaterR5On;',
+      'uniform float vbspWaterSurfaceVeil;',
       // 图集行坐标：**先 `fract`**（世界 UV 是要平铺的，会到几十的整数倍；不平铺就会取到
       // 图集里别的帧/别的行 ⇒ 水面出现方格、抖动成乱纹、"定格"，2026-10-20 owner 报的方格就是这个），
       // 再把局部 v 压到 1/frames 并抬到第 frame 行。
@@ -399,6 +400,15 @@ export const WATER_VERTEX_HEADER =
       // mirror/refr 覆盖，平墙反射时看起来完全没有波纹（owner 2026-10-24 报“连涟漪都消失”）。
       '	outgoingLight = mix( outgoingLight, vbspShaded, clamp( vbspWaterShadeStrength * 0.5, 0.0, 1.0 ) );',
       '	outgoingLight = mix( outgoingLight, vbspWaterBaseColor, vbspWaterTintStrength );',
+      // 暗雾/清澈水域：增加极轻的灰白表层薄纱与波峰微光，使静水池在不泛白的前提下清晰可辨
+      '	if ( vbspWaterRtDecode > 0.5 && vbspWaterSurfaceVeil > 0.0001 ) {',
+      '		float vbspVeilMix = clamp( vbspWaterSurfaceVeil * ( 0.70 + 0.65 * vbspFres ), 0.0, 0.14 );',
+      '		outgoingLight = mix( outgoingLight, vec3( 0.56, 0.60, 0.64 ), vbspVeilMix );',
+      '		vec3 vbspCrestH = normalize( vbspViewW + vec3( 0.30, 0.90, 0.35 ) );',
+      '		float vbspCrest = pow( max( dot( vbspWaveWorldN, vbspCrestH ), 0.0 ), 48.0 );',
+      '		outgoingLight += vec3( 0.16, 0.18, 0.20 ) * vbspCrest;',
+      '		diffuseColor.a = max( diffuseColor.a, vbspVeilMix * 2.2 );',
+      '	}',
       // ── T-650 v4 W-A 档 1/3：深水像素的后合成覆盖（模式 0/2 不进此分支）──
       '	if ( vbspDeepMask > 0.5 && vbspWaterVoidMode < 1.5 ) {',
       // 档 1 天空镜面：丢弃暗内容输出平面反射（对照项，预期非主选）

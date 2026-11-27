@@ -57,6 +57,12 @@ pub struct VmtInfo {
     /// 消费方据此给材质挂环境反射（`env_cubemap` 的近似）；`None` = 该材质未声明 `$envmap`。
     pub bumpmap: Option<String>, // `$bumpmap` 的值（同上归一化：`\`→`/`、去首尾 `/` 与 `.vtf` 后缀）；None = 该材质未声明 `$bumpmap`（T-627/P8 用它取法线贴图）
     pub envmap_tint: Option<[f32; 3]>,
+    pub detail: Option<String>,
+    pub detail_scale: f32,
+    pub detail_blend_factor: f32,
+    pub detail_blend_mode: u8,
+    /// 1 = `$basealphaenvmapmask`, 2 = `$normalmapalphaenvmapmask`
+    pub envmap_mask: Option<u8>,
     /// `Patch` 着色器的 `include` 目标（另一个 `.vmt` 的路径）：`\` 已归一为 `/`，
     /// 首尾 `/` 已去掉，`.vmt` 后缀已剥。首次命中即锁定。
     ///
@@ -130,7 +136,11 @@ fn parse_tint3(v: &str) -> Option<[f32; 3]> {
 }
 
 pub fn parse_vmt(text: &str) -> VmtInfo {
-    let mut info = VmtInfo::default();
+    let mut info = VmtInfo {
+        detail_scale: 4.0,
+        detail_blend_factor: 1.0,
+        ..VmtInfo::default()
+    };
     let mut translucent = false;
     let mut alphatest = false;
     let mut unlit = false;
@@ -221,6 +231,47 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
                     if a < 0.999 {
                         translucent = true;
                     }
+                }
+            }
+            "$detail" => {
+                if info.detail.is_none() {
+                    let v = val.replace('\\', "/");
+                    let v = v.trim_matches('/');
+                    let v = if v.to_ascii_lowercase().ends_with(".vtf") {
+                        v[..v.len() - 4].to_string()
+                    } else {
+                        v.to_string()
+                    };
+                    if !v.is_empty() {
+                        info.detail = Some(v);
+                    }
+                }
+            }
+            "$detailscale" => {
+                if let Ok(s) = val.parse::<f32>() {
+                    if s > 0.0 {
+                        info.detail_scale = s;
+                    }
+                }
+            }
+            "$detailblendfactor" => {
+                if let Ok(f) = val.parse::<f32>() {
+                    info.detail_blend_factor = f.clamp(0.0, 2.0);
+                }
+            }
+            "$detailblendmode" => {
+                if let Ok(m) = val.parse::<f32>() {
+                    info.detail_blend_mode = m.max(0.0).round() as u8;
+                }
+            }
+            "$normalmapalphaenvmapmask" => {
+                if val != "0" && !val.is_empty() {
+                    info.envmap_mask = Some(2);
+                }
+            }
+            "$basealphaenvmapmask" => {
+                if val != "0" && !val.is_empty() && info.envmap_mask.is_none() {
+                    info.envmap_mask = Some(1);
                 }
             }
             "include" => {
@@ -411,5 +462,28 @@ mod tests {
         let vmt = "\"UnlitGeneric\"\r\n{\r\n\t$model 1 \r  \"$basetexture\" \"devneons/blue_neon\"\r\n  \"$selfillum\" 1\r\n}\r\n";
         let info = parse_vmt(vmt);
         assert_eq!(info.basetexture.as_deref(), Some("devneons/blue_neon"));
+    }
+
+    #[test]
+    fn parses_detail_and_normalmap_envmap_mask() {
+        let vmt = r#"
+"VertexLitGeneric"
+{
+    "$basetexture" "models/ice/ice_ramp"
+    "$bumpmap" "models/ice/ice_ramp_n"
+    "$normalmapalphaenvmapmask" "1"
+    "$detail" "detail/noise_detail_01"
+    "$detailscale" "6.5"
+    "$detailblendfactor" "0.7"
+    "$detailblendmode" "0"
+}
+"#;
+        let info = parse_vmt(vmt);
+        assert_eq!(info.bumpmap.as_deref(), Some("models/ice/ice_ramp_n"));
+        assert_eq!(info.envmap_mask, Some(2));
+        assert_eq!(info.detail.as_deref(), Some("detail/noise_detail_01"));
+        assert!((info.detail_scale - 6.5).abs() < 1e-4);
+        assert!((info.detail_blend_factor - 0.7).abs() < 1e-4);
+        assert_eq!(info.detail_blend_mode, 0);
     }
 }

@@ -395,11 +395,22 @@ export function setReflectionEnvMap(tex: THREE.Texture | null): void {
 	}
 }
 
+function getReflectionEnvMap(): THREE.Texture | null {
+	return reflectionEnvMap;
+}
+
 /** 把 VMT 的 `$envmap` 意图落到 three 的 envMap（Basic 材质支持 envMap/reflectivity/combine）。 */
 function applyReflectionEnvMap(dst: THREE.Material, src: THREE.Material): void {
 	const ov = (globalThis as { __vbspEnvMapAll?: unknown }).__vbspEnvMapAll;
 	const raw = (src.userData as { vbsp_envmap?: unknown }).vbsp_envmap;
-	const tint = typeof ov === 'number' ? ov : Array.isArray(raw) && raw.length >= 3 ? Number(raw[0]) : null;
+	const tintVec = Array.isArray(raw) && raw.length >= 3
+		? [Number(raw[0]), Number(raw[1]), Number(raw[2])]
+		: null;
+	const tint = typeof ov === 'number'
+		? ov
+		: tintVec
+			? (tintVec[0] + tintVec[1] + tintVec[2]) / 3
+			: null;
 	if (tint === null || !Number.isFinite(tint)) return;
 	const m = dst as THREE.MeshBasicMaterial;
 	if (!reflectionEnvMap) { noteEnvMapMissing(); return; }
@@ -408,6 +419,9 @@ function applyReflectionEnvMap(dst: THREE.Material, src: THREE.Material): void {
 	// MixOperation + 0.66 会把整个材质混成天空色（实测 879 个材质一起变惨白）。
 	m.combine = THREE.AddOperation;
 	m.reflectivity = Math.max(0, Math.min(0.5, tint * 0.35));
+	if (tintVec) {
+		(dst.userData as Record<string, unknown>).__vbspEnvTint = tintVec;
+	}
 	(globalThis as { __vbspEnvMapApplied?: number }).__vbspEnvMapApplied =
 		((globalThis as { __vbspEnvMapApplied?: number }).__vbspEnvMapApplied ?? 0) + 1;
 }
@@ -436,5 +450,5 @@ export {
   bakedMixUniform, vhvLinearUniform, exposureUniform, lightGammaUniform, ambientScaleUniform,
   lightFloorUniform, vhvGainUniform, effectivePropCubeGain, readVertexLightingOff,
   readDebugAlbedoOnly, readDebugTexLinear, readDebugLightmapOnly, fogMaxDensity,
-  registerInjectedMaterial, applyReflectionEnvMap,
+  registerInjectedMaterial, applyReflectionEnvMap, getReflectionEnvMap,
 }

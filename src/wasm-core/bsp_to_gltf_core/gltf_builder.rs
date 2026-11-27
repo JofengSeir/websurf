@@ -308,6 +308,18 @@ pub fn push_material(
         .basetexture2
         .map(|tex| push_or_get_texture(buffer, gltf, tex, index_cache));
 
+    let refract_normal_index = material
+        .refract_normal
+        .map(|tex| push_or_get_texture(buffer, gltf, tex, index_cache));
+
+    let bump_index = material
+        .bumpmap
+        .map(|tex| push_or_get_texture(buffer, gltf, tex, index_cache));
+
+    let detail_index = material
+        .detail_texture
+        .map(|tex| push_or_get_texture(buffer, gltf, tex, index_cache));
+
     let alpha_mode = match (material.translucent, material.alpha_test.is_some()) {
         (true, _) => AlphaMode::Blend,
         (false, true) => AlphaMode::Mask,
@@ -335,8 +347,10 @@ pub fn push_material(
     let extensions = transform.map(|transform| gltf_json::extensions::texture::Info {
         texture_transform: Some(transform),
     });
-    // 名字在 `Material { name: Some(material.name) }` 处被 move，提前算好玻璃判定。
-    let glass = material.name.to_ascii_lowercase().contains("glass");
+    // 名字在 `Material { name: Some(material.name) }` 处被 move，提前算好玻璃/冰判定。
+    let lower_name = material.name.to_ascii_lowercase();
+    let glass = lower_name.contains("glass");
+    let ice = lower_name.contains("ice");
 
     Material {
         name: Some(material.name),
@@ -379,6 +393,10 @@ pub fn push_material(
             || material.additive
             // 水面参数（$fogcolor / 扰动幅度 / $abovewater）：渲染端据此建折射 + 菲涅尔反射。
             || material.water.is_some()
+            || material.refract.is_some()
+            || bump_index.is_some()
+            || detail_index.is_some()
+            || material.envmap_mask.is_some()
         {
             let mut ex = serde_json::Map::new();
             ex.insert("vbsp_wireframe".into(), serde_json::json!(material.wireframe));
@@ -401,17 +419,43 @@ pub fn push_material(
             if let Some(cutoff) = material.alpha_test {
                 ex.insert("vbsp_alpha_test".into(), serde_json::json!(cutoff));
             }
-            // 反射强度只给**水面**与**玻璃**写：世界面全量下发 `vbsp_envmap` 会把整张图提亮
-            // （渲染端 `applyReflectionEnvMap` 是加法混合）。
-            //
-            // 玻璃必须单独放行：`glass/unbreakable` 这类 VMT 声明了 `$envmap env_cubemap`，
-            // 但前一轮把 envmap 收窄到水面后，玻璃（以及玻璃下面的水体观感）变成一块无反射的
-            // 透明片，owner 在 surf_666 的 `mesh_12_33074/33295` 上直接看到了。这里只放行名字
-            // 含 `glass` 的材质，不恢复“所有带 $envmap 的世界面”那条会让整图提亮 3 倍的路。
-            if material.water.is_some() || glass {
+            // 反射强度给水面、玻璃、冰面或带 envmap_mask 的世界面写（避免无遮罩墙面全量提亮）。
+            if material.water.is_some() || glass || ice || material.envmap_mask.is_some() {
                 if let Some(tint) = material.envmap_tint {
                     ex.insert("vbsp_envmap".into(), serde_json::json!(tint));
                 }
+            }
+            if let Some(idx) = bump_index {
+                ex.insert("vbsp_bumpmap".into(), serde_json::json!(idx.value()));
+            }
+            if let Some(mask) = material.envmap_mask {
+                let kind = if mask == 2 { "bump_alpha" } else { "base_alpha" };
+                ex.insert("vbsp_envmap_mask".into(), serde_json::json!(kind));
+            }
+            if let (Some(d), Some(idx)) = (material.detail.as_ref(), detail_index) {
+                ex.insert(
+                    "vbsp_detail".into(),
+                    serde_json::json!({
+                        "tex": idx.value(),
+                        "scale": d.scale,
+                        "factor": d.blend_factor,
+                        "mode": d.blend_mode,
+                    }),
+                );
+            }
+            if let Some(r) = material.refract.as_ref() {
+                ex.insert(
+                    "vbsp_refract".into(),
+                    serde_json::json!({
+                        "normalTex": refract_normal_index.map(|i| i.value()),
+                        "refractAmount": r.refract_amount,
+                        "refractTint": r.refract_tint,
+                        "blurAmount": r.blur_amount,
+                        "scale": r.scale,
+                        "scroll": r.scroll,
+                        "envmapTint": r.envmap_tint,
+                    }),
+                );
             }
             // 水面参数：键名 `vbsp_water`，扁平对象（渲染端 `water.ts` 逐项读）。
             // 单位与 Source VMT 一致：颜色 0..1（gamma）、amount 是无量纲扰动幅度。

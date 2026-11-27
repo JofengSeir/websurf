@@ -131,6 +131,9 @@ fn export_glb_impl(
         material_unlit: materials.unlit,
         material_envmap: materials.envmap_tints,
         material_bumpmap: materials.bumpmaps,
+        material_detail_tex: materials.detail_textures,
+        material_detail: materials.details,
+        material_envmap_mask: materials.envmap_masks,
         material_water: materials.waters,
         light_entities: if opts.include_lights {
             collect_light_entities(&bsp)

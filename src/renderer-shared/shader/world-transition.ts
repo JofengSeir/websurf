@@ -47,7 +47,11 @@ function keyOf(material: THREE.Material): string {
  *
  * 返回收集到的条数。材质 extras 没有 `vbsp_basetexture2`、或该贴图解析失败时跳过。
  */
-export async function collectWorldTransitionTextures(gltf: unknown, root: THREE.Object3D): Promise<number> {
+export async function collectWorldTransitionTextures(
+	gltf: unknown,
+	root: THREE.Object3D,
+	maxAnisotropy = 1,
+): Promise<number> {
 	const parser = (gltf as { parser?: TextureDependencyParser } | null)?.parser;
 	if (!parser) return 0;
 	const wanted = new Map<string, number>();
@@ -59,11 +63,16 @@ export async function collectWorldTransitionTextures(gltf: unknown, root: THREE.
 			if (typeof index === 'number') wanted.set(keyOf(material), index);
 		}
 	});
+	const aniso = Math.max(1, Math.min(8, Math.floor(maxAnisotropy || 1)));
 	let collected = 0;
 	for (const [key, index] of wanted) {
 		try {
 			const texture = (await parser.getDependency('texture', index)) as THREE.Texture | null;
 			if (!texture) continue;
+			if (aniso > 1 && texture.anisotropy < aniso) {
+				texture.anisotropy = aniso;
+				texture.needsUpdate = true;
+			}
 			secondByFirstTexture.set(key, texture);
 			collected++;
 		} catch {

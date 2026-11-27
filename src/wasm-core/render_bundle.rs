@@ -60,6 +60,9 @@ pub struct PakMaterials {
     /// `材质名 → $envmaptint`（仅 `$envmap` 材质）：渲染端据此挂 env_cubemap 近似反射。
     pub bumpmaps: HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：值形如 `<材质名>#bump`，指向 `textures` 里解出的 `$bumpmap` PNG；材质 extras 只记这个键
     pub envmap_tints: HashMap<String, [f32; 3]>,
+    pub detail_textures: HashMap<String, String>,
+    pub details: HashMap<String, crate::bsp_to_gltf_core::materials::DetailParams>,
+    pub envmap_masks: HashMap<String, u8>,
     /// `材质名 → WaterParams`（仅 `Water` / `%compilewater` 材质）：模型通路据此写 `vbsp_water`，
     /// 让模型内部的水体也有涟漪/反射。
     pub waters: HashMap<String, crate::bsp_to_gltf_core::materials::WaterParams>,
@@ -423,12 +426,46 @@ pub fn resolve_pakfile_materials(
             if let Some(t) = info.envmap_tint {
                 out.envmap_tints.insert(tex.name.clone(), t);
             }
+            if let Some(mask) = info.envmap_mask {
+                out.envmap_masks.insert(tex.name.clone(), mask);
+            }
             if let Some(w) = info.water.clone() {
                 out.waters.insert(tex.name.clone(), w);
             }
 
             if !decode_textures {
                 continue;
+            }
+            if let Some(detail_path) = info.detail.clone() {
+                let key = format!("{}#detail", tex.name);
+                let from_pak = index
+                    .find(&detail_path, "vtf")
+                    .and_then(|e| bsp.pack.get(e).ok().flatten())
+                    .and_then(|b| decode_vtf_assets(&b, &key));
+                let got = from_pak.or_else(|| {
+                    fallback
+                        .and_then(|f| {
+                            bsp_to_gltf_core::fallback_texture_png(
+                                f,
+                                &[detail_path.as_str()],
+                                8,
+                            )
+                        })
+                        .and_then(|png| png_with_mosaic(png, &key))
+                });
+                if let Some((png, code)) = got {
+                    out.textures.insert(key.clone(), png);
+                    out.mosaic.insert(key.clone(), code);
+                    out.detail_textures.insert(tex.name.clone(), key);
+                    out.details.insert(
+                        tex.name.clone(),
+                        crate::bsp_to_gltf_core::materials::DetailParams {
+                            scale: info.detail_scale,
+                            blend_factor: info.detail_blend_factor,
+                            blend_mode: info.detail_blend_mode,
+                        },
+                    );
+                }
             }
             // `$bumpmap`（T-627/P8）：法线贴图也解成 PNG 进同一张贴图表，键用 `<材质名>#bump`
             // （与基色键同源且不会与基色/其它材质重名）；`bumpmaps` 记下这层映射，`push_material`

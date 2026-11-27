@@ -167,6 +167,48 @@ impl Default for WaterParams {
 /// 缺 VMT 的水面用的折射扰动幅度（Source 的 `$refractamount` 缺省是 0 = 不扰动）。
 pub(crate) const WATER_DEFAULT_REFRACT_AMOUNT: f32 = 0.6;
 
+/// Source `Refract` 材质参数（瀑布 / 河流 / 折射玻璃）。
+#[derive(Debug, Clone)]
+pub struct RefractParams {
+    pub refract_amount: f32,
+    pub refract_tint: [f32; 3],
+    pub blur_amount: f32,
+    pub scale: [f32; 2],
+    pub scroll: [f32; 2],
+    pub envmap_tint: Option<[f32; 3]>,
+}
+
+impl Default for RefractParams {
+    fn default() -> Self {
+        Self {
+            refract_amount: 0.08,
+            refract_tint: [1.0, 1.0, 1.0],
+            blur_amount: 0.0,
+            scale: [1.0, 1.0],
+            scroll: [0.0, 0.0],
+            envmap_tint: None,
+        }
+    }
+}
+
+/// Source `$detail` 微细节纹理参数。
+#[derive(Debug, Clone, Copy)]
+pub struct DetailParams {
+    pub scale: f32,
+    pub blend_factor: f32,
+    pub blend_mode: u8,
+}
+
+impl Default for DetailParams {
+    fn default() -> Self {
+        Self {
+            scale: 4.0,
+            blend_factor: 1.0,
+            blend_mode: 0,
+        }
+    }
+}
+
 /// 单个材质的解析结果。
 ///
 /// 由 `load_material_bsp` 的三条返回路径产出：解析成功、`vmt_parser` 不认该着色器、
@@ -225,7 +267,16 @@ pub struct MaterialData {
     /// 的材质枚举，需要按原始文本的着色器名区分处理，否则会被当成普通不透明材质。
     /// 渲染端据 `extras.vbsp_wireframe` 置 `material.wireframe`
     /// （`src/renderer-shared/shader/lightmap-shader.ts` 的 `copyMaterialRenderState`）。
-    pub wireframe: bool, pub texture_absent: bool, pub basetexture2: Option<TextureData>, // texture_absent：声明了 $basetexture 但 VTF 取不到 ⇒ 缺失观测计入（「本无 basetexture」不计）；basetexture2：WorldVertexTransition 的第二贴图（无则 None）
+    pub wireframe: bool,
+    pub texture_absent: bool,
+    pub basetexture2: Option<TextureData>,
+    pub refract: Option<RefractParams>,
+    pub refract_normal: Option<TextureData>,
+    pub bumpmap: Option<TextureData>,
+    pub detail: Option<DetailParams>,
+    pub detail_texture: Option<TextureData>,
+    /// 1 = `$basealphaenvmapmask`, 2 = `$normalmapalphaenvmapmask`
+    pub envmap_mask: Option<u8>,
 }
 
 impl Default for MaterialData {
@@ -242,7 +293,17 @@ impl Default for MaterialData {
             additive: false,
             texture_scroll: None,
             transform: None,
-            wireframe: false, texture_absent: false, basetexture2: None, envmap_tint: None, water: None,
+            wireframe: false,
+            texture_absent: false,
+            basetexture2: None,
+            envmap_tint: None,
+            water: None,
+            refract: None,
+            refract_normal: None,
+            bumpmap: None,
+            detail: None,
+            detail_texture: None,
+            envmap_mask: None,
         }
     }
 }
@@ -526,7 +587,25 @@ fn parse_texture_scroll(vdf: &str) -> Option<[f32; 2]> {
         })
         .collect();
     let lower = cleaned.join("\n").to_ascii_lowercase();
-    let start = lower.find("\"texturescroll\"")?;
+    // 兼容带引号 `"TextureScroll"` 与不带引号 `TextureScroll`（瀑布/河流 VMT 常见不加引号）
+    let start = lower.find("\"texturescroll\"").or_else(|| {
+        let mut search_from = 0usize;
+        while let Some(pos) = lower[search_from..].find("texturescroll") {
+            let abs = search_from + pos;
+            let prev_ok = abs == 0
+                || !lower.as_bytes()[abs - 1].is_ascii_alphanumeric()
+                    && lower.as_bytes()[abs - 1] != b'_';
+            let after = abs + "texturescroll".len();
+            let next_ok = after >= lower.len()
+                || lower.as_bytes()[after].is_ascii_whitespace()
+                || lower.as_bytes()[after] == b'{';
+            if prev_ok && next_ok {
+                return Some(abs);
+            }
+            search_from = after;
+        }
+        None
+    })?;
     let end = (start + 512).min(lower.len());
     let block = &lower[start..end];
     let rate = parse_proxy_number(block, "texturescrollrate")
@@ -539,16 +618,17 @@ fn parse_texture_scroll(vdf: &str) -> Option<[f32; 2]> {
     Some([rad.cos() * rate, rad.sin() * rate])
 }
 
-/// 在 proxy 文本里读 `"key" "value"` 或 `"key" value` 形式的数值（`key` 必须已小写、不带引号）。
+/// 在 proxy 文本里读 `"key" "value"`、`"key" value` 或 `key value` 形式的数值（`key` 必须已小写、不带引号）。
 ///
-/// **两种写法都要认**：Source 的 VMT 里 proxy 参数既可能加引号（`"texturescrollrate" "0.25"`），
-/// 也可能不加（boreas 的 `tendies_endsmoke.vmt` 就是 `"texturescrollrate"	0.25`）。
+/// 兼容加引号与不加引号写法（例如 `"texturescrollrate" 0.25` 与 `texturescrollrate 1.3`）。
 fn parse_proxy_number(text: &str, key: &str) -> Option<f32> {
     let start = text.find(key)? + key.len();
     let rest = &text[start..];
-    // key 的右引号 → 跳过它 → 值。
-    let key_close = rest.find('"')?;
-    let after = rest[key_close + 1..].trim_start();
+    let after = if let Some(after_quote) = rest.strip_prefix('"') {
+        after_quote.trim_start()
+    } else {
+        rest.trim_start()
+    };
     if let Some(quoted) = after.strip_prefix('"') {
         let close = quoted.find('"')?;
         return quoted[..close].trim().parse::<f32>().ok();
@@ -666,7 +746,9 @@ fn strip_nested_blocks(vdf: &str) -> String {
     let mut out = String::with_capacity(vdf.len());
     let mut i = 0usize;
     let mut depth: i32 = 0;
-    let mut last_was_string = false;
+    let mut last_was_token = false;
+    let mut last_token = String::new();
+    let mut flatten_depths: Vec<i32> = Vec::new();
     while i < bytes.len() {
         let c = bytes[i] as char;
         if c == '"' {
@@ -675,51 +757,96 @@ fn strip_nested_blocks(vdf: &str) -> String {
             while i < bytes.len() && bytes[i] != b'"' {
                 i += 1;
             }
+            let inner = &vdf[start + 1..i.min(bytes.len())];
             i = (i + 1).min(bytes.len());
             out.push_str(&vdf[start..i]);
-            last_was_string = true;
+            last_was_token = true;
+            last_token = inner.trim().to_ascii_lowercase();
             continue;
         }
         if c == '{' {
             depth += 1;
-            // 最外层主体（`"Water" {`，depth 1）保留；再往里且紧跟在名字后面 ⇒ 整个子块丢掉
-            if last_was_string && depth >= 2 {
-                let mut d = 1;
-                i += 1;
-                while i < bytes.len() && d > 0 {
-                    match bytes[i] {
-                        b'{' => d += 1,
-                        b'}' => d -= 1,
-                        _ => {}
-                    }
+            // 最外层主体（`"Water"` / `"patch"` {，depth 1）保留；
+            // `"patch"` 里的 `"insert"` / `"replace"` 子块需要展平保留其内部 `$waterdepth` 等键值，
+            // 其余嵌套子块（`Water_DX80` / `Proxies` …）整段剥掉。
+            if last_was_token && depth >= 2 {
+                if last_token == "insert" || last_token == "replace" {
+                    flatten_depths.push(depth);
+                    out.push(' ');
                     i += 1;
+                } else {
+                    let mut d = 1;
+                    i += 1;
+                    while i < bytes.len() && d > 0 {
+                        match bytes[i] {
+                            b'{' => d += 1,
+                            b'}' => d -= 1,
+                            _ => {}
+                        }
+                        i += 1;
+                    }
+                    depth -= 1;
                 }
-                depth -= 1;
             } else {
                 out.push('{');
                 i += 1;
             }
-            last_was_string = false;
+            last_was_token = false;
+            last_token.clear();
             continue;
         }
         if c == '}' {
+            if flatten_depths.last().copied() == Some(depth) {
+                flatten_depths.pop();
+                depth = (depth - 1).max(0);
+                out.push(' ');
+                last_was_token = false;
+                last_token.clear();
+                i += 1;
+                continue;
+            }
             depth = (depth - 1).max(0);
+            out.push('}');
+            last_was_token = false;
+            last_token.clear();
+            i += 1;
+            continue;
+        }
+        if !c.is_whitespace() {
+            let start = i;
+            while i < bytes.len() {
+                let b = bytes[i];
+                if b.is_ascii_whitespace() || b == b'{' || b == b'}' || b == b'"' {
+                    break;
+                }
+                i += 1;
+            }
+            let word = &vdf[start..i];
+            out.push_str(word);
+            last_was_token = true;
+            last_token = word.to_ascii_lowercase();
+            continue;
         }
         out.push(c);
-        if !c.is_whitespace() {
-            last_was_string = false;
-        }
         i += 1;
     }
     out
 }
 
-/// 从 VMT 文本解析 [`WaterParams`]（先剥掉 `//` 行注释与嵌套子块：Source 的水材质里被注释掉的
-/// `//"$reflecttint"` / `//"$fogcolor"` 很常见，DX8/DX9 子块又覆盖同名参数，两者都会让平扫取错值）。
-pub(crate) fn parse_water_params(vdf: &str) -> WaterParams {
-    let cleaned: String = strip_nested_blocks(
-        &vdf
-            .split('\n')
+fn parse_dollar_bool_flag(vdf: &str, lower: &str, key: &str) -> bool {
+    if let Some(n) = parse_dollar_f32(vdf, lower, key) {
+        return n != 0.0;
+    }
+    if let Some(v) = parse_dollar_value(vdf, lower, key) {
+        let t = v.trim();
+        return !t.is_empty() && t != "0";
+    }
+    false
+}
+
+fn strip_comments_and_nested(vdf: &str) -> (String, String) {
+    let cleaned = strip_nested_blocks(
+        &vdf.split('\n')
             .map(|line| match line.find("//") {
                 Some(i) => &line[..i],
                 None => line,
@@ -728,6 +855,132 @@ pub(crate) fn parse_water_params(vdf: &str) -> WaterParams {
             .join("\n"),
     );
     let lower = cleaned.to_ascii_lowercase();
+    (cleaned, lower)
+}
+
+fn parse_refract_params(vdf: &str) -> (RefractParams, Option<String>) {
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
+    let d = RefractParams::default();
+    let normal_path = parse_dollar_value(&cleaned, &lower, "\"$normalmap\"")
+        .or_else(|| parse_dollar_value(&cleaned, &lower, "\"$dudvmap\""))
+        .map(str::to_string);
+    let scale = parse_dollar_value(&cleaned, &lower, "\"$scale\"")
+        .and_then(parse_vec3)
+        .map(|v| [v[0], v[1]])
+        .unwrap_or(d.scale);
+    let params = RefractParams {
+        refract_amount: parse_dollar_f32(&cleaned, &lower, "\"$refractamount\"")
+            .unwrap_or(d.refract_amount),
+        refract_tint: parse_dollar_color3(&cleaned, &lower, "\"$refracttint\"")
+            .unwrap_or(d.refract_tint),
+        blur_amount: parse_dollar_f32(&cleaned, &lower, "\"$bluramount\"")
+            .unwrap_or(d.blur_amount),
+        scale,
+        scroll: parse_texture_scroll(vdf).unwrap_or(d.scroll),
+        envmap_tint: parse_dollar_envmap(&cleaned, [1.0, 1.0, 1.0]),
+    };
+    (params, normal_path)
+}
+
+fn load_refract_material(
+    name: &str,
+    vmt_path: String,
+    vdf: &str,
+    bsp: &Bsp,
+    options: &ConvertOptions,
+) -> MaterialData {
+    let (params, normal_path) = parse_refract_params(vdf);
+    let refract_normal = normal_path.and_then(|np| {
+        let tex_name = format!("{}#refract", np);
+        match load_texture_payload_bsp(&np, bsp, options) {
+            Ok(payload) => Some(TextureData {
+                name: tex_name,
+                payload,
+            }),
+            Err(_) => fallback_texture_png(&options.missing_fallback, &[np.as_str(), name], 8)
+                .and_then(|png| image::load_from_memory(&png).ok())
+                .map(|image| TextureData::from_image(tex_name, image)),
+        }
+    });
+    let (_, lower) = strip_comments_and_nested(vdf);
+    let no_cull = parse_dollar_bool_flag(vdf, &lower, "\"$nocull\"");
+    MaterialData {
+        name: name.to_string(),
+        path: vmt_path,
+        color: [255, 255, 255, 255],
+        translucent: true,
+        no_cull,
+        envmap_tint: params.envmap_tint,
+        refract: Some(params),
+        refract_normal,
+        ..MaterialData::default()
+    }
+}
+
+fn load_bsp_bumpmap(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option<TextureData> {
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
+    let bump = parse_dollar_value(&cleaned, &lower, "\"$bumpmap\"")?;
+    let tex_name = format!("{}#bump", bump);
+    load_texture_payload_bsp(bump, bsp, options)
+        .ok()
+        .map(|payload| TextureData {
+            name: tex_name,
+            payload,
+        })
+}
+
+fn load_bsp_detail(
+    bsp: &Bsp,
+    options: &ConvertOptions,
+    vdf: &str,
+) -> (Option<DetailParams>, Option<TextureData>) {
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
+    let Some(detail_path) = parse_dollar_value(&cleaned, &lower, "\"$detail\"") else {
+        return (None, None);
+    };
+    let tex_name = format!("{}#detail", detail_path);
+    let tex = match load_texture_payload_bsp(detail_path, bsp, options) {
+        Ok(payload) => Some(TextureData {
+            name: tex_name,
+            payload,
+        }),
+        Err(_) => fallback_texture_png(&options.missing_fallback, &[detail_path], 8)
+            .and_then(|png| image::load_from_memory(&png).ok())
+            .map(|image| TextureData::from_image(tex_name, image)),
+    };
+    if tex.is_none() {
+        return (None, None);
+    }
+    let d = DetailParams::default();
+    let params = DetailParams {
+        scale: parse_dollar_f32(&cleaned, &lower, "\"$detailscale\"")
+            .filter(|v| *v > 0.0)
+            .unwrap_or(d.scale),
+        blend_factor: parse_dollar_f32(&cleaned, &lower, "\"$detailblendfactor\"")
+            .map(|v| v.clamp(0.0, 2.0))
+            .unwrap_or(d.blend_factor),
+        blend_mode: parse_dollar_f32(&cleaned, &lower, "\"$detailblendmode\"")
+            .map(|v| v.max(0.0).round() as u8)
+            .unwrap_or(d.blend_mode),
+    };
+    (Some(params), tex)
+}
+
+fn parse_envmap_mask(vdf: &str) -> Option<u8> {
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
+    if parse_dollar_bool_flag(&cleaned, &lower, "\"$normalmapalphaenvmapmask\"") {
+        Some(2)
+    } else if parse_dollar_bool_flag(&cleaned, &lower, "\"$basealphaenvmapmask\"") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// 从 VMT 文本解析 [`WaterParams`]（先剥掉 `//` 行注释与嵌套子块：Source 的水材质里被注释掉的
+/// `//"$reflecttint"` / `//"$fogcolor"` 很常见，DX8/DX9 子块又覆盖同名参数，两者都会让平扫取错值）。
+pub(crate) fn parse_water_params(vdf: &str) -> WaterParams {
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
     let d = WaterParams::default();
     WaterParams {
         // `srgb?$fogcolor` 优先：源在 sRGB 模式下走这个分支（`water01.vmt` 里
@@ -1028,6 +1281,12 @@ pub(crate) fn load_material_bsp(
     let material = match vmt_parser::from_str(&vdf) {
         Ok(material) => material,
         Err(e) => {
+            if parse_shader_name(&vdf)
+                .map(|s| s.eq_ignore_ascii_case("refract"))
+                .unwrap_or(false)
+            {
+                return Ok(load_refract_material(name, vmt_path, &vdf, bsp, options));
+            }
             // 处理不支持的材质类型
             println!("Unsupported material type: {:?}", e);
             return Ok(MaterialData {
@@ -1109,42 +1368,25 @@ pub(crate) fn load_material_bsp(
         Some(texture) => texture,
         None => {
             let water = matches!(material, vmt_parser::material::Material::Water(_)); // Water 无 $basetexture ⇒ 上游口径的半透明水色
-            // `Refract`（河流 / 瀑布 / 冰面折射）：Source 里这类材质**折射背景**，是"看得穿"的表面。
-            // 它们的 VMT 只有 `$normalmap` / `$refractamount`，既没有 `$basetexture` 也没有
-            // `$translucent`（`waterfallsoft…` 有，但 `vmt_parser 0.2.1` 的 Refract 不解析它）
-            // ⇒ 落到这里时按**半透明**处理，否则整面画成不透明白板（实测 surf_666 的
-            // `watersource/river/river_clear` 15 面 + `watersource/waterfall/waterfallsoft_1024_nrm_clear` 21 面）。
-            let refract = matches!(material, vmt_parser::material::Material::Refract(_));
-            // `Refract` 没有 `$basetexture`，但水面纹理在默认纹理包里按**材质名**存了一份
-            // （`build-textures-mtz.mjs` 把 `watersource/river/river.vtf` 编成
-            // `materials/watersource/river/river_clear`）。取得到就用它当基色贴图，
-            // 取不到才退回占位 alpha —— 否则河流/瀑布整面都是「白 + 0.2」的灰板。
-            let refract_texture = if refract {
-                fallback_texture_png(&options.missing_fallback, &[name], 8)
-                    .and_then(|png| image::load_from_memory(&png).ok())
-                    .map(|image| TextureData::from_image(name.to_string(), image))
-            } else {
-                None
-            };
-            let mut color = if water {
+            let refract = matches!(material, vmt_parser::material::Material::Refract(_))
+                || parse_shader_name(&vdf)
+                    .map(|s| s.eq_ignore_ascii_case("refract"))
+                    .unwrap_or(false);
+            if refract {
+                let mut mat = load_refract_material(name, vmt_path, &vdf, bsp, options);
+                mat.no_cull = mat.no_cull || material.no_cull();
+                return Ok(mat);
+            }
+            let color = if water {
                 WATER_COLOR
             } else {
                 parse_dollar_color(&vdf).unwrap_or([255, 255, 255, 255])
             };
-            // 折射面没有任何 alpha 来源（没有 `$alpha`）⇒ 有贴图时留一点透明，没贴图时用占位 alpha
-            // （与 `$translucent` 无 alpha 来源同策：BLEND+alpha=1 等于不透明）。
-            if refract && color[3] == 255 {
-                color[3] = if refract_texture.is_some() {
-                    REFRACT_TEXTURED_ALPHA
-                } else {
-                    TRANSLUCENT_PLACEHOLDER_ALPHA
-                };
-            }
             return Ok(MaterialData {
                 name: name.to_string(), path: vmt_path,
                 color,
-                texture: refract_texture,
-                translucent: water || refract,
+                texture: None,
+                translucent: water,
                 // 水面的 tint 缺省用 `WATER_DEFAULT_ENVMAP_TINT`（Source 的 `$reflectamount` 量级），
                 // 其余材质保持 `$envmaptint` 缺省 `[1,1,1]`。
                 envmap_tint: parse_dollar_envmap(
@@ -1215,7 +1457,11 @@ pub(crate) fn load_material_bsp(
     let transform = material
         .base_texture_transform()
         .filter(|transform| **transform != vmt_parser::TextureTransform::default())
-        .cloned(); let second_texture = load_second_texture(bsp, options, &vdf);
+        .cloned();
+    let second_texture = load_second_texture(bsp, options, &vdf);
+    let bumpmap = load_bsp_bumpmap(bsp, options, &vdf);
+    let (detail, detail_texture) = load_bsp_detail(bsp, options, &vdf);
+    let envmap_mask = parse_envmap_mask(&vdf);
 
     // 基色 alpha 通道的取值优先级：
     //   ① VMT 声明了 `$alpha < 1` ⇒ 直接用解析值（这是唯一"活"的数值来源，与有无贴图无关）；
@@ -1236,7 +1482,9 @@ pub(crate) fn load_material_bsp(
         color: [255, 255, 255, alpha_u8],
         name: name.to_string(),
         path: vmt_path,
-        texture_absent: material.base_texture().is_some() && texture_data.is_none(), texture: texture_data, basetexture2: second_texture,
+        texture_absent: material.base_texture().is_some() && texture_data.is_none(),
+        texture: texture_data,
+        basetexture2: second_texture,
         alpha_test,
         translucent: translucent | glass,
         no_cull: material.no_cull(),
@@ -1250,6 +1498,12 @@ pub(crate) fn load_material_bsp(
         wireframe: false,
         // 有 `$basetexture` 的材质不是水面（`Water` 着色器走上面的无 basetexture 分支）。
         water: None,
+        refract: None,
+        refract_normal: None,
+        bumpmap,
+        detail,
+        detail_texture,
+        envmap_mask,
     })
 }
 
@@ -1461,4 +1715,66 @@ fn decode_vtf_by_texture_utils<E: std::fmt::Debug>(
     vtf.highres_image
         .decode(0)
         .map_err(|e| Error::Other(format!("两条 VTF 解码路径均失败（本仓解码: {:?}）", e)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_refract_params, parse_texture_scroll, parse_water_params};
+
+    #[test]
+    fn patch_insert_preserves_waterdepth_while_stripping_dx80() {
+        let vmt = r#"
+"patch"
+{
+    "include" "materials/dev/dev_water2.vmt"
+    "insert"
+    {
+        "$waterdepth" "192"
+    }
+}
+"Water"
+{
+    Water_DX80
+    {
+        "$reflectamount" "2.5"
+    }
+    "$fogcolor" "{22 20 10}"
+    "$reflectamount" ".75"
+}
+"#;
+        let w = parse_water_params(vmt);
+        assert_eq!(w.water_depth, Some(192.0));
+        assert!((w.reflect_amount - 0.75).abs() < 1e-4);
+        assert!((w.fog_color[0] - 22.0 / 255.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_unquoted_and_quoted_texture_scroll() {
+        let unquoted = r#"
+"Refract"
+{
+    "$normalmap" "Watersource/waterfall/WaterfallSOFT_1024_NRM_CLEAR"
+    "$refractamount" ".085"
+    "$bluramount" "1"
+    Proxies
+    {
+        TextureScroll
+        {
+            texturescrollvar $bumpTransform
+            texturescrollrate 1.3
+            texturescrollangle 270.00
+        }
+    }
+}
+"#;
+        let scroll = parse_texture_scroll(unquoted).expect("scroll");
+        assert!(scroll[0].abs() < 1e-4);
+        assert!((scroll[1] + 1.3).abs() < 1e-4);
+
+        let (refract, norm) = parse_refract_params(unquoted);
+        assert_eq!(norm.as_deref(), Some("Watersource/waterfall/WaterfallSOFT_1024_NRM_CLEAR"));
+        assert!((refract.refract_amount - 0.085).abs() < 1e-4);
+        assert!((refract.blur_amount - 1.0).abs() < 1e-4);
+        assert!((refract.scroll[1] + 1.3).abs() < 1e-4);
+    }
 }
