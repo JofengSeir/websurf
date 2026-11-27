@@ -34,6 +34,8 @@ export interface RenderFrameContext {
   lastFrameDtMs: number;
   /** 预热逃生舱：本帧只跑指定的一趟水面整场景 RT。运行期 undefined。 */
   waterForcePass?: 'refr' | 'mirror';
+  /** 跨通道错峰令牌：本帧已执行过重型离屏渲染或大规模索引重建，后续可选通道顺延 1 帧。 */
+  heavyPassUsed: boolean;
   /** 水面材质的注入标志（材质对象级，见文件头「边界」）。 */
   waterInject: boolean;
   /** 输出是否走 gamma 2.2 编码（载入前决定，见文件头「边界」）。 */
@@ -42,7 +44,7 @@ export interface RenderFrameContext {
 
 /** 新上下文：预算 0、dt 未知、无强制 pass。 */
 export function createRenderFrameContext(): RenderFrameContext {
-  return { budgetLevel: 0, lastFrameDtMs: 0, waterInject: false, outputGamma22: true };
+  return { budgetLevel: 0, lastFrameDtMs: 0, heavyPassUsed: false, waterInject: false, outputGamma22: true };
 }
 
 /** 预算等级归一化：非有限数 → 0；否则向下取整并夹 0..2（与原 `water.ts` 内联逻辑一致）。 */

@@ -830,18 +830,18 @@ export function mergeStatsOf(root: THREE.Object3D | null | undefined): MergeStat
  * （非 null，不重算就会被当成有效值）⇒ 剔除按错误位置判定、眼前的块被误剔。顶点已烘焙到世界
  * 空间，重算才是对的。只影响剔除判定，不改几何与包围盒。game 与 viewer 共用。
  */
-export function padBoundingSpheres(root: THREE.Object3D): void {
+export function padBoundingSpheres(root: THREE.Object3D, pad = FRUSTUM_PAD): void {
   for (const child of root.children) {
     if ((child as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) {
       const inst = child as THREE.InstancedMesh;
       if (!inst.boundingSphere) inst.computeBoundingSphere();
-      if (inst.boundingSphere) inst.boundingSphere.radius *= FRUSTUM_PAD;
+      if (inst.boundingSphere) inst.boundingSphere.radius *= pad;
       continue;
     }
     const g = (child as THREE.Mesh).geometry;
     if (!g) continue;
     g.computeBoundingSphere();
-    (g.boundingSphere as THREE.Sphere).radius *= FRUSTUM_PAD;
+    (g.boundingSphere as THREE.Sphere).radius *= pad;
   }
 }
 

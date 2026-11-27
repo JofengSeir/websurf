@@ -130,7 +130,8 @@ const { AuthorityCalibrator } = await loadTsBundle('src/ts-shared/phys/authority
 // 近平面控制器：验证纯转视角不触发球距离重扫、ratio=0 命中短路。
 const { NearPlaneController } = await loadTsBundle('src/renderer-shared/camera/near-plane.ts', 'near-plane');
 // P0/P1 优化回归：BloomPostFx 复用帧跳过模糊 + VisibilityController 静态包围缓存 + 水面斜裁剪 + 透明排序。
-const { BloomPostFx } = await loadTsBundle('src/renderer-shared/environment/post-fx.ts', 'post-fx');
+const { BloomPostFx, buildDepthProxy } = await loadTsBundle('src/renderer-shared/environment/post-fx.ts', 'post-fx');
+const { createRenderFrameContext } = await loadTsBundle('src/renderer-shared/scene/render-context.ts', 'render-context');
 const { VisibilityController } = await loadTsBundle('src/renderer-shared/scene/visibility-controller.ts', 'visibility-controller');
 const { applyObliqueWaterClip } = await loadTsBundle('src/renderer-shared/shader/water/planar-reflect.ts', 'planar-reflect');
 const { TransparentSorter } = await loadTsBundle('src/renderer-shared/scene/transparent-sorter.ts', 'transparent-sorter');
@@ -1264,6 +1265,96 @@ test('BloomPostFx 复用帧跳过 6 趟冗余模糊，无可见光效时零开�
   fx.overlay();
   assert.equal(renderCalls.length, 9, `改尺寸后应完整重画并模糊（2+7=9 趟），实际 ${renderCalls.length}`);
   fx.dispose();
+});
+
+test('跨通道错峰令牌与 Bloom 空间分块深度代理视锥/距离剔除', () => {
+  resetWaterShaders();
+  const scene = new THREE.Scene();
+  const waterMat = new THREE.MeshBasicMaterial({ name: 'water_0' });
+  waterMat.userData.vbsp_water = { fog: [0.1, 0.2, 0.3], aboveWater: true };
+  const waterMesh = new THREE.Mesh(new THREE.BoxGeometry(200, 2, 200), waterMat);
+  waterMesh.position.set(0, 0, -200);
+  waterMesh.updateMatrixWorld(true);
+  scene.add(waterMesh);
+  applyWaterShaders(scene);
+
+  const glowMesh = new THREE.Mesh(
+    new THREE.BoxGeometry(2, 2, 2),
+    new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending }),
+  );
+  glowMesh.position.set(0, 0, -100);
+  glowMesh.updateMatrixWorld(true);
+  scene.add(glowMesh);
+
+  // 造一个 >16384 三角的多块场景测试 4x2x4 空间分块深度代理
+  const bigGeo = new THREE.BoxGeometry(10, 10, 10, 28, 28, 28);
+  const cellNear = new THREE.Mesh(bigGeo, new THREE.MeshBasicMaterial());
+  cellNear.position.set(0, 0, -50); // 位于相机与光效之间（应保留）
+  const cellBehind = new THREE.Mesh(bigGeo.clone(), new THREE.MeshBasicMaterial());
+  cellBehind.position.set(0, 0, 500); // 相机背后（应被视锥剔除）
+  const cellFar = new THREE.Mesh(bigGeo.clone(), new THREE.MeshBasicMaterial());
+  cellFar.position.set(0, 0, -900); // 远超可见光效距离（应被距离剔除）
+  const worldRoot = new THREE.Group();
+  worldRoot.add(cellNear, cellBehind, cellFar);
+  worldRoot.updateMatrixWorld(true);
+  const proxy = buildDepthProxy(worldRoot);
+  assert.ok(proxy && proxy.cells > 1, `大场景应拆成多个空间深度代理块，实际 cells=${proxy?.cells}`);
+
+  const renderCalls = [];
+  const mockRenderer = {
+    capabilities: { isWebGL2: true },
+    autoClear: true,
+    getDrawingBufferSize: (v) => v.set(800, 600),
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    getClearColor: (c) => c.set(0x000000),
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
+    render: (s) => { renderCalls.push(s); },
+  };
+  const cam = new THREE.PerspectiveCamera(75, 4 / 3, 1, 2000);
+  cam.position.set(0, 50, 50);
+  cam.lookAt(0, 0, -100);
+  cam.updateMatrixWorld(true);
+
+  const fx = new BloomPostFx(mockRenderer);
+  const frameCtx = createRenderFrameContext();
+  fx.setFrameContext(frameCtx);
+  fx.setDepthProxy(proxy.mesh);
+  fx.ensureSize();
+
+  // 第 1 帧先让 Bloom 完成首帧建缓冲（hasRenderedGlow=true），之后模拟水面占用 heavyPassUsed
+  fx.renderGlow(scene, cam, [glowMesh]);
+  fx.overlay();
+  const depthStats = globalThis.__vbspBloomDepthDrawn;
+  assert.ok(depthStats && depthStats.drawnCells < depthStats.totalCells, `部分深度块应被剔除: ${JSON.stringify(depthStats)}`);
+  assert.ok(depthStats.drawnCells >= 1, '相机与光效之间的遮挡块必须保留');
+
+  // 推进到下一次 cadence 窗口（cadence=2 ⇒ 奇数帧跳过，第 2 次偶帧才想重画）
+  frameCtx.heavyPassUsed = false;
+  fx.renderGlow(scene, cam, [glowMesh]); // tick=1，跳过
+  fx.overlay();
+
+  // 现在水面在本帧执行并置位 heavyPassUsed=true：Bloom 第 2 次重画窗口应顺延 1 帧
+  frameCtx.heavyPassUsed = false;
+  cam.position.x = 12;
+  cam.updateMatrixWorld(true);
+  renderWaterFramePasses(mockRenderer, scene, cam, frameCtx);
+  assert.equal(frameCtx.heavyPassUsed, true, '水面执行 RT pass 后应置位 heavyPassUsed');
+  renderCalls.length = 0;
+  fx.renderGlow(scene, cam, [glowMesh]);
+  assert.equal(renderCalls.length, 0, '同帧 heavyPassUsed=true 时 Bloom 应顺延 1 帧');
+  fx.overlay();
+  assert.equal(renderCalls.length, 1, '顺延帧 overlay 仍应叠加 1 趟');
+
+  // 下一帧 heavyPassUsed=false 时立即补画
+  frameCtx.heavyPassUsed = false;
+  renderCalls.length = 0;
+  fx.renderGlow(scene, cam, [glowMesh]);
+  assert.equal(renderCalls.length, 2, '次帧 heavyPassUsed=false 时 Bloom 应立即补画');
+  fx.dispose();
+  resetWaterShaders();
 });
 
 test('VisibilityController 静态块缓存世界包围盒且动态位移后立即刷新', () => {

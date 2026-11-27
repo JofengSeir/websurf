@@ -274,19 +274,22 @@ export class BloomPostFx {
   private readonly prevMask = new THREE.Layers();
   /** 深度代理专用场景（只放那张合并网格，预渲一趟 1 次 draw）。 */
   private readonly prepassScene = new THREE.Scene();
-  /** 静态深度代理；有它就代替「整场景 overrideMaterial 预渲」。 */
-  private depthProxyMesh: THREE.Mesh | null = null;
+  /** 静态深度代理（单网格或空间分块组）；有它就代替「整场景 overrideMaterial 预渲」。 */
+  private depthProxyRoot: THREE.Object3D | null = null;
+  private depthProxyCells: Array<{ mesh: THREE.Mesh; box: THREE.Box3; tris: number }> = [];
   /**
    * 光效层（含深度预渲）隔帧渲染：偶数帧重画，奇数帧复用上一帧的缓冲。
    *
    * 光晕是低频信号，160Hz 更新已经看不出差别；但这条链在视距 18000 时是 bloom 的主要
-   * 开销（深度代理 1 draw + 光效层 80~140 draw + CPU 提交 ~0.7ms）。隔帧后平均省一半，
+   * 开销（深度代理 + 光效层 80~140 draw + CPU 提交 ~0.7ms）。隔帧后平均省一半，
    * 观感差异只在快速移动时的一帧延迟（`.tmp` 下同机位 A/B 截图逐像素一致）。
    *
    * 帧预算控制器（task-33 C1）升到 1 级时改为每 4 帧一次（见 `renderGlow` 注释），A/B
    * 开关 `__vbspBloomBudgetCadence=false`。
    */
   private glowTick = 0;
+  private hasRenderedGlow = false;
+  private deferStreak = 0;
   /** 仅在 `renderGlow` 真正重画或 RT 尺寸变化后才重跑 bright + 4 趟模糊，复用帧直出 `blurScene`。 */
   private blurDirty = true;
   private readonly _sizeBuf = new THREE.Vector2();
@@ -404,6 +407,8 @@ export class BloomPostFx {
     this.appliedGlowDiv = glowDiv;
     this.blurDirty = true;
     this.glowTick = 0;
+    this.hasRenderedGlow = false;
+    this.deferStreak = 0;
     // 光晕是低频信号，默认用半个分辨率（远处一层再降一半，两级模糊叠加）。
     // 终点机位实测双槽帧是 **GPU 填充**瓶颈（136 draw 的光效层 + 深度代理），降分辨率
     // 直接省填充；模糊半径按分辨率缩放，保持屏幕空间光晕范围不变（见 `blur()`）。
@@ -416,12 +421,21 @@ export class BloomPostFx {
   }
 
   /**
-   * 快速判定当前视野内是否存在至少一个真正可见且未被裁剪的加色光效 mesh。
-   * 全部隐藏 / drawRange=0 / 在视锥外时，整条光晕链（深度预渲 + 光效层 + 模糊 + 叠加）直接零成本跳过。
+   * 快速判定当前视野内是否存在至少一个真正可见且未被裁剪的加色光效 mesh，
+   * 并返回可见光效到相机的最大距离（无可见光效返回 `-1`；有不裁剪/无包围球光效返回 `Infinity`）。
+   * 顺带刷新 `this._glowFrustum` 供后续深度代理分块剔除复用。
    */
-  private hasVisibleGlow(camera: THREE.Camera, glowMeshes: readonly THREE.Object3D[]): boolean {
-    if (glowMeshes.length === 0) return false;
+  private visibleGlowMaxDist(camera: THREE.Camera, glowMeshes: readonly THREE.Object3D[]): number {
+    if (glowMeshes.length === 0) return -1;
     let frustumReady = false;
+    const ensureFrustum = (): void => {
+      if (frustumReady) return;
+      this._glowProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      this._glowFrustum.setFromProjectionMatrix(this._glowProjScreen);
+      frustumReady = true;
+    };
+    let maxDist = -1;
+    const camPos = camera.position;
     for (let i = 0; i < glowMeshes.length; i++) {
       const obj = glowMeshes[i];
       let cur: THREE.Object3D | null = obj;
@@ -436,18 +450,18 @@ export class BloomPostFx {
         if (!geom.boundingSphere && geom.getAttribute('position')) geom.computeBoundingSphere();
         const bs = geom.boundingSphere;
         if (bs) {
-          if (!frustumReady) {
-            this._glowProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-            this._glowFrustum.setFromProjectionMatrix(this._glowProjScreen);
-            frustumReady = true;
-          }
+          ensureFrustum();
           this._glowSphere.copy(bs).applyMatrix4(obj.matrixWorld);
           if (!this._glowFrustum.intersectsSphere(this._glowSphere)) continue;
+          const d = camPos.distanceTo(this._glowSphere.center) + this._glowSphere.radius;
+          if (d > maxDist) maxDist = d;
+          continue;
         }
       }
-      return true;
+      ensureFrustum();
+      maxDist = Number.POSITIVE_INFINITY;
     }
-    return false;
+    return maxDist;
   }
 
   /**
@@ -459,7 +473,10 @@ export class BloomPostFx {
    */
   renderGlow(scene: THREE.Scene, camera: THREE.Camera, glowMeshes?: readonly THREE.Object3D[]): void {
     if (!this.enabled) return;
-    if (glowMeshes !== undefined && !this.hasVisibleGlow(camera, glowMeshes)) {
+    const maxGlowDist = glowMeshes !== undefined
+      ? this.visibleGlowMaxDist(camera, glowMeshes)
+      : Number.POSITIVE_INFINITY;
+    if (maxGlowDist < 0) {
       this.skipBloomThisFrame = true;
       this.emptyGlowStreak += 1;
       const statsHost = globalThis as { __vbspBloomBlurStats?: { blurRuns: number; overlayRuns: number; emptySkips: number } };
@@ -471,6 +488,8 @@ export class BloomPostFx {
       this.emptyGlowStreak = 0;
       this.glowTick = 0;
       this.blurDirty = true;
+      this.hasRenderedGlow = false;
+      this.deferStreak = 0;
     }
     // Tier2「优化处理」（2026-11-19）：帧预算紧张时整条光晕链让路。判定必须在最前面——
     // 省掉的是本帧的深度预渲 + 光效层提交 + 下帧 `overlay()` 的 bright/blur/overlay 三趟。
@@ -513,7 +532,24 @@ export class BloomPostFx {
       ? 2
       : budgetLevel(this.frameCtx) >= 1 ? 4 : 2;
     const cadence = Math.max(1, Math.round(envPositiveNumber('__vbspBloomCadence', budgetCadence)));
+    const wantRedraw = this.glowTick % cadence === 0;
+    const budgetEnabled = !envDisabled('__vbspBudgetOn');
+    const forcedEveryFrame = envPositiveNumber('__vbspBloomCadence', 0) === 1;
+    if (
+      wantRedraw &&
+      budgetEnabled &&
+      !forcedEveryFrame &&
+      this.hasRenderedGlow &&
+      this.frameCtx?.heavyPassUsed === true &&
+      this.deferStreak < 2
+    ) {
+      this.deferStreak += 1;
+      return;
+    }
     if (this.glowTick++ % cadence !== 0) return;
+    this.deferStreak = 0;
+    this.hasRenderedGlow = true;
+    if (this.frameCtx) this.frameCtx.heavyPassUsed = true;
     const skipDepth = envFlag('__vbspBloomSkipDepth');
     const background = scene.background;
     const fog = scene.fog;
@@ -523,15 +559,41 @@ export class BloomPostFx {
 
     // ① 深度预渲：先把实体深度写进光效缓冲，后面的光效层才能被墙正确遮挡。
     //    有两套实现：
-    //    - 有静态深度代理（`setDepthProxy`，正常载图后都有）：只用 1 次 draw 画代理，
-    //      深度内容与「整场景预渲」一致，但省掉 400+ 次 draw；
+    //    - 有静态深度代理（`setDepthProxy`，正常载图后都有）：按视锥与最远可见光效距离剔除后绘制分块代理；
     //    - 没代理（例如别处单独用本类）：退回旧路径，整场景 overrideMaterial 画一遍。
     camera.layers.mask = 0xffffffff;
     this.renderer.setRenderTarget(this.glowTarget);
     this.renderer.autoClear = true;
     // 跳过深度预渲时必须保留上一帧深度：相机静止时深度内容仍然有效。
     this.renderer.clear(true, !skipDepth, false);
-    if (!skipDepth && this.depthProxyMesh) {
+    if (!skipDepth && this.depthProxyRoot) {
+      if (glowMeshes === undefined) {
+        this._glowProjScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+        this._glowFrustum.setFromProjectionMatrix(this._glowProjScreen);
+      }
+      const maxDist = maxGlowDist + 64;
+      const camPos = camera.position;
+      let drawnCells = 0;
+      let drawnTris = 0;
+      let totalTris = 0;
+      for (let i = 0; i < this.depthProxyCells.length; i++) {
+        const cell = this.depthProxyCells[i];
+        totalTris += cell.tris;
+        const vis =
+          this._glowFrustum.intersectsBox(cell.box) &&
+          (!Number.isFinite(maxDist) || cell.box.distanceToPoint(camPos) <= maxDist);
+        cell.mesh.visible = vis;
+        if (vis) {
+          drawnCells++;
+          drawnTris += cell.tris;
+        }
+      }
+      (globalScope as { __vbspBloomDepthDrawn?: unknown }).__vbspBloomDepthDrawn = {
+        drawnCells,
+        totalCells: this.depthProxyCells.length,
+        drawnTris,
+        totalTris,
+      };
       this.renderer.render(this.prepassScene, camera);
     } else if (skipDepth) {
       // 测量路径：跳过整张地图的深度预渲，光效层直接吃上一帧留下的深度。
@@ -616,18 +678,40 @@ export class BloomPostFx {
 
   /**
    * 设置/替换静态深度代理（建图后调一次；换图时再传新的，`null` 表示退回整场景预渲）。
-   * 代理网格会被放进内部专用场景，**不要**再挂到主场景里，否则会被正式渲染一遍。
+   * 代理对象会被放进内部专用场景，**不要**再挂到主场景里，否则会被正式渲染一遍。
    */
-  setDepthProxy(mesh: THREE.Mesh | null): void {
-    if (this.depthProxyMesh === mesh) return;
-    if (this.depthProxyMesh) {
-      this.prepassScene.remove(this.depthProxyMesh);
-      this.depthProxyMesh.geometry.dispose();
-      const material = this.depthProxyMesh.material as THREE.Material;
-      material.dispose();
+  setDepthProxy(obj: THREE.Object3D | null): void {
+    if (this.depthProxyRoot === obj) return;
+    if (this.depthProxyRoot) {
+      this.prepassScene.remove(this.depthProxyRoot);
+      const mats = new Set<THREE.Material>();
+      this.depthProxyRoot.traverse((child) => {
+        const m = child as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.geometry?.dispose();
+        const list = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of list) if (mat) mats.add(mat);
+      });
+      for (const mat of mats) mat.dispose();
     }
-    this.depthProxyMesh = mesh;
-    if (mesh) this.prepassScene.add(mesh);
+    this.depthProxyCells = [];
+    this.depthProxyRoot = obj;
+    if (obj) {
+      obj.updateMatrixWorld(true);
+      obj.traverse((child) => {
+        const m = child as THREE.Mesh;
+        if (!m.isMesh || !m.geometry) return;
+        const geom = m.geometry as THREE.BufferGeometry;
+        const pos = geom.getAttribute('position');
+        if (!pos) return;
+        if (!geom.boundingBox) geom.computeBoundingBox();
+        if (!geom.boundingBox) return;
+        const box = geom.boundingBox.clone().applyMatrix4(m.matrixWorld);
+        const tris = Math.floor((geom.index ? geom.index.count : pos.count) / 3);
+        this.depthProxyCells.push({ mesh: m, box, tris });
+      });
+      this.prepassScene.add(obj);
+    }
   }
 
   dispose(): void {
@@ -683,16 +767,19 @@ export function markGlowMeshes(root: THREE.Object3D, out?: THREE.Object3D[]): nu
  * 代理按「所有块都画」处理——PVS 剔掉的块本来就藏在实体后面，用它们挡光效与真实
  * 遮挡等价，不会出现「隔墙看到光」。
  */
-export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Mesh; vertices: number; triangles: number } | null {
+export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; vertices: number; triangles: number; cells: number } | null {
   root.updateWorldMatrix(true, true);
   interface DepthPart {
     geometry: THREE.BufferGeometry;
     matrix: THREE.Matrix4;
-    base: number;
   }
   const parts: DepthPart[] = [];
   let vertexCount = 0;
   let indexCount = 0;
+  let totalTris = 0;
+  let minX = Infinity, minY = Infinity, minZ = Infinity;
+  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+  const partBox = new THREE.Box3();
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
@@ -702,37 +789,25 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Mesh; verti
     const geometry = mesh.geometry as THREE.BufferGeometry;
     const position = geometry.getAttribute('position');
     if (!position || position.count === 0) return;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    if (geometry.boundingBox) {
+      partBox.copy(geometry.boundingBox).applyMatrix4(mesh.matrixWorld);
+      if (partBox.min.x < minX) minX = partBox.min.x;
+      if (partBox.min.y < minY) minY = partBox.min.y;
+      if (partBox.min.z < minZ) minZ = partBox.min.z;
+      if (partBox.max.x > maxX) maxX = partBox.max.x;
+      if (partBox.max.y > maxY) maxY = partBox.max.y;
+      if (partBox.max.z > maxZ) maxZ = partBox.max.z;
+    }
     const index = geometry.getIndex();
-    parts.push({ geometry, matrix: mesh.matrixWorld.clone(), base: vertexCount });
+    const count = index ? index.count : position.count;
+    parts.push({ geometry, matrix: mesh.matrixWorld.clone() });
     vertexCount += position.count;
-    indexCount += index ? index.count : position.count;
+    indexCount += count;
+    totalTris += Math.floor(count / 3);
   });
-  if (vertexCount === 0 || indexCount === 0) return null;
-  const positions = new Float32Array(vertexCount * 3);
-  const indices = new Uint32Array(indexCount);
-  const v = new THREE.Vector3();
-  let vOff = 0;
-  let iOff = 0;
-  for (const part of parts) {
-    const position = part.geometry.getAttribute('position') as THREE.BufferAttribute;
-    const matrix = part.matrix;
-    for (let i = 0; i < position.count; i++) {
-      v.fromBufferAttribute(position, i).applyMatrix4(matrix);
-      positions[vOff++] = v.x;
-      positions[vOff++] = v.y;
-      positions[vOff++] = v.z;
-    }
-    const index = part.geometry.getIndex();
-    if (index) {
-      for (let i = 0; i < index.count; i++) indices[iOff++] = part.base + index.getX(i);
-    } else {
-      for (let i = 0; i < position.count; i++) indices[iOff++] = part.base + i;
-    }
-  }
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.setIndex(new THREE.BufferAttribute(indices, 1));
-  geometry.computeBoundingSphere();
+  if (vertexCount === 0 || indexCount === 0 || totalTris === 0) return null;
+
   const material = new THREE.MeshBasicMaterial({
     colorWrite: false,
     depthWrite: true,
@@ -740,10 +815,124 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Mesh; verti
     blending: THREE.NoBlending,
     fog: false,
   });
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.matrixAutoUpdate = false;
-  // 深度要覆盖整张地图，不能跟着视锥剔除，否则远处块不在深度里、光效会透出来。
-  mesh.frustumCulled = false;
-  mesh.name = 'glow-depth-proxy';
-  return { mesh, vertices: vertexCount, triangles: indexCount / 3 };
+  const v = new THREE.Vector3();
+
+  // 小场景（≤16k 三角）保持单网格即可；大场景拆成 4×2×4 空间块，按视锥与光效距离剔除。
+  if (totalTris <= 16384) {
+    const positions = new Float32Array(vertexCount * 3);
+    const indices = new Uint32Array(indexCount);
+    let vOff = 0;
+    let iOff = 0;
+    let base = 0;
+    for (const part of parts) {
+      const position = part.geometry.getAttribute('position') as THREE.BufferAttribute;
+      const matrix = part.matrix;
+      for (let i = 0; i < position.count; i++) {
+        v.fromBufferAttribute(position, i).applyMatrix4(matrix);
+        positions[vOff++] = v.x;
+        positions[vOff++] = v.y;
+        positions[vOff++] = v.z;
+      }
+      const index = part.geometry.getIndex();
+      if (index) {
+        for (let i = 0; i < index.count; i++) indices[iOff++] = base + index.getX(i);
+      } else {
+        for (let i = 0; i < position.count; i++) indices[iOff++] = base + i;
+      }
+      base += position.count;
+    }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.setIndex(new THREE.BufferAttribute(indices, 1));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = true;
+    mesh.name = 'glow-depth-proxy';
+    return { mesh, vertices: vertexCount, triangles: totalTris, cells: 1 };
+  }
+
+  const NX = 4;
+  const NY = 2;
+  const NZ = 4;
+  const totalCells = NX * NY * NZ;
+  const invX = NX / Math.max(1, maxX - minX);
+  const invY = NY / Math.max(1, maxY - minY);
+  const invZ = NZ / Math.max(1, maxZ - minZ);
+  const cellCounts = new Uint32Array(totalCells);
+  const va = new THREE.Vector3();
+  const vb = new THREE.Vector3();
+  const vc = new THREE.Vector3();
+
+  const cellOf = (cx: number, cy: number, cz: number): number => {
+    const ix = Math.max(0, Math.min(NX - 1, Math.floor((cx - minX) * invX)));
+    const iy = Math.max(0, Math.min(NY - 1, Math.floor((cy - minY) * invY)));
+    const iz = Math.max(0, Math.min(NZ - 1, Math.floor((cz - minZ) * invZ)));
+    return (iz * NY + iy) * NX + ix;
+  };
+
+  for (const part of parts) {
+    const position = part.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const index = part.geometry.getIndex();
+    const matrix = part.matrix;
+    const tris = Math.floor((index ? index.count : position.count) / 3);
+    for (let t = 0; t < tris; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      va.fromBufferAttribute(position, i0).applyMatrix4(matrix);
+      vb.fromBufferAttribute(position, i1).applyMatrix4(matrix);
+      vc.fromBufferAttribute(position, i2).applyMatrix4(matrix);
+      cellCounts[cellOf((va.x + vb.x + vc.x) / 3, (va.y + vb.y + vc.y) / 3, (va.z + vb.z + vc.z) / 3)]++;
+    }
+  }
+
+  const cellBuffers: Array<Float32Array | null> = new Array(totalCells).fill(null);
+  const cellOffsets = new Uint32Array(totalCells);
+  for (let c = 0; c < totalCells; c++) {
+    if (cellCounts[c] > 0) cellBuffers[c] = new Float32Array(cellCounts[c] * 9);
+  }
+
+  for (const part of parts) {
+    const position = part.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const index = part.geometry.getIndex();
+    const matrix = part.matrix;
+    const tris = Math.floor((index ? index.count : position.count) / 3);
+    for (let t = 0; t < tris; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+      va.fromBufferAttribute(position, i0).applyMatrix4(matrix);
+      vb.fromBufferAttribute(position, i1).applyMatrix4(matrix);
+      vc.fromBufferAttribute(position, i2).applyMatrix4(matrix);
+      const c = cellOf((va.x + vb.x + vc.x) / 3, (va.y + vb.y + vc.y) / 3, (va.z + vb.z + vc.z) / 3);
+      const buf = cellBuffers[c]!;
+      let off = cellOffsets[c];
+      buf[off++] = va.x; buf[off++] = va.y; buf[off++] = va.z;
+      buf[off++] = vb.x; buf[off++] = vb.y; buf[off++] = vb.z;
+      buf[off++] = vc.x; buf[off++] = vc.y; buf[off++] = vc.z;
+      cellOffsets[c] = off;
+    }
+  }
+
+  const group = new THREE.Group();
+  group.name = 'glow-depth-proxy';
+  group.matrixAutoUpdate = false;
+  let cells = 0;
+  for (let c = 0; c < totalCells; c++) {
+    const buf = cellBuffers[c];
+    if (!buf) continue;
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(buf, 3));
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.matrixAutoUpdate = false;
+    mesh.frustumCulled = true;
+    mesh.name = `glow-depth-cell-${c}`;
+    group.add(mesh);
+    cells++;
+  }
+  return { mesh: group, vertices: totalTris * 3, triangles: totalTris, cells };
 }

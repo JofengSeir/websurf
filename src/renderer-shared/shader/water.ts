@@ -244,9 +244,11 @@ function renderRefractOnlyPass(
   const baseEvery = refrCadence(budgetLevel);
   const refrEvery = baseEvery <= 1 ? baseEvery : Math.max(4, baseEvery);
   if (!needsInit && refrSinceRender < refrEvery) return;
+  if (!needsInit && frame?.heavyPassUsed && refrSinceRender < refrEvery * 2) return;
   if (!needsInit && waterBudgetSaysSkip(refrSinceRender, refrEvery, 0, refrEvery, lastDtMs)) return;
   refrSinceRender = 0;
   framesSinceAnyPass = 0;
+  if (frame) frame.heavyPassUsed = true;
   const tPass = performance.now();
   renderRefraction(webglRenderer, scene, camera, true);
   recordWaterCost(performance.now() - tPass);
@@ -336,6 +338,12 @@ export function renderWaterFramePasses(
           ? 3
           : 2;
   if (framesSinceAnyPass < minPassGap) return;
+  const overdue = refrSinceRender >= refrEvery * 2 || mirrorSinceRender >= mirrorEvery * 2;
+  if (forcedPass === undefined && hasRefractionTarget() && !overdue) {
+    if (frame?.heavyPassUsed) return;
+    // 上一帧刚漏槽（dt > 4.8ms）且距上次水面 pass 不久时顺延 1 帧，避免连续双槽级联掉帧。
+    if (lastDtMs > 4.8 && framesSinceAnyPass < Math.max(3, Math.min(refrEvery, mirrorEvery))) return;
+  }
   // 预算兜底：这一帧的水面更新会不会把整帧推出 3.125ms 槽？会就跳过（复用上一帧 RT）。
   if (waterBudgetSaysSkip(refrSinceRender, refrEvery, mirrorSinceRender, mirrorEvery, lastDtMs)) return;
   // 优先级按「超期比例」= 距上次真渲的帧数 ÷ 自己的 cadence（都刚渲过则相等、折射优先）。
@@ -346,6 +354,7 @@ export function renderWaterFramePasses(
   if (refrNow && (!mirrorNow || refrScore >= mirrorScore)) {
     refrSinceRender = 0;
     framesSinceAnyPass = 0;
+    if (frame) frame.heavyPassUsed = true;
     const tPass = performance.now();
     renderRefraction(renderer, scene, camera, !needsRefractionDepthPass(visibleHeights));
     recordWaterCost(performance.now() - tPass);
@@ -366,6 +375,7 @@ export function renderWaterFramePasses(
   }
   if (!stalest) return;
   framesSinceAnyPass = 0;
+  if (frame) frame.heavyPassUsed = true;
   const tMirror = performance.now();
   renderMirrorPlane(renderer, scene, camera, stalest, waterMaterials);
   stalest.lastRenderedSeq = ++mirrorRenderSeq;

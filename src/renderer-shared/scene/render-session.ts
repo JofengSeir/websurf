@@ -240,6 +240,8 @@ export class RenderSession {
   private pvsIndexActive = false;
   /** 高速擦过固体 leaf 接缝的去抖计数（≥2 帧才触发全量 restoreClusterIndex）。 */
   private solidSeamFrames = 0;
+  /** 本帧（含 frame() 外调用 updateVisibility()）是否刚做过耗时的 clusterIndex 重建。 */
+  private clusterRebuiltHeavy = false;
   /** debug 在 frame() 外单独调用 updateVisibility() 时的耗时（ms），用于填充 __vbspFrameLog.vis。 */
   private lastVisMs = 0;
   /** 主模型根（`mergeIntoNewRoot` 的产物；未合并时是 `assembleScene` 的 mapRoot）。 */
@@ -299,7 +301,7 @@ export class RenderSession {
    * bloom 光效层的**静态深度代理**：建图后把实体几何合并成一张网格（1 次 draw），
    * 替代每帧「整场景只写深度」的 400+ 次 draw。null = 退回旧的整场景预渲。
    */
-  private glowDepthProxy: THREE.Mesh | null = null;
+  private glowDepthProxy: THREE.Object3D | null = null;
   /**
    * 帧预算控制器（task-33 C1）：0=不降级，1=bloom 光晕降频，2=再叠加镜面降频。
    * 采样窗口 / 恢复判据 / 档位决策全在 `frame-budget.ts`（T-P2-2c 搬出，逻辑零改动）；
@@ -1095,11 +1097,15 @@ export class RenderSession {
     if (this.visibility.enablePvs && this.clusterIndex && this.clusterIndex.prepared > 0 && this.pvs) {
       if (cullAll) {
         this.solidSeamFrames = 0;
-        applyClusterIndex(this.visibility.items, this.pvs, -999);
+        const tCluster = performance.now();
+        const rebuilt = applyClusterIndex(this.visibility.items, this.pvs, -999);
+        if (rebuilt > 0 || performance.now() - tCluster >= 0.35) this.clusterRebuiltHeavy = true;
         this.pvsIndexActive = true;
       } else if (camClusterValid && camCluster >= 0 && !camInSolid) {
         this.solidSeamFrames = 0;
-        applyClusterIndex(this.visibility.items, this.pvs, camCluster);
+        const tCluster = performance.now();
+        const rebuilt = applyClusterIndex(this.visibility.items, this.pvs, camCluster);
+        if (rebuilt > 0 || performance.now() - tCluster >= 0.35) this.clusterRebuiltHeavy = true;
         this.pvsIndexActive = true;
       } else if (this.pvsIndexActive) {
         if (camInSolid) {
@@ -1183,24 +1189,33 @@ export class RenderSession {
    * 所以先存到 session 上，等 `getOrCreateBloomFx` 时再挂过去。
    */
   private applyGlowDepthProxy(
-    proxy: { mesh: THREE.Mesh; vertices: number; triangles: number } | null,
+    proxy: { mesh: THREE.Object3D; vertices: number; triangles: number; cells?: number } | null,
   ): void {
     const mesh = proxy?.mesh ?? null;
     if (this.glowDepthProxy === mesh) return;
     // bloom 实例不存在时没人替我们释放旧代理。
     if (this.glowDepthProxy && !this.bloomFx) {
-      this.glowDepthProxy.geometry.dispose();
-      (this.glowDepthProxy.material as THREE.Material).dispose();
+      const mats = new Set<THREE.Material>();
+      this.glowDepthProxy.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh) return;
+        m.geometry?.dispose();
+        const list = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of list) if (mat) mats.add(mat);
+      });
+      for (const mat of mats) mat.dispose();
     }
     this.glowDepthProxy = mesh;
     this.bloomFx?.setDepthProxy(mesh);
     if (proxy) {
-      (globalThis as { __vbspDepthProxy?: { vertices: number; triangles: number } }).__vbspDepthProxy = {
+      const cells = proxy.cells ?? 1;
+      (globalThis as { __vbspDepthProxy?: { vertices: number; triangles: number; cells: number } }).__vbspDepthProxy = {
         vertices: proxy.vertices,
         triangles: proxy.triangles,
+        cells,
       };
       console.info(
-        `[${this.app}][bloom] 深度代理：${proxy.triangles.toFixed(0)} 三角 / ${proxy.vertices} 顶点，预渲由整场景改为 1 次 draw`,
+        `[${this.app}][bloom] 深度代理：${proxy.triangles.toFixed(0)} 三角 / ${proxy.vertices} 顶点（${cells} 块），预渲按视锥与光效距离剔除`,
       );
     }
   }
@@ -1228,6 +1243,8 @@ export class RenderSession {
     const tBudget = performance.now();
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
     this.budget.lastStart = tBudget;
+    this.frameCtx.heavyPassUsed = this.clusterRebuiltHeavy;
+    this.clusterRebuiltHeavy = false;
     // 分阶段耗时采样：默认关闭（只在每帧多几次 performance.now()），排查「某一帧突然变长」
     // 时在控制台执行 `__vbspDrawDebug = { on: true }`，帧末可从 `__vbspDraws.times` 读到
     // vis/near/sort/water/sky 各段的毫秒数（2026-11 定位「人一动就掉帧」用的就是它）。
@@ -1277,6 +1294,10 @@ export class RenderSession {
     mark('mat');
     if (opts.updateVisibility !== false) {
       this.updateVisibility();
+      if (this.clusterRebuiltHeavy) {
+        this.frameCtx.heavyPassUsed = true;
+        this.clusterRebuiltHeavy = false;
+      }
       mark('vis');
     } else if (dbgOn) {
       times.vis = this.lastVisMs;
