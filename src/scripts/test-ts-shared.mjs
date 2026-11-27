@@ -2551,7 +2551,7 @@ test('mergeIntoChunks 隔离不同半透明材质，且 mergeWaterSurfaces 支�
   assert.ok(mStats && mStats.groups === 2 && mStats.mergedMeshes === 2 && mStats.removedMeshes === 4, '混合属性水面应按属性签名分子桶全部归并');
 });
 
-test('optimize-flags: 7 项开关默认全 false、局部合并忽略非布尔值并支持 reset', () => {
+test('optimize-flags: 8 项开关默认全 false、局部合并忽略非布尔值并支持 reset', () => {
   const {
     OPTIMIZE_DEFAULTS,
     setOptimizeFlags,
@@ -2569,6 +2569,7 @@ test('optimize-flags: 7 项开关默认全 false、局部合并忽略非布尔�
     'skipBloom',
     'skip3dSkybox',
     'skipDecorEffects',
+    'predictiveBudget',
   ];
   assert.deepEqual(Object.keys(OPTIMIZE_DEFAULTS).sort(), [...expectedKeys].sort());
   for (const key of expectedKeys) {

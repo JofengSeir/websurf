@@ -477,8 +477,18 @@ export class BloomPostFx {
     glowMeshes?: readonly THREE.Object3D[],
     pvsRow?: Uint8Array | null,
   ): void {
+    if (this.frameCtx) this.frameCtx.lastBloomPassMs = 0;
     if (!this.enabled) return;
     if (optimizeFlag('skipBloom')) {
+      this.skipBloomThisFrame = true;
+      this.bloomDirectStreak += 1;
+      bloomDirectStats.skipped += 1;
+      bloomDirectStats.streak = this.bloomDirectStreak;
+      return;
+    }
+    // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 整条光晕链直出。与 bloomDirect 同一恢复
+    // 口径（连续计数 + 恢复帧清 glowTick 强制重画），避免叠加跳过期间的旧光晕。
+    if (this.frameCtx?.predictiveActive && this.frameCtx.predSkipBloom) {
       this.skipBloomThisFrame = true;
       this.bloomDirectStreak += 1;
       bloomDirectStats.skipped += 1;
@@ -563,6 +573,8 @@ export class BloomPostFx {
     this.deferStreak = 0;
     this.hasRenderedGlow = true;
     if (this.frameCtx) this.frameCtx.heavyPassUsed = true;
+    // 预测预算（PB-3）：只实测本趟 renderGlow（深度预渲 + 光效层）；overlay 的模糊不计。
+    const tBloomPass = performance.now();
     const skipDepth = envFlag('__vbspBloomSkipDepth');
     const background = scene.background;
     const fog = scene.fog;
@@ -650,6 +662,7 @@ export class BloomPostFx {
     scene.background = background;
     scene.fog = fog;
     this.renderer.setRenderTarget(null);
+    if (this.frameCtx) this.frameCtx.lastBloomPassMs = performance.now() - tBloomPass;
     this.blurDirty = true;
   }
 

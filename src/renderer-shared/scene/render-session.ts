@@ -85,6 +85,8 @@ import type { SpotBeamRig } from './spot-beams.js';
 import { DynamicAmbientTracker } from './dynamic-ambient.js';
 import { mergeMainRoots } from './merge-main.js';
 import { FrameBudgetController } from './frame-budget.js';
+import { buildClusterLoadTable, type ClusterLoadTable } from './cluster-load-table.js';
+import { PredictiveBudgetController } from './predictive-budget.js';
 import { runPrewarmPasses } from './prewarm.js';
 import { resetWorldTransitionTextures } from '../shader/world-transition.js';
 import { resetBumpTextures } from '../shader/bumpmap.js';
@@ -318,6 +320,18 @@ export class RenderSession {
    * 每帧末 `mirrorFrameContext` 只写镜像，生产逻辑不再从 globalThis 读回。
    */
   private readonly frameCtx: RenderFrameContext = createRenderFrameContext();
+  /**
+   * 预测预算（PB-1）：装载期按「PVS 行 × 可见块加权三角形数」建好的静态负载表。
+   * null = 无 PVS / 无块，控制器退化为纯时间账本（仍可用）。
+   */
+  private clusterLoadTable: ClusterLoadTable | null = null;
+  /**
+   * 预测预算（PB-2）：同帧预算预估 + 高速运动态门控。`predictiveBudget` 关闭时不调用任何
+   * 方法，水面/泛光的既有执行路径完全不变。
+   */
+  private readonly predictive = new PredictiveBudgetController();
+  /** 相机朝向复用向量（每帧 `getWorldDirection`；热路径不新建对象）。 */
+  private readonly predCamDir = new THREE.Vector3();
   /**
    * 后台/前台切换的软重置（审查 P1-4）：只清采样窗口/稳定计数，**保留档位与粘滞**。
    * 隐藏期间不采样由 `FrameBudgetController.update()` 的 `document.hidden` 守卫兜底；
@@ -707,6 +721,10 @@ export class RenderSession {
     // 可见性：收集主根块 → 补 PVS cluster → 定剔除距离（天空层在收集阶段跳过）
     this.visibility.enablePvs = rp.culling.pvs;
     this.visibility.collect(this.root, this.pvs);
+    // 预测预算（PB-1）：装载期一次性把「cluster → 可见集加权负载」压成表；换图即重建，
+    // 运行期只沿速度矢量查表。控制器同时复位（上一个图的位姿/EMA 不能带进新图）。
+    this.clusterLoadTable = buildClusterLoadTable(this.pvs, this.visibility.items);
+    this.predictive.reset();
     // PVS 粒度下沉：合并块经常横跨多个房间，而运行期只能判「块里有没有一个 cluster 可见」，
     // 于是「任一分区可见 ⇒ 整块画」会把别的房间的三角形一起画出来（666 隔着窗看到别处关卡结构）。
     // PVS 粒度下沉（不拆 mesh）：合并块常横跨多个房间，运行期只能判「块里有没有一个 cluster
@@ -808,6 +826,7 @@ export class RenderSession {
       skipBloom: false,
       skip3dSkybox: false,
       skipDecorEffects: false,
+      predictiveBudget: false,
     });
     try {
       runPrewarmPasses({
@@ -829,6 +848,8 @@ export class RenderSession {
       });
     } finally {
       setOptimizeFlags(savedOpt);
+      // 预热帧的实测耗时与位姿不能污染首个真实帧的 EMA/速度。
+      this.predictive.reset();
     }
   }
 
@@ -870,6 +891,8 @@ export class RenderSession {
     clearSceneEnvironment(this.scene, { disposeBackground: true });
     this.renderer.renderLists.dispose();
     this.pvs = null;
+    this.clusterLoadTable = null;
+    this.predictive.reset();
     this.skyCamera = null;
     this.skyParams = null;
     this.skyFog = null;
@@ -1268,6 +1291,15 @@ export class RenderSession {
     // `globalThis.__vbspBudgetLevel` 暴露给各降级点（bloom 光晕 cadence、水面镜面 cadence 等）。
     // 采样用渲染段而不是整帧 tick：物理/粒子抖动不应触发画质降级。
     const tBudget = performance.now();
+    // 预测预算（PB-3）：统一门控。关着时下面的 begin/evaluate/record 全部不调用，水面/泛光
+    // 的执行路径与改造前一致；每帧先把单帧瞬态复位（水面/泛光再按需置位）。
+    const predOn = optimizeFlag('predictiveBudget');
+    this.frameCtx.predictiveActive = predOn;
+    this.frameCtx.predSkipWaterRt = false;
+    this.frameCtx.predSuppressWaterForce = false;
+    this.frameCtx.predSkipBloom = false;
+    this.frameCtx.lastWaterPassMs = 0;
+    this.frameCtx.lastBloomPassMs = 0;
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
     this.budget.lastStart = tBudget;
     this.frameCtx.heavyPassUsed = this.clusterRebuiltHeavy;
@@ -1362,6 +1394,22 @@ export class RenderSession {
         : null;
     this.sorter.update(this.camera, sorterPvs, cullAll ? -999 : (this.lastVisibility?.clusterAtCamera ?? -1));
     mark('sort');
+    // 预测预算（PB-2/3）：开画前先算水面这笔账 —— 已花时间（tBudget 到此处）+ 主通道 EMA ×
+    // 前瞻负载比 + 天空 EMA，预计超槽 / 高速弯中让路时就复用上一帧 RT。
+    if (predOn) {
+      this.camera.getWorldDirection(this.predCamDir);
+      this.predictive.beginFrame(
+        this.camera.position,
+        this.predCamDir,
+        performance.now(),
+        this.pvs,
+        this.lastVisibility?.clusterAtCamera ?? -1,
+        this.clusterLoadTable,
+      );
+      const waterDecision = this.predictive.evaluateBeforeWater(performance.now() - tBudget);
+      this.frameCtx.predSkipWaterRt = waterDecision.skipWaterRt;
+      this.frameCtx.predSuppressWaterForce = waterDecision.suppressForce;
+    }
     // 水面折射/深度 RT：必须在主渲染**之前**的干净上下文渲染（T-650 v4：原先嵌套在
     // 水面 onBeforeRender 里，嵌套 render 状态被外层半途状态污染且随视角变化，§12.9）。
     advanceRefractAnimation();
@@ -1369,6 +1417,7 @@ export class RenderSession {
     mark('water');
     // 泛光：场景先画进半浮点缓冲（天空两遍法也画进去），再统一合成到画布。
     // 没有 bloomFx（强度 0 / 上下文不支持）时走原来的直画路径。
+    const tMain = predOn ? performance.now() : 0;
     this.skyFog = renderSkyPass({
       renderer: this.renderer,
       scene: this.scene,
@@ -1378,6 +1427,8 @@ export class RenderSession {
       skyParams: this.skyParams,
       skyFog: this.skyFog,
     });
+    // 主画面 + 天空的实测耗时（预测预算的「已花时间」主项）；关着时不取时间。
+    const mainAndSkyMs = predOn ? performance.now() - tMain : 0;
     const bloom = this.ensureBloomFx();
     if (bloom) {
       // 主画面已直画完；这里只把加色光效单独渲到黑底缓冲，模糊后**加法叠加**回去。
@@ -1393,8 +1444,21 @@ export class RenderSession {
           console.info(`[${this.app}][bloom] 加色光效 mesh：${marked} 个`);
         }
       }
+      if (predOn) {
+        this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
+      }
       bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
       bloom.overlay();
+    }
+    // 预测预算（PB-2/3）：帧末回填四个通道的实测耗时（没跑的通道是 0，不参与 EMA）。
+    // bloom 为 null 时也要回填 —— main/sky 已经有值。
+    if (predOn) {
+      this.predictive.recordFrame(
+        mainAndSkyMs,
+        0,
+        this.frameCtx.lastWaterPassMs,
+        this.frameCtx.lastBloomPassMs,
+      );
     }
     mark('sky');
     if (dbgOn) {

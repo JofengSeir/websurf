@@ -18,6 +18,11 @@
  *   实现：`src/renderer-shared/environment/render-sky-pass.ts`。
  * - `skipDecorEffects`：隐藏并暂停更新装饰性粒子/激光/聚光束/资产标牌，不影响玩法实体。
  *   实现：`src/renderer-shared/scene/render-session.ts`。
+ * - `predictiveBudget`：预测预算（PB-1 负载表 + PB-2 前瞻控制器）。开画前按「本帧已花时间 +
+ *   各通道 EMA + 前瞻负载」算账，决定水面整场景 RT / 泛光在**本帧**让路（复用上一帧 RT / 直出）。
+ *   默认关；关着时水面/泛光的执行路径与改造前一致。门控在
+ *   `src/renderer-shared/scene/render-session.ts`，消费在 `shader/water.ts` 与
+ *   `environment/post-fx.ts`。
  *
  * 数据来源：两端 config 的 `optimize` 段（debug `apps/debug/src/config.ts`、
  * game `apps/game/src/config.ts`），由 config-sync 下发到这里；面板勾选即改 config 再同步。
@@ -39,6 +44,8 @@ export interface OptimizeFlags {
   skip3dSkybox: boolean;
   /** 关闭装饰性粒子/激光/聚光束/资产标牌（不影响玩法实体）。 */
   skipDecorEffects: boolean;
+  /** 预测预算：开画前按已花时间 + 通道 EMA + 前瞻负载，让水面 RT / 泛光本帧让路。 */
+  predictiveBudget: boolean;
 }
 
 /** 默认全关：这些都是有画面代价的兜底/精简手段，必须由用户显式打开。 */
@@ -50,6 +57,7 @@ export const OPTIMIZE_DEFAULTS: Readonly<OptimizeFlags> = Object.freeze({
   skipBloom: false,
   skip3dSkybox: false,
   skipDecorEffects: false,
+  predictiveBudget: false,
 });
 
 let current: OptimizeFlags = { ...OPTIMIZE_DEFAULTS };
@@ -65,6 +73,7 @@ export function setOptimizeFlags(patch: Partial<OptimizeFlags> | null | undefine
   if (typeof patch.skipBloom === 'boolean') next.skipBloom = patch.skipBloom;
   if (typeof patch.skip3dSkybox === 'boolean') next.skip3dSkybox = patch.skip3dSkybox;
   if (typeof patch.skipDecorEffects === 'boolean') next.skipDecorEffects = patch.skipDecorEffects;
+  if (typeof patch.predictiveBudget === 'boolean') next.predictiveBudget = patch.predictiveBudget;
   current = next;
 }
 

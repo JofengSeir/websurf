@@ -191,6 +191,7 @@ function waterBudgetSaysSkip(
   mirrorAge: number,
   mirrorEvery: number,
   lastDtMs: number,
+  suppressForce = false,
 ): boolean {
   // 面板「优化处理」开关：默认关（owner 2026-11-19）。关着时零行为变化。
   if (!optimizeFlag('waterRtReuse')) return false;
@@ -207,11 +208,15 @@ function waterBudgetSaysSkip(
   const missedSlot = clampLastFrameDt(lastDtMs) > 4.8;
   if (!missedSlot && base + cost <= WATER_SLOT_BUDGET_MS) return false;
   // 强制兜底：太久没更新就让这一趟跑（之后如果还是超，就再等下一轮）。
-  const forceRefr = refrAge >= Math.max(8, refrEvery * 2);
-  const forceMirror = mirrorAge >= Math.max(8, mirrorEvery * 2);
-  if (forceRefr || forceMirror) {
-    waterBudgetStats.forced++;
-    return false;
+  // 预测预算（PB-3）判定本帧必须让路时传 suppressForce：绕过这条保底、直接按跳过处理
+  // （不计 forced，否则「强制跑」的统计会把真正的让路帧掩盖掉）。
+  if (!suppressForce) {
+    const forceRefr = refrAge >= Math.max(8, refrEvery * 2);
+    const forceMirror = mirrorAge >= Math.max(8, mirrorEvery * 2);
+    if (forceRefr || forceMirror) {
+      waterBudgetStats.forced++;
+      return false;
+    }
   }
   waterBudgetStats.skipped++;
   return true;
@@ -236,25 +241,48 @@ function renderRefractOnlyPass(
   camera: THREE.Camera,
   frame?: RenderFrameContext,
 ): void {
+  if (frame) frame.lastWaterPassMs = 0;
   if (refrOnUniform.value <= 0.5 || !hasVisibleRefractMeshes(camera)) return;
   updateRefrUniforms(camera, webglRenderer);
   refrSinceRender++;
   framesSinceAnyPass++;
   const needsInit = !hasRefractionTarget();
   if (!needsInit && !refrCameraMoved(camera)) return;
+  // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 直接复用上一帧 RT。
+  // 首次还没建 RT 时放行（hasRefractionTarget() 为 false，不能跳）；预热强制 pass 不受影响。
+  if (
+    frame?.predictiveActive &&
+    frame.predSkipWaterRt &&
+    hasRefractionTarget() &&
+    frame.waterForcePass === undefined
+  ) {
+    return;
+  }
   const budgetLevel = frame ? clampBudgetLevel(frame.budgetLevel) : readBudgetLevelEscapeHatch();
   const lastDtMs = frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
   const baseEvery = refrCadence(budgetLevel);
   const refrEvery = baseEvery <= 1 ? baseEvery : Math.max(4, baseEvery);
   if (!needsInit && refrSinceRender < refrEvery) return;
   if (!needsInit && frame?.heavyPassUsed && refrSinceRender < refrEvery * 2) return;
-  if (!needsInit && waterBudgetSaysSkip(refrSinceRender, refrEvery, 0, refrEvery, lastDtMs)) return;
+  if (
+    !needsInit &&
+    waterBudgetSaysSkip(
+      refrSinceRender,
+      refrEvery,
+      0,
+      refrEvery,
+      lastDtMs,
+      frame?.predSuppressWaterForce === true,
+    )
+  ) return;
   refrSinceRender = 0;
   framesSinceAnyPass = 0;
   if (frame) frame.heavyPassUsed = true;
   const tPass = performance.now();
   renderRefraction(webglRenderer, scene, camera, true);
-  recordWaterCost(performance.now() - tPass);
+  const passMs = performance.now() - tPass;
+  recordWaterCost(passMs);
+  if (frame) frame.lastWaterPassMs = passMs;
   waterBudgetStats.passes++;
   markRefrPose(camera);
 }
@@ -265,6 +293,7 @@ export function renderWaterFramePasses(
   camera: THREE.Camera,
   frame?: RenderFrameContext,
 ): void {
+  if (frame) frame.lastWaterPassMs = 0;
   if (optimizeFlag('skipWaterRt')) {
     if (!skipWaterRtActive) {
       skipWaterRtActive = true;
@@ -349,6 +378,16 @@ export function renderWaterFramePasses(
     refrNow = false;
     mirrorNow = mirrorMoved;
   }
+  // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 复用上一帧 RT（计数已随本次调用各 +1，
+  // 恢复后立刻到期补渲）。首次还没建 RT 时放行（否则水面永远拿不到第一帧内容）；预热强制 pass 不受影响。
+  if (
+    frame?.predictiveActive &&
+    frame.predSkipWaterRt &&
+    hasRefractionTarget() &&
+    forcedPass === undefined
+  ) {
+    return;
+  }
   if (!refrNow && !mirrorNow) return;
   // 帧间冷却门控：防止折射（color+depth 2 趟）与多层镜面（layer1, layer2...）在连续帧扎堆执行
   // （如连跑 3 帧水面 pass 导致 GPU/ANGLE 队列背压掉槽）。当 cadence >= 2 时，任意两趟整场景
@@ -370,7 +409,16 @@ export function renderWaterFramePasses(
     if (lastDtMs > 4.8 && framesSinceAnyPass < Math.max(3, Math.min(refrEvery, mirrorEvery))) return;
   }
   // 预算兜底：这一帧的水面更新会不会把整帧推出 3.125ms 槽？会就跳过（复用上一帧 RT）。
-  if (waterBudgetSaysSkip(refrSinceRender, refrEvery, mirrorSinceRender, mirrorEvery, lastDtMs)) return;
+  if (
+    waterBudgetSaysSkip(
+      refrSinceRender,
+      refrEvery,
+      mirrorSinceRender,
+      mirrorEvery,
+      lastDtMs,
+      frame?.predSuppressWaterForce === true,
+    )
+  ) return;
   // 优先级按「超期比例」= 距上次真渲的帧数 ÷ 自己的 cadence（都刚渲过则相等、折射优先）。
   // 注意不能用「cadence<=1 时给固定分」：逃生舱 `__vbspWaterRefrCadence=1` 会让折射每帧
   // 都是固定高分，镜面永远排不到队、倒影被冻住。
@@ -382,7 +430,9 @@ export function renderWaterFramePasses(
     if (frame) frame.heavyPassUsed = true;
     const tPass = performance.now();
     renderRefraction(renderer, scene, camera, !needsRefractionDepthPass(visibleHeights));
-    recordWaterCost(performance.now() - tPass);
+    const passMs = performance.now() - tPass;
+    recordWaterCost(passMs);
+    if (frame) frame.lastWaterPassMs = passMs;
     waterBudgetStats.passes++;
     markRefrPose(camera); // 只有真渲过才标记，跳过的帧留到下一帧补渲
     return; // 本帧只跑这一趟
@@ -404,7 +454,9 @@ export function renderWaterFramePasses(
   const tMirror = performance.now();
   renderMirrorPlane(renderer, scene, camera, stalest, waterMaterials);
   stalest.lastRenderedSeq = ++mirrorRenderSeq;
-  recordWaterCost(performance.now() - tMirror);
+  const mirrorMs = performance.now() - tMirror;
+  recordWaterCost(mirrorMs);
+  if (frame) frame.lastWaterPassMs = mirrorMs;
   waterBudgetStats.passes++;
   if (visibleCount <= 1 || mirrorRenderSeq % visibleCount === 0) {
     mirrorSinceRender = 0;
