@@ -74,13 +74,213 @@ function separatingOrder(
   cx: number, cy: number, cz: number,
 ): number {
   const rx = axisOrder(aMinX, aMaxX, bMinX, bMaxX, cx);
-  if (rx === 2) return 0;
+  if (rx === 2) return 2;
   const ry = axisOrder(aMinY, aMaxY, bMinY, bMaxY, cy);
-  if (ry === 2) return 0;
+  if (ry === 2) return 2;
   const rz = axisOrder(aMinZ, aMaxZ, bMinZ, bMaxZ, cz);
-  if (rz === 2) return 0;
+  if (rz === 2) return 2;
   const aBeforeB = rx === -1 || ry === -1 || rz === -1;
   const bBeforeA = rx === 1 || ry === 1 || rz === 1;
+  if (aBeforeB && !bBeforeA) return -1;
+  if (bBeforeA && !aBeforeB) return 1;
+  return 0;
+}
+
+const ORIENTED_VERT_LIMIT = 256;
+const MAX_SEP_PLANES = 2;
+
+interface OrientedPlane {
+  nx: number;
+  ny: number;
+  nz: number;
+  min: number;
+  max: number;
+}
+
+interface OrientedSepInfo {
+  posCount: number;
+  indexCount: number;
+  matElems: Float64Array;
+  verts: Float32Array | null;
+  planes: OrientedPlane[];
+}
+
+const sepTmpA = new THREE.Vector3();
+const sepTmpB = new THREE.Vector3();
+const sepTmpC = new THREE.Vector3();
+const sepTmpN = new THREE.Vector3();
+const sepProjOut: [number, number] = [0, 0];
+
+function getOrientedSepInfo(mesh: THREE.Mesh): OrientedSepInfo | null {
+  const geom = mesh.geometry;
+  const pos = geom?.attributes?.position as THREE.BufferAttribute | undefined;
+  if (!pos) return null;
+  const posCount = pos.count;
+  const idx = geom.index;
+  const indexCount = idx ? idx.count : 0;
+  const me = mesh.matrixWorld.elements;
+  const cached = mesh.userData.__vbspSepInfo as OrientedSepInfo | undefined;
+  if (cached && cached.posCount === posCount && cached.indexCount === indexCount) {
+    let same = true;
+    const ce = cached.matElems;
+    for (let i = 0; i < 16; i++) {
+      if (ce[i] !== me[i]) {
+        same = false;
+        break;
+      }
+    }
+    if (same) return cached;
+  }
+
+  const matElems = new Float64Array(16);
+  for (let i = 0; i < 16; i++) matElems[i] = me[i];
+
+  let verts: Float32Array | null = null;
+  if (posCount <= ORIENTED_VERT_LIMIT) {
+    verts = new Float32Array(posCount * 3);
+    for (let i = 0; i < posCount; i++) {
+      sepTmpA.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+      verts[i * 3] = sepTmpA.x;
+      verts[i * 3 + 1] = sepTmpA.y;
+      verts[i * 3 + 2] = sepTmpA.z;
+    }
+  }
+
+  const triTotal = Math.floor((idx ? idx.count : posCount) / 3);
+  const triLimit = Math.min(triTotal, 256);
+  const buckets: Array<{ nx: number; ny: number; nz: number; area: number }> = [];
+  for (let t = 0; t < triLimit; t++) {
+    const ia = idx ? idx.getX(t * 3) : t * 3;
+    const ib = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
+    const ic = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
+    if (verts) {
+      sepTmpA.set(verts[ia * 3], verts[ia * 3 + 1], verts[ia * 3 + 2]);
+      sepTmpB.set(verts[ib * 3], verts[ib * 3 + 1], verts[ib * 3 + 2]);
+      sepTmpC.set(verts[ic * 3], verts[ic * 3 + 1], verts[ic * 3 + 2]);
+    } else {
+      sepTmpA.fromBufferAttribute(pos, ia).applyMatrix4(mesh.matrixWorld);
+      sepTmpB.fromBufferAttribute(pos, ib).applyMatrix4(mesh.matrixWorld);
+      sepTmpC.fromBufferAttribute(pos, ic).applyMatrix4(mesh.matrixWorld);
+    }
+    sepTmpB.sub(sepTmpA);
+    sepTmpC.sub(sepTmpA);
+    sepTmpN.crossVectors(sepTmpB, sepTmpC);
+    const lenSq = sepTmpN.lengthSq();
+    if (lenSq < 1e-10) continue;
+    const area = Math.sqrt(lenSq);
+    let nx = sepTmpN.x / area;
+    let ny = sepTmpN.y / area;
+    let nz = sepTmpN.z / area;
+    if (Math.abs(nx) > 0.999 || Math.abs(ny) > 0.999 || Math.abs(nz) > 0.999) continue;
+    if (
+      nx < -1e-6 ||
+      (Math.abs(nx) <= 1e-6 && ny < -1e-6) ||
+      (Math.abs(nx) <= 1e-6 && Math.abs(ny) <= 1e-6 && nz < 0)
+    ) {
+      nx = -nx;
+      ny = -ny;
+      nz = -nz;
+    }
+    let merged = false;
+    for (let k = 0; k < buckets.length; k++) {
+      const bk = buckets[k];
+      if (bk.nx * nx + bk.ny * ny + bk.nz * nz > 0.999) {
+        bk.area += area;
+        merged = true;
+        break;
+      }
+    }
+    if (!merged) buckets.push({ nx, ny, nz, area });
+  }
+
+  buckets.sort((a, b) => b.area - a.area);
+  const keep = Math.min(buckets.length, MAX_SEP_PLANES);
+  const planes: OrientedPlane[] = [];
+  for (let k = 0; k < keep; k++) {
+    const { nx, ny, nz } = buckets[k];
+    let min = Infinity;
+    let max = -Infinity;
+    if (verts) {
+      for (let i = 0; i < posCount; i++) {
+        const d = verts[i * 3] * nx + verts[i * 3 + 1] * ny + verts[i * 3 + 2] * nz;
+        if (d < min) min = d;
+        if (d > max) max = d;
+      }
+    } else {
+      for (let i = 0; i < posCount; i++) {
+        sepTmpA.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+        const d = sepTmpA.x * nx + sepTmpA.y * ny + sepTmpA.z * nz;
+        if (d < min) min = d;
+        if (d > max) max = d;
+      }
+    }
+    planes.push({ nx, ny, nz, min, max });
+  }
+
+  const info: OrientedSepInfo = { posCount, indexCount, matElems, verts, planes };
+  mesh.userData.__vbspSepInfo = info;
+  return info;
+}
+
+function projectSepBounds(
+  info: OrientedSepInfo,
+  bounds: Float64Array,
+  off: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  out: [number, number],
+): void {
+  const verts = info.verts;
+  if (verts !== null) {
+    let min = Infinity;
+    let max = -Infinity;
+    for (let i = 0; i < verts.length; i += 3) {
+      const d = verts[i] * nx + verts[i + 1] * ny + verts[i + 2] * nz;
+      if (d < min) min = d;
+      if (d > max) max = d;
+    }
+    out[0] = min;
+    out[1] = max;
+    return;
+  }
+  const minX = bounds[off], maxX = bounds[off + 1];
+  const minY = bounds[off + 2], maxY = bounds[off + 3];
+  const minZ = bounds[off + 4], maxZ = bounds[off + 5];
+  out[0] = (nx >= 0 ? minX : maxX) * nx + (ny >= 0 ? minY : maxY) * ny + (nz >= 0 ? minZ : maxZ) * nz;
+  out[1] = (nx >= 0 ? maxX : minX) * nx + (ny >= 0 ? maxY : minY) * ny + (nz >= 0 ? maxZ : minZ) * nz;
+}
+
+function orientedSeparatingOrder(
+  infoA: OrientedSepInfo,
+  infoB: OrientedSepInfo,
+  bounds: Float64Array,
+  ai: number,
+  bj: number,
+  cx: number,
+  cy: number,
+  cz: number,
+): number {
+  let aBeforeB = false;
+  let bBeforeA = false;
+  for (let k = 0; k < infoA.planes.length; k++) {
+    const p = infoA.planes[k];
+    projectSepBounds(infoB, bounds, bj, p.nx, p.ny, p.nz, sepProjOut);
+    const c = cx * p.nx + cy * p.ny + cz * p.nz;
+    const r = axisOrder(p.min, p.max, sepProjOut[0], sepProjOut[1], c);
+    if (r === 2) return 0;
+    if (r === -1) aBeforeB = true;
+    else if (r === 1) bBeforeA = true;
+  }
+  for (let k = 0; k < infoB.planes.length; k++) {
+    const p = infoB.planes[k];
+    projectSepBounds(infoA, bounds, ai, p.nx, p.ny, p.nz, sepProjOut);
+    const c = cx * p.nx + cy * p.ny + cz * p.nz;
+    const r = axisOrder(sepProjOut[0], sepProjOut[1], p.min, p.max, c);
+    if (r === 2) return 0;
+    if (r === -1) aBeforeB = true;
+    else if (r === 1) bBeforeA = true;
+  }
   if (aBeforeB && !bBeforeA) return -1;
   if (bBeforeA && !aBeforeB) return 1;
   return 0;
@@ -92,6 +292,7 @@ export class TransparentSorter {
   private readonly sortBox = new THREE.Box3();
   private readonly sortPoint = new THREE.Vector3();
   private readonly visMeshes: THREE.Mesh[] = [];
+  private readonly visSepInfos: (OrientedSepInfo | null)[] = [];
   private visBounds = new Float64Array(0);
   private topoInDeg = new Int32Array(0);
   private topoVisited = new Uint8Array(0);
@@ -575,8 +776,11 @@ export class TransparentSorter {
       }
       if (this.topoAdj.length < n * n) this.topoAdj = new Uint8Array(n * n);
       const bounds = this.visBounds;
+      const sepInfos = this.visSepInfos;
+      sepInfos.length = n;
       for (let i = 0; i < n; i++) {
         const m = visMeshes[i];
+        sepInfos[i] = getOrientedSepInfo(m);
         const local = m.geometry.boundingBox;
         const off = i * 6;
         if (local) {
@@ -607,13 +811,21 @@ export class TransparentSorter {
         const aMinX = bounds[ai], aMaxX = bounds[ai + 1];
         const aMinY = bounds[ai + 2], aMaxY = bounds[ai + 3];
         const aMinZ = bounds[ai + 4], aMaxZ = bounds[ai + 5];
+        const infoA = sepInfos[i];
         for (let j = i + 1; j < n; j++) {
           const bj = j * 6;
-          const rel = separatingOrder(
+          let rel = separatingOrder(
             aMinX, aMaxX, aMinY, aMaxY, aMinZ, aMaxZ,
             bounds[bj], bounds[bj + 1], bounds[bj + 2], bounds[bj + 3], bounds[bj + 4], bounds[bj + 5],
             cx, cy, cz,
           );
+          if (rel === 2) continue;
+          if (rel === 0 && infoA) {
+            const infoB = sepInfos[j];
+            if (infoB && (infoA.planes.length > 0 || infoB.planes.length > 0)) {
+              rel = orientedSeparatingOrder(infoA, infoB, bounds, ai, bj, cx, cy, cz);
+            }
+          }
           if (rel < 0) {
             adj[i * n + j] = 1;
             inDeg[j]++;

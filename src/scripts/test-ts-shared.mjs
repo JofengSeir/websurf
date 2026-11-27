@@ -2374,6 +2374,38 @@ test('TransparentSorter 分离面拓扑排序：宽水面+分裂玻璃、水下�
   cam.position.set(0, 50, 0);
   sorter3.update(cam, null, -1);
   assert.ok(rightFar.renderOrder < leftNear.renderOrder, '相机在两块之间时保持距离降序');
+
+  // 4. 45° 斜面玻璃盖在平行斜瀑布上方（AABB 三轴高度重叠且瀑布更大 + id 更大）：定向分离面必须排对前后
+  const makeSlantedQuad = (offset, halfW, halfSpan) => {
+    const g = new THREE.BufferGeometry();
+    // 沿法线 (0, 1/sqrt2, 1/sqrt2) 偏移 offset
+    const nOff = offset / Math.SQRT2;
+    g.setAttribute('position', new THREE.Float32BufferAttribute([
+      -halfW, -halfSpan + nOff,  halfSpan + nOff,
+       halfW, -halfSpan + nOff,  halfSpan + nOff,
+       halfW,  halfSpan + nOff, -halfSpan + nOff,
+      -halfW, -halfSpan + nOff,  halfSpan + nOff,
+       halfW,  halfSpan + nOff, -halfSpan + nOff,
+      -halfW,  halfSpan + nOff, -halfSpan + nOff,
+    ], 3));
+    const m = new THREE.Mesh(g, new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.5 }));
+    m.updateMatrixWorld(true);
+    return m;
+  };
+  const slantedGlass = makeSlantedQuad(34, 150, 200); // 先建（id 更小）
+  const slantedWaterfall = makeSlantedQuad(0, 220, 260); // 后建且 AABB 更大（box clampPoint 距离可能同为 0 或更近）
+  const root4 = new THREE.Group();
+  root4.add(slantedGlass, slantedWaterfall);
+  const sorter4 = new TransparentSorter();
+  sorter4.collect(root4);
+  // 相机在玻璃前侧（+Y/+Z 侧）
+  cam.position.set(0, 120, 120);
+  sorter4.update(cam, null, -1);
+  assert.ok(slantedGlass.renderOrder > slantedWaterfall.renderOrder, '相机在斜玻璃前侧时，瀑布必须先于玻璃绘制');
+  // 相机绕到瀑布后侧（-Y/-Z 侧）
+  cam.position.set(0, -120, -120);
+  sorter4.update(cam, null, -1);
+  assert.ok(slantedWaterfall.renderOrder > slantedGlass.renderOrder, '相机在斜瀑布后侧时，玻璃必须先于瀑布绘制');
 });
 
 test('mergeIntoChunks 隔离不同半透明材质，且 mergeWaterSurfaces 支持单材质水面块', () => {
