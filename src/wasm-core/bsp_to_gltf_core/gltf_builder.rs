@@ -419,8 +419,8 @@ pub fn push_material(
             if let Some(cutoff) = material.alpha_test {
                 ex.insert("vbsp_alpha_test".into(), serde_json::json!(cutoff));
             }
-            // 反射强度给水面、玻璃、冰面或带 envmap_mask 的世界面写（避免无遮罩墙面全量提亮）。
-            if material.water.is_some() || glass || ice || material.envmap_mask.is_some() {
+            // 反射强度只给水面、玻璃或纯冰面写（避免无遮罩或不透明岩雪地形在暗洞内反射白天室外天空盒）。
+            if material.water.is_some() || glass || (ice && second_index.is_none()) {
                 if let Some(tint) = material.envmap_tint {
                     ex.insert("vbsp_envmap".into(), serde_json::json!(tint));
                 }

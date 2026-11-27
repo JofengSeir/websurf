@@ -799,14 +799,22 @@ function injectLightmapShader(
 
 		// spot 直接光：声明 + 在 lightmap 项之后累加（无 spot 时 count=0，循环体直接 break，零开销）。
 		updated = SPOT_FRAG_DECLS + updated;
+		// 在外层作用域声明 vbspLmTerm，并在 lightmap 调用处写入，使后续 ENVMAP_MODULATED('vbspLmTerm') 可用，
+		// 避免世界面 $envmap 在暗洞内叠加未受烘焙光照调制的室外天空盒。
+		updated = updated.replace(
+			'#include <map_fragment>',
+			'#include <map_fragment>\n\tvec3 vbspLmTerm = vec3(1.0);',
+		);
 		// 内联路径与 `#include <lightmap_fragment>` 路径最终都会换成同一句
 		// `... += vbsp_ApplyLightmap(...)`；不能按内联原文找（chunk 路径下它已不在），
 		// 必须按这个稳定调用点追加，否则 spot 项会被静默丢掉。
 		const APPLY_LIGHTMAP_CALL = 'reflectedLight.indirectDiffuse += vbsp_ApplyLightmap(lightMap, vLightMapUv);';
-		updated = updated.replace(
-			APPLY_LIGHTMAP_CALL,
-			APPLY_LIGHTMAP_CALL + '\n\treflectedLight.indirectDiffuse += vbspSpotLight(vbspSpotWPos);',
-		);
+		updated = updated
+			.replace(
+				APPLY_LIGHTMAP_CALL,
+				'vbspLmTerm = vbsp_ApplyLightmap(lightMap, vLightMapUv);\n\treflectedLight.indirectDiffuse += vbspLmTerm;\n\treflectedLight.indirectDiffuse += vbspSpotLight(vbspSpotWPos);',
+			)
+			.replace(ENVMAP_INCLUDE_SRC, ENVMAP_MODULATED('vbspLmTerm'));
 		// 调试：临时把 spot 结果画出来（验证完必须删掉）。
 		shader.uniforms = Object.assign(shader.uniforms, spotUniforms);
 		shader.vertexShader =

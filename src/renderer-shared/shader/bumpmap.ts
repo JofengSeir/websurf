@@ -164,17 +164,17 @@ export function applyBumpToMaterial(
 			'}',
 		].join('\n');
 
+		const isWvt = shader.fragmentShader.includes('vbspBlend');
 		const detailBlock = [
 			'#include <map_fragment>',
 			'\tvec4 vbspBumpSample = texture2D(vbspBumpTex, ' + uv + ');',
 			'\tvec2 vbspBumpXy = vbspBumpSample.xy * 2.0 - 1.0;',
-			'\tvec3 vbspTangentN = normalize(vec3(vbspBumpXy * vbspBumpStrength, sqrt(max(0.05, 1.0 - dot(vbspBumpXy, vbspBumpXy)))));',
+			...(isWvt ? ['\tfloat vbspBumpWvt = 1.0 - clamp(vbspBlend, 0.0, 1.0);'] : []),
+			'\tvec3 vbspTangentN = normalize(vec3(vbspBumpXy * vbspBumpStrength' + (isWvt ? ' * vbspBumpWvt' : '') + ', sqrt(max(0.05, 1.0 - dot(vbspBumpXy, vbspBumpXy)))));',
 			'\tvec3 vbspWorldN = vbspPerturbNormal(vbspBumpWPos, ' + uv + ', vbspTangentN);',
 			'\tvec3 vbspBumpV = normalize(cameraPosition - vbspBumpWPos);',
 			'\tfloat vbspBumpNdotV = clamp(abs(dot(vbspWorldN, vbspBumpV)), 0.0, 1.0);',
 			'\tfloat vbspBumpFres = 0.04 + 0.96 * pow(1.0 - vbspBumpNdotV, 4.0);',
-			'\tfloat vbspBumpLight = clamp(dot(vbspWorldN, normalize(vec3(0.35, 0.85, 0.40))) * 0.5 + 0.5, 0.0, 1.0);',
-			'\tdiffuseColor.rgb *= mix(1.0, 0.88 + 0.24 * vbspBumpLight, vbspBumpDetail);',
 			'\tif (vbspBumpTranslucent > 0.5) {',
 			'\t\tdiffuseColor.a = clamp(diffuseColor.a * mix(0.55, 1.18, smoothstep(0.04, 0.52, vbspBumpFres)), 0.10, 0.96);',
 			'\t}',
@@ -186,9 +186,8 @@ export function applyBumpToMaterial(
 
 		const envPrep = [
 			'\tfloat vbspEnvMask = vbspBumpMaskMode > 1.5 ? vbspBumpSample.a : (vbspBumpMaskMode > 0.5 ? diffuseColor.a : 1.0);',
-			'\tfloat vbspEnvScale = mix(0.45, 1.85, vbspBumpFres) * vbspEnvMask;',
-			'\tvec3 vbspBumpH = normalize(vbspBumpV + vec3(0.25, 0.90, 0.35));',
-			'\tfloat vbspBumpSpec = pow(max(abs(dot(vbspWorldN, vbspBumpH)), 0.0), 28.0) * 0.65 * vbspEnvMask;',
+			...(isWvt ? ['\tvbspEnvMask *= vbspBumpWvt;'] : []),
+			'\tfloat vbspEnvScale = mix(0.40, 1.55, vbspBumpFres) * vbspEnvMask;',
 			'\tvec3 vbspReflect3D = reflect(-vbspBumpV, vbspWorldN);',
 			'\tvec3 vbspReflect = normalize(mix(vReflect, vbspReflect3D, clamp(vbspBumpStrength * 1.4, 0.0, 1.0)));',
 		].join('\n');
@@ -198,7 +197,7 @@ export function applyBumpToMaterial(
 				.replace(/vReflect/g, 'vbspReflect')
 				.replace(
 					'#ifdef ENVMAP_BLENDING_MULTIPLY',
-					'\tenvColor.rgb = envColor.rgb * vbspEnvScale + vec3(vbspBumpSpec);\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
+					'\tenvColor.rgb *= vbspEnvScale;\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
 				);
 			const block = ['#ifdef USE_ENVMAP', envPrep, '#endif', inlined].join('\n');
 			frag = frag.replace('#include <envmap_fragment>', block);
@@ -207,7 +206,7 @@ export function applyBumpToMaterial(
 				.replace('vec3 reflectVec = vReflect;', envPrep + '\n\tvec3 reflectVec = vbspReflect;')
 				.replace(
 					'#ifdef ENVMAP_BLENDING_MULTIPLY',
-					'\tenvColor.rgb = envColor.rgb * vbspEnvScale + vec3(vbspBumpSpec);\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
+					'\tenvColor.rgb *= vbspEnvScale;\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
 				);
 		}
 
@@ -247,6 +246,8 @@ export function applyBumpShaders(root: THREE.Object3D): number {
 		if ((material as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject === true) continue;
 		if ((material as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject === true) continue;
 		if (!(material as THREE.MeshBasicMaterial).map) continue;
+		const ud = (material.userData ?? {}) as Record<string, unknown>;
+		if (!(material as THREE.MeshBasicMaterial).envMap && !ud.vbsp_envmap) continue;
 		const bump = bumpForMaterial(material);
 		if (!bump) continue;
 		applyBumpToMaterial(material, bump, strengthOverride() ?? DEFAULT_STRENGTH);

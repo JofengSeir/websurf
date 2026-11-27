@@ -153,6 +153,7 @@ export const WATER_VERTEX_HEADER =
       '	float cs = cos( vbspWaterBumpRotate ); float sn = sin( vbspWaterBumpRotate );',
       '	vbspBase = vec2( vbspBase.x * cs - vbspBase.y * sn, vbspBase.x * sn + vbspBase.y * cs );',
       '}',
+      'if ( vbspWaterRtDecode > 0.5 ) { vbspBase += vec2( 0.016, -0.012 ) * vbspWaterTime; }',
       'vec2 vbspF45 = vec2( vbspBase.x + vbspBase.y, vbspBase.y - vbspBase.x );',
       'vec2 vbspUv1 = vbspF45 * 0.1 + vbspWaterScroll1 * vbspWaterTime;',
       'vec2 vbspUv2 = vec2( vbspBase.y, vbspBase.x ) * 0.45 + vbspWaterScroll2 * vbspWaterTime;',
@@ -351,12 +352,10 @@ export const WATER_VERTEX_HEADER =
 
 /** 菲涅尔反射与雾色混合，复用 rippleInject 里算出的变量。 */
     export const WATER_ENV_BLOCK = [
-      // 菲涅尔：亮雾流保持 `pow(1 - N·V, 5)`；暗雾流线性水使用法线微扰的 Schlick 菲涅尔，增强波纹闪光与液体质感
-      '	vec3 vbspViewW = normalize( cameraPosition - vbspWaterWorld );',
-      '	vec3 vbspWaveWorldN = normalize( vec3( vbspSlope.x * 0.24, 1.0, vbspSlope.y * 0.24 ) );',
-      '	float vbspNdotVWave = clamp( dot( vbspWaveWorldN, vbspViewW ), 0.0, 1.0 );',
+      // 菲涅尔：统一由平滑几何法线计算，避免噪点法线在反射与薄纱上产生静态碎斑或相机绑定白块
+      '	float vbspSmoothNdotV = clamp( abs( dot( normalize( vbspWaterN ), normalize( vbspWaterV ) ) ), 0.0, 1.0 );',
       '	float vbspFres = vbspWaterRtDecode > 0.5',
-      '		? ( 0.04 + 0.96 * pow( 1.0 - vbspNdotVWave, 4.0 ) )',
+      '		? ( 0.03 + 0.97 * pow( 1.0 - vbspSmoothNdotV, 5.0 ) )',
       '		: pow( clamp( 1.0 - clamp( dot( normalize( vbspWaterN ), normalize( vbspWaterV ) ), 0.0, 1.0 ), 0.0, 1.0 ), 5.0 );',
       // 源的**无 basetexture 分支**：`fFresnel *= saturate((depth - 0.05) * 20)`
       // —— 水浅（水底近）几乎不反射，水深才成镜面。有了折射 RT 的深度就能照抄。
@@ -400,14 +399,11 @@ export const WATER_VERTEX_HEADER =
       // mirror/refr 覆盖，平墙反射时看起来完全没有波纹（owner 2026-10-24 报“连涟漪都消失”）。
       '	outgoingLight = mix( outgoingLight, vbspShaded, clamp( vbspWaterShadeStrength * 0.5, 0.0, 1.0 ) );',
       '	outgoingLight = mix( outgoingLight, vbspWaterBaseColor, vbspWaterTintStrength );',
-      // 暗雾/清澈水域：增加极轻的灰白表层薄纱与波峰微光，使静水池在不泛白的前提下清晰可辨
+      // 暗雾/清澈水域：平滑均匀的极轻灰白表层存在感（线性域加一点点灰白，无碎斑、无相机绑定光斑）
       '	if ( vbspWaterRtDecode > 0.5 && vbspWaterSurfaceVeil > 0.0001 ) {',
-      '		float vbspVeilMix = clamp( vbspWaterSurfaceVeil * ( 0.70 + 0.65 * vbspFres ), 0.0, 0.14 );',
-      '		outgoingLight = mix( outgoingLight, vec3( 0.56, 0.60, 0.64 ), vbspVeilMix );',
-      '		vec3 vbspCrestH = normalize( vbspViewW + vec3( 0.30, 0.90, 0.35 ) );',
-      '		float vbspCrest = pow( max( dot( vbspWaveWorldN, vbspCrestH ), 0.0 ), 48.0 );',
-      '		outgoingLight += vec3( 0.16, 0.18, 0.20 ) * vbspCrest;',
-      '		diffuseColor.a = max( diffuseColor.a, vbspVeilMix * 2.2 );',
+      '		float vbspVeil = vbspWaterSurfaceVeil * ( 0.75 + 0.55 * vbspFres );',
+      '		outgoingLight += vec3( 0.24, 0.26, 0.28 ) * vbspVeil;',
+      '		diffuseColor.a = max( diffuseColor.a, clamp( vbspVeil * 4.5, 0.0, 0.45 ) );',
       '	}',
       // ── T-650 v4 W-A 档 1/3：深水像素的后合成覆盖（模式 0/2 不进此分支）──
       '	if ( vbspDeepMask > 0.5 && vbspWaterVoidMode < 1.5 ) {',
