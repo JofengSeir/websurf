@@ -121,6 +121,8 @@ let lastSeenRowVer = -1;
 const clusterRebuildDiag = { rebuilt: 0, skipped: 0, flipped: 0, total: 0, ms: 0, pvsRow: 0 };
 /** 自上次快照以来翻位的 cluster（升序不保证；增量块内部按需二分）。 */
 const pendingChanged: number[] = [];
+/** 本帧临时收集翻位 cluster 的复用缓冲，避免每帧分配。 */
+const scratchChanged: number[] = [];
 /** true = 快照刚建立 / 长度变化，必须全量重建。 */
 let pendingFull = true;
 /** 增量翻位去重用的 epoch（每帧 +1，避免每帧清 marks 数组）。 */
@@ -144,13 +146,12 @@ function refreshRowDiff(row: Uint8Array | null, pvs: PvsFilterQuery): void {
     pvs === lastSeenPvs &&
     ver === lastSeenRowVer &&
     lastRow !== null &&
-    lastRow.length === row.length &&
-    !pendingFull
+    lastRow.length === row.length
   ) {
-    pendingChanged.length = 0;
+    // 保持 pendingChanged / pendingFull 不变，确保 rowVersion-1 -> rowVersion 期间从 LOD_FAR 进入 LOD_NEAR 的块仍能拿到差分。
     return;
   }
-  if (!lastRow || lastRow.length !== row.length) {
+  if (!lastRow || lastRow.length !== row.length || lastSeenPvs !== pvs) {
     lastRow = new Uint8Array(row.length);
     lastRow.set(row);
     lastSeenPvs = pvs;
@@ -160,21 +161,23 @@ function refreshRowDiff(row: Uint8Array | null, pvs: PvsFilterQuery): void {
     rowVersion++;
     return;
   }
-  const list = pendingChanged;
+  const list = scratchChanged;
   list.length = 0;
-  let changed = false;
   for (let i = 0; i < row.length; i++) {
     const v = row[i];
     if (lastRow[i] !== v) {
       lastRow[i] = v;
       list.push(i);
-      changed = true;
     }
   }
   lastSeenPvs = pvs;
   lastSeenRowVer = ver;
-  pendingFull = false;
-  if (changed) rowVersion++;
+  if (list.length > 0) {
+    pendingChanged.length = 0;
+    for (let i = 0; i < list.length; i++) pendingChanged.push(list[i]);
+    pendingFull = false;
+    rowVersion++;
+  }
 }
 
 /** 升序 Uint16 表里二分查找（找不到返回 -1）。 */
@@ -659,6 +662,34 @@ export function prepareClusterIndex(
   return stats;
 }
 
+/** 排队增量 GPU 索引切片上传：合并未消费的 updateRanges，防止帧间未渲染时被清空丢切片。 */
+function queueIndexUpload(attr: THREE.BufferAttribute, start: number, count: number): void {
+  if (count <= 0) return;
+  const maxCount = attr.count;
+  const clampedStart = Math.max(0, Math.min(start, maxCount));
+  const clampedEnd = Math.max(clampedStart, Math.min(start + count, maxCount));
+  if (clampedEnd <= clampedStart) return;
+  if (typeof attr.addUpdateRange === 'function' && Array.isArray(attr.updateRanges)) {
+    if (attr.updateRanges.length > 0) {
+      let lo = clampedStart;
+      let hi = clampedEnd;
+      for (let i = 0; i < attr.updateRanges.length; i++) {
+        const r = attr.updateRanges[i];
+        if (r.start < lo) lo = r.start;
+        const rEnd = r.start + r.count;
+        if (rEnd > hi) hi = rEnd;
+      }
+      lo = Math.max(0, Math.min(lo, maxCount));
+      hi = Math.max(lo, Math.min(hi, maxCount));
+      attr.clearUpdateRanges();
+      attr.addUpdateRange(lo, hi - lo);
+    } else {
+      attr.addUpdateRange(clampedStart, clampedEnd - clampedStart);
+    }
+  }
+  attr.needsUpdate = true;
+}
+
 /**
  * 运行期：相机 cluster 变了才重建 index。全部块的可见集来自同一行 PVS，
  * 所以只在「相机 cluster 变化」时重建一次（PVS 与视角无关，这是关键前提）。
@@ -694,7 +725,7 @@ export function applyClusterIndex(
       // 增量块：①行没变 ⇒ 上次写进去的 index 仍然正确，只更新 lastCluster；
       // ②行变了且本块状态正好停在上一版行上 ⇒ 只翻本帧变了的 cluster；
       // ③其余（首次/行长度变化/状态落后多版）⇒ 全量重建一次兜底。
-      if (row && !pendingFull && st.lastCluster !== -1 && st.rowVersion === rowVersion) {
+      if (row && st.lastCluster !== -1 && st.rowVersion === rowVersion) {
         st.lastCluster = camCluster;
         skipped++;
         continue;
@@ -705,21 +736,13 @@ export function applyClusterIndex(
         const res = flipChangedClusters(st, row, pvs, pendingChanged, epoch);
         flipped++;
         if (res.dirty && st.visTris > 0) {
-          if (typeof st.attr.clearUpdateRanges === 'function') {
-            st.attr.clearUpdateRanges();
-            st.attr.addUpdateRange(res.minPos * 3, (res.maxPos - res.minPos + 1) * 3);
-          }
-          st.attr.needsUpdate = true;
+          queueIndexUpload(st.attr, res.minPos * 3, (res.maxPos - res.minPos + 1) * 3);
         }
       } else {
         rebuildIncrementalFull(st, row, pvs);
         rebuilt++;
         if (st.visTris > 0) {
-          if (typeof st.attr.clearUpdateRanges === 'function') {
-            st.attr.clearUpdateRanges();
-            st.attr.addUpdateRange(0, st.visTris * 3);
-          }
-          st.attr.needsUpdate = true;
+          queueIndexUpload(st.attr, 0, st.visTris * 3);
         }
       }
       st.lastCluster = camCluster;
@@ -782,11 +805,7 @@ export function applyClusterIndex(
     st.lastCluster = camCluster;
     st.rowVersion = rowVersion;
     if (n > 0) {
-      if (typeof attr.clearUpdateRanges === 'function') {
-        attr.clearUpdateRanges();
-        attr.addUpdateRange(0, n);
-      }
-      attr.needsUpdate = true;
+      queueIndexUpload(attr, 0, n);
     }
     geom.setDrawRange(0, n);
     // 距离场优先：`visibility-controller` 已把场外块标成 LOD_FAR，这里不能把它重新点亮。

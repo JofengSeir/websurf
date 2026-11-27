@@ -1286,21 +1286,38 @@ function materialMergeKey(mat: THREE.Material): string {
     return mat.uuid;
   }
   const ud = mat.userData as Record<string, unknown> | undefined;
-  if (
-    ud &&
-    (ud.vbsp_water !== undefined ||
+  let udSig = '-';
+  if (ud) {
+    if (
+      ud.vbsp_water !== undefined ||
       ud.vbsp_refract !== undefined ||
+      ud.vbsp_basetexture2 !== undefined ||
+      ud.vbsp_blendmodulate !== undefined ||
+      ud.vbsp_seamless_scale !== undefined ||
+      ud.vbsp_ssbump !== undefined ||
       ud.vbsp_world_transition !== undefined ||
       ud.vbsp_detail !== undefined ||
       ud.vbsp_bumpmap !== undefined ||
-      ud.vbspAmbientCube !== undefined)
-  ) {
-    return mat.uuid;
+      ud.vbsp_envmap !== undefined ||
+      ud.vbsp_envmap_mask !== undefined ||
+      ud.vbsp_texture_scroll !== undefined ||
+      ud.vbspAmbientCube !== undefined
+    ) {
+      return mat.uuid;
+    }
+    const keys = Object.keys(ud).filter((k) => ud[k] !== undefined).sort();
+    if (keys.length > 0) {
+      try {
+        udSig = JSON.stringify(keys.map((k) => [k, ud[k]]));
+      } catch {
+        return mat.uuid;
+      }
+    }
   }
   const b = mat as THREE.MeshBasicMaterial;
   const map = b.map;
   const mapXform = map
-    ? `${map.offset.x.toFixed(4)},${map.offset.y.toFixed(4)},${map.repeat.x.toFixed(4)},${map.repeat.y.toFixed(4)},${map.rotation.toFixed(4)}`
+    ? `${map.offset.x.toFixed(4)},${map.offset.y.toFixed(4)},${map.repeat.x.toFixed(4)},${map.repeat.y.toFixed(4)},${map.rotation.toFixed(4)},${map.wrapS},${map.wrapT},${map.colorSpace},${map.flipY ? 1 : 0}`
     : '-';
   return [
     'basic',
@@ -1308,12 +1325,15 @@ function materialMergeKey(mat: THREE.Material): string {
     mapXform,
     b.alphaMap?.uuid ?? '-',
     b.envMap?.uuid ?? '-',
+    b.envMap ? `${b.combine},${b.reflectivity.toFixed(4)}` : '-',
     b.lightMap?.uuid ?? '-',
     b.color?.getHexString() ?? '-',
     b.opacity.toFixed(4),
     b.transparent ? 1 : 0,
     b.depthWrite ? 1 : 0,
     b.depthTest ? 1 : 0,
+    b.colorWrite ? 1 : 0,
+    b.wireframe ? 1 : 0,
     b.blending,
     b.side,
     b.alphaTest.toFixed(4),
@@ -1321,6 +1341,7 @@ function materialMergeKey(mat: THREE.Material): string {
     b.fog ? 1 : 0,
     b.toneMapped ? 1 : 0,
     b.polygonOffset ? `${b.polygonOffsetFactor},${b.polygonOffsetUnits}` : '0',
+    udSig,
   ].join('|');
 }
 

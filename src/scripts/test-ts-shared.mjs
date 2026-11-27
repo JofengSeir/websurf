@@ -1686,6 +1686,7 @@ test('applyClusterIndex 无翻位跳过 GPU 上传、局部切片上传且跳过
   // 第 1 次（cluster 1）：全量建出，visTris=2
   applyClusterIndex(items, pvs, 1);
   const attr = mesh.geometry.getAttribute('index') || mesh.geometry.index;
+  attr.clearUpdateRanges?.();
   const ver1 = attr.version;
   assert.equal(mesh.geometry.drawRange.count, 6);
 
@@ -1708,6 +1709,87 @@ test('applyClusterIndex 无翻位跳过 GPU 上传、局部切片上传且跳过
   const verBeforeFar = attr.version;
   applyClusterIndex(items, pvs, 4);
   assert.equal(attr.version, verBeforeFar, 'LOD_FAR 块不应在场外重建或上传');
+});
+
+test('applyClusterIndex 跨帧 LOD_FAR->LOD_NEAR 不丢差分且未上传 updateRanges 合并', () => {
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.Float32BufferAttribute([
+    0, 0, 0,   10, 0, 0,   0, 10, 0,
+    50, 0, 0,  60, 0, 0,   50, 10, 0,
+  ], 3));
+  geom.setAttribute('_vbsp_face', new THREE.Int32BufferAttribute([0, 0, 0, 1, 1, 1], 1));
+  geom.setIndex([0, 1, 2, 3, 4, 5]);
+  geom.addGroup(0, 6, 0);
+  const mesh = new THREE.Mesh(geom, [new THREE.MeshBasicMaterial()]);
+  mesh.userData.lodLevel = 0;
+  mesh.updateMatrixWorld(true);
+
+  const row = new Uint8Array(32);
+  let rowVer = 1;
+  const pvs = {
+    getFaceCluster: (f) => (f === 0 ? 10 : 20),
+    isVisible: (c) => row[c] === 1,
+    visibleRow: () => row,
+    get visibleRowVersion() { return rowVer; },
+  };
+  const items = [{ mesh, clusterIds: [10, 20] }];
+  const prep = prepareClusterIndex(items, pvs, 2);
+  assert.equal(prep.prepared, 1);
+
+  // A: 初始全不可见（ver=1）
+  applyClusterIndex(items, pvs, 1);
+  assert.equal(mesh.geometry.drawRange.count, 0);
+  const attr = mesh.geometry.index;
+  attr.clearUpdateRanges?.();
+
+  // B: 块在 LOD_FAR 时 PVS 翻为可见（ver=2）
+  mesh.userData.lodLevel = 2;
+  row[10] = 1;
+  row[20] = 1;
+  rowVer = 2;
+  applyClusterIndex(items, pvs, 2);
+  assert.equal(mesh.geometry.drawRange.count, 0);
+
+  // C: 同 ver=2 再跑一帧（过去这里会清空 pendingChanged）
+  applyClusterIndex(items, pvs, 2);
+
+  // D: 块回到 LOD_NEAR（仍在同一 ver=2 / cluster 2）：必须补齐可见三角形
+  mesh.userData.lodLevel = 0;
+  applyClusterIndex(items, pvs, 2);
+  assert.equal(mesh.geometry.drawRange.count, 6, 'LOD_FAR->LOD_NEAR 不应丢失同版本差分');
+  assert.equal(mesh.visible, true);
+
+  // E: 模拟帧间未上传（不调 clearUpdateRanges）连续两次局部切片修改，范围应合并而非覆盖丢失
+  attr.clearUpdateRanges?.();
+  row[10] = 0;
+  rowVer = 3;
+  applyClusterIndex(items, pvs, 3);
+  row[10] = 1;
+  rowVer = 4;
+  applyClusterIndex(items, pvs, 4);
+  assert.equal(attr.updateRanges.length, 1);
+  assert.equal(attr.updateRanges[0].start, 0);
+  assert.ok(attr.updateRanges[0].count >= 3, `未上传切片应保留并合并，实际 ${JSON.stringify(attr.updateRanges)}`);
+});
+
+test('mergeOpaqueByMaterial 隔离 wireframe 与不同 userData extras 的 MeshBasicMaterial', () => {
+  const root = new THREE.Group();
+  const solidA = new THREE.MeshBasicMaterial({ color: 0x777777 });
+  const solidB = new THREE.MeshBasicMaterial({ color: 0x777777 });
+  const wireMat = new THREE.MeshBasicMaterial({ color: 0x777777, wireframe: true });
+  const udWireMat = new THREE.MeshBasicMaterial({ color: 0x777777 });
+  udWireMat.userData = { vbsp_wireframe: true };
+  const wvtMat = new THREE.MeshBasicMaterial({ color: 0x777777 });
+  wvtMat.userData = { vbsp_basetexture2: 1 };
+
+  for (const [i, m] of [solidA, solidB, wireMat, udWireMat, wvtMat].entries()) {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), m);
+    mesh.position.set(i * 10, 0, 0);
+    root.add(mesh);
+  }
+  const stats = mergeOpaqueByMaterial(root);
+  assert.ok(stats !== null);
+  assert.equal(stats.drawCallsAfter, 4, `solidA+solidB 应合并为 1 draw，其余 3 个特殊材质各自隔离，实际 ${stats.drawCallsAfter}`);
 });
 
 test('PlaneInspector 仅对可见网格做射线包围盒前向排序，跳过隐藏块', () => {
