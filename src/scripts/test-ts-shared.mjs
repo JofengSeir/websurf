@@ -2597,6 +2597,261 @@ test('optimize-flags: 7 项开关默认全 false、局部合并忽略非布尔�
   }
 });
 
+// ── PB-1：PVS cluster 负载表与速度前瞻 ───────────────────────────────────────────
+
+/** 纯 TS 模块按单文件转译加载（cluster-load-table.ts 无任何运行时 import）。 */
+const { buildClusterLoadTable, sampleLookaheadLoad } = await loadTs(
+  'src/renderer-shared/scene/cluster-load-table.ts',
+  'cluster-load-table',
+);
+
+/**
+ * 4 房间直线走廊的 PVS 夹具：BSP 只按 x 切三刀（0 / 600 / 1200），因此 getClusterAt 只看 x。
+ * rows[c] 是 cluster c 的 PVS 行字节；默认每行 1 字节（clusterCount=4 正好铺满）。
+ */
+function corridorPvsMap(rows, bytesPerRow = rows[0].length) {
+  const bytes = new Uint8Array(4 * bytesPerRow);
+  for (let c = 0; c < 4; c++) {
+    bytes.set(rows[c], c * bytesPerRow);
+  }
+  return {
+    rootNode: 0,
+    // children[0] = 平面正侧（x > dist），children[1] = 负侧；负值 = ~leafIdx
+    nodes: [
+      { normal: [1, 0, 0], dist: 0, children: [1, -1] },
+      { normal: [1, 0, 0], dist: 600, children: [2, -2] },
+      { normal: [1, 0, 0], dist: 1200, children: [-4, -3] },
+    ],
+    leaves: [
+      { cluster: 0, mins: [-9999, -9999, -9999], maxs: [0, 9999, 9999], isSolid: false },
+      { cluster: 1, mins: [0, -9999, -9999], maxs: [600, 9999, 9999], isSolid: false },
+      { cluster: 2, mins: [600, -9999, -9999], maxs: [1200, 9999, 9999], isSolid: false },
+      { cluster: 3, mins: [1200, -9999, -9999], maxs: [9999, 9999, 9999], isSolid: false },
+    ],
+    faceClusters: [],
+    pvsBitsBase64: Buffer.from(bytes).toString('base64'),
+    clusterCount: 4,
+    bytesPerRow,
+  };
+}
+
+test('pvs-manager: forEachVisibleCluster 含自身、按位序遍历并丢弃尾填充位', () => {
+  // 行取样同时覆盖：自身位已置（0/1/2）、自身位未置（3）、行尾越界填充位（3 的 bit7）。
+  const pvs = new PvsManager(
+    JSON.stringify(
+      corridorPvsMap([
+        [0b00000011], // c0 ← c0 + c1（自身位重复置位）
+        [0b00000110], // c1 ← c1 + c2（自身位未置）
+        [0b00001110], // c2 ← c1 + c2 + c3
+        [0b10001100], // c3 ← c2 + c3 + bit7（>= clusterCount，必须丢弃）
+      ]),
+    ),
+  );
+
+  let seen = [];
+  assert.equal(pvs.forEachVisibleCluster(0, (c) => seen.push(c)), true);
+  assert.deepEqual(seen, [0, 1], '自身必须最先回调且不得重复');
+  seen = [];
+  pvs.forEachVisibleCluster(1, (c) => seen.push(c));
+  assert.deepEqual(seen, [1, 2], '自身位未置时也必须回调自身');
+  seen = [];
+  pvs.forEachVisibleCluster(2, (c) => seen.push(c));
+  assert.deepEqual(seen, [2, 1, 3], '位序为 byteIdx*8+bit，自身在最前');
+  seen = [];
+  pvs.forEachVisibleCluster(3, (c) => seen.push(c));
+  assert.deepEqual(seen, [3, 2], '>= clusterCount 的尾填充位必须丢弃');
+
+  // 与 decodePvsRow 同口径：同一张位图两条通路必须给出同一集合
+  assert.deepEqual([...pvs.visibleClustersOf(3)].sort((a, b) => a - b), [2, 3]);
+  assert.equal(pvs.totalClusterCount, 4, 'totalClusterCount 必须等于地图 cluster 总数');
+
+  // 越界 / 负值：返回 false 且一次都不回调
+  seen = [];
+  assert.equal(pvs.forEachVisibleCluster(-1, (c) => seen.push(c)), false);
+  assert.equal(pvs.forEachVisibleCluster(4, (c) => seen.push(c)), false);
+  assert.deepEqual(seen, []);
+
+  // 位图行越界（每行 2 字节但只给了 2 字节 = 仅第 0 行完整）：退化为仅自身可见，仍返回 true
+  const shortPvs = new PvsManager(
+    JSON.stringify({
+      rootNode: 0,
+      nodes: [{ normal: [1, 0, 0], dist: 0, children: [-1, -2] }],
+      leaves: [
+        { cluster: 0, mins: [-1, -1, -1], maxs: [0, 1, 1], isSolid: false },
+        { cluster: 1, mins: [0, -1, -1], maxs: [1, 1, 1], isSolid: false },
+      ],
+      faceClusters: [],
+      pvsBitsBase64: Buffer.from([0b00000011, 0b00000001]).toString('base64'),
+      clusterCount: 2,
+      bytesPerRow: 2,
+    }),
+  );
+  seen = [];
+  assert.equal(shortPvs.forEachVisibleCluster(0, (c) => seen.push(c)), true);
+  assert.deepEqual(seen, [0, 1], '完整行正常解码（第 2 字节的 bit0 是越界 cluster 8）');
+  seen = [];
+  assert.equal(shortPvs.forEachVisibleCluster(1, (c) => seen.push(c)), true);
+  assert.deepEqual(seen, [1], '行越界时只可见自身');
+
+  // 无 PVS（clusterCount=0）：一律 false，不回调
+  const noPvs = new PvsManager(
+    JSON.stringify({ ...corridorPvsMap([[0], [0], [0], [0]], 1), clusterCount: 0, pvsBitsBase64: '' }),
+  );
+  assert.equal(noPvs.enabled, false);
+  assert.equal(noPvs.totalClusterCount, 0);
+  assert.equal(noPvs.forEachVisibleCluster(0, () => assert.fail('无 PVS 不得回调')), false);
+});
+
+/** 走廊 4 房间：0=起点(轻) 1=走廊(轻) 2=洞穴(40000 三角 + 水面) 3=远端(轻)。 */
+function corridorLoadFixture() {
+  const pvs = new PvsManager(
+    JSON.stringify(
+      corridorPvsMap([
+        [0b00000011], // c0 看得到 c0/c1
+        [0b00000011], // c1 同样看得到 c0/c1（洞穴在拐角后，此刻看不见）
+        [0b00001110], // c2 看得到 c1/c2/c3
+        [0b00001100], // c3 看得到 c2/c3
+      ]),
+    ),
+  );
+  const item = (clusterIds, tris, water = false) => ({
+    mesh: {
+      geometry: { index: { count: tris * 3 } },
+      material: water ? { userData: {}, __vbspWaterInject: true } : { userData: {} },
+    },
+    clusterIds,
+  });
+  const items = [item([0], 250), item([1], 250), item([2], 40000, true), item([3], 250)];
+  return { pvs, item, items };
+}
+
+test('cluster-load-table: 重载洞穴负载高于轻载起点，分位单调且水面标记就位', () => {
+  const { pvs, item, items } = corridorLoadFixture();
+  const table = buildClusterLoadTable(pvs, items);
+  assert.ok(table, '有 PVS + 非空 items 必须建出表');
+  assert.equal(table.clusterCount, 4);
+  assert.equal(table.loadScore.length, 4);
+  assert.equal(table.hasWater.length, 4);
+
+  // directScore = 1.1 / 1.1 / 19.5 / 1.1；按 PVS 行求和后 c2、c3 都含洞穴
+  assert.ok(Math.abs(table.loadScore[0] - 2.2) < 1e-3, `轻载起点应为 1.1+1.1，实测 ${table.loadScore[0]}`);
+  assert.ok(table.loadScore[2] > table.loadScore[0], '洞穴负载必须高于轻载起点');
+  assert.ok(table.loadScore[2] > table.loadScore[1], '洞穴负载必须高于看不见它的走廊');
+  assert.ok(table.p50 <= table.p85 && table.p85 <= table.maxScore, '分位必须单调且不超过最大值');
+  assert.ok(table.maxScore > 0);
+  assert.equal(table.hasWater[2], 1, '洞穴可见集含水 → 1');
+  assert.equal(table.hasWater[1], 0, '走廊的可见集没有水面 → 0');
+  assert.ok(Number.isFinite(table.buildMs) && table.buildMs >= 0, 'buildMs 必须是非负有限值');
+
+  // 非索引几何退回 position.count/3：2500 三角 → w = 2
+  const nonIndexed = buildClusterLoadTable(pvs, [
+    { mesh: { geometry: { index: null, attributes: { position: { count: 2500 * 3 } } } }, clusterIds: [0] },
+  ]);
+  assert.ok(nonIndexed);
+  assert.ok(Math.abs(nonIndexed.loadScore[0] - 2) < 1e-3, `非索引几何三角形数应取 position.count/3，实测 ${nonIndexed.loadScore[0]}`);
+
+  // 材质数组里任一含水即算含水（__vbspRefractInject 通路）
+  const arrayMat = buildClusterLoadTable(pvs, [
+    {
+      mesh: {
+        geometry: { index: { count: 0 } },
+        material: [{ userData: {} }, { userData: {}, __vbspRefractInject: true }],
+      },
+      clusterIds: [0],
+    },
+  ]);
+  assert.ok(arrayMat);
+  assert.equal(arrayMat.hasWater[0], 1, '材质数组任一含水 → 该 cluster 含水');
+  // c1 的 PVS 行包含 c0（看得到那块水面）→ 也是 1；c2 的行是 {1,2,3}，看不到 c0 → 0
+  assert.equal(arrayMat.hasWater[1], 1, '看得到水面块的 cluster 才标记');
+  assert.equal(arrayMat.hasWater[2], 0, '看不到水面块的 cluster 不标记');
+
+  // 跨房间块按 1/sqrt(去重后 cluster 数) 摊分，重复 id 只算一次
+  const multi = buildClusterLoadTable(pvs, [
+    { mesh: { geometry: { index: { count: 2500 * 3 } } }, clusterIds: [2, 2, 3] },
+  ]);
+  assert.ok(multi);
+  // w = (1 + 2500/2500) / sqrt(2) = 1.4142；c2 的可见集含 2 和 3 → 2.8284（未摊分为 4）
+  assert.ok(Math.abs(multi.loadScore[2] - 2 * Math.SQRT1_2 * 2) < 1e-3, `摊分权重错误：${multi.loadScore[2]}`);
+  assert.equal(multi.loadScore[0], 0, '未被任何块覆盖的 cluster 负载为 0');
+
+  // 越界 / 负数 clusterIds 被丢弃，不污染其它块
+  const ignored = buildClusterLoadTable(pvs, [item([-1, 4, 99], 5000), item([0], 250)]);
+  assert.ok(ignored);
+  assert.ok(Math.abs(ignored.loadScore[0] - 1.1) < 1e-3, '越界 clusterIds 必须丢弃');
+
+  // 建表前置条件：无 PVS / cluster 数 0 / 空 items → null
+  const stubPvs = (enabled, count) => ({
+    enabled,
+    totalClusterCount: count,
+    getClusterAt: () => 0,
+    forEachVisibleCluster: () => true,
+  });
+  assert.equal(buildClusterLoadTable(null, items), null);
+  assert.equal(buildClusterLoadTable(stubPvs(false, 4), items), null);
+  assert.equal(buildClusterLoadTable(stubPvs(true, 0), items), null);
+  assert.equal(buildClusterLoadTable(pvs, []), null);
+});
+
+test('cluster-load-table: 高速冲向重载洞穴提前预警，静止/低速不误报', () => {
+  const { pvs, items } = corridorLoadFixture();
+  const table = buildClusterLoadTable(pvs, items);
+  assert.ok(table);
+
+  // 站在走廊 x=350（cluster 1），速度 +X 3900 u/s：
+  // 近探针 3900*0.06 = 234 HU → x=584（走廊）；远探针 3900*0.14 = 546 HU → x=896（洞穴）。
+  assert.equal(pvs.getClusterAt({ x: 350, y: 0, z: 0 }), 1, '夹具自检：x=350 必须落在走廊');
+  assert.equal(pvs.getClusterAt({ x: 896, y: 0, z: 0 }), 2, '夹具自检：x=896 必须落在洞穴');
+
+  const fast = sampleLookaheadLoad(table, pvs, { x: 350, y: 0, z: 0 }, { x: 3900, y: 0, z: 0 });
+  assert.equal(fast.curCluster, 1);
+  assert.equal(fast.aheadCluster, 2, '前方探针必须落在洞穴 cluster');
+  assert.ok(fast.aheadScore > fast.curScore, '前方负载必须高于当前');
+  assert.equal(fast.aheadHasWater, true, '洞穴可见集含水');
+  assert.ok(fast.ratio > 1.2, `ratio 应显著跃升，实测 ${fast.ratio}`);
+  assert.ok(fast.pressure >= 0.6, `pressure 应 >= 0.6，实测 ${fast.pressure}`);
+
+  // 调用方已解析 cluster 时用 hint，跳过点定位（结果必须一致）
+  const hinted = sampleLookaheadLoad(table, pvs, { x: 350, y: 0, z: 0 }, { x: 3900, y: 0, z: 0 }, 1);
+  assert.equal(hinted.curCluster, 1);
+  assert.equal(hinted.aheadCluster, 2);
+  assert.equal(hinted.ratio, fast.ratio);
+
+  // 静止：不做速度探针，ahead 恒等于当前，不误报跳变
+  const still = sampleLookaheadLoad(table, pvs, { x: 350, y: 0, z: 0 }, { x: 0, y: 0, z: 0 });
+  assert.equal(still.curCluster, 1);
+  assert.equal(still.aheadCluster, still.curCluster, '静止时 ahead 必须等于 cur');
+  assert.equal(still.aheadScore, still.curScore);
+  assert.equal(still.ratio, 1, '静止时 ratio 必须为 1');
+  assert.equal(still.pressure, 0, '静止时 pressure 必须为 0');
+  assert.equal(still.aheadHasWater, false);
+
+  // 低速（< 150 HU/s）同样不探针：即便朝向洞穴也不报
+  const slow = sampleLookaheadLoad(table, pvs, { x: 350, y: 0, z: 0 }, { x: 100, y: 0, z: 0 });
+  assert.equal(slow.aheadCluster, 1);
+  assert.equal(slow.ratio, 1);
+
+  // 已站在洞穴里：绝对负载高但前方无更高者 → ratio 仍为 1（「已经在重载区」不算「即将跃升」）
+  const inCave = sampleLookaheadLoad(table, pvs, { x: 900, y: 0, z: 0 }, { x: 3900, y: 0, z: 0 });
+  assert.equal(inCave.curCluster, 2);
+  assert.ok(inCave.aheadScore <= inCave.curScore + 1e-6);
+  assert.equal(inCave.ratio, 1);
+
+  // 定位不到 cluster（curCluster=-1）：不崩、负载按 0 计，ratio 保持 1
+  const nowhere = sampleLookaheadLoad(table, pvs, { x: 350, y: 0, z: 0 }, { x: 0, y: 0, z: 0 }, -1);
+  assert.equal(nowhere.curCluster, 1, 'hint=-1 时回落到点定位');
+  const noCluster = sampleLookaheadLoad(
+    { ...table, clusterCount: 0, loadScore: new Float32Array(0), hasWater: new Uint8Array(0) },
+    pvs,
+    { x: 350, y: 0, z: 0 },
+    { x: 0, y: 0, z: 0 },
+  );
+  assert.equal(noCluster.curCluster, 1);
+  assert.equal(noCluster.curScore, 0);
+  assert.equal(noCluster.aheadCluster, 1, '越界 cluster 不参与负载，ahead 保持 curCluster 原值');
+  assert.equal(noCluster.ratio, 1);
+});
+
 
 
 

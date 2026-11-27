@@ -502,6 +502,52 @@ export class PvsManager {
   }
 
   /**
+   * 遍历 `cluster` 这一行的可见 cluster（装载期一次性预算负载表用；**零 `Set` 分配**）。
+   *
+   * 判据与 `decodePvsRow` 逐项一致（同一张位图、同一套边界处理），差异只有两处：
+   * - 不建集合，直接回调消费（一张图几千个 cluster 时省掉几千个 `Set`）；
+   * - 自身位不重复回调（`decodePvsRow` 靠 `Set` 去重，这里显式跳过 `targetCluster === cluster`）。
+   *
+   * 语义要点：自身恒可见且**最先**回调；`rowStart + bytesPerRow` 越过位图长度的行退化为
+   * 「仅自身可见」；位序为 `byteIdx * 8 + bit`；`>= clusterCount` 的尾部填充位丢弃。
+   *
+   * @param cluster 源 cluster id。
+   * @param fn 每个可见 cluster 调用一次（自身在最前）。
+   * @returns false = 入参无效 / 无 PVS（此时一次也不回调）；true = 至少回调了自身。
+   */
+  forEachVisibleCluster(cluster: number, fn: (target: number) => void): boolean {
+    if (!this.hasPvs || cluster < 0 || cluster >= this.clusterCount) {
+      return false;
+    }
+
+    // 自身总是可见（同 decodePvsRow 的第一行）
+    fn(cluster);
+
+    const rowStart = cluster * this.bytesPerRow;
+    if (rowStart + this.bytesPerRow > this.pvsBits.length) {
+      return true; // 边界保护：越界行只可见自身
+    }
+
+    for (let byteIdx = 0; byteIdx < this.bytesPerRow; byteIdx++) {
+      const byte = this.pvsBits[rowStart + byteIdx];
+      if (byte === 0) {
+        continue;
+      }
+      for (let bit = 0; bit < 8; bit++) {
+        if ((byte & (1 << bit)) === 0) {
+          continue;
+        }
+        const targetCluster = byteIdx * 8 + bit;
+        if (targetCluster !== cluster && targetCluster < this.clusterCount) {
+          fn(targetCluster);
+        }
+      }
+    }
+
+    return true;
+  }
+
+  /**
    * 取状态快照。
    *
    * `lastCheckPos` 以展开运算符复制，调用方改返回值不会影响内部记录；其余字段为值类型。
@@ -538,6 +584,16 @@ export class PvsManager {
    */
   get currentClusterId(): number {
     return this.currentCluster;
+  }
+
+  /**
+   * 地图的 cluster 总数（= PVS 位索引上界；无 PVS 数据时为 0）。
+   *
+   * 只读用途：装载期按它一次性分配负载表（`renderer-shared/scene/cluster-load-table.ts` 的
+   * `loadScore` / `hasWater`），运行期不再变。
+   */
+  get totalClusterCount(): number {
+    return this.clusterCount;
   }
 
   /** 是否带有紧凑 leaf ambient cube 数据，用于动态实体运行期实时环境光重采。 */
