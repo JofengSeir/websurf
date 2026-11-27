@@ -352,6 +352,7 @@ const refrUniform = { value: null as THREE.Texture | null };
 export const refrOnUniform = { value: 0 };
 const refrScreen = { value: new THREE.Vector2(1, 1) };
 const refrMeshes = new Set<THREE.Mesh>();
+const refrBoxes = new Map<THREE.Mesh, THREE.Box3>();
 
 /** 登记 `Refract` 材质网格，使折射 RT 渲染时将其临时隐藏避免自采样。 */
 export function registerRefractMesh(mesh: THREE.Mesh): void {
@@ -367,13 +368,21 @@ export function hasVisibleRefractMeshes(camera: THREE.Camera): boolean {
   _waterFrustum.setFromProjectionMatrix(_waterProjScreen);
   for (const mesh of refrMeshes) {
     if (!mesh.visible) continue;
-    const geo = mesh.geometry;
-    if (!geo) continue;
-    if (!geo.boundingBox) geo.computeBoundingBox();
-    if (!geo.boundingBox) return true;
-    mesh.updateMatrixWorld();
-    _waterBox.copy(geo.boundingBox).applyMatrix4(mesh.matrixWorld);
-    if (_waterFrustum.intersectsBox(_waterBox)) return true;
+    let box = refrBoxes.get(mesh);
+    if (!box) {
+      const geo = mesh.geometry;
+      if (!geo) continue;
+      if (!geo.boundingBox) geo.computeBoundingBox();
+      if (!geo.boundingBox) return true;
+      mesh.updateMatrixWorld();
+      if (!mesh.matrixAutoUpdate) {
+        box = geo.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+        refrBoxes.set(mesh, box);
+      } else {
+        box = _waterBox.copy(geo.boundingBox).applyMatrix4(mesh.matrixWorld);
+      }
+    }
+    if (_waterFrustum.intersectsBox(box)) return true;
   }
   return false;
 }
@@ -1430,6 +1439,7 @@ export function resetRefractionState(): void {
   waterMaterials.clear();
   waterMeshes.clear();
   refrMeshes.clear();
+  refrBoxes.clear();
   waterBoxes.clear();
   beneathMaterials.clear();
   aboveRefrCandidates.length = 0;

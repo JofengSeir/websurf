@@ -274,7 +274,7 @@ function makeRefractMaterial(
 		vertexShader: REFRACT_VERT,
 		fragmentShader: REFRACT_FRAG,
 		transparent: true,
-		depthWrite: false,
+		depthWrite: isStaticModel,
 		side: isStaticModel ? THREE.FrontSide : THREE.DoubleSide,
 	});
 	mat.name = src.name;

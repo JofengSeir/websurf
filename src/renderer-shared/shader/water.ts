@@ -231,15 +231,27 @@ function renderRefractOnlyPass(
   webglRenderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
+  frame?: RenderFrameContext,
 ): void {
   if (refrOnUniform.value <= 0.5 || !hasVisibleRefractMeshes(camera)) return;
   updateRefrUniforms(camera, webglRenderer);
   refrSinceRender++;
-  if (refrCameraMoved(camera) && (refrSinceRender >= 2 || !hasRefractionTarget())) {
-    refrSinceRender = 0;
-    renderRefraction(webglRenderer, scene, camera, true);
-    markRefrPose(camera);
-  }
+  framesSinceAnyPass++;
+  const needsInit = !hasRefractionTarget();
+  if (!needsInit && !refrCameraMoved(camera)) return;
+  const budgetLevel = frame ? clampBudgetLevel(frame.budgetLevel) : readBudgetLevelEscapeHatch();
+  const lastDtMs = frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
+  const baseEvery = refrCadence(budgetLevel);
+  const refrEvery = baseEvery <= 1 ? baseEvery : Math.max(4, baseEvery);
+  if (!needsInit && refrSinceRender < refrEvery) return;
+  if (!needsInit && waterBudgetSaysSkip(refrSinceRender, refrEvery, 0, refrEvery, lastDtMs)) return;
+  refrSinceRender = 0;
+  framesSinceAnyPass = 0;
+  const tPass = performance.now();
+  renderRefraction(webglRenderer, scene, camera, true);
+  recordWaterCost(performance.now() - tPass);
+  waterBudgetStats.passes++;
+  markRefrPose(camera);
 }
 
 export function renderWaterFramePasses(
@@ -249,7 +261,7 @@ export function renderWaterFramePasses(
   frame?: RenderFrameContext,
 ): void {
   if (waterMaterials.size === 0) {
-    renderRefractOnlyPass(renderer, scene, camera);
+    renderRefractOnlyPass(renderer, scene, camera, frame);
     return;
   }
   advanceWaterAnimation();
@@ -268,7 +280,7 @@ export function renderWaterFramePasses(
   const gateOn = (g as { __vbspWaterFrustumGate?: boolean }).__vbspWaterFrustumGate !== false;
   const visibleHeights = gateOn ? visibleWaterHeights(camera) : null;
   if (visibleHeights && visibleHeights.size === 0) {
-    renderRefractOnlyPass(renderer, scene, camera);
+    renderRefractOnlyPass(renderer, scene, camera, frame);
     return;
   }
   // 计数在**每次调用**都推进（含水位在视锥外/相机静止的帧），这样一动起来就立刻重渲，

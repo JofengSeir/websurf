@@ -29,6 +29,20 @@ function isFaceBefore(dists: Float64Array, a: number, b: number): boolean {
   return a < b;
 }
 
+function meshNeedsFaceSort(mesh: THREE.Mesh): boolean {
+  const mat = mesh.material;
+  const list = Array.isArray(mat) ? mat : [mat];
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m || m.transparent !== true) continue;
+    // 加法混合（顺序无关）及 Refract（折射缓冲合成，静态模型已开 depthWrite）无需 CPU 逐面排序。
+    if (m.blending === THREE.AdditiveBlending) continue;
+    if ((m as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject === true) continue;
+    return true;
+  }
+  return false;
+}
+
 const SEP_EPS = 0.25;
 const TOPO_MAX = 256;
 
@@ -535,7 +549,11 @@ export class TransparentSorter {
         box.clampPoint(cameraPos, point);
         mesh.userData.__vbspTransparentDist = point.distanceToSquared(cameraPos);
       }
-      if ((moved || pvsChanged) && (globalThis as { __vbspNoFaceSort?: unknown }).__vbspNoFaceSort !== true) {
+      if (
+        (moved || pvsChanged) &&
+        (globalThis as { __vbspNoFaceSort?: unknown }).__vbspNoFaceSort !== true &&
+        meshNeedsFaceSort(mesh)
+      ) {
         this.sortFaces(mesh, camera, pvs, pvsChanged);
       }
       visMeshes.push(mesh);
