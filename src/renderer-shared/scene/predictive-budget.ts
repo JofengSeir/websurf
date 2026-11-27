@@ -42,6 +42,9 @@ export const TELEPORT_DIST_HU = 256;
 /** 高速/甩头退出滞回（ms）：弯中不反复闪切水面/泛光。 */
 export const HIGH_MOTION_HOLD_MS = 280;
 
+/** 预测让路的最低速度（HU/s）：低于它且不在高速滞回内时保持满画质，首帧除外。 */
+export const PREDICT_MIN_SPEED = 150;
+
 /** 运动态 EMA 新值权重（速度三分量 + 角速度）。 */
 const MOTION_EMA_ALPHA = 0.35;
 /** 阶段耗时 EMA 新值权重（旧值权重 0.85）。 */
@@ -132,6 +135,8 @@ export class PredictiveBudgetController {
   /** 上一帧时间戳（ms）；配合 `hasPrev` 判定首帧（nowMs 允许从 0 开始）。 */
   private prevNowMs = 0;
   private hasPrev = false;
+  /** 已开始的帧数；首帧不套静止门，保留首帧超槽立即让路的语义。 */
+  private framesStarted = 0;
 
   /** 平滑速度模长（HU/s）。 */
   private speed = 0;
@@ -236,6 +241,7 @@ export class PredictiveBudgetController {
     this.vel.z = 0;
     this.prevNowMs = 0;
     this.hasPrev = false;
+    this.framesStarted = 0;
     this.speed = 0;
     this.angSpeedDegPerSec = 0;
     this.emaMainMs = EMA_MAIN_INIT_MS;
@@ -311,6 +317,13 @@ export class PredictiveBudgetController {
       this.vel.y += (dy * invDt - this.vel.y) * MOTION_EMA_ALPHA;
       this.vel.z += (dz * invDt - this.vel.z) * MOTION_EMA_ALPHA;
       this.speed = Math.hypot(this.vel.x, this.vel.y, this.vel.z);
+      // 位姿微抖动会让 EMA 留下 1e-309 级次正规数；静止就是静止，归零避免诊断噪音。
+      if (this.speed < 1e-6) {
+        this.vel.x = 0;
+        this.vel.y = 0;
+        this.vel.z = 0;
+        this.speed = 0;
+      }
 
       const dot = this.prevDir.x * dir.x + this.prevDir.y * dir.y + this.prevDir.z * dir.z;
       const clampedDot = dot < -1 ? -1 : dot > 1 ? 1 : dot;
@@ -359,18 +372,32 @@ export class PredictiveBudgetController {
     this.prevDir.z = dir.z;
     this.prevNowMs = nowMs;
     this.hasPrev = true;
+    this.framesStarted++;
+  }
+
+  /**
+   * 首帧之后的静止/慢速门：没有运动时不做预测让路，保证「静止满画质」。
+   *
+   * 首帧（framesStarted <= 1）不套用：PB-2 要求首帧账本超槽也能立即让路；从第二帧起，
+   * 速度低于 PREDICT_MIN_SPEED 且不在高速滞回窗口内时，水面/泛光都交给既有被动降档。
+   */
+  private lowMotionWithoutPredict(): boolean {
+    return this.framesStarted > 1 && this.speed < PREDICT_MIN_SPEED && this.highMotionHoldMs <= 0;
   }
 
   /**
    * 水面 RT 开画前算账。
    *
-   * `predCore = spentMs + emaMain * ratio + emaSky`；`spentMs` 是本帧已花的主线程时间。
+   * `predCore = spentMs + emaMain * ratio + emaSky`；`spentMs` 是本帧主画面开画前已花的时间。
    * `skipWaterRt` = 预计超槽 或（高速 + 重载）；`suppressForce` = 高速 或 压力 >= 0.65
-   * （压掉「每 12 帧强跑一次」的强制补跑）。
+   * （压掉「每 12 帧强跑一次」的强制补跑）。首帧之后的静止/慢速不预测让路。
    *
    * @param spentMs 本帧开画到水面 pass 之前已花的时间（ms）。
    */
   evaluateBeforeWater(spentMs: number): WaterPassDecision {
+    if (this.lowMotionWithoutPredict()) {
+      return { skipWaterRt: false, suppressForce: false };
+    }
     const predCore = spentMs + this.emaMainMs * this.lookahead.ratio + this.emaSkyMs;
     const highMotion = this.highMotionHoldMs > 0;
     const pressure = this.lookahead.pressure;
@@ -385,14 +412,20 @@ export class PredictiveBudgetController {
   }
 
   /**
-   * 泛光重画窗口前算账：`predCore + emaBloom > targetSlotMs` 或（高速 + 压力 >= 0.6）时跳过。
+   * 泛光重画窗口前算账。
+   *
+   * 调用点在主画面/天空/水面 pass 之后，`spentMs` 已经是本帧到泛光窗口前的实际总耗时，
+   * 因此只再加泛光自身 EMA。旧公式在这里再乘一次 emaMain/emaSky 会重复计主画面和天空，
+   * 静止时把泛光永久压成跳过。首帧之后静止/慢速同样不预测让路。
    *
    * @param spentMs 本帧开画到泛光窗口之前已花的时间（ms）。
    */
   evaluateBeforeBloom(spentMs: number): BloomPassDecision {
-    const predCore = spentMs + this.emaMainMs * this.lookahead.ratio + this.emaSkyMs;
+    if (this.lowMotionWithoutPredict()) {
+      return { skipBloom: false };
+    }
     const skipBloom =
-      predCore + this.emaBloomMs > this.targetSlotMs() ||
+      spentMs + this.emaBloomMs > this.targetSlotMs() ||
       (this.highMotionHoldMs > 0 && this.lookahead.pressure >= SKIP_BLOOM_PRESSURE);
     if (skipBloom) {
       this.bloomSkipped++;

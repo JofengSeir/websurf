@@ -2997,6 +2997,55 @@ test('predictive-budget: 静止低负载不误报，水面/泛光都不让路也
   }
 });
 
+test('predictive-budget: 首帧之后静止/慢速不被预算账本拖去让路', () => {
+  const ctrl = new PredictiveBudgetController();
+  try {
+    let now = 0;
+    for (let i = 0; i < 20; i++) {
+      now += PB2_FRAME_320_MS;
+      ctrl.beginFrame({ x: 12, y: 34, z: 56 }, { x: 0, y: 0, z: 1 }, now, null, -1, null);
+    }
+    globalThis.__vbspPredTargetMs = 0.05;
+    const water = ctrl.evaluateBeforeWater(20);
+    assert.equal(water.skipWaterRt, false, '静止时不得因预算超槽跳过水面');
+    assert.equal(water.suppressForce, false, '静止时不得抑制强制补跑');
+    assert.equal(ctrl.evaluateBeforeBloom(20).skipBloom, false, '静止时不得因预算超槽跳过泛光');
+    assert.equal(ctrl.skippedWaterFrames, 0);
+    assert.equal(ctrl.skippedBloomFrames, 0);
+
+    // 首帧例外保留：首个 beginFrame 后账本超槽仍然立即让路。
+    const first = new PredictiveBudgetController();
+    first.beginFrame({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 0, null, -1, null);
+    assert.equal(first.evaluateBeforeWater(3).skipWaterRt, true);
+  } finally {
+    delete globalThis.__vbspPredTargetMs;
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('predictive-budget: 泛光只按实际 elapsed 加自身 EMA，不重复计主画面/天空', () => {
+  const ctrl = new PredictiveBudgetController();
+  try {
+    let x = 0;
+    let now = 0;
+    ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    for (let i = 0; i < 10; i++) {
+      now += PB2_FRAME_60_MS;
+      x += 3900 * (PB2_FRAME_60_MS / 1000);
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    }
+    assert.equal(ctrl.highMotion, true);
+    assert.ok(ctrl.loadPressure < 0.6);
+    // 主通道 EMA 被抬到约 1.5ms；旧公式会在 1.0ms elapsed 上再加它和天空，误判超槽。
+    ctrl.recordFrame(5, 0, 0, 0.1);
+    assert.equal(ctrl.evaluateBeforeBloom(1.0).skipBloom, false);
+    assert.equal(ctrl.evaluateBeforeBloom(2.1).skipBloom, true);
+    assert.equal(ctrl.skippedBloomFrames, 1);
+  } finally {
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
 test('predictive-budget: 首帧账本超槽即 skipWaterRt，EMA 快照与 reset 干净可复用', () => {
   const ctrl = new PredictiveBudgetController();
   try {
