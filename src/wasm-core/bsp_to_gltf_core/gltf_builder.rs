@@ -308,6 +308,10 @@ pub fn push_material(
         .basetexture2
         .map(|tex| push_or_get_texture(buffer, gltf, tex, index_cache));
 
+    let blend_modulate_index = material
+        .blend_modulate
+        .map(|tex| push_or_get_texture(buffer, gltf, tex, index_cache));
+
     let refract_normal_index = material
         .refract_normal
         .map(|tex| push_or_get_texture(buffer, gltf, tex, index_cache));
@@ -386,6 +390,10 @@ pub fn push_material(
         // glTF 的 BLEND / MASK，还要在 extras 留原始声明，验收脚本不必反推 alphaMode。
         extras: if material.wireframe
             || second_index.is_some()
+            || blend_modulate_index.is_some()
+            || material.blend_modulate_is_base
+            || material.seamless_scale.is_some()
+            || material.ssbump
             || material.translucent
             || material.alpha_test.is_some()
             // 加色混合（`$additive`）：渲染端据此置 `THREE.AdditiveBlending`。
@@ -404,6 +412,17 @@ pub fn push_material(
                 "vbsp_basetexture2".into(),
                 serde_json::json!(second_index.map(|index| index.value())),
             );
+            if material.blend_modulate_is_base {
+                ex.insert("vbsp_blendmodulate".into(), serde_json::json!("base"));
+            } else if let Some(idx) = blend_modulate_index {
+                ex.insert("vbsp_blendmodulate".into(), serde_json::json!(idx.value()));
+            }
+            if let Some(scale) = material.seamless_scale {
+                ex.insert("vbsp_seamless_scale".into(), serde_json::json!(scale));
+            }
+            if material.ssbump {
+                ex.insert("vbsp_ssbump".into(), serde_json::json!(true));
+            }
             if material.translucent {
                 ex.insert("vbsp_translucent".into(), serde_json::json!(true));
             }

@@ -355,7 +355,7 @@ export const WATER_VERTEX_HEADER =
       // 菲涅尔：统一由平滑几何法线计算，避免噪点法线在反射与薄纱上产生静态碎斑或相机绑定白块
       '	float vbspSmoothNdotV = clamp( abs( dot( normalize( vbspWaterN ), normalize( vbspWaterV ) ) ), 0.0, 1.0 );',
       '	float vbspFres = vbspWaterRtDecode > 0.5',
-      '		? ( 0.03 + 0.97 * pow( 1.0 - vbspSmoothNdotV, 5.0 ) )',
+      '		? ( 0.20 + 0.80 * pow( 1.0 - vbspSmoothNdotV, 2.6 ) )',
       '		: pow( clamp( 1.0 - clamp( dot( normalize( vbspWaterN ), normalize( vbspWaterV ) ), 0.0, 1.0 ), 0.0, 1.0 ), 5.0 );',
       // 源的**无 basetexture 分支**：`fFresnel *= saturate((depth - 0.05) * 20)`
       // —— 水浅（水底近）几乎不反射，水深才成镜面。有了折射 RT 的深度就能照抄。
@@ -401,9 +401,9 @@ export const WATER_VERTEX_HEADER =
       '	outgoingLight = mix( outgoingLight, vbspWaterBaseColor, vbspWaterTintStrength );',
       // 暗雾/清澈水域：平滑均匀的极轻灰白表层存在感（线性域加一点点灰白，无碎斑、无相机绑定光斑）
       '	if ( vbspWaterRtDecode > 0.5 && vbspWaterSurfaceVeil > 0.0001 ) {',
-      '		float vbspVeil = vbspWaterSurfaceVeil * ( 0.75 + 0.55 * vbspFres );',
-      '		outgoingLight += vec3( 0.24, 0.26, 0.28 ) * vbspVeil;',
-      '		diffuseColor.a = max( diffuseColor.a, clamp( vbspVeil * 4.5, 0.0, 0.45 ) );',
+      '		float vbspVeil = vbspWaterSurfaceVeil * ( 0.70 + 0.45 * vbspFres );',
+      '		outgoingLight += vec3( 0.22, 0.24, 0.26 ) * vbspVeil;',
+      '		diffuseColor.a = max( diffuseColor.a, clamp( vbspVeil * 2.8, 0.0, 0.18 ) );',
       '	}',
       // ── T-650 v4 W-A 档 1/3：深水像素的后合成覆盖（模式 0/2 不进此分支）──
       '	if ( vbspDeepMask > 0.5 && vbspWaterVoidMode < 1.5 ) {',

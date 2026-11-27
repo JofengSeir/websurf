@@ -227,6 +227,21 @@ function recordWaterCost(ms: number): void {
  *   `globalThis.__vbsp*` 逃生舱（外部调试 / CDP 脚本的旧路径）。
  */
 
+function renderRefractOnlyPass(
+  webglRenderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+): void {
+  if (refrOnUniform.value <= 0.5 || !hasVisibleRefractMeshes(camera)) return;
+  updateRefrUniforms(camera, webglRenderer);
+  refrSinceRender++;
+  if (refrCameraMoved(camera) && (refrSinceRender >= 2 || !hasRefractionTarget())) {
+    refrSinceRender = 0;
+    renderRefraction(webglRenderer, scene, camera, true);
+    markRefrPose(camera);
+  }
+}
+
 export function renderWaterFramePasses(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
@@ -234,16 +249,7 @@ export function renderWaterFramePasses(
   frame?: RenderFrameContext,
 ): void {
   if (waterMaterials.size === 0) {
-    if (refrOnUniform.value > 0.5 && hasVisibleRefractMeshes(camera)) {
-      updateRefrUniforms(camera, renderer);
-      refrSinceRender++;
-      const moved = refrCameraMoved(camera);
-      if (moved && (refrSinceRender >= 2 || !hasRefractionTarget())) {
-        refrSinceRender = 0;
-        renderRefraction(renderer, scene, camera, true);
-        markRefrPose(camera);
-      }
-    }
+    renderRefractOnlyPass(renderer, scene, camera);
     return;
   }
   advanceWaterAnimation();
@@ -261,7 +267,10 @@ export function renderWaterFramePasses(
   // A/B 取证：`__vbspWaterFrustumGate = false` 关掉这道门（同构建内对照，验证画面无差）。
   const gateOn = (g as { __vbspWaterFrustumGate?: boolean }).__vbspWaterFrustumGate !== false;
   const visibleHeights = gateOn ? visibleWaterHeights(camera) : null;
-  if (visibleHeights && visibleHeights.size === 0) return;
+  if (visibleHeights && visibleHeights.size === 0) {
+    renderRefractOnlyPass(renderer, scene, camera);
+    return;
+  }
   // 计数在**每次调用**都推进（含水位在视锥外/相机静止的帧），这样一动起来就立刻重渲，
   // 不会先给一帧旧 RT；只有真正渲过之后才清零。
   refrSinceRender++;

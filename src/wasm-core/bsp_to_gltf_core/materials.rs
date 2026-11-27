@@ -270,6 +270,10 @@ pub struct MaterialData {
     pub wireframe: bool,
     pub texture_absent: bool,
     pub basetexture2: Option<TextureData>,
+    pub blend_modulate: Option<TextureData>,
+    pub blend_modulate_is_base: bool,
+    pub seamless_scale: Option<f32>,
+    pub ssbump: bool,
     pub refract: Option<RefractParams>,
     pub refract_normal: Option<TextureData>,
     pub bumpmap: Option<TextureData>,
@@ -296,6 +300,10 @@ impl Default for MaterialData {
             wireframe: false,
             texture_absent: false,
             basetexture2: None,
+            blend_modulate: None,
+            blend_modulate_is_base: false,
+            seamless_scale: None,
+            ssbump: false,
             envmap_tint: None,
             water: None,
             refract: None,
@@ -858,7 +866,7 @@ fn strip_comments_and_nested(vdf: &str) -> (String, String) {
     (cleaned, lower)
 }
 
-fn parse_refract_params(vdf: &str) -> (RefractParams, Option<String>) {
+pub(crate) fn parse_refract_params(vdf: &str) -> (RefractParams, Option<String>) {
     let (cleaned, lower) = strip_comments_and_nested(vdf);
     let d = RefractParams::default();
     let normal_path = parse_dollar_value(&cleaned, &lower, "\"$normalmap\"")
@@ -927,6 +935,53 @@ fn load_bsp_bumpmap(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option<Te
             name: tex_name,
             payload,
         })
+}
+
+fn normalize_vtf_ref(raw: &str) -> String {
+    let s = raw.replace('\\', "/");
+    let s = s.trim_matches('/');
+    if s.to_ascii_lowercase().ends_with(".vtf") {
+        s[..s.len() - 4].to_string()
+    } else {
+        s.to_string()
+    }
+}
+
+fn load_bsp_blend_modulate(
+    bsp: &Bsp,
+    options: &ConvertOptions,
+    vdf: &str,
+    base_texture: &str,
+) -> (Option<TextureData>, bool) {
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
+    let Some(raw) = parse_dollar_value(&cleaned, &lower, "\"$blendmodulatetexture\"") else {
+        return (None, false);
+    };
+    let norm = normalize_vtf_ref(raw);
+    if norm.is_empty() {
+        return (None, false);
+    }
+    if norm.eq_ignore_ascii_case(&normalize_vtf_ref(base_texture)) {
+        return (None, true);
+    }
+    let tex_name = format!("{}#blendmod", norm);
+    let tex = match load_texture_payload_bsp(&norm, bsp, options) {
+        Ok(payload) => Some(TextureData {
+            name: tex_name,
+            payload,
+        }),
+        Err(_) => fallback_texture_png(&options.missing_fallback, &[norm.as_str()], 8)
+            .and_then(|png| image::load_from_memory(&png).ok())
+            .map(|image| TextureData::from_image(tex_name, image)),
+    };
+    (tex, false)
+}
+
+fn parse_wvt_surface_params(vdf: &str) -> (Option<f32>, bool) {
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
+    let seamless_scale = parse_dollar_f32(&cleaned, &lower, "\"$seamless_scale\"").filter(|v| *v > 0.0);
+    let ssbump = parse_dollar_bool_flag(&cleaned, &lower, "\"$ssbump\"");
+    (seamless_scale, ssbump)
 }
 
 fn load_bsp_detail(
@@ -1459,6 +1514,8 @@ pub(crate) fn load_material_bsp(
         .filter(|transform| **transform != vmt_parser::TextureTransform::default())
         .cloned();
     let second_texture = load_second_texture(bsp, options, &vdf);
+    let (blend_modulate, blend_modulate_is_base) = load_bsp_blend_modulate(bsp, options, &vdf, base_texture);
+    let (seamless_scale, ssbump) = parse_wvt_surface_params(&vdf);
     let bumpmap = load_bsp_bumpmap(bsp, options, &vdf);
     let (detail, detail_texture) = load_bsp_detail(bsp, options, &vdf);
     let envmap_mask = parse_envmap_mask(&vdf);
@@ -1485,6 +1542,10 @@ pub(crate) fn load_material_bsp(
         texture_absent: material.base_texture().is_some() && texture_data.is_none(),
         texture: texture_data,
         basetexture2: second_texture,
+        blend_modulate,
+        blend_modulate_is_base,
+        seamless_scale,
+        ssbump,
         alpha_test,
         translucent: translucent | glass,
         no_cull: material.no_cull(),
@@ -1776,5 +1837,24 @@ mod tests {
         assert!((refract.refract_amount - 0.085).abs() < 1e-4);
         assert!((refract.blur_amount - 1.0).abs() < 1e-4);
         assert!((refract.scroll[1] + 1.3).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_wvt_seamless_scale_and_ssbump_ignoring_comments() {
+        let vmt = r#"
+"WorldVertexTransition"
+{
+    "$basetexture" "surf_lt_alpine/alpine_rock01"
+    "$bumpmap" "surf_lt_alpine/alpine_rock01_normal"
+    "$basetexture2" "surf_lt_alpine/alpine_snow01"
+    //"$seamless_scale" 0.000390625
+    "$seamless_scale" 0.00078125
+    "$blendmodulatetexture" "surf_lt_alpine/alpine_rock01"
+    "$ssbump" "1"
+}
+"#;
+        let (scale, ssbump) = super::parse_wvt_surface_params(vmt);
+        assert!(ssbump);
+        assert!((scale.expect("seamless_scale") - 0.00078125).abs() < 1e-7);
     }
 }

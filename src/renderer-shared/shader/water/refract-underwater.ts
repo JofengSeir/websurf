@@ -916,10 +916,10 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     list.push({ name: material.name, thickness: w.waterThickness });
   }
   const baseColor = darkFog ? fog.clone().convertSRGBToLinear() : new THREE.Color(0.12, 0.52, 0.72);
-  const tintDefault = darkFog ? 0.06 : 0;
-  const alphaFloorDefault = darkFog ? 0.26 : 0;
+  const tintDefault = darkFog ? 0.03 : 0;
+  const alphaFloorDefault = darkFog ? 0.18 : 0;
   // 亮色 fog（boreas）保留原来的反射强度/深度 gate；暗色 fog（666）线性水下保持柔和反射与通透。
-  const reflectDefault = darkFog ? 0.44 : 0.12;
+  const reflectDefault = darkFog ? 0.85 : 0.12;
   const depthGateDefault = darkFog ? 0 : 1;
   material.color.copy(baseColor);
   // 调试：覆盖基色（isolate 判断波纹形状时用明显颜色）
@@ -934,9 +934,9 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
   const lift = darkFog ? 1.0 : Math.max(1, num(g.__vbspWaterLift, 1.35));
   // R3 掠射采样稳定：位移 × att，视线越接近水平越收紧（只动采样坐标，不补偿任何观感量）。
   const grazAtt = darkFog ? 1.0 : Math.min(1, Math.max(0, num(g.__vbspWaterGrazAtt, 0.35)));
-  // R4 反射限幅：混合权重 clamp 上限；暗雾流线性水放宽至 0.36 增强液体反射质感，亮雾流保持 0.25。
+  // R4 反射限幅：混合权重 clamp 上限；暗雾流线性水放宽至 0.48 增强液体反射质感，亮雾流保持 0.25。
   const reflCap = darkFog
-    ? Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.28)))
+    ? Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.56)))
     : Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.25)));
   // R5 真·打空像素：只在亮雾流启用；回落色缺省 = 本材质 fog 线性值 ×0.25，
   // 装配完成后按「最近下方 beneath 材质的 $fogcolor 原值（按线性使用）」回填。
@@ -965,7 +965,7 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     shader.uniforms.vbspWaterReflOn = reflOnUniform;
     // 反射 UV 的位移幅度（源的 `scale.xy = $reflectamount`）。owner 反馈"反射过强/光散太分散"
     // ⇒ 幅度从 0.05 降到 0.012，并把反射混合再乘一个可调强度（缺省 0.55）。
-    shader.uniforms.vbspWaterDistort = { value: 0.012 * Math.max(0.1, num(w.reflectAmount, 0.8)) };
+    shader.uniforms.vbspWaterDistort = { value: (darkFog ? 0.015 : 0.012) * Math.max(0.1, num(w.reflectAmount, 0.8)) };
     shader.uniforms.vbspWaterReflStrength = {
       value: Math.min(1, Math.max(0, num(g.__vbspWaterReflectStrength, reflectDefault))),
     };
@@ -990,7 +990,7 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
       value: num(g.__vbspWaterRtDecode, darkFog ? 1 : 0),
     };
     shader.uniforms.vbspWaterSurfaceVeil = {
-      value: darkFog ? Math.max(0, Math.min(0.25, num((g as { __vbspWaterSurfaceVeil?: unknown }).__vbspWaterSurfaceVeil, 0.05))) : 0,
+      value: darkFog ? Math.max(0, Math.min(0.25, num((g as { __vbspWaterSurfaceVeil?: unknown }).__vbspWaterSurfaceVeil, 0.012))) : 0,
     };
     // 水体色（最终往它收敛）+ 收敛强度
     shader.uniforms.vbspWaterBaseColor = { value: new THREE.Vector3(baseColor.r, baseColor.g, baseColor.b) };
@@ -1023,7 +1023,7 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     // 「水底太蓝了，浅一些」：fogMix 上限 + 中段软化曲线。
     // R1（T-650 v2）：雾罩封顶挂亮雾流 —— 亮雾流 0.30（boreas 不变）；暗雾流 0.22 呈现轻微湿润水感。
     shader.uniforms.vbspWaterFogMax = {
-      value: Math.min(1, Math.max(0, num(g.__vbspWaterFogMax, darkFog ? 0.22 : 0.30))),
+      value: Math.min(1, Math.max(0, num(g.__vbspWaterFogMax, darkFog ? 0.15 : 0.30))),
     };
     // 「稍微白点、近似透明」：水色下限（tp-more 用的是 0）
     shader.uniforms.vbspWaterFogFloor = {

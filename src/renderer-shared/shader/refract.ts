@@ -83,10 +83,16 @@ export async function collectRefractTextures(
 const REFRACT_VERT = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vWPos;
+#ifdef USE_VERT_NORMAL
+varying vec3 vWorldN;
+#endif
 void main() {
 	vUv = uv;
 	vec4 wp = modelMatrix * vec4(position, 1.0);
 	vWPos = wp.xyz;
+	#ifdef USE_VERT_NORMAL
+		vWorldN = normalize(mat3(modelMatrix) * normal);
+	#endif
 	gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -108,48 +114,77 @@ uniform vec2 uScroll;
 uniform float uTime;
 varying vec2 vUv;
 varying vec3 vWPos;
+#ifdef USE_VERT_NORMAL
+varying vec3 vWorldN;
+#endif
 
 void main() {
 	vec2 uvBase = vUv * uScale;
+	bool isFlowing = length(uScroll) > 1e-4;
 	vec2 uv0 = uvBase + uScroll * uTime;
 	vec2 uv1 = uvBase * 1.43 + uScroll * (uTime * 1.28) + vec2(0.19, 0.37);
 
 	vec3 n0 = uHasNormal > 0.5
 		? texture2D(uNormalMap, uv0).xyz * 2.0 - 1.0
 		: vec3(sin(uv0.x * 12.0 + uv0.y * 6.0) * 0.25, cos(uv0.y * 14.0 - uv0.x * 5.0) * 0.25, 0.92);
-	vec3 n1 = uHasNormal > 0.5
-		? texture2D(uNormalMap, uv1).xyz * 2.0 - 1.0
-		: vec3(cos(uv1.x * 16.0) * 0.2, sin(uv1.y * 18.0) * 0.2, 0.94);
-	vec3 nTan = normalize(mix(n0, n1, 0.28));
+	vec3 nTan;
+	if (isFlowing) {
+		vec3 n1 = uHasNormal > 0.5
+			? texture2D(uNormalMap, uv1).xyz * 2.0 - 1.0
+			: vec3(cos(uv1.x * 16.0) * 0.2, sin(uv1.y * 18.0) * 0.2, 0.94);
+		nTan = normalize(mix(n0, n1, 0.28));
+	} else {
+		nTan = normalize(n0);
+	}
 	vec2 slope = nTan.xy;
 	float crest = clamp(length(slope), 0.0, 1.0);
 
-	// 屏幕空间导数世界法线（BSP 世界几何没有 vertex normal）
 	vec3 dPdx = dFdx(vWPos);
 	vec3 dPdy = dFdy(vWPos);
 	vec3 geoN = cross(dPdx, dPdy);
 	float geoLen = length(geoN);
-	vec3 N = geoLen > 1e-8 ? geoN / geoLen : vec3(0.0, 1.0, 0.0);
+	vec3 baseGeoN = geoLen > 1e-8 ? geoN / geoLen : vec3(0.0, 1.0, 0.0);
+	#ifdef USE_VERT_NORMAL
+		float vnLen = length(vWorldN);
+		vec3 N = vnLen > 1e-6 ? vWorldN / vnLen : baseGeoN;
+	#else
+		vec3 N = baseGeoN;
+	#endif
 	vec3 V = normalize(cameraPosition - vWPos);
 	if (dot(N, V) < 0.0) N = -N;
 
-	// 用切线斜率近似扰动世界法线用于高光与 Fresnel
-	vec3 upRef = abs(N.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
-	vec3 T = normalize(cross(upRef, N));
-	vec3 B = cross(N, T);
-	vec3 Nw = normalize(N + T * slope.x * 0.45 + B * slope.y * 0.45);
+	vec2 duv1 = dFdx(uvBase);
+	vec2 duv2 = dFdy(uvBase);
+	vec3 dp2perp = cross(dPdy, N);
+	vec3 dp1perp = cross(N, dPdx);
+	vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+	vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+	float tbMax = max(dot(T, T), dot(B, B));
+	if (tbMax > 1e-10) {
+		float invMax = inversesqrt(tbMax);
+		T *= invMax;
+		B *= invMax;
+	} else {
+		vec3 upRef = abs(N.y) < 0.95 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
+		T = normalize(cross(upRef, N));
+		B = cross(N, T);
+	}
+	vec3 Nw = normalize(N + T * slope.x * (isFlowing ? 0.45 : 0.65) + B * slope.y * (isFlowing ? 0.45 : 0.65));
 	float ndv = clamp(dot(Nw, V), 0.0, 1.0);
-	float fres = 0.04 + 0.96 * pow(1.0 - ndv, 4.0);
+	float fres = 0.04 + 0.96 * pow(1.0 - ndv, isFlowing ? 4.0 : 3.2);
 
 	vec3 outColor;
 	float outAlpha;
 	if (uRefrOn > 0.5) {
 		vec2 screenUv = gl_FragCoord.xy / max(uRefrScreen, vec2(1.0));
-		float disp = clamp(uAmount, 0.02, 0.25) * 0.45;
+		float disp = isFlowing
+			? clamp(uAmount, 0.02, 0.25) * 0.45
+			: clamp(uAmount, 0.02, 1.0) * 0.055;
 		vec2 refrUv = clamp(screenUv + slope * disp, vec2(0.002), vec2(0.998));
 		vec3 refrRaw = texture2D(uRefrTex, refrUv).rgb;
 		if (uBlur > 0.5) {
-			vec2 stepUv = vec2(2.0 / max(uRefrScreen.x, 1.0), 2.0 / max(uRefrScreen.y, 1.0));
+			float blurRadius = isFlowing ? 2.0 : 1.0;
+			vec2 stepUv = vec2(blurRadius / max(uRefrScreen.x, 1.0), blurRadius / max(uRefrScreen.y, 1.0));
 			vec3 blurSum = refrRaw
 				+ texture2D(uRefrTex, clamp(refrUv + vec2(stepUv.x, 0.0), vec2(0.002), vec2(0.998))).rgb
 				+ texture2D(uRefrTex, clamp(refrUv - vec2(stepUv.x, 0.0), vec2(0.002), vec2(0.998))).rgb
@@ -157,27 +192,38 @@ void main() {
 				+ texture2D(uRefrTex, clamp(refrUv - vec2(0.0, stepUv.y), vec2(0.002), vec2(0.998))).rgb;
 			refrRaw = blurSum * 0.2;
 		}
-		// 解码线性空间折射内容，避免双伽马泛白
 		vec3 refrLin = pow(max(refrRaw, vec3(0.0)), vec3(2.2)) * uTint;
 
-		// 瀑布/水流表面水雾与波纹高光：波峰与掠射处呈柔和银白透亮水纹
-		vec3 lightH = normalize(V + vec3(0.30, 0.85, 0.35));
-		float spec = pow(max(dot(Nw, lightH), 0.0), 32.0) * 0.34;
-		float mist = smoothstep(0.14, 0.65, crest) * 0.24 + fres * 0.14;
-		vec3 waterMist = vec3(0.64, 0.70, 0.76);
-
-		outColor = mix(refrLin, waterMist, clamp(mist, 0.0, 0.44)) + vec3(spec);
-		if (uHasEnv > 0.5) {
-			vec3 rVec = reflect(-V, Nw);
-			vec3 envCol = textureCube(uEnvMap, rVec).rgb * uEnvTint;
-			outColor += envCol * fres * 0.32;
+		if (isFlowing) {
+			vec3 lightH = normalize(V + vec3(0.30, 0.85, 0.35));
+			float spec = pow(max(dot(Nw, lightH), 0.0), 32.0) * 0.34;
+			float mist = smoothstep(0.14, 0.65, crest) * 0.24 + fres * 0.14;
+			vec3 waterMist = vec3(0.64, 0.70, 0.76);
+			outColor = mix(refrLin, waterMist, clamp(mist, 0.0, 0.44)) + vec3(spec);
+			if (uHasEnv > 0.5) {
+				vec3 rVec = reflect(-V, Nw);
+				vec3 envCol = textureCube(uEnvMap, rVec).rgb * uEnvTint;
+				outColor += envCol * fres * 0.32;
+			}
+			outAlpha = clamp(0.78 + crest * 0.14 + fres * 0.10, 0.68, 0.96);
+		} else {
+			float bgLum = clamp(dot(refrLin, vec3(0.299, 0.587, 0.114)), 0.05, 0.55);
+			float envScale = 0.12 + bgLum * 0.55;
+			float ridge = smoothstep(0.08, 0.30, crest);
+			float fineGlint = pow(clamp(abs(slope.x) * 2.2 + abs(slope.y) * 1.4, 0.0, 1.0), 2.2);
+			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
+			vec3 lightH = normalize(V + vec3(0.20, 0.85, 0.35));
+			float spec = pow(max(dot(Nw, lightH), 0.0), 28.0) * 0.30;
+			vec3 iceSheen = vec3(0.50, 0.72, 0.85) * envScale;
+			outColor = refrLin * vec3(0.80, 0.92, 1.0);
+			outColor += iceSheen * (fres * 0.55 + edgeRim * 0.35 + ridge * 0.40 + fineGlint * 0.50);
+			outColor += vec3(0.75, 0.90, 0.98) * spec * envScale;
+			outAlpha = 1.0;
 		}
-		outAlpha = clamp(0.78 + crest * 0.14 + fres * 0.10, 0.68, 0.96);
 	} else {
-		// 无折射 RT 时的干净兜底：半透明流动水纹 + Fresnel 边缘高光
 		vec3 baseFlow = mix(vec3(0.16, 0.24, 0.28), vec3(0.55, 0.64, 0.70), smoothstep(0.15, 0.65, crest) * 0.65 + fres * 0.35);
 		outColor = baseFlow * uTint;
-		outAlpha = clamp(0.28 + crest * 0.24 + fres * 0.32, 0.22, 0.85);
+		outAlpha = clamp(0.32 + crest * 0.24 + fres * 0.32, 0.26, 0.88);
 	}
 
 	gl_FragColor = vec4(outColor, outAlpha);
@@ -185,7 +231,11 @@ void main() {
 }
 `;
 
-function makeRefractMaterial(src: THREE.Material, ex: RefractExtras): THREE.ShaderMaterial {
+function makeRefractMaterial(
+	src: THREE.Material,
+	ex: RefractExtras,
+	hasVertNormal: boolean,
+): THREE.ShaderMaterial {
 	const shared = getSharedRefractionUniforms();
 	const normalTex = typeof ex.normalTex === 'number' ? (normalTexByIndex.get(ex.normalTex) ?? null) : null;
 	const envMap = getReflectionEnvMap();
@@ -197,8 +247,14 @@ function makeRefractMaterial(src: THREE.Material, ex: RefractExtras): THREE.Shad
 		: new THREE.Vector3(1, 1, 1);
 	const timeU = { value: 0 };
 	activeTimeUniforms.push(timeU);
+	const scrollX = ex.scroll?.[0] ?? 0;
+	const scrollY = ex.scroll?.[1] ?? 0;
+	const isStaticModel = Math.hypot(scrollX, scrollY) <= 1e-4 && hasVertNormal;
+	const defines: Record<string, string> = {};
+	if (hasVertNormal) defines.USE_VERT_NORMAL = '';
 
 	const mat = new THREE.ShaderMaterial({
+		defines,
 		uniforms: {
 			uNormalMap: { value: normalTex },
 			uHasNormal: { value: normalTex ? 1 : 0 },
@@ -212,14 +268,14 @@ function makeRefractMaterial(src: THREE.Material, ex: RefractExtras): THREE.Shad
 			uAmount: { value: typeof ex.refractAmount === 'number' ? ex.refractAmount : 0.085 },
 			uBlur: { value: typeof ex.blurAmount === 'number' ? ex.blurAmount : 0 },
 			uScale: { value: new THREE.Vector2(ex.scale?.[0] ?? 1, ex.scale?.[1] ?? 1) },
-			uScroll: { value: new THREE.Vector2(ex.scroll?.[0] ?? 0, ex.scroll?.[1] ?? 0) },
+			uScroll: { value: new THREE.Vector2(scrollX, scrollY) },
 			uTime: timeU,
 		},
 		vertexShader: REFRACT_VERT,
 		fragmentShader: REFRACT_FRAG,
 		transparent: true,
 		depthWrite: false,
-		side: src.side === THREE.DoubleSide ? THREE.DoubleSide : THREE.DoubleSide,
+		side: isStaticModel ? THREE.FrontSide : THREE.DoubleSide,
 	});
 	mat.name = src.name;
 	mat.userData = { ...(src.userData ?? {}) };
@@ -257,29 +313,31 @@ export function resetRefractTextures(): void {
 
 export function applyRefractShaders(root: THREE.Object3D): number {
 	if ((globalThis as { __vbspRefractOff?: unknown }).__vbspRefractOff === true) return 0;
-	const replacements = new Map<THREE.Material, THREE.ShaderMaterial>();
-	root.traverse((obj) => {
-		const mesh = obj as THREE.Mesh;
-		if (!mesh.isMesh) return;
-		const mats = refractMaterialsOf(mesh);
-		for (const m of mats) {
-			if (!m || replacements.has(m)) continue;
-			if ((m as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject) continue;
-			const ex = readRefractExtras(m);
-			if (!ex) continue;
-			replacements.set(m, makeRefractMaterial(m, ex));
-		}
-	});
-	if (replacements.size === 0) return 0;
+	const replacements = new Map<string, THREE.ShaderMaterial>();
+	const hasNormAttr = (mesh: THREE.Mesh): boolean =>
+		Boolean((mesh.geometry as THREE.BufferGeometry | undefined)?.getAttribute('normal'));
 	let slots = 0;
 	root.traverse((obj) => {
 		const mesh = obj as THREE.Mesh;
 		if (!mesh.isMesh) return;
 		const mats = refractMaterialsOf(mesh);
+		const hasNorm = hasNormAttr(mesh);
 		let hasRefract = false;
 		for (let i = 0; i < mats.length; i++) {
-			const repl = replacements.get(mats[i]);
-			if (!repl) continue;
+			const m = mats[i];
+			if (!m) continue;
+			if ((m as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject) {
+				hasRefract = true;
+				continue;
+			}
+			const ex = readRefractExtras(m);
+			if (!ex) continue;
+			const key = `${m.uuid}|n${hasNorm ? 1 : 0}`;
+			let repl = replacements.get(key);
+			if (!repl) {
+				repl = makeRefractMaterial(m, ex, hasNorm);
+				replacements.set(key, repl);
+			}
 			if (Array.isArray(mesh.material)) mesh.material[i] = repl;
 			else mesh.material = repl;
 			hasRefract = true;

@@ -519,6 +519,10 @@ export function applyLightmapToMeshes(
 			String((firstOrig as THREE.Material & { depthWrite?: boolean }).depthWrite ?? true),
 			// `Wireframe` 着色器标记：线框与实体面不能共用同一个替换材质
 			(firstOrig.userData as { vbsp_wireframe?: boolean } | undefined)?.vbsp_wireframe ? 'wf' : '-',
+			String((firstOrig.userData as { vbsp_basetexture2?: unknown } | undefined)?.vbsp_basetexture2 ?? '-'),
+			String((firstOrig.userData as { vbsp_blendmodulate?: unknown } | undefined)?.vbsp_blendmodulate ?? '-'),
+			String((firstOrig.userData as { vbsp_seamless_scale?: unknown } | undefined)?.vbsp_seamless_scale ?? '-'),
+			(firstOrig.userData as { vbsp_ssbump?: boolean } | undefined)?.vbsp_ssbump ? 'ssb' : '-',
 			String((firstOrig.userData as { vbsp_bumpmap?: unknown } | undefined)?.vbsp_bumpmap ?? '-'),
 			JSON.stringify((firstOrig.userData as { vbsp_detail?: unknown } | undefined)?.vbsp_detail ?? null),
 			String((firstOrig.userData as { vbsp_envmap_mask?: unknown } | undefined)?.vbsp_envmap_mask ?? '-'),

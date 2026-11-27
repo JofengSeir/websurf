@@ -135,6 +135,8 @@ fn export_glb_impl(
         material_detail: materials.details,
         material_envmap_mask: materials.envmap_masks,
         material_water: materials.waters,
+        material_refract: materials.refracts,
+        material_refract_normal: materials.refract_normals,
         light_entities: if opts.include_lights {
             collect_light_entities(&bsp)
         } else {

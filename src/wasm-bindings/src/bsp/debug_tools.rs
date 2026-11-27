@@ -600,6 +600,8 @@ impl BspProcessor {
                 material_detail: std::collections::HashMap::new(),
                 material_envmap_mask: std::collections::HashMap::new(),
                 material_water: std::collections::HashMap::new(),
+                material_refract: std::collections::HashMap::new(),
+                material_refract_normal: std::collections::HashMap::new(),
                 light_entities: Vec::new(),
             };
 

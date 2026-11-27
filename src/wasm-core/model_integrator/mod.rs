@@ -152,6 +152,9 @@ pub struct InMemoryResources {
     /// `材质名 → WaterParams`（仅 `Water` / `%compilewater` 材质）：写进 extras `vbsp_water`，
     /// 让模型内部的水体也走水面着色器（涟漪/反射）。来源同 `parse_vmt`。
     pub material_water: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::WaterParams>,
+    /// `材质名 → RefractParams`（`Refract` 模型材质，如冰锥）及对应法线贴图键。
+    pub material_refract: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::RefractParams>,
+    pub material_refract_normal: std::collections::HashMap<String, String>,
 }
 
 /// 模型整合器：一次导出期间持有内存资源与两张去重缓存。
@@ -742,9 +745,15 @@ impl ModelIntegrator {
                 .get(&material_name)
                 .and_then(|k| self.push_texture(buffer, gltf, k));
 
-            // 有真实贴图时基色必须为白（否则给贴图叠加染色）；
+            let refract_normal_index = self
+                .in_memory
+                .material_refract_normal
+                .get(&material_name)
+                .and_then(|k| self.push_texture(buffer, gltf, k));
+
+            // 有真实贴图或 Refract 时基色必须为白（否则给贴图/折射叠加染色）；
             // 无贴图时才回退到「按材质名生成的可区分颜色」。
-            let color = if texture_index.is_some() {
+            let color = if texture_index.is_some() || self.in_memory.material_refract.contains_key(&material_name) {
                 gltf::json::material::PbrBaseColorFactor([1.0, 1.0, 1.0, 1.0])
             } else {
                 self.get_material_color(&material_name)
@@ -828,6 +837,20 @@ impl ModelIntegrator {
             if let Some(&mask) = self.in_memory.material_envmap_mask.get(&material_name) {
                 let kind = if mask == 2 { "bump_alpha" } else { "base_alpha" };
                 ex.insert("vbsp_envmap_mask".into(), serde_json::json!(kind));
+            }
+            if let Some(r) = self.in_memory.material_refract.get(&material_name) {
+                ex.insert(
+                    "vbsp_refract".into(),
+                    serde_json::json!({
+                        "normalTex": refract_normal_index,
+                        "refractAmount": r.refract_amount,
+                        "refractTint": r.refract_tint,
+                        "blurAmount": r.blur_amount,
+                        "scale": r.scale,
+                        "scroll": r.scroll,
+                        "envmapTint": r.envmap_tint,
+                    }),
+                );
             }
             if let (Some(d), Some(idx)) = (
                 self.in_memory.material_detail.get(&material_name),

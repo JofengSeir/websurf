@@ -66,6 +66,9 @@ pub struct PakMaterials {
     /// `材质名 → WaterParams`（仅 `Water` / `%compilewater` 材质）：模型通路据此写 `vbsp_water`，
     /// 让模型内部的水体也有涟漪/反射。
     pub waters: HashMap<String, crate::bsp_to_gltf_core::materials::WaterParams>,
+    /// `材质名 → RefractParams` 与法线贴图键（`Refract` 模型材质，如冰锥）。
+    pub refracts: HashMap<String, crate::bsp_to_gltf_core::materials::RefractParams>,
+    pub refract_normals: HashMap<String, String>,
 }
 
 /// `collect_pakfile_models` 末尾那条 `vhv` 统计日志的口径（三端历史差异，逐端保留）。
@@ -408,10 +411,12 @@ pub fn resolve_pakfile_materials(
             };
 
             // `patch` 材质：跟一层 include 拿真正的 $basetexture；母材质半透明时透明度继承
-            if info.basetexture.is_none() {
+            if info.basetexture.is_none() && info.refract.is_none() {
                 if let Some(inc) = info.include.clone() {
                     if let Some(base_info) = fetch_vmt(&inc) {
                         info.basetexture = base_info.basetexture;
+                        info.refract = base_info.refract;
+                        info.refract_normal = base_info.refract_normal;
                         if info.alpha_mode == 0 {
                             info.alpha_mode = base_info.alpha_mode;
                         }
@@ -432,9 +437,35 @@ pub fn resolve_pakfile_materials(
             if let Some(w) = info.water.clone() {
                 out.waters.insert(tex.name.clone(), w);
             }
+            if let Some(r) = info.refract.clone() {
+                out.refracts.insert(tex.name.clone(), r);
+            }
 
             if !decode_textures {
                 continue;
+            }
+            if let Some(norm_path) = info.refract_normal.clone() {
+                let key = format!("{}#refract", tex.name);
+                let from_pak = index
+                    .find(&norm_path, "vtf")
+                    .and_then(|e| bsp.pack.get(e).ok().flatten())
+                    .and_then(|b| decode_vtf_assets(&b, &key));
+                let got = from_pak.or_else(|| {
+                    fallback
+                        .and_then(|f| {
+                            bsp_to_gltf_core::fallback_texture_png(
+                                f,
+                                &[norm_path.as_str(), tex.name.as_str()],
+                                8,
+                            )
+                        })
+                        .and_then(|png| png_with_mosaic(png, &key))
+                });
+                if let Some((png, code)) = got {
+                    out.textures.insert(key.clone(), png);
+                    out.mosaic.insert(key.clone(), code);
+                    out.refract_normals.insert(tex.name.clone(), key);
+                }
             }
             if let Some(detail_path) = info.detail.clone() {
                 let key = format!("{}#detail", tex.name);

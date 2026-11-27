@@ -215,6 +215,10 @@ export function applyBumpToMaterial(
 	material.needsUpdate = true;
 }
 
+export function getCollectedBumpTexture(index: number): THREE.Texture | undefined {
+	return bumpByTexIndex.get(index);
+}
+
 export function resetBumpTextures(): void {
 	const disposed = new Set<THREE.Texture>();
 	for (const texture of bumpByTexIndex.values()) {

@@ -179,7 +179,6 @@ const NUMERIC_RENAME_ALLOW = new Set([
   // 仅 debug/game app.js 对比里出现数字重命名的模块
   'src/renderer-shared/render/create-renderer.ts',
   'src/renderer-shared/shader/bumpmap.ts',
-  'src/renderer-shared/shader/world-transition.ts',
   'src/ts-shared/phys/map-cvars.ts',
   // G 键关联 UI 重做（interact-ui/entity-chain 等 debug 新模块）改变 debug bundle
   // 顶层命名空间，esbuild 对这两个共享模块内的局部标识符也加了数字后缀；

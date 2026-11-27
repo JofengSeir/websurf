@@ -72,6 +72,9 @@ pub struct VmtInfo {
     /// `Water` 着色器（或 `%compilewater`）的 `$fogcolor` / 扰动 / `$abovewater` 等参数：
     /// 模型通路的材质也要拿到 `vbsp_water`，否则模型内部的水体没有涟漪/反射。
     pub water: Option<crate::bsp_to_gltf_core::materials::WaterParams>,
+    /// `Refract` 着色器参数（冰锥 / 折射玻璃等模型材质）。
+    pub refract: Option<crate::bsp_to_gltf_core::materials::RefractParams>,
+    pub refract_normal: Option<String>,
 }
 
 /// 把一行 KeyValues 切成 token，**成对双引号内**的空白不切分。
@@ -144,6 +147,7 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     let mut translucent = false;
     let mut alphatest = false;
     let mut unlit = false;
+    let mut is_refract = false;
     let mut envmap = false;
     let mut envmap_tint: Option<[f32; 3]> = None;
 
@@ -172,6 +176,8 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             let k = toks[0].to_ascii_lowercase();
             if k.starts_with("unlit") {
                 unlit = true;
+            } else if k == "refract" {
+                is_refract = true;
             }
             continue;
         }
@@ -313,6 +319,20 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     let lower = text.to_ascii_lowercase();
     if lower.contains("%compilewater") || lower.trim_start().starts_with("\"water\"") {
         info.water = Some(crate::bsp_to_gltf_core::materials::parse_water_params(text));
+    }
+    if is_refract || lower.trim_start().starts_with("\"refract\"") {
+        let (params, normal_path) = crate::bsp_to_gltf_core::materials::parse_refract_params(text);
+        info.refract = Some(params);
+        info.refract_normal = normal_path.map(|p| {
+            let v = p.replace('\\', "/");
+            let v = v.trim_matches('/');
+            if v.to_ascii_lowercase().ends_with(".vtf") {
+                v[..v.len() - 4].to_string()
+            } else {
+                v.to_string()
+            }
+        });
+        info.alpha_mode = 1;
     }
     info
 }
@@ -485,5 +505,27 @@ mod tests {
         assert!((info.detail_scale - 6.5).abs() < 1e-4);
         assert!((info.detail_blend_factor - 0.7).abs() < 1e-4);
         assert_eq!(info.detail_blend_mode, 0);
+    }
+
+    #[test]
+    fn parses_model_refract_vmt() {
+        let vmt = r#"
+"refract"
+{
+    "$normalmap" "watersource/ice_reflections/ice1_nrm"
+    "$refracttint" "[0.94 0.98 1]"
+    "$refractamount" "1"
+    "$bluramount" "1"
+    "$model" "1"
+    "$envmap" "env_cubemap"
+    "$envmaptint" "[1 1 1]"
+}
+"#;
+        let info = parse_vmt(vmt);
+        let r = info.refract.expect("refract");
+        assert_eq!(info.alpha_mode, 1);
+        assert_eq!(info.refract_normal.as_deref(), Some("watersource/ice_reflections/ice1_nrm"));
+        assert!((r.refract_amount - 1.0).abs() < 1e-4);
+        assert!((r.blur_amount - 1.0).abs() < 1e-4);
     }
 }
