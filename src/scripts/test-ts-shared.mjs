@@ -135,7 +135,7 @@ const { createRenderFrameContext } = await loadTsBundle('src/renderer-shared/sce
 const { VisibilityController } = await loadTsBundle('src/renderer-shared/scene/visibility-controller.ts', 'visibility-controller');
 const { applyObliqueWaterClip } = await loadTsBundle('src/renderer-shared/shader/water/planar-reflect.ts', 'planar-reflect');
 const { TransparentSorter } = await loadTsBundle('src/renderer-shared/scene/transparent-sorter.ts', 'transparent-sorter');
-const { mergeIntoChunks, mergeOpaqueByMaterial, mergeOrderIndependentByMaterial } = await loadTsBundle('src/renderer-shared/scene/scene-optimizer.ts', 'scene-optimizer');
+const { mergeIntoChunks, mergeOpaqueByMaterial, mergeOrderIndependentByMaterial, mergeRigidPivotByMaterial } = await loadTsBundle('src/renderer-shared/scene/scene-optimizer.ts', 'scene-optimizer');
 const { mergeWaterSurfaces } = await loadTsBundle('src/renderer-shared/scene/water-merge.ts', 'water-merge');
 const { SpriteGlows } = await loadTsBundle('src/renderer-shared/scene/entity-extras/sprites.ts', 'entity-sprites');
 const { Beams } = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'entity-beams');
@@ -2406,6 +2406,91 @@ test('TransparentSorter 分离面拓扑排序：宽水面+分裂玻璃、水下�
   cam.position.set(0, -120, -120);
   sorter4.update(cam, null, -1);
   assert.ok(slantedWaterfall.renderOrder > slantedGlass.renderOrder, '相机在斜瀑布后侧时，玻璃必须先于瀑布绘制');
+});
+
+test('buildDepthProxy(root, pvs) 跳过半透明并按 PVS 剔除代理分块', () => {
+  const bigGeo = new THREE.BoxGeometry(10, 10, 10, 28, 28, 28);
+  const gA = bigGeo.clone();
+  gA.setAttribute('_vbsp_face', new THREE.Int32BufferAttribute(new Array(gA.getAttribute('position').count).fill(0), 1));
+  const meshVis = new THREE.Mesh(gA, new THREE.MeshBasicMaterial());
+  meshVis.position.set(0, 0, -50);
+
+  const gB = bigGeo.clone();
+  gB.setAttribute('_vbsp_face', new THREE.Int32BufferAttribute(new Array(gB.getAttribute('position').count).fill(1), 1));
+  const meshCulled = new THREE.Mesh(gB, new THREE.MeshBasicMaterial());
+  meshCulled.position.set(200, 0, -50);
+
+  const transMesh = new THREE.Mesh(bigGeo.clone(), new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false }));
+  transMesh.position.set(0, 0, -60);
+
+  const root = new THREE.Group();
+  root.add(meshVis, meshCulled, transMesh);
+  root.updateMatrixWorld(true);
+
+  const proxy = buildDepthProxy(root, { getFaceCluster: (f) => (f === 0 ? 10 : 20) });
+  assert.ok(proxy && proxy.cells >= 2);
+  assert.equal(proxy.triangles, Math.floor(gA.index.count / 3) * 2, '半透明不写深度网格不应进入深度代理');
+
+  const glowMesh = new THREE.Mesh(new THREE.BoxGeometry(4, 4, 4), new THREE.MeshBasicMaterial({ blending: THREE.AdditiveBlending }));
+  glowMesh.position.set(0, 0, -150);
+  const scene = new THREE.Scene();
+  scene.add(glowMesh);
+  scene.updateMatrixWorld(true);
+
+  const mockRenderer = {
+    capabilities: { isWebGL2: true },
+    autoClear: true,
+    getDrawingBufferSize: (v) => v.set(800, 600),
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    getClearColor: (c) => c.set(0x000000),
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
+    render: () => {},
+  };
+  const cam = new THREE.PerspectiveCamera(75, 4 / 3, 1, 2000);
+  cam.position.set(0, 0, 50);
+  cam.lookAt(0, 0, -100);
+  cam.updateMatrixWorld(true);
+
+  const fx = new BloomPostFx(mockRenderer);
+  fx.setDepthProxy(proxy.mesh);
+  fx.ensureSize();
+  const row = new Uint8Array(32);
+  row[10] = 1; // cluster 20 不可见
+  fx.renderGlow(scene, cam, [glowMesh], row);
+  const stats = globalThis.__vbspBloomDepthDrawn;
+  assert.ok(stats && stats.drawnCells >= 1 && stats.drawnCells < stats.totalCells, `PVS 不可见分块应被剔除: ${JSON.stringify(stats)}`);
+});
+
+test('mergeRigidPivotByMaterial 合批刚性 pivot 直接子网格并跳过嵌套子 pivot', () => {
+  const pivot = new THREE.Group();
+  const opaqueMat = new THREE.MeshBasicMaterial({ color: 0xabcdef });
+  const transMat = new THREE.MeshBasicMaterial({ color: 0xabcdef, transparent: true, opacity: 0.6 });
+
+  const o1 = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), opaqueMat);
+  o1.position.set(10, 0, 0);
+  o1.userData.vbspRot = { id: 1 };
+  const o2 = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), opaqueMat);
+  o2.position.set(-10, 0, 0);
+  o2.userData.vbspRot = { id: 1 };
+
+  const t1 = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), transMat);
+  t1.position.set(0, 10, 0);
+  const t2 = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), transMat);
+  t2.position.set(0, -10, 0);
+
+  const subPivot = new THREE.Group();
+  subPivot.userData.vbspRotPivot = true;
+  const subMesh = new THREE.Mesh(new THREE.BoxGeometry(2, 2, 2), opaqueMat);
+  subPivot.add(subMesh);
+
+  pivot.add(o1, o2, t1, t2, subPivot);
+  const stats = mergeRigidPivotByMaterial(pivot);
+  assert.equal(stats.removedMeshes, 4);
+  assert.equal(stats.mergedMeshes, 2);
+  assert.ok(subPivot.children.includes(subMesh), '嵌套子 vbspRotPivot 内的网格不得被合并');
 });
 
 test('mergeIntoChunks 隔离不同半透明材质，且 mergeWaterSurfaces 支持单材质水面块', () => {

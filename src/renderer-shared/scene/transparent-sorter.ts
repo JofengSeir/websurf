@@ -87,6 +87,8 @@ function separatingOrder(
 }
 
 const ORIENTED_VERT_LIMIT = 256;
+const DEDUP_VERT_LIMIT = 64;
+const MAX_SLAB_THICKNESS = 64;
 const MAX_SEP_PLANES = 2;
 
 interface OrientedPlane {
@@ -103,6 +105,8 @@ interface OrientedSepInfo {
   matElems: Float64Array;
   verts: Float32Array | null;
   planes: OrientedPlane[];
+  isAdditive: boolean;
+  isIdentity: boolean;
 }
 
 const sepTmpA = new THREE.Vector3();
@@ -110,6 +114,19 @@ const sepTmpB = new THREE.Vector3();
 const sepTmpC = new THREE.Vector3();
 const sepTmpN = new THREE.Vector3();
 const sepProjOut: [number, number] = [0, 0];
+
+function isAdditiveMesh(mesh: THREE.Mesh): boolean {
+  const mat = mesh.material;
+  const list = Array.isArray(mat) ? mat : [mat];
+  let hasMat = false;
+  for (let i = 0; i < list.length; i++) {
+    const m = list[i];
+    if (!m) continue;
+    hasMat = true;
+    if (m.blending !== THREE.AdditiveBlending || m.depthWrite !== false) return false;
+  }
+  return hasMat;
+}
 
 function getOrientedSepInfo(mesh: THREE.Mesh): OrientedSepInfo | null {
   const geom = mesh.geometry;
@@ -133,16 +150,52 @@ function getOrientedSepInfo(mesh: THREE.Mesh): OrientedSepInfo | null {
   }
 
   const matElems = new Float64Array(16);
-  for (let i = 0; i < 16; i++) matElems[i] = me[i];
+  let isIdentity = true;
+  for (let i = 0; i < 16; i++) {
+    const v = me[i];
+    matElems[i] = v;
+    if (v !== (i % 5 === 0 ? 1 : 0)) isIdentity = false;
+  }
 
-  let verts: Float32Array | null = null;
+  const isAdditive = isAdditiveMesh(mesh);
+  if (isAdditive) {
+    const info: OrientedSepInfo = { posCount, indexCount, matElems, verts: null, planes: [], isAdditive: true, isIdentity };
+    mesh.userData.__vbspSepInfo = info;
+    return info;
+  }
+
+  let rawVerts: Float32Array | null = null;
+  let dedupVerts: Float32Array | null = null;
   if (posCount <= ORIENTED_VERT_LIMIT) {
-    verts = new Float32Array(posCount * 3);
+    rawVerts = new Float32Array(posCount * 3);
+    const uniqBuf = new Float32Array(DEDUP_VERT_LIMIT * 3);
+    const seen = new Set<string>();
+    let uniqCount = 0;
+    let overflow = false;
     for (let i = 0; i < posCount; i++) {
-      sepTmpA.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
-      verts[i * 3] = sepTmpA.x;
-      verts[i * 3 + 1] = sepTmpA.y;
-      verts[i * 3 + 2] = sepTmpA.z;
+      sepTmpA.fromBufferAttribute(pos, i);
+      if (!isIdentity) sepTmpA.applyMatrix4(mesh.matrixWorld);
+      const x = sepTmpA.x, y = sepTmpA.y, z = sepTmpA.z;
+      rawVerts[i * 3] = x;
+      rawVerts[i * 3 + 1] = y;
+      rawVerts[i * 3 + 2] = z;
+      if (!overflow) {
+        const key = `${Math.round(x * 2)}|${Math.round(y * 2)}|${Math.round(z * 2)}`;
+        if (!seen.has(key)) {
+          if (uniqCount >= DEDUP_VERT_LIMIT) {
+            overflow = true;
+          } else {
+            seen.add(key);
+            uniqBuf[uniqCount * 3] = x;
+            uniqBuf[uniqCount * 3 + 1] = y;
+            uniqBuf[uniqCount * 3 + 2] = z;
+            uniqCount++;
+          }
+        }
+      }
+    }
+    if (!overflow && uniqCount > 0) {
+      dedupVerts = uniqBuf.slice(0, uniqCount * 3);
     }
   }
 
@@ -153,14 +206,19 @@ function getOrientedSepInfo(mesh: THREE.Mesh): OrientedSepInfo | null {
     const ia = idx ? idx.getX(t * 3) : t * 3;
     const ib = idx ? idx.getX(t * 3 + 1) : t * 3 + 1;
     const ic = idx ? idx.getX(t * 3 + 2) : t * 3 + 2;
-    if (verts) {
-      sepTmpA.set(verts[ia * 3], verts[ia * 3 + 1], verts[ia * 3 + 2]);
-      sepTmpB.set(verts[ib * 3], verts[ib * 3 + 1], verts[ib * 3 + 2]);
-      sepTmpC.set(verts[ic * 3], verts[ic * 3 + 1], verts[ic * 3 + 2]);
+    if (rawVerts) {
+      sepTmpA.set(rawVerts[ia * 3], rawVerts[ia * 3 + 1], rawVerts[ia * 3 + 2]);
+      sepTmpB.set(rawVerts[ib * 3], rawVerts[ib * 3 + 1], rawVerts[ib * 3 + 2]);
+      sepTmpC.set(rawVerts[ic * 3], rawVerts[ic * 3 + 1], rawVerts[ic * 3 + 2]);
     } else {
-      sepTmpA.fromBufferAttribute(pos, ia).applyMatrix4(mesh.matrixWorld);
-      sepTmpB.fromBufferAttribute(pos, ib).applyMatrix4(mesh.matrixWorld);
-      sepTmpC.fromBufferAttribute(pos, ic).applyMatrix4(mesh.matrixWorld);
+      sepTmpA.fromBufferAttribute(pos, ia);
+      sepTmpB.fromBufferAttribute(pos, ib);
+      sepTmpC.fromBufferAttribute(pos, ic);
+      if (!isIdentity) {
+        sepTmpA.applyMatrix4(mesh.matrixWorld);
+        sepTmpB.applyMatrix4(mesh.matrixWorld);
+        sepTmpC.applyMatrix4(mesh.matrixWorld);
+      }
     }
     sepTmpB.sub(sepTmpA);
     sepTmpC.sub(sepTmpA);
@@ -194,30 +252,33 @@ function getOrientedSepInfo(mesh: THREE.Mesh): OrientedSepInfo | null {
   }
 
   buckets.sort((a, b) => b.area - a.area);
-  const keep = Math.min(buckets.length, MAX_SEP_PLANES);
   const planes: OrientedPlane[] = [];
-  for (let k = 0; k < keep; k++) {
+  for (let k = 0; k < buckets.length && planes.length < MAX_SEP_PLANES; k++) {
     const { nx, ny, nz } = buckets[k];
     let min = Infinity;
     let max = -Infinity;
-    if (verts) {
-      for (let i = 0; i < posCount; i++) {
-        const d = verts[i * 3] * nx + verts[i * 3 + 1] * ny + verts[i * 3 + 2] * nz;
+    const projSrc = dedupVerts ?? rawVerts;
+    if (projSrc) {
+      for (let i = 0; i < projSrc.length; i += 3) {
+        const d = projSrc[i] * nx + projSrc[i + 1] * ny + projSrc[i + 2] * nz;
         if (d < min) min = d;
         if (d > max) max = d;
       }
     } else {
       for (let i = 0; i < posCount; i++) {
-        sepTmpA.fromBufferAttribute(pos, i).applyMatrix4(mesh.matrixWorld);
+        sepTmpA.fromBufferAttribute(pos, i);
+        if (!isIdentity) sepTmpA.applyMatrix4(mesh.matrixWorld);
         const d = sepTmpA.x * nx + sepTmpA.y * ny + sepTmpA.z * nz;
         if (d < min) min = d;
         if (d > max) max = d;
       }
     }
-    planes.push({ nx, ny, nz, min, max });
+    if (max - min <= MAX_SLAB_THICKNESS) {
+      planes.push({ nx, ny, nz, min, max });
+    }
   }
 
-  const info: OrientedSepInfo = { posCount, indexCount, matElems, verts, planes };
+  const info: OrientedSepInfo = { posCount, indexCount, matElems, verts: dedupVerts, planes, isAdditive: false, isIdentity };
   mesh.userData.__vbspSepInfo = info;
   return info;
 }
@@ -349,7 +410,13 @@ export class TransparentSorter {
    * 这里直接按三角形中心到相机的距离重写 index buffer（远→近），组内保持材质组
    * 边界不变；非索引几何先补一条顺序 index。来源位置用几何原生 position，不重采样。
    */
-  private sortFaces(mesh: THREE.Mesh, camera: THREE.Camera, pvs: TransparentPvsQuery | null, pvsChanged: boolean): void {
+  private sortFaces(
+    mesh: THREE.Mesh,
+    camera: THREE.Camera,
+    pvs: TransparentPvsQuery | null,
+    pvsChanged: boolean,
+    boxDistSq: number,
+  ): void {
     const geom = mesh.geometry;
     const pos = geom.attributes.position as THREE.BufferAttribute | undefined;
     if (!pos) return;
@@ -368,6 +435,9 @@ export class TransparentSorter {
       /** 局部包围盒某一轴跨度接近 0（纯平面水面/玻璃）：任意视角无互相遮挡，完全跳过归并排序。 */
       isCoplanar: boolean;
       pvsSynced: boolean;
+      lastSortCamX: number;
+      lastSortCamY: number;
+      lastSortCamZ: number;
       dists: Float64Array;
       triClustersA: Int32Array | null;
       triClustersB: Int32Array | null;
@@ -454,6 +524,9 @@ export class TransparentSorter {
         centroids,
         isCoplanar,
         pvsSynced: false,
+        lastSortCamX: Number.NaN,
+        lastSortCamY: Number.NaN,
+        lastSortCamZ: Number.NaN,
         dists: new Float64Array(triCount),
         triClustersA: null,
         triClustersB: null,
@@ -562,6 +635,19 @@ export class TransparentSorter {
       }
       return;
     }
+
+    // 按距离自适应节流：远处非共面半透明块每移动 max(4, min(128, dist*0.04)) HU 才重排一次，省去 320Hz 空转。
+    if (!pvsChanged && c.pvsSynced === (pvs !== null) && Number.isFinite(c.lastSortCamX)) {
+      const cam = camera.position;
+      const dx = cam.x - c.lastSortCamX;
+      const dy = cam.y - c.lastSortCamY;
+      const dz = cam.z - c.lastSortCamZ;
+      const thresh = Math.min(128, Math.max(4, Math.sqrt(boxDistSq) * 0.04));
+      if (dx * dx + dy * dy + dz * dz < thresh * thresh) return;
+    }
+    c.lastSortCamX = camera.position.x;
+    c.lastSortCamY = camera.position.y;
+    c.lastSortCamZ = camera.position.z;
 
     // 把相机点变换一次到局部空间算平方距离（等比正交下局部距离平方与世界距离平方严格正比，省去每三角 4x4 矩阵乘）
     const me = mesh.matrixWorld.elements;
@@ -755,7 +841,7 @@ export class TransparentSorter {
         (globalThis as { __vbspNoFaceSort?: unknown }).__vbspNoFaceSort !== true &&
         meshNeedsFaceSort(mesh)
       ) {
-        this.sortFaces(mesh, camera, pvs, pvsChanged);
+        this.sortFaces(mesh, camera, pvs, pvsChanged, (mesh.userData.__vbspTransparentDist as number) ?? 0);
       }
       visMeshes.push(mesh);
     }
@@ -780,17 +866,27 @@ export class TransparentSorter {
       sepInfos.length = n;
       for (let i = 0; i < n; i++) {
         const m = visMeshes[i];
-        sepInfos[i] = getOrientedSepInfo(m);
+        const info = getOrientedSepInfo(m);
+        sepInfos[i] = info;
         const local = m.geometry.boundingBox;
         const off = i * 6;
         if (local) {
-          box.copy(local).applyMatrix4(m.matrixWorld);
-          bounds[off] = box.min.x;
-          bounds[off + 1] = box.max.x;
-          bounds[off + 2] = box.min.y;
-          bounds[off + 3] = box.max.y;
-          bounds[off + 4] = box.min.z;
-          bounds[off + 5] = box.max.z;
+          if (info?.isIdentity) {
+            bounds[off] = local.min.x;
+            bounds[off + 1] = local.max.x;
+            bounds[off + 2] = local.min.y;
+            bounds[off + 3] = local.max.y;
+            bounds[off + 4] = local.min.z;
+            bounds[off + 5] = local.max.z;
+          } else {
+            box.copy(local).applyMatrix4(m.matrixWorld);
+            bounds[off] = box.min.x;
+            bounds[off + 1] = box.max.x;
+            bounds[off + 2] = box.min.y;
+            bounds[off + 3] = box.max.y;
+            bounds[off + 4] = box.min.z;
+            bounds[off + 5] = box.max.z;
+          }
         } else {
           const p = m.position;
           bounds[off] = p.x; bounds[off + 1] = p.x;
@@ -820,9 +916,9 @@ export class TransparentSorter {
             cx, cy, cz,
           );
           if (rel === 2) continue;
-          if (rel === 0 && infoA) {
+          if (rel === 0 && infoA && !infoA.isAdditive) {
             const infoB = sepInfos[j];
-            if (infoB && (infoA.planes.length > 0 || infoB.planes.length > 0)) {
+            if (infoB && !infoB.isAdditive && (infoA.planes.length > 0 || infoB.planes.length > 0)) {
               rel = orientedSeparatingOrder(infoA, infoB, bounds, ai, bj, cx, cy, cz);
             }
           }

@@ -24,7 +24,7 @@ import { createRenderer, precompileScene } from '../render/create-renderer.js';
 import { installRenderProbe } from '../render/render-probe.js';
 import { assembleScene } from './assemble-scene.js';
 import { detectDxtCapabilities, type VbspDxtStats } from './dxt-texture.js';
-import { mergeOrderIndependentByMaterial, mergeStatsOf, type MergeStats } from './scene-optimizer.js';
+import { mergeRigidPivotByMaterial, mergeStatsOf, type MergeStats } from './scene-optimizer.js';
 import { disposeObject } from './dispose.js';
 import { resetWaterShaders, renderWaterFramePasses } from '../shader/water.js';
 import {
@@ -503,8 +503,8 @@ export class RenderSession {
       let rotMergedBefore = 0;
       let rotMergedAfter = 0;
       for (const rb of this.rotButtons) {
-        const s = mergeOrderIndependentByMaterial(rb.pivot, { spatialCell: 0, allowRot: true });
-        if (s && s.mergedMeshes > 0) {
+        const s = mergeRigidPivotByMaterial(rb.pivot);
+        if (s.mergedMeshes > 0) {
           rotMergedBefore += s.removedMeshes;
           rotMergedAfter += s.mergedMeshes;
         }
@@ -695,9 +695,8 @@ export class RenderSession {
     // 预编译必须在 scene.add(root) 之后：早于它编译的是空场景（game/debug 旧注释的同一约束）。
     precompileScene(this.renderer, this.scene, this.camera);
 
-    // bloom 的遮挡预渲：把实体几何合并成一张静态深度代理（1 次 draw）。旧做法是每帧把
-    // 整场景用 overrideMaterial 再画一遍，视距 18000、可见 400+ 块时单独 1.94ms/帧。
-    this.applyGlowDepthProxy(buildDepthProxy(this.root));
+    // bloom 的遮挡预渲：把不透明实体几何合并成按 PVS + 视锥剔除的空间深度代理。
+    this.applyGlowDepthProxy(buildDepthProxy(this.root, this.pvs));
 
     // 相机 near/far/fov：共享口径（viewer 原 far 下限已取消，三端同一个 maxDim×100）
     applySceneCamera(this.camera, this.nearPlane, this.maxDim, rp.camera.fov);
@@ -1366,7 +1365,7 @@ export class RenderSession {
           console.info(`[${this.app}][bloom] 加色光效 mesh：${marked} 个`);
         }
       }
-      bloom.renderGlow(this.scene, this.camera, this.glowMeshes);
+      bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
       bloom.overlay();
     }
     mark('sky');

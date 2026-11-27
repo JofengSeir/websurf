@@ -276,7 +276,7 @@ export class BloomPostFx {
   private readonly prepassScene = new THREE.Scene();
   /** 静态深度代理（单网格或空间分块组）；有它就代替「整场景 overrideMaterial 预渲」。 */
   private depthProxyRoot: THREE.Object3D | null = null;
-  private depthProxyCells: Array<{ mesh: THREE.Mesh; box: THREE.Box3; tris: number }> = [];
+  private depthProxyCells: Array<{ mesh: THREE.Mesh; box: THREE.Box3; tris: number; clusters: Uint16Array | null }> = [];
   /**
    * 光效层（含深度预渲）隔帧渲染：偶数帧重画，奇数帧复用上一帧的缓冲。
    *
@@ -471,7 +471,12 @@ export class BloomPostFx {
    * 光柱/光球（用户报的「光效穿透实体、很远也看得到」）。所以先用只写深度的材质把整场景
    * 画一遍（跳过光效 mesh 本身，免得透明层互相写深度），再画光效层，让光效被实体正确遮挡。
    */
-  renderGlow(scene: THREE.Scene, camera: THREE.Camera, glowMeshes?: readonly THREE.Object3D[]): void {
+  renderGlow(
+    scene: THREE.Scene,
+    camera: THREE.Camera,
+    glowMeshes?: readonly THREE.Object3D[],
+    pvsRow?: Uint8Array | null,
+  ): void {
     if (!this.enabled) return;
     const maxGlowDist = glowMeshes !== undefined
       ? this.visibleGlowMaxDist(camera, glowMeshes)
@@ -528,9 +533,10 @@ export class BloomPostFx {
     // bloom 全关时 6.2ms 双槽帧占比 slow6 77.9%→53.3%、约省 0.35ms/帧；降到 1/4 是
     // 「保留光晕、只牺牲快速移动时的更新率」的折中。A/B：`__vbspBloomBudgetCadence=false`
     // 关掉按等级降级；`__vbspBloomCadence` 数值仍可强制指定（仅测量用）。
+    const lvl = budgetLevel(this.frameCtx);
     const budgetCadence = envDisabled('__vbspBloomBudgetCadence')
       ? 2
-      : budgetLevel(this.frameCtx) >= 1 ? 4 : 2;
+      : lvl >= 2 ? 6 : lvl >= 1 ? 4 : 2;
     const cadence = Math.max(1, Math.round(envPositiveNumber('__vbspBloomCadence', budgetCadence)));
     const wantRedraw = this.glowTick % cadence === 0;
     const budgetEnabled = !envDisabled('__vbspBudgetOn');
@@ -540,7 +546,7 @@ export class BloomPostFx {
       budgetEnabled &&
       !forcedEveryFrame &&
       this.hasRenderedGlow &&
-      this.frameCtx?.heavyPassUsed === true &&
+      (this.frameCtx?.heavyPassUsed === true || dt > 4.6) &&
       this.deferStreak < 2
     ) {
       this.deferStreak += 1;
@@ -579,7 +585,20 @@ export class BloomPostFx {
       for (let i = 0; i < this.depthProxyCells.length; i++) {
         const cell = this.depthProxyCells[i];
         totalTris += cell.tris;
+        let pvsOk = true;
+        if (pvsRow && cell.clusters && cell.clusters.length > 0) {
+          pvsOk = false;
+          const cl = cell.clusters;
+          for (let k = 0; k < cl.length; k++) {
+            const cid = cl[k];
+            if (cid < pvsRow.length && pvsRow[cid] === 1) {
+              pvsOk = true;
+              break;
+            }
+          }
+        }
         const vis =
+          pvsOk &&
           this._glowFrustum.intersectsBox(cell.box) &&
           (!Number.isFinite(maxDist) || cell.box.distanceToPoint(camPos) <= maxDist);
         cell.mesh.visible = vis;
@@ -708,7 +727,8 @@ export class BloomPostFx {
         if (!geom.boundingBox) return;
         const box = geom.boundingBox.clone().applyMatrix4(m.matrixWorld);
         const tris = Math.floor((geom.index ? geom.index.count : pos.count) / 3);
-        this.depthProxyCells.push({ mesh: m, box, tris });
+        const clusters = (m.userData?.vbspDepthClusters as Uint16Array | undefined) ?? null;
+        this.depthProxyCells.push({ mesh: m, box, tris, clusters });
       });
       this.prepassScene.add(obj);
     }
@@ -767,7 +787,15 @@ export function markGlowMeshes(root: THREE.Object3D, out?: THREE.Object3D[]): nu
  * 代理按「所有块都画」处理——PVS 剔掉的块本来就藏在实体后面，用它们挡光效与真实
  * 遮挡等价，不会出现「隔墙看到光」。
  */
-export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; vertices: number; triangles: number; cells: number } | null {
+export interface DepthProxyPvsQuery {
+  getFaceCluster(face: number): number;
+  getClusterAt?(pos: { x: number; y: number; z: number }): number;
+}
+
+export function buildDepthProxy(
+  root: THREE.Object3D,
+  pvs?: DepthProxyPvsQuery | null,
+): { mesh: THREE.Object3D; vertices: number; triangles: number; cells: number } | null {
   root.updateWorldMatrix(true, true);
   interface DepthPart {
     geometry: THREE.BufferGeometry;
@@ -784,8 +812,9 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; v
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    // 光效层（加色混合）不进深度代理，否则它们会互相挡成实心块。
+    // 光效层（加色混合）及透明/不写深度的半透明材质不进深度代理，避免无谓写深度与过度绘制。
     if (mats.some((m) => m && (m as THREE.Material).blending === THREE.AdditiveBlending)) return;
+    if (mats.every((m) => !m || (m as THREE.Material).transparent === true || (m as THREE.Material).depthWrite === false)) return;
     const geometry = mesh.geometry as THREE.BufferGeometry;
     const position = geometry.getAttribute('position');
     if (!position || position.count === 0) return;
@@ -817,7 +846,7 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; v
   });
   const v = new THREE.Vector3();
 
-  // 小场景（≤16k 三角）保持单网格即可；大场景拆成 4×2×4 空间块，按视锥与光效距离剔除。
+  // 小场景（≤16k 三角）保持单网格即可；大场景拆成 8×2×8 空间块，按 PVS + 视锥 + 光效距离剔除。
   if (totalTris <= 16384) {
     const positions = new Float32Array(vertexCount * 3);
     const indices = new Uint32Array(indexCount);
@@ -853,17 +882,20 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; v
     return { mesh, vertices: vertexCount, triangles: totalTris, cells: 1 };
   }
 
-  const NX = 4;
+  const NX = 8;
   const NY = 2;
-  const NZ = 4;
+  const NZ = 8;
   const totalCells = NX * NY * NZ;
   const invX = NX / Math.max(1, maxX - minX);
   const invY = NY / Math.max(1, maxY - minY);
   const invZ = NZ / Math.max(1, maxZ - minZ);
   const cellCounts = new Uint32Array(totalCells);
+  const cellClusterSets: Array<Set<number> | null> = pvs ? new Array(totalCells).fill(null) : [];
+  const cellHasUnmapped = pvs ? new Uint8Array(totalCells) : null;
   const va = new THREE.Vector3();
   const vb = new THREE.Vector3();
   const vc = new THREE.Vector3();
+  const triCenter = new THREE.Vector3();
 
   const cellOf = (cx: number, cy: number, cz: number): number => {
     const ix = Math.max(0, Math.min(NX - 1, Math.floor((cx - minX) * invX)));
@@ -874,6 +906,7 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; v
 
   for (const part of parts) {
     const position = part.geometry.getAttribute('position') as THREE.BufferAttribute;
+    const faceAttr = pvs ? (part.geometry.getAttribute('_vbsp_face') as THREE.BufferAttribute | undefined) : undefined;
     const index = part.geometry.getIndex();
     const matrix = part.matrix;
     const tris = Math.floor((index ? index.count : position.count) / 3);
@@ -884,7 +917,28 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; v
       va.fromBufferAttribute(position, i0).applyMatrix4(matrix);
       vb.fromBufferAttribute(position, i1).applyMatrix4(matrix);
       vc.fromBufferAttribute(position, i2).applyMatrix4(matrix);
-      cellCounts[cellOf((va.x + vb.x + vc.x) / 3, (va.y + vb.y + vc.y) / 3, (va.z + vb.z + vc.z) / 3)]++;
+      const cx = (va.x + vb.x + vc.x) / 3;
+      const cy = (va.y + vb.y + vc.y) / 3;
+      const cz = (va.z + vb.z + vc.z) / 3;
+      const c = cellOf(cx, cy, cz);
+      cellCounts[c]++;
+      if (pvs && cellHasUnmapped) {
+        let cl = faceAttr ? pvs.getFaceCluster(faceAttr.getX(i0)) : -1;
+        if (cl < 0 && pvs.getClusterAt) {
+          triCenter.set(cx, cy, cz);
+          cl = pvs.getClusterAt(triCenter);
+        }
+        if (cl >= 0 && cl < 0xffff) {
+          let set = cellClusterSets[c];
+          if (!set) {
+            set = new Set<number>();
+            cellClusterSets[c] = set;
+          }
+          set.add(cl);
+        } else {
+          cellHasUnmapped[c] = 1;
+        }
+      }
     }
   }
 
@@ -931,6 +985,12 @@ export function buildDepthProxy(root: THREE.Object3D): { mesh: THREE.Object3D; v
     mesh.matrixAutoUpdate = false;
     mesh.frustumCulled = true;
     mesh.name = `glow-depth-cell-${c}`;
+    if (pvs && cellHasUnmapped && !cellHasUnmapped[c]) {
+      const set = cellClusterSets[c];
+      if (set && set.size > 0) {
+        mesh.userData.vbspDepthClusters = Uint16Array.from(set);
+      }
+    }
     group.add(mesh);
     cells++;
   }

@@ -1504,3 +1504,114 @@ export function mergeOrderIndependentByMaterial(
   stats.ms = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
   return stats;
 }
+
+export interface RigidPivotMergeStats {
+  removedMeshes: number;
+  mergedMeshes: number;
+  tris: number;
+}
+
+/**
+ * 刚性旋转实体 pivot 内部合批：只遍历 `pivot.children` 的直接 `THREE.Mesh` 子节点（跳过嵌套子
+ * `vbspRotPivot` Group，避免跨独立旋转中心误合并），将局部变换烘焙后按材质 + 签名合并。
+ */
+export function mergeRigidPivotByMaterial(pivot: THREE.Object3D): RigidPivotMergeStats {
+  const buckets = new Map<string, {
+    material: THREE.Material;
+    renderOrder: number;
+    layersMask: number;
+    noGlow: boolean;
+    vbspRot: unknown;
+    slots: Array<{ mesh: THREE.Mesh; geometry: THREE.BufferGeometry; table: MergeSourceTable | null; tempGeom: THREE.BufferGeometry | null }>;
+  }>();
+
+  for (const child of pivot.children) {
+    if ((child.userData as { vbspRotPivot?: boolean })?.vbspRotPivot === true) continue;
+    const mesh = child as THREE.Mesh;
+    if (!mesh.isMesh) continue;
+    const geom = mesh.geometry as THREE.BufferGeometry | undefined;
+    if (!geom || !geom.getAttribute('position')) continue;
+    if (Object.keys(geom.morphAttributes).length > 0) continue;
+    if ((mesh as unknown as { isSkinnedMesh?: boolean }).isSkinnedMesh) continue;
+    if ((mesh as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) continue;
+    if (mesh.visible === false) continue;
+    if (Array.isArray(mesh.material) || !mesh.material) continue;
+    const mat = mesh.material;
+    if (mat.visible === false) continue;
+    const ud = mat.userData as { vbspNoMatMerge?: boolean; vbsp_water?: unknown; vbsp_refract?: unknown } | undefined;
+    if (ud?.vbspNoMatMerge === true) continue;
+    if (ud?.vbsp_water !== undefined) continue;
+    if ((ud?.vbsp_refract !== undefined || (mat as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject === true) && mat.depthWrite === false) {
+      continue;
+    }
+
+    const srcTable = (geom.userData?.[MERGE_SOURCE_TABLE_KEY] as MergeSourceTable | undefined) ?? null;
+    mesh.updateMatrix();
+    let baked = geom;
+    let tempGeom: THREE.BufferGeometry | null = null;
+    if (!isIdentityMatrix(mesh.matrix)) {
+      baked = geom.clone();
+      baked.applyMatrix4(mesh.matrix);
+      tempGeom = baked;
+    }
+    const sig = optGeometrySignature(baked);
+    const noGlow = Boolean((mesh.userData as { vbspNoGlow?: unknown })?.vbspNoGlow);
+    const key =
+      materialMergeKey(mat) + '|' + sig + '|' + mesh.renderOrder + '|' + mesh.layers.mask + '|' + (noGlow ? 1 : 0);
+    let bucket = buckets.get(key);
+    if (!bucket) {
+      bucket = {
+        material: mat,
+        renderOrder: mesh.renderOrder,
+        layersMask: mesh.layers.mask,
+        noGlow,
+        vbspRot: (mesh.userData as { vbspRot?: unknown })?.vbspRot,
+        slots: [],
+      };
+      buckets.set(key, bucket);
+    }
+    bucket.slots.push({ mesh, geometry: baked, table: srcTable, tempGeom });
+  }
+
+  let removedMeshes = 0;
+  let mergedMeshes = 0;
+  let tris = 0;
+  for (const bucket of buckets.values()) {
+    if (bucket.slots.length < 2) {
+      for (const s of bucket.slots) s.tempGeom?.dispose();
+      continue;
+    }
+    const geoms = bucket.slots.map((s) => s.geometry);
+    const tables = bucket.slots.map(
+      (s) => s.table ?? buildSourceTable([s.geometry], [meshSourceSeed(s.mesh)]),
+    );
+    let merged = mergeGeometries(geoms, false);
+    let tableGeoms = geoms;
+    if (!merged) {
+      const norm = normalizeMergeGroup(geoms);
+      merged = mergeGeometries(norm, false);
+      if (merged) tableGeoms = norm;
+    }
+    for (const s of bucket.slots) s.tempGeom?.dispose();
+    if (!merged) continue;
+    merged.computeBoundingSphere();
+    merged.computeBoundingBox();
+    if (merged.boundingSphere) (merged.boundingSphere as THREE.Sphere).radius *= FRUSTUM_PAD;
+    const newMesh = new THREE.Mesh(merged, bucket.material);
+    newMesh.name = `rotBatch:${bucket.material.name || bucket.material.uuid}`;
+    newMesh.renderOrder = bucket.renderOrder;
+    newMesh.layers.mask = bucket.layersMask;
+    if (bucket.noGlow) newMesh.userData.vbspNoGlow = true;
+    if (bucket.vbspRot !== undefined) newMesh.userData.vbspRot = bucket.vbspRot;
+    attachSourceTable(merged, concatSourceTables(tableGeoms, tables));
+    pivot.add(newMesh);
+    mergedMeshes++;
+    tris += merged.index ? merged.index.count / 3 : (merged.getAttribute('position') as THREE.BufferAttribute).count / 3;
+    for (const s of bucket.slots) {
+      pivot.remove(s.mesh);
+      s.mesh.geometry.dispose();
+      removedMeshes++;
+    }
+  }
+  return { removedMeshes, mergedMeshes, tris };
+}
