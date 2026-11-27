@@ -132,7 +132,7 @@ const { AuthorityCalibrator } = await loadTsBundle('src/ts-shared/phys/authority
 const { NearPlaneController } = await loadTsBundle('src/renderer-shared/camera/near-plane.ts', 'near-plane');
 // P0/P1 优化回归：BloomPostFx 复用帧跳过模糊 + VisibilityController 静态包围缓存 + 水面斜裁剪 + 透明排序。
 const { BloomPostFx, buildDepthProxy } = await loadTsBundle('src/renderer-shared/environment/post-fx.ts', 'post-fx');
-const { createRenderFrameContext } = await loadTsBundle('src/renderer-shared/scene/render-context.ts', 'render-context');
+const { createRenderFrameContext, mirrorFrameContext } = await loadTsBundle('src/renderer-shared/scene/render-context.ts', 'render-context');
 const { VisibilityController } = await loadTsBundle('src/renderer-shared/scene/visibility-controller.ts', 'visibility-controller');
 const { applyObliqueWaterClip } = await loadTsBundle('src/renderer-shared/shader/water/planar-reflect.ts', 'planar-reflect');
 const { TransparentSorter } = await loadTsBundle('src/renderer-shared/scene/transparent-sorter.ts', 'transparent-sorter');
@@ -2856,3 +2856,296 @@ test('cluster-load-table: 高速冲向重载洞穴提前预警，静止/低速�
 
 
 
+
+// ── PB-2：同帧预算预估与高速运动态控制器 ─────────────────────────────────────────
+// predictive-budget.ts 相对 import ./cluster-load-table.js，必须用 loadTsBundle 打包。
+
+const {
+  PredictiveBudgetController,
+  DEFAULT_TARGET_SLOT_MS,
+  HIGH_MOTION_HOLD_MS,
+} = await loadTsBundle('src/renderer-shared/scene/predictive-budget.ts', 'predictive-budget');
+
+/** 320Hz 帧步长（ms）：3.125ms。 */
+const PB2_FRAME_320_MS = 1000 / 320;
+/** 60Hz 帧步长（ms）：16.667ms，用于跨越 280ms 滞回窗口。 */
+const PB2_FRAME_60_MS = 1000 / 60;
+
+test('predictive-budget: 单帧位移 1000 HU 视为传送，不触发 highMotion', () => {
+  const ctrl = new PredictiveBudgetController();
+  try {
+    // 首帧建立位姿基准（此刻还没有 dt，速度必为 0）
+    ctrl.beginFrame({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 0, null, -1, null);
+    // 传送：3.125ms 内前跳 1000 HU（> TELEPORT_DIST_HU=256）
+    ctrl.beginFrame({ x: 1000, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, PB2_FRAME_320_MS, null, -1, null);
+    assert.equal(ctrl.currentSpeed, 0, '传送帧的瞬时速度必须清零');
+    assert.equal(ctrl.currentAngSpeedDegPerSec, 0, '传送帧的角速度必须清零');
+    assert.equal(ctrl.highMotion, false, '传送不得触发高速窗口');
+    const water = ctrl.evaluateBeforeWater(0.1);
+    assert.equal(water.suppressForce, false);
+    assert.equal(water.skipWaterRt, false, '传送 + 低耗时不得让路');
+
+    // 反控：同样 dt 下只走 100 HU（< 256）按正常速度计入 → 证明上面的清零来自位移阈值
+    const normal = new PredictiveBudgetController();
+    normal.beginFrame({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 0, null, -1, null);
+    normal.beginFrame({ x: 100, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, PB2_FRAME_320_MS, null, -1, null);
+    assert.ok(normal.currentSpeed > 2400, `100 HU/帧应按真实高速计入，实测 ${normal.currentSpeed}`);
+    assert.equal(normal.highMotion, true, '未越传送阈值的真实高速必须进窗口');
+  } finally {
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('predictive-budget: 3900 u/s 甩弯立即进 highMotion，水面让路且抑制强跑', () => {
+  const { pvs, items } = corridorLoadFixture();
+  const table = buildClusterLoadTable(pvs, items);
+  assert.ok(table);
+  const ctrl = new PredictiveBudgetController();
+  try {
+    let x = 350; // 走廊 cluster 1，朝 +X 飞向重载洞穴 cluster 2
+    let now = 0;
+    ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, pvs, 1, table);
+
+    // 直线预热 12 帧（每帧 12.1875 HU）
+    for (let i = 0; i < 12; i++) {
+      now += PB2_FRAME_320_MS;
+      x += 3900 * (PB2_FRAME_320_MS / 1000);
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, pvs, 1, table);
+    }
+    assert.ok(ctrl.currentSpeed > 3600, `预热后平滑速度应接近 3900，实测 ${ctrl.currentSpeed}`);
+    assert.equal(ctrl.highMotion, true, '3900 u/s 已越过无条件高速阈值');
+    assert.ok(ctrl.loadPressure >= 0.55, `重载洞穴在前方，pressure 应高，实测 ${ctrl.loadPressure}`);
+
+    // 甩弯：保持 90°/s（每帧 0.28125°）继续飞
+    for (let i = 0; i < 8; i++) {
+      const ang = 90 * (PB2_FRAME_320_MS / 1000) * (i + 1) * (Math.PI / 180);
+      now += PB2_FRAME_320_MS;
+      x += 3900 * (PB2_FRAME_320_MS / 1000);
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: Math.cos(ang), y: 0, z: -Math.sin(ang) }, now, pvs, 1, table);
+    }
+    assert.ok(ctrl.currentAngSpeedDegPerSec > 75, `甩弯角速度应过线，实测 ${ctrl.currentAngSpeedDegPerSec}`);
+    assert.equal(ctrl.highMotion, true);
+    const water = ctrl.evaluateBeforeWater(0.05);
+    assert.equal(water.skipWaterRt, true, '高速弯中必须跳过水面 RT');
+    assert.equal(water.suppressForce, true, '高速弯中必须抑制强制补跑');
+    assert.ok(ctrl.skippedWaterFrames >= 1);
+
+    // 角度分支单独验证：1400 u/s（< 2400 无条件阈值）直线不前冲重载区，甩弯后才进窗口
+    const angleOnly = new PredictiveBudgetController();
+    let ax = 100; // 远离洞穴：1400*0.14 探针仍落在 cluster 1
+    let at = 0;
+    angleOnly.beginFrame({ x: ax, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, at, pvs, 1, table);
+    for (let i = 0; i < 12; i++) {
+      at += PB2_FRAME_320_MS;
+      ax += 1400 * (PB2_FRAME_320_MS / 1000);
+      angleOnly.beginFrame({ x: ax, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, at, pvs, 1, table);
+    }
+    assert.ok(angleOnly.currentSpeed > 1200 && angleOnly.currentSpeed < 2400, `角速度分支用例速度应在 (1200,2400)，实测 ${angleOnly.currentSpeed}`);
+    assert.equal(angleOnly.loadPressure, 0, '夹具自检：直线段前方没有重载');
+    assert.equal(angleOnly.highMotion, false, '直线高速但无转向/无压力不得进窗口');
+    for (let i = 0; i < 12; i++) {
+      const ang = 90 * (PB2_FRAME_320_MS / 1000) * (i + 1) * (Math.PI / 180);
+      at += PB2_FRAME_320_MS;
+      ax += 1400 * (PB2_FRAME_320_MS / 1000);
+      angleOnly.beginFrame({ x: ax, y: 0, z: 0 }, { x: Math.cos(ang), y: 0, z: -Math.sin(ang) }, at, pvs, 1, table);
+    }
+    assert.ok(angleOnly.currentSpeed < 2400, '速度始终未越过无条件阈值');
+    assert.equal(angleOnly.loadPressure, 0, '夹具自检：整段仍在轻载走廊');
+    assert.equal(angleOnly.highMotion, true, '仅凭「高速 + 大角速度」也必须进窗口');
+  } finally {
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('predictive-budget: 静止低负载不误报，水面/泛光都不让路也不抑制强跑', () => {
+  const ctrl = new PredictiveBudgetController();
+  try {
+    let now = 0;
+    for (let i = 0; i < 20; i++) {
+      now += PB2_FRAME_320_MS;
+      ctrl.beginFrame({ x: 12, y: 34, z: 56 }, { x: 0, y: 0, z: 1 }, now, null, -1, null);
+    }
+    assert.equal(ctrl.currentSpeed, 0);
+    assert.equal(ctrl.currentAngSpeedDegPerSec, 0);
+    assert.equal(ctrl.highMotion, false);
+    assert.equal(ctrl.loadRatio, 1);
+    assert.equal(ctrl.loadPressure, 0);
+    assert.equal(ctrl.evaluateBeforeWater(0.1).skipWaterRt, false);
+    assert.equal(ctrl.evaluateBeforeWater(0.1).suppressForce, false);
+    assert.equal(ctrl.evaluateBeforeBloom(0.1).skipBloom, false);
+    assert.equal(ctrl.skippedWaterFrames, 0, '水面让路计数不得增长');
+    assert.equal(ctrl.skippedBloomFrames, 0, '泛光让路计数不得增长');
+
+    // 有负载表但完全静止：无速度探针 → ratio 1 / pressure 0，同样不误报
+    const { pvs, items } = corridorLoadFixture();
+    const table = buildClusterLoadTable(pvs, items);
+    assert.ok(table);
+    const still = new PredictiveBudgetController();
+    let t = 0;
+    for (let i = 0; i < 20; i++) {
+      t += PB2_FRAME_320_MS;
+      still.beginFrame({ x: 350, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, t, pvs, 1, table);
+    }
+    assert.equal(still.loadRatio, 1, '静止时 ratio 必须为 1');
+    assert.equal(still.loadPressure, 0, '静止时 pressure 必须为 0');
+    assert.equal(still.highMotion, false);
+    assert.equal(still.evaluateBeforeWater(0.1).skipWaterRt, false);
+    assert.equal(still.evaluateBeforeBloom(0.1).skipBloom, false);
+  } finally {
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('predictive-budget: 首帧账本超槽即 skipWaterRt，EMA 快照与 reset 干净可复用', () => {
+  const ctrl = new PredictiveBudgetController();
+  try {
+    ctrl.beginFrame({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 0, null, -1, null);
+    assert.equal(ctrl.targetSlotMs(), DEFAULT_TARGET_SLOT_MS);
+    // 首帧（还没 recordFrame 过）就超槽：spentMs=3.0 → 3.0+0.9+0.2+1.1 = 5.2 > 2.45
+    const water = ctrl.evaluateBeforeWater(3.0);
+    assert.equal(water.skipWaterRt, true, '首帧超槽必须立即让路');
+    assert.equal(ctrl.skippedWaterFrames, 1);
+    assert.equal(ctrl.evaluateBeforeBloom(3.0).skipBloom, true);
+
+    // recordFrame：只吸收有限正样本，四条 EMA 按 0.85/0.15 更新，并镜像最新快照
+    ctrl.recordFrame(1.0, 0.3, 1.2, 0.5);
+    const snap = globalThis.__vbspPredBudget;
+    assert.ok(snap, 'recordFrame 后必须写 __vbspPredBudget');
+    assert.ok(Math.abs(snap.emaMainMs - 0.915) < 1e-9, `emaMain 实测 ${snap.emaMainMs}`);
+    assert.ok(Math.abs(snap.emaSkyMs - 0.215) < 1e-9, `emaSky 实测 ${snap.emaSkyMs}`);
+    assert.ok(Math.abs(snap.emaWaterMs - 1.115) < 1e-9, `emaWater 实测 ${snap.emaWaterMs}`);
+    assert.ok(Math.abs(snap.emaBloomMs - 0.4575) < 1e-9, `emaBloom 实测 ${snap.emaBloomMs}`);
+    assert.equal(snap.waterSkipped, 1);
+    assert.equal(snap.bloomSkipped, 1);
+    assert.equal(snap.highMotion, false);
+    assert.equal(snap.speed, 0);
+    assert.equal(snap.ratio, 1);
+    assert.equal(snap.pressure, 0);
+    ctrl.recordFrame(0, -1, Number.NaN, Number.POSITIVE_INFINITY);
+    assert.ok(Math.abs(snap.emaMainMs - 0.915) < 1e-9, '0/负数/非有限样本不得污染 EMA');
+    assert.ok(Math.abs(snap.emaSkyMs - 0.215) < 1e-9);
+    assert.ok(Math.abs(snap.emaWaterMs - 1.115) < 1e-9);
+    assert.ok(Math.abs(snap.emaBloomMs - 0.4575) < 1e-9);
+
+    // __vbspPredTargetMs：有限正数覆盖目标槽；非法值一律回落默认
+    globalThis.__vbspPredTargetMs = 1.0;
+    assert.equal(ctrl.targetSlotMs(), 1.0);
+    assert.equal(ctrl.evaluateBeforeWater(0.05).skipWaterRt, true, '1.0ms 槽下 0.05+0.9+0.2+1.1 必超');
+    for (const bad of [0, -2, Number.NaN, Number.POSITIVE_INFINITY, '2.45', null, undefined]) {
+      globalThis.__vbspPredTargetMs = bad;
+      assert.equal(ctrl.targetSlotMs(), DEFAULT_TARGET_SLOT_MS, `非法覆盖 ${String(bad)} 必须回落默认值`);
+    }
+    delete globalThis.__vbspPredTargetMs;
+
+    // reset：EMA 回初值、计数清零、全局快照清空，复位后同一帧账本重新可用
+    ctrl.reset();
+    assert.equal(globalThis.__vbspPredBudget, undefined, 'reset 必须清空全局快照');
+    assert.equal(ctrl.skippedWaterFrames, 0);
+    assert.equal(ctrl.skippedBloomFrames, 0);
+    assert.equal(ctrl.highMotion, false);
+    ctrl.beginFrame({ x: 0, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, 0, null, -1, null);
+    assert.equal(ctrl.evaluateBeforeWater(0.1).skipWaterRt, false, 'reset 后 EMA 应回到初值');
+    assert.equal(ctrl.evaluateBeforeBloom(0.1).skipBloom, false);
+  } finally {
+    delete globalThis.__vbspPredTargetMs;
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('predictive-budget: 减速停止超过 HIGH_MOTION_HOLD_MS 后退出 highMotion 并恢复', () => {
+  const ctrl = new PredictiveBudgetController();
+  try {
+    // 60Hz 预热到 3900 u/s（每帧 65 HU，远低于传送阈值）
+    let x = 0;
+    let now = 0;
+    ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    for (let i = 0; i < 8; i++) {
+      now += PB2_FRAME_60_MS;
+      x += 3900 * (PB2_FRAME_60_MS / 1000);
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    }
+    assert.ok(ctrl.currentSpeed > 2400, `预热速度应过 2400，实测 ${ctrl.currentSpeed}`);
+    assert.equal(ctrl.highMotion, true);
+
+    // 急停（位置不再前进）：速度按 EMA 衰减，滞回窗口只减不增
+    let framesToExit = -1;
+    const framesTo200ms = Math.round(200 / PB2_FRAME_60_MS);
+    for (let f = 1; f <= 40; f++) {
+      now += PB2_FRAME_60_MS;
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+      if (f === framesTo200ms) {
+        assert.equal(ctrl.highMotion, true, '200ms 时仍应在滞回窗口内');
+      }
+      if (!ctrl.highMotion && framesToExit < 0) {
+        framesToExit = f;
+      }
+    }
+    assert.ok(framesToExit > 0, '停车后必须最终退出高速窗口');
+    assert.ok(
+      framesToExit * PB2_FRAME_60_MS >= HIGH_MOTION_HOLD_MS - PB2_FRAME_60_MS,
+      `退出必须晚于滞回窗口：第 ${framesToExit} 帧（${(framesToExit * PB2_FRAME_60_MS).toFixed(1)}ms）`,
+    );
+    assert.ok(ctrl.currentSpeed < 10, `停车 40 帧后速度应衰减到 0 附近，实测 ${ctrl.currentSpeed}`);
+
+    // 恢复：低速 + 低耗时不让路、计数不再增长
+    const water = ctrl.evaluateBeforeWater(0.1);
+    assert.equal(water.skipWaterRt, false);
+    assert.equal(water.suppressForce, false);
+    assert.equal(ctrl.evaluateBeforeBloom(0.1).skipBloom, false);
+    const before = ctrl.skippedWaterFrames;
+    ctrl.evaluateBeforeWater(0.1);
+    assert.equal(ctrl.skippedWaterFrames, before, '恢复后不得继续累计让路帧');
+  } finally {
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('render-context: 预测预算 6 个新字段默认 false/0，镜像仍只带原有 3 项', () => {
+  const ctx = createRenderFrameContext();
+  assert.equal(ctx.predictiveActive, false);
+  assert.equal(ctx.predSkipWaterRt, false);
+  assert.equal(ctx.predSuppressWaterForce, false);
+  assert.equal(ctx.predSkipBloom, false);
+  assert.equal(ctx.lastWaterPassMs, 0);
+  assert.equal(ctx.lastBloomPassMs, 0);
+  // 既有字段的默认值不得被 PB-2 改动
+  assert.equal(ctx.budgetLevel, 0);
+  assert.equal(ctx.lastFrameDtMs, 0);
+  assert.equal(ctx.heavyPassUsed, false);
+  assert.equal(ctx.waterInject, false);
+  assert.equal(ctx.outputGamma22, true);
+
+  const savedDebug = globalThis.__vbspDebug;
+  const savedLevel = globalThis.__vbspBudgetLevel;
+  const savedDt = globalThis.__vbspLastFrameDtMs;
+  const savedForce = globalThis.__vbspWaterForcePass;
+  try {
+    // 预测字段是单帧瞬态：mirrorFrameContext 只镜像原有 3 项，不新增镜像键
+    globalThis.__vbspDebug = undefined;
+    ctx.budgetLevel = 1;
+    ctx.lastFrameDtMs = 7.5;
+    ctx.predictiveActive = true;
+    ctx.predSkipWaterRt = true;
+    ctx.predSuppressWaterForce = true;
+    ctx.predSkipBloom = true;
+    ctx.lastWaterPassMs = 1.2;
+    ctx.lastBloomPassMs = 0.4;
+    mirrorFrameContext(ctx);
+    assert.equal(globalThis.__vbspBudgetLevel, 1);
+    assert.equal(globalThis.__vbspLastFrameDtMs, 7.5);
+    assert.deepEqual(
+      globalThis.__vbspDebug,
+      { budgetLevel: 1, lastFrameDtMs: 7.5 },
+      '镜像不得带任何预测字段',
+    );
+  } finally {
+    if (savedDebug === undefined) delete globalThis.__vbspDebug;
+    else globalThis.__vbspDebug = savedDebug;
+    if (savedLevel === undefined) delete globalThis.__vbspBudgetLevel;
+    else globalThis.__vbspBudgetLevel = savedLevel;
+    if (savedDt === undefined) delete globalThis.__vbspLastFrameDtMs;
+    else globalThis.__vbspLastFrameDtMs = savedDt;
+    if (savedForce === undefined) delete globalThis.__vbspWaterForcePass;
+    else globalThis.__vbspWaterForcePass = savedForce;
+  }
+});

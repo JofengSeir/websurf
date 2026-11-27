@@ -36,15 +36,43 @@ export interface RenderFrameContext {
   waterForcePass?: 'refr' | 'mirror';
   /** 跨通道错峰令牌：本帧已执行过重型离屏渲染或大规模索引重建，后续可选通道顺延 1 帧。 */
   heavyPassUsed: boolean;
+  /** 预测预算（PB-2）：本帧是否启用前瞻预算控制器（开关、负载表与 PVS 齐备时才为 true）。 */
+  predictiveActive: boolean;
+  /** 预测预算：本帧跳过水面整场景 RT（预计超槽 或 高速弯中让路）。 */
+  predSkipWaterRt: boolean;
+  /** 预测预算：本帧抑制「每 12 帧强跑一次水面 RT」的强制补跑。 */
+  predSuppressWaterForce: boolean;
+  /** 预测预算：本帧跳过泛光重画窗口。 */
+  predSkipBloom: boolean;
+  /** 上一帧水面 pass 实测耗时（ms）；0 = 未知/本帧没跑。 */
+  lastWaterPassMs: number;
+  /** 上一帧泛光 pass 实测耗时（ms）；0 = 未知/本帧没跑。 */
+  lastBloomPassMs: number;
   /** 水面材质的注入标志（材质对象级，见文件头「边界」）。 */
   waterInject: boolean;
   /** 输出是否走 gamma 2.2 编码（载入前决定，见文件头「边界」）。 */
   outputGamma22: boolean;
 }
 
-/** 新上下文：预算 0、dt 未知、无强制 pass。 */
+/**
+ * 新上下文：预算 0、dt 未知、无强制 pass、预测预算全关。
+ * 预测字段是**单帧瞬态**：每帧由 `RenderSession.frame()` 写入、被水面/泛光读一次，
+ * 因此不参与 `mirrorFrameContext()` 的只写镜像。
+ */
 export function createRenderFrameContext(): RenderFrameContext {
-  return { budgetLevel: 0, lastFrameDtMs: 0, heavyPassUsed: false, waterInject: false, outputGamma22: true };
+  return {
+    budgetLevel: 0,
+    lastFrameDtMs: 0,
+    heavyPassUsed: false,
+    predictiveActive: false,
+    predSkipWaterRt: false,
+    predSuppressWaterForce: false,
+    predSkipBloom: false,
+    lastWaterPassMs: 0,
+    lastBloomPassMs: 0,
+    waterInject: false,
+    outputGamma22: true,
+  };
 }
 
 /** 预算等级归一化：非有限数 → 0；否则向下取整并夹 0..2（与原 `water.ts` 内联逻辑一致）。 */
