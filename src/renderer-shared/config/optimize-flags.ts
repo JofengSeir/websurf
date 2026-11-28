@@ -20,8 +20,8 @@
  *   实现：`src/renderer-shared/scene/render-session.ts`。
  * - `predictiveBudget`：预测预算（PB-1 负载表 + PB-2 前瞻控制器）。开画前按「本帧已花时间 +
  *   各通道 EMA + 前瞻负载」算账，决定水面整场景 RT / 泛光在**本帧**让路（复用上一帧 RT / 直出）。
- *   默认关；关着时水面/泛光的执行路径与改造前一致。门控在
- *   `src/renderer-shared/scene/render-session.ts`，消费在 `shader/water.ts` 与
+ *   **默认开启**（静止与低速保持满画质，仅在高速/重载窗口提前让路）；可取消勾选做 A/B 对比。
+ *   门控在 `src/renderer-shared/scene/render-session.ts`，消费在 `shader/water.ts` 与
  *   `environment/post-fx.ts`。
  *
  * 数据来源：两端 config 的 `optimize` 段（debug `apps/debug/src/config.ts`、
@@ -48,7 +48,7 @@ export interface OptimizeFlags {
   predictiveBudget: boolean;
 }
 
-/** 默认全关：这些都是有画面代价的兜底/精简手段，必须由用户显式打开。 */
+/** 默认开关：`predictiveBudget` 默认开启（动静自适应），其余 7 项有明显画面代价默认全关。 */
 export const OPTIMIZE_DEFAULTS: Readonly<OptimizeFlags> = Object.freeze({
   waterRtReuse: false,
   bloomDirect: false,
@@ -57,7 +57,7 @@ export const OPTIMIZE_DEFAULTS: Readonly<OptimizeFlags> = Object.freeze({
   skipBloom: false,
   skip3dSkybox: false,
   skipDecorEffects: false,
-  predictiveBudget: false,
+  predictiveBudget: true,
 });
 
 let current: OptimizeFlags = { ...OPTIMIZE_DEFAULTS };

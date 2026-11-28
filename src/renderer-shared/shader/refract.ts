@@ -221,9 +221,26 @@ void main() {
 			outAlpha = 1.0;
 		}
 	} else {
-		vec3 baseFlow = mix(vec3(0.16, 0.24, 0.28), vec3(0.55, 0.64, 0.70), smoothstep(0.15, 0.65, crest) * 0.65 + fres * 0.35);
-		outColor = baseFlow * uTint;
-		outAlpha = clamp(0.32 + crest * 0.24 + fres * 0.32, 0.26, 0.88);
+		if (isFlowing) {
+			vec3 baseFlow = mix(vec3(0.16, 0.24, 0.28), vec3(0.55, 0.64, 0.70), smoothstep(0.15, 0.65, crest) * 0.65 + fres * 0.35);
+			outColor = baseFlow * uTint;
+			outAlpha = clamp(0.32 + crest * 0.24 + fres * 0.32, 0.26, 0.88);
+		} else {
+			// 高速/跳过折射 RT 时的静态冰晶回退：不再采样跨房间的陈旧 RT，保留半透明冰面质感。
+			float ridge = smoothstep(0.08, 0.30, crest);
+			float fineGlint = pow(clamp(abs(slope.x) * 2.2 + abs(slope.y) * 1.4, 0.0, 1.0), 2.2);
+			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
+			vec3 lightH = normalize(V + vec3(0.20, 0.85, 0.35));
+			float spec = pow(max(dot(Nw, lightH), 0.0), 28.0) * 0.28;
+			vec3 iceBase = mix(vec3(0.20, 0.32, 0.42), vec3(0.46, 0.64, 0.78), fres * 0.55 + ridge * 0.35);
+			vec3 iceSheen = vec3(0.52, 0.74, 0.88) * (fres * 0.55 + edgeRim * 0.35 + ridge * 0.40 + fineGlint * 0.45);
+			outColor = iceBase * uTint + iceSheen + vec3(0.75, 0.90, 0.98) * spec;
+			if (uHasEnv > 0.5) {
+				vec3 rVec = reflect(-V, Nw);
+				outColor += textureCube(uEnvMap, rVec).rgb * uEnvTint * fres * 0.35;
+			}
+			outAlpha = clamp(0.30 + fres * 0.36 + ridge * 0.16 + fineGlint * 0.12, 0.26, 0.78);
+		}
 	}
 
 	gl_FragColor = vec4(outColor, outAlpha);

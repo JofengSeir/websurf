@@ -32,7 +32,7 @@ import {
   setSceneBackgroundColor,
   setSceneEnvironment,
 } from '../environment/scene-environment.js';
-import { renderSkyPass, type MapFogParams } from '../environment/render-sky-pass.js';
+import { lastSkyPassTiming, renderSkyPass, type MapFogParams } from '../environment/render-sky-pass.js';
 import { BloomPostFx, DEFAULT_BLOOM_PARAMS, buildDepthProxy, markGlowMeshes, type BloomParams } from '../environment/post-fx.js';
 import { createSkyCamera, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import {
@@ -721,6 +721,8 @@ export class RenderSession {
     // 可见性：收集主根块 → 补 PVS cluster → 定剔除距离（天空层在收集阶段跳过）
     this.visibility.enablePvs = rp.culling.pvs;
     this.visibility.collect(this.root, this.pvs);
+    // 装载期预热半透明块的斜向分离面与逐面 PVS 簇归属，避免首次飞入洞穴时懒计算掉帧。
+    this.sorter.warmupPvs(this.visibility.enablePvs ? this.pvs : null);
     // 预测预算（PB-1）：装载期一次性把「cluster → 可见集加权负载」压成表；换图即重建，
     // 运行期只沿速度矢量查表。控制器同时复位（上一个图的位姿/EMA 不能带进新图）。
     this.clusterLoadTable = buildClusterLoadTable(this.pvs, this.visibility.items);
@@ -1417,7 +1419,6 @@ export class RenderSession {
     mark('water');
     // 泛光：场景先画进半浮点缓冲（天空两遍法也画进去），再统一合成到画布。
     // 没有 bloomFx（强度 0 / 上下文不支持）时走原来的直画路径。
-    const tMain = predOn ? performance.now() : 0;
     this.skyFog = renderSkyPass({
       renderer: this.renderer,
       scene: this.scene,
@@ -1427,8 +1428,7 @@ export class RenderSession {
       skyParams: this.skyParams,
       skyFog: this.skyFog,
     });
-    // 主画面 + 天空的实测耗时（预测预算的「已花时间」主项）；关着时不取时间。
-    const mainAndSkyMs = predOn ? performance.now() - tMain : 0;
+    const passTiming = predOn ? lastSkyPassTiming() : null;
     const bloom = this.ensureBloomFx();
     if (bloom) {
       // 主画面已直画完；这里只把加色光效单独渲到黑底缓冲，模糊后**加法叠加**回去。
@@ -1452,10 +1452,10 @@ export class RenderSession {
     }
     // 预测预算（PB-2/3）：帧末回填四个通道的实测耗时（没跑的通道是 0，不参与 EMA）。
     // bloom 为 null 时也要回填 —— main/sky 已经有值。
-    if (predOn) {
+    if (predOn && passTiming) {
       this.predictive.recordFrame(
-        mainAndSkyMs,
-        0,
+        passTiming.mainMs,
+        passTiming.skyMs,
         this.frameCtx.lastWaterPassMs,
         this.frameCtx.lastBloomPassMs,
       );

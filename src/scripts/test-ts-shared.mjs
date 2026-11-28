@@ -2551,7 +2551,7 @@ test('mergeIntoChunks 隔离不同半透明材质，且 mergeWaterSurfaces 支�
   assert.ok(mStats && mStats.groups === 2 && mStats.mergedMeshes === 2 && mStats.removedMeshes === 4, '混合属性水面应按属性签名分子桶全部归并');
 });
 
-test('optimize-flags: 8 项开关默认全 false、局部合并忽略非布尔值并支持 reset', () => {
+test('optimize-flags: 7 项手动开关默认 false，predictiveBudget 默认 true，支持局部合并与 reset', () => {
   const {
     OPTIMIZE_DEFAULTS,
     setOptimizeFlags,
@@ -2561,7 +2561,7 @@ test('optimize-flags: 8 项开关默认全 false、局部合并忽略非布尔�
   } = optimizeFlagsMod;
 
   resetOptimizeFlags();
-  const expectedKeys = [
+  const expectedFalseKeys = [
     'waterRtReuse',
     'bloomDirect',
     'mirrorLowRes',
@@ -2569,19 +2569,22 @@ test('optimize-flags: 8 项开关默认全 false、局部合并忽略非布尔�
     'skipBloom',
     'skip3dSkybox',
     'skipDecorEffects',
-    'predictiveBudget',
   ];
+  const expectedKeys = [...expectedFalseKeys, 'predictiveBudget'];
   assert.deepEqual(Object.keys(OPTIMIZE_DEFAULTS).sort(), [...expectedKeys].sort());
-  for (const key of expectedKeys) {
+  for (const key of expectedFalseKeys) {
     assert.equal(OPTIMIZE_DEFAULTS[key], false, `OPTIMIZE_DEFAULTS.${key} 必须默认 false`);
     assert.equal(optimizeFlag(key), false);
   }
+  assert.equal(OPTIMIZE_DEFAULTS.predictiveBudget, true, 'OPTIMIZE_DEFAULTS.predictiveBudget 必须默认 true');
+  assert.equal(optimizeFlag('predictiveBudget'), true);
 
-  setOptimizeFlags({ skipWaterRt: true, skip3dSkybox: true });
+  setOptimizeFlags({ skipWaterRt: true, skip3dSkybox: true, predictiveBudget: false });
   assert.equal(optimizeFlag('skipWaterRt'), true);
   assert.equal(optimizeFlag('skip3dSkybox'), true);
   assert.equal(optimizeFlag('skipBloom'), false);
   assert.equal(optimizeFlag('skipDecorEffects'), false);
+  assert.equal(optimizeFlag('predictiveBudget'), false);
   assert.equal(optimizeFlags().waterRtReuse, false);
 
   // 非布尔值与 null/undefined 应被忽略，不破坏已有状态
@@ -2593,9 +2596,10 @@ test('optimize-flags: 8 项开关默认全 false、局部合并忽略非布尔�
   assert.equal(optimizeFlag('skipDecorEffects'), true);
 
   resetOptimizeFlags();
-  for (const key of expectedKeys) {
+  for (const key of expectedFalseKeys) {
     assert.equal(optimizeFlag(key), false, `resetOptimizeFlags 后 ${key} 应回到 false`);
   }
+  assert.equal(optimizeFlag('predictiveBudget'), true, 'resetOptimizeFlags 后 predictiveBudget 应回到 true');
 });
 
 // ── PB-1：PVS cluster 负载表与速度前瞻 ───────────────────────────────────────────

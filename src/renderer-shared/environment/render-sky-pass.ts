@@ -101,6 +101,14 @@ export function applyMapFog(scene: THREE.Scene, params: MapFogParams | null | un
   return fog;
 }
 
+let lastSkyMs = 0;
+let lastMainMs = 0;
+
+/** 返回最近一次 `renderSkyPass` 实测的天空遍与主世界遍耗时（ms），供预测预算器分项 EMA 使用。 */
+export function lastSkyPassTiming(): { skyMs: number; mainMs: number } {
+  return { skyMs: lastSkyMs, mainMs: lastMainMs };
+}
+
 /**
  * 画一帧：有 3D 天空盒走两遍法，否则单遍。渲染器/场景/主相机任一缺失即整帧不画。
  * 返回本帧使用的天空遍雾实例（惰性新建），调用方应存回自己的字段供下一帧复用。
@@ -110,10 +118,14 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   let skyFog = input.skyFog;
   if (!renderer || !scene || !camera) return skyFog;
   const dbg = (globalThis as { __vbspDrawDebug?: { on?: boolean } }).__vbspDrawDebug?.on;
+  const measure = Boolean(dbg) || optimizeFlag('predictiveBudget');
   if (!skyCamera || !skyGroup || !skyParams || optimizeFlag('skip3dSkybox')) {
     renderer.autoClear = true;
-    const tMain = dbg ? performance.now() : 0;
+    const tMain = measure ? performance.now() : 0;
     renderer.render(scene, camera);
+    const mainMs = measure ? performance.now() - tMain : 0;
+    lastSkyMs = 0;
+    lastMainMs = mainMs;
     if (dbg) {
       (globalThis as { __vbspPassDraws?: unknown }).__vbspPassDraws = {
         sky: 0,
@@ -123,7 +135,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
       };
       (globalThis as { __vbspPassTimes?: unknown }).__vbspPassTimes = {
         sky: 0,
-        main: +(performance.now() - tMain).toFixed(2),
+        main: +mainMs.toFixed(2),
       };
     }
     return skyFog;
@@ -143,9 +155,9 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   }
   renderer.autoClear = false;
   renderer.clear();
-  const tSky = dbg ? performance.now() : 0;
+  const tSky = measure ? performance.now() : 0;
   renderer.render(scene, skyCamera);
-  const skyMs = dbg ? performance.now() - tSky : 0;
+  const skyMs = measure ? performance.now() - tSky : 0;
   // 分段 draw 计数（仅 `__vbspDrawDebug.on` 时写）：天空遍和主遍各画了多少 —— three 每次
   // `render()` 都会重置 `info.render.calls`，只有在这里夹住才能分别读到。
   if (dbg) {
@@ -157,8 +169,11 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   scene.fog = mapFog;
   renderer.clearDepth();
   scene.background = null;
-  const tMain = dbg ? performance.now() : 0;
+  const tMain = measure ? performance.now() : 0;
   renderer.render(scene, camera);
+  const mainMs = measure ? performance.now() - tMain : 0;
+  lastSkyMs = skyMs;
+  lastMainMs = mainMs;
   if (dbg) {
     const prev = (globalThis as { __vbspPassDraws?: { sky?: number; skyTris?: number } }).__vbspPassDraws;
     (globalThis as { __vbspPassDraws?: unknown }).__vbspPassDraws = {
@@ -168,8 +183,8 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
       mainTris: renderer.info.render.triangles,
     };
     (globalThis as { __vbspPassTimes?: unknown }).__vbspPassTimes = {
-      sky: +(skyMs).toFixed(2),
-      main: +(performance.now() - tMain).toFixed(2),
+      sky: +skyMs.toFixed(2),
+      main: +mainMs.toFixed(2),
     };
   }
   scene.background = background;

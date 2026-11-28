@@ -124,6 +124,33 @@ let framesSinceAnyPass = 999;
 let skipWaterRtActive = false;
 let savedRefrOn = 1;
 let savedReflOn = 1;
+/** 预测跳过水面 RT 期间，若相机相对缓存 RT 已大步移动/转动，则临时置 0 走静态冰晶/环境反射回退。 */
+let predRefrStale = false;
+let predMirrorStale = false;
+let predSavedRefrOn = 1;
+let predSavedReflOn = 1;
+
+const PRED_STALE_DIST_HU = 80;
+const PRED_STALE_DOT = 0.996;
+
+function isRtStale(lastPos: THREE.Vector3, lastDir: THREE.Vector3, camera: THREE.Camera): boolean {
+  if (!Number.isFinite(lastPos.x)) return true;
+  camera.getWorldDirection(_rtDir);
+  return lastPos.distanceTo(camera.position) > PRED_STALE_DIST_HU || lastDir.dot(_rtDir) < PRED_STALE_DOT;
+}
+
+function enterPredStaleFallback(camera: THREE.Camera, checkMirror: boolean): void {
+  if (!predRefrStale && refrOnUniform.value > 0.5 && isRtStale(_rtLastPos, _rtLastDir, camera)) {
+    predRefrStale = true;
+    predSavedRefrOn = refrOnUniform.value;
+    refrOnUniform.value = 0;
+  }
+  if (checkMirror && !predMirrorStale && reflOnUniform.value > 0.5 && isRtStale(_mirrorLastPos, _mirrorLastDir, camera)) {
+    predMirrorStale = true;
+    predSavedReflOn = reflOnUniform.value;
+    reflOnUniform.value = 0;
+  }
+}
 
 /**
  * 当前镜面 RT 的重渲间隔（帧）。默认 2 = 隔帧。
@@ -242,13 +269,13 @@ function renderRefractOnlyPass(
   frame?: RenderFrameContext,
 ): void {
   if (frame) frame.lastWaterPassMs = 0;
-  if (refrOnUniform.value <= 0.5 || !hasVisibleRefractMeshes(camera)) return;
+  if ((!predRefrStale && refrOnUniform.value <= 0.5) || !hasVisibleRefractMeshes(camera)) return;
   updateRefrUniforms(camera, webglRenderer);
   refrSinceRender++;
   framesSinceAnyPass++;
   const needsInit = !hasRefractionTarget();
-  if (!needsInit && !refrCameraMoved(camera)) return;
-  // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 直接复用上一帧 RT。
+  if (!needsInit && !predRefrStale && !refrCameraMoved(camera)) return;
+  // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 若缓存 RT 已陈旧则切静态回退，否则复用上一帧 RT。
   // 首次还没建 RT 时放行（hasRefractionTarget() 为 false，不能跳）；预热强制 pass 不受影响。
   if (
     frame?.predictiveActive &&
@@ -256,25 +283,27 @@ function renderRefractOnlyPass(
     hasRefractionTarget() &&
     frame.waterForcePass === undefined
   ) {
+    enterPredStaleFallback(camera, false);
     return;
   }
   const budgetLevel = frame ? clampBudgetLevel(frame.budgetLevel) : readBudgetLevelEscapeHatch();
   const lastDtMs = frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
   const baseEvery = refrCadence(budgetLevel);
   const refrEvery = baseEvery <= 1 ? baseEvery : Math.max(4, baseEvery);
-  if (!needsInit && refrSinceRender < refrEvery) return;
-  if (!needsInit && frame?.heavyPassUsed && refrSinceRender < refrEvery * 2) return;
-  if (
-    !needsInit &&
-    waterBudgetSaysSkip(
-      refrSinceRender,
-      refrEvery,
-      0,
-      refrEvery,
-      lastDtMs,
-      frame?.predSuppressWaterForce === true,
-    )
-  ) return;
+  if (!needsInit && !predRefrStale) {
+    if (refrSinceRender < refrEvery) return;
+    if (frame?.heavyPassUsed && refrSinceRender < refrEvery * 2) return;
+    if (
+      waterBudgetSaysSkip(
+        refrSinceRender,
+        refrEvery,
+        0,
+        refrEvery,
+        lastDtMs,
+        frame?.predSuppressWaterForce === true,
+      )
+    ) return;
+  }
   refrSinceRender = 0;
   framesSinceAnyPass = 0;
   if (frame) frame.heavyPassUsed = true;
@@ -285,6 +314,10 @@ function renderRefractOnlyPass(
   if (frame) frame.lastWaterPassMs = passMs;
   waterBudgetStats.passes++;
   markRefrPose(camera);
+  if (predRefrStale) {
+    refrOnUniform.value = predSavedRefrOn;
+    predRefrStale = false;
+  }
 }
 
 export function renderWaterFramePasses(
@@ -297,8 +330,10 @@ export function renderWaterFramePasses(
   if (optimizeFlag('skipWaterRt')) {
     if (!skipWaterRtActive) {
       skipWaterRtActive = true;
-      savedRefrOn = refrOnUniform.value;
-      savedReflOn = reflOnUniform.value;
+      savedRefrOn = predRefrStale ? predSavedRefrOn : refrOnUniform.value;
+      savedReflOn = predMirrorStale ? predSavedReflOn : reflOnUniform.value;
+      predRefrStale = false;
+      predMirrorStale = false;
       refrOnUniform.value = 0;
       reflOnUniform.value = 0;
     }
@@ -321,7 +356,7 @@ export function renderWaterFramePasses(
     return;
   }
   advanceWaterAnimation();
-  if (refrOnUniform.value <= 0.5) return;
+  if (!predRefrStale && refrOnUniform.value <= 0.5) return;
   // 水下底面（`*_beneath`，源 `$bottommaterial`）的面朝下：相机在水面之上时它们被背面剔除，
   // 但每块仍各占一次 draw（boreas 水面 160 块 × 1 槽 = 160 draw，占全帧 412 的 39%）。
   // 这里按「材质高度 vs 相机 y」直接置 `visible`，像素层面等价于背面剔除。
@@ -346,9 +381,9 @@ export function renderWaterFramePasses(
   framesSinceAnyPass++;
   // 静止时跳过：镜面/折射内容只随相机变，相机没动就没有任何可见差异。
   // 注意：这里只**判断**不动状态，标记位姿由下面真正重渲的分支做（见 rtCameraMoved 注释）。
-  const refrMoved = refrCameraMoved(camera);
-  const reflOn = reflOnUniform.value > 0.5;
-  const mirrorMoved = reflOn ? mirrorCameraMoved(camera) : false;
+  const refrMoved = predRefrStale || refrCameraMoved(camera);
+  const reflOn = predMirrorStale || reflOnUniform.value > 0.5;
+  const mirrorMoved = reflOn ? (predMirrorStale || mirrorCameraMoved(camera)) : false;
   if (!refrMoved && !mirrorMoved) return;
   // ⚠️ 每帧**最多一趟**整场景 RT pass。折射/镜面都是整场景重渲，撞在同一帧就是那一帧多付
   // 一整趟：实测预算 2 级（镜面 cadence 3、折射 cadence 2）时每 6 帧必撞一次
@@ -361,8 +396,8 @@ export function renderWaterFramePasses(
   const lastDtMs = frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
   const refrEvery = refrCadence(budgetLevel);
   const mirrorEvery = mirrorCadence(budgetLevel);
-  const refrDue = refrMoved && (refrEvery <= 1 || refrSinceRender >= refrEvery || !hasRefractionTarget());
-  const mirrorDue = mirrorMoved && (mirrorEvery <= 1 || mirrorSinceRender >= mirrorEvery);
+  const refrDue = refrMoved && (predRefrStale || refrEvery <= 1 || refrSinceRender >= refrEvery || !hasRefractionTarget());
+  const mirrorDue = mirrorMoved && (predMirrorStale || mirrorEvery <= 1 || mirrorSinceRender >= mirrorEvery);
   // 预热逃生舱（默认 undefined）：`frame.waterForcePass`（旧路径是 `__vbspWaterForcePass`）
   // 强制本帧只跑指定的一趟整场景 RT，绕过 cadence 与「超期比例」调度（相机移动/水位门控仍生效）。
   // 载图期预热帧的 frame() 只会走折射分支（两计数同步 +1 ⇒ refrScore == mirrorScore、折射优先），
@@ -378,20 +413,22 @@ export function renderWaterFramePasses(
     refrNow = false;
     mirrorNow = mirrorMoved;
   }
-  // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 复用上一帧 RT（计数已随本次调用各 +1，
-  // 恢复后立刻到期补渲）。首次还没建 RT 时放行（否则水面永远拿不到第一帧内容）；预热强制 pass 不受影响。
+  // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 若缓存 RT 已陈旧则切静态回退，否则复用上一帧 RT。
+  // 首次还没建 RT 时放行（否则水面永远拿不到第一帧内容）；预热强制 pass 不受影响。
   if (
     frame?.predictiveActive &&
     frame.predSkipWaterRt &&
     hasRefractionTarget() &&
     forcedPass === undefined
   ) {
+    enterPredStaleFallback(camera, true);
     return;
   }
   if (!refrNow && !mirrorNow) return;
+  const recoveringStale = predRefrStale || predMirrorStale;
   // 帧间冷却门控：防止折射（color+depth 2 趟）与多层镜面（layer1, layer2...）在连续帧扎堆执行
   // （如连跑 3 帧水面 pass 导致 GPU/ANGLE 队列背压掉槽）。当 cadence >= 2 时，任意两趟整场景
-  // 水面 pass 之间至少间隔 minPassGap 帧（预热 forcedPass / 首帧建 RT / 强制 cadence=1 时放行）。
+  // 水面 pass 之间至少间隔 minPassGap 帧（预热 forcedPass / 首帧建 RT / 强制 cadence=1 / 恢复回退时放行）。
   const forcedGap = (g as { __vbspWaterPassGap?: number }).__vbspWaterPassGap;
   const minPassGap =
     typeof forcedGap === 'number' && Number.isFinite(forcedGap) && forcedGap >= 1
@@ -401,15 +438,16 @@ export function renderWaterFramePasses(
         : Math.min(refrEvery, mirrorEvery) >= 6
           ? 3
           : 2;
-  if (framesSinceAnyPass < minPassGap) return;
+  if (!recoveringStale && framesSinceAnyPass < minPassGap) return;
   const overdue = refrSinceRender >= refrEvery * 2 || mirrorSinceRender >= mirrorEvery * 2;
-  if (forcedPass === undefined && hasRefractionTarget() && !overdue) {
+  if (!recoveringStale && forcedPass === undefined && hasRefractionTarget() && !overdue) {
     if (frame?.heavyPassUsed) return;
     // 上一帧刚漏槽（dt > 4.8ms）且距上次水面 pass 不久时顺延 1 帧，避免连续双槽级联掉帧。
     if (lastDtMs > 4.8 && framesSinceAnyPass < Math.max(3, Math.min(refrEvery, mirrorEvery))) return;
   }
   // 预算兜底：这一帧的水面更新会不会把整帧推出 3.125ms 槽？会就跳过（复用上一帧 RT）。
   if (
+    !recoveringStale &&
     waterBudgetSaysSkip(
       refrSinceRender,
       refrEvery,
@@ -422,7 +460,7 @@ export function renderWaterFramePasses(
   // 优先级按「超期比例」= 距上次真渲的帧数 ÷ 自己的 cadence（都刚渲过则相等、折射优先）。
   // 注意不能用「cadence<=1 时给固定分」：逃生舱 `__vbspWaterRefrCadence=1` 会让折射每帧
   // 都是固定高分，镜面永远排不到队、倒影被冻住。
-  const refrScore = refrSinceRender / refrEvery;
+  const refrScore = predRefrStale ? Infinity : refrSinceRender / refrEvery;
   const mirrorScore = mirrorSinceRender / mirrorEvery;
   if (refrNow && (!mirrorNow || refrScore >= mirrorScore)) {
     refrSinceRender = 0;
@@ -435,6 +473,10 @@ export function renderWaterFramePasses(
     if (frame) frame.lastWaterPassMs = passMs;
     waterBudgetStats.passes++;
     markRefrPose(camera); // 只有真渲过才标记，跳过的帧留到下一帧补渲
+    if (predRefrStale) {
+      refrOnUniform.value = predSavedRefrOn;
+      predRefrStale = false;
+    }
     return; // 本帧只跑这一趟
   }
   if (!mirrorNow) return;
@@ -461,6 +503,10 @@ export function renderWaterFramePasses(
   if (visibleCount <= 1 || mirrorRenderSeq % visibleCount === 0) {
     mirrorSinceRender = 0;
     markMirrorPose(camera);
+    if (predMirrorStale) {
+      reflOnUniform.value = predSavedReflOn;
+      predMirrorStale = false;
+    }
   }
 }
 
@@ -546,6 +592,10 @@ export function resetWaterShaders(): void {
   skipWaterRtActive = false;
   savedRefrOn = 1;
   savedReflOn = 1;
+  predRefrStale = false;
+  predMirrorStale = false;
+  predSavedRefrOn = 1;
+  predSavedReflOn = 1;
   _rtLastPos.set(Number.NaN, Number.NaN, Number.NaN);
   _mirrorLastPos.set(Number.NaN, Number.NaN, Number.NaN);
 }

@@ -347,6 +347,37 @@ function orientedSeparatingOrder(
   return 0;
 }
 
+type FaceSortCache = {
+  positionCount: number;
+  indexCount: number;
+  /** `geom.groups.length` 快照（0 = 没有材质组，按单组处理）；变了就重建索引缓存。 */
+  groupCount: number;
+  triCount: number;
+  triA: Uint32Array;
+  triB: Uint32Array;
+  triC: Uint32Array;
+  triGroup: Uint16Array;
+  /** 局部空间三角形重心（`[cx, cy, cz, ...]`），建缓存时预计算，避免每帧 9 次 BufferAttribute 读取。 */
+  centroids: Float32Array;
+  /** 局部包围盒某一轴跨度接近 0（纯平面水面/玻璃）：任意视角无互相遮挡，完全跳过归并排序。 */
+  isCoplanar: boolean;
+  pvsSynced: boolean;
+  lastSortCamX: number;
+  lastSortCamY: number;
+  lastSortCamZ: number;
+  dists: Float64Array;
+  triClustersA: Int32Array | null;
+  triClustersB: Int32Array | null;
+  prevIdx: Uint32Array | null;
+  /** 复用 scratch（长度随三角形数固定），逐面排序每帧 0 分配。 */
+  order: Int32Array;
+  orderTmp: Int32Array;
+  bucketCounts: Int32Array;
+  bucketOffsets: Int32Array;
+  bucketCursors: Int32Array;
+  bucketSorted: Int32Array;
+};
+
 /** 主根里的半透明块 + 排序用的复用 scratch（原 RenderSession 字段，引用同一批对象）。 */
 export class TransparentSorter {
   private chunks: THREE.Mesh[] = [];
@@ -404,53 +435,27 @@ export class TransparentSorter {
   }
 
   /**
-   * 半透明网格内部的**逐三角形**前后排序（通用口径，不依赖材质/水面分组；原 `sortTransparentFaces`）。
-   *
-   * three 只能按 object 排 `renderOrder`；同一块里的重叠玻璃面仍会按索引顺序画。
-   * 这里直接按三角形中心到相机的距离重写 index buffer（远→近），组内保持材质组
-   * 边界不变；非索引几何先补一条顺序 index。来源位置用几何原生 position，不重采样。
+   * 装载期预热：提前算好半透明块的斜向分离面信息（`__vbspSepInfo`）与逐面 PVS 簇归属
+   * （`triClustersA`/`triClustersB`），避免首次进入新洞穴/新 PVS 区域时现场懒初始化掉帧。
    */
-  private sortFaces(
+  warmupPvs(pvs: TransparentPvsQuery | null): void {
+    for (let i = 0; i < this.chunks.length; i++) {
+      const mesh = this.chunks[i];
+      getOrientedSepInfo(mesh);
+      if (pvs && meshNeedsFaceSort(mesh)) {
+        this.ensureFaceSortCache(mesh, pvs);
+      }
+    }
+  }
+
+  private ensureFaceSortCache(
     mesh: THREE.Mesh,
-    camera: THREE.Camera,
     pvs: TransparentPvsQuery | null,
-    pvsChanged: boolean,
-    boxDistSq: number,
-  ): void {
+  ): { cache: FaceSortCache; idx: THREE.BufferAttribute } | null {
     const geom = mesh.geometry;
     const pos = geom.attributes.position as THREE.BufferAttribute | undefined;
-    if (!pos) return;
-    type Cache = {
-      positionCount: number;
-      indexCount: number;
-      /** `geom.groups.length` 快照（0 = 没有材质组，按单组处理）；变了就重建索引缓存。 */
-      groupCount: number;
-      triCount: number;
-      triA: Uint32Array;
-      triB: Uint32Array;
-      triC: Uint32Array;
-      triGroup: Uint16Array;
-      /** 局部空间三角形重心（`[cx, cy, cz, ...]`），建缓存时预计算，避免每帧 9 次 BufferAttribute 读取。 */
-      centroids: Float32Array;
-      /** 局部包围盒某一轴跨度接近 0（纯平面水面/玻璃）：任意视角无互相遮挡，完全跳过归并排序。 */
-      isCoplanar: boolean;
-      pvsSynced: boolean;
-      lastSortCamX: number;
-      lastSortCamY: number;
-      lastSortCamZ: number;
-      dists: Float64Array;
-      triClustersA: Int32Array | null;
-      triClustersB: Int32Array | null;
-      prevIdx: Uint32Array | null;
-      /** 复用 scratch（长度随三角形数固定），逐面排序每帧 0 分配。 */
-      order: Int32Array;
-      orderTmp: Int32Array;
-      bucketCounts: Int32Array;
-      bucketOffsets: Int32Array;
-      bucketCursors: Int32Array;
-      bucketSorted: Int32Array;
-    };
-    let cache = mesh.userData.__vbspFaceSort as Cache | undefined;
+    if (!pos) return null;
+    let cache = mesh.userData.__vbspFaceSort as FaceSortCache | undefined;
     let idx = geom.index;
     if (!idx) {
       const n = pos.count;
@@ -459,7 +464,7 @@ export class TransparentSorter {
       geom.setIndex(new THREE.BufferAttribute(arr, 1));
       idx = geom.index;
     }
-    if (!idx) return;
+    if (!idx) return null;
     if (
       !cache ||
       cache.positionCount !== pos.count ||
@@ -587,6 +592,28 @@ export class TransparentSorter {
       c.triClustersA = tcA;
       c.triClustersB = tcB;
     }
+    return { cache: c, idx };
+  }
+
+  /**
+   * 半透明网格内部的**逐三角形**前后排序（通用口径，不依赖材质/水面分组；原 `sortTransparentFaces`）。
+   *
+   * three 只能按 object 排 `renderOrder`；同一块里的重叠玻璃面仍会按索引顺序画。
+   * 这里直接按三角形中心到相机的距离重写 index buffer（远→近），组内保持材质组
+   * 边界不变；非索引几何先补一条顺序 index。来源位置用几何原生 position，不重采样。
+   */
+  private sortFaces(
+    mesh: THREE.Mesh,
+    camera: THREE.Camera,
+    pvs: TransparentPvsQuery | null,
+    pvsChanged: boolean,
+    boxDistSq: number,
+  ): void {
+    const ensured = this.ensureFaceSortCache(mesh, pvs);
+    if (!ensured) return;
+    const { cache: c, idx } = ensured;
+    const geom = mesh.geometry;
+    const triCount = c.triCount;
 
     const idxArr = idx.array as unknown as number[];
     const cullAll = (globalThis as { __vbspPvsCullAll?: boolean }).__vbspPvsCullAll === true;
