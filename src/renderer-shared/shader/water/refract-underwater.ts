@@ -672,8 +672,12 @@ export function renderRefraction(
  * 若停留在旧帧，水面会按错位的投影采样（2/3 的帧出现扭曲）。所以 uniform 必须**每帧**更新，
  * 只有 `renderer.render` 那部分才节流。
  */
-export function updateRefrUniforms(camera: THREE.Camera, renderer: THREE.WebGLRenderer): void {
-  refrOnUniform.value = 1;
+export function updateRefrUniforms(
+  camera: THREE.Camera,
+  renderer: THREE.WebGLRenderer,
+  enableRefr = true,
+): void {
+  if (enableRefr) refrOnUniform.value = 1;
   const canvas = renderer.getDrawingBufferSize(_refrCanvasSize);
   refrScreen.value.set(canvas.x, canvas.y);
   const cam = camera as THREE.PerspectiveCamera;

@@ -675,12 +675,15 @@ export class PanelController {
    * 并以当前 config（默认值）立即写回一个新版本档。
    */
   private static readonly PREFS_VERSION = 2;
+  /** 一次性无损迁移序号：把旧存档的 `predictiveBudget` 设为默认 true，不破坏用户其余偏好。 */
+  private static readonly OPTIMIZE_DEFAULT_MIG = 1;
 
   /** 收集待持久化的七段偏好（physics / player / input / hud / texture / lighting / optimize），并写入 `__version`。 */
   private collectPrefs(): Record<string, unknown> {
     const p = this.config;
     return {
       __version: PanelController.PREFS_VERSION,
+      optimizeDefaultMig: PanelController.OPTIMIZE_DEFAULT_MIG,
       physics: { ...p.physics },
       player: { ...p.player },
       input: {
@@ -747,6 +750,10 @@ export class PanelController {
       // 新档恢复用户上次勾选的开关。
       merge(this.config.optimize, prefs.optimize);
       consumeRenderPrefs(this.config);
+      if (prefs.optimizeDefaultMig !== PanelController.OPTIMIZE_DEFAULT_MIG) {
+        this.config.optimize.predictiveBudget = true;
+        this.savePanelPrefs();
+      }
     } catch (err) {
       console.warn('[panel] 面板偏好加载失败:', err);
     }

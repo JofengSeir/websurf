@@ -139,17 +139,27 @@ function isRtStale(lastPos: THREE.Vector3, lastDir: THREE.Vector3, camera: THREE
   return lastPos.distanceTo(camera.position) > PRED_STALE_DIST_HU || lastDir.dot(_rtDir) < PRED_STALE_DOT;
 }
 
+function syncWaterStaleDiag(): void {
+  (g as { __vbspWaterStale?: { refrStale: boolean; mirrorStale: boolean; refrOn: number; reflOn: number } }).__vbspWaterStale = {
+    refrStale: predRefrStale,
+    mirrorStale: predMirrorStale,
+    refrOn: refrOnUniform.value,
+    reflOn: reflOnUniform.value,
+  };
+}
+
 function enterPredStaleFallback(camera: THREE.Camera, checkMirror: boolean): void {
   if (!predRefrStale && refrOnUniform.value > 0.5 && isRtStale(_rtLastPos, _rtLastDir, camera)) {
     predRefrStale = true;
     predSavedRefrOn = refrOnUniform.value;
-    refrOnUniform.value = 0;
   }
+  if (predRefrStale) refrOnUniform.value = 0;
   if (checkMirror && !predMirrorStale && reflOnUniform.value > 0.5 && isRtStale(_mirrorLastPos, _mirrorLastDir, camera)) {
     predMirrorStale = true;
     predSavedReflOn = reflOnUniform.value;
-    reflOnUniform.value = 0;
   }
+  if (checkMirror && predMirrorStale) reflOnUniform.value = 0;
+  syncWaterStaleDiag();
 }
 
 /**
@@ -270,7 +280,7 @@ function renderRefractOnlyPass(
 ): void {
   if (frame) frame.lastWaterPassMs = 0;
   if ((!predRefrStale && refrOnUniform.value <= 0.5) || !hasVisibleRefractMeshes(camera)) return;
-  updateRefrUniforms(camera, webglRenderer);
+  updateRefrUniforms(camera, webglRenderer, !predRefrStale);
   refrSinceRender++;
   framesSinceAnyPass++;
   const needsInit = !hasRefractionTarget();
@@ -318,6 +328,7 @@ function renderRefractOnlyPass(
     refrOnUniform.value = predSavedRefrOn;
     predRefrStale = false;
   }
+  syncWaterStaleDiag();
 }
 
 export function renderWaterFramePasses(
@@ -363,7 +374,7 @@ export function renderWaterFramePasses(
   // A/B：`__vbspBeneathCull = false` 关掉（同构建内对照，确认画面无差）。
   cullBeneathMaterials(camera);
   // ⚠️ 屏幕空间折射的 uniform 必须每帧刷新（相机在动），否则水面会按旧投影采样而扭曲。
-  updateRefrUniforms(camera, renderer);
+  updateRefrUniforms(camera, renderer, !predRefrStale);
   // 视线里根本没有水面时不画整场景 RT：抬头看天/低头看地时水面在视锥外，
   // 此时三趟整场景 pass 是纯浪费（实测俯仰扫视里最多 1.7ms/帧）。
   // 用镜面网格的世界包围球做视锥测试；没有登记的水面网格时不做门控（保持旧行为）。
@@ -477,6 +488,7 @@ export function renderWaterFramePasses(
       refrOnUniform.value = predSavedRefrOn;
       predRefrStale = false;
     }
+    syncWaterStaleDiag();
     return; // 本帧只跑这一趟
   }
   if (!mirrorNow) return;
@@ -507,6 +519,7 @@ export function renderWaterFramePasses(
       reflOnUniform.value = predSavedReflOn;
       predMirrorStale = false;
     }
+    syncWaterStaleDiag();
   }
 }
 

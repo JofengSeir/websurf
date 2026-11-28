@@ -1451,11 +1451,14 @@ const UI_PREFS_KEY = 'vbsp:uiPrefs';
  * （新默认覆盖旧设置），避免旧配置长期残留。
  */
 const UI_PREFS_VERSION = 2;
+/** 一次性无损迁移序号：把旧存档的 `predictiveBudget` 设为默认 true，不破坏用户其余偏好。 */
+const OPTIMIZE_DEFAULT_MIG = 1;
 
 /** 收集面板可调偏好（config 子集，序列化用）。 */
 function collectUiPrefs(): Record<string, unknown> {
 	return {
 		__version: UI_PREFS_VERSION,
+		optimizeDefaultMig: OPTIMIZE_DEFAULT_MIG,
 		input: { ...config.input },
 		hud: { ...config.hud, crosshair: { ...config.hud.crosshair } },
 		debug: { ...config.debug },
@@ -1502,6 +1505,10 @@ function loadUiPrefs(): void {
 		merge('player', prefs.player);
 		merge('optimize', prefs.optimize);
 		merge('texture', prefs.texture); config.texture.quality = readRenderPrefs().textureQuality;
+		if (prefs.optimizeDefaultMig !== OPTIMIZE_DEFAULT_MIG) {
+			config.optimize.predictiveBudget = true;
+			saveUiPrefs();
+		}
 	} catch (err) {
 		console.warn('[app] UI 偏好加载失败:', err);
 	}

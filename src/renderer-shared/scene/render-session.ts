@@ -848,6 +848,11 @@ export class RenderSession {
         updateVisibility: () => this.updateVisibility(),
         frame: (o) => this.frame(o),
       });
+      try {
+        this.bloomFx?.prewarmDepthProxy(this.camera);
+      } catch (err) {
+        console.warn(`[${this.app}][prewarm] 深度代理 VBO 预热失败（不影响运行）:`, err);
+      }
     } finally {
       setOptimizeFlags(savedOpt);
       // 预热帧的实测耗时与位姿不能污染首个真实帧的 EMA/速度。

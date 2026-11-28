@@ -676,6 +676,7 @@ export class BloomPostFx {
     this.renderer.autoClear = false;
     const statsHost = globalThis as { __vbspBloomBlurStats?: { blurRuns: number; overlayRuns: number; emptySkips: number } };
     const stats = statsHost.__vbspBloomBlurStats ?? (statsHost.__vbspBloomBlurStats = { blurRuns: 0, overlayRuns: 0, emptySkips: 0 });
+    const tOverlay = this.frameCtx?.predictiveActive && this.blurDirty ? performance.now() : 0;
     if (this.blurDirty) {
       this.blurDirty = false;
       // 光效缓冲 → 亮部提取 + 1/2
@@ -697,7 +698,32 @@ export class BloomPostFx {
     // 叠加到画布（加法混合；不清理已画好的画面）
     this.renderer.setRenderTarget(null);
     this.renderer.render(this.blurScene, this.quadCamera);
+    if (tOverlay > 0 && this.frameCtx) {
+      this.frameCtx.lastBloomPassMs += performance.now() - tOverlay;
+    }
     this.renderer.autoClear = prevAutoClear;
+  }
+
+  /**
+   * 载图期预热全部深度代理分块 VBO，避免首飞进入新洞穴 PVS 区域时 GPU 现场上传几何造成抖动。
+   */
+  prewarmDepthProxy(camera: THREE.Camera): void {
+    if (!this.enabled || !this.depthProxyRoot || this.depthProxyCells.length === 0) return;
+    const prevTarget = this.renderer.getRenderTarget();
+    const prevAutoClear = this.renderer.autoClear;
+    for (let i = 0; i < this.depthProxyCells.length; i++) {
+      const m = this.depthProxyCells[i].mesh;
+      m.visible = true;
+      m.frustumCulled = false;
+    }
+    this.renderer.setRenderTarget(this.glowTarget);
+    this.renderer.autoClear = true;
+    this.renderer.render(this.prepassScene, camera);
+    for (let i = 0; i < this.depthProxyCells.length; i++) {
+      this.depthProxyCells[i].mesh.frustumCulled = true;
+    }
+    this.renderer.autoClear = prevAutoClear;
+    this.renderer.setRenderTarget(prevTarget);
   }
 
   private blur(target: THREE.WebGLRenderTarget): void {
