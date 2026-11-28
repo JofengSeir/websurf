@@ -1,13 +1,14 @@
 /**
  * 地图信息面板 + 出生点导航（右侧「地图」标签页的内容，挂在 `#pane-map` 下）。
  *
- * 构造函数按序建出四块：
+ * 构造函数按序建出三块：
  * 1. 「更换地图」文件行（`filebtn map-reload`，`for="bspFile"`，点击转发 `#bspFile.click()`；
  *    未加载地图时不显示）；
- * 2. 光照模式分区（`select#lightingMode`，两档 baked / texture，初值取运行期 `getLightingMode()`，切换后回填实况）；
- * 3. 「地图信息」分区：默认只列文件 / 出生点数 / 世界尺寸三行，统计明细收进折叠容器；
- * 4. 「出生点导航」分区：每个出生点一行（`spawn-item`，推荐项加 `primary` 类与 ★ 前缀），
+ * 2. 「地图信息」分区：默认只列文件 / 出生点数 / 世界尺寸三行，统计明细收进折叠容器；
+ * 3. 「出生点导航」分区：每个出生点一行（`spawn-item`，推荐项加 `primary` 类与 ★ 前缀），
  *    行内「跳转」按钮把该点的位置与角度交给构造时传入的 `onJump`。
+ *
+ * 光照模式等画面控件统一放在 `#pane-display`（「显示」标签页），避免双处不同步。
  *
  * 数据来源：`apps/viewer/src/core/bsp.ts` 的 `BspLoadResult`（文件名、元数据、出生点、耗时）
  * 与 `ViewerScene.worldBox()` 的几何包围盒；角度换算复用
@@ -20,7 +21,6 @@ import { el, foldBox, section } from '../core/dom.js';
 import { spawnPointAng } from '../core/spawn.js';
 import type { Pose } from '../core/pose.js';
 import type { BspLoadResult } from '../core/bsp.js';
-import { getLightingMode, type LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 
 export interface WorldBox {
   min: [number, number, number];
@@ -52,7 +52,6 @@ export class MapPanel {
   constructor(
     root: HTMLElement,
     private readonly onJump: (pose: Pose) => void,
-    private readonly onLightingMode: (mode: LightingMode) => void = () => {},
   ) {
     // 更换地图行：地图加载后才显示（首次加载由引导层按钮负责）
     this.reloadWrap = el('label', 'filebtn map-reload');
@@ -67,47 +66,11 @@ export class MapPanel {
     });
     root.appendChild(this.reloadWrap);
 
-    this.buildLightingSection(root);
-
     this.infoBody = section(root, '地图信息');
     this.emptyNote = el('div', 'note note-info', '尚未加载地图');
     this.infoBody.appendChild(this.emptyNote);
 
     this.spawnBody = section(root, '出生点导航');
-  }
-
-  /**
-   * 光照模式分区（预烘焙 / 纯纹理）：与 apps/game、apps/debug 同名同语义的运行期旋钮，
-   * 初值 baked。分区小字（代码字面量）说明两档在**移动时**的渲染代价，与进图速度无关。
-   * 变更经构造时传入的 `onLightingMode` 冒泡到 `ViewerScene.setLightingMode`。
-   */
-  private buildLightingSection(root: HTMLElement): void {
-    const body = section(root, '光照模式');
-    const row = el('label', 'field');
-    row.appendChild(el('span', 'field-label', '模式'));
-    const select = el('select', 'field-input field-select', undefined, {
-      id: 'lightingMode',
-      title: '预烘焙 = 每像素采 lightmap atlas + 逐顶点/环境盒烘焙光照（每帧光照开销更大）；纯纹理 = 只上漫反射贴图（每帧光照开销最小）',
-    });
-    for (const [value, label] of [
-      ['baked', '预烘焙'],
-      ['texture', '纯纹理'],
-    ] as const) {
-      select.appendChild(el('option', undefined, label, { value }));
-    }
-    select.value = getLightingMode(); // 初值取运行期实况（不再写死 'baked'：默认值只在 scene.ts 一处）
-    select.addEventListener('change', () => { this.onLightingMode(select.value as LightingMode); select.value = getLightingMode(); });
-    row.appendChild(select);
-    body.appendChild(row);
-    body.appendChild(
-      el(
-        'div',
-        'note note-info',
-        '预烘焙：每个像素都采光照图集并算逐顶点/环境盒烘焙光照，画面有明暗关系，代价是每帧光照开销更大。' +
-          '纯纹理：只上漫反射贴图，不采光照图、不算烘焙项，每帧光照开销最小——这就是给「人物移动时渲染速度不要大幅跳变」用的旋钮' +
-          '（实际幅度取决于 GPU / 分辨率 / 地图）。切换即时生效（不重建场景、不打断视角）。',
-      ),
-    );
   }
 
   /** 换图载入中：给「更换地图」入口加 `busy` 类（引导按钮的 busy 态由 app 管）。 */

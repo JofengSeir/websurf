@@ -60,6 +60,76 @@ export const OPTIMIZE_DEFAULTS: Readonly<OptimizeFlags> = Object.freeze({
   predictiveBudget: true,
 });
 
+export type OptimizePresetId = 'balanced' | 'competitive' | 'quality';
+
+export interface OptimizePreset {
+  id: OptimizePresetId;
+  label: string;
+  desc: string;
+  flags: Readonly<OptimizeFlags>;
+}
+
+const OPTIMIZE_KEYS: readonly (keyof OptimizeFlags)[] = [
+  'waterRtReuse',
+  'bloomDirect',
+  'mirrorLowRes',
+  'skipWaterRt',
+  'skipBloom',
+  'skip3dSkybox',
+  'skipDecorEffects',
+  'predictiveBudget',
+];
+
+/** 三端共用的性能预设表（单源定义，避免各端预设漂移）。 */
+export const OPTIMIZE_PRESETS: readonly OptimizePreset[] = Object.freeze([
+  {
+    id: 'balanced',
+    label: '默认平衡',
+    desc: '静置满画质，高速/重载前瞻让路',
+    flags: Object.freeze({ ...OPTIMIZE_DEFAULTS }),
+  },
+  {
+    id: 'competitive',
+    label: '竞速极速',
+    desc: '关闭水面RT/泛光/3D天空/装饰特效',
+    flags: Object.freeze({
+      waterRtReuse: false,
+      bloomDirect: false,
+      mirrorLowRes: false,
+      skipWaterRt: true,
+      skipBloom: true,
+      skip3dSkybox: true,
+      skipDecorEffects: true,
+      predictiveBudget: true,
+    }),
+  },
+  {
+    id: 'quality',
+    label: '满血画质',
+    desc: '关闭一切降级与前瞻，全特效直出',
+    flags: Object.freeze({
+      waterRtReuse: false,
+      bloomDirect: false,
+      mirrorLowRes: false,
+      skipWaterRt: false,
+      skipBloom: false,
+      skip3dSkybox: false,
+      skipDecorEffects: false,
+      predictiveBudget: false,
+    }),
+  },
+]);
+
+/** 若当前 8 项开关与某档预设完全一致，返回其 id；自定义组合返回 null。 */
+export function matchOptimizePreset(flags: Readonly<OptimizeFlags>): OptimizePresetId | null {
+  for (const preset of OPTIMIZE_PRESETS) {
+    if (OPTIMIZE_KEYS.every((k) => flags[k] === preset.flags[k])) {
+      return preset.id;
+    }
+  }
+  return null;
+}
+
 let current: OptimizeFlags = { ...OPTIMIZE_DEFAULTS };
 
 /** 合并写入（面板/config 同步进来）。只接受布尔值，缺失字段保持原值。 */

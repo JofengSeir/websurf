@@ -340,6 +340,11 @@ function createPanel(bridgeImpl: InputBridge): PanelController {
     // 横向限速（physics.maxHorizontalSpeed，0=关闭）→ 共享宿主 EntityGameplay.setUserSpeedCap
     // （生效值 = min(地图 sv_maxvelocity, 用户值)）。
     (cap) => renderer?.setHorizontalSpeedCap(cap),
+    () => {
+      savePointStore.clear();
+      panel?.renderSavePoints([]);
+      setStatus('已清空当前地图存点', 'success');
+    },
   );
 }
 

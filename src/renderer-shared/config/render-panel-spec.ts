@@ -147,7 +147,8 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'extras.propCubeGain',
     apply: 'rebuild',
-    apps: ALL,
+    // 引擎标定项：game 玩家端不暴露，避免误触触发整图重载
+    apps: ['debug', 'viewer'],
     note: '需重新加载地图',
   },
   // ── 材质与法线 ──────────────────────────────────────────────────────────
@@ -162,10 +163,9 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
       { value: 'mini', label: '低清（mosaic）' },
     ],
     pref: 'textureQuality',
-    apply: 'rebuild',
+    apply: 'live',
     // 同上：debug「纹理画质」单选、game「画质档」已手写
     apps: ['viewer'],
-    note: '需重新加载地图',
   },
   {
     id: 'bumpStrength',

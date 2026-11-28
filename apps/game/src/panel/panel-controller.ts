@@ -24,6 +24,7 @@
 import type { OptimizeConfig, RuntimeConfig } from '../config.js';
 import { buildPhysicsParams, DEFAULT_CONFIG, LOCKED_TICK_RATE } from '../config.js';
 import { readRenderPrefs, writeRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
+import { OPTIMIZE_PRESETS, matchOptimizePreset } from '../../../../src/renderer-shared/config/optimize-flags.js';
 import {
   COMPUTE_CAP_DEFAULT,
   COMPUTE_CAP_MAX,
@@ -99,6 +100,8 @@ export class PanelController {
     /** 横向限速（`physics.maxHorizontalSpeed`，0=关闭）→ 共享宿主
      *  `EntityGameplay.setUserSpeedCap`（生效值 = min(地图 sv_maxvelocity, 用户值)）。 */
     private readonly onSyncHorizontalSpeedCap?: (cap: number) => void,
+    /** 清空当前地图全部存点（无确认，点击即清）。 */
+    private readonly onSavePointClear?: () => void,
   ) {
     this.root = document.getElementById('panel') as HTMLElement;
     // 键位：与 app.ts 构造 KeyboardInput 时同源——都走 loadKeymap() 读 localStorage，缺省回默认表
@@ -109,10 +112,11 @@ export class PanelController {
     this.bindModuleNav();
     this.renderKeyList(); this.bindPaneResets();
     // 顺序：loadPanelPrefs 改 config → syncControlsFromConfig 回写控件 → sendAllPrefs 下发两端
-    // → applyCrosshair。回写放在 bindEvents 之后，控件显示的是加载后的 config 值。
+    // → applyCrosshair / applyHudVisibility。回写放在 bindEvents 之后，控件显示的是加载后的 config 值。
     this.syncControlsFromConfig();
     this.sendAllPrefs();
     this.applyCrosshair();
+    this.applyHudVisibility();
     // task-95：启动「计算帧率上限」默认值（固定 1000Hz，存档手动值优先）+ HUD 双指标
     this.applyDefaultComputeCap();
     this.startComputeHud();
@@ -442,6 +446,21 @@ export class PanelController {
       const el = document.getElementById('crosshair');
       if (el) el.classList.toggle('hidden', !v);
     });
+    this.bindCheckbox('showSpeed', (v) => {
+      this.config.hud.showSpeed = v;
+      this.applyHudVisibility();
+    });
+    this.bindCheckbox('showKeys', (v) => {
+      this.config.hud.showKeys = v;
+      this.applyHudVisibility();
+    });
+    this.bindCheckbox('showFps', (v) => {
+      this.config.hud.showFps = v;
+      this.applyHudVisibility();
+    });
+    document.getElementById('savepointClearBtn')?.addEventListener('click', () => {
+      this.onSavePointClear?.();
+    });
 
     // 准星样式：颜色走 input 事件，其余走 bindSlider / bindCheckbox；每次变更即 applyCrosshair + 落盘
     const ch = (): void => {
@@ -548,6 +567,19 @@ export class PanelController {
     this.bindCheckbox('skipDecorEffects', (v) => this.setOptimizeFlag('skipDecorEffects', v));
     this.bindCheckbox('predictiveBudget', (v) => this.setOptimizeFlag('predictiveBudget', v));
 
+    // 一键性能预设：点击批量应用 OPTIMIZE_PRESETS，同步双端 + 控件 + 落盘
+    document.getElementById('optimizePresets')?.addEventListener('click', (e) => {
+      const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-preset]');
+      const id = btn?.dataset.preset;
+      const preset = OPTIMIZE_PRESETS.find((p) => p.id === id);
+      if (!preset) return;
+      this.config.optimize = { ...preset.flags };
+      this.bridge.sendConfig('optimize', { ...this.config.optimize });
+      this.onSyncOptimize?.({ ...this.config.optimize });
+      this.syncControlsFromConfig();
+      this.savePanelPrefs();
+    });
+
     // noclip 开关按钮：`active` 类即状态；切换后写 physics.mode、发全量物理参数、通知预测实例
     const noclipBtn = document.getElementById('noclipToggle') as HTMLButtonElement | null;
     noclipBtn?.addEventListener('click', () => {
@@ -616,6 +648,16 @@ export class PanelController {
     this.config.optimize[name] = value;
     this.bridge.sendConfig('optimize', { [name]: value });
     this.onSyncOptimize?.({ ...this.config.optimize });
+    this.syncOptimizePresets();
+  }
+
+  private syncOptimizePresets(): void {
+    const host = document.getElementById('optimizePresets');
+    if (!host) return;
+    const matched = matchOptimizePreset(this.config.optimize);
+    host.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.preset === matched);
+    });
   }
 
   private bindSlider(id: string, min: number, max: number, step: number, onInput: (v: number) => void): void {
@@ -693,6 +735,9 @@ export class PanelController {
       },
       hud: {
         showCrosshair: p.hud.showCrosshair,
+        showSpeed: p.hud.showSpeed,
+        showKeys: p.hud.showKeys,
+        showFps: p.hud.showFps,
         speedMode: p.hud.speedMode,
         fov: p.hud.fov,
         renderDistance: p.hud.renderDistance,
@@ -801,6 +846,9 @@ export class PanelController {
     setVal('noclipSpeed', String(p.input.noclipSpeed));
     // 显示（config.hud + texture.quality + lighting.mode）
     setChecked('showCrosshair', p.hud.showCrosshair);
+    setChecked('showSpeed', p.hud.showSpeed);
+    setChecked('showKeys', p.hud.showKeys);
+    setChecked('showFps', p.hud.showFps);
     const speedMode = document.getElementById('speedMode') as HTMLSelectElement | null;
     if (speedMode) speedMode.value = p.hud.speedMode;
     const textureQuality = document.getElementById('textureQuality') as HTMLSelectElement | null;
@@ -830,6 +878,7 @@ export class PanelController {
     setChecked('skip3dSkybox', p.optimize.skip3dSkybox);
     setChecked('skipDecorEffects', p.optimize.skipDecorEffects);
     setChecked('predictiveBudget', p.optimize.predictiveBudget);
+    this.syncOptimizePresets();
   }
 
   /** 把加载后的偏好整体下发：4 条 sendConfig（physics / player / input / optimize）+ 预测参数与体型 + 渲染侧各 setter。 */
@@ -929,6 +978,13 @@ export class PanelController {
     requestAnimationFrame(tick);
   }
 
+  /** 同步 HUD 显隐（速度读数 / 左下按键簇 / 左上帧率）。 */
+  private applyHudVisibility(): void {
+    document.getElementById('hud')?.classList.toggle('hidden', !this.config.hud.showSpeed);
+    document.getElementById('keys')?.classList.toggle('hidden', !this.config.hud.showKeys);
+    document.getElementById('fps')?.classList.toggle('hidden', !this.config.hud.showFps);
+  }
+
   /** 把准星样式写进 `#crosshair` 的行内 CSS 变量（--ch-color / --ch-size / --ch-thickness / --ch-gap），并切 `hidden` / `outline` / `no-dot` 三个类。 */
   private applyCrosshair(): void {
     const el = document.getElementById('crosshair');
@@ -951,6 +1007,8 @@ export class PanelController {
    * 分别回调 `onSavePointLoad` / `onSavePointDelete`；空列表显示一条提示。
    * 形参只取 x/y/z/yaw/vx/vy/vz——`yaw` 不参与本方法渲染。 */
   renderSavePoints(list: Array<{ x: number; y: number; z: number; yaw: number; vx: number; vy: number; vz: number }>): void {
+    const clearBtn = document.getElementById('savepointClearBtn') as HTMLButtonElement | null;
+    if (clearBtn) clearBtn.disabled = list.length === 0;
     const box = document.getElementById('savepointList');
     if (!box) return;
     box.innerHTML = '';
@@ -996,7 +1054,7 @@ export class PanelController {
     hull: [{ section: 'player', keys: ['halfWidth', 'standHeight', 'duckHeight'] }],
     look: [{ section: 'input', keys: ['sensitivity', 'yawBindSpeed'] }],
     display: [
-      { section: 'hud', keys: ['showCrosshair', 'speedMode', 'fov', 'renderDistance', 'crosshair'] },
+      { section: 'hud', keys: ['showCrosshair', 'showSpeed', 'showKeys', 'showFps', 'speedMode', 'fov', 'renderDistance', 'crosshair'] },
       { section: 'texture', keys: ['quality'] },
       { section: 'lighting', keys: ['exposure', 'lightGamma', 'ambientScale', 'mode'] },
     ],
@@ -1042,9 +1100,10 @@ export class PanelController {
       const defaults = DEFAULT_CONFIG[section] as unknown as Record<string, unknown>;
       for (const key of keys) target[key] = structuredClone(defaults[key]);
     }
-    // 与构造函数同序：回写控件 → 侧效应（准星 CSS / 纹理画质）→ 下发两端 → 持久化
+    // 与构造函数同序：回写控件 → 侧效应（准星 CSS / HUD 显隐 / 纹理画质）→ 下发两端 → 持久化
     this.syncControlsFromConfig();
     this.applyCrosshair();
+    this.applyHudVisibility();
     this.onTextureQualityChange?.(this.config.texture.quality);
     this.sendAllPrefs();
     this.savePanelPrefs();

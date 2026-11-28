@@ -924,6 +924,30 @@
     #loadingOverlay.error .load-pct { color: var(--err); }
     #loadingOverlay.error .load-sub { white-space: normal; word-break: break-all; color: var(--err); }
     #loadingOverlay.error .load-dismiss { display: inline-block; }
+
+    /* 侧栏手风琴快捷工具条 & 性能预设条 */
+    .sb-acc-bar {
+      display: flex; gap: 6px; padding: 6px 12px;
+      border-bottom: 1px solid var(--border); background: var(--bg);
+    }
+    .sb-acc-bar button {
+      flex: 1; padding: 3px 6px; font-size: 11px; color: var(--muted);
+      background: transparent; border: 1px solid var(--border); border-radius: var(--r);
+      cursor: pointer;
+    }
+    .sb-acc-bar button:hover { color: var(--text); border-color: var(--border-strong); }
+    .opt-preset-strip {
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 4px 0 4px;
+    }
+    .opt-preset-strip button {
+      padding: 3px 4px; font-size: 11px; color: var(--muted);
+      background: var(--bg); border: 1px solid var(--border); border-radius: var(--r);
+      cursor: pointer;
+    }
+    .opt-preset-strip button:hover { color: var(--text); border-color: var(--border-strong); }
+    .opt-preset-strip button.active {
+      color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 600;
+    }
 </style>
 </head>
 <body>
@@ -944,6 +968,10 @@
       <div id="sidebar">
         <div id="status" class="status">正在加载 WASM 模块...</div>
         <div id="error" class="error" style="display:none;"></div>
+        <div class="sb-acc-bar">
+          <button type="button" id="expandAllAccBtn" title="展开全部面板区段">全部展开</button>
+          <button type="button" id="collapseAllAccBtn" title="收起全部面板区段">全部收起</button>
+        </div>
 
         <!-- 01 地图与传送 -->
         <details id="customTeleportDetails" open>
@@ -1045,21 +1073,19 @@
             <div class="ctrl-grid rp-host acc-divider" id="renderPanel"></div>
 
             <div class="ctrl-grid acc-divider">
-              <div class="ctrl-full acc-section-title">帧预算兜底（默认全关）</div>
+              <div class="ctrl-full acc-section-title">性能与画质开关（即时生效）</div>
 
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optWaterRtReuse" />
-                <label for="optWaterRtReuse" title="掉槽时跳过水面折射/镜面反射的整场景 RT 渲染，复用上一帧结果（画面滞后 1 帧）">复用上一帧水面反射</label>
+              <div class="opt-preset-strip ctrl-full" id="debugOptPresets">
+                <button type="button" data-preset="balanced" title="静置满画质，高速/重载前瞻让路">默认</button>
+                <button type="button" data-preset="competitive" title="关闭水面RT/泛光/3D天空/装饰特效">竞速</button>
+                <button type="button" data-preset="quality" title="关闭降级与前瞻，全特效直出">满血</button>
               </div>
 
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optBloomDirect" />
-                <label for="optBloomDirect" title="掉槽时跳过光晕全屏 pass，主画面直出（高光减弱）">掉槽跳过光晕</label>
-              </div>
+              <div class="ctrl-full acc-section-title" style="margin-top:4px;">智能前瞻（默认开启 · 动静自适应）</div>
 
               <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optMirrorLowRes" />
-                <label for="optMirrorLowRes" title="水面镜面反射 RT 从 1024² 降到 512²（像素量 1/4，倒影略糊）">镜面反射半分辨率</label>
+                <input type="checkbox" id="optPredictiveBudget" checked />
+                <label for="optPredictiveBudget" title="静止满画质，进重载区/高速甩弯前主动让路">PVS 前瞻与高速急转自动保帧</label>
               </div>
 
               <div class="ctrl-full acc-section-title" style="margin-top:6px;">竞速精简（主动关闭 · 稳帧优先）</div>
@@ -1084,11 +1110,21 @@
                 <label for="optSkipDecorEffects" title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束</label>
               </div>
 
-              <div class="ctrl-full acc-section-title" style="margin-top:6px;">智能前瞻（默认开启 · 动静自适应）</div>
+              <div class="ctrl-full acc-section-title" style="margin-top:6px;">帧预算兜底（掉槽时被动触发）</div>
 
               <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optPredictiveBudget" checked />
-                <label for="optPredictiveBudget" title="静止满画质，进重载区/高速甩弯前主动让路">PVS 前瞻与高速急转自动保帧</label>
+                <input type="checkbox" id="optWaterRtReuse" />
+                <label for="optWaterRtReuse" title="掉槽时跳过水面折射/镜面反射的整场景 RT 渲染，复用上一帧结果（画面滞后 1 帧）">复用上一帧水面反射</label>
+              </div>
+
+              <div class="ctrl-checkbox-row ctrl-full">
+                <input type="checkbox" id="optBloomDirect" />
+                <label for="optBloomDirect" title="掉槽时跳过光晕全屏 pass，主画面直出（高光减弱）">掉槽跳过光晕</label>
+              </div>
+
+              <div class="ctrl-checkbox-row ctrl-full">
+                <input type="checkbox" id="optMirrorLowRes" />
+                <label for="optMirrorLowRes" title="水面镜面反射 RT 从 1024² 降到 512²（像素量 1/4，倒影略糊）">镜面反射半分辨率</label>
               </div>
             </div>
           </div>

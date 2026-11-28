@@ -39,7 +39,7 @@ import type { SharedState } from '../../../src/ts-shared/auth/shared-state.js';
 import { layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
 import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs, readPrefsPath as readPrefsField, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, type RenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags()（定义见共享模块头注释）
-import { setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { OPTIMIZE_PRESETS, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
 import { RendererMain, type CullStatsLike, type RenderPhysEvent } from './renderer/renderer-main.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
@@ -1619,6 +1619,16 @@ function applyCrosshairStyle(): void {
 	if (dot) dot.style.display = c.dot ? 'block' : 'none';
 }
 
+/** 同步 debug 性能预设按钮高亮。 */
+function syncDebugOptimizePresets(): void {
+	const host = document.getElementById('debugOptPresets');
+	if (!host) return;
+	const matched = matchOptimizePreset(config.optimize);
+	host.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
+		btn.classList.toggle('active', btn.dataset.preset === matched);
+	});
+}
+
 /** 同步面板控件值（config → 控件；启动/偏好加载后调用）。 */
 function syncPrefsControls(): void {
 	const setNum = (id: string, val: number): void => {
@@ -1646,6 +1656,7 @@ function syncPrefsControls(): void {
 	setChk('optSkip3dSkybox', config.optimize.skip3dSkybox);
 	setChk('optSkipDecorEffects', config.optimize.skipDecorEffects);
 	setChk('optPredictiveBudget', config.optimize.predictiveBudget);
+	syncDebugOptimizePresets();
 	if (dom.hudVisibleChk) dom.hudVisibleChk.checked = config.hud.visible;
 	if (dom.showCrosshairChk) dom.showCrosshairChk.checked = config.hud.showCrosshair;
 	if (dom.chColor) dom.chColor.value = config.hud.crosshair.color;
@@ -2117,14 +2128,33 @@ function bindUI(): void {
 		applyTriDebug({ visViewDistance: v });
 	}, (v) => Math.round(v / 64) * 64);
 
-	// 「优化处理」：3 个默认全关的帧预算兜底开关（勾选 → config.optimize → 共享运行时开关 + 落盘）。
+	// 侧栏手风琴一键展开 / 收起
+	document.getElementById('expandAllAccBtn')?.addEventListener('click', () => {
+		document.querySelectorAll<HTMLDetailsElement>('#sidebar > details').forEach((d) => { d.open = true; });
+	});
+	document.getElementById('collapseAllAccBtn')?.addEventListener('click', () => {
+		document.querySelectorAll<HTMLDetailsElement>('#sidebar > details').forEach((d) => { d.open = false; });
+	});
+
+	// 「优化处理」：8 项开关与 3 档预设双向联动（勾选 → config.optimize → 共享运行时开关 + 落盘）。
 	// 唯一施加口是 setOptimizeFlags：water.ts / post-fx.ts 每帧读 optimizeFlag() 即时生效，
 	// 不重建场景/材质，也不下发 Worker（纯主线程渲染开关）。
 	const applyOptimizePatch = (patch: Record<string, boolean>): void => {
 		applyConfigPatch(config, 'optimize', patch);
 		applyOptimizeFlags();
+		syncDebugOptimizePresets();
 		saveUiPrefs();
 	};
+	document.getElementById('debugOptPresets')?.addEventListener('click', (e) => {
+		const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-preset]');
+		const id = btn?.dataset.preset;
+		const preset = OPTIMIZE_PRESETS.find((p) => p.id === id);
+		if (!preset) return;
+		applyConfigPatch(config, 'optimize', { ...preset.flags });
+		applyOptimizeFlags();
+		syncPrefsControls();
+		saveUiPrefs();
+	});
 	dom.optWaterRtReuseChk?.addEventListener('change', (e) => {
 		applyOptimizePatch({ waterRtReuse: (e.target as HTMLInputElement).checked });
 	});

@@ -580,6 +580,49 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 #panel details.hint-more[open] summary { margin-bottom: 4px; }
 #panel details.hint-more[open] summary::before { content: "▾"; }
 
+/* HUD 元素显隐开关（显示页「界面 HUD」切换 .hidden 类） */
+#hud.hidden, #keys.hidden, #fps.hidden { display: none !important; }
+
+/* 标题右侧带操作按钮的行（存点「清空」） */
+#panel .sec-head-row { display: flex; align-items: center; justify-content: space-between; margin: 22px 0 6px; }
+#panel .sec-head-row h4 { margin: 0; }
+#panel .sec-head-row button.danger { color: var(--err); border-color: rgba(226, 133, 123, 0.45); height: 22px; padding: 0 9px; font-size: 11px; }
+#panel .sec-head-row button.danger:hover:not(:disabled) { color: var(--text); border-color: var(--err); background: rgba(226, 133, 123, 0.15); }
+
+/* 显示页：折叠高级渲染区 */
+#panel details.adv-fold {
+  margin-top: 20px; border: 1px solid var(--border); border-radius: var(--r-ctl);
+  background: rgba(0, 0, 0, 0.14);
+}
+#panel details.adv-fold > summary {
+  padding: 10px 12px; font-size: 12px; font-weight: 600; letter-spacing: 0.06em;
+  color: var(--muted); cursor: pointer; list-style: none; user-select: none;
+}
+#panel details.adv-fold > summary::-webkit-details-marker { display: none; }
+#panel details.adv-fold > summary::before { content: "▸"; display: inline-block; width: 14px; color: var(--muted); }
+#panel details.adv-fold[open] > summary { color: var(--text); border-bottom: 1px solid var(--border); }
+#panel details.adv-fold[open] > summary::before { content: "▾"; color: var(--accent); }
+#panel details.adv-fold .adv-fold-body { padding: 4px 12px 10px; }
+
+/* 性能优化页：3 枚一键预设卡片 */
+#panel .opt-presets {
+  display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px;
+  margin: 16px 0 6px;
+}
+#panel .opt-preset-btn {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
+  padding: 9px 11px; text-align: left; font-family: inherit;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--r-ctl);
+  cursor: pointer; transition: border-color 0.12s, background-color 0.12s;
+}
+#panel .opt-preset-btn:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+#panel .opt-preset-btn.active {
+  border-color: var(--accent); background: rgba(197, 161, 107, 0.14);
+}
+#panel .opt-preset-name { font-size: 13px; font-weight: 600; color: var(--text); }
+#panel .opt-preset-btn.active .opt-preset-name { color: var(--accent); }
+#panel .opt-preset-desc { font-size: 11px; line-height: 1.4; color: var(--muted); }
+
 /* 存点列表 */
 #panel .savepoint-list {
   display: flex; flex-direction: column; gap: 4px;

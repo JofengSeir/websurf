@@ -126,6 +126,12 @@ export interface CrosshairConfig {
 export interface HudConfig {
   /** 是否显示准星。读点：面板 `applyCrosshair` / `pushHud`。 */
   showCrosshair: boolean;
+  /** 是否显示屏幕中央速度读数（`#hud`）。 */
+  showSpeed: boolean;
+  /** 是否显示左下角按键簇（`#keys`）。 */
+  showKeys: boolean;
+  /** 是否显示左上角帧率（`#fps`）。 */
+  showFps: boolean;
   /** 速度面板模式：'lateral' 横向 / 'lateral-vertical' 横+竖 / 'total' 综合。
    *  读点：`apps/game/src/app.ts` 的 HUD 速度文本、面板控件。 */
   speedMode: 'lateral' | 'lateral-vertical' | 'total';
@@ -232,6 +238,9 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
   },
   hud: {
     showCrosshair: true,
+    showSpeed: true,
+    showKeys: true,
+    showFps: true,
     speedMode: 'lateral',
     fov: 73.6,
     renderDistance: 0,

@@ -23,7 +23,7 @@
 import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
-import { DEG2RAD } from './core/constants.js'; import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../../src/renderer-shared/camera/pose-entry.js';
+import { DEG2RAD, FLY_SPEED } from './core/constants.js'; import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../../src/renderer-shared/camera/pose-entry.js';
 import { ViewerScene } from './core/scene.js';
 import { FlyCam } from './core/fly.js';
 import { resolveInitialSpawn } from './core/spawn.js';
@@ -35,7 +35,7 @@ import type { EntitySystem } from '../../../src/ts-shared/entity/entity-system.j
 import { attachEntitySystem } from '../../../src/ts-shared/entity/attach.js';
 import { playerStateFromRaw } from '../../../src/ts-shared/entity/host.js';
 import { sniffFileKind } from './core/filekind.js';
-import { qs } from './core/dom.js';
+import { checkField, el, foldBox, qs, section } from './core/dom.js';
 import { Hud } from './ui/hud.js';
 import { MapPanel } from './ui/mapinfo.js';
 import type { WorldBox } from './ui/mapinfo.js';
@@ -51,6 +51,13 @@ import { looksLikeShavitReplay, SHAVIT_SNIFF_BYTES } from './replay/shavit-repla
 import { defaultRule, unionBbox } from './replay/types.js';
 import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, defaultRenderPrefs, readPrefsPath, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js';
 import { buildRenderPanel, type RenderPanelApi, type RenderPanelValue } from '../../../src/renderer-shared/config/render-panel-ui.js';
+import {
+  OPTIMIZE_DEFAULTS,
+  OPTIMIZE_PRESETS,
+  matchOptimizePreset,
+  setOptimizeFlags,
+  type OptimizeFlags,
+} from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { Track } from './replay/types.js';
 import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshness.js';
 
@@ -266,8 +273,6 @@ const mapPanel =
       if (activeSession().cameraSample()) return;
       applyPose(pose);
     },
-    // 光照模式（预烘焙 / 纯纹理）：运行期 uniform 切换，不重建场景（与 game/debug 同语义）
-    (mode) => scene?.setLightingMode(mode),
   );
 
 // **启动时先渲染一次「无地图」空态**：`MapPanel` 的两个子渲染都有「尚未加载地图」的占位分支，
@@ -1233,9 +1238,59 @@ function poseText(p: Pose): string {  return (
   );
 }
 
-// ── 显示设置（T-687）─────────────────────────────────────────────────
-// 控件清单来自共享规格表 src/renderer-shared/config/render-panel-spec.ts：viewer 只显示「画面相关」的项
-// （规格表里 apps 含 viewer 的那些），物理/玩法项不会出现。值落在本端键 vbsp:renderPrefs:viewer。
+// ── 显示设置（T-687 + 导演工具 / 性能与特效 / 自由飞行相机）────────────────
+// 渲染项清单来自共享规格表 src/renderer-shared/config/render-panel-spec.ts，落键 vbsp:renderPrefs:viewer；
+// 导演工具、性能开关与自由飞行参数落独立键 vbsp:viewerPrefs（不与 game/debug 串端）。
+
+const VIEWER_PREFS_KEY = 'vbsp:viewerPrefs';
+const VIEWER_PREFS_VERSION = 1;
+
+interface ViewerPrefs {
+  version: number;
+  optimize: OptimizeFlags;
+  flySpeed: number;
+  mouseSensScale: number;
+}
+
+function defaultViewerPrefs(): ViewerPrefs {
+  return {
+    version: VIEWER_PREFS_VERSION,
+    optimize: { ...OPTIMIZE_DEFAULTS },
+    flySpeed: FLY_SPEED,
+    mouseSensScale: 1,
+  };
+}
+
+function readViewerPrefs(): ViewerPrefs {
+  const def = defaultViewerPrefs();
+  try {
+    const raw = localStorage.getItem(VIEWER_PREFS_KEY);
+    if (!raw) return def;
+    const parsed = JSON.parse(raw) as Partial<ViewerPrefs>;
+    if (parsed.version !== VIEWER_PREFS_VERSION) return def;
+    const opt = (parsed.optimize ?? {}) as Partial<OptimizeFlags>;
+    for (const k of Object.keys(def.optimize) as (keyof OptimizeFlags)[]) {
+      if (typeof opt[k] === 'boolean') def.optimize[k] = opt[k]!;
+    }
+    if (typeof parsed.flySpeed === 'number' && Number.isFinite(parsed.flySpeed)) {
+      def.flySpeed = Math.min(3000, Math.max(100, parsed.flySpeed));
+    }
+    if (typeof parsed.mouseSensScale === 'number' && Number.isFinite(parsed.mouseSensScale)) {
+      def.mouseSensScale = Math.min(5, Math.max(0.1, parsed.mouseSensScale));
+    }
+  } catch {
+    /* 读取失败回落默认 */
+  }
+  return def;
+}
+
+function writeViewerPrefs(prefs: ViewerPrefs): void {
+  try {
+    localStorage.setItem(VIEWER_PREFS_KEY, JSON.stringify(prefs));
+  } catch (err) {
+    console.warn('[viewer] 面板偏好保存失败:', err);
+  }
+}
 
 /** 共享面板句柄（载图后调 sync() 刷新顶部「未载图」状态行）。 */
 let displayPanelHandle: { sync: () => void } | null = null;
@@ -1243,12 +1298,211 @@ let displayPanelHandle: { sync: () => void } | null = null;
 function setupDisplayPanel(): void {
   const host = document.getElementById('pane-display');
   if (!host) return;
-  /** 当前场景（init 里才赋值；面板只会在 init 之后被用户触发，故这里只做空值兜底）。 */
+  const prefs = readViewerPrefs();
+  setOptimizeFlags(prefs.optimize);
+  fly.flySpeed = prefs.flySpeed;
+  fly.mouseSensScale = prefs.mouseSensScale;
+
+  // 1. 导演工具（纯净画面 H + 复制当前机位）
+  const toolsBody = section(host, '导演工具');
+  const toolbar = el('div', 'vw-toolbar');
+  const cinemaBtn = el('button', 'btn small', '纯净画面 (H)', {
+    id: 'viewerCinemaBtn',
+    type: 'button',
+    title: '隐藏左上状态、速度遥测与左下聊天浮层，便于截图或录屏（快捷键 H）',
+  });
+  const toggleCinema = (): void => {
+    const on = document.body.classList.toggle('cinema-mode');
+    cinemaBtn.classList.toggle('active', on);
+  };
+  cinemaBtn.addEventListener('click', toggleCinema);
+  window.addEventListener('keydown', (e) => {
+    if (e.code !== 'KeyH' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
+    const t = e.target as Element | null;
+    if (t && typeof t.closest === 'function' && t.closest('input, textarea, select')) return;
+    toggleCinema();
+  });
+
+  const copyPoseBtn = el('button', 'btn small', '复制当前机位', {
+    id: 'viewerCopyPoseBtn',
+    type: 'button',
+    title: '把当前相机位置与偏航/俯仰角复制到剪贴板',
+  });
+  copyPoseBtn.addEventListener('click', () => {
+    const text = poseText(fly.getPose());
+    void navigator.clipboard?.writeText(text).catch(() => {});
+    hud.flashStatus('已复制当前机位：' + text, 3000);
+  });
+  toolbar.append(cinemaBtn, copyPoseBtn);
+  toolsBody.appendChild(toolbar);
+
+  // 2. 性能与特效（预设 + 5 高频开关 + 3 项帧预算兜底折叠）
+  const optBody = section(host, '性能与特效');
+  const presetRow = el('div', 'vw-preset-row');
+  presetRow.id = 'viewerOptPresets';
+  const presetBtns = new Map<string, HTMLButtonElement>();
+  const optCheckboxes = new Map<keyof OptimizeFlags, HTMLInputElement>();
+
+  const syncOptUi = (): void => {
+    for (const [key, chk] of optCheckboxes) chk.checked = prefs.optimize[key];
+    const matched = matchOptimizePreset(prefs.optimize);
+    for (const [id, btn] of presetBtns) btn.classList.toggle('active', id === matched);
+  };
+  const commitOpt = (): void => {
+    setOptimizeFlags(prefs.optimize);
+    writeViewerPrefs(prefs);
+    syncOptUi();
+  };
+
+  for (const preset of OPTIMIZE_PRESETS) {
+    const label = preset.id === 'competitive' ? '极速浏览' : preset.id === 'quality' ? '满血截图' : preset.label;
+    const btn = el('button', 'btn small', label, {
+      type: 'button',
+      'data-preset': preset.id,
+      title: preset.desc,
+    });
+    btn.addEventListener('click', () => {
+      prefs.optimize = { ...preset.flags };
+      commitOpt();
+    });
+    presetBtns.set(preset.id, btn);
+    presetRow.appendChild(btn);
+  }
+  optBody.appendChild(presetRow);
+
+  const primaryOptItems: Array<{ key: keyof OptimizeFlags; label: string; hint: string }> = [
+    { key: 'predictiveBudget', label: 'PVS 前瞻与高速急转自动保帧', hint: '静置满画质，进重载区或高速旋转前主动让路' },
+    { key: 'skipWaterRt', label: '关闭水面实时折射与倒影', hint: '改用静态环境反射，省整场景 RT 开销' },
+    { key: 'skipBloom', label: '关闭泛光后处理', hint: '去掉光效软晕，省深度预渲与模糊 pass' },
+    { key: 'skip3dSkybox', label: '关闭 3D 天空盒', hint: '仅保留 2D 天空背景，省远景微缩场景绘制' },
+    { key: 'skipDecorEffects', label: '关闭装饰粒子与光束', hint: '隐藏并暂停粒子/激光/聚光束/资产标牌' },
+  ];
+  for (const item of primaryOptItems) {
+    const chk = checkField(optBody, item.label, prefs.optimize[item.key], (on) => {
+      prefs.optimize[item.key] = on;
+      commitOpt();
+    }, item.hint);
+    chk.id = 'vwOpt_' + item.key;
+    optCheckboxes.set(item.key, chk);
+  }
+
+  const fallbackFold = foldBox(optBody, '帧预算兜底（掉帧时触发）');
+  fallbackFold.details.classList.add('vw-opt-fold');
+  const fallbackOptItems: Array<{ key: keyof OptimizeFlags; label: string; hint: string }> = [
+    { key: 'waterRtReuse', label: '掉槽时复用上一帧水面反射', hint: '画面滞后 1 帧换稳帧' },
+    { key: 'bloomDirect', label: '掉槽时跳过光晕直出', hint: '高光减弱，省后处理开销' },
+    { key: 'mirrorLowRes', label: '水面镜面反射半分辨率', hint: '1024² → 512²，倒影略糊' },
+  ];
+  for (const item of fallbackOptItems) {
+    const chk = checkField(fallbackFold.body, item.label, prefs.optimize[item.key], (on) => {
+      prefs.optimize[item.key] = on;
+      commitOpt();
+    }, item.hint);
+    chk.id = 'vwOpt_' + item.key;
+    optCheckboxes.set(item.key, chk);
+  }
+  syncOptUi();
+
+  // 3. 自由飞行相机（速度 + 鼠标灵敏度倍率）
+  const flyBody = section(host, '自由飞行相机');
+  const bindFlySlider = (
+    id: string,
+    label: string,
+    min: number,
+    max: number,
+    step: number,
+    unit: string,
+    getVal: () => number,
+    setVal: (v: number) => void,
+    defVal: number,
+  ): { sync: () => void } => {
+    const row = el('div', 'field rp-field');
+    const lbl = el('span', 'field-label', label);
+    const range = el('input', 'field-range', undefined, { id, type: 'range', min, max, step });
+    const wrap = el('span', 'rp-value');
+    const num = el('input', 'field-input field-num', undefined, { id: id + 'Num', type: 'number', min, max, step });
+    const unitEl = el('span', 'rp-unit', unit);
+    wrap.append(num, unitEl);
+    const rst = el('button', 'btn small rp-reset', '默认', { type: 'button', title: '恢复默认值' });
+
+    const sync = (): void => {
+      const v = String(getVal());
+      range.value = v;
+      if (document.activeElement !== num) num.value = v;
+      num.classList.remove('rp-invalid');
+    };
+    range.addEventListener('input', () => {
+      const v = parseFloat(range.value);
+      if (!Number.isFinite(v)) return;
+      num.value = String(v);
+      setVal(v);
+      writeViewerPrefs(prefs);
+    });
+    num.addEventListener('input', () => {
+      const raw = num.value.trim();
+      const v = Number(raw);
+      num.classList.toggle('rp-invalid', raw === '' || !Number.isFinite(v) || v < min || v > max);
+    });
+    num.addEventListener('change', () => {
+      const v = Number(num.value);
+      if (!Number.isFinite(v)) { sync(); return; }
+      const clamped = Math.min(max, Math.max(min, v));
+      setVal(clamped);
+      writeViewerPrefs(prefs);
+      sync();
+    });
+    rst.addEventListener('click', () => {
+      setVal(defVal);
+      writeViewerPrefs(prefs);
+      sync();
+    });
+    row.append(lbl, range, wrap, rst);
+    flyBody.appendChild(row);
+    sync();
+    return { sync };
+  };
+
+  bindFlySlider(
+    'viewerFlySpeed',
+    '飞行速度',
+    100,
+    3000,
+    50,
+    'u/s',
+    () => prefs.flySpeed,
+    (v) => {
+      prefs.flySpeed = v;
+      fly.flySpeed = v;
+    },
+    FLY_SPEED,
+  );
+  bindFlySlider(
+    'viewerMouseSens',
+    '鼠标灵敏度',
+    0.1,
+    5.0,
+    0.05,
+    '×',
+    () => prefs.mouseSensScale,
+    (v) => {
+      prefs.mouseSensScale = v;
+      fly.mouseSensScale = v;
+    },
+    1,
+  );
+
+  // 4. 共享渲染面板（光照 / 材质与法线 / 剔除与相机 / 雾）
+  const rpHost = el('div');
+  rpHost.id = 'viewerRenderPanel';
+  host.appendChild(rpHost);
+
   const applyLive = (item: { pref?: string }, value: RenderPanelValue): void => {
     applyRenderPrefs(readRenderPrefs());
     const s = scene as ViewerScene | undefined;
     if (item.pref === 'culling.distance') s?.setCullDistance(Number(value));
     if (item.pref === 'camera.fov') s?.setFov(Number(value));
+    if (item.pref === 'lighting.mode') s?.setLightingMode(value === 'texture' ? 'texture' : 'baked');
+    if (item.pref === 'textureQuality') void s?.applyTextureQuality(value === 'mini' ? 'mini' : 'original');
   };
   const api: RenderPanelApi = {
     app: 'viewer',
@@ -1275,7 +1529,7 @@ function setupDisplayPanel(): void {
       if (item.apply === 'rebuild') scheduleMapReload();
     },
   };
-  displayPanelHandle = buildRenderPanel(host, api);
+  displayPanelHandle = buildRenderPanel(rpHost, api);
 }
 
 setupDisplayPanel();

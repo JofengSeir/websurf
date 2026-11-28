@@ -49,6 +49,11 @@ export class FlyCam {
   /** roll（弧度，绕 Z）：只有回放第一人称经 `setWorld` / `applyToWithRoll` 使用；自由飞行恒为 0。 */
   roll = 0;
 
+  /** 自由飞行基础速度（HU/s；按住 Shift 时 ×4）。可由显示面板调节。 */
+  flySpeed = FLY_SPEED;
+  /** 鼠标灵敏度倍率（乘在 `MOUSE_SENS` 上）。可由显示面板调节；只在 `update()` 消费。 */
+  mouseSensScale = 1;
+
   /** 指针锁定状态（只由 `pointerlockchange` 处理更新；外部只读）。 */
   locked = false;
   /**
@@ -165,8 +170,8 @@ export class FlyCam {
   /** 每帧推进：锁定时先消化鼠标增量（改 yaw / pitch），再做按键位移；未锁定则两段都跳过。 */
   update(dt: number): void {
     if (this.locked) {
-      const dx = this.mouseDx;
-      const dy = this.mouseDy;
+      const dx = this.mouseDx * this.mouseSensScale;
+      const dy = this.mouseDy * this.mouseSensScale;
       this.mouseDx = 0;
       this.mouseDy = 0;
       this.yaw -= dx * MOUSE_SENS;
@@ -175,7 +180,8 @@ export class FlyCam {
 
     if (this.locked && this.allowMove && this.keys.size > 0) {
       const fast = this.keys.has('ShiftLeft') || this.keys.has('ShiftRight');
-      const speed = fast ? FLY_SPEED_FAST : FLY_SPEED;
+      const baseSpeed = this.flySpeed;
+      const speed = fast ? baseSpeed * 4 : baseSpeed;
       // 前进沿视线（含俯仰）：朝上看时按 W 就往上飞——与 debug noclip 同一口径
       const cp = Math.cos(this.pitch);
       this.fwd.set(-Math.sin(this.yaw) * cp, Math.sin(this.pitch), -Math.cos(this.yaw) * cp);

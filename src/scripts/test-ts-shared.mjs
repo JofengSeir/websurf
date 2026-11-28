@@ -2602,6 +2602,27 @@ test('optimize-flags: 7 项手动开关默认 false，predictiveBudget 默认 tr
   assert.equal(optimizeFlag('predictiveBudget'), true, 'resetOptimizeFlags 后 predictiveBudget 应回到 true');
 });
 
+test('optimize-flags: OPTIMIZE_PRESETS 三档完备且 matchOptimizePreset 精确匹配', () => {
+  const { OPTIMIZE_PRESETS, OPTIMIZE_DEFAULTS, matchOptimizePreset } = optimizeFlagsMod;
+  assert.equal(OPTIMIZE_PRESETS.length, 3);
+  assert.deepEqual(
+    OPTIMIZE_PRESETS.map((p) => p.id),
+    ['balanced', 'competitive', 'quality'],
+  );
+  const byId = Object.fromEntries(OPTIMIZE_PRESETS.map((p) => [p.id, p]));
+  assert.deepEqual(byId.balanced.flags, OPTIMIZE_DEFAULTS);
+  assert.equal(matchOptimizePreset(byId.balanced.flags), 'balanced');
+  assert.equal(matchOptimizePreset(byId.competitive.flags), 'competitive');
+  assert.equal(matchOptimizePreset(byId.quality.flags), 'quality');
+  assert.equal(byId.competitive.flags.skipWaterRt, true);
+  assert.equal(byId.competitive.flags.skipBloom, true);
+  assert.equal(byId.competitive.flags.skip3dSkybox, true);
+  assert.equal(byId.competitive.flags.skipDecorEffects, true);
+  assert.equal(byId.competitive.flags.predictiveBudget, true);
+  assert.equal(byId.quality.flags.predictiveBudget, false);
+  assert.equal(matchOptimizePreset({ ...byId.balanced.flags, skipBloom: true }), null);
+});
+
 // ── PB-1：PVS cluster 负载表与速度前瞻 ───────────────────────────────────────────
 
 /** 纯 TS 模块按单文件转译加载（cluster-load-table.ts 无任何运行时 import）。 */
