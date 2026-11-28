@@ -1940,6 +1940,76 @@ test('water.ts 帧间冷却门控避免折射与多层镜面连续三帧扎堆',
   resetWaterShaders();
 });
 
+test('water: 预测降载不改写 refrOn/reflOn，且 8 帧内必有一次水面 pass', () => {
+  resetWaterShaders();
+  const scene = new THREE.Scene();
+  const mat = new THREE.MeshBasicMaterial({ name: 'water_pred' });
+  mat.userData.vbsp_water = { fog: [0.1, 0.2, 0.3], aboveWater: true };
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(400, 2, 400), mat);
+  mesh.position.set(0, 0, -200);
+  mesh.updateMatrixWorld(true);
+  scene.add(mesh);
+  assert.equal(applyWaterShaders(scene), 1);
+
+  const camera = new THREE.PerspectiveCamera(75, 16 / 9, 1, 8000);
+  camera.position.set(0, 120, 100);
+  camera.lookAt(0, 0, -200);
+  camera.updateMatrixWorld(true);
+
+  const renderCalls = [];
+  const mockRenderer = {
+    capabilities: { isWebGL2: true },
+    autoClear: true,
+    getDrawingBufferSize: (v) => v.set(640, 360),
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    getClearColor: (c) => c.set(0x000000),
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
+    render: () => { renderCalls.push(1); },
+  };
+  const frameCtx = createRenderFrameContext();
+  frameCtx.predictiveActive = true;
+  frameCtx.predSkipWaterRt = true;
+
+  try {
+    const perFrame = [];
+    for (let f = 0; f < 24; f++) {
+      camera.position.x = Math.sin(f / 3) * 150;
+      camera.position.z = 100;
+      camera.lookAt(0, 0, -200);
+      camera.updateMatrixWorld(true);
+      renderCalls.length = 0;
+      renderWaterFramePasses(mockRenderer, scene, camera, frameCtx);
+      perFrame.push(renderCalls.length);
+      const stale = globalThis.__vbspWaterStale;
+      assert.ok(stale, '预测调度必须同步 __vbspWaterStale 诊断');
+      assert.equal(stale.refrOn, 1, `第 ${f} 帧预测降载不得把 refrOn 切 0`);
+      assert.equal(stale.reflOn, 1, `第 ${f} 帧预测降载不得把 reflOn 切 0`);
+      assert.equal(stale.predThrottled, true);
+    }
+
+    assert.ok(perFrame.some((n) => n === 0), `预测降载必须真的跳过部分帧，实际 ${JSON.stringify(perFrame)}`);
+    assert.ok(perFrame.some((n) => n > 0), `预测降载不得饿死水面 pass，实际 ${JSON.stringify(perFrame)}`);
+    let run = 0;
+    let maxSkip = 0;
+    for (const n of perFrame) {
+      if (n === 0) {
+        run++;
+        maxSkip = Math.max(maxSkip, run);
+      } else {
+        run = 0;
+      }
+    }
+    assert.ok(maxSkip <= 8, `连续跳过不得超过 8 帧（最大年龄保鲜），实际 ${maxSkip}`);
+  } finally {
+    frameCtx.predictiveActive = false;
+    frameCtx.predSkipWaterRt = false;
+    resetWaterShaders();
+  }
+});
+
 test('PlaneInspector.cast 无分配标量 rayAabbTmin / castTriggerAABB 保持精确命中与未命中', () => {
   const inspector = new PlaneInspector();
   const solid = {
@@ -3174,6 +3244,100 @@ test('predictive-budget: 减速停止超过 HIGH_MOTION_HOLD_MS 后退出 highMo
   } finally {
     delete globalThis.__vbspPredBudget;
   }
+});
+
+test('predictive-budget: 水面降载有 300ms 墙钟滞回，不逐帧抖动', () => {
+  const ctrl = new PredictiveBudgetController();
+  const realNow = performance.now;
+  let fakeNow = 1000;
+  try {
+    let x = 0;
+    let now = 0;
+    ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    for (let i = 0; i < 8; i++) {
+      now += PB2_FRAME_60_MS;
+      x += 3900 * (PB2_FRAME_60_MS / 1000);
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    }
+    assert.equal(ctrl.highMotion, true);
+
+    // 只替换 performance.now 来驱动 300ms 墙钟截止，不睡真实时间。
+    performance.now = () => fakeNow;
+    globalThis.__vbspPredTargetMs = 0.05;
+    assert.equal(ctrl.evaluateBeforeWater(0.1).skipWaterRt, true, '超槽帧应进入降载');
+    assert.equal(ctrl.waterThrottled, true);
+
+    // 抬高目标槽，阻止预算再次 re-arm，只观察已建立的最小驻留。
+    globalThis.__vbspPredTargetMs = 10000;
+    fakeNow = 1099;
+    assert.equal(ctrl.evaluateBeforeWater(0.1).skipWaterRt, true, '100ms 内仍在驻留窗口');
+    fakeNow = 1299;
+    assert.equal(ctrl.evaluateBeforeWater(0.1).skipWaterRt, true, '299ms 仍在驻留窗口');
+    fakeNow = 1300;
+    assert.equal(ctrl.evaluateBeforeWater(0.1).skipWaterRt, false, '满 300ms 必须自动恢复');
+    assert.equal(ctrl.waterThrottled, false);
+    assert.equal(ctrl.skippedWaterFrames, 3, '只在驻留窗口内的 3 次评估计数');
+  } finally {
+    performance.now = realNow;
+    delete globalThis.__vbspPredTargetMs;
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('predictive-budget: 减速/静止立即清空水面滞回，不留 300ms 尾巴', () => {
+  const ctrl = new PredictiveBudgetController();
+  const realNow = performance.now;
+  let fakeNow = 2000;
+  try {
+    let x = 0;
+    let now = 0;
+    ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    for (let i = 0; i < 8; i++) {
+      now += PB2_FRAME_60_MS;
+      x += 3900 * (PB2_FRAME_60_MS / 1000);
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    }
+    performance.now = () => fakeNow;
+    globalThis.__vbspPredTargetMs = 0.05;
+    assert.equal(ctrl.evaluateBeforeWater(0.1).skipWaterRt, true);
+    globalThis.__vbspPredTargetMs = 10000;
+    assert.equal(ctrl.waterThrottled, true);
+
+    // 急停 20 帧（333ms，越过 280ms highMotion 滞回），速度 EMA 衰减到 150 以下。
+    for (let i = 0; i < 20; i++) {
+      now += PB2_FRAME_60_MS;
+      ctrl.beginFrame({ x, y: 0, z: 0 }, { x: 1, y: 0, z: 0 }, now, null, -1, null);
+    }
+    assert.ok(ctrl.currentSpeed < 150, `停车后速度应低于预测门限，实测 ${ctrl.currentSpeed}`);
+    assert.equal(ctrl.highMotion, false);
+    const before = ctrl.skippedWaterFrames;
+
+    fakeNow = 2100; // 仍在首次进入的 300ms 窗口内
+    const water = ctrl.evaluateBeforeWater(0.1);
+    assert.equal(water.skipWaterRt, false, '静止/慢速必须立即满画质，不得等 300ms 到期');
+    assert.equal(ctrl.waterThrottled, false);
+    assert.equal(ctrl.skippedWaterFrames, before, '静止清空不得累计让路帧');
+  } finally {
+    performance.now = realNow;
+    delete globalThis.__vbspPredTargetMs;
+    delete globalThis.__vbspPredBudget;
+  }
+});
+
+test('water: 预测降载不再硬切 refrOn/reflOn，折射有 cadence 与最大年龄保鲜', () => {
+  const src = readFileSync(path.join(root, 'src/renderer-shared/shader/water.ts'), 'utf8');
+  assert.doesNotMatch(
+    src,
+    /enterPredStaleFallback|predRefrStale|predMirrorStale|predSavedRefrOn|predSavedReflOn/,
+    '预测降载不得再引入 refrOn/reflOn 的保存-归零-恢复路径',
+  );
+  assert.match(src, /const PRED_REFR_CADENCE = 7;/);
+  assert.match(src, /const PRED_REFR_MAX_AGE = 8;/);
+  assert.match(src, /predRefrNeedsRefresh/, '大位移/转向必须能强制刷新折射');
+  assert.match(src, /refrSinceRender >= PRED_REFR_MAX_AGE/, '最长 8 帧必须刷新，避免折射饿死');
+  assert.match(src, /mirrorNow = mirrorInit/, '降载期镜面只允许补未建 RT 的可见层');
+  assert.equal((src.match(/refrOnUniform\.value\s*=\s*0/g) || []).length, 1, '归零只应存在于手动 skipWaterRt 分支');
+  assert.equal((src.match(/reflOnUniform\.value\s*=\s*0/g) || []).length, 1, '归零只应存在于手动 skipWaterRt 分支');
 });
 
 test('render-context: 预测预算 6 个新字段默认 false/0，镜像仍只带原有 3 项', () => {
