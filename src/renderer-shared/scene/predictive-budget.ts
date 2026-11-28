@@ -11,6 +11,7 @@
  * - `beginFrame`：每帧一次。位姿差分 → EMA 速度/角速度；有负载表时沿速度方向查前瞻负载
  *   （`sampleLookaheadLoad`）；维护高速滞回窗口。
  * - `evaluateBeforeWater` / `evaluateBeforeBloom`：开画前各判一次，返回本帧是否让路。
+ *   水体让路带 300ms 最小驻留（滞回），避免 `spentMs` 在槽边界逐帧抖动导致调度器反复切档。
  * - `recordFrame`：帧末回填四个通道的实测耗时（EMA），并把只读快照镜像到
  *   `globalThis.__vbspPredBudget` 供 CDP/外部调参脚本读取。
  *
@@ -59,8 +60,8 @@ const HIGH_SPEED_ALWAYS = 2400;
 /** 高速 + 负载压力联动阈值：速度过线后，进重载区也算「高速运动态」。 */
 const HIGH_MOTION_PRESSURE = 0.55;
 
-/** 强制补跑抑制：重载区（压力）单独就足以压掉「每 12 帧强跑一次水面 RT」。 */
-const SUPPRESS_FORCE_PRESSURE = 0.65;
+/** 水体降载态最小驻留（ms）：避免单帧耗时在槽边界抖动时逐帧切档。 */
+export const WATER_THROTTLE_HOLD_MS = 300;
 /** 高速 + 压力联动的水面让路阈值。 */
 const SKIP_WATER_PRESSURE = 0.5;
 /** 高速 + 压力联动的泛光让路阈值。 */
@@ -81,9 +82,9 @@ export interface PredictiveVec3 {
 
 /** `evaluateBeforeWater` 的本帧决策。 */
 export interface WaterPassDecision {
-  /** 本帧跳过水面整场景 RT（超预算 或 高速弯中让路）。 */
+  /** 本帧进入水体降载态（超预算 或 高速弯中让路）；由 water.ts 解释为「镜面暂停 + 折射低频保鲜」。 */
   skipWaterRt: boolean;
-  /** 本帧抑制「强制补跑」水面 RT（高速/重载窗口内不为了画质定时插一刀）。 */
+  /** 保留字段：预测降载不再无限期压死强制补跑，恒为 false。 */
   suppressForce: boolean;
 }
 
@@ -106,6 +107,10 @@ export interface PredictiveBudgetSnapshot {
   emaBloomMs: number;
   waterSkipped: number;
   bloomSkipped: number;
+  /** 当前是否处于水体降载滞回窗口内（诊断用）。 */
+  waterThrottled: boolean;
+  /** 水体降载滞回剩余时长（ms，诊断用）。 */
+  waterThrottleHoldMs: number;
 }
 
 /** 本类会读写的全局诊断/调参键（只在这里收口，避免散落的 `as any`）。 */
@@ -155,6 +160,9 @@ export class PredictiveBudgetController {
   /** 高速窗口剩余滞回（ms）；> 0 即 highMotion。 */
   private highMotionHoldMs = 0;
 
+  /** 水体降载最小驻留的墙钟截止时间（ms）；now < 该值即向 water.ts 报 skipWaterRt。 */
+  private waterThrottleUntilMs = 0;
+
   /** 当帧前瞻样本（成员对象，热路径不新建）。 */
   private readonly lookahead: LookaheadSample = {
     curCluster: -1,
@@ -183,6 +191,8 @@ export class PredictiveBudgetController {
     emaBloomMs: EMA_BLOOM_INIT_MS,
     waterSkipped: 0,
     bloomSkipped: 0,
+    waterThrottled: false,
+    waterThrottleHoldMs: 0,
   };
 
   /** 本帧是否处于高速/甩弯窗口（滞回内）。 */
@@ -220,6 +230,11 @@ export class PredictiveBudgetController {
     return this.bloomSkipped;
   }
 
+  /** 当前是否处于水体降载滞回窗口内。 */
+  get waterThrottled(): boolean {
+    return this.waterThrottleUntilMs > performance.now();
+  }
+
   /** 当前目标槽时长（ms）：`globalThis.__vbspPredTargetMs` 为有限正数时覆盖默认值。 */
   targetSlotMs(): number {
     const override = (globalThis as PredictiveBudgetGlobals).__vbspPredTargetMs;
@@ -249,6 +264,7 @@ export class PredictiveBudgetController {
     this.emaWaterMs = EMA_WATER_INIT_MS;
     this.emaBloomMs = EMA_BLOOM_INIT_MS;
     this.highMotionHoldMs = 0;
+    this.waterThrottleUntilMs = 0;
     this.lookahead.curCluster = -1;
     this.lookahead.aheadCluster = -1;
     this.lookahead.curScore = 0;
@@ -271,6 +287,8 @@ export class PredictiveBudgetController {
     s.emaBloomMs = EMA_BLOOM_INIT_MS;
     s.waterSkipped = 0;
     s.bloomSkipped = 0;
+    s.waterThrottled = false;
+    s.waterThrottleHoldMs = 0;
     delete (globalThis as PredictiveBudgetGlobals).__vbspPredBudget;
   }
 
@@ -386,29 +404,39 @@ export class PredictiveBudgetController {
   }
 
   /**
-   * 水面 RT 开画前算账。
+   * 水面开画前算账（带 300ms 最小驻留）。
    *
    * `predCore = spentMs + emaMain * ratio + emaSky`；`spentMs` 是本帧主画面开画前已花的时间。
-   * `skipWaterRt` = 预计超槽 或（高速 + 重载）；`suppressForce` = 高速 或 压力 >= 0.65
-   * （压掉「每 12 帧强跑一次」的强制补跑）。首帧之后的静止/慢速不预测让路。
+   * 命中「预计超槽」或「高速 + 重载」时把墙钟截止时间刷新到 300ms 后；只要仍在驻留窗口内
+   * 就返回 `skipWaterRt: true`，让 water.ts 把折射降到低频、暂停镜面，
+   * 而不是逐帧在 `refrOn=0/1` 之间翻转。
+   *
+   * `suppressForce` 恒为 false：降载期水面调度仍保留「按最大年龄强制保鲜」的出口，避免折射 RT
+   * 被无限期饿死。首帧之后的静止/慢速不预测让路。
    *
    * @param spentMs 本帧开画到水面 pass 之前已花的时间（ms）。
    */
   evaluateBeforeWater(spentMs: number): WaterPassDecision {
     if (this.lowMotionWithoutPredict()) {
+      this.waterThrottleUntilMs = 0;
       return { skipWaterRt: false, suppressForce: false };
     }
     const predCore = spentMs + this.emaMainMs * this.lookahead.ratio + this.emaSkyMs;
     const highMotion = this.highMotionHoldMs > 0;
     const pressure = this.lookahead.pressure;
-    const suppressForce = highMotion || pressure >= SUPPRESS_FORCE_PRESSURE;
-    const skipWaterRt =
+    const throttleNow =
       predCore + this.emaWaterMs > this.targetSlotMs() ||
       (highMotion && pressure >= SKIP_WATER_PRESSURE);
+    const nowMs = performance.now();
+    if (throttleNow) {
+      this.waterThrottleUntilMs = nowMs + WATER_THROTTLE_HOLD_MS;
+    }
+    // 墙钟截止：同一帧多次 evaluate、dt=0 或长卡顿都不会把驻留窗口冻结/重复扣减。
+    const skipWaterRt = this.waterThrottleUntilMs > nowMs;
     if (skipWaterRt) {
       this.waterSkipped++;
     }
-    return { skipWaterRt, suppressForce };
+    return { skipWaterRt, suppressForce: false };
   }
 
   /**
@@ -463,6 +491,9 @@ export class PredictiveBudgetController {
     s.emaBloomMs = this.emaBloomMs;
     s.waterSkipped = this.waterSkipped;
     s.bloomSkipped = this.bloomSkipped;
+    const throttleLeftMs = Math.max(0, this.waterThrottleUntilMs - performance.now());
+    s.waterThrottled = throttleLeftMs > 0;
+    s.waterThrottleHoldMs = throttleLeftMs;
     (globalThis as PredictiveBudgetGlobals).__vbspPredBudget = s;
   }
 }

@@ -2922,7 +2922,7 @@ test('predictive-budget: 单帧位移 1000 HU 视为传送，不触发 highMotio
   }
 });
 
-test('predictive-budget: 3900 u/s 甩弯立即进 highMotion，水面让路且抑制强跑', () => {
+test('predictive-budget: 3900 u/s 甩弯立即进 highMotion，水面降载但不压强制补跑', () => {
   const { pvs, items } = corridorLoadFixture();
   const table = buildClusterLoadTable(pvs, items);
   assert.ok(table);
@@ -2952,8 +2952,9 @@ test('predictive-budget: 3900 u/s 甩弯立即进 highMotion，水面让路且�
     assert.ok(ctrl.currentAngSpeedDegPerSec > 75, `甩弯角速度应过线，实测 ${ctrl.currentAngSpeedDegPerSec}`);
     assert.equal(ctrl.highMotion, true);
     const water = ctrl.evaluateBeforeWater(0.05);
-    assert.equal(water.skipWaterRt, true, '高速弯中必须跳过水面 RT');
-    assert.equal(water.suppressForce, true, '高速弯中必须抑制强制补跑');
+    assert.equal(water.skipWaterRt, true, '高速弯中必须进入水面降载态');
+    assert.equal(water.suppressForce, false, '降载不再无限期压死强制补跑（由最大年龄保鲜兜底）');
+    assert.equal(ctrl.waterThrottled, true, '降载态应带 300ms 最小驻留');
     assert.ok(ctrl.skippedWaterFrames >= 1);
 
     // 角度分支单独验证：1400 u/s（< 2400 无条件阈值）直线不前冲重载区，甩弯后才进窗口
