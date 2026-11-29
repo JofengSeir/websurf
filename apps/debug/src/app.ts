@@ -9,6 +9,7 @@ import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from './input/keyboard.js';
 import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
+import { offerFullscreenAfterLoad, requestAppFullscreen } from '../../../src/ts-shared/dom/fullscreen.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
@@ -1676,12 +1677,30 @@ function bindUI(): void {
 	restorePhysicsParamPrefs();
 	// task-95：计算帧率上限默认值（固定 1000Hz；历史手动值优先，见 applyDefaultComputeCap）
 	applyDefaultComputeCap();
+	// 文件选择器路径不能先 requestFullscreen：全屏请求会消耗本次手势的激活，
+	// input.click() 就打不开 picker；而 picker 一开又会退全屏。载入成功后给一个
+	// 「进入全屏」按钮（click 是新的可信手势）。拖放路径在 drop 里直接全屏。
 	dom.fileInput?.addEventListener('change', async (e) => {
 		const input = e.target as HTMLInputElement;
 		const file = input.files?.[0];
 		if (!file) return;
 		await handleBspFile(file);
 		input.value = '';
+		if (sceneReady) offerFullscreenAfterLoad();
+	});
+
+	window.addEventListener('dragover', (e) => {
+		if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
+	});
+	window.addEventListener('drop', (e) => {
+		const file = e.dataTransfer?.files?.[0];
+		if (!file) return;
+		e.preventDefault();
+		if (!/\.bsp$/i.test(file.name)) return;
+		requestAppFullscreen();
+		void handleBspFile(file).then(() => {
+			if (sceneReady) offerFullscreenAfterLoad();
+		});
 	});
 
 	// 物理模式：physics/noclip（立即生效双端）
