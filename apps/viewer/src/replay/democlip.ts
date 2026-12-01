@@ -189,7 +189,7 @@ export function trackToClip(
     vel[2] = vel[5];
   }
 
-  const { ducked, eyeHeight } = computeDuckTrack({
+  const { ducked, onGround, eyeHeight, profile } = computeDuckTrack({
     count: n,
     t,
     pos,
@@ -197,6 +197,7 @@ export function trackToClip(
     buttons: null,
     flags: hasFlags ? flagsArr : null,
     viewOffsetZ: hasViewZ ? viewZArr : null,
+    gameHint: result.header.gameDirectory,
   });
 
   return {
@@ -214,7 +215,9 @@ export function trackToClip(
     rule,
     buttons: null,
     ducked,
+    onGround,
     eyeHeight,
+    duckProfile: profile,
     // 见文件头注释：`.dem` 没有 Shavit 文件头，`meta` 恒 null。
     meta: null,
   };

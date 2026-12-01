@@ -98,6 +98,7 @@ async function handle(req: ParseRequest): Promise<void> {
     if (clip.vel) transfer.push(clip.vel.buffer);
     if (clip.buttons) transfer.push(clip.buttons.buffer);
     if (clip.ducked) transfer.push(clip.ducked.buffer);
+    if (clip.onGround) transfer.push(clip.onGround.buffer);
     if (clip.eyeHeight) transfer.push(clip.eyeHeight.buffer);
     post(
       {
@@ -135,7 +136,9 @@ function clipToPayload(clip: Clip): ClipPayload {
     resolvedPath: clip.resolvedPath,
     buttons: clip.buttons,
     ducked: clip.ducked,
+    onGround: clip.onGround,
     eyeHeight: clip.eyeHeight,
+    duckProfile: clip.duckProfile,
     meta: clip.meta,
   };
 }

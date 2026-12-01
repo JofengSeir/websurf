@@ -599,7 +599,7 @@ export function clipFromShavitReplay(
     max[0] = max[1] = max[2] = 0;
   }
 
-  const { ducked, eyeHeight } = computeDuckTrack({
+  const { ducked, onGround, eyeHeight, profile } = computeDuckTrack({
     count: n,
     t,
     pos,
@@ -623,7 +623,9 @@ export function clipFromShavitReplay(
     rule,
     buttons,
     ducked,
+    onGround,
     eyeHeight,
+    duckProfile: profile,
     meta: parsed.header,
   };
   applyClipTransform(clip, rule.transform);

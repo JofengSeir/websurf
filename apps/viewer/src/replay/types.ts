@@ -7,6 +7,9 @@
  * 平移/旋转来自 `RuleConfig.transform`（仅用户显式设置时非恒等）。
  */
 
+import type { DuckProfile } from './duck.js';
+export type { DuckProfile };
+
 // ── 规则配置（坐标映射切换 + 人工变换微调）──────────────────────────
 
 /** 人工变换微调：viewer 侧后处理（「调整工具」面板写入；仅用户显式设置时非恒等）。 */
@@ -136,8 +139,12 @@ export interface Clip {
   buttons: Int32Array | null;
   /** 逐帧蹲伏标志（1 = 蹲，0 = 站）；无数据时为 null。 */
   ducked: Uint8Array | null;
+  /** 逐帧接地标志（1 = 地面，0 = 空中）；无数据时为 null。 */
+  onGround: Uint8Array | null;
   /** 逐帧眼高（HU，相对脚底）；无数据时为 null。 */
   eyeHeight: Float32Array | null;
+  /** 引擎蹲伏标定档（CS:S / CS:GO / HL2）；无数据时按默认档。 */
+  duckProfile: DuckProfile | null;
   /** 记录头部元信息（Shavit .replay 或 KSF .rec，按 `format` 区分）。 */
   meta: ReplayHeaderMeta | null;
 }
@@ -153,6 +160,12 @@ export interface Sample {
   eyeHeight: number;
   /** 当前是否处于蹲伏态。 */
   ducked: boolean;
+  /** 当前碰撞箱高度（HU，站立 72 / 蹲伏按引擎档 55 或 54）。 */
+  hullHeight: number;
+  /** 蹲姿时顶面距站立顶面的高度差（HU，站立时为 0）。 */
+  standTopExt: number;
+  /** 空中蹲姿时底面距站立底面的高度差（HU，站立/地面蹲时为 0）。 */
+  standBottomExt: number;
 }
 
 // ── 多轨迹：同时加载多条做对比 ───────────────────────────────────────

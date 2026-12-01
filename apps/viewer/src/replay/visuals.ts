@@ -22,7 +22,6 @@ import * as THREE from 'three';
 import {
   DEG2RAD,
   EYE_STAND,
-  HULL_DUCK_HEIGHT,
   HULL_HALF_WIDTH,
   HULL_STAND_HEIGHT,
 } from '../core/constants.js';
@@ -33,12 +32,14 @@ import type { PlayMode } from './player.js';
 /** 轨迹线抽稀上限（点数）：`stride = max(1, ceil(clip.count / 本值))`，采样点数 = `floor((clip.count − 1) / stride) + 1`，恒不超过本值。 */
 const MAX_TRAIL_POINTS = 40000;
 
-/** 极简起源 AABB 碰撞箱幽灵：世界轴对齐的底/顶面方形轮廓 + 单根中心高度竖线 + 眼高视线箭头。 */
+/** 极简起源 AABB 碰撞箱幽灵：世界轴对齐的底/顶面方形轮廓 + 单根中心高度竖线 + 眼高视线箭头 + 蹲伏态站立身高参考红线。 */
 export interface GhostRig {
   root: THREE.Group;
   topPlate: THREE.Group;
   spine: THREE.Line;
   viewDir: THREE.Group;
+  topExt: THREE.Line;
+  bottomExt: THREE.Line;
 }
 
 interface TrackObjects {
@@ -143,9 +144,20 @@ export class ReplayVisuals {
       }
       o.ghost.root.visible = true;
       o.ghost.root.position.set(sample.pos[0], sample.pos[1], sample.pos[2]);
-      const hullH = sample.ducked ? HULL_DUCK_HEIGHT : HULL_STAND_HEIGHT;
+      const hullH = sample.hullHeight;
       o.ghost.topPlate.position.y = hullH;
       o.ghost.spine.scale.y = hullH;
+      const showTopExt = sample.standTopExt > 0.05;
+      o.ghost.topExt.visible = showTopExt;
+      if (showTopExt) {
+        o.ghost.topExt.position.y = hullH;
+        o.ghost.topExt.scale.y = sample.standTopExt;
+      }
+      const showBottomExt = sample.standBottomExt > 0.05;
+      o.ghost.bottomExt.visible = showBottomExt;
+      if (showBottomExt) {
+        o.ghost.bottomExt.scale.y = sample.standBottomExt;
+      }
       o.ghost.viewDir.position.y = sample.eyeHeight;
       o.ghost.viewDir.rotation.set(
         sample.ang[1] * DEG2RAD,
@@ -302,9 +314,11 @@ function buildHullPlate(color: number, yOffset: number): THREE.Group {
   return g;
 }
 
+const STAND_REF_COLOR = 0xff4d4d;
+
 /**
- * 幽灵实体：极简世界轴对齐 Source AABB 碰撞轮廓（与 `src/phys/player.rs` 同尺：32×32 HU 占地与头顶面积，
- * 站立 72 HU / 蹲伏 54 HU）——底面方框 + 顶面方框 + 单根中心高度竖线 + 眼高视线箭头。
+ * 幽灵实体：极简世界轴对齐 Source AABB 碰撞轮廓（32×32 HU 占地与头顶面积，站立 72 HU / 蹲伏按引擎档 55 或 54 HU）——
+ * 底面方框 + 顶面方框 + 单根中心高度竖线 + 眼高视线箭头 + 蹲伏时向不按蹲状态延伸的红色中心轴参考线。
  */
 export function buildGhost(color: number): GhostRig {
   const root = new THREE.Group();
@@ -341,11 +355,29 @@ export function buildGhost(color: number): GhostRig {
   viewDir.add(new THREE.LineSegments(dirGeo, dirMat));
   root.add(viewDir);
 
+  const topExtGeo = new THREE.BufferGeometry();
+  topExtGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 1, 0], 3));
+  const topExt = new THREE.Line(
+    topExtGeo,
+    new THREE.LineBasicMaterial({ color: STAND_REF_COLOR, transparent: true, opacity: 0.9 }),
+  );
+  topExt.visible = false;
+  root.add(topExt);
+
+  const bottomExtGeo = new THREE.BufferGeometry();
+  bottomExtGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, -1, 0], 3));
+  const bottomExt = new THREE.Line(
+    bottomExtGeo,
+    new THREE.LineBasicMaterial({ color: STAND_REF_COLOR, transparent: true, opacity: 0.9 }),
+  );
+  bottomExt.visible = false;
+  root.add(bottomExt);
+
   root.traverse((c) => {
     c.frustumCulled = false;
   });
 
-  return { root, topPlate, spine, viewDir };
+  return { root, topPlate, spine, viewDir, topExt, bottomExt };
 }
 
 /** 起终点标记：球体（半径与不透明度由调用方给，起点大而亮、终点小而暗），位置由调用方设。 */

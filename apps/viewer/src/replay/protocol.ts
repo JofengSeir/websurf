@@ -4,7 +4,7 @@
  * `apps/viewer/src/replay/importer.ts` 的 ReplayImporter。
  */
 
-import type { ReplayHeaderMeta, RuleConfig } from './types.js';
+import type { DuckProfile, ReplayHeaderMeta, RuleConfig } from './types.js';
 
 /** Clip 的可转移形态，供 postMessage 传输（定型数组的 buffer 另走 transfer 列表，零拷贝）：
  *  与 `apps/viewer/src/replay/types.ts` 的 `Clip` 重合的 12 个字段同名同型；`Clip.id` 与 `Clip.rule`
@@ -24,8 +24,12 @@ export interface ClipPayload {
   buttons: Int32Array | null;
   /** 逐帧蹲伏标志；Worker 侧由 Clip.ducked 透传。 */
   ducked: Uint8Array | null;
+  /** 逐帧接地标志；Worker 侧由 Clip.onGround 透传。 */
+  onGround: Uint8Array | null;
   /** 逐帧眼高（HU）；Worker 侧由 Clip.eyeHeight 透传。 */
   eyeHeight: Float32Array | null;
+  /** 引擎蹲伏标定档；Worker 侧由 Clip.duckProfile 透传。 */
+  duckProfile: DuckProfile | null;
   /** Shavit .replay 头部元信息；Worker 侧由 Clip.meta 透传（声明允许 null）。 */
   meta: ReplayHeaderMeta | null;
 }

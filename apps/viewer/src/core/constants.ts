@@ -41,8 +41,14 @@ export const DUCK_LERP_TIME = 0.2;
 export const HULL_HALF_WIDTH = 16;
 /** 站立碰撞箱高度（HU）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_STAND_HEIGHT` 一致。 */
 export const HULL_STAND_HEIGHT = 72;
-/** 蹲姿碰撞箱高度（HU）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_DUCK_HEIGHT` 一致。 */
+/** 蹲姿碰撞箱高度（HU，CS:GO 口径）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_DUCK_HEIGHT` 一致。 */
 export const HULL_DUCK_HEIGHT = 54;
+/** CS:S 站立眼高（HU，相对脚底）。 */
+export const CSS_EYE_STAND = 64;
+/** CS:S 蹲姿眼高（HU，相对脚底）。 */
+export const CSS_EYE_DUCK = 47;
+/** CS:S 蹲姿碰撞箱高度（HU）。 */
+export const CSS_HULL_DUCK_HEIGHT = 55;
 
 /** 垂直视野角（度）：`ViewerScene` 构造 `THREE.PerspectiveCamera` 时传入（与 game 默认一致）。 */
 export const FOV = 73.6;

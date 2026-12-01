@@ -3498,11 +3498,12 @@ test('viewer duck: .rec 按键与竖直速度异常追踪空中收脚/贴坡保�
   assert.equal(res.ducked[4], 1, '松键未放脚保持 ducked=1');
   assert.equal(res.ducked[5], 1, '贴坡未放脚继续保持 ducked=1');
   assert.equal(res.ducked[6], 0, '放脚 -8.5 HU 后恢复站立');
-  assert.ok(Math.abs(res.eyeHeight[3] - 46.04) < 1e-3);
-  assert.ok(Math.abs(res.eyeHeight[6] - 64.09) < 1e-3);
+  assert.equal(res.profile.duckHeight, 55, '实测 +8.5 HU 跃变应自动标定为 CS:S 档');
+  assert.ok(Math.abs(res.eyeHeight[3] - 47) < 1e-3);
+  assert.ok(Math.abs(res.eyeHeight[6] - 64) < 1e-3);
 });
 
-test('viewer duck: 本地真实 .replay 与 .rec 夹具校验（缺夹具时跳过）', () => {
+test('viewer duck: 本地真实 .replay 与 .rec 夹具校验（自动标定 CS:S 档，缺夹具时跳过）', () => {
   const replayPath = path.join(root, 'test', 'replay', 'surf_null_4.replay');
   if (existsSync(replayPath)) {
     const buf = readFileSync(replayPath);
@@ -3513,7 +3514,10 @@ test('viewer duck: 本地真实 .replay 与 .rec 夹具校验（缺夹具时跳�
       axesMode: 'shavit',
       yawMode: 'shavit',
     });
-    assert.ok(clip.ducked && clip.eyeHeight);
+    assert.ok(clip.ducked && clip.onGround && clip.eyeHeight && clip.duckProfile);
+    assert.equal(clip.duckProfile.duckHeight, 55);
+    assert.ok(Math.abs(clip.duckProfile.airBottomLift - 8.5) < 0.25, `airBottomLift=${clip.duckProfile.airBottomLift}`);
+    assert.ok(Math.abs(clip.duckProfile.airTopDrop - 8.5) < 0.25, `airTopDrop=${clip.duckProfile.airTopDrop}`);
     let minEye = Infinity;
     let maxEye = -Infinity;
     let flButNoBtn = 0;
@@ -3525,8 +3529,8 @@ test('viewer duck: 本地真实 .replay 与 .rec 夹具校验（缺夹具时跳�
       if (clip.eyeHeight[i] > maxEye) maxEye = clip.eyeHeight[i];
     }
     assert.ok(flButNoBtn > 0, '夹具应包含松键后仍处于 FL_DUCKING 的帧');
-    assert.ok(Math.abs(minEye - 46.04) < 1e-3, `minEye=${minEye}`);
-    assert.ok(Math.abs(maxEye - 64.09) < 1e-3, `maxEye=${maxEye}`);
+    assert.ok(Math.abs(minEye - 47) < 1e-3, `minEye=${minEye}`);
+    assert.ok(Math.abs(maxEye - 64) < 1e-3, `maxEye=${maxEye}`);
   }
 
   const recPath = path.join(root, 'test', 'replay', 'replay_css_4060_0_712551_1791246599.rec');
@@ -3539,16 +3543,48 @@ test('viewer duck: 本地真实 .replay 与 .rec 夹具校验（缺夹具时跳�
       axesMode: 'shavit',
       yawMode: 'shavit',
     });
-    assert.ok(clip.ducked && clip.eyeHeight);
+    assert.ok(clip.ducked && clip.onGround && clip.eyeHeight && clip.duckProfile);
+    assert.equal(clip.duckProfile.duckHeight, 55);
+    assert.ok(Math.abs(clip.duckProfile.airBottomLift - 8.5) < 0.25, `airBottomLift=${clip.duckProfile.airBottomLift}`);
+    assert.ok(Math.abs(clip.duckProfile.airTopDrop - 8.5) < 0.25, `airTopDrop=${clip.duckProfile.airTopDrop}`);
     assert.equal(clip.ducked[447], 1, '.rec 第 447 帧空中收脚应为 ducked=1');
-    assert.ok(Math.abs(clip.eyeHeight[447] - 46.04) < 1e-3);
+    assert.ok(Math.abs(clip.eyeHeight[447] - 47) < 1e-3);
     assert.equal(clip.ducked[500], 1, '.rec 第 500 帧松键贴坡仍保持 ducked=1');
     assert.equal(clip.ducked[809], 0, '.rec 第 809 帧放脚后应恢复 ducked=0');
-    assert.ok(Math.abs(clip.eyeHeight[809] - 64.09) < 1e-3);
+    assert.ok(Math.abs(clip.eyeHeight[809] - 64) < 1e-3);
   }
 });
 
-test('viewer sampling: sampleClip 正确插值 eyeHeight、离散读取 ducked 并支持 null 回退', () => {
+test('viewer duck: 合成 CS:GO 对称蹲 (+9 HU) 与纯收脚 (+18 HU) 标定分流', () => {
+  const { computeDuckTrack, FL_DUCKING } = duckMod;
+  const mkAirClip = (lift) => {
+    const n = 6;
+    const t = new Float64Array(n);
+    const pos = new Float32Array(n * 3);
+    const flags = new Int32Array(n);
+    for (let i = 0; i < n; i++) {
+      t[i] = i * 0.015625;
+      let y = 100 - i * 4;
+      if (i >= 3) {
+        flags[i] = FL_DUCKING;
+        y += lift;
+      }
+      pos[i * 3 + 1] = y;
+    }
+    return computeDuckTrack({ count: n, t, pos, vel: null, buttons: null, flags });
+  };
+  const sym = mkAirClip(9);
+  assert.equal(sym.profile.duckHeight, 54);
+  assert.ok(Math.abs(sym.profile.airBottomLift - 9) < 1e-3);
+  assert.ok(Math.abs(sym.profile.airTopDrop - 9) < 1e-3);
+
+  const fullTuck = mkAirClip(18);
+  assert.equal(fullTuck.profile.duckHeight, 54);
+  assert.ok(Math.abs(fullTuck.profile.airBottomLift - 18) < 1e-3);
+  assert.ok(Math.abs(fullTuck.profile.airTopDrop) < 1e-3);
+});
+
+test('viewer sampling: sampleClip 正确插值 eyeHeight、计算站立身高延伸轴并保持之和=72', () => {
   const { sampleClip } = samplingMod;
   const clip = {
     id: 'c1',
@@ -3565,24 +3601,40 @@ test('viewer sampling: sampleClip 正确插值 eyeHeight、离散读取 ducked �
     rule: { version: 2, name: 'default', axesMode: 'shavit', yawMode: 'shavit' },
     buttons: null,
     ducked: new Uint8Array([1, 0]),
+    onGround: new Uint8Array([0, 1]),
     eyeHeight: new Float32Array([46.04, 64.09]),
+    duckProfile: { standHeight: 72, duckHeight: 54, eyeStand: 64.09, eyeDuck: 46.04, airBottomLift: 18, airTopDrop: 0 },
     meta: null,
   };
   const mid = sampleClip(clip, 0.5);
   assert.ok(mid);
   assert.ok(Math.abs(mid.eyeHeight - 55.065) < 1e-3);
   assert.equal(mid.ducked, true);
+  assert.equal(mid.hullHeight, 54);
+  assert.equal(mid.standTopExt, 0);
+  assert.equal(mid.standBottomExt, 18);
+  assert.equal(mid.standBottomExt + mid.hullHeight + mid.standTopExt, 72);
 
-  const fallback = sampleClip({ ...clip, ducked: null, eyeHeight: null }, 0.5);
+  // 地面蹲：全部 18 HU 差值都在顶面
+  const gndClip = { ...clip, onGround: new Uint8Array([1, 1]) };
+  const gnd = sampleClip(gndClip, 0);
+  assert.ok(gnd);
+  assert.equal(gnd.standTopExt, 18);
+  assert.equal(gnd.standBottomExt, 0);
+  assert.equal(gnd.standBottomExt + gnd.hullHeight + gnd.standTopExt, 72);
+
+  const fallback = sampleClip({ ...clip, ducked: null, onGround: null, eyeHeight: null, duckProfile: null }, 0.5);
   assert.ok(fallback);
   assert.ok(Math.abs(fallback.eyeHeight - 64.09) < 1e-3);
   assert.equal(fallback.ducked, false);
+  assert.equal(fallback.hullHeight, 72);
+  assert.equal(fallback.standTopExt, 0);
+  assert.equal(fallback.standBottomExt, 0);
 });
 
-test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋转、蹲姿切 54 HU', () => {
+test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋转、蹲姿红线延伸站立身高', () => {
   const { buildGhost, ReplayVisuals } = visualsMod;
   const rig = buildGhost(0xe6c35c);
-  // 校验底面/顶面方框外缘均为 [-16, +16]
   let lineLoops = 0;
   rig.root.traverse((obj) => {
     if (obj instanceof THREE.LineLoop) {
@@ -3603,7 +3655,6 @@ test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋�
   });
   assert.equal(lineLoops, 2, '应包含底面与顶面两个方形轮廓');
 
-  // 通过 ReplayVisuals.update 验证站立与蹲伏位姿更新
   const added = [];
   const fakeScene = { add: (o) => added.push(o), remove: () => {} };
   const vis = new ReplayVisuals(fakeScene);
@@ -3622,15 +3673,23 @@ test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋�
     rule: { version: 2, name: 'default', axesMode: 'shavit', yawMode: 'shavit' },
     buttons: null,
     ducked: new Uint8Array([0]),
+    onGround: new Uint8Array([1]),
     eyeHeight: new Float32Array([64.09]),
+    duckProfile: null,
     meta: null,
   };
   const track = { id: 'track-1', name: 't1', clip, color: 0xe6c35c, visible: true, offset: 0 };
   vis.setTracks([track]);
   const ghostRoot = added[2];
-  // 站立样本（third 人称以便展示幽灵）
+  const topPlate = ghostRoot.children[1];
+  const spine = ghostRoot.children[2];
+  const viewDir = ghostRoot.children[3];
+  const topExt = ghostRoot.children[4];
+  const bottomExt = ghostRoot.children[5];
+
+  // 1. 站立：上下红线均隐藏
   vis.update(
-    [{ track, sample: { pos: [100, 200, 300], ang: [90, -15, 10], vel: null, index: 0, eyeHeight: 64.09, ducked: false } }],
+    [{ track, sample: { pos: [100, 200, 300], ang: [90, -15, 10], vel: null, index: 0, eyeHeight: 64.09, ducked: false, hullHeight: 72, standTopExt: 0, standBottomExt: 0 } }],
     'third',
     null,
   );
@@ -3638,22 +3697,48 @@ test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋�
   assert.equal(ghostRoot.rotation.x, 0);
   assert.equal(ghostRoot.rotation.y, 0);
   assert.equal(ghostRoot.rotation.z, 0);
-  const topPlate = ghostRoot.children[1];
-  const spine = ghostRoot.children[2];
-  const viewDir = ghostRoot.children[3];
   assert.equal(topPlate.position.y, 72);
   assert.equal(spine.scale.y, 72);
+  assert.equal(topExt.visible, false);
+  assert.equal(bottomExt.visible, false);
   assert.ok(Math.abs(viewDir.position.y - 64.09) < 1e-3);
   assert.ok(Math.abs(viewDir.rotation.y - (90 * Math.PI) / 180) < 1e-5);
   assert.ok(Math.abs(viewDir.rotation.x - (-15 * Math.PI) / 180) < 1e-5);
 
-  // 蹲伏样本
+  // 2. 地面蹲（54 HU + 上方 18 HU 红线，下方隐藏）
   vis.update(
-    [{ track, sample: { pos: [100, 200, 300], ang: [45, 20, 0], vel: null, index: 0, eyeHeight: 46.04, ducked: true } }],
+    [{ track, sample: { pos: [100, 200, 300], ang: [45, 20, 0], vel: null, index: 0, eyeHeight: 46.04, ducked: true, hullHeight: 54, standTopExt: 18, standBottomExt: 0 } }],
     'third',
     null,
   );
   assert.equal(topPlate.position.y, 54);
   assert.equal(spine.scale.y, 54);
-  assert.ok(Math.abs(viewDir.position.y - 46.04) < 1e-3);
+  assert.equal(topExt.visible, true);
+  assert.equal(topExt.position.y, 54);
+  assert.equal(topExt.scale.y, 18);
+  assert.equal(bottomExt.visible, false);
+
+  // 3. CS:S 空中蹲（55 HU + 上 8.5 + 下 8.5 红线）
+  vis.update(
+    [{ track, sample: { pos: [100, 200, 300], ang: [45, 20, 0], vel: null, index: 0, eyeHeight: 47, ducked: true, hullHeight: 55, standTopExt: 8.5, standBottomExt: 8.5 } }],
+    'third',
+    null,
+  );
+  assert.equal(topPlate.position.y, 55);
+  assert.equal(spine.scale.y, 55);
+  assert.equal(topExt.visible, true);
+  assert.equal(topExt.position.y, 55);
+  assert.equal(topExt.scale.y, 8.5);
+  assert.equal(bottomExt.visible, true);
+  assert.equal(bottomExt.scale.y, 8.5);
+
+  // 4. CS:GO 头不动纯收脚（54 HU + 上隐藏 + 下 18 HU 红线）
+  vis.update(
+    [{ track, sample: { pos: [100, 200, 300], ang: [45, 20, 0], vel: null, index: 0, eyeHeight: 46.04, ducked: true, hullHeight: 54, standTopExt: 0, standBottomExt: 18 } }],
+    'third',
+    null,
+  );
+  assert.equal(topExt.visible, false);
+  assert.equal(bottomExt.visible, true);
+  assert.equal(bottomExt.scale.y, 18);
 });
