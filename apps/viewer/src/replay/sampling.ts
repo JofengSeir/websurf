@@ -6,6 +6,7 @@
  * 本身已 import tracks.ts，采样函数若放进其一，另一方就得反向 import。
  */
 
+import { EYE_STAND } from '../core/constants.js';
 import type { Clip, Sample } from './types.js';
 
 /** 角度插值：按 360 取模走最短弧（`(b − a + 540) % 360 − 180`），再按 t 取份额；yaw 与 roll 用
@@ -80,7 +81,9 @@ export function sampleClip(clip: Clip, t: number): Sample | null {
       lerp(v[i * 3 + 2], v[j * 3 + 2], a),
     ];
   }
-  return { pos, ang, vel, index: i };
+  const eyeHeight = clip.eyeHeight ? lerp(clip.eyeHeight[i], clip.eyeHeight[j], a) : EYE_STAND;
+  const ducked = clip.ducked ? clip.ducked[i] !== 0 : false;
+  return { pos, ang, vel, index: i, eyeHeight, ducked };
 }
 
 /** 水平速度（HU/s）：Y-up 下取 vel 的 X、Z 分量求模；vel 为 null 时返回 null。 */

@@ -19,7 +19,13 @@
  */
 
 import * as THREE from 'three';
-import { DEG2RAD } from '../core/constants.js';
+import {
+  DEG2RAD,
+  EYE_STAND,
+  HULL_DUCK_HEIGHT,
+  HULL_HALF_WIDTH,
+  HULL_STAND_HEIGHT,
+} from '../core/constants.js';
 import type { ViewerScene } from '../core/scene.js';
 import type { Clip, Track, TrackSample } from './types.js';
 import type { PlayMode } from './player.js';
@@ -27,12 +33,20 @@ import type { PlayMode } from './player.js';
 /** 轨迹线抽稀上限（点数）：`stride = max(1, ceil(clip.count / 本值))`，采样点数 = `floor((clip.count − 1) / stride) + 1`，恒不超过本值。 */
 const MAX_TRAIL_POINTS = 40000;
 
+/** 极简起源 AABB 碰撞箱幽灵：世界轴对齐的底/顶面方形轮廓 + 单根中心高度竖线 + 眼高视线箭头。 */
+export interface GhostRig {
+  root: THREE.Group;
+  topPlate: THREE.Group;
+  spine: THREE.Line;
+  viewDir: THREE.Group;
+}
+
 interface TrackObjects {
   trackId: string;
   trail: THREE.Line;
   /** 每帧一个方点的 tick 数据点（`Clip.count` 个点，不抽稀）。 */
   tickNodes: THREE.Points;
-  ghost: THREE.Group;
+  ghost: GhostRig;
   startMark: THREE.Mesh;
   endMark: THREE.Mesh;
 }
@@ -82,7 +96,7 @@ export class ReplayVisuals {
     for (const o of this.objects) {
       o.trail.visible = false;
       o.tickNodes.visible = false;
-      o.ghost.visible = false;
+      o.ghost.root.visible = false;
       o.startMark.visible = false;
       o.endMark.visible = false;
     }
@@ -94,16 +108,16 @@ export class ReplayVisuals {
     for (const track of tracks) {
       const objs = buildTrackObjects(track);
       if (!objs) continue;
-      for (const o of [objs.trail, objs.tickNodes, objs.ghost, objs.startMark, objs.endMark]) this.scene.add(o);
+      for (const o of [objs.trail, objs.tickNodes, objs.ghost.root, objs.startMark, objs.endMark]) this.scene.add(o);
       this.objects.push(objs);
     }
     if (!this.active) this.hideAll();
   }
 
   /**
-   * 每帧更新：先用采样数组与 `Track.visible` 定各对象显隐，再给幽灵写位姿。
+   * 每帧更新：先用采样数组与 `Track.visible` 定各对象显隐，再更新幽灵位姿、蹲/站包络高度与眼高视线。
    * 采样表里找不到该轨道时按可见处理（对象与轨道集不同步的过渡帧）；没有采样则不写位姿、隐藏幽灵。
-   * 幽灵旋转用 `'YXZ'` 序（与第一人称相机一致），三轴角度都乘 `DEG2RAD`。
+   * Source 玩家碰撞箱是世界轴对齐 AABB，故 `ghost.root` 只写位置不旋转，只有眼高处的 `viewDir` 按 `'YXZ'` 旋转。
    */
   update(samples: readonly TrackSample[], mode: PlayMode, followId: string | null): void {
     if (!this.active) {
@@ -124,15 +138,19 @@ export class ReplayVisuals {
       const hideGhost = !this.showGhost || !visible || (mode === 'first' && o.trackId === followId);
       const sample = entry?.sample ?? null;
       if (!sample || hideGhost) {
-        o.ghost.visible = false;
+        o.ghost.root.visible = false;
         continue;
       }
-      o.ghost.visible = true;
-      o.ghost.position.set(sample.pos[0], sample.pos[1], sample.pos[2]);
-      o.ghost.rotation.set(
+      o.ghost.root.visible = true;
+      o.ghost.root.position.set(sample.pos[0], sample.pos[1], sample.pos[2]);
+      const hullH = sample.ducked ? HULL_DUCK_HEIGHT : HULL_STAND_HEIGHT;
+      o.ghost.topPlate.position.y = hullH;
+      o.ghost.spine.scale.y = hullH;
+      o.ghost.viewDir.position.y = sample.eyeHeight;
+      o.ghost.viewDir.rotation.set(
         sample.ang[1] * DEG2RAD,
         sample.ang[0] * DEG2RAD,
-        sample.ang[2] * DEG2RAD,
+        0,
         'YXZ',
       );
     }
@@ -161,7 +179,7 @@ export class ReplayVisuals {
   /** 移除并释放全部已建对象，随后清空对象表。 */
   clear(): void {
     for (const o of this.objects) {
-      for (const obj of [o.trail, o.tickNodes, o.ghost, o.startMark, o.endMark]) {
+      for (const obj of [o.trail, o.tickNodes, o.ghost.root, o.startMark, o.endMark]) {
         this.scene.remove(obj);
         disposeTree(obj);
       }
@@ -247,27 +265,87 @@ function buildTickNodes(clip: Clip, color: number): THREE.Points {
   pts.frustumCulled = false;
   return pts;
 }
-/** 幽灵实体：胶囊体近似玩家碰撞箱（半径 16、圆柱长 40 ⇒ 总高 72，与 `src/phys/player.rs` 的 `DEFAULT_HULL_HALF_WIDTH` / `DEFAULT_HULL_STAND_HEIGHT` 同尺），加一个朝向指示锥。 */
-function buildGhost(color: number): THREE.Group {
+/** 极简起源玩家 AABB 碰撞轮廓板：32×32 HU 线框 + 淡淡半透明填充面（`yOffset` 用于防贴地/贴顶 Z-fighting）。 */
+function buildHullPlate(color: number, yOffset: number): THREE.Group {
   const g = new THREE.Group();
+  const hw = HULL_HALF_WIDTH;
 
-  const body = new THREE.Mesh(
-    new THREE.CapsuleGeometry(16, 40, 6, 12),
-    new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.35 }),
+  const outlineGeo = new THREE.BufferGeometry();
+  outlineGeo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(
+      [
+        -hw, yOffset, -hw,
+        hw, yOffset, -hw,
+        hw, yOffset, hw,
+        -hw, yOffset, hw,
+      ],
+      3,
+    ),
   );
-  body.position.y = 36;
-  g.add(body);
+  const outlineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
+  g.add(new THREE.LineLoop(outlineGeo, outlineMat));
 
-  const nose = new THREE.Mesh(
-    new THREE.ConeGeometry(9, 26, 12),
-    new THREE.MeshBasicMaterial({ color }),
-  );
-  // 锥体默认沿 +Y，转到 -Z（viewer 的前方）
-  nose.rotation.x = -Math.PI / 2;
-  nose.position.set(0, 56, -22);
-  g.add(nose);
+  const fillGeo = new THREE.PlaneGeometry(hw * 2, hw * 2);
+  const fillMat = new THREE.MeshBasicMaterial({
+    color,
+    transparent: true,
+    opacity: 0.14,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const fill = new THREE.Mesh(fillGeo, fillMat);
+  fill.rotation.x = -Math.PI / 2;
+  fill.position.y = yOffset * 0.6;
+  g.add(fill);
 
   return g;
+}
+
+/**
+ * 幽灵实体：极简世界轴对齐 Source AABB 碰撞轮廓（与 `src/phys/player.rs` 同尺：32×32 HU 占地与头顶面积，
+ * 站立 72 HU / 蹲伏 54 HU）——底面方框 + 顶面方框 + 单根中心高度竖线 + 眼高视线箭头。
+ */
+export function buildGhost(color: number): GhostRig {
+  const root = new THREE.Group();
+
+  const bottomPlate = buildHullPlate(color, 0.08);
+  root.add(bottomPlate);
+
+  const topPlate = buildHullPlate(color, -0.08);
+  topPlate.position.y = HULL_STAND_HEIGHT;
+  root.add(topPlate);
+
+  const spineGeo = new THREE.BufferGeometry();
+  spineGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 1, 0], 3));
+  const spineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 });
+  const spine = new THREE.Line(spineGeo, spineMat);
+  spine.scale.y = HULL_STAND_HEIGHT;
+  root.add(spine);
+
+  const viewDir = new THREE.Group();
+  viewDir.position.y = EYE_STAND;
+  const dirGeo = new THREE.BufferGeometry();
+  dirGeo.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute(
+      [
+        0, 0, 0, 0, 0, -24,
+        0, 0, -24, -4, 0, -19,
+        0, 0, -24, 4, 0, -19,
+      ],
+      3,
+    ),
+  );
+  const dirMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
+  viewDir.add(new THREE.LineSegments(dirGeo, dirMat));
+  root.add(viewDir);
+
+  root.traverse((c) => {
+    c.frustumCulled = false;
+  });
+
+  return { root, topPlate, spine, viewDir };
 }
 
 /** 起终点标记：球体（半径与不透明度由调用方给，起点大而亮、终点小而暗），位置由调用方设。 */

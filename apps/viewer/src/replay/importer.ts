@@ -272,6 +272,8 @@ function payloadToClip(p: ClipPayload, rule: RuleConfig): Clip {
     resolvedPath: p.resolvedPath,
     rule,
     buttons: p.buttons,
+    ducked: p.ducked,
+    eyeHeight: p.eyeHeight,
     meta: p.meta,
   };
 }

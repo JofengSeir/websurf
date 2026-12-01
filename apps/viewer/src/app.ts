@@ -1175,7 +1175,7 @@ function frame(now: number): void {
       sample.ang[1] * DEG2RAD,
       sample.ang[2] * DEG2RAD,
     );
-    fly.applyToWithRoll(scene.camera);
+    fly.applyToWithRoll(scene.camera, sample.eyeHeight);
   } else {
     fly.roll = 0; // 退出回放：清掉 roll 残留，避免自由飞行相机倾斜
     fly.drivesCamera = true;

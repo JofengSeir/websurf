@@ -21,6 +21,7 @@
  */
 
 import { applyClipTransform } from './build.js';
+import { computeDuckTrack } from './duck.js';
 import { clampPitch, wrapDeg } from './helpers.js';
 import type { Clip, ReplayHeaderMeta, RuleConfig } from './types.js';
 
@@ -318,6 +319,15 @@ export function clipFromGokzRec(
     max[0] = max[1] = max[2] = 0;
   }
 
+  const { ducked, eyeHeight } = computeDuckTrack({
+    count: n,
+    t,
+    pos,
+    vel,
+    buttons,
+    flags: null,
+  });
+
   const clip: Clip = {
     id: `clip-${Date.now().toString(36)}`,
     name,
@@ -332,6 +342,8 @@ export function clipFromGokzRec(
     resolvedPath: '.rec',
     rule,
     buttons,
+    ducked,
+    eyeHeight,
     meta: parsed.meta,
   };
   applyClipTransform(clip, rule.transform);

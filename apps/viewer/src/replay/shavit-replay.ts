@@ -60,6 +60,7 @@
  */
 
 import { applyClipTransform } from './build.js';
+import { computeDuckTrack } from './duck.js';
 import { clampPitch, wrapDeg } from './helpers.js';
 import type { Clip, ReplayHeaderMeta, RuleConfig } from './types.js';
 
@@ -258,6 +259,8 @@ export interface ShavitParseResult {
   buttons: Int32Array;
   /** 逐帧实体 flags（帧内 +24 的 u32；cells < 8 的版本恒 0）。存入 Int32Array 以保位型。 */
   flags: Int32Array;
+  /** 帧内是否实际包含 flags 字段（FINAL cells >= 8 为 true，V2 / FINAL v1 为 false）。 */
+  hasFlags: boolean;
   /** 非致命问题的文本：tickrate 估算、帧区之后多余的字节、数值非有限的帧计数。 */
   warnings: string[];
   /** 帧区起始字节偏移（诊断用：frameStart + count × cells × 4 与文件长度闭合）。 */
@@ -406,7 +409,7 @@ export function parseShavitReplay(
   const decoded = decodeFrames(dv, frameStart, totalFrames, cellBytes, cells, tickrate, warnings, mapping);
   const t = buildTimeArray(totalFrames, preFrames, tickrate);
 
-  return { header, count: totalFrames, t, ...decoded, warnings, frameStart };
+  return { header, count: totalFrames, t, ...decoded, hasFlags: cells >= 8, warnings, frameStart };
 }
 
 /** V2：头行数字即帧数，二进制头整段缺席（version 记 0，其余头字段取 0/null）+ 定长 6-cell 帧数组。 */
@@ -461,7 +464,7 @@ function parseV2(
   });
   const t = buildTimeArray(frameCount, 0, tickrate);
 
-  return { header, count: frameCount, t, ...decoded, warnings, frameStart };
+  return { header, count: frameCount, t, ...decoded, hasFlags: false, warnings, frameStart };
 }
 
 /** 时间轴数组：t(i) = (i − preFrames) / tickrate（秒）。V2 路径传 preFrames = 0。 */
@@ -596,6 +599,15 @@ export function clipFromShavitReplay(
     max[0] = max[1] = max[2] = 0;
   }
 
+  const { ducked, eyeHeight } = computeDuckTrack({
+    count: n,
+    t,
+    pos,
+    vel,
+    buttons,
+    flags: parsed.hasFlags ? parsed.flags : null,
+  });
+
   const clip: Clip = {
     id: `clip-${Date.now().toString(36)}`,
     name,
@@ -610,6 +622,8 @@ export function clipFromShavitReplay(
     resolvedPath: '.replay',
     rule,
     buttons,
+    ducked,
+    eyeHeight,
     meta: parsed.header,
   };
   applyClipTransform(clip, rule.transform);

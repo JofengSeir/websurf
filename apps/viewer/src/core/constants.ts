@@ -33,6 +33,17 @@ export const DEG2RAD = Math.PI / 180;
  */
 export { EYE_STAND } from '../../../../src/ts-shared/phys/constants.js';
 
+/** 蹲姿眼高（HU，相对脚底）。与 `src/phys/player.rs` 的 `EYE_DUCK` 一致。 */
+export const EYE_DUCK = 46.04;
+/** 地面站/蹲视角过渡时长（秒）。与 `src/phys/player.rs` 的 `DUCK_LERP_TIME` 一致。 */
+export const DUCK_LERP_TIME = 0.2;
+/** 玩家碰撞箱半宽（HU，X/Z 共用，总占宽 32×32）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_HALF_WIDTH` 一致。 */
+export const HULL_HALF_WIDTH = 16;
+/** 站立碰撞箱高度（HU）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_STAND_HEIGHT` 一致。 */
+export const HULL_STAND_HEIGHT = 72;
+/** 蹲姿碰撞箱高度（HU）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_DUCK_HEIGHT` 一致。 */
+export const HULL_DUCK_HEIGHT = 54;
+
 /** 垂直视野角（度）：`ViewerScene` 构造 `THREE.PerspectiveCamera` 时传入（与 game 默认一致）。 */
 export const FOV = 73.6;
 /** 相机初始 near / far（HU）：构造时传入，地图挂载后由 `ViewerScene.fitCamera` 重设。 */

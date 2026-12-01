@@ -174,7 +174,6 @@ const NUMERIC_RENAME_ALLOW = new Set([
   'src/renderer-shared/environment/post-fx.ts',
   'src/renderer-shared/environment/scene-environment.ts',
   'src/renderer-shared/camera/near-plane.ts',
-  'src/ts-shared/entity/entity-system.ts',
   'src/ts-shared/entity/classes/triggers.ts',
   // 仅 debug/game app.js 对比里出现数字重命名的模块
   'src/renderer-shared/render/create-renderer.ts',

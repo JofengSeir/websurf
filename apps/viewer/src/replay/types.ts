@@ -134,6 +134,10 @@ export interface Clip {
    * Shavit .replay 与 KSF .rec 原生路径都填充。
    */
   buttons: Int32Array | null;
+  /** 逐帧蹲伏标志（1 = 蹲，0 = 站）；无数据时为 null。 */
+  ducked: Uint8Array | null;
+  /** 逐帧眼高（HU，相对脚底）；无数据时为 null。 */
+  eyeHeight: Float32Array | null;
   /** 记录头部元信息（Shavit .replay 或 KSF .rec，按 `format` 区分）。 */
   meta: ReplayHeaderMeta | null;
 }
@@ -145,6 +149,10 @@ export interface Sample {
   vel: [number, number, number] | null;
   /** 当前落在第几帧（插值左端）。 */
   index: number;
+  /** 当前眼高（HU，相对脚底；已按插值系数线性插值，无数据时取 `EYE_STAND`）。 */
+  eyeHeight: number;
+  /** 当前是否处于蹲伏态。 */
+  ducked: boolean;
 }
 
 // ── 多轨迹：同时加载多条做对比 ───────────────────────────────────────

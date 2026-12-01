@@ -22,6 +22,10 @@ export interface ClipPayload {
   resolvedPath: string;
   /** 逐帧按键位掩码；Worker 侧由 Clip.buttons 透传（声明允许 null）。 */
   buttons: Int32Array | null;
+  /** 逐帧蹲伏标志；Worker 侧由 Clip.ducked 透传。 */
+  ducked: Uint8Array | null;
+  /** 逐帧眼高（HU）；Worker 侧由 Clip.eyeHeight 透传。 */
+  eyeHeight: Float32Array | null;
   /** Shavit .replay 头部元信息；Worker 侧由 Clip.meta 透传（声明允许 null）。 */
   meta: ReplayHeaderMeta | null;
 }

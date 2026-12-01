@@ -55,6 +55,10 @@ export interface PlayerSample {
   team: number | null;
   /** 生命状态（0 = 存活 / 2 = 已死，Source `LifeState_t` 口径）；未发送时为 null。 */
   lifeState: number | null;
+  /** 实体标志位（`m_fFlags`，含 `FL_ONGROUND=1` / `FL_DUCKING=2`）；未发送时为 null。 */
+  flags: number | null;
+  /** 视角高度偏移（`m_vecViewOffset[2]`）；未发送时为 null。 */
+  viewOffsetZ: number | null;
 }
 
 /** 一名玩家（一个实体号）的完整轨迹。 */
@@ -1020,6 +1024,8 @@ export function samplePlayers(
       const v = props.get(k);
       return typeof v === 'number' ? v : null;
     };
+    const rawFlags = effectiveProp(ctx, classId, props, 'm_fFlags');
+    const rawViewZ = effectiveProp(ctx, classId, props, 'm_vecViewOffset[2]');
     track.samples.push({
       tick,
       pos: [origin[0], origin[1], origin[2]],
@@ -1028,6 +1034,8 @@ export function samplePlayers(
       health: num('m_iHealth'),
       team: num('m_iTeamNum'),
       lifeState: num('m_lifeState'),
+      flags: typeof rawFlags === 'number' && Number.isFinite(rawFlags) ? (rawFlags | 0) : null,
+      viewOffsetZ: typeof rawViewZ === 'number' && Number.isFinite(rawViewZ) ? rawViewZ : null,
     });
   }
 }

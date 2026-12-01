@@ -14,7 +14,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -3388,4 +3388,272 @@ test('render-context: 预测预算 6 个新字段默认 false/0，镜像仍只�
     if (savedForce === undefined) delete globalThis.__vbspWaterForcePass;
     else globalThis.__vbspWaterForcePass = savedForce;
   }
+});
+
+// ── viewer 回放蹲伏视角与极简 Source AABB 幽灵（Step 5）─────────────────────────
+const duckMod = await loadTsBundle('apps/viewer/src/replay/duck.ts', 'viewer-duck');
+const samplingMod = await loadTsBundle('apps/viewer/src/replay/sampling.ts', 'viewer-sampling');
+const shavitMod = await loadTsBundle('apps/viewer/src/replay/shavit-replay.ts', 'viewer-shavit');
+const gokzMod = await loadTsBundle('apps/viewer/src/replay/gokz-rec.ts', 'viewer-gokz');
+const visualsMod = await loadTsBundle('apps/viewer/src/replay/visuals.ts', 'viewer-visuals');
+
+test('viewer duck: flags 驱动地面 0.2s 渐变、顶板卡蹲、空中瞬切且不加 +9', () => {
+  const { computeDuckTrack, FL_ONGROUND, FL_DUCKING, IN_DUCK } = duckMod;
+  const n = 25;
+  const dt = 0.02; // 50 tick/s -> 0.2s = 10 ticks
+  const t = new Float64Array(n);
+  const pos = new Float32Array(n * 3);
+  const flags = new Int32Array(n);
+  const buttons = new Int32Array(n);
+  for (let i = 0; i < n; i++) {
+    t[i] = i * dt;
+    if (i < 12) {
+      // 地面：前 2 帧站立，第 2..11 帧地面蹲（含第 11 帧松键但顶板仍 FL_DUCKING=1）
+      flags[i] = FL_ONGROUND | (i >= 2 ? FL_DUCKING : 0);
+      buttons[i] = i >= 2 && i <= 9 ? IN_DUCK : 0;
+    } else if (i < 18) {
+      // 空中：立即切换，不加 +9 抬升
+      flags[i] = i < 15 ? FL_DUCKING : 0;
+      buttons[i] = i < 15 ? IN_DUCK : 0;
+    } else {
+      // 时间跳变（>0.5s）：立即对齐
+      t[i] = t[17] + 1.0 + (i - 18) * dt;
+      flags[i] = FL_ONGROUND | FL_DUCKING;
+    }
+  }
+  const res = computeDuckTrack({ count: n, t, pos, vel: null, buttons, flags });
+  assert.equal(res.ducked[1], 0);
+  assert.ok(Math.abs(res.eyeHeight[1] - 64.09) < 1e-3);
+  // 地面第 6 帧（第 2..6 帧共 5 步 = 0.1s，完成一半）与第 7 帧（0.12s = 60%）
+  assert.equal(res.ducked[6], 1);
+  assert.ok(Math.abs(res.eyeHeight[6] - 55.065) < 0.05, `got ${res.eyeHeight[6]}`);
+  assert.equal(res.ducked[7], 1);
+  assert.ok(Math.abs(res.eyeHeight[7] - 53.26) < 0.05, `got ${res.eyeHeight[7]}`);
+  // 地面第 11 帧（FL_DUCKING=1 但 IN_DUCK=0，顶板卡蹲）保持 46.04
+  assert.equal(res.ducked[11], 1);
+  assert.ok(Math.abs(res.eyeHeight[11] - 46.04) < 1e-3);
+  // 空中第 15 帧（松蹲）瞬切回 64.09，且第 12..14 帧不超过 64.09（无 +9）
+  assert.equal(res.ducked[12], 1);
+  assert.ok(Math.abs(res.eyeHeight[12] - 46.04) < 1e-3);
+  assert.equal(res.ducked[15], 0);
+  assert.ok(Math.abs(res.eyeHeight[15] - 64.09) < 1e-3);
+  // 时间跳变后立即对齐到蹲高
+  assert.equal(res.ducked[18], 1);
+  assert.ok(Math.abs(res.eyeHeight[18] - 46.04) < 1e-3);
+});
+
+test('viewer duck: viewOffsetZ 动态生效，冻结 64.0 时回退 flags', () => {
+  const { computeDuckTrack, FL_DUCKING } = duckMod;
+  const n = 4;
+  const t = new Float64Array([0, 0.015, 0.03, 0.045]);
+  const pos = new Float32Array(n * 3);
+  const flags = new Int32Array([0, FL_DUCKING, FL_DUCKING, 0]);
+  // 情况 A：POV demo 动态 viewOffsetZ（含 NaN 沿用上一有效值）
+  const dyn = new Float32Array([64, 52, Number.NaN, 47]);
+  const r1 = computeDuckTrack({ count: n, t, pos, vel: null, buttons: null, flags, viewOffsetZ: dyn });
+  assert.ok(Math.abs(r1.eyeHeight[1] - 52) < 1e-4);
+  assert.ok(Math.abs(r1.eyeHeight[2] - 52) < 1e-4);
+  assert.ok(Math.abs(r1.eyeHeight[3] - 47) < 1e-4);
+  assert.equal(r1.ducked[1], 1);
+
+  // 情况 B：SourceTV 冻结在 64.0 -> 回退到 flags
+  const frozen = new Float32Array([64, 64, 64, 64]);
+  const r2 = computeDuckTrack({ count: n, t, pos, vel: null, buttons: null, flags, viewOffsetZ: frozen });
+  assert.equal(r2.ducked[1], 1);
+  assert.ok(Math.abs(r2.eyeHeight[1] - 46.04) < 1e-3);
+});
+
+test('viewer duck: .rec 按键与竖直速度异常追踪空中收脚/贴坡保持/放脚', () => {
+  const { computeDuckTrack, IN_DUCK } = duckMod;
+  const n = 7;
+  const dt = 0.015;
+  const t = new Float64Array(n);
+  const pos = new Float32Array(n * 3);
+  const vel = new Float32Array(n * 3);
+  const buttons = new Int32Array(n);
+  // 空中连续下降（vy = -200 HU/s -> 每帧 dy = -3.0）
+  for (let i = 0; i < n; i++) {
+    t[i] = i * dt;
+    vel[i * 3 + 1] = -200;
+  }
+  pos[1] = 100;
+  pos[4] = 97;
+  // i=2：刚按 IN_DUCK，下一帧 i=3 才有 +8.5 HU 抬升（deferAirDuck=true）
+  buttons[2] = IN_DUCK;
+  pos[7] = 94;
+  // i=3：FinishDuck 抬升 +8.5（dy = -3 + 8.5 = +5.5）
+  buttons[3] = IN_DUCK;
+  pos[10] = 99.5;
+  // i=4：松开 IN_DUCK 但未放脚，仍保持 airDucked=1
+  buttons[4] = 0;
+  pos[13] = 96.5;
+  // i=5：未出现 -8.5 降落，继续保持 airDucked=1
+  pos[16] = 93.5;
+  // i=6：FinishUnDuck 放脚 -8.5（dy = -3 - 8.5 = -11.5）
+  pos[19] = 82.0;
+
+  const res = computeDuckTrack({ count: n, t, pos, vel, buttons, flags: null });
+  assert.equal(res.ducked[2], 0, '按蹲当帧若下帧才收脚，本帧延迟置位');
+  assert.equal(res.ducked[3], 1, '收脚当帧置 ducked=1');
+  assert.equal(res.ducked[4], 1, '松键未放脚保持 ducked=1');
+  assert.equal(res.ducked[5], 1, '贴坡未放脚继续保持 ducked=1');
+  assert.equal(res.ducked[6], 0, '放脚 -8.5 HU 后恢复站立');
+  assert.ok(Math.abs(res.eyeHeight[3] - 46.04) < 1e-3);
+  assert.ok(Math.abs(res.eyeHeight[6] - 64.09) < 1e-3);
+});
+
+test('viewer duck: 本地真实 .replay 与 .rec 夹具校验（缺夹具时跳过）', () => {
+  const replayPath = path.join(root, 'test', 'replay', 'surf_null_4.replay');
+  if (existsSync(replayPath)) {
+    const buf = readFileSync(replayPath);
+    const parsed = shavitMod.parseShavitReplay(buf);
+    const { clip } = shavitMod.clipFromShavitReplay('surf_null_4', parsed, {
+      version: 2,
+      name: 'default',
+      axesMode: 'shavit',
+      yawMode: 'shavit',
+    });
+    assert.ok(clip.ducked && clip.eyeHeight);
+    let minEye = Infinity;
+    let maxEye = -Infinity;
+    let flButNoBtn = 0;
+    for (let i = 0; i < clip.count; i++) {
+      const flD = (parsed.flags[i] & 2) !== 0 ? 1 : 0;
+      assert.equal(clip.ducked[i], flD, `frame ${i} ducked mismatch`);
+      if (flD === 1 && (parsed.buttons[i] & 4) === 0) flButNoBtn++;
+      if (clip.eyeHeight[i] < minEye) minEye = clip.eyeHeight[i];
+      if (clip.eyeHeight[i] > maxEye) maxEye = clip.eyeHeight[i];
+    }
+    assert.ok(flButNoBtn > 0, '夹具应包含松键后仍处于 FL_DUCKING 的帧');
+    assert.ok(Math.abs(minEye - 46.04) < 1e-3, `minEye=${minEye}`);
+    assert.ok(Math.abs(maxEye - 64.09) < 1e-3, `maxEye=${maxEye}`);
+  }
+
+  const recPath = path.join(root, 'test', 'replay', 'replay_css_4060_0_712551_1791246599.rec');
+  if (existsSync(recPath)) {
+    const buf = readFileSync(recPath);
+    const parsed = gokzMod.parseGokzRec(buf);
+    const { clip } = gokzMod.clipFromGokzRec('rec_test', parsed, {
+      version: 2,
+      name: 'default',
+      axesMode: 'shavit',
+      yawMode: 'shavit',
+    });
+    assert.ok(clip.ducked && clip.eyeHeight);
+    assert.equal(clip.ducked[447], 1, '.rec 第 447 帧空中收脚应为 ducked=1');
+    assert.ok(Math.abs(clip.eyeHeight[447] - 46.04) < 1e-3);
+    assert.equal(clip.ducked[500], 1, '.rec 第 500 帧松键贴坡仍保持 ducked=1');
+    assert.equal(clip.ducked[809], 0, '.rec 第 809 帧放脚后应恢复 ducked=0');
+    assert.ok(Math.abs(clip.eyeHeight[809] - 64.09) < 1e-3);
+  }
+});
+
+test('viewer sampling: sampleClip 正确插值 eyeHeight、离散读取 ducked 并支持 null 回退', () => {
+  const { sampleClip } = samplingMod;
+  const clip = {
+    id: 'c1',
+    name: 'c1',
+    count: 2,
+    t: new Float64Array([0, 1]),
+    pos: new Float32Array([0, 0, 0, 10, 0, 0]),
+    ang: new Float32Array([0, 0, 0, 0, 0, 0]),
+    vel: null,
+    duration: 1,
+    bbox: { min: [0, 0, 0], max: [10, 0, 0] },
+    maxSpeed: 0,
+    resolvedPath: '.replay',
+    rule: { version: 2, name: 'default', axesMode: 'shavit', yawMode: 'shavit' },
+    buttons: null,
+    ducked: new Uint8Array([1, 0]),
+    eyeHeight: new Float32Array([46.04, 64.09]),
+    meta: null,
+  };
+  const mid = sampleClip(clip, 0.5);
+  assert.ok(mid);
+  assert.ok(Math.abs(mid.eyeHeight - 55.065) < 1e-3);
+  assert.equal(mid.ducked, true);
+
+  const fallback = sampleClip({ ...clip, ducked: null, eyeHeight: null }, 0.5);
+  assert.ok(fallback);
+  assert.ok(Math.abs(fallback.eyeHeight - 64.09) < 1e-3);
+  assert.equal(fallback.ducked, false);
+});
+
+test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋转、蹲姿切 54 HU', () => {
+  const { buildGhost, ReplayVisuals } = visualsMod;
+  const rig = buildGhost(0xe6c35c);
+  // 校验底面/顶面方框外缘均为 [-16, +16]
+  let lineLoops = 0;
+  rig.root.traverse((obj) => {
+    if (obj instanceof THREE.LineLoop) {
+      lineLoops++;
+      const attr = obj.geometry.getAttribute('position');
+      let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+      for (let i = 0; i < attr.count; i++) {
+        minX = Math.min(minX, attr.getX(i));
+        maxX = Math.max(maxX, attr.getX(i));
+        minZ = Math.min(minZ, attr.getZ(i));
+        maxZ = Math.max(maxZ, attr.getZ(i));
+      }
+      assert.equal(minX, -16);
+      assert.equal(maxX, 16);
+      assert.equal(minZ, -16);
+      assert.equal(maxZ, 16);
+    }
+  });
+  assert.equal(lineLoops, 2, '应包含底面与顶面两个方形轮廓');
+
+  // 通过 ReplayVisuals.update 验证站立与蹲伏位姿更新
+  const added = [];
+  const fakeScene = { add: (o) => added.push(o), remove: () => {} };
+  const vis = new ReplayVisuals(fakeScene);
+  const clip = {
+    id: 'c2',
+    name: 'c2',
+    count: 1,
+    t: new Float64Array([0]),
+    pos: new Float32Array([100, 200, 300]),
+    ang: new Float32Array([90, -15, 10]),
+    vel: null,
+    duration: 0,
+    bbox: { min: [100, 200, 300], max: [100, 200, 300] },
+    maxSpeed: 0,
+    resolvedPath: '.replay',
+    rule: { version: 2, name: 'default', axesMode: 'shavit', yawMode: 'shavit' },
+    buttons: null,
+    ducked: new Uint8Array([0]),
+    eyeHeight: new Float32Array([64.09]),
+    meta: null,
+  };
+  const track = { id: 'track-1', name: 't1', clip, color: 0xe6c35c, visible: true, offset: 0 };
+  vis.setTracks([track]);
+  const ghostRoot = added[2];
+  // 站立样本（third 人称以便展示幽灵）
+  vis.update(
+    [{ track, sample: { pos: [100, 200, 300], ang: [90, -15, 10], vel: null, index: 0, eyeHeight: 64.09, ducked: false } }],
+    'third',
+    null,
+  );
+  assert.equal(ghostRoot.visible, true);
+  assert.equal(ghostRoot.rotation.x, 0);
+  assert.equal(ghostRoot.rotation.y, 0);
+  assert.equal(ghostRoot.rotation.z, 0);
+  const topPlate = ghostRoot.children[1];
+  const spine = ghostRoot.children[2];
+  const viewDir = ghostRoot.children[3];
+  assert.equal(topPlate.position.y, 72);
+  assert.equal(spine.scale.y, 72);
+  assert.ok(Math.abs(viewDir.position.y - 64.09) < 1e-3);
+  assert.ok(Math.abs(viewDir.rotation.y - (90 * Math.PI) / 180) < 1e-5);
+  assert.ok(Math.abs(viewDir.rotation.x - (-15 * Math.PI) / 180) < 1e-5);
+
+  // 蹲伏样本
+  vis.update(
+    [{ track, sample: { pos: [100, 200, 300], ang: [45, 20, 0], vel: null, index: 0, eyeHeight: 46.04, ducked: true } }],
+    'third',
+    null,
+  );
+  assert.equal(topPlate.position.y, 54);
+  assert.equal(spine.scale.y, 54);
+  assert.ok(Math.abs(viewDir.position.y - 46.04) < 1e-3);
 });

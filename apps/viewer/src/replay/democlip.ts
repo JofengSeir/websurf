@@ -24,6 +24,7 @@
  * 信息条对 `meta === null` 的既有行为就是**整条隐藏**（`apps/viewer/src/ui/replaymeta.ts` 的 `setTracks`）。
  */
 
+import { computeDuckTrack } from './duck.js';
 import type { Clip, RuleConfig } from './types.js';
 import { defaultRule } from './types.js';
 import type { DemoParseResult, PlayerTrack } from './demo/demo.js';
@@ -88,8 +89,25 @@ export function trackToClip(
   const min: [number, number, number] = [Infinity, Infinity, Infinity];
   const max: [number, number, number] = [-Infinity, -Infinity, -Infinity];
 
+  const flagsArr = new Int32Array(n);
+  const viewZArr = new Float32Array(n);
+  let hasFlags = false;
+  let hasViewZ = false;
+  let lastFlags = 0;
+
   for (let i = 0; i < n; i++) {
     const s = samples[i];
+    if (s.flags !== null) {
+      hasFlags = true;
+      lastFlags = s.flags;
+    }
+    flagsArr[i] = lastFlags;
+    if (s.viewOffsetZ !== null) {
+      hasViewZ = true;
+      viewZArr[i] = s.viewOffsetZ;
+    } else {
+      viewZArr[i] = Number.NaN;
+    }
     // **绝对时间轴**：帧时间 = 该帧在**整段录像**里的时刻，而不是「相对本实体首个采样」。
     // 录像是一段长会话（这份近一小时），玩家在中途才进服；若用相对时间，选中他之后
     // 进度条会被压成他那一段（owner 实测到的「点了人物整个进度条都变了」），也就看不出
@@ -171,6 +189,16 @@ export function trackToClip(
     vel[2] = vel[5];
   }
 
+  const { ducked, eyeHeight } = computeDuckTrack({
+    count: n,
+    t,
+    pos,
+    vel,
+    buttons: null,
+    flags: hasFlags ? flagsArr : null,
+    viewOffsetZ: hasViewZ ? viewZArr : null,
+  });
+
   return {
     id: `dem:${result.header.mapName}:${track.entityIndex}`,
     name: nameOf ? nameOf(track) : `${track.className} #${track.entityIndex}`,
@@ -185,6 +213,8 @@ export function trackToClip(
     resolvedPath: `${result.header.mapName}.dem`,
     rule,
     buttons: null,
+    ducked,
+    eyeHeight,
     // 见文件头注释：`.dem` 没有 Shavit 文件头，`meta` 恒 null。
     meta: null,
   };

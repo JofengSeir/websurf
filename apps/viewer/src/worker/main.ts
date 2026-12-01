@@ -97,6 +97,8 @@ async function handle(req: ParseRequest): Promise<void> {
     const transfer: Transferable[] = [clip.t.buffer, clip.pos.buffer, clip.ang.buffer];
     if (clip.vel) transfer.push(clip.vel.buffer);
     if (clip.buttons) transfer.push(clip.buttons.buffer);
+    if (clip.ducked) transfer.push(clip.ducked.buffer);
+    if (clip.eyeHeight) transfer.push(clip.eyeHeight.buffer);
     post(
       {
         id,
@@ -132,6 +134,8 @@ function clipToPayload(clip: Clip): ClipPayload {
     maxSpeed: clip.maxSpeed,
     resolvedPath: clip.resolvedPath,
     buttons: clip.buttons,
+    ducked: clip.ducked,
+    eyeHeight: clip.eyeHeight,
     meta: clip.meta,
   };
 }
