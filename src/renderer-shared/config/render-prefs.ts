@@ -199,8 +199,8 @@ export interface RenderPrefsPatch {
   debug?: Partial<RenderDebugPrefs>;
 }
 
-/** 相机 FOV 默认值（度）：三端现状一致（`apps/game/src/config.ts` 的 `hud.fov`、debug/viewer 的常量都是 73.6）。 */
-export const RENDER_DEFAULT_FOV = 73.6;
+/** 相机 FOV 默认值（度，垂直 vFOV）：73.74° = 起源 `fov_desired 90`（4:3 基准水平 90° → 16:9 水平 106.26°）。 */
+export const RENDER_DEFAULT_FOV = 73.74;
 
 /** 剔除距离默认值：0 = 自动（PVS 开 = 18000 HU 的距离场，PVS 关 = `maxDim × 0.25`）；P4 消费。 */
 export const RENDER_DEFAULT_CULL_DISTANCE = 0;

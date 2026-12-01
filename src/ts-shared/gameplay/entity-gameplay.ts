@@ -148,6 +148,8 @@ export interface EntityGameplayOptions {
 
 /** 浮点比较阈值：跳高目标值只在跨过 1e-6 时下发。 */
 const JUMP_HEIGHT_EPS = 1e-6;
+/** CS:S 默认 `sv_maxvelocity`（HU/s，三轴独立钳制）。 */
+const DEFAULT_SV_MAXVELOCITY = 3500;
 
 /** 解析实体层 `entity:addVelocity` / `entity:baseVelocity` 的 JSON 载荷（`[x,y,z]`）。 */
 function parseVelocityDetail(detail: string | undefined): [number, number, number] | null {
@@ -359,15 +361,16 @@ export class EntityGameplay {
     this.applyEffectiveSpeedCap();
   }
 
-  /** 按「地图值 ∩ 用户值」重算生效上限并下发渲染物理线 + 权威侧。 */
+  /** 按「地图值 ∩ 用户值」重算生效上限并下发渲染物理线 + 权威侧（均未设置时回落 CS:S 默认 3500）。 */
   private applyEffectiveSpeedCap(): void {
     const mapCap = this.mapSpeedCap;
     const userCap = this.userSpeedCap;
-    let effective: number | null = null;
+    let effective: number;
     if (mapCap != null && userCap != null) effective = Math.min(mapCap, userCap);
     else if (mapCap != null) effective = mapCap;
     else if (userCap != null) effective = userCap;
-    if (effective == null || !Number.isFinite(effective) || effective <= 0) return;
+    else effective = DEFAULT_SV_MAXVELOCITY;
+    if (!Number.isFinite(effective) || effective <= 0) return;
     this.speedCap = effective;
     this.options.getPhys()?.set_max_horizontal_speed?.(effective);
     this.options.onSpeedCapChange?.(effective);

@@ -1094,9 +1094,9 @@ test('NearPlaneController 视锥安全收缩、防 Z-Fighting、动态位移与�
   const THREE = createRequire(import.meta.url)('three');
   const ctrl = new NearPlaneController();
 
-  // 1. 大图默认 near 封顶 8 HU（不再取到 32.72 造成跳帧穿墙）
+  // 1. 大图默认 near 封顶 7 HU（对齐起源 DEFAULT_NEARZ = 7，不再取到 32.72 造成跳帧穿墙）
   const surf666Default = NearPlaneController.defaultNearForScene(32720);
-  assert.equal(surf666Default, 8, `surf_666 默认 near 应封顶 8，实际 ${surf666Default}`);
+  assert.equal(surf666Default, 7, `surf_666 默认 near 应封顶 7，实际 ${surf666Default}`);
   ctrl.setDefaultNear(surf666Default);
 
   const root = new THREE.Group();
@@ -1114,9 +1114,9 @@ test('NearPlaneController 视锥安全收缩、防 Z-Fighting、动态位移与�
   const cam = new THREE.PerspectiveCamera(75, 16 / 9, surf666Default, 3272000);
   const k75 = Math.sqrt(1 + Math.tan((75 * Math.PI) / 360) ** 2 * (1 + (16 / 9) ** 2));
 
-  // 2. 站在地面 64 HU 上且 ratio=0：near 保持 8 HU（不降到 0.05，彻底消除远距 Z-Fighting）
+  // 2. 站在地面 64 HU 上且 ratio=0：near 保持 7 HU（不降到 0.05，彻底消除远距 Z-Fighting）
   ctrl.update(cam, scene, 0, 0, 0, { roots: [root] });
-  assert.ok(Math.abs(cam.near - 8) < 1e-6, `64 HU 地面不应把 near 压低，实际 ${cam.near}`);
+  assert.ok(Math.abs(cam.near - 7) < 1e-6, `64 HU 地面不应把 near 压低，实际 ${cam.near}`);
   assert.ok(cam.near * k75 < 64, '四角点距离必须小于 64 HU');
 
   // 3. 贴墙 16 HU（正前方墙面 z=-16，FOV=90° 16:9）：near 必须自动缩到 < 16 / k
@@ -1147,9 +1147,9 @@ test('NearPlaneController 视锥安全收缩、防 Z-Fighting、动态位移与�
   ctrl.update(cam, scene, 0, 0, 0, { roots: [root] });
   assert.ok(Math.abs(cam.near - nearBeforeRot) < 1e-6, '纯旋转不应重扫近平面，应复用滞回结果');
 
-  // 6. 移开后恢复 defaultNear=8
+  // 6. 移开后恢复 defaultNear=7
   ctrl.update(cam, scene, 5, 0, 0, { roots: [root] });
-  assert.ok(Math.abs(cam.near - 8) < 1e-6, `移开后应恢复 defaultNear=8，实际 ${cam.near}`);
+  assert.ok(Math.abs(cam.near - 7) < 1e-6, `移开后应恢复 defaultNear=7，实际 ${cam.near}`);
 
   // 7. 动态门/移动实体靠近（不换 geometry.uuid）+ invalidateCache()：__nearBox 必须跟随刷新
   mesh.position.set(5, 0, -64); // 距 (5, 0, 0) 正面 14 HU
@@ -1175,7 +1175,7 @@ test('NearPlaneController 视锥安全收缩、防 Z-Fighting、动态位移与�
   root.add(dynGroup);
   ctrl.invalidateCache();
   ctrl.update(cam, scene, 5, 0, 0, { roots: [root] });
-  assert.ok(Math.abs(cam.near - 8) < 1e-6, `隐藏父组不应参与探测，应恢复 8，实际 ${cam.near}`);
+  assert.ok(Math.abs(cam.near - 7) < 1e-6, `隐藏父组不应参与探测，应恢复 7，实际 ${cam.near}`);
 });
 
 test('BloomPostFx 复用帧跳过 6 趟冗余模糊，无可见光效时零开销全跳过', () => {

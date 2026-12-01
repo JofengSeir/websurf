@@ -215,9 +215,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     autobhop: PHYSICS_PARAM_DEFAULTS.autobhop,
     walkSpeed: PHYSICS_PARAM_DEFAULTS.walkSpeed,
     crouchSpeed: PHYSICS_PARAM_DEFAULTS.crouchSpeed,
-    // 有意覆盖共享默认值 true：本端默认关闭连跳限速，对应地图 sv_enablebunnyhopping 1（不限速）。
-    // 面板「连跳限速」开关实时可切（2596877 的默认值保留在这里，不再写死在 Worker）。
-    bhopSpeedClamp: false,
+    bhopSpeedClamp: PHYSICS_PARAM_DEFAULTS.bhopSpeedClamp,
     // 与 debug 物理面板对齐（D3）：默认值取共享层常量（0.1 / true），面板可调并持久化
     pushOut: PHYSICS_PARAM_DEFAULTS.pushOut,
     pushOutOnlyWhenSolid: PHYSICS_PARAM_DEFAULTS.pushOutOnlyWhenSolid,
@@ -242,7 +240,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     showKeys: true,
     showFps: true,
     speedMode: 'lateral',
-    fov: 73.6,
+    fov: 73.74,
     renderDistance: 0,
     crosshair: {
       color: '#4ade80',

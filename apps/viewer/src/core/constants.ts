@@ -56,8 +56,8 @@ export const CSS_EYE_DUCK = 47;
 /** CS:S 蹲姿碰撞箱高度（HU）。 */
 export const CSS_HULL_DUCK_HEIGHT = 55;
 
-/** 垂直视野角（度）：`ViewerScene` 构造 `THREE.PerspectiveCamera` 时传入（与 game 默认一致）。 */
-export const FOV = 73.6;
+/** 垂直视野角（度）：`ViewerScene` 构造 `THREE.PerspectiveCamera` 时传入（73.74° = 起源 fov_desired 90°）。 */
+export const FOV = 73.74;
 /** 相机初始 near / far（HU）：构造时传入，地图挂载后由 `ViewerScene.fitCamera` 重设。 */
 export const CAMERA_INIT_NEAR = 0.1;
 export const CAMERA_INIT_FAR = 100000;

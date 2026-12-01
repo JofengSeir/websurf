@@ -416,7 +416,10 @@ fn css_air_unduck_respects_ceiling_without_false_block() {
     assert!((p_blocked.origin[1] - (y0 + 8.5)).abs() < 1e-6);
 }
 
-/// CS:S 地面蹲姿箱高（55）与视角（47）：落地按蹲保持 origin[1] = 0，0.25s 后 eye_height = 47.0。
+/// CS:S 地面蹲姿箱高（55）与非对称视角过渡（蹲下 `TIME_TO_DUCK = 0.4s`，起立 `TIME_TO_UNDUCK = 0.2s`）：
+/// - 0.203s（13 tick）时尚未蹲完（处于过渡中段）；
+/// - 0.469s（30 tick > 0.4s）后 `eye_height == 47.0`；
+/// - 松开蹲键 0.234s（15 tick > 0.2s）后 `eye_height == 64.0`。
 #[test]
 fn css_ground_duck_hull_and_eye_height() {
     let mut world = world_with(floor());
@@ -431,7 +434,7 @@ fn css_ground_duck_hull_and_eye_height() {
     let y_ground = p.origin[1];
 
     p.input.duck = true;
-    for _ in 0..20 {
+    for _ in 0..13 {
         player_tick(&mut world, &mut p, &params, DT);
     }
     assert!(p.on_ground);
@@ -443,5 +446,21 @@ fn css_ground_duck_hull_and_eye_height() {
         p.origin[1]
     );
     assert!((p.maxs()[1] - 55.0).abs() < 1e-9);
+    assert!(
+        p.eye_height() > 54.0 && p.eye_height() < 57.0,
+        "TIME_TO_DUCK=0.4s 下 0.203s 应处于过渡中段；实际 {:.4}",
+        p.eye_height()
+    );
+
+    for _ in 0..17 {
+        player_tick(&mut world, &mut p, &params, DT);
+    }
     assert!((p.eye_height() - 47.0).abs() < 1e-6);
+
+    p.input.duck = false;
+    for _ in 0..15 {
+        player_tick(&mut world, &mut p, &params, DT);
+    }
+    assert!(!p.ducked);
+    assert!((p.eye_height() - 64.0).abs() < 1e-6);
 }

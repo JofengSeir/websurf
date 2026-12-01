@@ -10,8 +10,8 @@ import * as THREE from 'three';
 
 /** near 允许的硬下限（仅在贴脸 < 1.5 HU 时才可能触底；保持 24-bit 深度精度）。 */
 const CAMERA_NEAR_MIN = 0.5;
-/** 场景默认 near 上限（与起源 DEFAULT_NEARZ=7 同量级，防大图 defaultNear 过大导致穿墙）。 */
-const CAMERA_DEFAULT_NEAR_MAX = 8;
+/** 场景默认 near 上限（对齐起源 `DEFAULT_NEARZ = 7` HU，防大图 defaultNear 过大导致穿墙）。 */
+const CAMERA_DEFAULT_NEAR_MAX = 7;
 /** 探测距离默认值（HU）：`update` 探测半径上限与包围球粗筛半径都由它推出。 */
 const NEAR_PROBE_DIST_DEFAULT = 200;
 /** near 收缩系数默认值：0 = 按视锥角安全公式自适应收缩（防穿墙且保留最高深度精度）。 */

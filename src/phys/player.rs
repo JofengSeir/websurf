@@ -22,12 +22,11 @@
 //! - `player_tick` 是**单步直线流程**：全文件只有 5 处循环（`try_player_move` 3 处、
 //!   `check_stuck` 2 处），没有物理子步循环 —— 一次调用 = 一步，要子步就多调几次。
 //! - 碰撞箱是**瞬时**的：`mins()` / `maxs()` 按 `ducked` 现取现用，蹲/起当帧即换箱；
-//!   只有**视角** `duck_frac` 在地面站/蹲之间按 `DUCK_LERP_TIME`（0.2 s）线性过渡，
-//!   空中与落地当帧直接置位。
-//! - 空中蹲下把 origin 抬高 `stand_maxs[1] − duck_maxs[1]`（默认箱 72 − 54 = 18 HU，
-//!   收脚、头顶不动），**且只有抬升后的蹲箱空闲时才抬**（被挡则 `ducked` 已为 true、
-//!   origin 不动）；空中起立需要 18 HU 净空，判据是站立箱扫掠 `fraction == 1.0`
-//!   且非 `start_solid` / `all_solid`，不满足就保持蹲姿。
+//!   只有**视角** `duck_frac` 在地面站/蹲之间按 `TIME_TO_DUCK`（0.4 s）/ `TIME_TO_UNDUCK`（0.2 s）
+//!   线性过渡，空中与落地当帧直接置位。
+//! - 空中蹲下按 CS:S 对称收缩把 origin 抬高 `0.5 × (stand_maxs[1] − duck_maxs[1])`（默认箱 72 − 55 = 17 的一半 8.5 HU，
+//!   脚底上收 8.5、头顶与视角下沉 8.5），**且只有抬升后的蹲箱空闲时才抬**（被挡则 `ducked` 已为 true、
+//!   origin 不动）；空中起立需要对称展开 8.5 HU 净空，判据是蹲箱下扫与目标站立箱判空。
 //! - 可站面判据统一是 `normal.y >= STANDABLE_NORMAL`（0.7）；surf 区间是
 //!   `0.05 < normal.y < 0.7`（0.05 在两处硬编码），它同时决定 `surfing` 置位与
 //!   `OVERBOUNCE_SURF`(1.0) / `OVERBOUNCE_DEFAULT`(1.001) 的选择。
@@ -107,10 +106,11 @@ pub const DEFAULT_HULL_DUCK_HEIGHT: f64 = 55.0;
 pub const EYE_STAND: f64 = 64.0;
 /// 默认箱下的蹲姿眼高（HU，CS:S 口径，同样相对 origin）。
 pub const EYE_DUCK: f64 = 47.0;
-/// 地面**站 ⇄ 蹲的视角**过渡时长（秒）。碰撞箱是瞬时切换的，只有 `duck_frac` 按它走；
+/// 地面**蹲下**视角过渡时长（秒，CS:S `TIME_TO_DUCK = 0.4`）。碰撞箱是瞬时切换的，只有 `duck_frac` 按它走；
 /// 生效条件是"在地面、且本 tick 不是落地当帧"（`player_tick` 末尾）：空中与落地当帧直接置 0/1。
-/// 推进方式是线性的 `dt / DUCK_LERP_TIME`，且不超过剩余距离，故全程恰好 0.2 s 走完。
-pub const DUCK_LERP_TIME: f64 = 0.2;
+pub const TIME_TO_DUCK: f64 = 0.4;
+/// 地面**起立**视角过渡时长（秒，CS:S `TIME_TO_UNDUCK = 0.2`）。
+pub const TIME_TO_UNDUCK: f64 = 0.2;
 
 /// 起跳高度（HU）。`check_jump` 由它反推初速 `sqrt(2 × gravity × jump_height)`：
 /// 默认重力 800 下 ≈ 302.0 HU/s，顶点高度恰为 57。
@@ -230,7 +230,7 @@ impl Default for PhysParams {
             walk_speed: WALK_SPEED,
             crouch_speed: CROUCH_SPEED,
             autobhop: true,
-            bhop_speed_clamp: true,
+            bhop_speed_clamp: false,
             sensitivity: 1.5,
             yaw_bind_speed: 210.0,
             noclip_speed: 800.0,
@@ -1862,14 +1862,15 @@ pub fn player_tick(world: &mut World, p: &mut Player, params: &PhysParams, dt: f
     p.land_punch *= (1.0 - 10.0 * dt).max(0.0);
     p.old_jump = p.input.jump;
 
-    // 蹲下视角高度插值：**空中与落地当帧即时置位**（收脚 18 HU 与眼高变化同帧完成，轨迹
-    // 无台阶；落地当帧直接给蹲姿视角）。**仅地面持续站/蹲**按 DUCK_LERP_TIME 线性渐变：
-    // 每 tick 走 dt / DUCK_LERP_TIME，且不超过剩余距离。
+    // 蹲下视角高度插值：**空中与落地当帧即时置位**；
+    // **仅地面持续站/蹲**按 CS:S 非对称时长（蹲下 TIME_TO_DUCK = 0.4s，起立 TIME_TO_UNDUCK = 0.2s）线性渐变：
+    // 每 tick 走 dt / duration，且不超过剩余距离。
     let target = if p.ducked { 1.0 } else { 0.0 };
     if !p.on_ground || p.ground_ticks_since_landing == 0 {
         p.duck_frac = target;
     } else {
-        let rate = dt / DUCK_LERP_TIME;
+        let duration = if target > p.duck_frac { TIME_TO_DUCK } else { TIME_TO_UNDUCK };
+        let rate = dt / duration;
         let delta = (target - p.duck_frac).signum() * rate.min((target - p.duck_frac).abs());
         p.duck_frac += delta;
     }

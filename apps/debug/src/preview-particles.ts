@@ -28,7 +28,7 @@ renderer.toneMappingExposure = 1.0;
 canvasHost.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(73.6, window.innerWidth / window.innerHeight, 1, 60000);
+const camera = new THREE.PerspectiveCamera(73.74, window.innerWidth / window.innerHeight, 1, 60000);
 
 const camParam = params.get('cam');
 const camPos = camParam

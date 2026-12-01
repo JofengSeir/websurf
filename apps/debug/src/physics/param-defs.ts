@@ -61,7 +61,7 @@ export const PARAM_DEFS: ParamDef[] = [
   {
     name: 'maxHorizontalSpeed', label: '横向限速', unit: 'u/s',
     kind: 'number', default: PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed, min: 0, max: 20000, step: 50,
-    description: '横向（水平）速度模长上限：板上/斜坡加速后按此值收口，竖直分量不受限（Source 的 sv_maxvelocity 语义）。与地图 sv_maxvelocity 取更小者生效；0 = 关闭，只跟随地图。它是用户设置项、与地图无关（owner 2026-11-20）。',
+    description: '速度上限用户覆盖（Source sv_maxvelocity 语义，x/y/z 三轴独立钳制）。0 = 跟随地图（无设置时默认 CS:S 3500）；非 0 时与地图 sv_maxvelocity 取更小者生效。',
   },
   {
     name: 'walkSpeed', label: '走路速度', unit: 'u/s',

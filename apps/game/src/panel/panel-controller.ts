@@ -493,8 +493,8 @@ export class PanelController {
       ch();
     });
 
-    // 视野 FOV（度，60..110，步进 0.1）→ config.hud.fov + 渲染器 setFov
-    this.bindSlider('fov', 20, 150, 0.1, (v) => {
+    // 垂直视野 vFOV（度，73.74° = 起源 fov_desired 90°）→ config.hud.fov + 渲染器 setFov
+    this.bindSlider('fov', 20, 150, 0.01, (v) => {
       this.config.hud.fov = v;
       this.onSyncFov?.(v);
     });

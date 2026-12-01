@@ -196,13 +196,11 @@ pub struct PhysWorld {
     /// 最近一次物理事件（传送/死亡）。一次 `step_core` 至多产生一个，
     /// 由 `take_event` 取走后置空；不取则被下一次事件覆盖。
     event: Option<PhysEvent>,
-    /// 水平速度上限（HU/s，**不含竖直分量**）：对应 Source 的 `sv_maxvelocity`。
+    /// 速度上限（HU/s，三轴独立钳制）：对应 Source 的 `sv_maxvelocity`（`CGameMovement::CheckVelocity`）。
     ///
-    /// 只钳水平模长 `hypot(vx, vz)`，竖直速度不受限（surf 语义：竖直方向的冲量
-    /// 与重力需要保留，否则板子/斜坡的抛射会被整个削平）。构造默认 5000 HU/s，与
-    /// `src/ts-shared/phys/param-defaults.ts` 的 `PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed`
-    /// 单源（owner 2026-11-20 定的产品默认；生效值 = min(地图 `sv_maxvelocity`, 用户值)）。
-    /// 地图 `logic_auto` 的 `sv_maxvelocity` 经 `set_max_horizontal_speed` 覆盖（surf_666 写的是 10000）。
+    /// 对 x / y / z 三个分量各自钳制在 `[-cap, +cap]`（CS:S 默认 `3500.0`，与
+    /// `src/ts-shared/gameplay/entity-gameplay.ts` 的 `DEFAULT_SV_MAXVELOCITY` 一致）。
+    /// 地图 `logic_auto` 的 `sv_maxvelocity` 经 `set_max_horizontal_speed` 覆盖（如 `surf_666` 为 10000）。
     /// `<= 0` 表示关闭钳制（调试用）。
     max_horizontal_speed: f64,
 }
@@ -236,7 +234,7 @@ impl PhysWorld {
             ready: false,
             hull_stats: [0; 4],
             event: None,
-            max_horizontal_speed: 5000.0,
+            max_horizontal_speed: 3500.0,
         }
     }
 
@@ -862,19 +860,18 @@ impl PhysWorld {
         }
     }
 
-    /// 把水平速度模长钳到 `max_horizontal_speed`（竖直分量原样保留）。
+    /// 按 Source `sv_maxvelocity`（`CGameMovement::CheckVelocity`）对 x / y / z 三轴分别钳在 `[-cap, +cap]`。
     fn clamp_horizontal_speed(&mut self) {
         let cap = self.max_horizontal_speed;
-        if cap <= 0.0 {
+        if cap <= 0.0 || !cap.is_finite() {
             return;
         }
-        let vx = self.player.velocity[0];
-        let vz = self.player.velocity[2];
-        let h = (vx * vx + vz * vz).sqrt();
-        if h > cap && h > 1e-9 {
-            let scale = cap / h;
-            self.player.velocity[0] = vx * scale;
-            self.player.velocity[2] = vz * scale;
+        for v in &mut self.player.velocity {
+            if *v > cap {
+                *v = cap;
+            } else if *v < -cap {
+                *v = -cap;
+            }
         }
     }
 
@@ -1642,5 +1639,19 @@ impl PhysWorld {
                 player::DEFAULT_HULL_DUCK_HEIGHT,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod sv_maxvelocity_tests {
+    use super::PhysWorld;
+
+    #[test]
+    fn css_maxvelocity_defaults_3500_and_clamps_each_axis_independently() {
+        let mut pw = PhysWorld::new();
+        assert!((pw.max_horizontal_speed - 3500.0).abs() < 1e-9);
+        pw.player.velocity = [4000.0, -4000.0, 3000.0];
+        pw.clamp_horizontal_speed();
+        assert_eq!(pw.player.velocity, [3500.0, -3500.0, 3000.0]);
     }
 }

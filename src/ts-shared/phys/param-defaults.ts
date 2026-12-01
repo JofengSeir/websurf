@@ -23,13 +23,8 @@
 export const PHYSICS_PARAM_DEFAULTS = {
   /** 地速上限（HU/s）→ Rust `run_speed`。 */
   maxSpeed: 250,
-  /** 横向（水平）速度模长上限（HU/s）：JS 驱动层参数，不进 Rust 参数表。
-   *  与地图 `sv_maxvelocity` 取更小者生效（`0` = 关闭，只跟随地图；Source 的
-   *  `sv_maxvelocity` 只钳水平模长、竖直不受限）。落地在共享
-   *  `EntityGameplay.setUserSpeedCap`，两端口径一致。默认 5000：surf_666 的地图值是
-   *  10000，用户要求按 5000 收（owner 2026-11-20）。**Rust `PhysWorld::max_horizontal_speed`
-   *  的构造默认值也必须是本值**（`src/phys/mod.rs`），否则宿主未下发时的兜底与产品默认分叉。 */
-  maxHorizontalSpeed: 5000,
+  /** 速度上限用户覆盖（HU/s，三轴独立钳制）：0 = 跟随地图 `sv_maxvelocity`（无设置时默认 CS:S 3500）。 */
+  maxHorizontalSpeed: 0,
   /** 走路速度（HU/s，Shift 慢走）→ Rust `walk_speed`。 */
   walkSpeed: 130,
   /** 蹲走速度（HU/s）→ Rust `crouch_speed`。 */
@@ -48,8 +43,8 @@ export const PHYSICS_PARAM_DEFAULTS = {
   jumpHeight: 57,
   /** 自动连跳（按住跳跃键持续起跳）→ Rust `autobhop`。 */
   autobhop: true,
-  /** 连跳速度钳制（true = 起跳水平速度不超过 1.1×地速）→ Rust `bhop_speed_clamp`。 */
-  bhopSpeedClamp: true,
+  /** 连跳速度钳制（false = 允许连跳加速，对应 CS:S Surf `sv_enablebunnyhopping 1`）→ Rust `bhop_speed_clamp`。 */
+  bhopSpeedClamp: false,
   /** 物理模拟频率（Hz）；JS 驱动层参数，不进 Rust。 */
   tickRate: 64,
   /** 撞到面后沿法线推开的距离（HU）→ Rust `push_out`；仅 debug 面板可调。 */

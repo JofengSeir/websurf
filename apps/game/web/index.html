@@ -160,9 +160,9 @@
             <div class="val"><input id="computeRateCapNum" type="number" value="1000" /><span class="unit">Hz</span></div></div>
           <!-- 横向限速（用户设置项，0 = 关闭）：与地图 sv_maxvelocity 取较小者生效，
                只钳水平速度模长（竖直不受限），见共享 EntityGameplay.setUserSpeedCap -->
-          <div class="row"><label title="0 = 关闭；与地图 sv_maxvelocity 取较小者生效，只限水平速度">横向限速</label>
-            <input type="range" id="maxHorizontalSpeed" min="0" max="20000" step="50" value="5000" />
-            <div class="val"><input id="maxHorizontalSpeedNum" type="number" value="5000" /><span class="unit">u/s</span></div></div>
+          <div class="row"><label title="0 = 跟随地图 sv_maxvelocity（无设置时默认 CS:S 3500，三轴独立钳制）">横向限速</label>
+            <input type="range" id="maxHorizontalSpeed" min="0" max="20000" step="50" value="0" />
+            <div class="val"><input id="maxHorizontalSpeedNum" type="number" value="0" /><span class="unit">u/s</span></div></div>
           <div class="row"><label>重力</label>
             <input type="range" id="gravity" min="200" max="2000" step="1" value="800" />
             <div class="val"><input id="gravityNum" type="number" value="800" /></div></div>
@@ -255,9 +255,9 @@
             <div class="pane-acts"></div>
           </div>
           <h4>常用画面</h4>
-          <div class="row"><label>视野 FOV</label>
-            <input type="range" id="fov" min="20" max="150" step="0.1" value="73.6" />
-            <div class="val"><input id="fovNum" type="number" min="20" max="150" value="73.6" /><span class="unit">°</span></div></div>
+          <div class="row"><label title="相机垂直视场角 vFOV（73.74° = 起源 fov_desired 90° / 16:9 水平 106.26°）">垂直视野 vFOV</label>
+            <input type="range" id="fov" min="20" max="150" step="0.01" value="73.74" />
+            <div class="val"><input id="fovNum" type="number" min="20" max="150" step="0.01" value="73.74" /><span class="unit">°</span></div></div>
           <div class="row"><label>亮度（曝光）</label>
             <input type="range" id="exposure" min="0.02" max="40" step="0.01" value="2" />
             <div class="val"><input id="exposureNum" type="number" min="0.02" max="40" step="0.01" value="2" /></div></div>
