@@ -20,11 +20,15 @@
 
 import * as THREE from 'three';
 import {
-  DEG2RAD,
   EYE_STAND,
   HULL_HALF_WIDTH,
   HULL_STAND_HEIGHT,
 } from '../core/constants.js';
+import {
+  buildPlayerHullGhost,
+  updatePlayerHullGhost,
+  type PlayerHullGhost,
+} from '../../../../src/renderer-shared/scene/player-hull-ghost.js';
 import type { ViewerScene } from '../core/scene.js';
 import type { Clip, Track, TrackSample } from './types.js';
 import type { PlayMode } from './player.js';
@@ -33,14 +37,7 @@ import type { PlayMode } from './player.js';
 const MAX_TRAIL_POINTS = 40000;
 
 /** 极简起源 AABB 碰撞箱幽灵：世界轴对齐的底/顶面方形轮廓 + 单根中心高度竖线 + 眼高视线箭头 + 蹲伏态站立身高参考红线。 */
-export interface GhostRig {
-  root: THREE.Group;
-  topPlate: THREE.Group;
-  spine: THREE.Line;
-  viewDir: THREE.Group;
-  topExt: THREE.Line;
-  bottomExt: THREE.Line;
-}
+export type GhostRig = PlayerHullGhost;
 
 interface TrackObjects {
   trackId: string;
@@ -143,28 +140,15 @@ export class ReplayVisuals {
         continue;
       }
       o.ghost.root.visible = true;
-      o.ghost.root.position.set(sample.pos[0], sample.pos[1], sample.pos[2]);
-      const hullH = sample.hullHeight;
-      o.ghost.topPlate.position.y = hullH;
-      o.ghost.spine.scale.y = hullH;
-      const showTopExt = sample.standTopExt > 0.05;
-      o.ghost.topExt.visible = showTopExt;
-      if (showTopExt) {
-        o.ghost.topExt.position.y = hullH;
-        o.ghost.topExt.scale.y = sample.standTopExt;
-      }
-      const showBottomExt = sample.standBottomExt > 0.05;
-      o.ghost.bottomExt.visible = showBottomExt;
-      if (showBottomExt) {
-        o.ghost.bottomExt.scale.y = sample.standBottomExt;
-      }
-      o.ghost.viewDir.position.y = sample.eyeHeight;
-      o.ghost.viewDir.rotation.set(
-        sample.ang[1] * DEG2RAD,
-        sample.ang[0] * DEG2RAD,
-        0,
-        'YXZ',
-      );
+      updatePlayerHullGhost(o.ghost, {
+        pos: sample.pos,
+        yawDeg: sample.ang[0],
+        pitchDeg: sample.ang[1],
+        hullHeight: sample.hullHeight,
+        eyeHeight: sample.eyeHeight,
+        standTopExt: sample.standTopExt,
+        standBottomExt: sample.standBottomExt,
+      });
     }
   }
 
@@ -277,107 +261,16 @@ function buildTickNodes(clip: Clip, color: number): THREE.Points {
   pts.frustumCulled = false;
   return pts;
 }
-/** 极简起源玩家 AABB 碰撞轮廓板：32×32 HU 线框 + 淡淡半透明填充面（`yOffset` 用于防贴地/贴顶 Z-fighting）。 */
-function buildHullPlate(color: number, yOffset: number): THREE.Group {
-  const g = new THREE.Group();
-  const hw = HULL_HALF_WIDTH;
-
-  const outlineGeo = new THREE.BufferGeometry();
-  outlineGeo.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(
-      [
-        -hw, yOffset, -hw,
-        hw, yOffset, -hw,
-        hw, yOffset, hw,
-        -hw, yOffset, hw,
-      ],
-      3,
-    ),
-  );
-  const outlineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
-  g.add(new THREE.LineLoop(outlineGeo, outlineMat));
-
-  const fillGeo = new THREE.PlaneGeometry(hw * 2, hw * 2);
-  const fillMat = new THREE.MeshBasicMaterial({
-    color,
-    transparent: true,
-    opacity: 0.14,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-  });
-  const fill = new THREE.Mesh(fillGeo, fillMat);
-  fill.rotation.x = -Math.PI / 2;
-  fill.position.y = yOffset * 0.6;
-  g.add(fill);
-
-  return g;
-}
-
-const STAND_REF_COLOR = 0xff4d4d;
-
 /**
  * 幽灵实体：极简世界轴对齐 Source AABB 碰撞轮廓（32×32 HU 占地与头顶面积，站立 72 HU / 蹲伏按引擎档 55 或 54 HU）——
  * 底面方框 + 顶面方框 + 单根中心高度竖线 + 眼高视线箭头 + 蹲伏时向不按蹲状态延伸的红色中心轴参考线。
  */
 export function buildGhost(color: number): GhostRig {
-  const root = new THREE.Group();
-
-  const bottomPlate = buildHullPlate(color, 0.08);
-  root.add(bottomPlate);
-
-  const topPlate = buildHullPlate(color, -0.08);
-  topPlate.position.y = HULL_STAND_HEIGHT;
-  root.add(topPlate);
-
-  const spineGeo = new THREE.BufferGeometry();
-  spineGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 1, 0], 3));
-  const spineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 });
-  const spine = new THREE.Line(spineGeo, spineMat);
-  spine.scale.y = HULL_STAND_HEIGHT;
-  root.add(spine);
-
-  const viewDir = new THREE.Group();
-  viewDir.position.y = EYE_STAND;
-  const dirGeo = new THREE.BufferGeometry();
-  dirGeo.setAttribute(
-    'position',
-    new THREE.Float32BufferAttribute(
-      [
-        0, 0, 0, 0, 0, -24,
-        0, 0, -24, -4, 0, -19,
-        0, 0, -24, 4, 0, -19,
-      ],
-      3,
-    ),
-  );
-  const dirMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
-  viewDir.add(new THREE.LineSegments(dirGeo, dirMat));
-  root.add(viewDir);
-
-  const topExtGeo = new THREE.BufferGeometry();
-  topExtGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, 1, 0], 3));
-  const topExt = new THREE.Line(
-    topExtGeo,
-    new THREE.LineBasicMaterial({ color: STAND_REF_COLOR, transparent: true, opacity: 0.9 }),
-  );
-  topExt.visible = false;
-  root.add(topExt);
-
-  const bottomExtGeo = new THREE.BufferGeometry();
-  bottomExtGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, -1, 0], 3));
-  const bottomExt = new THREE.Line(
-    bottomExtGeo,
-    new THREE.LineBasicMaterial({ color: STAND_REF_COLOR, transparent: true, opacity: 0.9 }),
-  );
-  bottomExt.visible = false;
-  root.add(bottomExt);
-
-  root.traverse((c) => {
-    c.frustumCulled = false;
+  return buildPlayerHullGhost(color, {
+    halfWidth: HULL_HALF_WIDTH,
+    standHeight: HULL_STAND_HEIGHT,
+    eyeStand: EYE_STAND,
   });
-
-  return { root, topPlate, spine, viewDir, topExt, bottomExt };
 }
 
 /** 起终点标记：球体（半径与不透明度由调用方给，起点大而亮、终点小而暗），位置由调用方设。 */

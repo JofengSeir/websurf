@@ -57,9 +57,10 @@ import { ColliderDebug } from './collider-debug.js';
 import { installDropRecorder, dropRecorderTick } from './drop-recorder.js';
 import type { PhyBevelPiece } from './collider-debug.js';
 import { PathRecorder } from './path-recorder.js';
-import type { DistStats } from './path-recorder.js';
+import type { DistStats, PathGhostSample } from './path-recorder.js';
 import { FlightPathRecorder } from './flight-path.js';
 import type { FlightFileMeta, FlightLoadResult, FlightPathStatus } from './flight-path.js';
+import { FlightPathVisuals } from './flight-path-visuals.js';
 import type { InputReplayInitialState, InputReplayHull } from '../input/input-recorder.js';
 import { buildDebugPredictionParams } from '../physics/prediction-params.js';
 import { PlaneInspector } from './plane-inspector.js';
@@ -207,11 +208,16 @@ export class RendererMain {
 
   /** 物理轨迹记录器：渲染物理线每物理步一点、tick 物理线每条新权威帧一点，采样点均为脚底中心。 */
   private readonly pathRecorder = new PathRecorder();
+  private pathGhostRatio = 1;
+  private pathGhostPlaying = false;
+  private pathGhostLastMs = 0;
   /**
    * 飞行轨迹（相机位姿）录制/复播：noclip 自由飞一遍再原样重放，用于复现「说不清坐标」的场景。
    * 与 `pathRecorder` 的区别见 `flight-path.ts` 文件头：这个是相机、那个是物理节点。
    */
   private readonly flightPath = new FlightPathRecorder();
+  private readonly flightVisuals = new FlightPathVisuals();
+  private flightPreviewRatio = 1;
   /** 当前地图名（导出轨迹时写进 meta，换图后一眼能看出轨迹属于哪张图）。 */
   private flightMapName = '';
   /**
@@ -590,6 +596,12 @@ export class RendererMain {
                 auth.frame.pos.y,
                 auth.frame.pos.z,
                 undefined,
+                {
+                  yaw: auth.frame.yaw,
+                  pitch: auth.frame.pitch,
+                  g: auth.frame.onGround ? 1 : 0,
+                  eye: auth.frame.eyeHeight,
+                },
               );
             }
           }
@@ -612,6 +624,8 @@ export class RendererMain {
             this.pathRecorder.addRender(now, st.posX, st.posY, st.posZ, {
               vx: st.velX, vy: st.velY, vz: st.velZ, g: st.onGround ? 1 : 0, k: this.pendingKeys, dt,
               yaw: st.yaw, pitch: st.pitch,
+              eye: st.eyeHeight,
+              duck: (st as { ducked?: boolean }).ducked ? 1 : 0,
             });
           }
         },
@@ -709,7 +723,21 @@ export class RendererMain {
 
     // 物理路径可视化挂在根场景而不是 bspModelScene 下：后者每次换图重建，而路径要跨图保留；
     // 该 group 自身 frustumCulled=false，不受剔除影响
+    this.pathRecorder.setHull(this.config.player.radius, this.config.player.standHeight, this.config.player.duckHeight);
+    this.flightVisuals.setHull(this.config.player.radius, this.config.player.standHeight, this.config.player.duckHeight);
     this.scene.add(this.pathRecorder.group);
+    this.scene.add(this.flightVisuals.group);
+
+    (globalThis as unknown as { __vbspPath?: unknown }).__vbspPath = {
+      start: (): void => this.startPathRecording(),
+      stop: (): void => this.stopPathRecording(),
+      clear: (): void => this.clearPath(),
+      counts: (): { render: number; tick: number } => this.getPathCounts(),
+      setGhostVisible: (v: boolean): void => this.setPathGhostVisible(v),
+      setGhostRatio: (r: number): void => this.setPathGhostRatio(r),
+      toggleGhostPlay: (): boolean => this.togglePathGhostPlay(),
+      getGhostStatus: () => this.getPathGhostStatus(),
+    };
 
     this.cameraController = new CameraController(this.camera, config.input); installPoseEntry({ applyPose: (p) => { const [yawRad, pitchRad] = yawPitchRadOf(p); this.poseHold = { x: p.pos[0], y: p.pos[1], z: p.pos[2], yawRad, pitchRad }; }, readPose: () => cameraPoseOf(this.camera), releasePose: () => { this.poseHold = null; } }, 'debug'); (globalThis as unknown as { __vbspTextureQuality?: (q: 'original' | 'mini') => Promise<void> }).__vbspTextureQuality = (q) => this.applyTextureQuality(q);
     // 掉帧记录器（**debug 专属**，不进共享层）：常驻记录单帧超阈值时的现场，
@@ -1101,6 +1129,23 @@ export class RendererMain {
       if (pose) this.flightPath.add(now, pose.pos[0], pose.pos[1], pose.pos[2], pose.yawDeg, pose.pitchDeg);
     }
 
+    if (this.pathGhostPlaying) {
+      const range = this.pathRecorder.timeRange();
+      if (!range || range.durationMs <= 0 || this.pathRecorder.isRecording) {
+        this.pathGhostPlaying = false;
+      } else {
+        const dtMs = Math.max(0, now - this.pathGhostLastMs);
+        this.pathGhostLastMs = now;
+        this.pathGhostRatio += dtMs / range.durationMs;
+        if (this.pathGhostRatio >= 1) {
+          this.pathGhostRatio = 1;
+          this.pathGhostPlaying = false;
+        }
+        this.syncPathGhosts();
+        this.needsRender = true;
+      }
+    }
+
     const camPos = this.camera.position;
 
     // ② 可见性：共享会话判定（距离优先 → PVS）；有变化时按需渲染补一帧
@@ -1323,13 +1368,19 @@ export class RendererMain {
 
   /** 让记录器开始收点（之后每个物理步与每条权威帧都会各落一点）。 */
   startPathRecording(): void {
+    this.pathGhostPlaying = false;
     this.pathRecorder.start();
+    this.syncPathGhosts();
     this.needsRender = true;
   }
 
   /** 停止收点，已落的点保留在记录器里。 */
   stopPathRecording(): void {
     this.pathRecorder.stop();
+    this.pathGhostRatio = 1;
+    this.pathGhostPlaying = false;
+    this.syncPathGhosts();
+    this.needsRender = true;
   }
 
   /** 记录器当前是否在收点。 */
@@ -1339,6 +1390,8 @@ export class RendererMain {
 
   /** 清空已落的点与序号空间，但不改变当前的记录状态。 */
   clearPath(): void {
+    this.pathGhostPlaying = false;
+    this.pathGhostRatio = 1;
     this.pathRecorder.clear();
     // 记录器的渲染节点索引空间重启，采样序号随之归零；同时让采样失效世代 +1，
     // 避免新序号与 Worker 缓存里的旧世代同号项混淆。
@@ -1354,12 +1407,14 @@ export class RendererMain {
    * `setPathDotsVisible` / `setPathDeviVisible`）已覆盖其语义。 */
   setPathRenderVisible(visible: boolean): void {
     this.pathRecorder.setRenderVisible(visible);
+    this.syncPathGhosts();
     this.needsRender = true;
   }
 
   /** 单独显隐 tick 物理线（其节点方点标记随该线一起显隐）。 */
   setPathTickVisible(visible: boolean): void {
     this.pathRecorder.setTickVisible(visible);
+    this.syncPathGhosts();
     this.needsRender = true;
   }
 
@@ -1373,6 +1428,70 @@ export class RendererMain {
   setPathDotsVisible(visible: boolean): void {
     this.pathRecorder.setDotsVisible(visible);
     this.needsRender = true;
+  }
+
+  private syncPathGhosts(): { render: PathGhostSample | null; tick: PathGhostSample | null } {
+    const range = this.pathRecorder.timeRange();
+    if (!range) return this.pathRecorder.updateGhostsAt(null, { hideWhileRecording: true });
+    const tMs = range.startMs + range.durationMs * Math.max(0, Math.min(1, this.pathGhostRatio));
+    return this.pathRecorder.updateGhostsAt(tMs, { hideWhileRecording: true });
+  }
+
+  setPathGhostVisible(visible: boolean): void {
+    this.pathRecorder.setGhostVisible(visible);
+    this.syncPathGhosts();
+    this.needsRender = true;
+  }
+
+  setPathGhostRatio(ratio: number): void {
+    this.pathGhostPlaying = false;
+    this.pathGhostRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 1));
+    this.syncPathGhosts();
+    this.needsRender = true;
+  }
+
+  togglePathGhostPlay(): boolean {
+    const range = this.pathRecorder.timeRange();
+    if (!range || range.durationMs <= 0 || this.pathRecorder.isRecording) {
+      this.pathGhostPlaying = false;
+      return false;
+    }
+    if (this.pathGhostPlaying) {
+      this.pathGhostPlaying = false;
+      return false;
+    }
+    if (this.pathGhostRatio >= 0.999) this.pathGhostRatio = 0;
+    this.pathGhostPlaying = true;
+    this.pathGhostLastMs = performance.now();
+    this.syncPathGhosts();
+    this.needsRender = true;
+    return true;
+  }
+
+  getPathGhostStatus(): {
+    visible: boolean;
+    playing: boolean;
+    ratio: number;
+    elapsedMs: number;
+    durationMs: number;
+    renderPosture: string;
+    tickPosture: string;
+  } {
+    const range = this.pathRecorder.timeRange();
+    const durationMs = range?.durationMs ?? 0;
+    const elapsedMs = durationMs * this.pathGhostRatio;
+    const samples = this.syncPathGhosts();
+    const fmt = (s: PathGhostSample | null): string =>
+      !s ? '无' : s.ducked ? (s.onGround ? '地面蹲' : '空中蹲') : s.onGround ? '地面站' : '空中站';
+    return {
+      visible: this.pathRecorder.isGhostVisible(),
+      playing: this.pathGhostPlaying,
+      ratio: this.pathGhostRatio,
+      elapsedMs,
+      durationMs,
+      renderPosture: fmt(samples.render),
+      tickPosture: fmt(samples.tick),
+    };
   }
 
   /** 折线形状统计：段数、轴对齐段数、折角超过 45° 的段数、绘制长度、节点间直线长度与两者比值。 */
@@ -1427,16 +1546,27 @@ export class RendererMain {
   // 与上面的物理路径记录是两件事：这里采的是**相机**位姿，复播直接把相机钉到样本上，
   // 不推进物理、不吃输入，所以 noclip 穿过几何、反复 seek 到同一时刻，画面都一致。
 
+  private syncFlightVisuals(): void {
+    const hideActive = this.flightPath.isRecording || this.flightPlayback !== null;
+    this.flightVisuals.update(this.flightPath, this.flightPreviewRatio, hideActive);
+  }
+
   /** 开始录制飞行轨迹（清空旧轨迹；复播中调用会先停掉复播，避免把复播位姿录进去）。 */
   startFlightRecording(): void {
     this.stopFlightPlayback();
     this.flightPath.start(performance.now());
+    this.flightVisuals.rebuildTrail(this.flightPath);
+    this.syncFlightVisuals();
     this.needsRender = true;
   }
 
   /** 停止录制：已落的点保留，可继续导出 / 复播。 */
   stopFlightRecording(): void {
     this.flightPath.stop();
+    this.flightPreviewRatio = 1;
+    this.flightVisuals.rebuildTrail(this.flightPath);
+    this.syncFlightVisuals();
+    this.needsRender = true;
   }
 
   /** 是否正在录制飞行轨迹。 */
@@ -1448,6 +1578,9 @@ export class RendererMain {
   clearFlightPath(): void {
     this.stopFlightPlayback();
     this.flightPath.clear();
+    this.flightPreviewRatio = 1;
+    this.flightVisuals.rebuildTrail(this.flightPath);
+    this.syncFlightVisuals();
     this.needsRender = true;
   }
 
@@ -1470,6 +1603,9 @@ export class RendererMain {
   /** 载入轨迹 JSON（替换当前轨迹，不开始录制）；格式错时抛错，由 UI/脚本显示。 */
   loadFlightJson(text: string): FlightLoadResult {
     const result = this.flightPath.loadJson(text);
+    this.flightPreviewRatio = 1;
+    this.flightVisuals.rebuildTrail(this.flightPath);
+    this.syncFlightVisuals();
     this.needsRender = true;
     return result;
   }
@@ -1491,6 +1627,7 @@ export class RendererMain {
     this.pendingDx = 0;
     this.pendingDy = 0;
     this.pendingKeys = 0;
+    this.syncFlightVisuals();
     this.needsRender = true;
     return true;
   }
@@ -1534,6 +1671,7 @@ export class RendererMain {
     this.pendingDx = 0;
     this.pendingDy = 0;
     this.pendingKeys = 0;
+    this.syncFlightVisuals();
     this.needsRender = true;
   }
 
@@ -1543,7 +1681,30 @@ export class RendererMain {
     if (!pb) return;
     this.flightPlayback = null;
     this.poseHold = pb.holdBackup;
+    this.syncFlightVisuals();
     this.needsRender = true;
+  }
+
+  setFlightVisualVisible(visible: boolean): void {
+    this.flightVisuals.setVisible(visible);
+    this.syncFlightVisuals();
+    this.needsRender = true;
+  }
+
+  setFlightPreviewRatio(ratio: number): void {
+    this.flightPreviewRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 1));
+    this.syncFlightVisuals();
+    this.needsRender = true;
+  }
+
+  getFlightPreviewStatus(): { visible: boolean; ratio: number; tMs: number; durationMs: number } {
+    const durationMs = this.flightPath.durationMs;
+    return {
+      visible: this.flightVisuals.isVisible(),
+      ratio: this.flightPreviewRatio,
+      tMs: durationMs * this.flightPreviewRatio,
+      durationMs,
+    };
   }
 
   /** 是否处于复播（含暂停）。 */
@@ -1898,6 +2059,11 @@ export class RendererMain {
   /** 碰撞箱体型（立即生效）。 */
   setPredictionHull(halfWidth: number, standHeight: number, duckHeight: number): void {
     this.predPhys?.set_hull(halfWidth, standHeight, duckHeight);
+    this.pathRecorder.setHull(halfWidth, standHeight, duckHeight);
+    this.flightVisuals.setHull(halfWidth, standHeight, duckHeight);
+    this.flightVisuals.rebuildTrail(this.flightPath);
+    this.syncPathGhosts();
+    this.syncFlightVisuals();
   }
 
   /** noclip 模式（Rust set_noclip：tick 走 noclip_step 无碰撞纯移动）。 */

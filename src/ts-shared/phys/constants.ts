@@ -2,7 +2,7 @@
  * 物理标定常量的 TS 侧单点。
  *
  * **跨语言一致性**：本文件是这类常量在 TS 侧的唯一出处，数值必须与 Rust 权威定义逐位
- * 相等——`src/phys/player.rs` 的 `pub const EYE_STAND: f64 = 64.09`（Rust 侧
+ * 相等——`src/phys/player.rs` 的 `pub const EYE_STAND: f64 = 64.0`（Rust 侧
  * `eye_height()` 以它为缩放基准）。跨语言无法共享符号，只能靠数值约定；
  * 一致性由 `src/scripts/check-shared-sync.mjs`（已随 T-653 移除） 的 `eye-stand` 子检查强制：它分别用
  * 正则抓取 Rust 与 TS 两侧的常量值再逐位比较，任一侧缺失或不等都判失败。
@@ -20,4 +20,4 @@
  */
 
 /** 固定站立眼高（HU）。`pos` 为脚底，相机 y = `pos.y + EYE_STAND`。 */
-export const EYE_STAND = 64.09;
+export const EYE_STAND = 64;

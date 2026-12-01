@@ -146,6 +146,10 @@ const dom = {
 	pathTickVisibleChk: document.getElementById('pathTickVisibleChk') as HTMLInputElement | null,
 	pathDeviVisibleChk: document.getElementById('pathDeviVisibleChk') as HTMLInputElement | null,
 	pathDotsVisibleChk: document.getElementById('pathDotsVisibleChk') as HTMLInputElement | null,
+	pathGhostVisibleChk: document.getElementById('pathGhostVisibleChk') as HTMLInputElement | null,
+	pathGhostPlayBtn: document.getElementById('pathGhostPlayBtn') as HTMLButtonElement | null,
+	pathGhostTimeEl: document.getElementById('pathGhostTime') as HTMLElement | null,
+	pathGhostScrub: document.getElementById('pathGhostScrub') as HTMLInputElement | null,
 	pathCountsEl: document.getElementById('pathCounts') as HTMLElement | null,
 	// 飞行轨迹（noclip 复播）：录相机位姿，导出 JSON 后可原样重放
 	flightRecBtn: document.getElementById('flightRecBtn') as HTMLButtonElement | null,
@@ -157,6 +161,9 @@ const dom = {
 	flightImportInput: document.getElementById('flightImportInput') as HTMLInputElement | null,
 	flightSpeedSel: document.getElementById('flightSpeed') as HTMLSelectElement | null,
 	flightLoopChk: document.getElementById('flightLoopChk') as HTMLInputElement | null,
+	flightVisualVisibleChk: document.getElementById('flightVisualVisibleChk') as HTMLInputElement | null,
+	flightPreviewTimeEl: document.getElementById('flightPreviewTime') as HTMLElement | null,
+	flightPreviewScrub: document.getElementById('flightPreviewScrub') as HTMLInputElement | null,
 	flightStatusEl: document.getElementById('flightStatus') as HTMLElement | null,
 	// 显示设置（显示设置面板）
 	showSolidsChk: document.getElementById('showSolids') as HTMLInputElement | null,
@@ -840,6 +847,17 @@ function updatePathCountsUI(): void {
 	}
 	dom.pathCountsEl.innerHTML =
 		`${rec} · 渲染 ${c.render} 点 / tick ${c.tick} 点${perp}${devi}${resid}${shape}`;
+	const gs = rendererMain.getPathGhostStatus();
+	if (dom.pathGhostPlayBtn) dom.pathGhostPlayBtn.textContent = gs.playing ? '暂停模型' : '播放模型';
+	if (dom.pathGhostTimeEl) {
+		dom.pathGhostTimeEl.textContent =
+			gs.durationMs > 0
+				? `${(gs.elapsedMs / 1000).toFixed(2)}s / ${(gs.durationMs / 1000).toFixed(2)}s · 渲染:${gs.renderPosture} / tick:${gs.tickPosture}`
+				: '无记录';
+	}
+	if (dom.pathGhostScrub && document.activeElement !== dom.pathGhostScrub) {
+		dom.pathGhostScrub.value = String(Math.round(gs.ratio * 1000));
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -863,6 +881,14 @@ function updateFlightStatusUI(): void {
 	dom.flightStatusEl.textContent = `${mode} · ${st.count} 点 · 时长 ${secs(st.durationMs)}${progress}`;
 	if (dom.flightRecBtn) dom.flightRecBtn.textContent = st.recording ? '停止录制' : '开始录制';
 	if (dom.flightPlayBtn) dom.flightPlayBtn.textContent = pb && !pb.paused ? '暂停复播' : pb ? '继续复播' : '从头复播';
+	const fp = rendererMain.getFlightPreviewStatus();
+	if (dom.flightPreviewTimeEl) {
+		dom.flightPreviewTimeEl.textContent =
+			st.count > 0 ? `预览：${(fp.tMs / 1000).toFixed(2)}s / ${(fp.durationMs / 1000).toFixed(2)}s` : '预览：无轨迹';
+	}
+	if (dom.flightPreviewScrub && document.activeElement !== dom.flightPreviewScrub) {
+		dom.flightPreviewScrub.value = String(Math.round(fp.ratio * 1000));
+	}
 }
 
 dom.flightRecBtn?.addEventListener('click', () => {
@@ -929,6 +955,16 @@ dom.flightLoopChk?.addEventListener('change', () => {
 	updateFlightStatusUI();
 });
 
+dom.flightVisualVisibleChk?.addEventListener('change', () => {
+	rendererMain?.setFlightVisualVisible(dom.flightVisualVisibleChk?.checked ?? true);
+});
+
+dom.flightPreviewScrub?.addEventListener('input', () => {
+	const v = Number(dom.flightPreviewScrub?.value ?? '1000');
+	rendererMain?.setFlightPreviewRatio(v / 1000);
+	updateFlightStatusUI();
+});
+
 /** 以隐藏 anchor + Blob URL 触发浏览器下载。 */
 function downloadText(filename: string, text: string, mime: string): void {
 	const url = URL.createObjectURL(new Blob([text], { type: mime }));
@@ -983,6 +1019,22 @@ dom.pathDeviVisibleChk?.addEventListener('change', () => {
 
 dom.pathDotsVisibleChk?.addEventListener('change', () => {
 	rendererMain?.setPathDotsVisible(dom.pathDotsVisibleChk?.checked ?? true);
+});
+
+dom.pathGhostVisibleChk?.addEventListener('change', () => {
+	rendererMain?.setPathGhostVisible(dom.pathGhostVisibleChk?.checked ?? true);
+	updatePathCountsUI();
+});
+
+dom.pathGhostPlayBtn?.addEventListener('click', () => {
+	rendererMain?.togglePathGhostPlay();
+	updatePathCountsUI();
+});
+
+dom.pathGhostScrub?.addEventListener('input', () => {
+	const v = Number(dom.pathGhostScrub?.value ?? '1000');
+	rendererMain?.setPathGhostRatio(v / 1000);
+	updatePathCountsUI();
 });
 
 // ---------------------------------------------------------------------------
@@ -2810,7 +2862,7 @@ function initPhysicsPanel(): void {
 	const syncHullNum = (): void => {
 		if (dom.hullHalfWidthNum) dom.hullHalfWidthNum.value = dom.hullHalfWidth?.value ?? '16';
 		if (dom.hullStandHeightNum) dom.hullStandHeightNum.value = dom.hullStandHeight?.value ?? '72';
-		if (dom.hullDuckHeightNum) dom.hullDuckHeightNum.value = dom.hullDuckHeight?.value ?? '54';
+		if (dom.hullDuckHeightNum) dom.hullDuckHeightNum.value = dom.hullDuckHeight?.value ?? '55';
 	};
 	dom.hullScale?.addEventListener('input', () => {
 		if (panelSuppress) return;
@@ -2819,7 +2871,7 @@ function initPhysicsPanel(): void {
 		inputBridge?.sendSetHull({
 			halfWidth: Math.round(16 * s),
 			standHeight: Math.round(72 * s),
-			duckHeight: Math.round(54 * s),
+			duckHeight: Math.round(55 * s),
 		});
 	});
 	dom.hullScaleNum?.addEventListener('input', () => softValidateNum(dom.hullScaleNum));
@@ -2833,7 +2885,7 @@ function initPhysicsPanel(): void {
 		inputBridge?.sendSetHull({
 			halfWidth: Math.round(16 * s),
 			standHeight: Math.round(72 * s),
-			duckHeight: Math.round(54 * s),
+			duckHeight: Math.round(55 * s),
 		});
 	});
 	dom.hullHalfWidth?.addEventListener('input', () => {
@@ -2900,7 +2952,7 @@ function sendHullFromInputs(): void {
 	inputBridge?.sendSetHull({
 		halfWidth: Number(dom.hullHalfWidth?.value ?? 16),
 		standHeight: Number(dom.hullStandHeight?.value ?? 72),
-		duckHeight: Number(dom.hullDuckHeight?.value ?? 54),
+		duckHeight: Number(dom.hullDuckHeight?.value ?? 55),
 	});
 	if (dom.hullScaleNum) dom.hullScaleNum.value = '1';
 }
@@ -2955,7 +3007,7 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 		if (dom.hullDuckHeightNum) dom.hullDuckHeightNum.value = String(duckHeight);
 		if (dom.hullScale && dom.hullScaleNum) {
 			const k = standHeight / 72;
-			const uniform = Math.abs(halfWidth / 16 - k) < 0.02 && Math.abs(duckHeight / 54 - k) < 0.02;
+			const uniform = Math.abs(halfWidth / 16 - k) < 0.02 && Math.abs(duckHeight / 55 - k) < 0.02;
 			if (uniform && !isDefault) {
 				dom.hullScale.value = String(Math.round(k * 20) / 20);
 				dom.hullScaleNum.value = String(Math.round(k * 100) / 100);

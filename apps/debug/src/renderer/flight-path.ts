@@ -105,6 +105,11 @@ export class FlightPathRecorder {
     return this.samples.length;
   }
 
+  /** 只读样本列表（供 3D 轨迹可视化重建几何使用）。 */
+  getSamples(): readonly FlightSample[] {
+    return this.samples;
+  }
+
   /** 轨迹总时长（毫秒）：最后一点相对起点的偏移。 */
   get durationMs(): number {
     return this.samples.length > 0 ? this.samples[this.samples.length - 1].t : 0;

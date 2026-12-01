@@ -39,6 +39,13 @@
  *   由调用方传入；本仓唯一调用点传 `undefined`，故当前无数据。
  */
 import * as THREE from 'three';
+import {
+  buildPlayerHullGhost,
+  computeCssHullState,
+  disposePlayerHullGhost,
+  updatePlayerHullGhost,
+  type PlayerHullGhost,
+} from '../../../../src/renderer-shared/scene/player-hull-ghost.js';
 
 /** 路径节点。 */
 export interface PathPoint {
@@ -59,9 +66,7 @@ export interface PathPoint {
    */
   rec?: boolean;
   /**
-   * 以下五个字段只在**记录期**的 render 节点上出现，用于离线**逐帧确定性重放**：
-   * 之前的导出只有位置，遇到「速度突然清零」这类问题时无法复现（缺按键/步长/着地状态）。
-   * 2026-11-17 为排「传送后区域内间歇性速度清零」加入。
+   * 以下字段只在**记录期**节点上出现，用于离线逐帧重放与 3D 人物状态模型回放：
    */
   /** 该步结束后的速度（HU/s，PhysWorld 原样）。 */
   vx?: number;
@@ -76,6 +81,24 @@ export interface PathPoint {
   /** 本步结束后的朝向（度，PhysWorld 原样）：离线重放时 `wishdir` 由它决定，缺了就复现不了移动。 */
   yaw?: number;
   pitch?: number;
+  /** 当前眼高（HU，相对脚底）。 */
+  eye?: number;
+  /** 是否处于蹲伏碰撞箱态（0/1）。 */
+  duck?: number;
+}
+
+/** 路径人物状态模型采样结果。 */
+export interface PathGhostSample {
+  t: number;
+  pos: [number, number, number];
+  yawDeg: number;
+  pitchDeg: number;
+  onGround: boolean;
+  ducked: boolean;
+  hullHeight: number;
+  eyeHeight: number;
+  standTopExt: number;
+  standBottomExt: number;
 }
 
 /** 一组距离值的分布统计（HU）。 */
@@ -352,6 +375,11 @@ export class PathRecorder {
   private readonly tickDots = new LineBuffer(TICK_COLOR, 4, 'points', 4);
   /** 偏差梳缓冲（分段、顶点色按偏差分级）。 */
   private readonly deviBuf = new LineBuffer(DEVI_COLOR, 5, 'segments', 4, true);
+  /** 两条线对应的极简 Source AABB 人物状态模型（渲染=青，tick=琥珀）。 */
+  private readonly renderGhost: PlayerHullGhost = buildPlayerHullGhost(RENDER_COLOR, { renderOrder: 6 });
+  private readonly tickGhost: PlayerHullGhost = buildPlayerHullGhost(TICK_COLOR, { renderOrder: 7 });
+  private ghostVisible = true;
+  private hull = { halfWidth: 16, standHeight: 72, duckHeight: 55 };
   /** render 线节点真值：含未记录期 append 的节点（绘制/导出/垂距参照都读这份）。 */
   private renderNodes: PathPoint[] = [];
   /** 记录期落点的 render 节点数（= `counts().render`；见 `addRender`）。 */
@@ -399,10 +427,26 @@ export class PathRecorder {
   /** 非跳变 tick 段的节点间距之和（与绘制缓冲实际长度比 → 是否被展开成阶梯）。 */
   private segDirectLen = 0;
 
-  /** 建组（组名 `'phys-path'`）并把四个绘制对象一次挂入。 */
+  /** 建组（组名 `'phys-path'`）并把绘制对象与人物状态模型挂入。 */
   constructor() {
     this.group.name = 'phys-path';
-    this.group.add(this.renderBuf.object, this.tickBuf.object, this.tickDots.object, this.deviBuf.object);
+    this.renderGhost.root.visible = false;
+    this.tickGhost.root.visible = false;
+    this.group.add(
+      this.renderBuf.object,
+      this.tickBuf.object,
+      this.tickDots.object,
+      this.deviBuf.object,
+      this.renderGhost.root,
+      this.tickGhost.root,
+    );
+  }
+
+  /** 同步当前碰撞箱三围（半宽/站高/蹲高，HU）。 */
+  setHull(halfWidth: number, standHeight: number, duckHeight: number): void {
+    if (Number.isFinite(halfWidth) && halfWidth > 0) this.hull.halfWidth = halfWidth;
+    if (Number.isFinite(standHeight) && standHeight > 0) this.hull.standHeight = standHeight;
+    if (Number.isFinite(duckHeight) && duckHeight > 0) this.hull.duckHeight = duckHeight;
   }
 
   /** 是否正在记录（读 `recording` 开关）。 */
@@ -449,7 +493,7 @@ export class PathRecorder {
     z: number,
     extra?: {
       vx?: number; vy?: number; vz?: number; g?: number; k?: number; dt?: number;
-      yaw?: number; pitch?: number;
+      yaw?: number; pitch?: number; eye?: number; duck?: number;
     },
   ): void {
     if (!this.recording) return;
@@ -463,6 +507,8 @@ export class PathRecorder {
       p.dt = extra.dt;
       p.yaw = extra.yaw;
       p.pitch = extra.pitch;
+      p.eye = extra.eye;
+      p.duck = extra.duck;
     }
     this.recordedRenderCount++;
     const prev = this.prevRender;
@@ -487,7 +533,15 @@ export class PathRecorder {
    * @param t 本节点时间戳（ms）：调用点传 `shared.readPublishedTau() > 0 ? τ : 轮询时刻`
    * @param residual 残差（HU）：权威自身 post-tick 位置与发布位置的距离；调用点无此数据时传 `undefined`
    */
-  addTick(va: number, t: number, x: number, y: number, z: number, residual?: number): void {
+  addTick(
+    va: number,
+    t: number,
+    x: number,
+    y: number,
+    z: number,
+    residual?: number,
+    extra?: { yaw?: number; pitch?: number; g?: number; eye?: number; duck?: number },
+  ): void {
     if (!this.recording) return;
     if (va === this.lastTickVa) return;
     this.lastTickVa = va;
@@ -496,6 +550,13 @@ export class PathRecorder {
     else this.lastTickT = t;
     const p: PathPoint = { t, x, y, z };
     if (residual !== undefined && Number.isFinite(residual)) p.residual = residual;
+    if (extra) {
+      p.yaw = extra.yaw;
+      p.pitch = extra.pitch;
+      p.g = extra.g;
+      p.eye = extra.eye;
+      p.duck = extra.duck;
+    }
     // 垂距（面板近似窗）
     const perp = this.perpDistAt(t, x, y, z);
     if (Number.isFinite(perp)) p.perp = perp;
@@ -707,6 +768,164 @@ export class PathRecorder {
     this.segAxis = 0;
     this.segHard45 = 0;
     this.segDirectLen = 0;
+    this.renderGhost.root.visible = false;
+    this.tickGhost.root.visible = false;
+  }
+
+  /** 控制两条路径人物状态模型的总显隐开关。 */
+  setGhostVisible(visible: boolean): void {
+    this.ghostVisible = visible;
+    if (!visible) {
+      this.renderGhost.root.visible = false;
+      this.tickGhost.root.visible = false;
+    }
+  }
+
+  isGhostVisible(): boolean {
+    return this.ghostVisible;
+  }
+
+  /** 已记录轨迹的时间范围（ms）；无任何节点时返回 null。 */
+  timeRange(): { startMs: number; endMs: number; durationMs: number } | null {
+    let startMs = Infinity;
+    let endMs = -Infinity;
+    if (this.renderNodes.length > 0) {
+      startMs = Math.min(startMs, this.renderNodes[0].t);
+      endMs = Math.max(endMs, this.renderNodes[this.renderNodes.length - 1].t);
+    }
+    if (this.tickNodes.length > 0) {
+      startMs = Math.min(startMs, this.tickNodes[0].t);
+      endMs = Math.max(endMs, this.tickNodes[this.tickNodes.length - 1].t);
+    }
+    if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
+    return { startMs, endMs, durationMs: Math.max(0, endMs - startMs) };
+  }
+
+  /** 按时间戳 `tMs` 采样指定线路的人物位置、朝向与蹲/站碰撞状态（跳变段自动对齐端点不插值）。 */
+  samplePoseAt(line: 'render' | 'tick', tMs: number): PathGhostSample | null {
+    const nodes = line === 'render' ? this.renderNodes : this.tickNodes;
+    const n = nodes.length;
+    if (n === 0) return null;
+
+    let a: PathPoint;
+    let b: PathPoint;
+    let f = 0;
+    if (tMs <= nodes[0].t) {
+      a = b = nodes[0];
+    } else if (tMs >= nodes[n - 1].t) {
+      a = b = nodes[n - 1];
+    } else {
+      let lo = 0;
+      let hi = n - 1;
+      while (hi - lo > 1) {
+        const m = (lo + hi) >> 1;
+        if (nodes[m].t <= tMs) lo = m;
+        else hi = m;
+      }
+      a = nodes[lo];
+      b = nodes[hi];
+      if (isJump(a, b)) {
+        const pick = tMs - a.t <= b.t - tMs ? a : b;
+        a = b = pick;
+      } else {
+        f = (tMs - a.t) / Math.max(b.t - a.t, 1e-6);
+      }
+    }
+
+    const nearest = f <= 0.5 ? a : b;
+    const px = a.x + (b.x - a.x) * f;
+    const py = a.y + (b.y - a.y) * f;
+    const pz = a.z + (b.z - a.z) * f;
+
+    const yawA = a.yaw ?? 0;
+    const yawB = b.yaw ?? yawA;
+    let dYaw = (yawB - yawA) % 360;
+    if (dYaw > 180) dYaw -= 360;
+    if (dYaw <= -180) dYaw += 360;
+    const yawDeg = yawA + dYaw * f;
+    const pitchA = a.pitch ?? 0;
+    const pitchB = b.pitch ?? pitchA;
+    const pitchDeg = pitchA + (pitchB - pitchA) * f;
+
+    const onGround = (nearest.g ?? 0) !== 0;
+    const eyeStand = 64 * (this.hull.standHeight / 72);
+    const eyeDuck = 47 * (this.hull.duckHeight / 55);
+    const eyeA = a.eye ?? eyeStand;
+    const eyeB = b.eye ?? eyeA;
+    const rawEye = eyeA + (eyeB - eyeA) * f;
+
+    let ducked: boolean;
+    if (nearest.duck !== undefined) {
+      ducked = nearest.duck !== 0;
+    } else if (!onGround) {
+      ducked = rawEye < (eyeStand + eyeDuck) * 0.5;
+    } else {
+      ducked = rawEye < eyeStand - 0.1 || ((nearest.k ?? 0) & 32) !== 0;
+    }
+
+    const hullState = computeCssHullState({
+      ducked,
+      onGround,
+      standHeight: this.hull.standHeight,
+      duckHeight: this.hull.duckHeight,
+      eyeHeight: rawEye,
+    });
+
+    return {
+      t: a.t + (b.t - a.t) * f,
+      pos: [px, py, pz],
+      yawDeg,
+      pitchDeg,
+      onGround,
+      ducked,
+      ...hullState,
+    };
+  }
+
+  /** 按给定时间戳更新两条路径的极简 AABB 人物状态模型。 */
+  updateGhostsAt(
+    tMs: number | null,
+    opts?: { hideWhileRecording?: boolean },
+  ): { render: PathGhostSample | null; tick: PathGhostSample | null } {
+    if (!this.ghostVisible || tMs === null || (opts?.hideWhileRecording && this.recording)) {
+      this.renderGhost.root.visible = false;
+      this.tickGhost.root.visible = false;
+      return { render: null, tick: null };
+    }
+    const renderSample = this.renderBuf.object.visible ? this.samplePoseAt('render', tMs) : null;
+    if (renderSample) {
+      this.renderGhost.root.visible = true;
+      updatePlayerHullGhost(this.renderGhost, {
+        pos: renderSample.pos,
+        yawDeg: renderSample.yawDeg,
+        pitchDeg: renderSample.pitchDeg,
+        halfWidth: this.hull.halfWidth,
+        hullHeight: renderSample.hullHeight,
+        eyeHeight: renderSample.eyeHeight,
+        standTopExt: renderSample.standTopExt,
+        standBottomExt: renderSample.standBottomExt,
+      });
+    } else {
+      this.renderGhost.root.visible = false;
+    }
+
+    const tickSample = this.tickBuf.object.visible ? this.samplePoseAt('tick', tMs) : null;
+    if (tickSample) {
+      this.tickGhost.root.visible = true;
+      updatePlayerHullGhost(this.tickGhost, {
+        pos: tickSample.pos,
+        yawDeg: tickSample.yawDeg,
+        pitchDeg: tickSample.pitchDeg,
+        halfWidth: this.hull.halfWidth,
+        hullHeight: tickSample.hullHeight,
+        eyeHeight: tickSample.eyeHeight,
+        standTopExt: tickSample.standTopExt,
+        standBottomExt: tickSample.standBottomExt,
+      });
+    } else {
+      this.tickGhost.root.visible = false;
+    }
+    return { render: renderSample, tick: tickSample };
   }
 
   /** 单独控制 render 线显隐（关掉密集的 render 线，tick 线的折角更容易看清）。
@@ -808,5 +1027,7 @@ export class PathRecorder {
   dispose(): void {
     this.renderBuf.dispose();
     this.tickBuf.dispose();
+    disposePlayerHullGhost(this.renderGhost);
+    disposePlayerHullGhost(this.tickGhost);
   }
 }

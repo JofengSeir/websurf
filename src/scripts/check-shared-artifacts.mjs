@@ -237,6 +237,8 @@ const APP_ONLY_ALLOW = {
   // 增强插件（v2/m02315）按设计只挂在 debug 端：game/viewer 不装载 host/插件，
   // 因此 flags 只进 debug app.js。若将来 game/viewer 接入同一开关体系，删除本登记。
   'src/ts-shared/enhance/flags.ts': ['debug'],
+  // 极简 Source AABB 玩家状态模型：viewer 与 debug 录制路线共用，game 不展示路线幽灵。
+  'src/renderer-shared/scene/player-hull-ghost.ts': ['debug'],
 };
 
 /** viewer 不得包含的物理/权威实现（viewer 无物理是架构约定）。 */

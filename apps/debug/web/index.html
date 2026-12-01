@@ -1152,7 +1152,7 @@
             </div>
 
             <div class="acc-divider">
-              <div class="acc-section-title">碰撞箱体积（CS:S 基准 32×32×72 / 蹲 54）</div>
+              <div class="acc-section-title">碰撞箱体积（CS:S 基准 32×32×72 / 蹲 55）</div>
               <div class="ctrl-grid">
                 <label title="按倍率缩放（相对默认体型）">倍率</label>
                 <input type="range" id="hullScale" min="0.5" max="2" step="0.05" value="1" />
@@ -1166,9 +1166,9 @@
                 <input type="range" id="hullStandHeight" min="36" max="144" step="1" value="72" />
                 <div class="val"><input type="number" id="hullStandHeightNum" class="param-num" min="36" max="144" step="any" value="72" /></div>
 
-                <label title="蹲下碰撞箱高度（cs-movement fork 默认 54，原版 CS:S 为 36）">蹲高</label>
-                <input type="range" id="hullDuckHeight" min="24" max="108" step="1" value="54" />
-                <div class="val"><input type="number" id="hullDuckHeightNum" class="param-num" min="24" max="108" step="any" value="54" /></div>
+                <label title="蹲下碰撞箱高度（CS:S 默认 55，原版 HL2 为 36）">蹲高</label>
+                <input type="range" id="hullDuckHeight" min="24" max="108" step="1" value="55" />
+                <div class="val"><input type="number" id="hullDuckHeightNum" class="param-num" min="24" max="108" step="any" value="55" /></div>
 
                 <div class="ctrl-checkbox-row ctrl-full">
                   <input type="checkbox" id="autoRestoreHull" checked />
@@ -1356,6 +1356,14 @@
               <label class="ctrl-check-row ctrl-full" title="从每个 tick 节点画洋红短线连到渲染线同一时刻的插值位置">
                 <input type="checkbox" id="pathDeviVisibleChk" /> 显示偏差梳
               </label>
+              <label class="ctrl-check-row ctrl-full" title="在记录轨迹上展示极简 Source AABB 人物碰撞箱与蹲/站红线（录制中自动隐藏）">
+                <input type="checkbox" id="pathGhostVisibleChk" checked /> 显示人物状态模型（渲染 / tick）
+              </label>
+              <div class="ctrl-full btn-row">
+                <button id="pathGhostPlayBtn">播放模型</button>
+                <span id="pathGhostTime" class="hint">无记录</span>
+              </div>
+              <input type="range" class="ctrl-full" id="pathGhostScrub" min="0" max="1000" step="1" value="1000" />
 
               <div class="ctrl-full acc-divider"></div>
               <div class="ctrl-full acc-section-title">相机飞行复播（noclip）</div>
@@ -1388,6 +1396,11 @@
               <label class="ctrl-check-row ctrl-full" title="播到末尾回到开头继续">
                 <input type="checkbox" id="flightLoopChk" /> 循环复播
               </label>
+              <label class="ctrl-check-row ctrl-full" title="显示紫色飞行轨迹线与极简人物模型（录制/复播期间自动隐藏）">
+                <input type="checkbox" id="flightVisualVisibleChk" checked /> 显示飞行轨迹与人物模型
+              </label>
+              <div class="ctrl-full path-counts" id="flightPreviewTime">预览：无轨迹</div>
+              <input type="range" class="ctrl-full" id="flightPreviewScrub" min="0" max="1000" step="1" value="1000" />
             </div>
           </div>
         </details>

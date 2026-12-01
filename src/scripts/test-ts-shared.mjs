@@ -3742,3 +3742,66 @@ test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋�
   assert.equal(bottomExt.visible, true);
   assert.equal(bottomExt.scale.y, 18);
 });
+
+const playerHullGhostMod = await loadTsBundle('src/renderer-shared/scene/player-hull-ghost.ts', 'player-hull-ghost');
+const pathRecorderMod = await loadTsBundle('apps/debug/src/renderer/path-recorder.ts', 'debug-path-recorder');
+
+test('shared player-hull-ghost & debug PathRecorder: CS:S 状态模型、红线延伸与跳变截断', () => {
+  const { computeCssHullState, buildPlayerHullGhost, updatePlayerHullGhost } = playerHullGhostMod;
+
+  const stand = computeCssHullState({ ducked: false, onGround: true, standHeight: 72, duckHeight: 55 });
+  assert.deepEqual(stand, { hullHeight: 72, standTopExt: 0, standBottomExt: 0, eyeHeight: 64 });
+
+  const gndDuck = computeCssHullState({ ducked: true, onGround: true, standHeight: 72, duckHeight: 55 });
+  assert.deepEqual(gndDuck, { hullHeight: 55, standTopExt: 17, standBottomExt: 0, eyeHeight: 47 });
+
+  const airDuck = computeCssHullState({ ducked: true, onGround: false, standHeight: 72, duckHeight: 55 });
+  assert.deepEqual(airDuck, { hullHeight: 55, standTopExt: 8.5, standBottomExt: 8.5, eyeHeight: 47 });
+
+  const rig = buildPlayerHullGhost(0x22d3ee);
+  updatePlayerHullGhost(rig, {
+    pos: [10, 20, 30],
+    yawDeg: 90,
+    pitchDeg: -10,
+    halfWidth: 24,
+    ...airDuck,
+  });
+  assert.equal(rig.bottomPlate.scale.x, 1.5);
+  assert.equal(rig.topPlate.scale.z, 1.5);
+  assert.equal(rig.topPlate.position.y, 55);
+  assert.equal(rig.topExt.visible, true);
+  assert.equal(rig.topExt.scale.y, 8.5);
+  assert.equal(rig.bottomExt.visible, true);
+  assert.equal(rig.bottomExt.scale.y, 8.5);
+
+  const { PathRecorder } = pathRecorderMod;
+  const rec = new PathRecorder();
+  rec.setHull(16, 72, 55);
+  rec.start();
+  // t=0: 地面站立; t=100: 空中蹲; t=200: 传送跳变(>100 HU)
+  rec.addRender(0, 0, 0, 0, { g: 1, k: 0, yaw: 0, pitch: 0, eye: 64, duck: 0 });
+  rec.addRender(100, 10, 58.5, 0, { g: 0, k: 32, yaw: 90, pitch: -15, eye: 47, duck: 1 });
+  rec.addRender(200, 500, 100, 0, { g: 0, k: 0, yaw: 180, pitch: 0, eye: 64, duck: 0 });
+  rec.addTick(1, 0, 0, 0, 0, undefined, { g: 1, yaw: 0, pitch: 0, eye: 64 });
+  rec.addTick(2, 100, 10, 58.5, 0, undefined, { g: 0, yaw: 90, pitch: -15, eye: 47 });
+
+  // 录制中若开启 hideWhileRecording，两个模型应自动隐藏
+  const hidden = rec.updateGhostsAt(100, { hideWhileRecording: true });
+  assert.equal(hidden.render, null);
+  assert.equal(hidden.tick, null);
+
+  rec.stop();
+  const shown = rec.updateGhostsAt(100, { hideWhileRecording: true });
+  assert.ok(shown.render && shown.tick);
+  assert.equal(shown.render.ducked, true);
+  assert.equal(shown.render.standTopExt, 8.5);
+  assert.equal(shown.render.standBottomExt, 8.5);
+  assert.equal(shown.tick.ducked, true);
+  assert.equal(shown.tick.standTopExt, 8.5);
+  assert.equal(shown.tick.standBottomExt, 8.5);
+
+  // 跳变段 t=140 应吸附到端点(t=100)而不插值到传送中点
+  const jumpSnap = rec.samplePoseAt('render', 140);
+  assert.ok(jumpSnap);
+  assert.equal(jumpSnap.pos[0], 10);
+});

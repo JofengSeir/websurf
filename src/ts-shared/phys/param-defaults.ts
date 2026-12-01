@@ -62,5 +62,5 @@ export const PHYSICS_PARAM_DEFAULTS = {
 export const DEFAULT_HULL = {
   halfWidth: 16,
   standHeight: 72,
-  duckHeight: 54,
+  duckHeight: 55,
 } as const;

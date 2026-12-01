@@ -100,26 +100,17 @@ pub const DEFAULT_HULL_HALF_WIDTH: f64 = 16.0;
 /// 默认站立箱高（HU）。除作 `PhysParams::hull_stand_height` 的默认值外，
 /// 还是 `eye_height()` 缩放 `EYE_STAND` 的比例基准。
 pub const DEFAULT_HULL_STAND_HEIGHT: f64 = 72.0;
-/// 默认蹲箱高（HU）。除作 `PhysParams::hull_duck_height` 的默认值外，
+/// 默认蹲箱高（HU，CS:S 口径）。除作 `PhysParams::hull_duck_height` 的默认值外，
 /// 还是 `eye_height()` 缩放 `EYE_DUCK` 的比例基准。
-pub const DEFAULT_HULL_DUCK_HEIGHT: f64 = 54.0;
-/// 默认箱下的站立眼高（HU，**相对 origin/脚底**的偏移，不是世界坐标）。
-pub const EYE_STAND: f64 = 64.09;
-/// 默认箱下的蹲姿眼高（HU，同样相对 origin）。
-pub const EYE_DUCK: f64 = 46.04;
+pub const DEFAULT_HULL_DUCK_HEIGHT: f64 = 55.0;
+/// 默认箱下的站立眼高（HU，CS:S 口径，**相对 origin/脚底**的偏移，不是世界坐标）。
+pub const EYE_STAND: f64 = 64.0;
+/// 默认箱下的蹲姿眼高（HU，CS:S 口径，同样相对 origin）。
+pub const EYE_DUCK: f64 = 47.0;
 /// 地面**站 ⇄ 蹲的视角**过渡时长（秒）。碰撞箱是瞬时切换的，只有 `duck_frac` 按它走；
 /// 生效条件是"在地面、且本 tick 不是落地当帧"（`player_tick` 末尾）：空中与落地当帧直接置 0/1。
 /// 推进方式是线性的 `dt / DUCK_LERP_TIME`，且不超过剩余距离，故全程恰好 0.2 s 走完。
 pub const DUCK_LERP_TIME: f64 = 0.2;
-/// 空中蹲的**视角抬升量**（HU，纯视角，不动物理）。
-///
-/// 空中蹲下时 origin 会上移 `stand_maxs[1] − duck_maxs[1]`（默认箱 18 HU，收脚、头顶世界位置
-/// 不动），于是 `origin + EYE_DUCK`(46.04) ≈ 站立眼高 64.09 —— 不加抬升就几乎分不出站还是蹲。
-/// 这里给 `ducked && !on_ground` 的 `eye_height()` 返回值加 9 HU（= 收脚高度的一半）：
-/// 默认箱下空中蹲的返回值是 46.04 + 9 = 55.04，而 origin 已抬高 18，世界眼位 ≈ 原 origin + 73.04。
-///
-/// 只加在返回值上：不改碰撞箱、不改 origin、不参与任何碰撞判定。
-pub const AIR_DUCK_VIEW_LIFT: f64 = 9.0;
 
 /// 起跳高度（HU）。`check_jump` 由它反推初速 `sqrt(2 × gravity × jump_height)`：
 /// 默认重力 800 下 ≈ 302.0 HU/s，顶点高度恰为 57。
@@ -411,11 +402,10 @@ impl Player {
     ///
     /// 计算分三步：`stand = EYE_STAND × (stand_maxs[1] / DEFAULT_HULL_STAND_HEIGHT)`、
     /// `duck = EYE_DUCK × (duck_maxs[1] / DEFAULT_HULL_DUCK_HEIGHT)`，
-    /// 再按 `duck_frac` 线性插值 `stand + (duck − stand) × duck_frac`；
-    /// 若 `ducked && !on_ground`，返回值再加 `AIR_DUCK_VIEW_LIFT`。
+    /// 再按 `duck_frac` 线性插值 `stand + (duck − stand) × duck_frac`。
     ///
-    /// 默认箱下的数值：stand 64.09、duck 46.04，插值区间 [46.04, 64.09]；
-    /// 空中蹲再加 9 → 最高 73.09（= 64.09 + 9，对应 `duck_frac == 0` 的空中蹲）。
+    /// 默认箱下的数值（CS:S 口径）：stand 64.0、duck 47.0，插值区间 [47.0, 64.0]。
+    /// 空中蹲下时 origin 对称上移 +8.5 HU，视角相对 origin 直接置为 47.0，世界眼位相对原位下降 8.5 HU。
     /// 改箱高是**等比缩放**这两个眼高，而不是只改碰撞。
     ///
     /// **不做钳制**：`duck_frac` 超出 [0, 1] 时线性外推（种子通道可以给出越界值）。
@@ -424,12 +414,7 @@ impl Player {
     pub fn eye_height(&self) -> f64 {
         let stand = EYE_STAND * (self.stand_maxs[1] / DEFAULT_HULL_STAND_HEIGHT);
         let duck = EYE_DUCK * (self.duck_maxs[1] / DEFAULT_HULL_DUCK_HEIGHT);
-        let base = stand + (duck - stand) * self.duck_frac;
-        if self.ducked && !self.on_ground {
-            base + AIR_DUCK_VIEW_LIFT
-        } else {
-            base
-        }
+        stand + (duck - stand) * self.duck_frac
     }
 
     /// 水平合速度 `sqrt(vx² + vz²)`（HU/s）。本文件内唯一的读取方是 `check_jump` 的连跳钳制；
@@ -925,17 +910,16 @@ fn check_jump(p: &mut Player, params: &PhysParams) {
 /// 不做：不看 `input.duck` 之外的键、不碰速度、不判落地。
 fn update_duck(world: &mut World, p: &mut Player) {
     let want = p.input.duck;
+    let half_delta = 0.5 * (p.stand_maxs[1] - p.duck_maxs[1]);
     if want && !p.ducked {
         p.ducked = true;
         if !p.on_ground {
-            // 空中蹲下：从脚部往上缩（origin 上移 = 收脚，头顶世界位置不动）。
-            // 收脚后 origin + 蹲姿眼高(46.04) ≈ 站立眼高(64.09)，光靠收脚很难看出差别；
-            // 可感知的抬升由 eye_height() 的 AIR_DUCK_VIEW_LIFT(+9) 提供。
+            // CS:S 空中蹲下：对称收缩 —— origin 上移 0.5 * (stand - duck)（默认 +8.5 HU），
+            // 脚底上收 +8.5 HU、头顶与视角下沉 -8.5 HU。
             // 前提是抬升后的蹲箱空闲：被挡时 ducked 已置 true，origin 停在本来的位置。
-            let delta = p.stand_maxs[1] - p.duck_maxs[1];
-            let tmp = [p.origin[0], p.origin[1] + delta, p.origin[2]];
+            let tmp = [p.origin[0], p.origin[1] + half_delta, p.origin[2]];
             if world.is_position_free(&tmp, &p.duck_mins, &p.duck_maxs) {
-                p.origin[1] += delta;
+                p.origin[1] += half_delta;
             }
         }
     } else if !want && p.ducked {
@@ -947,18 +931,17 @@ fn update_duck(world: &mut World, p: &mut Player) {
             }
             return;
         }
-        // 空中起立：**放脚** —— origin 下移 (stand_hull − duck_hull)，头顶位置不变。
-        // 以**站立箱**从当前 origin 扫掠到目标 origin，命中（start_solid / all_solid /
-        // fraction != 1）即**不起立**，保持蹲姿。
-        //
-        // 贴坡滑行时脚下放不下这 18 HU 的站立箱，松开蹲键会一直保持蹲姿，直到离坡或落地。
-        // 此处没有「原地长高（脚不动、头顶 +18）」的兜底分支：
-        // 判据就是站立箱扫掠的结果，多面交界处的取舍完全由几何决定。
-        let delta = p.stand_maxs[1] - p.duck_maxs[1];
-        let target = [p.origin[0], p.origin[1] - delta, p.origin[2]];
-        let tr = world.trace(&p.origin, &target, &p.stand_mins, &p.stand_maxs);
-        if !tr.start_solid && !tr.all_solid && tr.fraction == 1.0 {
-            p.origin[1] -= delta;
+        // CS:S 空中起立：对称展开 —— origin 下移 0.5 * (stand - duck)（默认 -8.5 HU）。
+        // 先以蹲箱向下扫掠到目标 origin（防止穿过脚下薄面/斜坡），再在目标 origin 用站立箱
+        // 判空（精确校验展开后的上下空间，避免从当前 origin 用站立箱误判头顶 +8.5 HU 碰撞）。
+        let target = [p.origin[0], p.origin[1] - half_delta, p.origin[2]];
+        let tr = world.trace(&p.origin, &target, &p.duck_mins, &p.duck_maxs);
+        if !tr.start_solid
+            && !tr.all_solid
+            && tr.fraction == 1.0
+            && world.is_position_free(&target, &p.stand_mins, &p.stand_maxs)
+        {
+            p.origin[1] -= half_delta;
             p.ducked = false;
         }
     }

@@ -1014,10 +1014,10 @@ impl PhysWorld {
         self.noclip = enabled;
     }
 
-    /// 返回当前状态的 JS 对象。字段固定 12 项：`posX/posY/posZ`（HU）、
-    /// `yaw`/`pitch`（度）、`velX/velY/velZ`（HU/s）、`onGround`、`onLadder`、`contactTicks`、`eyeHeight`（HU）。
+    /// 返回当前状态的 JS 对象。字段固定 13 项：`posX/posY/posZ`（HU）、
+    /// `yaw`/`pitch`（度）、`velX/velY/velZ`（HU/s）、`onGround`、`onLadder`、`ducked`、`contactTicks`、`eyeHeight`（HU）。
     ///
-    /// **不含时间戳**——帧时间由调用方自行记录；不含蹲伏/滑行等扩展位。每次调用都新建对象。
+    /// **不含时间戳**——帧时间由调用方自行记录。每次调用都新建对象。
     pub fn state(&self) -> JsValue {
         self.state_js()
     }
@@ -1397,6 +1397,7 @@ impl PhysWorld {
         set_f64(&obj, "velZ", p.velocity[2]);
         set_bool(&obj, "onGround", p.on_ground);
         set_bool(&obj, "onLadder", p.on_ladder.is_some());
+        set_bool(&obj, "ducked", p.ducked);
         set_f64(&obj, "contactTicks", p.contact_ticks as f64); // 传送 gate 计数（调试/回归测试用）
         set_f64(&obj, "eyeHeight", p.eye_height());
         obj.into()

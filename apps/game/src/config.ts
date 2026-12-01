@@ -234,7 +234,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
   player: {
     halfWidth: 16,
     standHeight: 72,
-    duckHeight: 54,
+    duckHeight: 55,
   },
   hud: {
     showCrosshair: true,

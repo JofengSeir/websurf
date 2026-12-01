@@ -33,16 +33,22 @@ export const DEG2RAD = Math.PI / 180;
  */
 export { EYE_STAND } from '../../../../src/ts-shared/phys/constants.js';
 
-/** 蹲姿眼高（HU，相对脚底）。与 `src/phys/player.rs` 的 `EYE_DUCK` 一致。 */
-export const EYE_DUCK = 46.04;
+/** CS:GO 站立眼高（HU，相对脚底）。 */
+export const CSGO_EYE_STAND = 64.09;
+/** CS:GO 蹲姿眼高（HU，相对脚底）。 */
+export const CSGO_EYE_DUCK = 46.04;
+/** CS:GO 蹲姿碰撞箱高度（HU）。 */
+export const CSGO_HULL_DUCK_HEIGHT = 54;
+/** 蹲姿眼高（HU，相对脚底，兼容旧导入 = CSGO_EYE_DUCK）。 */
+export const EYE_DUCK = CSGO_EYE_DUCK;
 /** 地面站/蹲视角过渡时长（秒）。与 `src/phys/player.rs` 的 `DUCK_LERP_TIME` 一致。 */
 export const DUCK_LERP_TIME = 0.2;
 /** 玩家碰撞箱半宽（HU，X/Z 共用，总占宽 32×32）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_HALF_WIDTH` 一致。 */
 export const HULL_HALF_WIDTH = 16;
 /** 站立碰撞箱高度（HU）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_STAND_HEIGHT` 一致。 */
 export const HULL_STAND_HEIGHT = 72;
-/** 蹲姿碰撞箱高度（HU，CS:GO 口径）。与 `src/phys/player.rs` 的 `DEFAULT_HULL_DUCK_HEIGHT` 一致。 */
-export const HULL_DUCK_HEIGHT = 54;
+/** 蹲姿碰撞箱高度（HU，CS:GO 口径，兼容旧导入 = CSGO_HULL_DUCK_HEIGHT）。 */
+export const HULL_DUCK_HEIGHT = CSGO_HULL_DUCK_HEIGHT;
 /** CS:S 站立眼高（HU，相对脚底）。 */
 export const CSS_EYE_STAND = 64;
 /** CS:S 蹲姿眼高（HU，相对脚底）。 */

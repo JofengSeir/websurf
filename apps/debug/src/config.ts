@@ -249,7 +249,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
   player: {
     radius: 16,
     standHeight: 72,
-    duckHeight: 54,
+    duckHeight: 55,
     eyeOffset: 8,
   },
   lod: {

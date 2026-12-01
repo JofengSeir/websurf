@@ -17,13 +17,15 @@
  */
 
 import {
+  CSGO_EYE_DUCK,
+  CSGO_EYE_STAND,
+  CSGO_HULL_DUCK_HEIGHT,
   CSS_EYE_DUCK,
   CSS_EYE_STAND,
   CSS_HULL_DUCK_HEIGHT,
   DUCK_LERP_TIME,
   EYE_DUCK,
   EYE_STAND,
-  HULL_DUCK_HEIGHT,
   HULL_STAND_HEIGHT,
 } from '../core/constants.js';
 
@@ -42,9 +44,9 @@ export interface DuckProfile {
 
 export const DEFAULT_DUCK_PROFILE: DuckProfile = {
   standHeight: HULL_STAND_HEIGHT,
-  duckHeight: HULL_DUCK_HEIGHT,
-  eyeStand: EYE_STAND,
-  eyeDuck: EYE_DUCK,
+  duckHeight: CSGO_HULL_DUCK_HEIGHT,
+  eyeStand: CSGO_EYE_STAND,
+  eyeDuck: CSGO_EYE_DUCK,
   airBottomLift: 9,
   airTopDrop: 9,
 };
@@ -141,13 +143,13 @@ export function resolveDuckProfile(measuredAirShift: number | null, gameHint: st
     };
   }
 
-  const deltaH = HULL_STAND_HEIGHT - HULL_DUCK_HEIGHT; // 18
+  const deltaH = HULL_STAND_HEIGHT - CSGO_HULL_DUCK_HEIGHT; // 18
   const airBottomLift = measuredAirShift !== null ? clamp(measuredAirShift, 0, deltaH) : 9.0;
   return {
     standHeight: HULL_STAND_HEIGHT,
-    duckHeight: HULL_DUCK_HEIGHT,
-    eyeStand: EYE_STAND,
-    eyeDuck: EYE_DUCK,
+    duckHeight: CSGO_HULL_DUCK_HEIGHT,
+    eyeStand: CSGO_EYE_STAND,
+    eyeDuck: CSGO_EYE_DUCK,
     airBottomLift,
     airTopDrop: deltaH - airBottomLift,
   };

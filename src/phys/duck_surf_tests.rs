@@ -1,12 +1,11 @@
-//! surf / 蹲姿语义回归（6 项）：`player::update_duck` 的起立判定，以及地面/空中动量上限。
+//! surf / 蹲姿语义回归（9 项）：`player::update_duck` 的 CS:S 对称蹲起判定，以及地面/空中动量上限。
 //!
 //! 钉住的 `player.rs` 语义：
 //! - **起立判定**（`update_duck`）：蹲键松开时，若 `on_ground` 为真，则以**站立箱**在
-//!   `origin` 原地调 `is_position_free`，被挡就保持蹲姿（origin 不动）；空中则走"放脚"
-//!   路径 —— 目标 origin 下移 `stand_maxs[1] - duck_maxs[1]`（默认箱高
-//!   `DEFAULT_HULL_STAND_HEIGHT` 72 − `DEFAULT_HULL_DUCK_HEIGHT` 54 = 18），
-//!   以站立箱从当前 origin 扫掠到目标，`start_solid || all_solid || fraction != 1`
-//!   即**不起立**。
+//!   `origin` 原地调 `is_position_free`，被挡就保持蹲姿（origin 不动）；空中则走 CS:S 对称展开
+//!   路径 —— 目标 origin 下移 `0.5 × (stand_maxs[1] - duck_maxs[1])`（默认箱高
+//!   `DEFAULT_HULL_STAND_HEIGHT` 72 − `DEFAULT_HULL_DUCK_HEIGHT` 55 = 17，半差 8.5），
+//!   以蹲箱从当前 origin 扫掠到目标并在目标处用站立箱判空。
 //! - **碰撞箱与视角分离**：`ducked` 决定 `mins()` / `maxs()`（箱体瞬时切换），
 //!   `duck_frac` 只驱动 `eye_height()` —— 地面按 `DUCK_LERP_TIME`（0.2s）线性趋近，
 //!   空中与落地 tick 直接置位。
@@ -159,9 +158,9 @@ fn grounded_release_stands_up() {
     assert!(!p.ducked, "落地后松开蹲键应起立");
 }
 
-/// 空中且脚下有 18u 空间：起立走放脚路径 —— origin 下移
-/// `stand_maxs[1] - duck_maxs[1]`（默认 18），该 tick 内还会叠加一次空中重力位移，
-/// 故断言只要求下移超过 17。
+/// 空中且脚下/头顶有对称展开空间：起立走 CS:S 对称放脚路径 —— origin 下移
+/// `0.5 * (stand_maxs[1] - duck_maxs[1])`（默认 8.5），该 tick 内还会叠加一次空中重力位移，
+/// 故断言只要求下移超过 8.0。
 #[test]
 fn air_release_with_clearance_stands_up() {
     let mut world = world_with(floor());
@@ -175,10 +174,10 @@ fn air_release_with_clearance_stands_up() {
     let y_before = p.origin[1];
     p.input.duck = false;
     player_tick(&mut world, &mut p, &params, DT);
-    assert!(!p.ducked, "空中脚下有空间时应起立（放脚 −18）");
+    assert!(!p.ducked, "空中空间充足时应起立（对称放脚 −8.5）");
     assert!(
-        p.origin[1] < y_before - 17.0,
-        "起立应把 origin 下移 ~18（放脚）；实际 {:.3} → {:.3}",
+        p.origin[1] < y_before - 8.0,
+        "起立应把 origin 下移 ~8.5（对称放脚）；实际 {:.3} → {:.3}",
         y_before,
         p.origin[1]
     );
@@ -322,4 +321,127 @@ fn ground_crouch_uses_crouch_speed() {
         CROUCH_SPEED,
         spd
     );
+}
+
+/// 水平天花板 brush：底面 `y = y_min`，AABB `[-2000, y_min, -2000] .. [2000, y_min + 200.0, 2000]`。
+fn ceiling(y_min: f64) -> Brush {
+    Brush {
+        planes: vec![
+            pl([0.0, 1.0, 0.0], y_min + 200.0),
+            pl([0.0, -1.0, 0.0], -y_min),
+            pl([1.0, 0.0, 0.0], 2000.0),
+            pl([-1.0, 0.0, 0.0], 2000.0),
+            pl([0.0, 0.0, 1.0], 2000.0),
+            pl([0.0, 0.0, -1.0], 2000.0),
+        ],
+        min: [-2000.0, y_min, -2000.0],
+        max: [2000.0, y_min + 200.0, 2000.0],
+        entity: -1,
+    }
+}
+
+/// CS:S 空中蹲下/起立对称位移与眼高：
+/// - 空中按蹲：origin 上移 +8.5 HU，maxs[1] = 55，eye_height = 47（无 +9 抬升），世界眼位下降 8.5 HU；
+/// - 空中松蹲（无重力隔离）：origin 下移 -8.5 HU 回到原位，eye_height = 64。
+#[test]
+fn css_air_duck_symmetric_shift_and_eye_height() {
+    let mut world = World::new();
+    world.build_index();
+    let mut params = PhysParams::default();
+    params.gravity = 0.0;
+    let y0 = 500.0;
+    let mut p = create_player([0.0, y0, 0.0], &params);
+
+    assert!((p.eye_height() - 64.0).abs() < 1e-9);
+    assert!((p.maxs()[1] - 72.0).abs() < 1e-9);
+
+    p.input.duck = true;
+    player_tick(&mut world, &mut p, &params, DT);
+    assert!(p.ducked);
+    assert!(
+        (p.origin[1] - (y0 + 8.5)).abs() < 1e-6,
+        "CS:S 空中按蹲应上移 +8.5 HU；实测 {:.6}",
+        p.origin[1] - y0
+    );
+    assert!((p.maxs()[1] - 55.0).abs() < 1e-9);
+    assert!(
+        (p.eye_height() - 47.0).abs() < 1e-6,
+        "CS:S 空中蹲眼高应为 47.0；实测 {:.6}",
+        p.eye_height()
+    );
+    assert!(((p.origin[1] + p.eye_height()) - (y0 + 55.5)).abs() < 1e-6);
+
+    p.input.duck = false;
+    player_tick(&mut world, &mut p, &params, DT);
+    assert!(!p.ducked);
+    assert!(
+        (p.origin[1] - y0).abs() < 1e-6,
+        "CS:S 空中松蹲应下移 -8.5 HU 恢复原位；实测 {:.6}",
+        p.origin[1] - y0
+    );
+    assert!((p.eye_height() - 64.0).abs() < 1e-6);
+}
+
+/// CS:S 空中起立天花板净空判定：
+/// - 天花板在 y0 + 74.0（高于目标站立顶 y0 + 72.0，低于旧扫掠误判顶 y0 + 80.5）→ 应顺利起立；
+/// - 天花板在 y0 + 70.0（侵入目标站立顶 y0 + 72.0，高于蹲箱顶 y0 + 63.5）→ 应保持蹲姿。
+#[test]
+fn css_air_unduck_respects_ceiling_without_false_block() {
+    let mut params = PhysParams::default();
+    params.gravity = 0.0;
+    let y0 = 500.0;
+
+    // 1) 天花板 y0 + 74.0：目标站立盒 [500, 572] 完全空闲 → 应起立
+    let mut world_clear = world_with(ceiling(y0 + 74.0));
+    let mut p_clear = create_player([0.0, y0, 0.0], &params);
+    p_clear.input.duck = true;
+    player_tick(&mut world_clear, &mut p_clear, &params, DT);
+    assert!(p_clear.ducked);
+    assert!((p_clear.origin[1] - (y0 + 8.5)).abs() < 1e-6);
+    p_clear.input.duck = false;
+    player_tick(&mut world_clear, &mut p_clear, &params, DT);
+    assert!(!p_clear.ducked, "天花板高于目标站立顶时应能起立");
+    assert!((p_clear.origin[1] - y0).abs() < 1e-6);
+
+    // 2) 天花板 y0 + 70.0：目标站立盒 [500, 572] 与天花板相交 → 应保持蹲姿
+    let mut world_blocked = world_with(ceiling(y0 + 70.0));
+    let mut p_blocked = create_player([0.0, y0, 0.0], &params);
+    p_blocked.input.duck = true;
+    player_tick(&mut world_blocked, &mut p_blocked, &params, DT);
+    assert!(p_blocked.ducked);
+    assert!((p_blocked.origin[1] - (y0 + 8.5)).abs() < 1e-6);
+    p_blocked.input.duck = false;
+    player_tick(&mut world_blocked, &mut p_blocked, &params, DT);
+    assert!(p_blocked.ducked, "天花板侵入目标站立顶时应保持蹲姿");
+    assert!((p_blocked.origin[1] - (y0 + 8.5)).abs() < 1e-6);
+}
+
+/// CS:S 地面蹲姿箱高（55）与视角（47）：落地按蹲保持 origin[1] = 0，0.25s 后 eye_height = 47.0。
+#[test]
+fn css_ground_duck_hull_and_eye_height() {
+    let mut world = world_with(floor());
+    let params = PhysParams::default();
+    let mut p = create_player([0.0, 0.5, 0.0], &params);
+
+    // 先落地再按蹲，隔离地面蹲伏语义（不触发空中收脚）
+    for _ in 0..10 {
+        player_tick(&mut world, &mut p, &params, DT);
+    }
+    assert!(p.on_ground, "前置：应已落地");
+    let y_ground = p.origin[1];
+
+    p.input.duck = true;
+    for _ in 0..20 {
+        player_tick(&mut world, &mut p, &params, DT);
+    }
+    assert!(p.on_ground);
+    assert!(p.ducked);
+    assert!(
+        (p.origin[1] - y_ground).abs() < 1e-6,
+        "地面按蹲 origin[1] 应保持不变；y_ground={:.6}, actual={:.6}",
+        y_ground,
+        p.origin[1]
+    );
+    assert!((p.maxs()[1] - 55.0).abs() < 1e-9);
+    assert!((p.eye_height() - 47.0).abs() < 1e-6);
 }
