@@ -93,7 +93,7 @@ import { resetWorldTransitionTextures } from '../shader/world-transition.js';
 import { resetBumpTextures } from '../shader/bumpmap.js';
 import { resetDetailTextures } from '../shader/detail.js';
 import { advanceRefractAnimation, resetRefractTextures } from '../shader/refract.js';
-import { collectLaserBeams, LaserBeams } from './lasers.js';
+import { collectLaserBeams, LaserBeams, raycastSolidFraction } from './lasers.js';
 import { collectParticleEntities, parseEntityIoBlocks, ParticleSystems, type EntityBlockRecords } from './particles.js';
 import {
   emptyEntityExtrasStats,
@@ -334,6 +334,16 @@ export class RenderSession {
   private readonly predictive = new PredictiveBudgetController();
   /** 相机朝向复用向量（每帧 `getWorldDirection`；热路径不新建对象）。 */
   private readonly predCamDir = new THREE.Vector3();
+  private readonly spotRaycaster = new THREE.Raycaster();
+  private readonly spotRayDir = new THREE.Vector3();
+  private readonly spotNormalMat = new THREE.Matrix3();
+  private readonly spotHitNormal = new THREE.Vector3();
+  private readonly fallbackSpotTrace = (s: THREE.Vector3, e: THREE.Vector3): number =>
+    this.root ? raycastSolidFraction(this.root, s, e, this.spotRaycaster, this.spotRayDir, this.spotNormalMat, this.spotHitNormal) : 1;
+  private readonly gpuFences: Array<{ sync: WebGLSync; createdAt: number }> = [];
+  private gpuSkippedFrames = 0;
+  private inPrewarm = false;
+  private emaFrameIntervalMs = 16.67;
   /**
    * 后台/前台切换的软重置（审查 P1-4）：只清采样窗口/稳定计数，**保留档位与粘滞**。
    * 隐藏期间不采样由 `FrameBudgetController.update()` 的 `document.hidden` 守卫兜底；
@@ -826,6 +836,7 @@ export class RenderSession {
   /** 载图期整帧预热：实现见 `prewarm.ts`（T-P2-2c 搬出，逻辑零改动）。 */
   prewarmPasses(): void {
     const savedOpt = { ...optimizeFlags() };
+    this.inPrewarm = true;
     setOptimizeFlags({
       skipWaterRt: false,
       skipBloom: false,
@@ -857,6 +868,7 @@ export class RenderSession {
         console.warn(`[${this.app}][prewarm] 深度代理 VBO 预热失败（不影响运行）:`, err);
       }
     } finally {
+      this.inPrewarm = false;
       setOptimizeFlags(savedOpt);
       // 预热帧的实测耗时与位姿不能污染首个真实帧的 EMA/速度。
       this.predictive.reset();
@@ -865,6 +877,7 @@ export class RenderSession {
 
   /** 换图/卸载：释放根、天空组、环境与渲染列表；renderer/scene/camera 本身复用。 */
   disposeScene(): void {
+    this.clearGpuFences();
     // 滚动贴图是旧根的贴图对象，disposeScene 后不能再推进（会写已释放的贴图）。
     this.textureScrolls = [];
     // pivot 是旧根的子树（mesh 已被 disposeObject 释放），清空引用即可。
@@ -1323,6 +1336,26 @@ export class RenderSession {
     this.frameCtx.lastWaterPassMs = 0;
     this.frameCtx.lastBloomPassMs = 0;
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
+    const gpuFenceActive = !this.inPrewarm && (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
+    const gl = gpuFenceActive ? (this.renderer.getContext() as WebGL2RenderingContext | null) : null;
+    if (gpuFenceActive && gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function') {
+      if (budgetDt > 0 && budgetDt < 250) {
+        this.emaFrameIntervalMs = this.emaFrameIntervalMs * 0.85 + budgetDt * 0.15;
+      }
+      this.drainGpuFences(gl, tBudget);
+      const maxInFlight = this.emaFrameIntervalMs > 10 ? 1 : 2;
+      (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue = {
+        inFlight: this.gpuFences.length,
+        maxInFlight,
+        skipped: this.gpuSkippedFrames,
+        intervalMs: +this.emaFrameIntervalMs.toFixed(2),
+      };
+      if (this.gpuFences.length >= maxInFlight) {
+        this.gpuSkippedFrames++;
+        this.budget.lastStart = tBudget;
+        return this.lastVisibility;
+      }
+    }
     this.budget.lastStart = tBudget;
     this.frameCtx.heavyPassUsed = this.clusterRebuiltHeavy;
     this.clusterRebuiltHeavy = false;
@@ -1382,7 +1415,8 @@ export class RenderSession {
     }
     this.dynamicAmbient.update(this.pvs, frameNow);
     if (!skipDecor) {
-      (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.updateOcclusion(this.camera, this.laserPhysTrace, frameNow, activePvs);
+      const spotTrace = this.laserPhysTrace ?? (this.root ? this.fallbackSpotTrace : null);
+      (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.updateOcclusion(this.camera, spotTrace, frameNow, activePvs);
     }
     // 动态对象（旋钮 pivot 等）刚改过变换：本帧在这里刷新一次世界矩阵，后面 6~9 趟
     // `renderer.render` 直接复用（`scene.matrixWorldAutoUpdate` 在构造函数里关掉了）。
@@ -1513,7 +1547,33 @@ export class RenderSession {
     this.frameCtx.lastFrameDtMs = budgetDt;
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx);
     mirrorFrameContext(this.frameCtx);
+    if (gpuFenceActive && gl && typeof gl.fenceSync === 'function') {
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      if (sync) this.gpuFences.push({ sync, createdAt: performance.now() });
+      gl.flush();
+    }
     return this.lastVisibility;
+  }
+
+  private clearGpuFences(): void {
+    const gl = this.renderer.getContext() as WebGL2RenderingContext | null;
+    if (gl && typeof gl.deleteSync === 'function') {
+      for (const f of this.gpuFences) gl.deleteSync(f.sync);
+    }
+    this.gpuFences.length = 0;
+  }
+
+  private drainGpuFences(gl: WebGL2RenderingContext, nowMs: number): void {
+    while (this.gpuFences.length > 0) {
+      const head = this.gpuFences[0];
+      const status = gl.getSyncParameter(head.sync, gl.SYNC_STATUS);
+      if (status === gl.SIGNALED || nowMs - head.createdAt > 250) {
+        gl.deleteSync(head.sync);
+        this.gpuFences.shift();
+      } else {
+        break;
+      }
+    }
   }
 
   /** 端特有动画/叠加层用：重画一帧但不重复可见性/近平面（只做天空+主世界 draw）。 */
@@ -1522,7 +1582,11 @@ export class RenderSession {
   }
 
   /** 画布尺寸变化：renderer 尺寸 + 相机宽高比（高为 0 按 1 处理）。 */
-  resize(width: number, height: number): void {
+  resize(width: number, height: number, dpr?: number): void {
+    const rawDpr = dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : undefined);
+    if (typeof rawDpr === 'number' && Number.isFinite(rawDpr) && rawDpr > 0) {
+      this.renderer.setPixelRatio(Math.min(rawDpr, 2));
+    }
     this.renderer.setSize(width, height, false);
     this.camera.aspect = width / Math.max(height, 1);
     this.camera.updateProjectionMatrix();
@@ -1750,6 +1814,7 @@ export class RenderSession {
 
   /** 页面卸载：释放当前图 + renderer。 */
   dispose(): void {
+    this.clearGpuFences();
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }

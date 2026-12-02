@@ -109,7 +109,7 @@ export class ViewerScene {
   }
 
   resize(canvas: HTMLCanvasElement): void {
-    this.session.resize(canvas.clientWidth, canvas.clientHeight);
+    this.session.resize(canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio);
   }
 
   /** 每帧绘制：可见性 → 近平面 → 天空/主世界（共享会话唯一实现）。 */

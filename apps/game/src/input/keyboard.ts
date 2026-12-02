@@ -59,10 +59,15 @@ export class KeyboardInput {
 
   /** 键位变更订阅（面板改键后刷新使用方显示，如左下角按键簇标签；单订阅者足够）。 */
   private keymapListener: (() => void) | null = null;
+  private stateChangeListener: ((mask: number) => void) | null = null;
 
   /** 注册键位变更回调（覆盖式；传 null 取消）。 */
   onKeymapChange(fn: (() => void) | null): void {
     this.keymapListener = fn;
+  }
+
+  onStateChange(fn: ((mask: number) => void) | null): void {
+    this.stateChangeListener = fn;
   }
 
   /** 更新键位映射（面板录制后调用；立即重建反查表并通知订阅者）。 */
@@ -81,9 +86,11 @@ export class KeyboardInput {
     if (!this.enabled) return;
     const action = this.codeMap.get(e.code);
     if (action) {
+      const changed = !this.state[action];
       this.state[action] = true;
       // 命中的键阻止默认行为（Space / 方向键的页面滚动）
       e.preventDefault();
+      if (changed) this.stateChangeListener?.(this.getMask());
     }
   };
 
@@ -91,8 +98,10 @@ export class KeyboardInput {
     if (!this.enabled) return;
     const action = this.codeMap.get(e.code);
     if (action) {
+      const changed = this.state[action];
       this.state[action] = false;
       e.preventDefault();
+      if (changed) this.stateChangeListener?.(this.getMask());
     }
   };
 

@@ -34,6 +34,7 @@ import type { RuntimeConfig } from '../config.js';
 import type { PlaneInfo, SceneDataMessage } from '../worker/worker-types.js';
 
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
+import { KEY_MASK } from '../../../../src/ts-shared/input/key-mask.js';
 import type { Brush } from '../physics/physics/Collision/Collision.types.js';
 import type { TeleportTrigger } from '../world/teleport-manager.js';
 import { TeleportManager } from '../world/teleport-manager.js';
@@ -473,6 +474,7 @@ export class RendererMain {
 
   /** 渲染物理事件回调（共享呈现循环的 `onPhysEvent` 钩子逐条转发；app.ts 注册为计时挑战状态机）。 */
   onPhysEvent: ((ev: RenderPhysEvent) => void) | null = null;
+  onBeforeRender: ((now: number) => void) | null = null;
 
 
   constructor() {
@@ -491,6 +493,7 @@ export class RendererMain {
         // 鼠标增量是一次性的；按键掩码保留为「按住」状态（由下一次 feedInput 覆盖）。
         this.pendingDx = 0;
         this.pendingDy = 0;
+        this.pendingKeys &= ~KEY_MASK.wheelJump;
       },
       hooks: {
         beginFrame: (_now) => {
@@ -1187,6 +1190,7 @@ export class RendererMain {
     this.rafId = requestAnimationFrame(this.boundTick);
     // 掉帧记录器钩子放最前：它只看 rAF 间隔与上一帧留下的分段数据，不参与渲染。
     dropRecorderTick(now);
+    this.onBeforeRender?.(now);
     if (!this.renderer || !this.scene || !this.camera || !this.cameraController) return;
 
     // ⓪ 飞行轨迹复播：先按墙钟推进样本、写进 `poseHold`，下面的物理段再把它摆到相机上。
@@ -1424,8 +1428,8 @@ export class RendererMain {
   }
 
   /** 调整渲染器与相机的输出尺寸（aspect = width / max(height, 1)，与 near/far 无关）。 */
-  resize(width: number, height: number): void {
-    this.session?.resize(width, height);
+  resize(width: number, height: number, dpr?: number): void {
+    this.session?.resize(width, height, dpr);
     this.needsRender = true;
   }
 
@@ -2014,7 +2018,8 @@ export class RendererMain {
     this.viewDy += dy;
     this.pendingDx += dx;
     this.pendingDy += dy;
-    this.pendingKeys = keysMask;
+    const wheelBit = (this.pendingKeys | keysMask) & KEY_MASK.wheelJump;
+    this.pendingKeys = (keysMask & ~KEY_MASK.wheelJump) | wheelBit;
   }
 
   // ── 输入回放模式（debug 专属；见 input/input-recorder.ts）──────────────────

@@ -181,6 +181,8 @@ async function main(): Promise<void> {
   // 4. 面板（参数变更实时同步主线程物理；构造与回调见 createPanel）
   panel = createPanel(bridge);
   initPanelMeta();
+  renderer.syncRenderPrefs(readRenderPrefs());
+  renderer.setOptimizeFlags(config.optimize);
 
   // 5. 输入绑定（按键簇标签先就位，避免首帧显示 HTML 里的默认键名）
   initKeyHud();
@@ -283,7 +285,7 @@ function createPanel(bridgeImpl: InputBridge): PanelController {
     // 优化处理（config.optimize 三开关，默认全关）：交给共享渲染层运行时开关
     // （src/renderer-shared/config/optimize-flags.ts 的 setOptimizeFlags）。
     // 启动时由 PanelController.sendAllPrefs 按 vbsp:panelPrefs 恢复一次，之后每次勾选再应用一次。
-    (flags) => setOptimizeFlags(flags),
+    (flags) => renderer?.setOptimizeFlags(flags),
     // 横向限速（physics.maxHorizontalSpeed，0=关闭）→ 共享宿主 EntityGameplay.setUserSpeedCap
     // （生效值 = min(地图 sv_maxvelocity, 用户值)）。
     (cap) => renderer?.setHorizontalSpeedCap(cap),
@@ -308,15 +310,31 @@ function bindInput(): void {
     renderer?.usePressed();
   });
 
-  window.addEventListener('mousemove', (e) => {
-    if (!pointerLock.isLocked()) return;
-    const r = mouseBuffer.process(e.movementX, e.movementY);
+  let rawMouseActive = false;
+  const handleMouseDelta = (mx: number, my: number): void => {
+    const r = mouseBuffer.process(mx, my);
     if (!r) return;
     const mask = keyboard.getMask();
     // 灵敏度输入层应用：物理两端 sensitivity 固定 1，这里乘入角度增量后统一分发
     // （改灵敏度只改这个系数，双端物理用同一份已缩放输入 → 角度永不因灵敏度分叉）
     const { dx, dy } = layerMouseDelta(r.dx, r.dy, config.input.sensitivity);
     renderer?.feedInput(dx, dy, mask); // 主线程渲染物理输入（RendererMain.tick 同写 SAB 权威端）
+  };
+  if ('onpointerrawupdate' in window && window.isSecureContext) {
+    window.addEventListener('pointerrawupdate', (e) => {
+      if (!pointerLock.isLocked()) return;
+      const pe = e as PointerEvent;
+      if (pe.movementX === 0 && pe.movementY === 0) return;
+      rawMouseActive = true;
+      handleMouseDelta(pe.movementX, pe.movementY);
+    });
+  }
+  window.addEventListener('mousemove', (e) => {
+    if (!pointerLock.isLocked() || rawMouseActive) return;
+    handleMouseDelta(e.movementX, e.movementY);
+  });
+  keyboard.onStateChange((mask) => {
+    if (pointerLock.isLocked() && sceneReady) renderer?.feedInput(0, 0, mask);
   });
 
   // 点击锁定视角（2026-09-21 修）：监听 **document**，不是 canvas。
@@ -360,6 +378,7 @@ function bindInput(): void {
   });
 
   pointerLock.onLockChange((locked) => {
+    rawMouseActive = false;
     mouseBuffer.onLockChange(locked);
     // 按键捕获门控：仅锁定时接受按键；退锁（ESC 打开面板）后忽略面板内按键
     keyboard.setEnabled(locked);
@@ -376,7 +395,7 @@ function bindInput(): void {
   });
 
   window.addEventListener('resize', () => {
-    if (dom.canvas) renderer?.resize(dom.canvas.clientWidth, dom.canvas.clientHeight);
+    if (dom.canvas) renderer?.resize(dom.canvas.clientWidth, dom.canvas.clientHeight, window.devicePixelRatio);
   });
 
   window.addEventListener('blur', () => {
@@ -391,7 +410,10 @@ function bindInput(): void {
   // 滚轮跳：wheel 事件置位，下一帧并入 jump（Rust apply_input 处理 0x100 位）。
   // 仅锁定时置位：面板打开时滚动面板不触发跳跃（否则改参数时角色乱跳）
   window.addEventListener('wheel', () => {
-    if (pointerLock.isLocked()) wheelJumpPending = true;
+    if (pointerLock.isLocked() && sceneReady) {
+      wheelJumpPending = true;
+      renderer?.feedInput(0, 0, keyboard.getMask() | KEY_MASK.wheelJump);
+    }
   });
 
   // 加载地图按钮 → 触发隐藏 file input。
@@ -541,7 +563,18 @@ function startInputLoop(): void {
   let fpsTime = 0;
   let lastQeMs = 0;
   let lastFrameAt = 0;
+  let lastDpr = window.devicePixelRatio;
+  let dprCheckCounter = 0;
+  let lastWorkerFrames = renderer?.getRenderedFrameCount() ?? null;
   const sampleFrame = (now: number): void => {
+    if (++dprCheckCounter >= 30) {
+      dprCheckCounter = 0;
+      const curDpr = window.devicePixelRatio;
+      if (curDpr !== lastDpr) {
+        lastDpr = curDpr;
+        if (dom.canvas) renderer?.resize(dom.canvas.clientWidth, dom.canvas.clientHeight, curDpr);
+      }
+    }
     // FPS 显示（左上角，每秒刷新；不依赖场景就绪）
     fpsFrames++;
     if (lastFrameAt !== 0) {
@@ -550,8 +583,15 @@ function startInputLoop(): void {
     }
     lastFrameAt = now;
     if (now - fpsTime >= 1000) {
-      if (dom.fpsEl) dom.fpsEl.textContent = fpsFrames < 50 ? `${fpsFrames} FPS ⚠` : `${fpsFrames} FPS`;
-      if (fpsFrames < 50) reportLowFps(fpsFrames, now);
+      const workerFrames = renderer?.getRenderedFrameCount() ?? null;
+      let displayFps = fpsFrames;
+      if (workerFrames !== null && lastWorkerFrames !== null) {
+        const delta = workerFrames - lastWorkerFrames;
+        if (delta > 0) displayFps = delta;
+      }
+      lastWorkerFrames = workerFrames;
+      if (dom.fpsEl) dom.fpsEl.textContent = displayFps < 50 ? `${displayFps} FPS ⚠` : `${displayFps} FPS`;
+      if (displayFps < 50) reportLowFps(displayFps, now);
       else lowFpsStreak = 0;
       fpsFrames = 0;
       fpsTime = now;

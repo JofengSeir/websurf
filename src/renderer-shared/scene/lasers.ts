@@ -50,6 +50,34 @@ const LASER_MID_GAIN_FULL_HU = 450;
 const LASER_MID_GAIN_FADE_START_HU = 1200;
 const LASER_MID_GAIN_RAMP_OUT_HU = 1500;
 
+export function raycastSolidFraction(
+  worldRoot: THREE.Object3D,
+  start: THREE.Vector3,
+  end: THREE.Vector3,
+  ray: THREE.Raycaster = new THREE.Raycaster(),
+  dir: THREE.Vector3 = new THREE.Vector3(),
+  normalMat: THREE.Matrix3 = new THREE.Matrix3(),
+  hitNormal: THREE.Vector3 = new THREE.Vector3(),
+): number {
+  dir.subVectors(end, start);
+  const length = dir.length();
+  if (length < 0.5) return 1;
+  dir.multiplyScalar(1 / length);
+  ray.set(start, dir);
+  ray.near = 0.5;
+  ray.far = Math.max(0.5, length - 0.5);
+  const hits = ray.intersectObject(worldRoot, true);
+  const hit = hits.find((h) => {
+    if (!isVisibleInHierarchy(h.object) || isNonSolidSurface(h)) return false;
+    if (h.face?.normal) {
+      hitNormal.copy(h.face.normal).applyMatrix3(normalMat.getNormalMatrix(h.object.matrixWorld)).normalize();
+      if (Math.abs(dir.dot(hitNormal)) < 0.05) return false;
+    }
+    return true;
+  });
+  return hit ? Math.max(0, Math.min(1, hit.distance / length)) : 1;
+}
+
 /** 一条可见 `env_laser`（两头坐标已换到 Y-up 世界坐标）。 */
 export interface LaserBeam {
   /** start 实体 origin（世界坐标，HU）。 */

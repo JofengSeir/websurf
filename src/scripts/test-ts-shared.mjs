@@ -3640,6 +3640,10 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
     readRenderPose,
     writeRenderTelemetry,
     readRenderTelemetry,
+    isRenderWorkerBusy,
+    requestRenderFrame,
+    ackRenderFrame,
+    resetRenderFrameSync,
   } = await loadTsBundle('src/renderer-shared/render/render-sab.ts', 'render-sab');
   const sab = new SharedArrayBuffer(RENDER_SAB_BYTES);
   const views = createRenderSabViews(sab);
@@ -3668,6 +3672,14 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
   assert.equal(readRenderTelemetry(views, tel), true);
   assert.equal(tel.frameCount, 120);
   assert.equal(tel.lastFrameMs, 4.5);
+
+  resetRenderFrameSync(views);
+  assert.equal(isRenderWorkerBusy(views), false);
+  const seq1 = requestRenderFrame(views);
+  assert.equal(seq1, 1);
+  assert.equal(isRenderWorkerBusy(views), true);
+  ackRenderFrame(views, seq1);
+  assert.equal(isRenderWorkerBusy(views), false);
   assert.equal(tel.emaFps, 220.5);
   assert.equal(tel.drawnChunks, 821);
   assert.equal(tel.totalChunks, 1434);

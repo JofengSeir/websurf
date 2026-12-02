@@ -58,14 +58,21 @@ export class KeyboardInput {
   private state: KeyState = createEmptyKeyState();
   /** 当前事件目标；未绑定时为 null。 */
   private target: EventTarget | null = null;
+  private stateChangeListener: ((mask: number) => void) | null = null;
+
+  onStateChange(fn: ((mask: number) => void) | null): void {
+    this.stateChangeListener = fn;
+  }
 
   /** keydown 处理器：命中映射表则置位并阻止默认行为。 */
   private handleKeyDown = (e: KeyboardEvent): void => {
     const key = KEY_MAP[e.code];
     if (key) {
+      const changed = !this.state[key];
       this.state[key] = true;
       // 命中映射表的按键一律阻止默认行为（Space 滚动页面、方向键滚动等）
       e.preventDefault();
+      if (changed) this.stateChangeListener?.(this.getMask());
     }
   };
 
@@ -73,8 +80,10 @@ export class KeyboardInput {
   private handleKeyUp = (e: KeyboardEvent): void => {
     const key = KEY_MAP[e.code];
     if (key) {
+      const changed = this.state[key];
       this.state[key] = false;
       e.preventDefault();
+      if (changed) this.stateChangeListener?.(this.getMask());
     }
   };
 

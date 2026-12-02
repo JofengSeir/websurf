@@ -1333,17 +1333,33 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	});
 
 	// 鼠标移动：主线程渲染物理输入（灵敏度在此乘入；渲染 tick 同写 SAB 权威端）
-	window.addEventListener('mousemove', (e) => {
-		if (!pointerLock.isLocked()) return;
-		// 回放中：设备输入被回放流覆盖——不喂鼠标，避免实时甩动污染复现
-		if (inputReplaying) return;
-		const r = mouseBuffer.process(e.movementX, e.movementY);
+	let rawMouseActive = false;
+	const handleMouseDelta = (mx: number, my: number): void => {
+		const r = mouseBuffer.process(mx, my);
 		if (!r) return;
 		const mask = keyboard.getMask();
 		// 灵敏度输入层应用：物理两端 sensitivity 固定 1，这里乘入角度增量后统一分发
 		// （改灵敏度只改这个系数，双端物理用同一份已缩放输入 → 角度永不因灵敏度分叉）
 		const { dx, dy } = layerMouseDelta(r.dx, r.dy, config.input.sensitivity);
 		rendererMain?.feedInput(dx, dy, mask);
+	};
+	if ('onpointerrawupdate' in window && window.isSecureContext) {
+		window.addEventListener('pointerrawupdate', (e) => {
+			if (!pointerLock.isLocked() || inputReplaying) return;
+			const pe = e as PointerEvent;
+			if (pe.movementX === 0 && pe.movementY === 0) return;
+			rawMouseActive = true;
+			handleMouseDelta(pe.movementX, pe.movementY);
+		});
+	}
+	window.addEventListener('mousemove', (e) => {
+		if (!pointerLock.isLocked() || inputReplaying || rawMouseActive) return;
+		handleMouseDelta(e.movementX, e.movementY);
+	});
+	keyboard.onStateChange((mask) => {
+		if (pointerLock.isLocked() && !inputReplaying && sceneReady) {
+			rendererMain?.feedInput(0, 0, mask);
+		}
 	});
 
 	// Pointer Lock：点击 3D 区域请求锁定（**监听 document**，不是 canvas）。
@@ -1372,6 +1388,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 	// Pointer Lock 状态变化
 	pointerLock.onLockChange((locked) => {
+		rawMouseActive = false;
 		mouseBuffer.onLockChange(locked);
 		keyboard.reset();
 		wheelJumpPending = false;
@@ -1389,13 +1406,14 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 	// 滚轮连跳（chasemod 风格 bhop）：Pointer Lock 锁定时滚轮触发 +jump 脉冲
 	window.addEventListener('wheel', () => {
-		if (!pointerLock.isLocked()) return;
+		if (!pointerLock.isLocked() || inputReplaying || !sceneReady) return;
 		wheelJumpPending = true;
+		rendererMain?.feedInput(0, 0, keyboard.getMask() | KEY_MASK.wheelJump);
 	}, { passive: true });
 
 	// 窗口尺寸变化 → 主线程渲染器 resize
 	window.addEventListener('resize', () => {
-		rendererMain?.resize(canvas.clientWidth, canvas.clientHeight);
+		rendererMain?.resize(canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio);
 	});
 
 	// 失焦：rAF 后台停摆会冻结 SAB 输入槽（I_KEYS 停在失焦前键位，Worker 权威
@@ -2952,8 +2970,18 @@ function startInputLoop(): void {
 	// HUD 本地采样：FPS 主线程 rAF 计数；stats/game-stats 10Hz
 	let lastStatsAt = 0;
 	let lastGameStatsAt = 0;
-	const tick = (now: number): void => {
-		requestAnimationFrame(tick);
+	let lastDpr = window.devicePixelRatio;
+	let dprCheckCounter = 0;
+	const sampleFrame = (now: number): void => {
+		if (++dprCheckCounter >= 30) {
+			dprCheckCounter = 0;
+			const curDpr = window.devicePixelRatio;
+			if (curDpr !== lastDpr) {
+				lastDpr = curDpr;
+				const cv = document.getElementById('preview');
+				if (cv) rendererMain?.resize(cv.clientWidth, cv.clientHeight, curDpr);
+			}
+		}
 		// FPS 计数（每秒一次刷新 localFps，供 HUD 显示）
 		fpsFrames++;
 		if (now - fpsTime >= 1000) {
@@ -3066,7 +3094,15 @@ function startInputLoop(): void {
 			updateGameStatsUI();
 		}
 	};
-	requestAnimationFrame(tick);
+	if (rendererMain) {
+		rendererMain.onBeforeRender = sampleFrame;
+	} else {
+		const tick = (now: number): void => {
+			requestAnimationFrame(tick);
+			sampleFrame(now);
+		};
+		requestAnimationFrame(tick);
+	}
 }
 
 // ---------------------------------------------------------------------------

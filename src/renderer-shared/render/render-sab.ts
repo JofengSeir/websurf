@@ -24,6 +24,9 @@ export const RENDER_FLAG_PRED_READY = 1;
 export const RENDER_FLAG_RUNNING = 2;
 export const RENDER_FLAG_HIDDEN = 4;
 
+const SLOT_FRAME_REQ = 48;
+const SLOT_FRAME_ACK = 49;
+
 export interface RenderSabViews {
   i32: Int32Array;
   f64: Float64Array;
@@ -192,6 +195,23 @@ export function readRenderTelemetry(v: RenderSabViews, out: RenderTelemetryScrat
   return false;
 }
 
+export function isRenderWorkerBusy(v: RenderSabViews): boolean {
+  return Atomics.load(v.i32, SLOT_FRAME_REQ) !== Atomics.load(v.i32, SLOT_FRAME_ACK);
+}
+
+export function requestRenderFrame(v: RenderSabViews): number {
+  return Atomics.add(v.i32, SLOT_FRAME_REQ, 1) + 1;
+}
+
+export function ackRenderFrame(v: RenderSabViews, seq: number): void {
+  Atomics.store(v.i32, SLOT_FRAME_ACK, seq);
+}
+
+export function resetRenderFrameSync(v: RenderSabViews): void {
+  Atomics.store(v.i32, SLOT_FRAME_REQ, 0);
+  Atomics.store(v.i32, SLOT_FRAME_ACK, 0);
+}
+
 export type RenderEntityCmd =
   | { kind: 'brush-hidden'; entity: number; hidden: boolean }
   | { kind: 'brush-offset'; entity: number; offset: [number, number, number] }
@@ -221,6 +241,7 @@ export type RenderWorkerInMessage =
       wasmUrl: string;
       wasmB64?: string;
       prefs: RenderPrefs;
+      optimize?: OptimizeFlags;
     }
   | {
       type: 'load-scene';
@@ -235,7 +256,8 @@ export type RenderWorkerInMessage =
       entityIoJson: string | null;
     }
   | { type: 'dispose-scene' }
-  | { type: 'resize'; width: number; height: number }
+  | { type: 'resize'; width: number; height: number; dpr?: number }
+  | { type: 'render'; seq: number }
   | { type: 'entity-cmd'; cmd: RenderEntityCmd }
   | { type: 'prefs-cmd'; cmd: RenderPrefsCmd }
   | { type: 'get-stats'; reqId: number };

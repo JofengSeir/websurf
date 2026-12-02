@@ -42,13 +42,17 @@ import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../../../
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
 import { collectLaserBeams } from '../../../../src/renderer-shared/scene/lasers.js';
 import { readRenderPrefs, type RenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
+import { optimizeFlags, setOptimizeFlags as setSharedOptimizeFlags, type OptimizeFlags } from '../../../../src/renderer-shared/config/optimize-flags.js';
 import {
   createRenderSabViews,
+  isRenderWorkerBusy,
   readRenderTelemetry,
   RENDER_FLAG_HIDDEN,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
   RENDER_SAB_BYTES,
+  requestRenderFrame,
+  resetRenderFrameSync,
   writeRenderPose,
   type RenderEntityCmd,
   type RenderPrefsCmd,
@@ -482,6 +486,7 @@ export class RendererMain {
     if (this.renderMode === 'worker') {
       this.renderSab = new SharedArrayBuffer(RENDER_SAB_BYTES);
       this.renderSabViews = createRenderSabViews(this.renderSab);
+      resetRenderFrameSync(this.renderSabViews);
       const offscreen = canvas.transferControlToOffscreen();
       const worker = new Worker('./render-worker.js', { type: 'module' });
       this.renderWorker = worker;
@@ -527,6 +532,7 @@ export class RendererMain {
         dpr,
         wasmUrl: './websurf_wasm_bg.wasm',
         prefs: readRenderPrefs(),
+        optimize: { ...optimizeFlags() },
       };
       worker.postMessage(initMsg, [offscreen]);
       this.camera = new THREE.PerspectiveCamera(readRenderPrefs().camera.fov, width / Math.max(height, 1), 7, 100000);
@@ -721,6 +727,7 @@ export class RendererMain {
   async applyTextureQuality(quality: 'original' | 'mini'): Promise<void> {
     if (this.renderMode === 'worker') {
       this.sendRenderPrefsCmd({ kind: 'texture-quality', quality });
+      this.syncRenderPrefs(readRenderPrefs());
       return;
     }
     await this.session?.applyTextureQuality(quality);
@@ -791,15 +798,28 @@ export class RendererMain {
     }
     this.session?.setFov(fov);
     this.sendRenderPrefsCmd({ kind: 'fov', fov });
+    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
   }
 
   applyLighting(patch: Partial<RenderLightingPrefs>): void {
     applyLightingPresentation(patch);
     this.sendRenderPrefsCmd({ kind: 'lighting', patch });
+    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
   }
 
   syncRenderPrefs(prefs: RenderPrefs): void {
     this.sendRenderPrefsCmd({ kind: 'render-prefs', prefs });
+  }
+
+  setOptimizeFlags(flags: Partial<OptimizeFlags>): void {
+    setSharedOptimizeFlags(flags);
+    this.sendRenderPrefsCmd({ kind: 'optimize-flags', flags });
+  }
+
+  getRenderedFrameCount(): number | null {
+    if (this.renderMode !== 'worker' || !this.renderSabViews) return null;
+    if (!readRenderTelemetry(this.renderSabViews, this.telemetryScratch)) return null;
+    return this.telemetryScratch.frameCount;
   }
 
   setHidden(hidden: boolean): void {
@@ -1208,7 +1228,13 @@ export class RendererMain {
       if (this.presentation?.update(now)) this.updateCamera(performance.now());
     }
 
-    if (this.renderMode === 'worker') return;
+    if (this.renderMode === 'worker') {
+      if (this.renderWorker && this.renderSabViews && !this.renderHidden && !isRenderWorkerBusy(this.renderSabViews)) {
+        const seq = requestRenderFrame(this.renderSabViews);
+        this.renderWorker.postMessage({ type: 'render', seq } satisfies RenderWorkerInMessage);
+      }
+      return;
+    }
 
     // 2+3. 共享会话：可见性判定 → 近平面贴墙（隔帧）→ 天空/主世界绘制。
     // 近平面只在物理就绪后探测（物理未就绪时相机停在初始位姿，探测没有意义）。
@@ -1224,14 +1250,14 @@ export class RendererMain {
 
 
   /** 画布尺寸变化：同步 renderer 尺寸与相机宽高比（高度为 0 时按 1 处理）。 */
-  resize(width: number, height: number): void {
+  resize(width: number, height: number, dpr?: number): void {
     if (this.camera) {
       this.camera.aspect = width / Math.max(height, 1);
       this.camera.updateProjectionMatrix();
     }
-    this.session?.resize(width, height);
+    this.session?.resize(width, height, dpr);
     if (this.renderMode === 'worker' && this.renderWorker) {
-      this.renderWorker.postMessage({ type: 'resize', width, height } satisfies RenderWorkerInMessage);
+      this.renderWorker.postMessage({ type: 'resize', width, height, dpr } satisfies RenderWorkerInMessage);
     }
   }
 
@@ -1239,11 +1265,13 @@ export class RendererMain {
   setRenderDistance(dist: number): void {
     this.session?.setCullDistance(dist);
     this.sendRenderPrefsCmd({ kind: 'cull-distance', dist });
+    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
   }
 
   setLightingMode(mode: LightingMode): void {
     this.session?.setLightingMode(mode);
     this.sendRenderPrefsCmd({ kind: 'lighting-mode', mode });
+    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
   }
 
   /** 读当前光照模式（诊断用；转发给共享会话）。 */

@@ -75,6 +75,7 @@ export class FlyCam {
 
   private canvas: HTMLCanvasElement | null = null;
   private discardNextMouse = false;
+  private rawMouseActive = false;
   private mouseDx = 0;
   private mouseDy = 0;
   private readonly keys = new Set<string>();
@@ -102,6 +103,7 @@ export class FlyCam {
     document.addEventListener('pointerlockchange', () => {
       this.locked = document.pointerLockElement === canvas;
       this.discardNextMouse = true;
+      this.rawMouseActive = false;
       if (!this.locked) {
         this.mouseDx = 0;
         this.mouseDy = 0;
@@ -110,8 +112,23 @@ export class FlyCam {
       this.onLockChange?.(this.locked);
     });
 
+    if ('onpointerrawupdate' in window && window.isSecureContext) {
+      window.addEventListener('pointerrawupdate', (e) => {
+        if (!this.locked) return;
+        const pe = e as PointerEvent;
+        if (pe.movementX === 0 && pe.movementY === 0) return;
+        this.rawMouseActive = true;
+        if (this.discardNextMouse) {
+          this.discardNextMouse = false;
+          return;
+        }
+        this.mouseDx += this.delta(pe.movementX);
+        this.mouseDy += this.delta(pe.movementY);
+      });
+    }
+
     window.addEventListener('mousemove', (e) => {
-      if (!this.locked) return;
+      if (!this.locked || this.rawMouseActive) return;
       if (this.discardNextMouse) {
         this.discardNextMouse = false;
         return;

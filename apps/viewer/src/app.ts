@@ -1191,6 +1191,9 @@ function frame(now: number): void {
 
   if (now - hudAt >= 80) {
     hudAt = now;
+    if (scene.renderer.getPixelRatio() !== Math.min(window.devicePixelRatio || 1, 2)) {
+      scene.resize(gameCanvas);
+    }
     hud.setPose(poseText(fly.getPose()));
     s.timeline.refresh();
     // 遥测 HUD：速度双读数（横向/竖向）+ 按键可视化（跟随轨道当前帧）。

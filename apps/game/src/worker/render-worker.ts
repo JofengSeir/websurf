@@ -18,11 +18,13 @@ import { reportInjectStatsOnce } from '../../../../src/renderer-shared/scene/inj
 import { applyLightingPresentation, applyRenderPrefs, seedRenderPrefsCache } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { setOptimizeFlags } from '../../../../src/renderer-shared/config/optimize-flags.js';
 import {
+  ackRenderFrame,
   createRenderSabViews,
   readRenderPose,
   RENDER_FLAG_HIDDEN,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
+  resetRenderFrameSync,
   writeRenderTelemetry,
   type RenderPoseScratch,
   type RenderSabViews,
@@ -70,8 +72,7 @@ function postOut(msg: RenderWorkerOutMessage): void {
   self.postMessage(msg);
 }
 
-function renderLoop(now: number): void {
-  self.requestAnimationFrame(renderLoop);
+function renderOneFrame(now: number): void {
   if (!session || !sabViews || !sceneReady) return;
   if (!readRenderPose(sabViews, poseScratch)) return;
   const flags = poseScratch.flags;
@@ -160,7 +161,9 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
         await ensureWasm(msg.wasmUrl, msg.wasmB64);
         seedRenderPrefsCache(msg.prefs);
         applyRenderPrefs(msg.prefs);
+        if (msg.optimize) setOptimizeFlags(msg.optimize);
         sabViews = createRenderSabViews(msg.renderSab);
+        resetRenderFrameSync(sabViews);
         session = new RenderSession({
           canvas: msg.canvas,
           width: msg.width,
@@ -173,7 +176,6 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
           probe: false,
         });
         session.camera.position.set(0, 100, 0);
-        self.requestAnimationFrame(renderLoop);
         postOut({ type: 'ready' });
       } catch (err) {
         postOut({ type: 'error', message: err instanceof Error ? err.message : String(err) });
@@ -248,11 +250,20 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
     return;
   }
 
+  if (msg.type === 'render') {
+    try {
+      renderOneFrame(performance.now());
+    } finally {
+      if (sabViews) ackRenderFrame(sabViews, msg.seq);
+    }
+    return;
+  }
+
   if (msg.type === 'resize') {
     if (!session && initPromise) {
-      void initPromise.then(() => session?.resize(msg.width, msg.height));
+      void initPromise.then(() => session?.resize(msg.width, msg.height, msg.dpr));
     } else {
-      session?.resize(msg.width, msg.height);
+      session?.resize(msg.width, msg.height, msg.dpr);
     }
     return;
   }
@@ -283,6 +294,8 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
       if (c.kind === 'render-prefs') {
         seedRenderPrefsCache(c.prefs);
         applyRenderPrefs(c.prefs);
+        session?.setFov(c.prefs.camera.fov);
+        session?.setCullDistance(c.prefs.culling.distance);
       } else if (c.kind === 'lighting') {
         applyLightingPresentation(c.patch);
       } else if (c.kind === 'lighting-mode') {
