@@ -29,7 +29,6 @@ import type { RuntimeConfig } from './config.js';
 import type {
 	SceneDataMessage,
 	PhysicsSnapshotMessage,
-	PhysicsEventMessage,
 	PlaneInfo,
 } from './worker/worker-types.js';
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/auth/shared-state.js';
@@ -560,9 +559,6 @@ function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> 
 			switch (message.type) {
 				case 'physics-snapshot':
 					renderPhysicsSnapshot(message as unknown as PhysicsSnapshotMessage);
-					return true;
-				case 'physics-event':
-					onPhysicsEvent(message as unknown as PhysicsEventMessage);
 					return true;
 				default:
 					return false;
@@ -1841,7 +1837,6 @@ function bindUI(): void {
 		if (dom.cullDistNum && Number.isFinite(val)) dom.cullDistNum.value = String(val);
 		applyConfigPatch(config, 'lod', { cullDistance: val });
 		rendererMain?.setCullDistance(val);
-		inputBridge?.sendSetCullDistance(val);
 		if (Number.isFinite(val)) persistCullDistance(val);
 		saveUiPrefs();
 	});
@@ -1856,7 +1851,6 @@ function bindUI(): void {
 		if (dom.cullDistNum) dom.cullDistNum.value = String(val);
 		applyConfigPatch(config, 'lod', { cullDistance: val });
 		rendererMain?.setCullDistance(val);
-		inputBridge?.sendSetCullDistance(val);
 		persistCullDistance(val);
 		saveUiPrefs();
 	});
@@ -3076,13 +3070,6 @@ function mirrorSnapshotToPrediction(msg: PhysicsSnapshotMessage): void {
 	}
 	const { halfWidth, standHeight, duckHeight } = msg.hull;
 	rendererMain.setPredictionHull(halfWidth, standHeight, duckHeight);
-}
-
-/** 物理事件通知（自动恢复等）。 */
-function onPhysicsEvent(msg: PhysicsEventMessage): void {
-	if (msg.event === 'hull-auto-restored') {
-		setStatus(msg.message, 'success');
-	}
 }
 
 // ---------------------------------------------------------------------------

@@ -69,9 +69,8 @@ export class PhysicsWorker {
 
   /**
    * 面板消息入口：命中下面五个 `case` 之一则处理后返回 `true`；`msg` 非对象、或 `type`
-   * 不在这五个之内（例如分发层没有分支、直接落到本入口的 `set-cull-distance`）返回
-   * `false`。返回值在唯一调用点 `src/ts-shared/auth/worker-dispatch.ts` 的
-   * `onExtraMessage` 处未被使用。
+   * 不在这五个之内（例如分发层没有分支、直接落到本入口的未知消息）返回 `false`。
+   * 返回值在唯一调用点 `src/ts-shared/auth/worker-dispatch.ts` 的 `onExtraMessage` 处未被使用。
    */
   handleMessage(msg: WorkerMessage | { type?: string }): boolean {
     if (!msg || typeof msg !== 'object') return false;

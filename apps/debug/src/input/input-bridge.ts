@@ -8,7 +8,6 @@
  * `teleport-to-pos` / `set-death-threshold` 由 `src/ts-shared/auth/worker-dispatch.ts` 按 `type`
  * 分派；`set-physics-param` / `reset-physics-param` / `set-hull` / `reset-hull` /
  * `set-auto-restore-hull` 由 `apps/debug/src/worker/physics-worker.ts` 的 `handleMessage` 处理。
- * `sendSetCullDistance` 发的是 `set-cull-distance`，两处都没有分支，落到 `onExtraMessage` 后被丢弃。
  */
 import type { RuntimeConfig } from '../config.js';
 
@@ -99,11 +98,6 @@ export class InputBridge {
   /** 发 `set-auto-restore-hull`：碰撞箱自动恢复开关；Worker 只把它并入快照。 */
   sendSetAutoRestoreHull(enabled: boolean): void {
     this.worker.postMessage({ type: 'set-auto-restore-hull', enabled });
-  }
-
-  /** 发 `set-cull-distance`：本仓无接收分支（见文件头说明）。 */
-  sendSetCullDistance(value: number): void {
-    this.worker.postMessage({ type: 'set-cull-distance', value });
   }
 
   /** 发 `set-death-threshold`：掉落死亡阈值 Y，主线程在拿到场景信息后回传。 */

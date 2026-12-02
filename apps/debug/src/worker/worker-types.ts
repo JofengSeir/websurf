@@ -115,20 +115,7 @@ export interface SetAutoRestoreHullMessage {
   enabled: boolean;
 }
 
-/**
- * 设置视距剔除距离（`InputBridge.sendSetCullDistance`）。
- *
- * Worker 侧无处理分支：`createWorkerDispatch` 不认这个 `type`，消息落到 `onExtraMessage`
- * → `PhysicsWorker.handleMessage` 也不认，返回 `false` 之后被丢弃。剔除由主线程
- * `apps/debug/src/renderer/renderer-main.ts` 的 `setCullDistance`（夹取后交共享会话
- * `RenderSession.setCullDistance`）执行。
- */
-export interface SetCullDistanceMessage {
-  type: 'set-cull-distance';
-  value: number;
-}
-
-/** 主线程 → Worker 的消息类型（24 项）。运行时另有 `set-mode` 与 `set-hold` 两条被
+/** 主线程 → Worker 的消息类型（23 项）。运行时另有 `set-mode` 与 `set-hold` 两条被
  *  分发层处理的消息（共享类型面已给出，见 `worker-protocol-types.ts`），本联合未收录。 */
 export type WorkerMessage =
   | WasmInitMessage
@@ -144,7 +131,6 @@ export type WorkerMessage =
   | SetHullMessage
   | ResetHullMessage
   | SetAutoRestoreHullMessage
-  | SetCullDistanceMessage
   | TeleportMessage
   | TeleportToPosMessage
   | SetSpawnPointsMessage
@@ -239,18 +225,6 @@ export interface PhysicsSnapshotMessage {
   autoRestoreHull: boolean;
 }
 
-/**
- * 物理事件通知（面板提示）。
- *
- * 当前无生产者：`event` 的取值在本仓库内只有本文件声明与 `apps/debug/src/app.ts` 的
- * `onPhysicsEvent` 消费，没有发送点。
- */
-export interface PhysicsEventMessage {
-  type: 'physics-event';
-  event: 'hull-auto-restored';
-  message: string;
-}
-
 /** 错误回传：分发层的 wasm 实例化失败路径发一条（文本前缀 `Worker wasm 加载失败`）；
  *  主线程 `setError` 把它显示到错误条。 */
 export interface ErrorMessage {
@@ -266,14 +240,13 @@ export interface HealthLogMessage {
   message: string;
 }
 
-/** Worker → 主线程的消息类型（7 项）。分发层还会发 `mode-ack`（`set-mode` 分支），
+/** Worker → 主线程的消息类型（6 项）。分发层还会发 `mode-ack`（`set-mode` 分支），
  *  该类型未在本联合中声明，主线程分派也没有对应分支。 */
 export type MainMessage =
   | ReadyMessage
   | PhysFrameMessage
   | PhysEventMessage
   | PhysicsSnapshotMessage
-  | PhysicsEventMessage
   | ErrorMessage
   | HealthLogMessage;
 

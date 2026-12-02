@@ -14,7 +14,7 @@
  * - `WasmBrush` / `WasmBrushPlane` → `apps/debug/src/world/collider-adapter.ts` 的 `adaptBrushes`。
  * - `WasmTeleportReport` → `apps/debug/src/world/teleport-manager.ts` 的构造器
  *  （只读 `teleports` 与 `triggers` 两个键）。
- * - `WasmSpawnReport` / `WasmSpawnPoint` → `apps/debug/src/world/spawn-loader.ts`（该模块零调用点）。
+ * - `WasmSpawnReport` / `WasmSpawnPoint` 在本工程与共享层内零引用（原参考实现已删除）。
  * - `WasmTriMesh` / `WasmTeleportLink` / `WasmBspMetadata` / `ColliderFilter` /
  *   `DEFAULT_COLLIDER_FILTER` 与本文件末尾的 PVS 转出行：本工程与共享层内**零引用**。
  *   `triJson` 的实际消费方 `apps/debug/src/renderer/collider-debug.ts` 用的是
