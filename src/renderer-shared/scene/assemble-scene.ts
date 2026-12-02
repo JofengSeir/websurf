@@ -60,7 +60,7 @@ export interface AssembleSceneOptions {
   /** 天空相机参数；无 3D 天空盒时为 null。 */
   skyCamera?: SkyCameraParams | null;
   /** 步骤 ⑤：本端的主模型分块合并；返回合并后的主根（不返回则沿用原根）。 */
-  mergeMain?: (root: THREE.Scene, gltf: GLTF) => THREE.Object3D | void;
+  mergeMain?: (root: THREE.Scene, gltf: GLTF) => THREE.Object3D | void | Promise<THREE.Object3D | void>;
   /** 步骤 ② 之后、③ 之前的钩子（debug 用它收元数据——必须早于合并，合并会 dispose 原 mesh）。 */
   onRootReady?: (root: THREE.Scene, gltf: GLTF) => void;
   /** WebGL 压缩纹理扩展能力（用于直通 VTF DXT1/DXT3/DXT5）。 */
@@ -358,7 +358,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
     console.info(`[${opts.logPrefix}][rot] 旋转实体保留模型边界：${rotMarked} 个 mesh（合并时排除）`);
   }
 
-  const mergedRoot = opts.mergeMain?.(mapRoot, gltf);
+  const mergedRoot = await opts.mergeMain?.(mapRoot, gltf);
   __mark('merge');
   const root = mergedRoot ?? mapRoot;
 

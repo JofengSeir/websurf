@@ -169,6 +169,12 @@ export interface WorldBuilderOptions {
   decompressMtz?: (bytes: Uint8Array) => string;
   /** 解析阶段提示回调（debug 刷状态区；回调后让出主线程）。 */
   onProgress?: (stage: string) => void;
+  /** 可选：textures.mtz 绝对 URL（Worker 环境不能解析相对 './textures.mtz'）。 */
+  mtzUrl?: string;
+  /** 可选：vmts.json 绝对 URL（Worker 环境不能解析相对 'vmts.json'）。 */
+  vmtsUrl?: string;
+  /** 可选：内嵌 textures.mtz base64（single 构建传给 Worker）。 */
+  embeddedMtzB64?: string;
 }
 
 /** 缺省 brush 过滤条件；五个键与 Rust 侧 `ColliderFilter::default()` 逐字段同值。
@@ -365,10 +371,13 @@ export async function buildWorldBundle(
   // （2026-10-04 起两路取值抽到 src/ts-shared/materials/defaults.ts，viewer 的 GLB 导出共用。）
   let defaultsJson = '{}';
   if (options.decompressMtz) {
-    defaultsJson = await loadDefaultsJson(options.decompressMtz);
+    defaultsJson = await loadDefaultsJson(options.decompressMtz, {
+      mtzUrl: options.mtzUrl,
+      embeddedMtzB64: options.embeddedMtzB64,
+    });
   }
   // 回退 VMT 文本表（游戏本体自带材质的原文）：必须在导出前装入；取不到只降级为「缺 VMT」
-  await installVmtFallback(proc);
+  await installVmtFallback(proc, options.vmtsUrl ?? 'vmts.json');
   let glbBytes: Uint8Array;
   try {
     glbBytes = proc.export_glb_with_pakfile_models_with_defaults_and_lights(defaultsJson);

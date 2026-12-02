@@ -16,6 +16,14 @@
 
 import * as THREE from 'three';
 import { SKY_LAYER } from '../environment/miniature-sky.js';
+import type { FlatBspTree } from '../../ts-shared/world/pvs-manager.js';
+import {
+  allocF32,
+  allocI32,
+  canUseComputePool,
+  computePool,
+  getComputeWorkerCount,
+} from './compute-pool.js';
 
 /** 块的 LOD 档位：写进 `mesh.userData.lodLevel` 供 HUD/诊断读取（不是渲染状态）。 */
 export const LOD_NEAR = 0;
@@ -76,6 +84,7 @@ export interface PvsQuery extends PvsSampler {
 /** 采样面（只依赖「点 → cluster」）：装载期归属判定与相机定位都走它。 */
 export interface PvsSampler {
   getClusterAt(p: { x: number; y: number; z: number }): number;
+  getFlatBspTree?(): FlatBspTree | null;
   /**
    * 采样器是否**持有可用 PVS 数据**（`PvsManager.enabled`：`clusterCount > 0` 且位图非空）。
    *
@@ -266,6 +275,25 @@ export class VisibilityController {
    * 返回块数。天空层（`SKY_LAYER`）跳过。
    */
   collect(root: THREE.Object3D, pvs: PvsSampler | null): number {
+    this.collectItemsOnly(root);
+    if (pvs && this.enablePvs) {
+      this.assignClusters(pvs);
+      this.clustersReady = true;
+    }
+    return this.items.length;
+  }
+
+  /** 异步并行收集与 PVS cluster 采样（多核可用时把标准 Mesh 分发给 ComputePool）。 */
+  async collectAsync(root: THREE.Object3D, pvs: PvsSampler | null): Promise<number> {
+    this.collectItemsOnly(root);
+    if (pvs && this.enablePvs) {
+      await this.assignClustersAsync(pvs);
+      this.clustersReady = true;
+    }
+    return this.items.length;
+  }
+
+  private collectItemsOnly(root: THREE.Object3D): void {
     this.items.length = 0;
     // 换图/重建：上一张图的数据级判定（无 visdata / 熔断）不继承。
     this.pvsDataMissing = false;
@@ -294,11 +322,6 @@ export class VisibilityController {
       const center = bs.center.clone().applyMatrix4(mesh.matrixWorld);
       this.items.push({ mesh, center, radius: bs.radius, clusterIds: [] });
     });
-    if (pvs && this.enablePvs) {
-      this.assignClusters(pvs);
-      this.clustersReady = true;
-    }
-    return this.items.length;
   }
 
   /**
@@ -536,6 +559,197 @@ export class VisibilityController {
     // 由用户/日志发现数据问题；不会退回任何按距离的可见性判断。
     // 只在**整图**这一趟（不带 `only` 的单块补采样）判：单块重试采不到不代表整图数据坏了。
     if (mapped === 0 && this.items.length > 0 && this.enablePvs && !only) {
+      this.enablePvs = false;
+      this.pvsDataBroken = true;
+      console.warn('[pvs] 整张图没有任何块能定位到 cluster ⇒ 关闭 PVS 剔除（数据/接线问题，需修数据）');
+    }
+    return mapped;
+  }
+
+  /**
+   * 多核并行版 `assignClusters`：`splitClusters` / `InstancedMesh` 在主线程快速处理，
+   * 标准静态/动态 Mesh 按顶点数负载均衡拆给 `ComputePool`。
+   */
+  async assignClustersAsync(pvs: PvsSampler): Promise<number> {
+    if (pvs.enabled === false) {
+      this.pvsDataMissing = true;
+      if (typeof console !== 'undefined' && !this.pvsNoDataLogged) {
+        this.pvsNoDataLogged = true;
+        console.info('[pvs] 本地图未编译 PVS（visdata 为空，clusterCount = 0）⇒ 不做 PVS 剔除，按距离档渲染（正常，不是接线故障）');
+      }
+      return 0;
+    }
+
+    const flat = pvs.getFlatBspTree?.() ?? null;
+    if (!flat || !canUseComputePool()) {
+      return this.assignClusters(pvs);
+    }
+
+    const t0 = typeof performance !== 'undefined' ? performance.now() : 0;
+    let mapped = 0;
+    const pending: Array<{ itemIndex: number; item: VisibilityItem; verts: number }> = [];
+
+    for (let idx = 0; idx < this.items.length; idx++) {
+      const item = this.items[idx];
+      const splitClusters = item.mesh.userData?.splitClusters;
+      if (Array.isArray(splitClusters) && splitClusters.length > 0) {
+        item.clusterIds = splitClusters.slice();
+        item.clusterGeom = (item.mesh.geometry as THREE.BufferGeometry | undefined)?.uuid ?? '';
+        item.pvsVisRowVer = -1;
+        mapped++;
+        continue;
+      }
+      const splitCluster = item.mesh.userData?.splitCluster;
+      if (typeof splitCluster === 'number') {
+        item.clusterIds = [splitCluster];
+        item.clusterGeom = (item.mesh.geometry as THREE.BufferGeometry | undefined)?.uuid ?? '';
+        item.pvsVisRowVer = -1;
+        mapped++;
+        continue;
+      }
+      if ((item.mesh as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) {
+        mapped += this.assignClusters(pvs, item, true);
+        continue;
+      }
+      const geom = item.mesh.geometry as THREE.BufferGeometry | undefined;
+      const pos = geom?.attributes.position as THREE.BufferAttribute | undefined;
+      pending.push({ itemIndex: idx, item, verts: pos ? pos.count : 0 });
+    }
+
+    if (pending.length < 16) {
+      for (const p of pending) mapped += this.assignClusters(pvs, p.item, true);
+      if (typeof console !== 'undefined') {
+        const ms = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
+        console.info(`[pvs] 采样 ${mapped}/${this.items.length} 块有 cluster（不属于任何房间 ${this.items.length - mapped}），用时 ${ms.toFixed(0)}ms`);
+      }
+      return mapped;
+    }
+
+    // 共享只读扁平 BSP 树（SAB 可用时零拷贝）
+    const nodePlanes = allocF32(flat.nodePlanes.length);
+    nodePlanes.set(flat.nodePlanes);
+    const nodeChildren = allocI32(flat.nodeChildren.length);
+    nodeChildren.set(flat.nodeChildren);
+    const leafClusters = allocI32(flat.leafClusters.length);
+    leafClusters.set(flat.leafClusters);
+
+    // 贪心按顶点数降序装箱到 W 个桶
+    const W = Math.min(getComputeWorkerCount(), pending.length);
+    pending.sort((a, b) => b.verts - a.verts);
+    const bins: Array<{ weight: number; items: typeof pending }> = Array.from({ length: W }, () => ({
+      weight: 0,
+      items: [],
+    }));
+    for (const p of pending) {
+      let best = bins[0];
+      for (let b = 1; b < bins.length; b++) {
+        if (bins[b].weight < best.weight) best = bins[b];
+      }
+      best.items.push(p);
+      best.weight += Math.max(16, p.verts);
+    }
+
+    const tasks = bins
+      .filter((b) => b.items.length > 0)
+      .map((b) => {
+        const transfer: Transferable[] = [];
+        const packedItems = b.items.map(({ itemIndex, item }) => {
+          const geom = item.mesh.geometry as THREE.BufferGeometry | undefined;
+          const posAttr = geom?.attributes.position as THREE.BufferAttribute | undefined;
+          const nrmAttr = geom?.attributes.normal as THREE.BufferAttribute | undefined;
+          const idxAttr = geom?.index ?? null;
+
+          let pos: Float32Array | null = null;
+          if (posAttr && posAttr.count > 0) {
+            const isIA = (posAttr as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
+            if (!isIA && posAttr.itemSize === 3 && posAttr.array instanceof Float32Array) {
+              pos = posAttr.array.slice(0, posAttr.count * 3);
+            } else {
+              pos = new Float32Array(posAttr.count * 3);
+              for (let i = 0; i < posAttr.count; i++) {
+                pos[i * 3] = posAttr.getX(i);
+                pos[i * 3 + 1] = posAttr.getY(i);
+                pos[i * 3 + 2] = posAttr.getZ(i);
+              }
+            }
+            transfer.push(pos.buffer);
+          }
+
+          let nrm: Float32Array | null = null;
+          if (nrmAttr && nrmAttr.count > 0) {
+            const isIA = (nrmAttr as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
+            if (!isIA && nrmAttr.itemSize === 3 && nrmAttr.array instanceof Float32Array) {
+              nrm = nrmAttr.array.slice(0, nrmAttr.count * 3);
+            } else {
+              nrm = new Float32Array(nrmAttr.count * 3);
+              for (let i = 0; i < nrmAttr.count; i++) {
+                nrm[i * 3] = nrmAttr.getX(i);
+                nrm[i * 3 + 1] = nrmAttr.getY(i);
+                nrm[i * 3 + 2] = nrmAttr.getZ(i);
+              }
+            }
+            transfer.push(nrm.buffer);
+          }
+
+          let index: Uint32Array | null = null;
+          if (idxAttr && idxAttr.count > 0) {
+            index = new Uint32Array(idxAttr.count);
+            for (let i = 0; i < idxAttr.count; i++) index[i] = idxAttr.getX(i);
+            transfer.push(index.buffer);
+          }
+
+          const mw = new Float32Array(item.mesh.matrixWorld.elements);
+          transfer.push(mw.buffer);
+
+          let bbox: Float32Array | null = null;
+          if (geom) {
+            if (!geom.boundingBox) geom.computeBoundingBox();
+            if (geom.boundingBox) {
+              bbox = new Float32Array([
+                geom.boundingBox.min.x, geom.boundingBox.min.y, geom.boundingBox.min.z,
+                geom.boundingBox.max.x, geom.boundingBox.max.y, geom.boundingBox.max.z,
+              ]);
+              transfer.push(bbox.buffer);
+            }
+          }
+
+          return { itemIndex, pos, nrm, index, mw, bbox };
+        });
+
+        return {
+          payload: {
+            kind: 'pvs-assign',
+            nodePlanes,
+            nodeChildren,
+            leafClusters,
+            items: packedItems,
+          },
+          transfer,
+        };
+      });
+
+    const batchResults = await computePool.runTasks<
+      Record<string, unknown>,
+      { results: Array<{ itemIndex: number; clusterIds: number[] }> }
+    >(tasks);
+
+    for (const br of batchResults) {
+      for (const r of br.results) {
+        const item = this.items[r.itemIndex];
+        item.clusterIds = r.clusterIds;
+        item.clusterGeom = (item.mesh.geometry as THREE.BufferGeometry | undefined)?.uuid ?? '';
+        item.pvsVisRowVer = -1;
+        if (item.clusterIds.length > 0) mapped++;
+      }
+    }
+
+    if (typeof console !== 'undefined') {
+      const ms = (typeof performance !== 'undefined' ? performance.now() : 0) - t0;
+      console.info(
+        `[pvs] 采样 ${mapped}/${this.items.length} 块有 cluster（不属于任何房间 ${this.items.length - mapped}），用时 ${ms.toFixed(0)}ms（parallel=${W}）`,
+      );
+    }
+    if (mapped === 0 && this.items.length > 0 && this.enablePvs) {
       this.enablePvs = false;
       this.pvsDataBroken = true;
       console.warn('[pvs] 整张图没有任何块能定位到 cluster ⇒ 关闭 PVS 剔除（数据/接线问题，需修数据）');

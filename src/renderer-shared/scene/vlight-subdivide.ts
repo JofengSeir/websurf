@@ -10,6 +10,13 @@
  */
 
 import * as THREE from 'three';
+import {
+  allocF64,
+  allocI32,
+  canUseComputePool,
+  canUseSharedMemory,
+  computePool,
+} from './compute-pool.js';
 
 /** 平均边长超过该值（HU）才细分。 */
 const SUBDIV_EDGE_L1 = 96;
@@ -595,4 +602,310 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
   const ud = geom.userData as { __vlResampled?: number };
   ud.__vlResampled = ud.__vlResampled ?? 0;
   ud.__vlResampled += 1;
+}
+
+export interface PreparedVLightResample {
+  geom: THREE.BufferGeometry;
+  done: number;
+  R: number;
+  sx: Float64Array;
+  sy: Float64Array;
+  sz: Float64Array;
+  sr: Float64Array;
+  sg: Float64Array;
+  sb: Float64Array;
+  cellKeys: Float64Array;
+  cellStarts: Int32Array;
+  cellSamples: Int32Array;
+  rep: Int32Array;
+  repCount: number;
+  repX: Float64Array;
+  repY: Float64Array;
+  repZ: Float64Array;
+  repR: Float64Array;
+  repG: Float64Array;
+  repB: Float64Array;
+  outR: Float64Array;
+  outG: Float64Array;
+  outB: Float64Array;
+}
+
+export function prepareSubdivideVertexLit(geom: THREE.BufferGeometry): PreparedVLightResample | null {
+  const vAttr = geom.getAttribute('_vbsp_vlight');
+  const idx = geom.getIndex();
+  const pos = geom.getAttribute('position');
+  if (!vAttr || !idx || !pos) return null;
+  const triCount = Math.floor(idx.count / 3);
+  if (triCount === 0) return null;
+
+  const gs = globalThis as {
+    __vbspSubdivPerf?: {
+      chunks: number; median: number; capture: number; resample: number; levels0: number; levelsN: number;
+    };
+  };
+  const perf = (gs.__vbspSubdivPerf ??= { chunks: 0, median: 0, capture: 0, resample: 0, levels0: 0, levelsN: 0 });
+  const tm = performance.now();
+  const edge = medianEdge(geom, triCount);
+  perf.median += performance.now() - tm;
+  const levels = edge > SUBDIV_EDGE_L2 ? 2 : edge > SUBDIV_EDGE_L1 ? 1 : 0;
+
+  let done = 0;
+  let fastSparse: SparseFast;
+  if (levels === 0) {
+    perf.levels0++;
+    const tc = performance.now();
+    fastSparse = captureSparseFast(geom);
+    perf.capture += performance.now() - tc;
+  } else {
+    perf.levelsN++;
+    if (triCount * 16 ** levels > SUBDIV_MAX_INDICES) return null;
+    const tc = performance.now();
+    fastSparse = captureSparseFast(geom);
+    perf.capture += performance.now() - tc;
+    for (let l = 0; l < levels; l++) {
+      if (!subdivideOnce(geom)) break;
+      done++;
+    }
+    const table = geom.userData?.websurfMergeSourceTable as
+      | { ranges?: { start: number; count: number }[] }
+      | undefined;
+    if (done > 0 && table?.ranges) {
+      const f = 4 ** done;
+      for (const r of table.ranges) {
+        r.start *= f;
+        r.count *= f;
+      }
+    }
+  }
+
+  if (fastSparse.count <= 1) {
+    perf.chunks++;
+    return null;
+  }
+
+  const col = geom.getAttribute('_vbsp_vlight');
+  const posAfter = geom.getAttribute('position');
+  if (!col || !posAfter) return null;
+  const n = posAfter.count;
+  const R = Math.max(RESAMPLE_RADIUS_MIN, edge * RESAMPLE_EDGE_SCALE);
+  const invR = 1 / R;
+  const cellKey = (gx: number, gy: number, gz: number): number =>
+    (gx + 2048) * 4194304 + (gy + 2048) * 2048 + (gz + 2048);
+
+  const count = fastSparse.count;
+  const cells = new Map<number, number[]>();
+  for (let s = 0; s < count; s++) {
+    const k = cellKey(
+      Math.floor(fastSparse.sx[s] * invR),
+      Math.floor(fastSparse.sy[s] * invR),
+      Math.floor(fastSparse.sz[s] * invR),
+    );
+    let arr = cells.get(k);
+    if (!arr) {
+      arr = [];
+      cells.set(k, arr);
+    }
+    arr.push(s);
+  }
+
+  const cellCount = cells.size;
+  const cellKeys = allocF64(cellCount);
+  const cellStarts = allocI32(cellCount + 1);
+  const cellSamples = allocI32(count);
+  let ci = 0;
+  let si = 0;
+  for (const [k, arr] of cells) {
+    cellKeys[ci] = k;
+    cellStarts[ci] = si;
+    for (let t = 0; t < arr.length; t++) cellSamples[si++] = arr[t];
+    ci++;
+  }
+  cellStarts[cellCount] = si;
+
+  const sx = allocF64(count); sx.set(fastSparse.sx);
+  const sy = allocF64(count); sy.set(fastSparse.sy);
+  const sz = allocF64(count); sz.set(fastSparse.sz);
+  const sr = allocF64(count); sr.set(fastSparse.sr);
+  const sg = allocF64(count); sg.set(fastSparse.sg);
+  const sb = allocF64(count); sb.set(fastSparse.sb);
+
+  const posIA = (posAfter as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
+  const colIA = (col as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
+  const pa = !posIA && posAfter.itemSize === 3 && posAfter.array instanceof Float32Array
+    ? (posAfter.array as Float32Array) : null;
+  const ca = !colIA && col.itemSize === 3 && col.array instanceof Float32Array
+    ? (col.array as Float32Array) : null;
+
+  const rep = new Int32Array(n);
+  const tmpRepX = new Float64Array(n);
+  const tmpRepY = new Float64Array(n);
+  const tmpRepZ = new Float64Array(n);
+  const tmpRepR = new Float64Array(n);
+  const tmpRepG = new Float64Array(n);
+  const tmpRepB = new Float64Array(n);
+  const buckets = new Map<number, number[]>();
+  const tmpF = new Float32Array(6);
+  const tmpU = new Uint32Array(tmpF.buffer);
+  let repCount = 0;
+  for (let i = 0; i < n; i++) {
+    const x = pa ? pa[i * 3] : posAfter.getX(i);
+    const y = pa ? pa[i * 3 + 1] : posAfter.getY(i);
+    const z = pa ? pa[i * 3 + 2] : posAfter.getZ(i);
+    const cr = ca ? ca[i * 3] : col.getX(i);
+    const cg = ca ? ca[i * 3 + 1] : col.getY(i);
+    const cb = ca ? ca[i * 3 + 2] : col.getZ(i);
+    tmpF[0] = x; tmpF[1] = y; tmpF[2] = z; tmpF[3] = cr; tmpF[4] = cg; tmpF[5] = cb;
+    const h = (Math.imul(tmpU[0], 73856093)
+      ^ Math.imul(tmpU[1], 19349663)
+      ^ Math.imul(tmpU[2], 83492791)
+      ^ Math.imul(tmpU[3], 50331653)
+      ^ Math.imul(tmpU[4], 16777619)
+      ^ Math.imul(tmpU[5], 2654435761)) >>> 0;
+    let bucket = buckets.get(h);
+    let found = -1;
+    if (bucket !== undefined) {
+      for (let t = 0; t < bucket.length; t++) {
+        const c = bucket[t];
+        if (Object.is(tmpRepX[c], x) && Object.is(tmpRepY[c], y) && Object.is(tmpRepZ[c], z)
+          && Object.is(tmpRepR[c], cr) && Object.is(tmpRepG[c], cg) && Object.is(tmpRepB[c], cb)) {
+          found = c; break;
+        }
+      }
+    }
+    if (found >= 0) { rep[i] = found; continue; }
+    const c = repCount++;
+    rep[i] = c;
+    tmpRepX[c] = x; tmpRepY[c] = y; tmpRepZ[c] = z;
+    tmpRepR[c] = cr; tmpRepG[c] = cg; tmpRepB[c] = cb;
+    if (bucket !== undefined) bucket.push(c); else buckets.set(h, [c]);
+  }
+
+  const repX = allocF64(repCount); repX.set(tmpRepX.subarray(0, repCount));
+  const repY = allocF64(repCount); repY.set(tmpRepY.subarray(0, repCount));
+  const repZ = allocF64(repCount); repZ.set(tmpRepZ.subarray(0, repCount));
+  const repR = allocF64(repCount); repR.set(tmpRepR.subarray(0, repCount));
+  const repG = allocF64(repCount); repG.set(tmpRepG.subarray(0, repCount));
+  const repB = allocF64(repCount); repB.set(tmpRepB.subarray(0, repCount));
+
+  return {
+    geom,
+    done,
+    R,
+    sx, sy, sz, sr, sg, sb,
+    cellKeys, cellStarts, cellSamples,
+    rep,
+    repCount,
+    repX, repY, repZ, repR, repG, repB,
+    outR: allocF64(repCount),
+    outG: allocF64(repCount),
+    outB: allocF64(repCount),
+  };
+}
+
+export function applyResampleOutput(p: PreparedVLightResample): void {
+  const col = p.geom.getAttribute('_vbsp_vlight');
+  if (!col) return;
+  const n = p.rep.length;
+  const colIA = (col as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
+  const ca = !colIA && col.itemSize === 3 && col.array instanceof Float32Array
+    ? (col.array as Float32Array) : null;
+  for (let i = 0; i < n; i++) {
+    const q = p.rep[i];
+    const r = p.outR[q];
+    const g = p.outG[q];
+    const b = p.outB[q];
+    if (ca) {
+      ca[i * 3] = r;
+      ca[i * 3 + 1] = g;
+      ca[i * 3 + 2] = b;
+    } else {
+      col.setXYZ(i, r, g, b);
+    }
+  }
+  col.needsUpdate = true;
+  const ud = p.geom.userData as { __vlResampled?: number };
+  ud.__vlResampled = ud.__vlResampled ?? 0;
+  ud.__vlResampled += 1;
+}
+
+export async function subdivideVertexLitBatch(geoms: THREE.BufferGeometry[]): Promise<number> {
+  if (geoms.length === 0) return 0;
+  if (!canUseComputePool() || (globalThis as { __vbspVLightFast?: boolean }).__vbspVLightFast === false) {
+    let total = 0;
+    for (const g of geoms) total += subdivideVertexLit(g);
+    return total;
+  }
+
+  const t0 = performance.now();
+  const prepared: PreparedVLightResample[] = [];
+  let totalSubdivided = 0;
+  for (const g of geoms) {
+    const p = prepareSubdivideVertexLit(g);
+    if (p) {
+      prepared.push(p);
+      totalSubdivided += p.done;
+    }
+  }
+
+  if (prepared.length === 0) return totalSubdivided;
+
+  const sab = canUseSharedMemory();
+  const SHARD_SIZE = 4096;
+  const tasks: Array<{
+    payload: Record<string, unknown>;
+    jobIdx: number;
+  }> = [];
+
+  for (let j = 0; j < prepared.length; j++) {
+    const p = prepared[j];
+    for (let qStart = 0; qStart < p.repCount; qStart += SHARD_SIZE) {
+      const qEnd = Math.min(p.repCount, qStart + SHARD_SIZE);
+      tasks.push({
+        jobIdx: j,
+        payload: {
+          kind: 'vlight-resample',
+          sab,
+          sx: p.sx, sy: p.sy, sz: p.sz, sr: p.sr, sg: p.sg, sb: p.sb,
+          cellKeys: p.cellKeys, cellStarts: p.cellStarts, cellSamples: p.cellSamples,
+          repX: p.repX, repY: p.repY, repZ: p.repZ, repR: p.repR, repG: p.repG, repB: p.repB,
+          outR: p.outR, outG: p.outG, outB: p.outB,
+          R: p.R,
+          qStart,
+          qEnd,
+        },
+      });
+    }
+  }
+
+  const results = await computePool.runTasks<
+    Record<string, unknown>,
+    { sab: boolean; qStart?: number; qEnd?: number; sR?: Float64Array; sG?: Float64Array; sB?: Float64Array }
+  >(tasks.map((t) => ({ payload: t.payload })));
+
+  if (!sab) {
+    for (let i = 0; i < results.length; i++) {
+      const r = results[i];
+      if (!r || r.sab || r.qStart === undefined || !r.sR || !r.sG || !r.sB) continue;
+      const p = prepared[tasks[i].jobIdx];
+      p.outR.set(r.sR, r.qStart);
+      p.outG.set(r.sG, r.qStart);
+      p.outB.set(r.sB, r.qStart);
+    }
+  }
+
+  for (const p of prepared) {
+    applyResampleOutput(p);
+  }
+
+  const gs = globalThis as {
+    __vbspSubdivPerf?: {
+      chunks: number; median: number; capture: number; resample: number; levels0: number; levelsN: number;
+    };
+  };
+  if (gs.__vbspSubdivPerf) {
+    gs.__vbspSubdivPerf.resample += performance.now() - t0;
+    gs.__vbspSubdivPerf.chunks += prepared.length;
+  }
+
+  return totalSubdivided;
 }

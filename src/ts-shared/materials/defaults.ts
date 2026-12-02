@@ -19,10 +19,14 @@ export type DecompressMtz = (bytes: Uint8Array) => string;
  * 装载默认纹理包并解压成 defaults JSON（`{ "materials/<小写路径>": "#mosaic v4 字节码" }`）。
  * @returns 解压产物；装载失败或解压抛错时返回 `'{}'`（回退关闭）。
  */
-export async function loadDefaultsJson(decompressMtz: DecompressMtz): Promise<string> {
+export async function loadDefaultsJson(
+  decompressMtz: DecompressMtz,
+  opts?: { mtzUrl?: string; embeddedMtzB64?: string },
+): Promise<string> {
   try {
-    const embeddedMtz = (globalThis as unknown as { __VBSP_TEXTURES_MTZ_B64__?: string })
-      .__VBSP_TEXTURES_MTZ_B64__;
+    const embeddedMtz =
+      opts?.embeddedMtzB64 ??
+      (globalThis as unknown as { __VBSP_TEXTURES_MTZ_B64__?: string }).__VBSP_TEXTURES_MTZ_B64__;
     if (embeddedMtz) {
       // single 打包（file://）：内嵌 base64
       const mtzBytes = base64ToBytes(embeddedMtz);
@@ -30,7 +34,7 @@ export async function loadDefaultsJson(decompressMtz: DecompressMtz): Promise<st
       console.log('[load-bsp] 默认纹理包已加载（内嵌，缺失纹理回退可用）');
       return json;
     }
-    const mtzBytes = await fetchWasmBytes('./textures.mtz');
+    const mtzBytes = await fetchWasmBytes(opts?.mtzUrl ?? './textures.mtz');
     const json = decompressMtz(mtzBytes);
     console.log('[load-bsp] 默认纹理包已加载（缺失纹理回退可用）');
     return json;

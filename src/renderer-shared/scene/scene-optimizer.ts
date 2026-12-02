@@ -1102,24 +1102,37 @@ export function mergeOpaqueByMaterial(
 
   // ② 只保留「至少还有一个共享槽（slots >= 2）」的 mesh：
   //    多材质 mesh 即使自带 1 个独有槽，只要其它槽参与共享，独有槽也能安全独立拆出（不再整块连坐退回）。
-  for (;;) {
-    const hasShared = new Set<THREE.Mesh>();
-    const activeMeshes = new Set<THREE.Mesh>();
-    for (const b of buckets.values()) {
-      const shared = b.slots.length >= 2;
-      for (const s of b.slots) {
-        activeMeshes.add(s.mesh);
-        if (shared) hasShared.add(s.mesh);
+  const meshToBuckets = new Map<THREE.Mesh, Set<string>>();
+  for (const [k, b] of buckets) {
+    for (const s of b.slots) {
+      let set = meshToBuckets.get(s.mesh);
+      if (!set) {
+        set = new Set();
+        meshToBuckets.set(s.mesh, set);
       }
+      set.add(k);
     }
+  }
+  for (;;) {
     let evicted = false;
-    for (const mesh of activeMeshes) {
-      if (hasShared.has(mesh)) continue;
+    for (const [mesh, bKeys] of meshToBuckets) {
+      let hasShared = false;
+      for (const k of bKeys) {
+        const b = buckets.get(k);
+        if (b && b.slots.length >= 2) {
+          hasShared = true;
+          break;
+        }
+      }
+      if (hasShared) continue;
       evicted = true;
-      for (const [k, b] of buckets) {
+      for (const k of bKeys) {
+        const b = buckets.get(k);
+        if (!b) continue;
         b.slots = b.slots.filter((s) => s.mesh !== mesh);
         if (b.slots.length === 0) buckets.delete(k);
       }
+      meshToBuckets.delete(mesh);
     }
     if (!evicted) break;
   }
@@ -1511,17 +1524,31 @@ export interface RigidPivotMergeStats {
   tris: number;
 }
 
+export interface RigidPivotMergeOptions {
+  /** true 时只合批不透明材质，保留半透明面独立排序。 */
+  opaqueOnly?: boolean;
+  /** true 时把源 mesh 的 `vbspDynamicEntity` / `vbspDynamicEntityPivot` 拷贝到合批块上。 */
+  preserveDynamicEntity?: boolean;
+  /** 合批产出 mesh 名称前缀（默认 `'rotBatch'`）。 */
+  batchPrefix?: string;
+}
+
 /**
  * 刚性旋转实体 pivot 内部合批：只遍历 `pivot.children` 的直接 `THREE.Mesh` 子节点（跳过嵌套子
  * `vbspRotPivot` Group，避免跨独立旋转中心误合并），将局部变换烘焙后按材质 + 签名合并。
  */
-export function mergeRigidPivotByMaterial(pivot: THREE.Object3D): RigidPivotMergeStats {
+export function mergeRigidPivotByMaterial(
+  pivot: THREE.Object3D,
+  opts?: RigidPivotMergeOptions,
+): RigidPivotMergeStats {
   const buckets = new Map<string, {
     material: THREE.Material;
     renderOrder: number;
     layersMask: number;
     noGlow: boolean;
     vbspRot: unknown;
+    dynEntity: unknown;
+    dynPivot: unknown;
     slots: Array<{ mesh: THREE.Mesh; geometry: THREE.BufferGeometry; table: MergeSourceTable | null; tempGeom: THREE.BufferGeometry | null }>;
   }>();
 
@@ -1538,6 +1565,7 @@ export function mergeRigidPivotByMaterial(pivot: THREE.Object3D): RigidPivotMerg
     if (Array.isArray(mesh.material) || !mesh.material) continue;
     const mat = mesh.material;
     if (mat.visible === false) continue;
+    if (opts?.opaqueOnly && !isOpaqueMergeMaterial(mat)) continue;
     const ud = mat.userData as { vbspNoMatMerge?: boolean; vbsp_water?: unknown; vbsp_refract?: unknown } | undefined;
     if (ud?.vbspNoMatMerge === true) continue;
     if (ud?.vbsp_water !== undefined) continue;
@@ -1566,6 +1594,8 @@ export function mergeRigidPivotByMaterial(pivot: THREE.Object3D): RigidPivotMerg
         layersMask: mesh.layers.mask,
         noGlow,
         vbspRot: (mesh.userData as { vbspRot?: unknown })?.vbspRot,
+        dynEntity: (mesh.userData as { vbspDynamicEntity?: unknown })?.vbspDynamicEntity,
+        dynPivot: (mesh.userData as { vbspDynamicEntityPivot?: unknown })?.vbspDynamicEntityPivot,
         slots: [],
       };
       buckets.set(key, bucket);
@@ -1576,6 +1606,7 @@ export function mergeRigidPivotByMaterial(pivot: THREE.Object3D): RigidPivotMerg
   let removedMeshes = 0;
   let mergedMeshes = 0;
   let tris = 0;
+  const prefix = opts?.batchPrefix ?? 'rotBatch';
   for (const bucket of buckets.values()) {
     if (bucket.slots.length < 2) {
       for (const s of bucket.slots) s.tempGeom?.dispose();
@@ -1598,11 +1629,15 @@ export function mergeRigidPivotByMaterial(pivot: THREE.Object3D): RigidPivotMerg
     merged.computeBoundingBox();
     if (merged.boundingSphere) (merged.boundingSphere as THREE.Sphere).radius *= FRUSTUM_PAD;
     const newMesh = new THREE.Mesh(merged, bucket.material);
-    newMesh.name = `rotBatch:${bucket.material.name || bucket.material.uuid}`;
+    newMesh.name = `${prefix}:${bucket.material.name || bucket.material.uuid}`;
     newMesh.renderOrder = bucket.renderOrder;
     newMesh.layers.mask = bucket.layersMask;
     if (bucket.noGlow) newMesh.userData.vbspNoGlow = true;
     if (bucket.vbspRot !== undefined) newMesh.userData.vbspRot = bucket.vbspRot;
+    if (opts?.preserveDynamicEntity) {
+      if (bucket.dynEntity !== undefined) newMesh.userData.vbspDynamicEntity = bucket.dynEntity;
+      if (bucket.dynPivot !== undefined) newMesh.userData.vbspDynamicEntityPivot = bucket.dynPivot;
+    }
     attachSourceTable(merged, concatSourceTables(tableGeoms, tables));
     pivot.add(newMesh);
     mergedMeshes++;

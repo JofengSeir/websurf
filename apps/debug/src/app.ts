@@ -38,7 +38,7 @@ import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/co
 import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
 import type { SharedState } from '../../../src/ts-shared/auth/shared-state.js';
 import { layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
-import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs, readPrefsPath as readPrefsField, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, type RenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
+import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs, readPrefsPath as readPrefsField, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, type RenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags()（定义见共享模块头注释）
 import { OPTIMIZE_PRESETS, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
@@ -2438,17 +2438,48 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	chatOverlay?.clear();
 	loadingOverlay.show(fileName);
 	await new Promise((r) => setTimeout(r, 0));
-	const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike; const skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v)); const fogParams = fogParamsFromEntities(proc.parse_entities()); const skyCamera = skyCameraFromEntities(proc.parse_entities()); const bundle = await buildWorldBundle(proc, {
+	const workerRes = await loadBspInWorker({
+		worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
+		wasm: {
+			inlineB64: readEmbedded('__VBSP_WASM_B64__'),
+			mtzB64: readEmbedded('__VBSP_TEXTURES_MTZ_B64__'),
+			url: mainWasmUrl(),
+		},
+		bspBytes: bytes,
 		colliderSource: config.physics.colliderSource ?? 'auto',
-		// T-D135：物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
 		colliderEncoding: 'both',
 		collectMissingTextures: true,
-		decompressMtz: decompress_mtz,
 		onProgress: (s) => {
 			setStatus(s, '');
 			loadingOverlay.advance(s);
 		},
 	});
+	let skyboxFaces: ReturnType<typeof collectSkyboxFaces>;
+	let entitiesJson: string;
+	let bundle: Awaited<ReturnType<typeof buildWorldBundle>>;
+	if (workerRes) {
+		console.info(`[load-bsp] Worker 解析完成 (${workerRes.elapsedMs.toFixed(0)}ms)`);
+		skyboxFaces = workerRes.skyboxFaces;
+		entitiesJson = workerRes.entitiesJson;
+		bundle = workerRes.bundle;
+	} else {
+		const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike;
+		skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
+		entitiesJson = proc.parse_entities();
+		bundle = await buildWorldBundle(proc, {
+			colliderSource: config.physics.colliderSource ?? 'auto',
+			// T-D135：物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
+			colliderEncoding: 'both',
+			collectMissingTextures: true,
+			decompressMtz: decompress_mtz,
+			onProgress: (s) => {
+				setStatus(s, '');
+				loadingOverlay.advance(s);
+			},
+		});
+	}
+	const fogParams = fogParamsFromEntities(entitiesJson);
+	const skyCamera = skyCameraFromEntities(entitiesJson);
 	renderMetadata(bundle.metadata, fileName);
 	const topbarMapEl = document.getElementById('topbarMapName');
 	if (topbarMapEl) {

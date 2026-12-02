@@ -3805,3 +3805,74 @@ test('shared player-hull-ghost & debug PathRecorder: CS:S 状态模型、红线�
   assert.ok(jumpSnap);
   assert.equal(jumpSnap.pos[0], 10);
 });
+
+test('PvsManager: 扁平 BSP 树查询与坏索引/固体 leaf 防护', () => {
+  const pvsJson = JSON.stringify({
+    clusterCount: 2,
+    bytesPerRow: 1,
+    pvsBitsBase64: Buffer.from([0b11, 0b11]).toString('base64'),
+    faceClusters: [],
+    nodes: [
+      { normal: [1, 0, 0], dist: 0, children: [-1, -2] },
+    ],
+    leaves: [
+      { cluster: 1, area: 0, mins: [0, 0, 0], maxs: [10, 10, 10] },
+      { cluster: -1, area: 0, mins: [-10, 0, 0], maxs: [0, 10, 10] },
+    ],
+  });
+  const mgr = new PvsManager(pvsJson);
+  const flat = mgr.getFlatBspTree();
+  assert.ok(flat);
+  assert.equal(flat.nodePlanes.length, 4);
+  assert.equal(flat.nodeChildren.length, 2);
+  assert.equal(flat.leafClusters.length, 2);
+  assert.equal(mgr.getClusterAt({ x: 5, y: 0, z: 0 }), 1);
+  assert.equal(mgr.getClusterAt({ x: -5, y: 0, z: 0 }), -1);
+
+  const cyclicJson = JSON.stringify({
+    clusterCount: 1,
+    bytesPerRow: 1,
+    pvsBitsBase64: Buffer.from([1]).toString('base64'),
+    faceClusters: [],
+    nodes: [{ normal: [1, 0, 0], dist: 0, children: [0, 0] }],
+    leaves: [{ cluster: 0, area: 0, mins: [0, 0, 0], maxs: [1, 1, 1] }],
+  });
+  const cyc = new PvsManager(cyclicJson);
+  assert.equal(cyc.getClusterAt({ x: 1, y: 0, z: 0 }), -1);
+});
+
+test('mergeRigidPivotByMaterial: 动态实体组内不透明合批保留身份且不碰透明面', () => {
+  const group = new THREE.Group();
+  const opaqueMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const transMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.5 });
+
+  const makeTri = (x0) => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute([x0, 0, 0, x0 + 1, 0, 0, x0, 1, 0], 3));
+    return g;
+  };
+
+  const m1 = new THREE.Mesh(makeTri(0), opaqueMat);
+  m1.userData.vbspDynamicEntity = 42;
+  m1.userData.vbspDynamicEntityPivot = [1, 2, 3];
+  const m2 = new THREE.Mesh(makeTri(10), opaqueMat);
+  m2.userData.vbspDynamicEntity = 42;
+  m2.userData.vbspDynamicEntityPivot = [1, 2, 3];
+  const m3 = new THREE.Mesh(makeTri(20), transMat);
+  m3.userData.vbspDynamicEntity = 42;
+
+  group.add(m1, m2, m3);
+  const stats = mergeRigidPivotByMaterial(group, {
+    opaqueOnly: true,
+    preserveDynamicEntity: true,
+    batchPrefix: 'dynBatch',
+  });
+  assert.equal(stats.removedMeshes, 2);
+  assert.equal(stats.mergedMeshes, 1);
+  assert.equal(group.children.length, 2);
+  const batched = group.children.find((c) => c.name.startsWith('dynBatch:'));
+  assert.ok(batched);
+  assert.equal(batched.userData.vbspDynamicEntity, 42);
+  assert.deepEqual(batched.userData.vbspDynamicEntityPivot, [1, 2, 3]);
+  assert.ok(group.children.includes(m3));
+});

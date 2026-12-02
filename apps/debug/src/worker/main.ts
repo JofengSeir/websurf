@@ -17,10 +17,14 @@
 
 /// <reference lib="webworker" />
 
-import { PhysWorld, initSync } from '../../pkg/websurf_wasm.js';
+import { BspProcessor, PhysWorld, decode_vtf_to_png, decompress_mtz, initSync } from '../../pkg/websurf_wasm.js';
 import type { ShmState, MsgState } from '../../../../src/ts-shared/auth/shared-state.js';
 import type { PhysWorldLike } from '../../../../src/ts-shared/auth/auth-loop.js';
 import { createWorkerRuntime } from '../../../../src/ts-shared/app/worker-runtime.js';
+import {
+  handleBspLoadMessage,
+  type BspLoadWorkerRequest,
+} from '../../../../src/ts-shared/app/bsp-worker-handler.js';
 import { buildPhysicsParams } from '../../../../src/ts-shared/phys/params.js';
 import type { WorkerMessage } from './worker-types.js';
 import { createConfig, applyConfigPatch } from '../config.js';
@@ -117,4 +121,20 @@ physicsWorker.params.onTickRateChange = (rate) => {
   if (runtime.authLoop.setFixedDt(rate)) runtime.authLoop.reset();
 };
 
-self.onmessage = runtime.dispatch;
+self.onmessage = (e: MessageEvent) => {
+  const data = e.data as { type?: string } | null;
+  if (data?.type === 'bsp-load') {
+    void handleBspLoadMessage(
+      data as BspLoadWorkerRequest,
+      {
+        initSync: (module) => initSync(module),
+        createProcessor: (bytes) => new BspProcessor(bytes),
+        decodeVtfToPng: (vtf) => decode_vtf_to_png(vtf),
+        decompressMtz: (bytes) => decompress_mtz(bytes),
+      },
+      (msg, transfer) => (transfer ? self.postMessage(msg, transfer) : self.postMessage(msg)),
+    );
+    return;
+  }
+  runtime.dispatch(e);
+};

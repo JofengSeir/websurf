@@ -75,7 +75,7 @@ export {
   VERTEX_LIGHTING_ATTR,
 } from './lightmap/glsl-chunks.js';
 
-export { smoothVertexLighting } from './lightmap/vertex-lighting.js';
+export { smoothVertexLighting, smoothVertexLightingBatch } from './lightmap/vertex-lighting.js';
 
 export { setSpotScale, setSpotLights, setDLights } from './lightmap/dynamic-lights.js';
 export type { SpotLightInput, DLightInput } from './lightmap/dynamic-lights.js';

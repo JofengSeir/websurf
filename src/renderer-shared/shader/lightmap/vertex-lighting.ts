@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { VERTEX_LIGHTING_ATTR } from './glsl-chunks.js';
+import { canUseComputePool, computePool } from '../../scene/compute-pool.js';
 
 /**
  * `_vbsp_vlight` 去接缝的**采样半径**（HU）。
@@ -369,4 +370,81 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	perf.nSum += n;
 	if (perf.chunks % 100 === 0) console.info('[vlight-perf] ' + JSON.stringify(perf));
 	return changed;
+}
+
+/**
+ * 批量并行平滑：当 ComputePool 可用且几何数 >= 2 时，把各几何的 `position` / `_vbsp_vlight`
+ * 拷贝到 Worker 池并行跑 `smoothVertexLightingFast`，再写回属性。
+ */
+export async function smoothVertexLightingBatch(geoms: THREE.BufferGeometry[]): Promise<number> {
+	if (geoms.length === 0) return 0;
+	const g = globalThis as { __vbspVLightFast?: boolean };
+	if (g.__vbspVLightFast === false || !canUseComputePool() || geoms.length < 2) {
+		let total = 0;
+		for (const geom of geoms) total += smoothVertexLighting(geom);
+		return total;
+	}
+
+	const tasks: Array<{
+		geom: THREE.BufferGeometry;
+		attr: THREE.BufferAttribute;
+		payload: Record<string, unknown>;
+		transfer: Transferable[];
+	}> = [];
+	let syncChanged = 0;
+
+	for (const geom of geoms) {
+		const attr = geom.getAttribute(VERTEX_LIGHTING_ATTR) as THREE.BufferAttribute | undefined;
+		const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
+		if (!attr || !pos || pos.count < 2) continue;
+		const posIA = (pos as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
+		const colIA = (attr as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
+		if (posIA || colIA || !(pos.array instanceof Float32Array) || !(attr.array instanceof Float32Array)) {
+			syncChanged += smoothVertexLighting(geom);
+			continue;
+		}
+		const n = pos.count;
+		const posCopy = new Float32Array(n * 3);
+		posCopy.set(pos.array.subarray(0, n * 3));
+		const vlightCopy = new Float32Array(n * 3);
+		vlightCopy.set(attr.array.subarray(0, n * 3));
+		tasks.push({
+			geom,
+			attr,
+			payload: { kind: 'vlight-smooth', pos: posCopy, vlight: vlightCopy },
+			transfer: [posCopy.buffer, vlightCopy.buffer],
+		});
+	}
+
+	if (tasks.length === 0) return syncChanged;
+
+	const t0 = performance.now();
+	const results = await computePool.runTasks<
+		Record<string, unknown>,
+		{ outVlight: Float32Array; changed: number; skipped: boolean }
+	>(tasks.map((t) => ({ payload: t.payload, transfer: t.transfer })));
+
+	let totalChanged = syncChanged;
+	for (let i = 0; i < tasks.length; i++) {
+		const r = results[i];
+		if (!r || r.skipped) continue;
+		const { attr } = tasks[i];
+		if (r.changed > 0) {
+			(attr.array as Float32Array).set(r.outVlight);
+			attr.needsUpdate = true;
+			totalChanged += r.changed;
+		}
+	}
+
+	const gp = globalThis as {
+		__vbspVLightPerf?: {
+			chunks: number; weld: number; grid: number; nbr: number; pass: number; write: number;
+			mSum: number; eSum: number; nSum: number;
+		};
+	};
+	const perf = (gp.__vbspVLightPerf ??= { chunks: 0, weld: 0, grid: 0, nbr: 0, pass: 0, write: 0, mSum: 0, eSum: 0, nSum: 0 });
+	perf.chunks += tasks.length;
+	perf.pass += performance.now() - t0;
+
+	return totalChanged;
 }

@@ -720,7 +720,7 @@ export class RenderSession {
 
     // 可见性：收集主根块 → 补 PVS cluster → 定剔除距离（天空层在收集阶段跳过）
     this.visibility.enablePvs = rp.culling.pvs;
-    this.visibility.collect(this.root, this.pvs);
+    await this.visibility.collectAsync(this.root, this.pvs);
     // 装载期预热半透明块的斜向分离面与逐面 PVS 簇归属，避免首次飞入洞穴时懒计算掉帧。
     this.sorter.warmupPvs(this.visibility.enablePvs ? this.pvs : null);
     // 预测预算（PB-1）：装载期一次性把「cluster → 可见集加权负载」压成表；换图即重建，
@@ -1742,9 +1742,9 @@ export class RenderSession {
   }
 
   /** 主模型分块合并：三端唯一包装（新根口径；旧的 game/debug 原地挂回已废弃）。 */
-  private mergeMain(root: THREE.Scene): THREE.Object3D {
+  private async mergeMain(root: THREE.Scene): Promise<THREE.Object3D> {
     // T-P2-2c：合并流水线搬到 `merge-main.ts`（顺序即契约，详见该文件头）。
-    const res = mergeMainRoots(root, {
+    const res = await mergeMainRoots(root, {
       translucentSplit: this.translucentSplit,
       dynamicEntityIndices: this.pendingDynamicEntityIndices,
       app: this.app,

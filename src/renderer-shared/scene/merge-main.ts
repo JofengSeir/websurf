@@ -9,9 +9,9 @@
  * 一次性回填，运行期没有别的写点。
  */
 import * as THREE from 'three';
-import { mergeIntoNewRoot, mergeOpaqueByMaterial, mergeStatsOf } from './scene-optimizer.js';
-import { subdivideVertexLit } from './vlight-subdivide.js';
-import { smoothVertexLighting } from '../shader/lightmap-shader.js';
+import { mergeIntoNewRoot, mergeOpaqueByMaterial, mergeRigidPivotByMaterial, mergeStatsOf } from './scene-optimizer.js';
+import { subdivideVertexLitBatch } from './vlight-subdivide.js';
+import { smoothVertexLightingBatch } from '../shader/lightmap-shader.js';
 import { collectDynamicEntityGroups, isDynamicEntityNode, markDynamicEntities } from './dynamic-entities.js';
 
 export interface MergeMainOptions {
@@ -29,7 +29,7 @@ export interface MergeMainResult {
   dynGroups: Map<number, THREE.Group> | null;
 }
 
-export function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions): MergeMainResult {
+export async function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions): Promise<MergeMainResult> {
   const dynamicSet = opts.dynamicEntityIndices;
   // 不透明块细分粒度：512 的一半（半透明/水面块不受影响，见 MergeOptions.opaqueTargetCells 注释）。
   // 实测开阔路段 344~503 draw ⇒ 主遍 3~4.4ms，不透明桶砍半是能进 320fps 预算的杠杆。
@@ -69,15 +69,15 @@ export function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions): Merge
   // 先按网格尺度均匀细分：地板/坡道这类只有 2~3 列顶点的面，靠改原顶点的值去不掉
   // 「逐行线性插值」的条带（见 vlight-subdivide.ts 的说明）；细分把插值带压到视觉以下，
   // 再做拓扑平滑收敛中点值。顺序不能反：细分后平滑才有足够的顶点可用。
-  let smoothed = 0;
-  let subdivided = 0;
+  const vlightGeoms: THREE.BufferGeometry[] = [];
   optRoot.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     if (!mesh.geometry.getAttribute('_vbsp_vlight')) return;
-    subdivided += subdivideVertexLit(mesh.geometry);
-    smoothed += smoothVertexLighting(mesh.geometry);
+    vlightGeoms.push(mesh.geometry);
   });
+  const subdivided = await subdivideVertexLitBatch(vlightGeoms);
+  const smoothed = await smoothVertexLightingBatch(vlightGeoms);
   if (smoothed > 0) console.info(`[optimizeScene] 逐顶点光照去接缝: 细分 ${subdivided} 层, 改写 ${smoothed} 个空间格子`);
   // 二级合批：把「同材质、不同 chunk/不同槽」的重复提交按材质并成 1 个 draw。
   // 依据（2026-11-16 实测）：终点机位可见不透明 154 mesh / 259 材质槽，但只有 55 种材质 ——
@@ -107,6 +107,25 @@ export function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions): Merge
     dynGroups = collectDynamicEntityGroups(optRoot);
     if (dynGroups.size > 0) {
       console.info(`[optimizeScene] 动态实体: ${dynGroups.size} 组独立挂载（运行期可整体变换）`);
+      if ((globalThis as { __vbspDynGroupMergeOff?: boolean }).__vbspDynGroupMergeOff !== true) {
+        let dynBefore = 0;
+        let dynAfter = 0;
+        for (const group of dynGroups.values()) {
+          if (group.children.length < 2) continue;
+          const s = mergeRigidPivotByMaterial(group, {
+            opaqueOnly: true,
+            preserveDynamicEntity: true,
+            batchPrefix: 'dynBatch',
+          });
+          if (s.mergedMeshes > 0) {
+            dynBefore += s.removedMeshes;
+            dynAfter += s.mergedMeshes;
+          }
+        }
+        if (dynBefore > 0) {
+          console.info(`[optimizeScene] 动态实体组内合批: ${dynBefore} mesh → ${dynAfter} 块（${dynGroups.size} 组）`);
+        }
+      }
     }
   }
   return { root: optRoot, dynGroups };

@@ -60,6 +60,13 @@ export interface PvsStats {
   lastCheckPos: PvsVec3;
 }
 
+/** 扁平化的 BSP 树数组：供单线程快速遍历与 Worker 零拷贝/只读共享。 */
+export interface FlatBspTree {
+  nodePlanes: Float32Array;
+  nodeChildren: Int32Array;
+  leafClusters: Int32Array;
+}
+
 /**
  * PVS 可见性管理器。典型用法分两步：
  * 1. 装载后把每个 mesh 的包围盒采样点交给 `getClusterAt`，得到 `clusterIds` 集合；
@@ -83,6 +90,10 @@ export class PvsManager {
   private readonly bytesPerRow: number;
   /** `clusterCount > 0` 且 base64 串非空；两者缺一即视为无 PVS。 */
   private readonly hasPvs: boolean;
+  /** 扁平化 BSP 树数组（与 `nodes` / `leaves` 逐位一致）。 */
+  private readonly nodePlanes: Float32Array;
+  private readonly nodeChildren: Int32Array;
+  private readonly leafClusters: Int32Array;
 
   /** 当前 cluster；只在 `update` 走到「有效且变化」分支时改写。 */
   private currentCluster = -1;
@@ -122,6 +133,38 @@ export class PvsManager {
     } else {
       this.leafAmbient = null;
     }
+
+    const nCount = this.nodes.length;
+    const nodePlanes = new Float32Array(nCount * 4);
+    const nodeChildren = new Int32Array(nCount * 2);
+    for (let i = 0; i < nCount; i++) {
+      const n = this.nodes[i];
+      if (!n) continue;
+      nodePlanes[i * 4] = n.normal[0];
+      nodePlanes[i * 4 + 1] = n.normal[1];
+      nodePlanes[i * 4 + 2] = n.normal[2];
+      nodePlanes[i * 4 + 3] = n.dist;
+      nodeChildren[i * 2] = n.children[0];
+      nodeChildren[i * 2 + 1] = n.children[1];
+    }
+    const lCount = this.leaves.length;
+    const leafClusters = new Int32Array(lCount);
+    for (let i = 0; i < lCount; i++) {
+      leafClusters[i] = this.leaves[i]?.cluster ?? -1;
+    }
+    this.nodePlanes = nodePlanes;
+    this.nodeChildren = nodeChildren;
+    this.leafClusters = leafClusters;
+  }
+
+  /** 返回扁平化 BSP 树供 Worker 并行 PVS 采样；无有效 PVS 时返回 null。 */
+  getFlatBspTree(): FlatBspTree | null {
+    if (!this.hasPvs || this.nodes.length === 0) return null;
+    return {
+      nodePlanes: this.nodePlanes,
+      nodeChildren: this.nodeChildren,
+      leafClusters: this.leafClusters,
+    };
   }
 
   // -------------------------------------------------------------------------
@@ -142,7 +185,8 @@ export class PvsManager {
    * @returns leaf 下标；-1 表示未能定位。
    */
   private findLeaf(pos: PvsVec3): number {
-    if (this.nodes.length === 0) {
+    const nodeCount = this.nodes.length;
+    if (nodeCount === 0) {
       return -1;
     }
 
@@ -150,23 +194,27 @@ export class PvsManager {
     // 深度上限：损坏的 BSP 树若自成环，靠它跳出循环
     let maxDepth = 0;
     const MAX_DEPTH = 256;
+    const planes = this.nodePlanes;
+    const children = this.nodeChildren;
+    const px = pos.x;
+    const py = pos.y;
+    const pz = pos.z;
 
     while (nodeIdx >= 0 && maxDepth < MAX_DEPTH) {
       maxDepth++;
-      const node = this.nodes[nodeIdx];
-      if (!node) {
+      if (nodeIdx >= nodeCount || !this.nodes[nodeIdx]) {
         return -1;
       }
 
-      // 点到平面的有向距离
+      const pBase = nodeIdx * 4;
       const d =
-        node.normal[0] * pos.x +
-        node.normal[1] * pos.y +
-        node.normal[2] * pos.z -
-        node.dist;
+        planes[pBase] * px +
+        planes[pBase + 1] * py +
+        planes[pBase + 2] * pz -
+        planes[pBase + 3];
 
       // front（d > 0）→ children[0]，back（d <= 0）→ children[1]
-      const childIdx = d > 0 ? node.children[0] : node.children[1];
+      const childIdx = d > 0 ? children[nodeIdx * 2] : children[nodeIdx * 2 + 1];
 
       if (childIdx < 0) {
         // 负数表示 leaf：~childIdx 取 leaf 索引

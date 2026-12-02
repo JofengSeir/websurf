@@ -41,7 +41,7 @@ import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
 import { keysToMask, KEY_MASK, type SharedState } from '../../../src/ts-shared/auth/shared-state.js';
 import { layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
-import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities, type SkyCameraParams } from '../../../src/renderer-shared/environment/miniature-sky.js';
+import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities, type SkyCameraParams } from '../../../src/renderer-shared/environment/miniature-sky.js';
 import { RendererMain } from './renderer/renderer-main.js';
 import { PanelController } from './panel/panel-controller.js';
 import { SavePointStore, SAVEPOINT_MAX, type SavePoint } from './savepoint.js';
@@ -773,16 +773,42 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
   await mainWasmReady.catch((e) => { console.error('[app] 主线程 wasm 初始化失败，无法解析地图：', e); setStatus('主线程 wasm 初始化失败，无法加载地图（详见控制台）', 'error'); throw e; });
   renderer.disposeScene();
   sceneReady = false;
-  setStatus(`正在加载 ${fileName}（主线程解析 BSP）...`, '');
+  setStatus(`正在加载 ${fileName}（后台 Worker 解析 BSP）...`, '');
   showLoading(fileName);
   await new Promise((r) => setTimeout(r, 0)); // 让 UI 先更新（解析耗时较长）
   try {
-    const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike; const skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v)); const entitiesJson = proc.parse_entities(); const fogParams = fogParamsFromEntities(entitiesJson); const skyCamera: SkyCameraParams | null = skyCameraFromEntities(entitiesJson); const bundle = await buildWorldBundle(proc, {
-      // T-D135：game 的物理与 Worker 只吃 WSBW 二进制，不再序列化两份大 JSON。
+    const workerRes = await loadBspInWorker({
+      worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
+      wasm: {
+        inlineB64: readEmbedded('__VBSP_WASM_B64__'),
+        mtzB64: readEmbedded('__VBSP_TEXTURES_MTZ_B64__'),
+        url: './websurf_wasm_bg.wasm',
+      },
+      bspBytes: bytes,
       colliderEncoding: 'bin',
-      decompressMtz: decompress_mtz,
       onProgress: (stage) => advanceLoading(stage),
     });
+    let skyboxFaces: ReturnType<typeof collectSkyboxFaces>;
+    let entitiesJson: string;
+    let bundle: Awaited<ReturnType<typeof buildWorldBundle>>;
+    if (workerRes) {
+      console.info(`[load-bsp] Worker 解析完成 (${workerRes.elapsedMs.toFixed(0)}ms)`);
+      skyboxFaces = workerRes.skyboxFaces;
+      entitiesJson = workerRes.entitiesJson;
+      bundle = workerRes.bundle;
+    } else {
+      const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike;
+      skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
+      entitiesJson = proc.parse_entities();
+      bundle = await buildWorldBundle(proc, {
+        // T-D135：game 的物理与 Worker 只吃 WSBW 二进制，不再序列化两份大 JSON。
+        colliderEncoding: 'bin',
+        decompressMtz: decompress_mtz,
+        onProgress: (stage) => advanceLoading(stage),
+      });
+    }
+    const fogParams = fogParamsFromEntities(entitiesJson);
+    const skyCamera: SkyCameraParams | null = skyCameraFromEntities(entitiesJson);
 
     // 渲染场景（GLB + PVS + spawn）
     advanceLoading('构建渲染场景 (GLB)'); const skyboxTexture = await buildSkyboxCubeTexture(skyboxFaces);
