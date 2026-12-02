@@ -476,7 +476,12 @@ export function prepareClusterIndex(
     if ((mesh as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) { why('instanced'); continue; }
     const geom = mesh.geometry as THREE.BufferGeometry | undefined;
     if (!geom) { why('geom'); continue; }
-    if ((mesh.userData as { clusterIndex?: ClusterIndexState }).clusterIndex) continue;
+    const existing = (mesh.userData as { clusterIndex?: ClusterIndexState }).clusterIndex;
+    if (existing) {
+      stats.prepared++;
+      stats.tris += existing.triClusters.length;
+      continue;
+    }
     const index = geom.index;
     const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
     if (!pos) { why('pos'); continue; }

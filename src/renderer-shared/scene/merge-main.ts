@@ -70,10 +70,13 @@ export async function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions):
   // 「逐行线性插值」的条带（见 vlight-subdivide.ts 的说明）；细分把插值带压到视觉以下，
   // 再做拓扑平滑收敛中点值。顺序不能反：细分后平滑才有足够的顶点可用。
   const vlightGeoms: THREE.BufferGeometry[] = [];
+  const seenVlightGeoms = new Set<THREE.BufferGeometry>();
   optRoot.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh || !mesh.geometry) return;
     if (!mesh.geometry.getAttribute('_vbsp_vlight')) return;
+    if (seenVlightGeoms.has(mesh.geometry)) return;
+    seenVlightGeoms.add(mesh.geometry);
     vlightGeoms.push(mesh.geometry);
   });
   const subdivided = await subdivideVertexLitBatch(vlightGeoms);

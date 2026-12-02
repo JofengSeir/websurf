@@ -426,8 +426,15 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
       const m = obj as THREE.Mesh;
       if (!m.isMesh || Array.isArray(m.material) || !m.material) return;
       const mat = m.material;
-      const ud = mat.userData as { vbsp_water?: unknown; vbsp_refract?: unknown } | undefined;
-      if (mat.transparent === true && mat.opacity <= 0.001 && !ud?.vbsp_water && !ud?.vbsp_refract) {
+      const ud = mat.userData as { vbsp_water?: unknown; vbsp_refract?: unknown; vbsp_additive?: unknown } | undefined;
+      if (
+        mat.transparent === true &&
+        mat.opacity <= 0.001 &&
+        !ud?.vbsp_water &&
+        !ud?.vbsp_refract &&
+        !ud?.vbsp_additive &&
+        m.userData?.vbspDynamicEntity === undefined
+      ) {
         m.visible = false;
         m.userData.__vbspZeroOpacityPruned = true;
         prunedZero++;

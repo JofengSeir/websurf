@@ -319,7 +319,7 @@ export function applyLightmapToMeshes(
 		const usableCube = Array.isArray(cube) && cube.length === 18;
 		const targetMat = usableCube ? applyFullbrightBasic(mesh) : acquireFullbrightMaterial(mesh);
 		if (!usableCube) mesh.material = targetMat;
-		applyAmbientCubeIfAny(mesh, targetMat);
+		if (usableCube) applyAmbientCubeIfAny(mesh, targetMat);
 		fullbright++;
 	};
 
@@ -354,6 +354,11 @@ export function applyLightmapToMeshes(
 			String((firstOrig as THREE.Material & { alphaTest?: number }).alphaTest ?? 0),
 			String((firstOrig as THREE.Material & { side?: number }).side ?? 0),
 			String((firstOrig as THREE.Material & { depthWrite?: boolean }).depthWrite ?? true),
+		String((firstOrig as THREE.Material & { blending?: number }).blending ?? THREE.NormalBlending),
+		(firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap
+			? ((firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap as THREE.Texture).uuid
+			: '-',
+			String((firstOrig as THREE.Material & { blending?: number }).blending ?? THREE.NormalBlending),
 			(firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap
 				? ((firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap as THREE.Texture).uuid
 				: '-',
@@ -401,6 +406,10 @@ export function applyLightmapToMeshes(
 		String((firstOrig as THREE.Material & { alphaTest?: number }).alphaTest ?? 0),
 		String((firstOrig as THREE.Material & { side?: number }).side ?? 0),
 		String((firstOrig as THREE.Material & { depthWrite?: boolean }).depthWrite ?? true),
+		String((firstOrig as THREE.Material & { blending?: number }).blending ?? THREE.NormalBlending),
+		(firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap
+			? ((firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap as THREE.Texture).uuid
+			: '-',
 		(firstOrig.userData as { vbsp_wireframe?: boolean } | undefined)?.vbsp_wireframe ? 'wf' : '-',
 		// 同 vertexLightingCache：extras 整块进键，避免不同水材质/反射参数被并成一个。
 		JSON.stringify(firstOrig.userData ?? {}),
@@ -518,6 +527,11 @@ export function applyLightmapToMeshes(
 			String((firstOrig as THREE.Material & { alphaTest?: number }).alphaTest ?? 0),
 			String((firstOrig as THREE.Material & { side?: number }).side ?? 0),
 			String((firstOrig as THREE.Material & { depthWrite?: boolean }).depthWrite ?? true),
+		String((firstOrig as THREE.Material & { blending?: number }).blending ?? THREE.NormalBlending),
+		(firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap
+			? ((firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap as THREE.Texture).uuid
+			: '-',
+			String((firstOrig as THREE.Material & { blending?: number }).blending ?? THREE.NormalBlending),
 			// `Wireframe` 着色器标记：线框与实体面不能共用同一个替换材质
 			(firstOrig.userData as { vbsp_wireframe?: boolean } | undefined)?.vbsp_wireframe ? 'wf' : '-',
 			String((firstOrig.userData as { vbsp_basetexture2?: unknown } | undefined)?.vbsp_basetexture2 ?? '-'),

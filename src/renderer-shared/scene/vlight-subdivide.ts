@@ -678,6 +678,11 @@ export function prepareSubdivideVertexLit(geom: THREE.BufferGeometry): PreparedV
     }
   }
 
+  if (levels > 0 && done === 0) {
+    perf.chunks++;
+    return null;
+  }
+
   if (fastSparse.count <= 1) {
     perf.chunks++;
     return null;

@@ -1183,7 +1183,9 @@ export class RenderSession {
         }
       }
     } else if (!this.visibility.enablePvs) {
-      this.clusterIndexReady = false;
+      if (!this.clusterIndex || this.clusterIndex.prepared === 0) {
+        this.clusterIndexReady = false;
+      }
       if (this.pvsIndexActive) {
         // 关 PVS（面板/深链/区域着色）后必须把裁过的 index 还原：`applyClusterIndex` 只认相机 cluster，
         // 不会因为开关关掉就把墙补回来；不还原就是「PVS 关了、缺的那块还在」。

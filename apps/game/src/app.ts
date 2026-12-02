@@ -851,6 +851,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
     // 渲染场景（GLB + PVS + spawn）
     advanceLoading('构建渲染场景 (GLB)');
     const useWorkerRender = resolveRenderMode() === 'worker';
+    const glbBytesLen = bundle.glbBytes.byteLength;
     const skyboxTexture = useWorkerRender ? null : await buildSkyboxCubeTexture(skyboxFaces);
     await renderer.loadScene({
       type: 'scene-data',
@@ -959,7 +960,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 
     sceneReady = true;
     setStatus(
-      `场景已加载（GLB ${Math.round(bundle.glbBytes.byteLength / 1024)} KB，${bundle.metadata.numBrushes} brushes，` +
+      `场景已加载（GLB ${Math.round(glbBytesLen / 1024)} KB，${bundle.metadata.numBrushes} brushes，` +
         `${bundle.spawnList.length} 出生点）`,
       'success',
     );
