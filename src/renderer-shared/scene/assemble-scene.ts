@@ -420,6 +420,23 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
     );
   }
   if (maxAniso > 1) applySceneAnisotropy(root, maxAniso);
+  if ((globalThis as { __vbspZeroAlphaPruneOff?: boolean }).__vbspZeroAlphaPruneOff !== true) {
+    let prunedZero = 0;
+    root.traverse((obj) => {
+      const m = obj as THREE.Mesh;
+      if (!m.isMesh || Array.isArray(m.material) || !m.material) return;
+      const mat = m.material;
+      const ud = mat.userData as { vbsp_water?: unknown; vbsp_refract?: unknown } | undefined;
+      if (mat.transparent === true && mat.opacity <= 0.001 && !ud?.vbsp_water && !ud?.vbsp_refract) {
+        m.visible = false;
+        m.userData.__vbspZeroOpacityPruned = true;
+        prunedZero++;
+      }
+    });
+    if (prunedZero > 0) {
+      console.info(`[${opts.logPrefix}][optimizeScene] 零透明剔除: ${prunedZero} 个 opacity<=0.001 网格`);
+    }
+  }
   __mark('shaders');
   let skyConverged = 0;
   if (skyGroup) {

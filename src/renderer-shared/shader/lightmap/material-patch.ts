@@ -317,10 +317,9 @@ export function applyLightmapToMeshes(
 				? rawCube.map((v) => (typeof v === 'number' ? v * effectivePropCubeGain() : v))
 				: rawCube;
 		const usableCube = Array.isArray(cube) && cube.length === 18;
-		applyAmbientCubeIfAny(
-			mesh,
-			usableCube ? applyFullbrightBasic(mesh) : acquireFullbrightMaterial(mesh),
-		);
+		const targetMat = usableCube ? applyFullbrightBasic(mesh) : acquireFullbrightMaterial(mesh);
+		if (!usableCube) mesh.material = targetMat;
+		applyAmbientCubeIfAny(mesh, targetMat);
 		fullbright++;
 	};
 
@@ -368,6 +367,7 @@ export function applyLightmapToMeshes(
 		let mat = vertexLightingCache.get(key);
 		if (!mat) {
 			mat = new THREE.MeshBasicMaterial({ map: origMap, color: origColor });
+			mat.name = firstOrig.name;
 			copyMaterialRenderState(firstOrig, mat); // 含 alphaTest/alphaMap/side/depthWrite/blending/unlit
 			applyVertexLightingShader(mat);
 			vertexLightingCache.set(key, mat);
@@ -408,6 +408,7 @@ export function applyLightmapToMeshes(
 	let mat = fullbrightCache.get(key);
 	if (!mat) {
 		mat = new THREE.MeshBasicMaterial({ map: origMap, color: origColor });
+		mat.name = firstOrig.name;
 		copyMaterialRenderState(firstOrig, mat); // 含 alphaTest/alphaMap/side/depthWrite/blending/unlit
 		fullbrightCache.set(key, mat);
 	}
@@ -539,6 +540,7 @@ export function applyLightmapToMeshes(
 				lightMap: readDebugAlbedoOnly() ? null : atlasTexture,
 				lightMapIntensity: 1,
 			});
+			newMat.name = firstOrig.name;
 			newMat.transparent = origTransparent;
 			newMat.opacity = origOpacity;
 			// 世界图元同样必须继承 alpha 相关状态（`$alphatest` 的格栅/铁丝网、
@@ -631,6 +633,7 @@ export function applyLightmapToMeshes(
  */
 export function fullbrightUnlitLitMaterials(scene: THREE.Object3D): number {
 	let converted = 0;
+	const dedup = new Map<string, THREE.MeshBasicMaterial>();
 	scene.traverse((obj) => {
 		const mesh = obj as THREE.Mesh;
 		if (!mesh.isMesh) return;
@@ -640,16 +643,38 @@ export function fullbrightUnlitLitMaterials(scene: THREE.Object3D): number {
 		const next = list.map((m) => {
 			if (!m || m.type === 'MeshBasicMaterial') return m;
 			const src = m as THREE.MeshBasicMaterial;
-			const basic = new THREE.MeshBasicMaterial({
-				map: (src as unknown as { map?: THREE.Texture | null }).map ?? null,
-				color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
-			});
-			basic.name = m.name;
-			// 材质渲染状态只有 `copyMaterialRenderState` 一个拷贝入口，三个替换点都必须走它；
-			// 手抄字段的写法会漏掉 `side`/`depthWrite`/`alphaTest`/`userData.vbsp_wireframe`。
-			// 例：Source `Wireframe` 着色器的世界图元在 GLB 里带 `userData.vbsp_wireframe=true`，
-			// 材质丢掉该标记就保持 `wireframe=false`，线框面被画成实心面。
-			copyMaterialRenderState(m, basic);
+			const srcMap = (src as unknown as { map?: THREE.Texture | null }).map ?? null;
+			const srcColor = src.color ? src.color.getHexString() : 'ffffff';
+			const s = src as THREE.Material & {
+				alphaTest?: number;
+				alphaMap?: THREE.Texture | null;
+				side?: number;
+				depthWrite?: boolean;
+				blending?: THREE.Blending;
+			};
+			const key = [
+				srcMap?.uuid ?? '-',
+				srcColor,
+				src.transparent ? 1 : 0,
+				src.opacity,
+				s.alphaTest ?? 0,
+				s.side ?? 0,
+				s.depthWrite ?? true ? 1 : 0,
+				s.blending ?? THREE.NormalBlending,
+				s.alphaMap?.uuid ?? '-',
+				(src.userData as { vbsp_wireframe?: boolean } | undefined)?.vbsp_wireframe ? 'wf' : '-',
+				JSON.stringify(src.userData ?? {}),
+			].join('|');
+			let basic = dedup.get(key);
+			if (!basic) {
+				basic = new THREE.MeshBasicMaterial({
+					map: srcMap,
+					color: src.color ? src.color.clone() : new THREE.Color(0xffffff),
+				});
+				basic.name = m.name;
+				copyMaterialRenderState(m, basic);
+				dedup.set(key, basic);
+			}
 			touched = true;
 			return basic;
 		});

@@ -239,6 +239,7 @@ export class RenderSession {
   private pvs: PvsManager | null = null;
   /** 装载期按 cluster 拆分合并块的统计（`state().split` 可读）。 */
   private clusterIndex: ClusterIndexStats | null = null;
+  private clusterIndexReady = false;
   /** 逐三角形 index 当前是否处于「按房间裁过」的状态（关 PVS 时要还原）。 */
   private pvsIndexActive = false;
   /** 高速擦过固体 leaf 接缝的去抖计数（≥2 帧才触发全量 restoreClusterIndex）。 */
@@ -736,6 +737,7 @@ export class RenderSession {
     this.clusterIndex = this.visibility.enablePvs && this.pvs
       ? prepareClusterIndex(this.visibility.items, this.pvs, 2)
       : null;
+    this.clusterIndexReady = Boolean(this.visibility.enablePvs && this.pvs);
     if (!this.clusterIndex) this.visibility.chunkIndexActive = false;
     else this.visibility.chunkIndexActive = this.clusterIndex.prepared > 0;
     this.pvsIndexActive = false;
@@ -898,6 +900,8 @@ export class RenderSession {
     clearSceneEnvironment(this.scene, { disposeBackground: true });
     this.renderer.renderLists.dispose();
     this.pvs = null;
+    this.clusterIndex = null;
+    this.clusterIndexReady = false;
     this.clusterLoadTable = null;
     this.predictive.reset();
     this.skyCamera = null;
@@ -1134,10 +1138,11 @@ export class RenderSession {
     // 装载期那条快路径会跳过（`enablePvs` 当时还是 false），不补建就一直停在块级并集上。
     // `prepared === 0` 也要重试：装载期那趟可能因为 clusterIds 还没算出来而整批跳过，
     // 只记下一个 prepared=0 的统计对象；不重试就永远停在块级并集上（踩过）。
-    if (this.visibility.enablePvs && (!this.clusterIndex || this.clusterIndex.prepared === 0) && this.pvs) {
+    if (this.visibility.enablePvs && !this.clusterIndexReady && this.pvs) {
       // 先补算 cluster：PVS 打开前 `collect()` 没采样过，空 clusterIds 会让过滤没有候选。
       this.visibility.ensureClusters(this.pvs);
       this.clusterIndex = prepareClusterIndex(this.visibility.items, this.pvs, 2);
+      this.clusterIndexReady = true;
       this.visibility.chunkIndexActive = this.clusterIndex.prepared > 0;
     }
     if (this.visibility.enablePvs && this.clusterIndex && this.clusterIndex.prepared > 0) {
@@ -1176,12 +1181,15 @@ export class RenderSession {
           this.pvsIndexActive = false;
         }
       }
-    } else if (this.pvsIndexActive) {
-      // 关 PVS（面板/深链/区域着色）后必须把裁过的 index 还原：`applyClusterIndex` 只认相机 cluster，
-      // 不会因为开关关掉就把墙补回来；不还原就是「PVS 关了、缺的那块还在」。
-      restoreClusterIndex(this.visibility.items);
-      this.visibility.chunkIndexActive = false;
-      this.pvsIndexActive = false;
+    } else if (!this.visibility.enablePvs) {
+      this.clusterIndexReady = false;
+      if (this.pvsIndexActive) {
+        // 关 PVS（面板/深链/区域着色）后必须把裁过的 index 还原：`applyClusterIndex` 只认相机 cluster，
+        // 不会因为开关关掉就把墙补回来；不还原就是「PVS 关了、缺的那块还在」。
+        restoreClusterIndex(this.visibility.items);
+        this.visibility.chunkIndexActive = false;
+        this.pvsIndexActive = false;
+      }
     }
     this.spots.update(this.spotBeams, this.camera);
     if (dbgVis) this.lastVisMs = +(performance.now() - tVis).toFixed(2);

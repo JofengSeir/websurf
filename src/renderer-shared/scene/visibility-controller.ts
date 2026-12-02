@@ -302,6 +302,7 @@ export class VisibilityController {
     root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh) return;
+      if ((mesh.userData as { __vbspZeroOpacityPruned?: boolean }).__vbspZeroOpacityPruned === true) return;
       if (mesh.layers.isEnabled(SKY_LAYER)) return; // 天空层由天空相机画，主相机不参与剔除
       if ((mesh as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) {
         const inst = mesh as THREE.InstancedMesh;
