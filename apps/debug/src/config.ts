@@ -230,7 +230,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     mode: 'physics',
     colliderSource: 'auto',
     gravity: PHYSICS_PARAM_DEFAULTS.gravity,
-    jumpSpeed: 302,
+    jumpSpeed: 290,
     maxSpeed: PHYSICS_PARAM_DEFAULTS.maxSpeed,
     walkSpeed: PHYSICS_PARAM_DEFAULTS.walkSpeed,
     crouchSpeed: PHYSICS_PARAM_DEFAULTS.crouchSpeed,

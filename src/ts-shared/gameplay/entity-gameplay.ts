@@ -337,7 +337,7 @@ export class EntityGameplay {
 
   constructor(options: EntityGameplayOptions) {
     this.options = options;
-    this.defaultJumpHeight = options.defaultJumpHeight ?? 57;
+    this.defaultJumpHeight = options.defaultJumpHeight ?? 52.5625;
     const initialCap = options.initialUserSpeedCap;
     if (initialCap != null && Number.isFinite(initialCap) && initialCap > 0) {
       this.userSpeedCap = initialCap;

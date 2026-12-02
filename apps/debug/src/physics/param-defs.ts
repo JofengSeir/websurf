@@ -100,7 +100,7 @@ export const PARAM_DEFS: ParamDef[] = [
   },
   {
     name: 'jumpHeight', label: '跳跃高度', unit: 'u',
-    kind: 'number', default: PHYSICS_PARAM_DEFAULTS.jumpHeight, min: 20, max: 120, step: 1,
+    kind: 'number', default: PHYSICS_PARAM_DEFAULTS.jumpHeight, min: 20, max: 120, step: 0.01,
     description: '跳跃最高点高度（jump apex，对应 Rust jump_height）。起跳速度 = √(2·重力·跳高)，随重力联动。',
   },
   {
@@ -116,7 +116,7 @@ export const PARAM_DEFS: ParamDef[] = [
   {
     name: 'tickRate', label: '模拟频率', unit: 'Hz',
     kind: 'number', default: PHYSICS_PARAM_DEFAULTS.tickRate, min: 48, max: 128, step: 1,
-    description: '物理模拟频率（固定步长 = 1/tickRate 秒，JS 驱动层参数，不进 Rust）。64=默认；调高更平滑但更吃 CPU，调低跳帧感增强。它控制权威物理的步长与手感/难度，不是「计算帧率上限」（后者是 computeRateCap）。',
+    description: '物理模拟频率（固定步长 = 1/tickRate 秒，JS 驱动层参数，不进 Rust）。66=默认；调高更平滑但更吃 CPU，调低跳帧感增强。它控制权威物理的步长与手感/难度，不是「计算帧率上限」（后者是 computeRateCap）。',
   },
   {
     name: 'computeRateCap', label: '计算帧率上限', unit: 'Hz',

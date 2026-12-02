@@ -39,7 +39,7 @@ fn world_with_floor() -> World {
 
 /// 站在平地上按跳一拍，返回这一拍的 `velocity[1]`（起跳初速）。
 fn jump_velocity_after_one_tick(height: f64) -> f64 {
-    const DT: f64 = 1.0 / 64.0;
+    const DT: f64 = 1.0 / 66.0;
     let params = PhysParams {
         jump_height: height,
         ..PhysParams::default()
@@ -55,15 +55,15 @@ fn jump_velocity_after_one_tick(height: f64) -> f64 {
 /// 一拍内起跳初速的期望值：`check_jump` 先写 `√(2gh)`，随后同一拍的重力再扣 `g·dt`
 /// （`player_tick` 里跳在重力之前），故读到的 `velocity[1]` 是 `√(2gh) − g·DT`。
 fn expect_after_one_tick(height: f64) -> f64 {
-    const DT: f64 = 1.0 / 64.0;
+    const DT: f64 = 1.0 / 66.0;
     (2.0 * 800.0 * height).sqrt() - 800.0 * DT
 }
 
-/// 默认 57 HU：起跳初速 = √(2 × 800 × 57) − g·DT ≈ 289.5（±0.5%）。
+/// 默认 52.5625 HU（CS:S 290 HU/s）：起跳初速 = √(2 × 800 × 52.5625) − g·DT ≈ 277.88（±0.5%）。
 #[test]
 fn default_height_matches_jump_speed() {
-    let v = jump_velocity_after_one_tick(57.0);
-    let expect = expect_after_one_tick(57.0);
+    let v = jump_velocity_after_one_tick(52.5625);
+    let expect = expect_after_one_tick(52.5625);
     assert!(
         (v - expect).abs() / expect < 0.005,
         "默认跳高 57 的起跳初速应 ≈{expect:.2}，实际 {v:.2}"

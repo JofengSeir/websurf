@@ -113,8 +113,8 @@ pub const TIME_TO_DUCK: f64 = 0.4;
 pub const TIME_TO_UNDUCK: f64 = 0.2;
 
 /// 起跳高度（HU）。`check_jump` 由它反推初速 `sqrt(2 × gravity × jump_height)`：
-/// 默认重力 800 下 ≈ 302.0 HU/s，顶点高度恰为 57。
-pub const JUMP_HEIGHT: f64 = 57.0;
+/// 默认重力 800 下 = 290.0 HU/s（CS:S 标准），顶点高度 52.5625。
+pub const JUMP_HEIGHT: f64 = 52.5625;
 /// 连跳水平速度钳制系数：`params.bhop_speed_clamp` 为真时，起跳前若水平速度超过
 /// `current_max_speed × 1.1` 就按该比例等比压缩 x/z 分量（默认跑速下上限 275 HU/s）。
 pub const BHOP_MAX_SPEED_FACTOR: f64 = 1.1;
@@ -223,7 +223,7 @@ impl Default for PhysParams {
             gravity: GRAVITY,
             accelerate: 10.0,
             friction: 4.0,
-            stop_speed: 100.0,
+            stop_speed: 75.0,
             jump_height: JUMP_HEIGHT,
             air_accelerate: AIR_ACCELERATE,
             run_speed: RUN_SPEED,

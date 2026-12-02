@@ -37,16 +37,16 @@ export const PHYSICS_PARAM_DEFAULTS = {
   accelerate: 10,
   /** 地面摩擦系数 → Rust `friction`。 */
   friction: 4,
-  /** 停速阈值（HU/s）→ Rust `stop_speed`。 */
-  stopSpeed: 100,
-  /** 跳跃高度（HU）；Rust 侧实际收到的是由它反算的起跳速度。 */
-  jumpHeight: 57,
+  /** 停速阈值（HU/s，CS:S 默认 75）→ Rust `stop_speed`。 */
+  stopSpeed: 75,
+  /** 跳跃高度（HU，CS:S 默认 290²/(2·800) = 52.5625）；Rust 侧实际收到的是由它反算的起跳速度。 */
+  jumpHeight: 52.5625,
   /** 自动连跳（按住跳跃键持续起跳）→ Rust `autobhop`。 */
   autobhop: true,
   /** 连跳速度钳制（false = 允许连跳加速，对应 CS:S Surf `sv_enablebunnyhopping 1`）→ Rust `bhop_speed_clamp`。 */
   bhopSpeedClamp: false,
-  /** 物理模拟频率（Hz）；JS 驱动层参数，不进 Rust。 */
-  tickRate: 64,
+  /** 物理模拟频率（Hz，CS:S Surf 标准 66）；JS 驱动层参数，不进 Rust。 */
+  tickRate: 66,
   /** 撞到面后沿法线推开的距离（HU）→ Rust `push_out`；仅 debug 面板可调。 */
   pushOut: 0.1,
   /** 只在起点已嵌入时才推开 → Rust `push_out_only_when_solid`；仅 debug 面板可调。 */

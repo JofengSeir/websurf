@@ -1085,14 +1085,36 @@ export class RendererMain {
   /** 绑定后的 rAF 回调（`start` 与 `tick` 都把它交给 rAF，避免每次 bind 产生新函数）。 */
   private readonly boundTick = this.tick.bind(this);
 
-  /** 传送/重生/读点后清空相机历史：下一步物理直接贴齐，不从旧位置插值飞过去。 */
+  /** 传送/重生/读点后立即将相机贴齐物理最新状态，不从旧位置插值飞过去。 */
   private snapCamera(): void {
-    this.cameraPrev = null;
-    this.cameraCur = null;
-    // 下一份物理 state 将重建视觉视角；在此之前丢弃旧视角增量，避免传送后残留鼠标把视角甩偏。
-    this.viewInitialized = false;
     this.viewDx = 0;
     this.viewDy = 0;
+    this.physicsAccumulator = 0;
+    if (this.predPhys && !this.holdPoint) {
+      const now = performance.now();
+      const st = this.predPhys.state() as {
+        posX: number; posY: number; posZ: number;
+        yaw: number; pitch: number; eyeHeight: number;
+      };
+      const next: CameraState = {
+        x: st.posX,
+        y: st.posY + st.eyeHeight,
+        z: st.posZ,
+        yaw: st.yaw,
+        pitch: st.pitch,
+      };
+      this.cameraPrev = next;
+      this.cameraCur = next;
+      this.cameraCurAtMs = now;
+      this.viewYaw = next.yaw;
+      this.viewPitch = next.pitch;
+      this.viewInitialized = true;
+      this.updateCamera(now);
+      return;
+    }
+    this.cameraPrev = null;
+    this.cameraCur = null;
+    this.viewInitialized = false;
   }
 
   /** 位置突变（传送/重生）或长时间停摆后不做插值，避免相机穿过地图（正常快速甩鼠标不打断插值）。 */

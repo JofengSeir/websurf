@@ -129,9 +129,9 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
   const hooks = options.hooks ?? {};
   let lastTickMs = 0;
 
-  /** 墙钟步长：首帧 1/64 秒，之后取与上一物理步的间隔，上限 0.1 秒。 */
+  /** 墙钟步长：首帧 1/66 秒，之后取与上一物理步的间隔，上限 0.1 秒。 */
   const wallDt = (now: number): number =>
-    lastTickMs === 0 ? 1 / 64 : Math.min((now - lastTickMs) / 1000, 0.1);
+    lastTickMs === 0 ? 1 / 66 : Math.min((now - lastTickMs) / 1000, 0.1);
 
   /** 一次物理步的共同实现：`dt` 由调用方决定（rAF 变步长 / 固定步长时钟）。 */
   const runStep = (now: number, dt: number, skipAuthorityHint: boolean | null): boolean => {

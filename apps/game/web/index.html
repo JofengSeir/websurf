@@ -151,8 +151,8 @@
           </div>
           <h4>基础</h4>
           <div class="row"><label>tickRate (Hz)</label>
-            <input type="range" id="tickRate" min="48" max="128" step="1" value="64" />
-            <div class="val"><input id="tickRateNum" type="number" value="64" /></div></div>
+            <input type="range" id="tickRate" min="48" max="128" step="1" value="66" />
+            <div class="val"><input id="tickRateNum" type="number" value="66" /></div></div>
           <!-- task-95：计算频率上限（模拟时钟泵频；main 物理按 tickRate 固定步进，不是物理频率）。
                默认 1000Hz、最高 2000Hz（owner 2026-11-19 指定），见 compute-cap.ts -->
           <div class="row" id="computeRateCapRow"><label>计算频率上限</label>
@@ -186,12 +186,12 @@
             <input type="range" id="crouchSpeed" min="30" max="300" step="1" value="85" />
             <div class="val"><input id="crouchSpeedNum" type="number" value="85" /><span class="unit">u/s</span></div></div>
           <div class="row"><label>停止速度</label>
-            <input type="range" id="stopSpeed" min="10" max="400" step="1" value="100" />
-            <div class="val"><input id="stopSpeedNum" type="number" value="100" /><span class="unit">u/s</span></div></div>
+            <input type="range" id="stopSpeed" min="10" max="400" step="1" value="75" />
+            <div class="val"><input id="stopSpeedNum" type="number" value="75" /><span class="unit">u/s</span></div></div>
           <h4>跳跃</h4>
           <div class="row"><label>跳跃速度</label>
-            <input type="range" id="jumpSpeed" min="100" max="600" step="1" value="302" />
-            <div class="val"><input id="jumpSpeedNum" type="number" value="302" /><span class="unit">u/s</span></div></div>
+            <input type="range" id="jumpSpeed" min="100" max="600" step="1" value="290" />
+            <div class="val"><input id="jumpSpeedNum" type="number" value="290" /><span class="unit">u/s</span></div></div>
           <div class="row"><label>自动连跳</label>
             <input type="checkbox" id="autobhop" checked /></div>
           <div class="row"><label>连跳限速</label>

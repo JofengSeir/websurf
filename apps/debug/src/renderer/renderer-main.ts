@@ -636,14 +636,36 @@ export class RendererMain {
     return this.physicsTickRate;
   }
 
-  /** 传送/重生/读点后清空相机历史：下一步物理直接贴齐，不从旧位置插值飞过去。 */
+  /** 传送/重生/读点后立即将相机贴齐物理最新状态，消除任何跨图插值或暂停延迟。 */
   private snapCamera(): void {
-    this.prevPhysState = null;
-    this.currPhysState = null;
-    this.viewInitialized = false;
     this.viewDx = 0;
     this.viewDy = 0;
     this.physicsAccumulator = 0;
+    if (this.predPhys && !this.poseHold) {
+      const now = performance.now();
+      const st = this.predPhys.state() as {
+        posX: number; posY: number; posZ: number;
+        yaw: number; pitch: number; eyeHeight: number;
+      };
+      const next: CameraState = {
+        x: st.posX,
+        y: st.posY + st.eyeHeight,
+        z: st.posZ,
+        yaw: st.yaw,
+        pitch: st.pitch,
+      };
+      this.prevPhysState = next;
+      this.currPhysState = next;
+      this.currPhysStateAtMs = now;
+      this.viewYaw = next.yaw;
+      this.viewPitch = next.pitch;
+      this.viewInitialized = true;
+      this.updateCamera(now);
+      return;
+    }
+    this.prevPhysState = null;
+    this.currPhysState = null;
+    this.viewInitialized = false;
   }
 
   /** 位置突变（传送/重生）或长时间停摆后不做插值，避免相机穿过地图。 */

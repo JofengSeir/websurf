@@ -198,7 +198,7 @@ export interface RuntimeConfig {
   /** 优化处理：三个默认全关的帧预算兜底开关（有画面代价；面板「优化处理」分栏可勾选）。 */
   optimize: OptimizeConfig;
 }
-export const LOCKED_TICK_RATE = 64; // 锁定 tick 频率时的固定值（默认值 / 下发 / 面板控件三处共用；改这里即全生效，T-205）
+export const LOCKED_TICK_RATE = PHYSICS_PARAM_DEFAULTS.tickRate; // 锁定 tick 频率时的固定值（默认值 / 下发 / 面板控件三处共用；改这里即全生效，T-205）
 export const DEFAULT_CONFIG: RuntimeConfig = {
   // 默认不锁频（面板可调）；改为 true 后需 reload 生效
   lockTickRate: false,
@@ -206,7 +206,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     mode: 'physics',
     tickRate: LOCKED_TICK_RATE,
     gravity: PHYSICS_PARAM_DEFAULTS.gravity,
-    jumpSpeed: 302,
+    jumpSpeed: 290,
     maxSpeed: PHYSICS_PARAM_DEFAULTS.maxSpeed,
     friction: PHYSICS_PARAM_DEFAULTS.friction,
     accelerate: PHYSICS_PARAM_DEFAULTS.accelerate,
