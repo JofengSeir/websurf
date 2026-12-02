@@ -1,8 +1,8 @@
 /**
  * apps/debug 的主线程装配入口。
- * 依次完成：取得全部 DOM 句柄 → 建共享缓冲（SAB）→ 起物理 Worker → 装配渲染物理
- * （主线程自己在 WASM 里跑一份物理并驱动渲染）→ 绑定键盘/鼠标与参数面板 → 注册文件加载入口。
- * 与 Worker 的分工：Worker 只算权威帧并回传快照/事件，主线程负责渲染、面板、HUD 与输入采集。
+ * 依次完成：取得全部 DOM 句柄 → 建主线程共享状态 → 起短生命周期 BSP Loader Worker
+ * （只解析 BSP/导出 GLB）→ 装配主线程单权威物理并驱动渲染 → 绑定键盘/鼠标与参数面板
+ * → 注册文件加载入口。物理、渲染、面板、HUD 与输入采集全部在主线程（与 game 同形）。
  */
 
 import { InputBridge } from './input/input-bridge.js';
@@ -49,8 +49,7 @@ import { formatTime, GameState } from './game-state.js';
 // 物理控制面板：参数定义表（主线程渲染用，不含物理实现依赖）
 import { PARAM_DEFS, PARAM_NAMES, type ParamSource } from './physics/param-defs.js';
 // 面板参数名 → Rust set_params snake_case（physics-params.ts 导出）
-import { PARAM_TO_RUST } from './physics/physics-params.js';
-// 物理参数持久化（D4）：主线程 localStorage 读写；Worker 没有 localStorage，故不在 physics-params.ts 内做
+// 物理参数持久化（D4）：主线程 localStorage 读写，故不在 physics-params.ts 内做
 import {
 	loadPhysicsParamPrefs,
 	savePhysicsParamPrefs,
@@ -303,11 +302,11 @@ function syncBrushVisibilityOwner(): void {
 let configSync: ConfigSync<RuntimeConfig> | null = null;
 let sceneReady = false;
 
-/** 计时挑战状态机（主线程本地持有）：由渲染物理事件与输入循环驱动，权威 Worker 不参与。 */
+/** 计时挑战状态机（主线程本地持有）：由主线程物理事件与输入循环驱动。 */
 const game = new GameState();
 
-/** 场景死亡阈值 Y（rendererMain.onSceneLoaded 的回调入参）：写渲染物理与权威 Worker 双方；
- * handleLoadBsp 在 world-json 之后再发一次，使权威侧在本次世界重建后持有同一阈值。 */
+/** 场景死亡阈值 Y（rendererMain.onSceneLoaded 的回调入参）：写主线程物理；
+ * handleLoadBsp 在主线程物理重建后再写一次。 */
 let sceneDeathY: number | null = null;
 
 // 自定义传送点的 localStorage 分组键（当前地图名）
@@ -384,9 +383,9 @@ let mainWasmReady: Promise<void> = Promise.resolve();
 // ---------------------------------------------------------------------------
 
 /**
- * P2 Step1：入口前段（共享内存判定后的通道/Worker/wasm 注入/共享状态/渲染器与通用回调骨架）
+ * P2 Step1：入口前段（通道/BSP Loader Worker/wasm 注入/共享状态/渲染器与通用回调骨架）
  * 已下沉为 `src/ts-shared/app/app-runtime.ts` 的 createAppRuntime()；本函数只保留端特有点：
- * 共享内存可用性判定与日志、UI/面板/回放/输入循环装配。
+ * 主线程单权威装配、UI/面板/回放/输入循环。
  */
 async function main(): Promise<void> {
 	if (!dom.canvas) {
@@ -394,16 +393,14 @@ async function main(): Promise<void> {
 		return;
 	}
 
-	// 0. 共享内存通道判定（条件不满足退回 postMessage 数据通道；判定/提示是端体验的一部分）
-	const sharedMemory = resolveSharedMemory();
-
-	// 1-2. 通道/Worker/wasm/共享状态/渲染器/通用回调骨架 → 共享 bootstrap（9 步固定序见 runtime 文件头）
-	const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge>(
+	// 1-2. 单权威主线程 + 共享 bootstrap（与 game 同形；不再建 Worker/共享内存通道）
+	const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge, null>(
 		{
 			id: 'debug',
 			canvas: dom.canvas,
 			config,
-			sharedMemory,
+			authorityMode: 'main',
+			sharedMemory: false,
 			worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
 			wasm: {
 				inlineB64: readEmbedded('__VBSP_WASM_B64__'),
@@ -424,33 +421,16 @@ async function main(): Promise<void> {
 	if (rendererMain) rendererMain.onChatMessage = (text) => chatOverlay?.push(text);
 	mainWasmReady = runtime.wasmReady;
 
-	// 实体副作用（共享宿主 EntityGameplay）→ 权威 Worker：渲染物理线已由宿主写，这里只做转发。
-	// 注：这组转发在 P2 Step3 收口时随 legacy 块被误删（C1 行为回放回归发现），缺了会让
-	// 加速板/跳高/限速/玩家名门控只在主线程生效，权威与主线程速度、传送门控分叉。
-	rendererMain.onPlayerVelocity = (vel, mode) => {
-		if (mode === 'set') inputBridge?.sendSetPushVelocity(vel);
-		else inputBridge?.sendAddVelocity(vel);
-	};
-	rendererMain.onSpeedCapChange = (cap) => inputBridge?.sendSetSpeedCap(cap);
-	rendererMain.onJumpHeightChange = (height) => inputBridge?.sendSetJumpHeight(height);
-	rendererMain.onPlayerNameChange = (name) => {
-		const filterOff = (globalThis as unknown as { __vbspTeleportFilterOff?: boolean }).__vbspTeleportFilterOff === true;
-		inputBridge?.sendSetPlayerName(name, !filterOff);
-	};
+	// 地图 servercommand 物理参数：写入面板参数表（来源记地图）并刷新快照。
 	rendererMain.onMapPhysicsParam = (name, value) => inputBridge?.sendSetMapPhysicsParam(name, value);
-	// brush 实心状态/位移必须同步权威 Worker：不同步时预测里门关了、权威里还开着，
-	// 电梯/移动平台在权威侧不动，玩家会被权威帧拉回。
-	rendererMain.onBrushSolidForAuthority = (entity, solid) => inputBridge?.sendBrushSolid(entity, solid);
-	rendererMain.onBrushOffsetForAuthority = (entity, offset) => inputBridge?.sendBrushOffset(entity, offset);
 
 	// 可选增强插件宿主（默认全关 ⇒ 不动态 import 插件、rendererMain.onEntityEvent 保持 null、零成本）。
-	// 传送必须双端一致：主线程预测物理（teleportToPos，含 bumpSampleEpoch）+ Worker 权威（sendTeleportToPos）。
+	// 传送只走 InputBridge 一条路：它直接写主线程权威物理（含 bumpSampleEpoch）。
 	// 落点朝向缺省时保持当前朝向；实体的 angles 已由 EntitySystem 换算成项目 yaw 度。
 	enhanceHost = new EnhanceHost(
 		{
 			teleport: (pos, yawDeg) => {
 				const yaw = yawDeg ?? rendererMain?.predictionState()?.yaw ?? 0;
-				rendererMain?.teleportToPos([pos[0], pos[1], pos[2]], yaw);
 				inputBridge?.sendTeleportToPos([pos[0], pos[1], pos[2]], yaw);
 			},
 			getPlayerState: () => rendererMain?.predictionState() ?? null,
@@ -497,7 +477,7 @@ async function main(): Promise<void> {
 	setupRenderPanel();
 	syncPrefsControls();
 	applyCrosshairStyle();
-	// 启动期偏好下发：5 段、零 renderer 副作用（旧 sendPrefsToWorker 行为）
+	// 启动期偏好下发：5 段、零 renderer 副作用
 	configSync.syncConfig({ sections: CONFIG_PREFS_SECTIONS, render: false });
 	bindUI();
 	// 3.3 初始控件状态（config 默认值 → 面板）
@@ -506,18 +486,6 @@ async function main(): Promise<void> {
 
 	// 4. 输入循环（设备 / 回放 / 合成三条路径）
 	startInputLoop();
-}
-
-/** 共享内存可用性判定 + 端侧提示（回退语义/日志措辞由端保留，runtime 只接收结果）。 */
-function resolveSharedMemory(): boolean {
-	const isolated = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
-	const sharedMemory = isolated && typeof SharedArrayBuffer !== 'undefined';
-	if (sharedMemory) {
-		console.log('[app] crossOriginIsolated 已启用，使用共享内存输入/物理通道');
-	} else {
-		console.warn('[app] 未启用 crossOriginIsolated，回退 postMessage 输入通道（延迟较高）');
-	}
-	return sharedMemory;
 }
 
 /** 读取构建注入的全局（内嵌 worker/wasm/纹理包 base64；dev 模式为 undefined）。 */
@@ -531,22 +499,19 @@ function readEmbedded(
  * debug 端特有 hook：createAppRuntime() 只负责通用 9 步骨架，端差异全部在这里声明。
  * （game/viewer 迁移时各自实现同形 hooks；Step2 会把 scene-loader 的差异也收进来。）
  */
-function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
+function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge, null> {
 	return {
 		// 主线程 wasm 懒初始化：handleBspFile 解析前 await（与旧实现同一函数/时序）
 		ensureMainWasm: () => ensureMainWasm(),
-		// debug：onSceneLoaded 立即下发（world-json 后 handleLoadBsp 会再发一次）
+		// debug：onSceneLoaded 立即下发（handleLoadBsp 拿到场景后还会再发一次）
 		deathThresholdPolicy: 'immediate',
-		// debug：InputBridge 早于 RendererMain 构建（sendInit 先到 worker）
-		bridgePhase: 'before-renderer',
+		// 渲染器初始化后再建桥：桥直接持有主线程物理，不依赖 Worker 注入
+		bridgePhase: 'after-init',
 		// Step2（scene-loader）接管点：debug 的 renderMetadata / missingTextures 将迁到这里；
 		// Step1 不搬 BSP→SceneData 流程，故此处仅占位。
 		onSceneBundle: (_bundle, _message) => {},
 		createRenderer: (shared) => new RendererMain(shared),
-		createInputBridge: (ctx) => new InputBridge(ctx.worker),
-		initBridge: (bridge, ctx) => {
-			bridge.sendInit(ctx.sharedBuffer, ctx.width, ctx.height, ctx.dpr);
-		},
+		createInputBridge: (ctx) => new InputBridge(ctx.renderer!, config, renderPhysicsSnapshot),
 		// 材质编译期开关：必须在 renderer.init 之前写（与旧实现同位置）
 		beforeRendererInit: () => {
 			applyRenderDebugSwitches(readRenderPrefs().debug);
@@ -554,16 +519,6 @@ function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> 
 		status: (message, kind) => setStatus(message, kind ?? ''),
 		error: (message) => setError(message),
 		health: (message) => pushHealthLog(message),
-		// debug 独有的 Worker 消息（通用 ready/phys-frame/phys-event/health/error 由 runtime 处理）
-		onWorkerMessage: (message) => {
-			switch (message.type) {
-				case 'physics-snapshot':
-					renderPhysicsSnapshot(message as unknown as PhysicsSnapshotMessage);
-					return true;
-				default:
-					return false;
-			}
-		},
 		onCullStats: (stats) => updateCullStatsUI(stats as CullStatsLike),
 		onSceneLoaded: (deathY) => {
 			// 双端阈值由 runtime 按 policy 立即下发；这里只记录端侧副本
@@ -708,7 +663,7 @@ async function showMissingTextures(missing: string[] | undefined): Promise<void>
 }
 
 // ---------------------------------------------------------------------------
-// HUD（主线程本地采样，无 Worker 回传）
+// HUD（主线程本地采样，无跨线回传）
 // ---------------------------------------------------------------------------
 
 /** 主 HUD 统计行：固定结构行防换行抖动，计算/呈现双指标读 simClockStats + localFps（task-95）。 */
@@ -1861,28 +1816,24 @@ function bindUI(): void {
 		if (cp) {
 			const pos: [number, number, number] = [cp.pos.x, cp.pos.y, cp.pos.z];
 			const yawDeg = (cp.yaw * 180) / Math.PI;
-			rendererMain?.teleportToPos(pos, yawDeg);
 			inputBridge?.sendTeleportToPos(pos, yawDeg);
 			rendererMain?.resetTo(pos, yawDeg);
 			setStatus('已退回到最后检查点。', 'success');
 			return;
 		}
-		rendererMain?.respawn();
 		inputBridge?.sendRespawn();
-		// 纯 Rust 重生后双端归零（防权威帧把重生位置拉回）
+		// 纯 Rust 重生后归零校准基线（防旧权威帧把重生位置拉回）
 		const st = rendererMain?.getCurrentState();
 		if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
 	});
 
 	// Spawn 选择（input + change 双监听：重选当前值/部分浏览器只触发 input 时
 	// 也能响应；去重防重复传送——同步自主项目修复）。
-	// 注意：必须双端同步（主线程预测物理 + Worker 权威物理）+ resetTo——
-	// 只传主线程时权威帧 >200 兜底会把传送点拉回（"传送初始点出现问题"根因）。
+	// 传送只走 InputBridge（直接写主线程权威物理）+ resetTo 清校准基线。
 	const onSpawnPick = (idx: number): void => {
 		if (idx === lastTeleportIdx || Number.isNaN(idx)) return;
 		lastTeleportIdx = idx;
 		inputBridge?.sendTeleport(idx);
-		rendererMain?.teleportToSpawn(idx);
 		const st = rendererMain?.getCurrentState();
 		if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
 	};
@@ -1992,7 +1943,6 @@ function bindUI(): void {
 			const tp = list.find((t) => t.id === id);
 			if (tp) {
 				inputBridge?.sendTeleportToPos(tp.pos, tp.yaw ?? undefined);
-				rendererMain?.teleportToPos(tp.pos, tp.yaw ?? undefined);
 				const st = rendererMain?.getCurrentState();
 				if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
 				setStatus(`传送到「${tp.name}」(${fmtPos(tp.pos)})。`, 'success');
@@ -2526,12 +2476,10 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		teleportJson: bundle.teleportJson,
 		spawn: bundle.spawn,
 	});
-	// 出生点列表（spawn 下拉切换用）：主线程渲染物理 + Worker 权威物理**双端**
-	// 都要设置——否则权威侧 teleport_to_spawn 索引为空静默忽略，权威帧
-	// 兜底会把传送点拉回（"一瞬间传送过去又被拉回"根因）
+	// 出生点列表（spawn 下拉切换用）：主线程权威物理的 teleport_to_spawn 索引。
 	const spawnList = bundle.spawnList;
 	rendererMain.setSpawnPoints(spawnList);
-	// 初始物理参数/体型/模式同步主线程实例（面板参数经 physics-snapshot 镜像双端）
+	// 初始物理参数/体型/模式同步主线程实例
 	rendererMain.setPredictionParams(buildPredictionParams(config));
 	rendererMain.setPredictionHull(
 		config.player.radius,
@@ -2539,34 +2487,15 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		config.player.duckHeight,
 	);
 	rendererMain.setPredictionNoclip(config.physics.mode === 'noclip');
-
-	// 权威 Worker：构建权威 PhysWorld（阶段 2：不再发 load-bsp，Worker 不解析 BSP）
-	// → 出生点列表 → 双端参数 config。T-D135 起优先 `world-bin`（WSBW 二进制 + transfer）；
-	// 二进制块必须**先**在主线程 buildPredictionWorld 用过（见上方），之后所有权全归 Worker。
-	if (bundle.brushBin && bundle.triBin) {
-		inputBridge.sendWorldBin({
-			brushBuf: bundle.brushBin,
-			triBuf: bundle.triBin,
-			teleportJson: bundle.teleportJson,
-			spawn: bundle.spawn,
-		});
-	} else {
-		// 老 wasm / 二进制导出失败：退回 JSON（builder 已保证 JSON 字段完整）。
-		inputBridge.sendWorldJson({
-			brushJson: bundle.brushJson,
-			triJson: bundle.triJson,
-			teleportJson: bundle.teleportJson,
-			spawn: bundle.spawn,
-		});
-	}
-	inputBridge.sendSetSpawnPoints(spawnList);
+	// 绑定刚建好的物理实例：重放面板手动参数/碰撞箱（面板值优先于配置默认值）并刷新快照。
+	inputBridge?.attachWorld(rendererMain.getPhysWorld());
 	syncFullConfig();
-	// 死亡阈值重发：loadScene 时的消息早于 world-json 被 Worker 丢弃
+	// 死亡阈值重发：保险起见再写一次（runtime 的 onSceneLoaded 已按策略下发）
 	if (sceneDeathY !== null) {
-		inputBridge.sendSetDeathThreshold(sceneDeathY);
+		inputBridge?.sendSetDeathThreshold(sceneDeathY);
 	}
 
-	// 计时挑战状态机重置（初始出生点；死亡阈值由 onSceneLoaded 双端设置）
+	// 计时挑战状态机重置（初始出生点；死亡阈值由 onSceneLoaded 设置）
 	game.reset();
 	game.setInitialSpawn(
 		{ x: bundle.spawn.x, y: bundle.spawn.y, z: bundle.spawn.z },
@@ -2576,7 +2505,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	sceneReady = true;
 	// 飞行轨迹导出时把地图名写进 meta（换图后能看出轨迹属于哪张图）
 	rendererMain.setFlightMapName(fileName);
-	// 出生点下拉（与 Worker spawn-options 幂等）
+	// 出生点下拉（按 BSP spawn 列表填充）
 	if (dom.spawnSelect) {
 		const spawnPoints = (JSON.parse(bundle.spawnJson) as { spawn_points?: Array<{ classname: string; origin: number[] }> })
 			.spawn_points ?? [];
@@ -2697,14 +2626,13 @@ function onRenderPhysEvent(ev: RenderPhysEvent): void {
 		});
 	} else if (ev.kind === 'death') {
 		game.onDeath();
-		// 死亡回退到最后检查点（双端 teleport-to-pos + resetTo 防权威帧拉回）
+		// 死亡回退到最后检查点（InputBridge 单一入口 + resetTo 清校准基线）
 		const cp = game.getRespawnPos();
-		if (cp && rendererMain) {
+		if (cp) {
 			const pos: [number, number, number] = [cp.pos.x, cp.pos.y, cp.pos.z];
 			const yawDeg = (cp.yaw * 180) / Math.PI;
-			rendererMain.teleportToPos(pos, yawDeg);
 			inputBridge?.sendTeleportToPos(pos, yawDeg);
-			rendererMain.resetTo(pos, yawDeg);
+			rendererMain?.resetTo(pos, yawDeg);
 		}
 	}
 }
@@ -3050,33 +2978,16 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 			dom.hullSourceBadge.textContent = `来源：${label.text}`;
 			dom.hullSourceBadge.style.color = label.color;
 		}
-		// 面板参数 → 主线程渲染物理实例镜像（双端同参）
-		mirrorSnapshotToPrediction(msg);
 	} finally {
 		panelSuppress = false;
 	}
 }
 
-/** 物理面板快照 → 主线程渲染物理实例（PARAM_TO_RUST snake_case 映射）。 */
-function mirrorSnapshotToPrediction(msg: PhysicsSnapshotMessage): void {
-	if (!rendererMain) return;
-	const params: Record<string, number | boolean> = {};
-	for (const p of msg.params) {
-		const rustName = PARAM_TO_RUST[p.name as keyof typeof PARAM_TO_RUST];
-		if (rustName) params[rustName] = p.value;
-	}
-	if (Object.keys(params).length > 0) {
-		rendererMain.setPredictionParams(params);
-	}
-	const { halfWidth, standHeight, duckHeight } = msg.hull;
-	rendererMain.setPredictionHull(halfWidth, standHeight, duckHeight);
-}
-
 // ---------------------------------------------------------------------------
-// 输入循环（主线程 rAF：每帧推送按键到 Worker + 喂主线程渲染物理按键/Q-E 等效像素）
+// 输入循环（主线程 rAF：每帧把设备/回放/合成输入喂给主线程物理，并本地采样 HUD）
 // ---------------------------------------------------------------------------
 
-/** 主线程 rAF 循环：按键 → 渲染物理（同写 SAB 权威端）+ HUD 本地采样（阶段 2）。 */
+/** 主线程 rAF 循环：按键 → 主线程物理 + HUD 本地采样（与 game 同形）。 */
 function startInputLoop(): void {
 	let lastQeMs = 0;
 	// HUD 本地采样：FPS 主线程 rAF 计数；stats/game-stats 10Hz
@@ -3151,8 +3062,7 @@ function startInputLoop(): void {
 				finalDy = syn.dy;
 				finalKeys = syn.keys;
 			} else {
-				// 按键位掩码；每帧喂渲染物理（渲染 tick 同写 SAB 权威输入槽 → Worker
-				// 权威帧模拟同输入，双端角度不分叉）。未锁定（面板打开）时强制 0：
+				// 按键位掩码；每帧喂主线程物理。未锁定（面板打开）时强制 0：
 				// 双保险防 ESC 前后按键状态残留（与 game startInputLoop 同法）
 				const keys = keyboard.getState();
 				const mask = pointerLock.isLocked() ? keysToMask(keys) : 0;
@@ -3206,8 +3116,7 @@ function startInputLoop(): void {
 
 function syncFullConfig(): void {
 	if (!configSync) return;
-	// 时机：loadBsp 在 sendWorldJson/set-spawn-points 之后调用（world 未建时 Worker 会丢弃 config，既有行为）。
-	// 段顺序/每段 send+render 副作用由 createConfigSync 适配器保证（P5）。
+	// 时机：loadBsp 在主线程物理建好后调用；段顺序/每段 send+render 副作用由 createConfigSync 适配器保证。
 	configSync.syncConfig();
 }
 

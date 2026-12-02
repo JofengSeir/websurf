@@ -10,7 +10,7 @@
  * - 接收主线程的面板消息 `set-physics-param` / `reset-physics-param` / `set-hull` /
  *   `reset-hull` / `set-auto-restore-hull`，每条处理完立即回传一次 `physics-snapshot`；
  * - `physics-snapshot` 的消费方是 `apps/debug/src/app.ts` 的 `renderPhysicsSnapshot`：
- *   回填面板控件，并经同文件的 `mirrorSnapshotToPrediction` 把同一份参数镜像到主线程
+ *   回填面板控件；D1 起主线程 InputBridge 持独立实例并直接写主线程 PhysWorld，本文件仅服务旧 Worker 权威线（D3 删除）
  *   渲染物理（双端同参）。
  *
  * 装配点（全仓唯一实例）：`apps/debug/src/worker/main.ts` 的 `physicsWorker`。
@@ -19,6 +19,7 @@
  */
 
 import { PhysicsParams } from '../physics/physics-params.js';
+import { DEFAULT_HULL } from '../../../../src/ts-shared/phys/param-defaults.js';
 import type { PhysWorld } from '../../pkg/websurf_wasm.js';
 import type { MainMessage, WorkerMessage } from './worker-types.js';
 
@@ -26,7 +27,7 @@ import type { MainMessage, WorkerMessage } from './worker-types.js';
  * Worker 侧物理面板协调器：参数/碰撞箱的变更写进权威实例，并把面板快照回传主线程。
  */
 export class PhysicsWorker {
-  private readonly physicsParams = new PhysicsParams();
+  private readonly physicsParams = new PhysicsParams({ ...DEFAULT_HULL });
   /** 权威实例槽；未收到 `world-json`（或已解绑）时为 `null`。 */
   private phys: PhysWorld | null = null;
 

@@ -309,6 +309,9 @@ export class RendererMain {
    */
   private computeRateCap = COMPUTE_CAP_DEFAULT;
 
+  /** 物理固定步长（Hz，48–128）：面板 `tickRate` 经 InputBridge 写入，D2 起由呈现循环按此累积步进。 */
+  private physicsTickRate = 64;
+
   /**
    * 固定步长模拟时钟（共享 `sim-clock`）：把「模拟」从 rAF 解耦——rAF 只负责渲染，
    * 时钟以 `1/computeRateCap` 固定步长推进预测物理/实体运行期。回放/单步闸门等
@@ -435,34 +438,26 @@ export class RendererMain {
   onPlayerNameChange: ((name: string) => void) | null = null;
 
   /**
-   * brush 实心状态「权威同步」回调：app 接到 `InputBridge.sendBrushSolid`。
+   * brush 实心状态回调（历史「权威同步」通道，主线程单权威后不再有跨线同步语义）。
    *
-   * 与 `EntityGameplay` 的 `onBrushSolidChange` 不同：后者只落主线程预测物理与渲染，
-   * 而权威 Worker 的物理世界是独立的一份；不同步就会出现「预测里门关了、权威里还开着」，
-   * 玩家被权威帧拉回或穿门。缺省 null = 不同步（单机/测试桩）。
+   * D1 起 app 不再转发；D2 删除本字段。缺省 null = 不使用。
    */
   onBrushSolidForAuthority: ((entity: number, solid: boolean) => void) | null = null;
 
-  /** brush 位移「权威同步」回调（同 `onBrushSolidForAuthority`；电梯/移动平台每步都要发）。 */
+  /** brush 位移回调（历史「权威同步」通道；D1 起 app 不再转发，D2 删除）。 */
   onBrushOffsetForAuthority:
     | ((entity: number, offset: readonly [number, number, number]) => void)
     | null = null;
 
   /**
-   * 玩家速度冲量回调（地图脚本 `trigger_push` → `host.addPlayerVelocity` / `baseVelocity`）。
-   *
-   * 实体运行期是观测模式：push 只上报不上力，所以这里把冲量同时打到渲染物理线
-   * （`predPhys.add_velocity`）并回调给 app.ts 转发给权威 Worker——两边必须同帧同参，
-   * 否则渲染线被弹飞、权威线还留在原地（或反之）。
+   * 玩家速度冲量回调（历史「权威同步」通道；主线程单权威后由 `EntityGameplay` 直接写
+   * 主线程物理，D1 起 app 不再转发，D2 删除本字段）。
    */
   onPlayerVelocity: ((vel: [number, number, number], mode: 'add' | 'set') => void) | null = null;
 
   /**
-   * 地图 convar → 宿主回调（目前只有 `sv_maxvelocity` 的水平速度上限）。
-   *
-   * 渲染物理线在这里立即生效，同时把 cap 回调给 app.ts 转发给权威 Worker——否则主线程按
-   * 地图值钳、权威按默认 3500 跑，两侧速度会分叉。地图像 surf_666 那样自己写
-   * `sv_maxvelocity 10000` 时以地图为准；没写就用 Rust 侧默认 3500（Source 默认值）。
+   * 地图 convar → 宿主回调（历史「权威同步」通道；主线程单权威后由 `EntityGameplay`
+   * 直接钳主线程物理，D1 起 app 不再转发，D2 删除本字段）。
    */
   onSpeedCapChange: ((cap: number) => void) | null = null;
 
@@ -473,10 +468,8 @@ export class RendererMain {
   }
 
   /**
-   * 起跳高度变化回调（「跳跃增幅区」进入/离开）→ app.ts 转发给权威 Worker。
-   *
-   * 渲染物理线在这里立即生效；权威侧不同步的话，主线程按 80 HU 跳上台、权威端按 57 HU
-   * 跳不上去，两侧位置立刻分叉（实测单帧就会被校准拽回）。
+   * 起跳高度变化回调（历史「权威同步」通道；主线程单权威后由 `EntityGameplay` 直接写
+   * 主线程物理，D1 起 app 不再转发，D2 删除本字段）。
    */
   onJumpHeightChange: ((height: number) => void) | null = null;
 
@@ -487,7 +480,7 @@ export class RendererMain {
 
   /**
    * 地图 `servercommand` 映射出的物理参数（`sv_airaccelerate` / `sv_enablebunnyhopping` 等）
-   * → app.ts 转发给权威 Worker。渲染物理已由共享宿主直接写入，这里只负责权威侧同值下发。
+   * → app.ts 写入面板参数表（来源记「地图」）；主线程物理已由共享宿主直接写入。
    */
   onMapPhysicsParam: ((name: string, value: number | boolean) => void) | null = null;
 
@@ -655,6 +648,17 @@ export class RendererMain {
   setComputeRateCap(hz: number): void {
     if (!Number.isFinite(hz)) return;
     this.computeRateCap = Math.min(COMPUTE_CAP_MAX, Math.max(COMPUTE_CAP_MIN, Math.round(hz)));
+  }
+
+  /** 物理固定步长（Hz，48–128，与 game 的 tickRate 同量程）；面板参数迁主线程后由此落地。 */
+  setPhysicsTickRate(hz: number): void {
+    if (!Number.isFinite(hz)) return;
+    this.physicsTickRate = Math.min(128, Math.max(48, Math.round(hz)));
+  }
+
+  /** 当前物理固定步长（Hz；呈现循环按此累积步进，D2 接入）。 */
+  physicsTickHz(): number {
+    return this.physicsTickRate;
   }
 
   /**
@@ -2099,6 +2103,11 @@ export class RendererMain {
     const cur = phys.state() as { yaw: number };
     phys.teleport_to(pos[0], pos[1], pos[2], yawDeg ?? cur.yaw);
     this.bumpSampleEpoch();
+  }
+
+  /** 当前主线程物理实例（InputBridge 绑定面板参数/碰撞箱用；未建图时为 null）。 */
+  getPhysWorld(): PhysWorld | null {
+    return this.predPhys;
   }
 
   /** 当前预测物理状态（脚底原点 + yaw；增强插件/诊断用，只读）。 */

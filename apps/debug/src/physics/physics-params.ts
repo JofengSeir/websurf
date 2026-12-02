@@ -7,19 +7,18 @@
  *   `onTickRateChange` 回调。
  * 碰撞箱走 `PhysWorld.set_hull`。
  *
- * 装配点：`apps/debug/src/worker/physics-worker.ts` 持有唯一实例，在 `attachWorld` 与
- * `reapplyParams` 里调 `attach`。主线程经 `apps/debug/src/input/input-bridge.ts` 的
- * `sendSetPhysicsParam` / `sendResetPhysicsParam` / `sendSetHull` / `sendResetHull` /
- * `sendSetAutoRestoreHull` 操作；Worker 每条处理完回传一次 `physics-snapshot`。
+ * 装配点：D1 起由主线程 `apps/debug/src/input/input-bridge.ts` 持有唯一实例，构造时注入
+ * `config.player` 的默认碰撞箱，并 `attach` 到渲染器的主线程 `PhysWorld`；每次面板改动
+ * 同步执行并立即回传一次 `physics-snapshot`。D3 删除 Worker 前，旧
+ * `apps/debug/src/worker/physics-worker.ts` 仍保留一份 Worker 侧实例（注入共享 `DEFAULT_HULL`）。
  *
- * 持久化（D4）不在本类：本类实例运行在 Worker，而 Worker 没有 `localStorage`。主线程
- * `apps/debug/src/app.ts` 负责 load/save（共享层 `src/ts-shared/phys/param-prefs.ts`）：
- * 启动时逐项 `sendSetPhysicsParam` 回灌（本类 `setParam` 记为 source='manual'，world 未建
- * 也安全，attach 时重放），随后在 `physics-snapshot` 上按 source='manual' 聚合回写。
+ * 持久化（D4）不在本类：主线程 `apps/debug/src/app.ts` 负责 load/save（共享层
+ * `src/ts-shared/phys/param-prefs.ts`）：启动时逐项 `sendSetPhysicsParam` 回灌（本类
+ * `setParam` 记为 source='manual'，world 未建也安全，attach 时重放），随后在
+ * `physics-snapshot` 上按 source='manual' 聚合回写。
  */
 
 import { findParamDef, PARAM_DEFS, type ParamSource, type ParamState } from './param-defs.js';
-import { DEFAULT_HULL } from '../../../../src/ts-shared/phys/param-defaults.js';
 import { PANEL_TO_RUST } from '../../../../src/ts-shared/phys/param-names.js';
 import type { PhysWorld } from '../../pkg/websurf_wasm.js';
 
@@ -38,14 +37,14 @@ import type { PhysWorld } from '../../pkg/websurf_wasm.js';
  * `apps/debug/src/physics/prediction-params.ts` 的 `buildDebugPredictionParams`）。 */
 export const PARAM_TO_RUST: Record<string, string> = PANEL_TO_RUST;
 
-/** 碰撞箱三围（可变副本；`DEFAULT_HULL` 是只读默认值）。 */
+/** 碰撞箱三围（HU）。 */
 export interface HullSize { halfWidth: number; standHeight: number; duckHeight: number }
 
 /** 碰撞箱面板状态（`getHullState` 的返回结构）。 */
 export interface HullState {
   hull: HullSize;
   source: ParamSource;
-  /** 当前三围是否与 `DEFAULT_HULL` 逐项相等。 */
+  /** 当前三围是否与构造时传入的默认值逐项相等。 */
   isDefault: boolean;
 }
 
@@ -53,11 +52,13 @@ export interface HullState {
 export class PhysicsParams {
   /** 覆盖表：参数名 → {值, 来源}；表内没有的项按 `PARAM_DEFS` 的默认值与 `mode-default` 上报。 */
   private readonly overrides = new Map<string, { value: number | boolean; source: ParamSource }>();
+  /** 构造时传入的默认三围（`resetHull` / `isDefault` 用；主线程传 config.player，Worker 传共享默认值）。 */
+  private readonly defaultHull: HullSize;
   /** 当前箱体三围（`setHull` / `resetHull` 写入，`getHullState` 读）。 */
-  private hull: HullSize = { ...DEFAULT_HULL };
+  private hull: HullSize;
   /** 箱体来源（`setHull` 置 manual，`resetHull` 置 mode-default）。 */
   private hullSource: ParamSource = 'mode-default';
-  /** 碰撞箱自动恢复开关（初值 true）。写路径是 `set-auto-restore-hull` 消息，读路径只进
+  /** 碰撞箱自动恢复开关（初值 true）。主线程直接改字段并经 `attach` 写 Rust；读路径只进
    * `physics-snapshot`；`src/phys/` 内没有对应参数与读取点。 */
   autoRestoreHull = true;
 
@@ -65,10 +66,16 @@ export class PhysicsParams {
   private phys: PhysWorld | null = null;
 
   /**
-   * tickRate 变更回调（装配点 `apps/debug/src/worker/main.ts` 把它接到权威固定步长）。
+   * tickRate 变更回调（主线程 InputBridge 接到渲染器的固定步长；旧 Worker 接到权威循环）。
    * 未装配时 `applyOverride` 与 `attach` 都不产生副作用。
    */
   onTickRateChange: ((rate: number) => void) | null = null;
+
+  /** 默认碰撞箱由装配方注入：主线程用 `config.player`，旧 Worker 用共享 `DEFAULT_HULL`。 */
+  constructor(defaultHull: HullSize) {
+    this.defaultHull = { ...defaultHull };
+    this.hull = { ...defaultHull };
+  }
 
   /** 绑定 PhysWorld 并重放覆盖：先按覆盖表组一次 `set_params` patch，再无条件 `set_hull`，最后补一次 tickRate 回调。 */
   attach(phys: PhysWorld | null): void {
@@ -132,11 +139,11 @@ export class PhysicsParams {
     this.phys?.set_hull(hull.halfWidth, hull.standHeight, hull.duckHeight);
   }
 
-  /** 恢复 `DEFAULT_HULL` 并写 Rust，来源回 mode-default。 */
+  /** 恢复构造时传入的默认三围并写 Rust，来源回 mode-default。 */
   resetHull(): void {
-    this.hull = { ...DEFAULT_HULL };
+    this.hull = { ...this.defaultHull };
     this.hullSource = 'mode-default';
-    this.phys?.set_hull(DEFAULT_HULL.halfWidth, DEFAULT_HULL.standHeight, DEFAULT_HULL.duckHeight);
+    this.phys?.set_hull(this.defaultHull.halfWidth, this.defaultHull.standHeight, this.defaultHull.duckHeight);
   }
 
   /** 取碰撞箱状态（返回箱体副本，调用方改它不影响内部）。 */
@@ -145,9 +152,9 @@ export class PhysicsParams {
       hull: { ...this.hull },
       source: this.hullSource,
       isDefault:
-        this.hull.halfWidth === DEFAULT_HULL.halfWidth &&
-        this.hull.standHeight === DEFAULT_HULL.standHeight &&
-        this.hull.duckHeight === DEFAULT_HULL.duckHeight,
+        this.hull.halfWidth === this.defaultHull.halfWidth &&
+        this.hull.standHeight === this.defaultHull.standHeight &&
+        this.hull.duckHeight === this.defaultHull.duckHeight,
     };
   }
 
