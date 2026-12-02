@@ -147,14 +147,21 @@ const CHECKS = [
     file: DEBUG,
     marker: 'feedInput(dx: number, dy: number, keysMask: number): void',
     label: 'debug feedInput 只入队',
-    require: ['this.pendingDx += dx', 'this.pendingDy += dy'],
-    forbid: ['cameraController', 'setYawPitch', 'updateCamera(', 'camera.rotation'],
+    require: ['this.viewDx += dx', 'this.viewDy += dy', 'this.pendingDx += dx', 'this.pendingDy += dy'],
+    forbid: ['viewYaw', 'viewPitch', 'cameraController', 'setYawPitch', 'updateCamera(', 'camera.rotation'],
+  },
+  {
+    file: DEBUG,
+    marker: 'private stepVisual(now: number): void',
+    label: 'debug stepVisual 在计算步消费视觉增量',
+    require: ['this.viewYaw -= dx * M_YAW', 'this.viewPitch =', 'this.updateCamera(now)'],
+    forbid: ['this.pendingDx', 'this.pendingDy'],
   },
   {
     file: DEBUG,
     marker: 'private stepFixedSimulation(dt: number): void',
-    label: 'debug 计算步消费输入并摆相机',
-    require: ['this.presentation?.step(dt)'],
+    label: 'debug 计算步先推进视觉线再按固定步长泵物理',
+    require: ['this.stepVisual(now)', 'presentation.step(step, now)'],
     forbid: [],
   },
   {
@@ -235,5 +242,5 @@ if (failed > 0) {
 
 console.log(
   '[visual-loop] OK — ' + CHECKS.length + ' 条判据 / ' + seen.size + ' 个文件：' +
-  'game stepVisual 计算步消费、debug presentation.step 计算步消费、viewer rAF FlyCam.update 消费。',
+  'game/debug stepVisual 计算步消费、viewer rAF FlyCam.update 消费。',
 );
