@@ -34,9 +34,7 @@ import { PhysWorld, mosaic_decode, initSync } from '../../pkg/websurf_wasm.js';
 import { LOCKED_TICK_RATE, type RuntimeConfig } from '../config.js';
 import type { SceneDataMessage } from '../worker/worker-types.js';
 import { KEY_MASK, type ShmState, type MsgState } from '../../../../src/ts-shared/auth/shared-state.js';
-import { AuthorityCalibrator } from '../../../../src/ts-shared/phys/authority-calibrator.js';
 import { base64ToBytes } from '../../../../src/ts-shared/wasm/loader.js';
-import { EYE_STAND } from '../../../../src/ts-shared/phys/constants.js';
 import { reportInjectStatsOnce } from '../../../../src/renderer-shared/scene/inject-stats.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { applyLightingPresentation, type RenderLightingPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
@@ -141,15 +139,11 @@ export class RendererMain {
   /** 待喂输入（`feedInput` 累加、`tick` 消费后把 dx/dy 清零）：dx/dy 为鼠标等效角度增量。 */
   private pendingDx = 0;
   private pendingDy = 0;
-  /** 键位掩码（覆盖写：每次 `feedInput` 都替换，`tick` 消费后**不清**——按住状态要延续）。 */
+  /**键位掩码（覆盖写：每次 `feedInput` 都替换，`tick` 消费后**不清**——按住状态要延续）。 */
   private pendingKeys = 0;
-  private lastKnownOnLadder: boolean | undefined = undefined;
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun = { run: true };
   private readonly _planSkip = { run: false };
-  /** 权威帧校准器（`src/ts-shared/phys/authority-calibrator.ts` 的 `AuthorityCalibrator`）：
-   *  本类只做转发，并把读权威帧、取/写主线程物理、清待喂输入、`onSyncRenderState` 注入给它。 */
-  private readonly calibrator: AuthorityCalibrator;
   /**
    * 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、输入写共享槽、
    * 权威校准、推进预测物理、写渲染采样、摆相机、推进实体运行期——与 debug 共用同一份序列。
@@ -239,11 +233,6 @@ export class RendererMain {
    *  「跳跃增幅区」离开时用这个值把跳高压回去；未 init 前保持 Rust 默认 57。 */
   private defaultJumpHeight = 57;
 
-  /**
-   * 权威物理归属（T-D132）：`'main'` = 单权威主线程（没有权威帧，校准链整体让路）；
-   * `'worker'` = 旧双线（消费权威帧做校准）。由端入口显式传入。
-   */
-  private readonly authorityMode: 'main' | 'worker';
   private readonly renderMode: 'main' | 'worker';
   private renderWorker: Worker | null = null;
   private renderSab: SharedArrayBuffer | null = null;
@@ -268,22 +257,9 @@ export class RendererMain {
    *  `tick` 向它写输入与渲染采样。 */
   constructor(
     private readonly shared: ShmState | MsgState,
-    authorityMode: 'main' | 'worker',
     renderMode: 'main' | 'worker' = 'main',
   ) {
-    this.authorityMode = authorityMode;
     this.renderMode = renderMode;
-    this.calibrator = new AuthorityCalibrator({
-      readAuth: () => this.shared.readAuthoritative(),
-      readAuthVersion: () => this.shared.readAuthoritativeVersion(),
-      getPhys: () => this.predPhys,
-      clearPendingInput: () => {
-        this.pendingDx = 0;
-        this.pendingDy = 0;
-        this.pendingKeys = 0;
-      },
-      onSyncRenderState: (s, teleport) => this.onSyncRenderState?.(s, teleport),
-    });
 
     // 主线程物理/呈现同意循环：序列与 debug 共用一份（`src/ts-shared/app/player-presentation.ts`）。
     // game 的特色只有两点——holdPoint 冻结（tick 后把物理写回存点位姿）与直接写 camera；
@@ -307,15 +283,7 @@ export class RendererMain {
       nextRenderSampleIndex: () => this.renderSampleIndex++,
       hooks: {
         beginFrame: () => (this.predReady && this.predPhys !== null ? this._planRun : this._planSkip),
-        beforeTick: (now) => {
-          // 单权威主线程（T-D132）：主线程物理即唯一状态，不消费权威帧、不做速度校准——
-          // 否则会把不存在的权威帧当成「无帧」反复清校准态，且让呈现线多一层无意义外推。
-          if (this.authorityMode === 'main') return;
-          // 消费权威帧（只读共享槽；首帧取起点、常规反向重锚、yaw 分叉兜底都在校准器内）。
-          this.correctFromAuthority();
-          // 权威速度外推校准（位置不由权威覆盖）。
-          this.calibrateVelocity(now);
-        },
+        beforeTick: () => {},
         afterTick: () => {
           // 冻结分支：把物理写回存点位姿（位置/朝向 = 存点，速度 = 0，着地 = 存点值），
           // 悬停到解除（`releaseHoldPoint`）。
@@ -332,10 +300,6 @@ export class RendererMain {
           }
         },
         applyCamera: (st) => {
-          this.lastKnownOnLadder = (st as { onLadder?: boolean }).onLadder === true;
-          // 固定步长物理（main=tickRate 64tick；worker=预测线 computeRateCap）每步只记录一份
-          // 眼位，由 rAF 在前后两份之间插值，避免把 64Hz 的离散位置直接贴到每帧相机上。
-          // 相机在 `init()` 之前可能尚未创建（手动构造、单元测试路径），此时跳过即可。
           if (!this.camera) return;
           const next: CameraState = {
             x: st.posX,
@@ -387,7 +351,6 @@ export class RendererMain {
    *  worker 双线的预测线每个计算步推进一步，因此返回 `computeRateCap`（相机插值同口径）。
    *  config 在 `init` 才注入，构造期回落到锁定 tick。 */
   private physicsTickHz(): number {
-    if (this.authorityMode === 'worker') return this.computeRateCap;
     const hz = this.config?.physics.tickRate;
     return Number.isFinite(hz) && hz > 0 ? hz : LOCKED_TICK_RATE;
   }
@@ -450,13 +413,6 @@ export class RendererMain {
     const now = performance.now();
     this.stepVisual(now);
 
-    // worker 双线：预测线每个计算步推进一步（权威 Worker 自己跑 64tick）。
-    if (this.authorityMode === 'worker') {
-      presentation.step(dt, now);
-      this.updateCamera(performance.now());
-      return;
-    }
-
     // main 单权威：计算时钟仍按 computeRateCap 泵（HUD 显示 1000Hz），但 PhysWorld 只在
     // 累计到 1/tickRate 时步进；用固定 dt 推进，保持 64tick 的加速/滑行/连跳手感。
     const step = 1 / this.physicsTickHz();
@@ -488,30 +444,8 @@ export class RendererMain {
   /** 地图聊天文本回调（`point_servercommand` / `point_clientcommand` 的 `say ...`）。 */
   onChatMessage: ((text: string) => void) | null = null;
 
-  /** 玩家速度副作用（`add` = 冲量 / `set` = 加速板覆盖）→ app.ts 转发权威 Worker。 */
-  onPlayerVelocity: ((vel: [number, number, number], mode: 'add' | 'set') => void) | null = null;
-  /** 地图 convar `sv_maxvelocity` → 水平速度上限（渲染线与权威必须同参）。 */
-  onSpeedCapChange: ((cap: number) => void) | null = null;
-  /** 「跳跃增幅区」进入/离开 → 起跳高度（渲染线与权威必须同参）。 */
-  onJumpHeightChange: ((height: number) => void) | null = null;
-  /** 玩家 targetname 变化（传送 filter 门控；权威侧需要它判 `filter_activator_name`）。 */
-  onPlayerNameChange: ((name: string) => void) | null = null;
   /** 地图 `servercommand` 映射出的物理参数（`sv_airaccelerate` / `sv_enablebunnyhopping` 等）。 */
   onMapPhysicsParam: ((name: string, value: number | boolean) => void) | null = null;
-
-  /**
-   * brush 实心状态「权威同步」回调：app 接到 `InputBridge.sendBrushSolid`。
-   *
-   * 与 `brushVisibility.setEntityHidden`（渲染）和 `EntityGameplay` 的主线程预测物理不同，
-   * 权威 Worker 的物理世界是独立的一份；不同步会出现「预测里门关了、权威里还开着」。
-   * 缺省 null = 不同步。
-   */
-  onBrushSolidForAuthority: ((entity: number, solid: boolean) => void) | null = null;
-
-  /** brush 位移「权威同步」回调（同 `onBrushSolidForAuthority`；电梯/移动平台每步都要发）。 */
-  onBrushOffsetForAuthority:
-    | ((entity: number, offset: readonly [number, number, number]) => void)
-    | null = null;
 
   /** 失效世代 +1（本地计数器）并调 `shared.resetRenderSample()` 让 Worker 丢弃既有采样配对。 */
   private bumpSampleEpoch(): void {
@@ -722,23 +656,17 @@ export class RendererMain {
       initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
       onEntityEvent: (event) => this.onEntityEvent?.(event),
       onChatMessage: (text) => this.onChatMessage?.(text),
-      onPlayerVelocity: (vel, mode) => this.onPlayerVelocity?.(vel, mode),
-      onSpeedCapChange: (cap) => this.onSpeedCapChange?.(cap),
-      onJumpHeightChange: (height) => this.onJumpHeightChange?.(height),
-      onPlayerNameChange: (name) => this.onPlayerNameChange?.(name),
       onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),
       // brush 实体开关 → 合并几何区间隐藏（`solid=false` ⇒ 隐藏），与物理侧
       // `set_brush_solid` 同期生效。载图初态（spawnpos=1 的门 / START_OFF 墙 /
       // StartDisabled 的 func_brush）也经这里同步，否则正式端会「看着关着却能穿」。
       onBrushSolidChange: (entity, solid) => {
-        this.onBrushSolidForAuthority?.(entity, solid);
         this.brushVisibility?.setEntityHidden(entity, !solid);
         this.sendRenderEntityCmd({ kind: 'brush-hidden', entity, hidden: !solid });
       },
       // 移动 brush 位移 → 合并几何顶点偏移（与物理侧 `set_brush_offset` 同期生效；
       // 渲染端只改 position 顶点，物理端由 EntityGameplay 统一驱动）。
       onBrushOffsetChange: (entity, offset) => {
-        this.onBrushOffsetForAuthority?.(entity, [offset[0], offset[1], offset[2]]);
         this.brushVisibility?.setEntityOffset(entity, offset);
         this.session?.setEntityOffset(entity, offset);
         this.sendRenderEntityCmd({ kind: 'brush-offset', entity, offset: [offset[0], offset[1], offset[2]] });
@@ -838,7 +766,6 @@ export class RendererMain {
     if (this.renderWorker) this.renderWorker.postMessage({ type: 'dispose-scene' } satisfies RenderWorkerInMessage);
     this.predPhys = null;
     this.predReady = false;
-    this.lastKnownOnLadder = undefined;
     this.physicsAccumulator = 0;
     this.snapCamera();
     // T-731/F4：复位物理帧时基（共享呈现循环持有 lastTickMs）。换图不清会带着上一张图的
@@ -852,8 +779,6 @@ export class RendererMain {
     // 换图：注入生效性统计要对新场景重跑（否则第二张图不再报告注入状态）
     this.pendingInjectReport = false;
     this.injectReported = false;
-    // 权威帧校准状态清零（防上一张图的权威帧注入新地图）
-    this.calibrator.clear();
     // 换图后渲染采样流不连续 → 索引空间重启（世代 +1，Worker 丢弃旧图缓存）
     this.resetSampleStream();
   }
@@ -976,7 +901,6 @@ export class RendererMain {
       );
     }
     this.predPhys = phys;
-    this.lastKnownOnLadder = undefined;
     // 物理世界就绪后用 `MASK_SOLID` 口径重新截断 env_laser（共享会话持有光束对象）：
     // 零体积线段扫掠只认实体 brush，触发体 / nodraw / 水面天然被忽略。
     this.session?.setLaserPhysicsTrace((s, e) => {
@@ -989,8 +913,6 @@ export class RendererMain {
     this.physicsAccumulator = 0;
     // T-731/F4：新世界首帧 dt 取 1/64，不继承上一张图的 rAF 时戳（同 disposeScene 处的说明）
     this.presentation?.resetTimebase();
-    // 权威帧校准状态清零（首帧权威帧将作为新起点）
-    this.calibrator.clear();
     // 新世界：渲染采样流不连续 → 索引空间重启（世代 +1，Worker 丢弃旧世界缓存）
     this.resetSampleStream();
   }
@@ -1088,23 +1010,8 @@ export class RendererMain {
   }): void {
     this.predPhys?.set_state(sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.vx, sp.vy, sp.vz, sp.onGround);
     this.snapCamera();
-    // 位置突变 → 采样流不连续：世代 +1（Worker 丢弃旧位置缓存）
     this.bumpSampleEpoch();
     this.clearPendingInput();
-    // 权威同步（复用 sync-render-state）：eyeHeight 取当前姿态值（存点不含蹲伏态）
-    const cur = this.predPhys?.state() as
-      | { eyeHeight: number }
-      | undefined;
-    this.onSyncRenderState?.(
-      {
-        posX: sp.x, posY: sp.y, posZ: sp.z,
-        yaw: sp.yaw, pitch: sp.pitch,
-        velX: sp.vx, velY: sp.vy, velZ: sp.vz,
-        onGround: sp.onGround,
-        eyeHeight: cur?.eyeHeight ?? EYE_STAND,
-      },
-      true, // 存点 load = 真位置突变：允许 Worker 丢弃未消费输入增量
-    );
   }
 
   /**
@@ -1130,39 +1037,13 @@ export class RendererMain {
     this.loadSavepoint(sp);
   }
 
-  /** 每帧消费一次权威帧（实现见 `src/ts-shared/phys/authority-calibrator.ts` 的
-   *  `AuthorityCalibrator`）：豁免期同步、首帧取起点、常规反向重锚、yaw 分叉兜底。 */
-  private correctFromAuthority(): void {
-    this.calibrator.correctFromAuthority();
-  }
-
-  /** 用权威帧的速度与加速度把渲染物理速度外推到当前时刻；帧龄按读到该帧的时刻算（`now` 取同一
-   *  rAF 时间戳）。实现见 `src/ts-shared/phys/authority-calibrator.ts` 的 `calibrateVelocity`。 */
-  private calibrateVelocity(now: number): void {
-    this.calibrator.calibrateVelocity(now, this.lastKnownOnLadder);
-  }
-
-  /** 显式位置突变：把物理写到指定位置/角度（速度清零、置着地）、清待喂输入、复位校准状态、
-   *  开权威豁免窗口，并重启渲染采样流。
-   *  本工程内没有调用点（respawn / 传送 / 读点各走自己的路径，见 app.ts 的对应接线）。 */
-  resetTo(pos: number[], yawDeg: number): void {
-    this.lastKnownOnLadder = undefined;
-    this.calibrator.resetTo(pos, yawDeg);
-    // 位置突变 → 采样流不连续：世代 +1（Worker 丢弃旧位置缓存）
-    this.bumpSampleEpoch();
-  }
-
   /**
    * 权威碰撞事件入口（`apps/game/src/app.ts` 收到 `phys-event` 后调用）：只有 `land` 且渲染自身
    * 已着地时才写物理——把 `onGround` 置真、速度取事件携带的权威速度（缺省回落渲染自身速度），
    * 位置与角度写回刚读到的当前值（故零变化）。`blocked` 与三个位置/角度入参不生效，细节见
    * `src/ts-shared/phys/authority-calibrator.ts` 的 `applyCollisionCorrection`。
    */
-  applyCollisionCorrection(kind: 'land' | 'blocked', pos: number[], yawDeg: number, pitchDeg: number, vel?: number[]): void {
-    // 单权威主线程没有权威碰撞事件；万一误接也不覆盖主线程物理（唯一状态由 predPhys 自持）
-    if (this.authorityMode === 'main') return;
-    this.calibrator.applyCollisionCorrection(kind, pos, yawDeg, pitchDeg, vel);
-  }
+  applyCollisionCorrection(_kind: 'land' | 'blocked', _pos: number[], _yawDeg: number, _pitchDeg: number, _vel?: number[]): void {}
 
   /** 面板参数实时同步到主线程物理实例（JSON 走 `set_params`）；失败只打日志。 */
   setPredictionParams(params: Record<string, unknown>): void {
@@ -1232,14 +1113,9 @@ export class RendererMain {
     const prev = this.cameraPrev;
     let alpha = 1;
     if (prev && this.simClock?.running) {
-      if (this.authorityMode === 'worker') {
-        const stepMs = 1000 / this.physicsTickHz();
-        alpha = this.simClock.pendingMs / stepMs;
-      } else {
-        const stepSec = 1 / this.physicsTickHz();
-        const clockRemSec = this.simClock.pendingMs / 1000;
-        alpha = (this.physicsAccumulator + clockRemSec) / stepSec;
-      }
+      const stepSec = 1 / this.physicsTickHz();
+      const clockRemSec = this.simClock.pendingMs / 1000;
+      alpha = (this.physicsAccumulator + clockRemSec) / stepSec;
       if (!Number.isFinite(alpha)) alpha = 1;
       alpha = Math.max(0, Math.min(1, alpha));
     }
@@ -1351,16 +1227,6 @@ export class RendererMain {
        */
       get phys(): unknown {
         return self.predPhys;
-      },
-      /**
-       * 模拟实体宿主派发「玩家名变化」回调（验证仪器）：走与生产相同的
-       * `onPlayerNameChange` 通道 → app 侧转发给权威 Worker。用于验证转发链路是否接通，
-       * 不参与生产逻辑。
-       */
-      simulatePlayerName(name: string): boolean {
-        if (typeof self.onPlayerNameChange !== 'function') return false;
-        self.onPlayerNameChange(name);
-        return true;
       },
       /**
        * 确定性推进世界若干固定步（验证仪器）：物理 tick + 实体/宿主副作用（`gameplay.update`）。

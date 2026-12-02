@@ -104,7 +104,6 @@ const ASSEMBLY = [
     files: [
       'apps/debug/src/worker/main.ts',
       'apps/debug/src/renderer/renderer-main.ts',
-      'apps/game/src/worker/main.ts',
       'apps/game/src/renderer/renderer-main.ts',
     ],
   },

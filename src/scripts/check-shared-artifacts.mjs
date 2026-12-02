@@ -129,7 +129,7 @@ const REQUIRED = {
     'src/renderer-shared/scene/particles.ts',
     'src/ts-shared/app/config-sync.ts',
   ],
-  'game/worker': ['src/ts-shared/auth/worker-dispatch.ts', 'src/ts-shared/auth/worker-protocol.ts'],
+  'game/worker': ['src/ts-shared/app/bsp-worker-handler.ts'],
   'viewer/app': [
     'src/renderer-shared/scene/render-session.ts',
     'src/renderer-shared/environment/post-fx.ts',
@@ -225,6 +225,7 @@ const KNOWN_CONTENT_DIFF_ALLOW = new Map([
 
 /** 允许只出现在个别端 app.js 的共享模块（白名单，出现新的独有模块即分叉）。 */
 const APP_ONLY_ALLOW = {
+  'src/ts-shared/phys/authority-calibrator.ts': ['debug'],
   'src/renderer-shared/render/render-sab.ts': ['game'],
   'src/ts-shared/input/input-layer.ts': ['debug', 'game'],
   'src/ts-shared/input/mouse-buffer.ts': ['debug', 'game'],

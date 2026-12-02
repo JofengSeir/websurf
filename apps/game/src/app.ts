@@ -52,7 +52,6 @@ import { setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-f
 import type { RenderPanelItem } from '../../../src/renderer-shared/config/render-panel-spec.js';
 import {
   createAppRuntime,
-  type AppAuthorityMode,
   type AppHooks,
   type AppRuntime,
 } from '../../../src/ts-shared/app/app-runtime.js';
@@ -100,7 +99,6 @@ export type { BindableAction };
 const mouseBuffer = new MouseBuffer();
 const pointerLock = new PointerLockController();
 
-let fixWorker: Worker | null = null;
 let bridge: InputBridge | null = null;
 let renderer: RendererMain | null = null;
 /** 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示。 */
@@ -108,7 +106,6 @@ let chatOverlay: ChatOverlay | null = null;
 /** 共享 bootstrap 实例（Step2）：死亡阈值等「端侧决定时机」的下发必须经它。 */
 let appRuntime: AppRuntime<RuntimeConfig, RendererMain, InputBridge, Worker | null> | null = null;
 let panel: PanelController | null = null;
-let sharedState: SharedState | null = null;
 let sceneReady = false;
 /** 主线程 wasm 初始化 promise：handleLoadBsp 调 buildWorldBundle 前 await 它（decompress_mtz 依赖）。 */
 let mainWasmReady: Promise<void> = Promise.resolve();
@@ -139,25 +136,12 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 0. 权威物理归属（T-D132）：默认单权威主线程；`?authority=worker` 回切旧双线做 A/B。
-  //    归属由端入口显式解析并传入，runtime 只在缺省时按 legacy 'worker' 处理（apps/debug 不改）。
-  const authorityMode = resolveAuthorityMode();
-  console.info(
-    authorityMode === 'main'
-      ? '[authority] 单权威主线程模式：唯一 PhysWorld 在主线程（?authority=worker 可回切双线 A/B）'
-      : '[authority] 双线模式（legacy）：Worker 权威 + 主线程预测',
-  );
-
   const renderMode = resolveRenderMode();
   console.info(
     renderMode === 'worker'
-      ? '[render-mode] OffscreenCanvas 独立渲染 Worker 模式（?render=main 可回切主线程 A/B）'
+      ? '[render-mode] OffscreenCanvas 独立渲染 Worker 模式'
       : '[render-mode] 主线程渲染模式',
   );
-
-  // 0.1 共享内存通道判定（仅双线模式需要；单权威主线程没有跨线程通道，
-  //     也不应弹「无 SharedArrayBuffer 兼容模式」降级提示）
-  const sharedMemory = authorityMode === 'worker' ? resolveSharedMemory() : false;
 
   // 1-2. 通道骨架 + 主线程 wasm 预热 → 共享 bootstrap
   const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge, Worker | null>(
@@ -165,24 +149,21 @@ async function main(): Promise<void> {
       id: 'game',
       canvas: dom.canvas,
       config,
-      sharedMemory,
-      authorityMode,
+      sharedMemory: false,
+      authorityMode: 'main',
       worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
       wasm: {
         inlineB64: readEmbedded('__VBSP_WASM_B64__'),
         url: './websurf_wasm_bg.wasm',
       },
     },
-    createGameHooks(authorityMode, renderMode),
+    createGameHooks(renderMode),
   );
   appRuntime = runtime;
 
   // 3. 旧模块级引用直接指向 runtime 装配结果（面板/输入/载图与错误处理代码不改）
-  fixWorker = runtime.worker;
-  sharedState = runtime.shared;
-  renderer = runtime.renderer;
-  // 地图聊天框（`point_servercommand` / `point_clientcommand` 的 `say`）。
   chatOverlay = new ChatOverlay({ left: 12, bottom: 56 });
+  renderer = runtime.renderer;
   if (renderer) renderer.onChatMessage = (text) => chatOverlay?.push(text);
   mainWasmReady = runtime.wasmReady;
   bridge = runtime.bridge;
@@ -191,21 +172,7 @@ async function main(): Promise<void> {
     return;
   }
 
-  // 实体副作用（共享宿主 EntityGameplay）→ 权威 Worker：渲染物理线已由宿主写，这里只做转发。
-  // 注：这组转发在 P2 Step3 收口时随 legacy 块被误删（C1 行为回放回归发现），缺了会让
-  // 加速板/跳高/限速/玩家名门控只在主线程生效，权威与主线程速度、传送门控分叉。
-  renderer.onPlayerVelocity = (vel, mode) => {
-    if (mode === 'set') bridge?.sendSetPushVelocity(vel);
-    else bridge?.sendAddVelocity(vel);
-  };
-  renderer.onSpeedCapChange = (cap) => bridge?.sendSetSpeedCap(cap);
-  renderer.onJumpHeightChange = (height) => bridge?.sendSetJumpHeight(height);
-  renderer.onPlayerNameChange = (name) => bridge?.sendSetPlayerName(name);
   renderer.onMapPhysicsParam = (name, value) => bridge?.sendSetMapPhysicsParam(name, value);
-  // brush 实心状态/位移必须同步权威 Worker：不同步时预测里门关了、权威里还开着，
-  // 电梯/移动平台在权威侧不动，玩家会被权威帧拉回。
-  renderer.onBrushSolidForAuthority = (entity, solid) => bridge?.sendBrushSolid(entity, solid);
-  renderer.onBrushOffsetForAuthority = (entity, offset) => bridge?.sendBrushOffset(entity, offset);
 
   // 3.1 config 段同步实例（P5）：构造点=AppRuntime 就绪后；render 缺省（副作用全在 bridge.sendConfig 内）。
   //     applyPatch 用端 applyConfigPatch 保留旧守卫；send 直接走 bridge。
@@ -233,13 +200,10 @@ async function main(): Promise<void> {
   startInputLoop();
 }
 
-/** 渲染归属解析：`?render=main` 或 `__vbspRenderWorkerOff` 回切主线程；否则在支持 OffscreenCanvas+SAB 的非单文件环境下启用独立渲染 Worker。 */
+/** 渲染归属解析：支持 OffscreenCanvas + SAB 的非单文件环境下自动启用独立渲染 Worker，否则回退主线程。 */
 function resolveRenderMode(): 'main' | 'worker' {
   const g = globalThis as { __vbspRenderWorkerOff?: boolean };
   if (g.__vbspRenderWorkerOff === true) return 'main';
-  const search = typeof location !== 'undefined' ? location.search : '';
-  const param = new URLSearchParams(search).get('render');
-  if (param === 'main') return 'main';
   const isolated = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
   const capable =
     isolated &&
@@ -249,33 +213,7 @@ function resolveRenderMode(): 'main' | 'worker' {
     typeof HTMLCanvasElement !== 'undefined' &&
     typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function' &&
     !readEmbedded('__VBSP_WORKER_JS__');
-  if (param === 'worker' && !capable) {
-    console.warn('[render-mode] 当前环境不支持 OffscreenCanvas + SharedArrayBuffer，回退主线程渲染');
-    return 'main';
-  }
   return capable ? 'worker' : 'main';
-}
-
-/** 权威物理归属解析：`?authority=worker` → 旧双线；缺省/其他值 → 单权威主线程（T-D132）。 */
-function resolveAuthorityMode(): AppAuthorityMode {
-  const search = typeof location !== 'undefined' ? location.search : '';
-  return new URLSearchParams(search).get('authority') === 'worker' ? 'worker' : 'main';
-}
-
-/** 共享内存可用性判定 + 端侧提示（回退语义/日志措辞由端保留，runtime 只接收结果）。
- *  仅双线模式调用；单权威主线程不判定也不提示（没有跨线程通道可用可降）。 */
-function resolveSharedMemory(): boolean {
-  const isolated = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
-  if (isolated) {
-    console.log('[game] crossOriginIsolated 已启用，使用共享内存输入/物理通道');
-  } else {
-    console.warn('[game] 未启用 crossOriginIsolated，回退 postMessage 输入通道（延迟较高）');
-  }
-  const canSab = isolated && typeof SharedArrayBuffer !== 'undefined';
-  if (!canSab) {
-    setStatus('兼容模式（无 SharedArrayBuffer）：功能可用，性能降级', '');
-  }
-  return canSab;
 }
 
 /** 读取构建注入的全局（内嵌 worker/wasm base64；dev 模式为 undefined）。 */
@@ -291,7 +229,6 @@ function readEmbedded(name: string): string | undefined {
  * - initWorker：game 无 InputBridge.sendInit，`{type:'init'}` 必须在 wasm-init 之前直接发。
  */
 function createGameHooks(
-  authorityMode: AppAuthorityMode,
   renderMode: 'main' | 'worker',
 ): AppHooks<RuntimeConfig, RendererMain, InputBridge, Worker | null> {
   return {
@@ -302,14 +239,8 @@ function createGameHooks(
     bridgePhase: 'after-init',
     // Step2 只迁装配骨架；BSP→SceneData 流程仍在 handleLoadBsp，Step3（scene-loader）再收。
     onSceneBundle: (_bundle, _message) => {},
-    // 权威归属显式传给渲染器：main 模式跳过权威帧校准链（公共呈现序列不改）
-    createRenderer: (shared) => new RendererMain(shared, authorityMode, renderMode),
-    createInputBridge: (ctx) => new InputBridge(ctx.worker, ctx.renderer!, ctx.config),
-    initWorker: (ctx) => {
-      // 权威 Worker 的共享通道初始化：必须先于 wasm-init（否则 authLoop 以 shared=null 起步）
-      // 单权威主线程没有 Worker（ctx.worker=null）：本次装配不存在该通道。
-      ctx.worker?.postMessage({ type: 'init', shared: ctx.sharedBuffer });
-    },
+    createRenderer: (shared) => new RendererMain(shared, renderMode),
+    createInputBridge: (ctx) => new InputBridge(ctx.renderer!, ctx.config),
     afterRendererStart: (ctx) => {
       // 出帧探针（自动化验证仪器；只往 globalThis 挂对象，不改变渲染/物理行为）
       ctx.renderer?.installFrameProbe();
@@ -317,21 +248,6 @@ function createGameHooks(
     status: (message, kind) => setStatus(message, kind ?? ''),
     error: (message) => setError(message),
     health: (message) => pushHealthLog(message),
-    // game 独有的耗时诊断（旧 main 内联分支）；其余消息交 runtime 通用处理
-    onWorkerMessage: (message) => {
-      if (message.type === 'world-build-ms') {
-        const src = message.source === 'bin' ? 'world-bin（WSBW 解码+build_world）' : 'world-json（解析+build_world）';
-        console.info(`[authority] Worker 内 ${src} = ${String(message.ms)}ms`);
-        return true;
-      }
-      if (message.type === 'world-parse-ms') {
-        console.info(
-          `[authority] JSON 解析（JS 代理）：brush=${String(message.brush)}ms tri=${String(message.tri)}ms`,
-        );
-        return true;
-      }
-      return false;
-    },
     // T-731/F3：只记录；下发仍由 handleLoadBsp 在 buildPredictionWorld 之后经 bridge 发一次
     onSceneLoaded: (deathY) => {
       pendingDeathY = deathY;
@@ -460,7 +376,6 @@ function bindInput(): void {
     // 输入循环写 0 兜底（退锁后 mask 恒 0 → RendererMain.tick 统一写 SAB，
     // 一帧内自愈；bridge.addInput 为历史 no-op 占位，显式清权威键位见 blur 处理器）
     renderer?.clearPendingInput();
-    bridge?.addInput(0, 0, 0);
     // 重锁时清滚轮跳 pending（面板期间滚动不产生跳跃）
     wheelJumpPending = false;
     // 面板状态机：锁定 → 隐藏；退锁（ESC）→ 弹出
@@ -478,7 +393,6 @@ function bindInput(): void {
     // 权威模拟按旧键位继续移动）——立即显式写 keysMask=0 清权威键位（SAB 路径
     // Atomics.store(I_KEYS,0)；MsgState 回退 post input{keys:0}，共享层 addInput
     // 双通道同接口）+ 清预测待喂输入。
-    sharedState?.addInput(0, 0, 0);
     renderer?.clearPendingInput();
   });
 
@@ -900,61 +814,8 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
     // 22.19s → 22.57s（主线程与 Worker 抢 CPU/内存带宽）。T-D135 改发 WSBW 二进制
     // （world-bin）消掉的是"JSON 字符串化 + Worker 侧 JSON.parse"，发送顺序不动；
     // 而且 transfer 语义本身就要求主线程先用同一块 buffer 建完世界。
-    if (fixWorker) {
-      if (bundle.brushBin && bundle.triBin) {
-        console.info(`[authority] world-bin 已发送 @${performance.now().toFixed(0)}ms`);
-        // 诊断：载荷体积（与旧 JSON 路径同口径，便于 A/B）
-        console.info(
-          `[authority] world-bin 载荷：brush=${(bundle.brushBin.byteLength / 1048576).toFixed(2)}MB ` +
-            `tri=${(bundle.triBin.byteLength / 1048576).toFixed(2)}MB ` +
-            `teleport=${(bundle.teleportJson.length / 1024).toFixed(1)}KB（合计 ` +
-            `${((bundle.brushBin.byteLength + bundle.triBin.byteLength + bundle.teleportJson.length) / 1048576).toFixed(2)}MB）`,
-        );
-        const postT0 = performance.now();
-        // **所有权**：两个 buffer 已在上面的 buildPredictionWorld 里被主线程世界读过，此后不再使用；
-        // transfer 后本线程侧 byteLength=0，绝不能在本条消息之后复用它们。
-        fixWorker.postMessage(
-          {
-            type: 'world-bin',
-            brushBuf: bundle.brushBin,
-            triBuf: bundle.triBin,
-            teleportJson: bundle.teleportJson,
-            spawn: bundle.spawn,
-          },
-          [bundle.brushBin, bundle.triBin],
-        );
-        // 诊断：postMessage 只转移所有权（不做结构化克隆），耗时含在主线程阻塞里
-        console.info(`[authority] postMessage(world-bin) 转移耗时 = ${(performance.now() - postT0).toFixed(1)}ms`);
-      } else {
-        // 老 wasm / 二进制导出失败：退回 JSON 世界消息（builder 已保证两个 JSON 字段完整）。
-        console.info(`[authority] world-json 已发送 @${performance.now().toFixed(0)}ms`);
-        // 诊断：载荷体积（决定 Worker 内耗时是"解析"还是"建结构"主导）
-        console.info(
-          `[authority] world-json 载荷：brush=${(bundle.brushJson.length / 1048576).toFixed(2)}MB ` +
-            `tri=${(bundle.triJson.length / 1048576).toFixed(2)}MB ` +
-            `teleport=${(bundle.teleportJson.length / 1024).toFixed(1)}KB（合计 ` +
-            `${((bundle.brushJson.length + bundle.triJson.length + bundle.teleportJson.length) / 1048576).toFixed(2)}MB）`,
-        );
-        const postT0 = performance.now();
-        fixWorker.postMessage({
-          type: 'world-json',
-          brushJson: bundle.brushJson,
-          triJson: bundle.triJson,
-          teleportJson: bundle.teleportJson,
-          spawn: bundle.spawn,
-        });
-        // 诊断：postMessage 内联做结构化克隆（三个大 JSON 字符串），耗时含在主线程阻塞里
-        console.info(`[authority] postMessage(world-json) 结构化克隆耗时 = ${(performance.now() - postT0).toFixed(1)}ms`);
-      }
-    } else {
-      console.info('[authority] 单权威主线程：跳过世界数据克隆与下发（无 Worker 权威线）');
-    }
-    // 出生点列表（spawn 下拉切换用）：主线程渲染物理 + Worker 权威物理**双端**
-    // 都要设置——否则权威侧 teleport_to_spawn 索引为空静默忽略，权威帧
-    // >200 兜底会把传送点拉回（"一瞬间传送过去又被拉回"根因）。
-    // 单权威主线程只需主线程一份；`JSON.stringify` 也只在真有 Worker 时做。
+    // 出生点列表（spawn 下拉切换用）
     renderer.setSpawnPoints(bundle.spawnList);
-    if (fixWorker) fixWorker.postMessage({ type: 'set-spawn-points', json: JSON.stringify(bundle.spawnList) });
     // 双端参数同步（Worker 权威 + 主线程渲染物理；含灵敏度，防操作分叉）
     syncFullConfig();
 
