@@ -107,12 +107,6 @@ const ASSEMBLY = [
     ],
   },
   {
-    needle: 'createMainSharedState(',
-    what: '主线程共享状态（权威桥）',
-    // 唯一调用点 app-runtime（P2 下沉后三端共用）+ 定义本体 shared-state.ts。
-    files: ['src/ts-shared/app/app-runtime.ts', 'src/ts-shared/auth/shared-state.ts'],
-  },
-  {
     needle: 'attachEntitySystem(',
     what: '实体系统挂载',
     // 实体宿主的三处合法位置：viewer 观察模式（无物理）、共享 EntityGameplay（debug/game），
@@ -128,7 +122,6 @@ const ASSEMBLY = [
 /** 别名/宿主符号的敏感清单（task-57 起保留，task-84 起与禁词派生集合合并）。 */
 const ALIAS_SENSITIVE = new Set([
   'PhysWorld',
-  'createMainSharedState',
   'attachEntitySystem',
   'addPlayerVelocity',
   'setPlayerBaseVelocity',
@@ -164,11 +157,6 @@ const SHARED_GUARDS = [
     needles: ['add_velocity', 'set_push_velocity', 'set_jump_height', 'set_max_horizontal_speed'],
     what: '实体→物理副作用下发',
   },
-  {
-    file: 'src/ts-shared/auth/worker-dispatch.ts',
-    needles: ['add-velocity', 'set-push-velocity'],
-    what: '权威 worker 消息分发',
-  },
 ];
 
 /**
@@ -202,8 +190,7 @@ const SYM_BY_NAME = new Map(SYMBOLS.map((s) => [s.name, s]));
 /** 装配符号在各自白名单文件里合法（否则 apps 内任何位置都不许出现）。 */
 const SYMBOL_ALLOWED = new Map([
   ['PhysWorld', new Set(ASSEMBLY[0].files)],
-  ['createMainSharedState', new Set(ASSEMBLY[1].files)],
-  ['attachEntitySystem', new Set(ASSEMBLY[2].files)],
+  ['attachEntitySystem', new Set(ASSEMBLY[1].files)],
 ]);
 
 /** 保留行号的注释剥离（块注释里的换行保留，行号不漂）。 */

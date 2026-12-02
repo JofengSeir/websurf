@@ -5,7 +5,7 @@
  * 主线程内部/主线程产物用到的结构。`KeyState` 直接复用共享层单源。
  */
 
-export type { KeyState } from '../../../../src/ts-shared/auth/shared-state.js';
+export type { KeyState } from '../../../../src/ts-shared/input/key-mask.js';
 
 /**
  * 物理参数快照（参数/碰撞箱变更后由 InputBridge 回传，面板渲染用）。

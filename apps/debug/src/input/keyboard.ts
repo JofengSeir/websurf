@@ -13,7 +13,7 @@
  */
 
 import type { KeyState } from '../worker/worker-types.js';
-import { keysToMask } from '../../../../src/ts-shared/auth/shared-state.js';
+import { keysToMask } from '../../../../src/ts-shared/input/key-mask.js';
 
 /** `KeyboardEvent.code` → `KeyState` 字段名（18 条）。 */
 const KEY_MAP: Record<string, keyof KeyState> = {

@@ -32,7 +32,7 @@ import { ensureMainWasm, mosaic_decode } from '../main-wasm.js';
 import { PhysWorld } from '../../pkg/websurf_wasm.js';
 import type { RuntimeConfig } from '../config.js';
 import type { PlaneInfo, SceneDataMessage } from '../worker/worker-types.js';
-import type { SharedState } from '../../../../src/ts-shared/auth/shared-state.js';
+
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import type { Brush } from '../physics/physics/Collision/Collision.types.js';
 import type { TeleportTrigger } from '../world/teleport-manager.js';
@@ -344,7 +344,7 @@ export class RendererMain {
   private computeRateCap = COMPUTE_CAP_DEFAULT;
 
   /** 物理固定步长（Hz，48–128）：面板 `tickRate` 经 InputBridge 写入，D2 起由呈现循环按此累积步进。 */
-  private physicsTickRate = 64;
+  private physicsTickRate = 66;
 
   /**
    * 固定步长模拟时钟（共享 `sim-clock`）：把「模拟」从 rAF 解耦——rAF 只负责渲染，
@@ -427,21 +427,11 @@ export class RendererMain {
    * 把它归零；跨失效世代不归零（世代由共享内存的世代槽表达，序号保持单调即可与旧世代
    * 残留项区分）。
    */
-  private renderSampleIndex = 0;
-  /**
-   * 采样失效世代（渲染器侧本地计数，用于 `init` 的通道日志与诊断）。
-   *
-   * `buildPredictionWorld`、`disposeScene`、`clearPath`、`resetTo`、`respawn`、
-   * `teleportToSpawn`、`teleportToPos`、`setPredictionNoclip` 都经 `bumpSampleEpoch`
-   * 让它 +1——这些位置突变点使采样流不再连续。该值不参与 Worker 协议：世代槽归
-   * `shared-state` 独占（见文件头）。
-   */
   private sampleEpoch = 0;
 
-  /** 采样流失效：本地计数 +1，并调 `shared.resetRenderSample()` 让 Worker 丢弃旧世代缓存（两者成对使用）。 */
+  /** 采样流失效：本地计数 +1（诊断用）。 */
   private bumpSampleEpoch(): void {
     this.sampleEpoch++;
-    this.shared.resetRenderSample();
   }
 
   /** 剔除统计回调（app.ts 注册为 HUD 刷新；`emitCullStats` 最多每 100ms 触发一次）。 */
@@ -474,7 +464,7 @@ export class RendererMain {
   onMapPhysicsParam: ((name: string, value: number | boolean) => void) | null = null;
 
   /** config 默认起跳高度（HU）：`jumpSpeed²/(2·gravity)`，debug 默认 302/800 = 57。 */
-  private defaultJumpHeight = 57;
+  private defaultJumpHeight = 52.5625;
 
   /** 加速板（trigger_push）线框开关（会话内，默认开；与传送触发器分开）。 */
   private pushTriggerDebugVisible = readLocalDebugFlag('vbsp:debug:pushTriggers', true);
@@ -485,16 +475,11 @@ export class RendererMain {
   onPhysEvent: ((ev: RenderPhysEvent) => void) | null = null;
 
 
-  constructor(
-    private readonly shared: SharedState,
-  ) {
+  constructor() {
     // config 由 init() 赋值
     // 主线程物理/呈现同意循环：序列与 game 共用一份（`src/ts-shared/app/player-presentation.ts`）；
-    // debug 的特色行为（回放步长、单步闸门、replayMode 跳过权威、路径记录、速度诊断、poseHold
-    // 相机、传送事件使采样世代失效）全部以 hooks 形式注入，两个端只有这里不同。
     this.presentation = createPlayerPresentation({
       phys: () => this.predPhys,
-      shared: this.shared,
       gameplay: () => this.gameplay,
       input: () => {
         this._inputScratch.keys = this.pendingKeys;
@@ -507,7 +492,6 @@ export class RendererMain {
         this.pendingDx = 0;
         this.pendingDy = 0;
       },
-      nextRenderSampleIndex: () => this.renderSampleIndex++,
       hooks: {
         beginFrame: (_now) => {
           // 单步闸门：打开时每帧最多推进一个物理步（配额见 `setManualSteps`），耗尽即跳过本帧物理。
@@ -807,10 +791,8 @@ export class RendererMain {
     const p = config.physics;
     this.defaultJumpHeight = p.gravity > 0
       ? (p.jumpSpeed * p.jumpSpeed) / (2 * p.gravity)
-      : 57;
-    // 输入通道形态与本地采样世代计数（诊断用；世代不参与协议，见 sampleEpoch）
-    console.log(`[renderer] 输入通道: ${this.shared.isShared ? 'SAB' : '单线程'}（主线程单权威物理）`);
-    console.log(`[renderer] 渲染采样失效世代计数（本地诊断，非协议值）: ${this.sampleEpoch}`);
+      : 52.5625;
+    console.log('[renderer] 单权威主线程物理已启用');
 
     this.session = new RenderSession({
       canvas,
@@ -1496,7 +1478,6 @@ export class RendererMain {
     this.pathRecorder.clear();
     // 记录器的渲染节点索引空间重启，采样序号随之归零；同时让采样失效世代 +1，
     // 避免新序号与 Worker 缓存里的旧世代同号项混淆。
-    this.renderSampleIndex = 0;
     this.bumpSampleEpoch();
     this.needsRender = true;
   }

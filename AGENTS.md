@@ -65,7 +65,7 @@ npm run dev:check              # 三端产物完整性 / mtime 过期 STALE 提�
 
 > 静态服务是 `src/scripts/serve.mjs`（Node，不依赖系统 Python）；`serve.py` 只为旧脚本兼容。打包模板 `dist/serve.mjs` 同样带 COOP/COEP 响应头。
 
-> **双 bundle 注意**：`web/app.js`（主线程）与 `web/worker.js`（BSP Loader Worker）分开打包。`build:app` 会经 `prebuild:app` 自动先重编 `worker.js`；若手工跳过钩子只编 app，浏览器会静默跑旧 worker。改 `WorkerMessage` / `MainMessage` 语义时必须同步 `+1` `src/ts-shared/auth/worker-protocol.ts` 的 `WORKER_PROTOCOL`（D-135 引入 `world-bin` 消息后为 **4**）。
+> **双 bundle 注意**：`web/app.js`（主线程）与 `web/worker.js`（BSP Loader Worker）分开打包。`build:app` 会经 `prebuild:app` 自动先重编 `worker.js`；若手工跳过钩子只编 app，浏览器会静默跑旧 worker。三端均已收口为主线程单权威物理（D-136 退役共享层旧双线 `src/ts-shared/auth/*`）。
 
 ### 2.2 Rust 侧
 

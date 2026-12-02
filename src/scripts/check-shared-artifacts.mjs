@@ -227,10 +227,9 @@ const APP_ONLY_ALLOW = {
 
 /** viewer 不得包含的物理/权威实现（viewer 无物理是架构约定）。 */
 const FORBIDDEN_IN_VIEWER = [
-  'src/ts-shared/auth/worker-dispatch.ts',
   'src/ts-shared/gameplay/entity-gameplay.ts',
   'src/ts-shared/phys/world-builder.ts',
-  'src/ts-shared/phys/authority-calibrator.ts',
+  'src/ts-shared/input/key-mask.ts',
 ];
 
 /**
@@ -361,27 +360,7 @@ for (const k of ['viewer/app', 'viewer/worker']) {
   for (const m of FORBIDDEN_IN_VIEWER) if (a.mods.has(m)) fail(`${k}: 出现了物理/权威模块 ${m}（viewer 无物理是架构约定）`);
 }
 
-// ── 9) WORKER_PROTOCOL 字面量一致（G3 的产物侧断言）─────────────────────────
-const proto = join(ROOT, 'src', 'ts-shared', 'auth', 'worker-protocol.ts');
-if (!existsSync(proto)) {
-  fail('src/ts-shared/auth/worker-protocol.ts 不存在（协议指纹规则无法计算）');
-} else {
-  const srcVal = /WORKER_PROTOCOL\s*=\s*(\d+)/.exec(readFileSync(proto, 'utf8'))?.[1];
-  if (!srcVal) {
-    fail('src/ts-shared/auth/worker-protocol.ts 中找不到 WORKER_PROTOCOL = <number> 字面量（判据无法计算）');
-  } else {
-    let tokenArtifacts = 0;
-    for (const k of keys) {
-      const text = readFileSync(art[k].file, 'latin1');
-      if (!text.includes('WORKER_PROTOCOL')) continue;
-      tokenArtifacts++;
-      const vals = [...text.matchAll(/WORKER_PROTOCOL\s*=\s*(\d+)/g)].map((m) => m[1]);
-      if (vals.length === 0) fail(`${k}: 含 WORKER_PROTOCOL 但没有可解析的字面量赋值（判据无法计算）`);
-      for (const v of vals) if (v !== srcVal) fail(`${k}: WORKER_PROTOCOL 字面量=${v}，源文件=${srcVal}（stale worker 风险）`);
-    }
-    if (tokenArtifacts === 0) fail('没有任何产物含 WORKER_PROTOCOL（协议断言退化为空转）');
-  }
-}
+// ── 9) 退役：WORKER_PROTOCOL 已随 D-136 移除双线权威共享层 ──────────────────
 
 // ── 输出 ────────────────────────────────────────────────────────────────────
 if (warnings.length) {

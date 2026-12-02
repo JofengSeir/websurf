@@ -39,7 +39,7 @@ import { offerFullscreenAfterLoad, requestAppFullscreen } from '../../../src/ts-
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
-import { keysToMask, KEY_MASK, type SharedState } from '../../../src/ts-shared/auth/shared-state.js';
+import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
 import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities, type SkyCameraParams } from '../../../src/renderer-shared/environment/miniature-sky.js';
 import { RendererMain } from './renderer/renderer-main.js';
@@ -104,7 +104,7 @@ let renderer: RendererMain | null = null;
 /** 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示。 */
 let chatOverlay: ChatOverlay | null = null;
 /** 共享 bootstrap 实例（Step2）：死亡阈值等「端侧决定时机」的下发必须经它。 */
-let appRuntime: AppRuntime<RuntimeConfig, RendererMain, InputBridge, Worker | null> | null = null;
+let appRuntime: AppRuntime<RuntimeConfig, RendererMain, InputBridge> | null = null;
 let panel: PanelController | null = null;
 let sceneReady = false;
 /** 主线程 wasm 初始化 promise：handleLoadBsp 调 buildWorldBundle 前 await 它（decompress_mtz 依赖）。 */
@@ -144,18 +144,11 @@ async function main(): Promise<void> {
   );
 
   // 1-2. 通道骨架 + 主线程 wasm 预热 → 共享 bootstrap
-  const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge, Worker | null>(
+  const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge>(
     {
       id: 'game',
       canvas: dom.canvas,
       config,
-      sharedMemory: false,
-      authorityMode: 'main',
-      worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
-      wasm: {
-        inlineB64: readEmbedded('__VBSP_WASM_B64__'),
-        url: './websurf_wasm_bg.wasm',
-      },
     },
     createGameHooks(renderMode),
   );
@@ -230,16 +223,15 @@ function readEmbedded(name: string): string | undefined {
  */
 function createGameHooks(
   renderMode: 'main' | 'worker',
-): AppHooks<RuntimeConfig, RendererMain, InputBridge, Worker | null> {
+): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
   return {
     // 主线程 wasm 懒初始化（BspProcessor + PhysWorld 同模块；dist 内嵌 base64）
     ensureMainWasm: (ctx) =>
       ctx.renderer!.initPrediction('./websurf_wasm_bg.wasm', readEmbedded('__VBSP_WASM_B64__')),
     deathThresholdPolicy: 'after-scene',
-    bridgePhase: 'after-init',
     // Step2 只迁装配骨架；BSP→SceneData 流程仍在 handleLoadBsp，Step3（scene-loader）再收。
     onSceneBundle: (_bundle, _message) => {},
-    createRenderer: (shared) => new RendererMain(shared, renderMode),
+    createRenderer: () => new RendererMain(renderMode),
     createInputBridge: (ctx) => new InputBridge(ctx.renderer!, ctx.config),
     afterRendererStart: (ctx) => {
       // 出帧探针（自动化验证仪器；只往 globalThis 挂对象，不改变渲染/物理行为）

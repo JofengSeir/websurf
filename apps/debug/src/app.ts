@@ -31,11 +31,11 @@ import type {
 	PhysicsSnapshotMessage,
 	PlaneInfo,
 } from './worker/worker-types.js';
-import { keysToMask, KEY_MASK } from '../../../src/ts-shared/auth/shared-state.js';
+import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { createAppRuntime, type AppHooks } from '../../../src/ts-shared/app/app-runtime.js';
 import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/config-sync.js';
 import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
-import type { SharedState } from '../../../src/ts-shared/auth/shared-state.js';
+
 import { layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
 import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs, readPrefsPath as readPrefsField, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, type RenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags()（定义见共享模块头注释）
@@ -242,7 +242,7 @@ const pointerLock = new PointerLockController();
 
 let inputBridge: InputBridge | null = null;
 /** 跨线程状态通道（src/ts-shared/auth/shared-state.ts 的 createMainSharedState）：有 SAB 时输入与权威帧走共享槽，无 SAB 时走 MsgState 的 postMessage 通道（phys-frame 由 recvFrame 收回）。 */
-let sharedState: SharedState | null = null;
+
 /**
  * 出生点传送去重游标：与上一次相同（或非数）的索引不再下发，
  * 换图时由 handleBspFile 置 -1 重新开放。
@@ -373,25 +373,16 @@ async function main(): Promise<void> {
 	}
 
 	// 1-2. 单权威主线程 + 共享 bootstrap（与 game 同形；不再建 Worker/共享内存通道）
-	const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge, null>(
+	const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge>(
 		{
 			id: 'debug',
 			canvas: dom.canvas,
 			config,
-			authorityMode: 'main',
-			sharedMemory: false,
-			worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
-			wasm: {
-				inlineB64: readEmbedded('__VBSP_WASM_B64__'),
-				mtzB64: readEmbedded('__VBSP_TEXTURES_MTZ_B64__'),
-				url: mainWasmUrl(),
-			},
 		},
 		createDebugHooks(),
 	);
 
 	// 旧模块级引用直接指向 runtime 装配结果（后续 UI/加载/输入循环代码不改）
-	sharedState = runtime.shared;
 	inputBridge = runtime.bridge;
 	rendererMain = runtime.renderer;
 	// 地图聊天框（`point_servercommand` / `point_clientcommand` 的 `say`）；debug 左侧面板占
@@ -477,18 +468,16 @@ function readEmbedded(
  * debug 端特有 hook：createAppRuntime() 只负责通用 9 步骨架，端差异全部在这里声明。
  * （game/viewer 迁移时各自实现同形 hooks；Step2 会把 scene-loader 的差异也收进来。）
  */
-function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge, null> {
+function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
 	return {
 		// 主线程 wasm 懒初始化：handleBspFile 解析前 await（与旧实现同一函数/时序）
 		ensureMainWasm: () => ensureMainWasm(),
 		// debug：onSceneLoaded 立即下发（handleLoadBsp 拿到场景后还会再发一次）
 		deathThresholdPolicy: 'immediate',
-		// 渲染器初始化后再建桥：桥直接持有主线程物理，不依赖 Worker 注入
-		bridgePhase: 'after-init',
 		// Step2（scene-loader）接管点：debug 的 renderMetadata / missingTextures 将迁到这里；
 		// Step1 不搬 BSP→SceneData 流程，故此处仅占位。
 		onSceneBundle: (_bundle, _message) => {},
-		createRenderer: (shared) => new RendererMain(shared),
+		createRenderer: () => new RendererMain(),
 		createInputBridge: (ctx) => new InputBridge(ctx.renderer!, config, renderPhysicsSnapshot),
 		// 材质编译期开关：必须在 renderer.init 之前写（与旧实现同位置）
 		beforeRendererInit: () => {
@@ -1416,7 +1405,6 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	// 此处针对的是后台标签页 rAF 暂停场景。
 	window.addEventListener('blur', () => {
 		keyboard.reset();
-		sharedState?.addInput(0, 0, 0);
 		rendererMain?.clearPendingInput();
 	});
 }

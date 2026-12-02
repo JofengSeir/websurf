@@ -62,11 +62,10 @@ export interface PredictionHooks {
    * - `run=false`：本帧不推进物理；`stepTimebase`（默认 true）决定是否把墙钟基准推进到 now
    *   （debug 的单步闸门跳过要求 true，物理未就绪要求 false）。
    * - `dtOverride`：有值则用该步长代替墙钟 dt（debug 输入回放的一次性步长）。
-   * - `skipAuthority`：true 时跳过 `beforeTick` 中的权威校准（debug replayMode 只关权威耦合）。
    */
-  beginFrame?(now: number): { run: boolean; dtOverride?: number | null; skipAuthority?: boolean; stepTimebase?: boolean };
-  /** 写共享输入槽之后、物理 tick 之前：权威校准与 app 诊断/记录。 */
-  beforeTick?(now: number, dt: number, skipAuthority: boolean): void;
+  beginFrame?(now: number): { run: boolean; dtOverride?: number | null; stepTimebase?: boolean };
+  /** 物理 tick 之前：app 诊断/记录。 */
+  beforeTick?(now: number, dt: number): void;
   /** 物理 tick 之后、读 state 之前：game 的 holdPoint 冻结、debug 的速度诊断。 */
   afterTick?(now: number, dt: number): void;
   /** 物理事件（teleport/death 等）；debug 用它在传送时 bumpSampleEpoch。 */
@@ -79,12 +78,6 @@ export interface PredictionHooks {
   onPhysicsSkipped?(now: number): void;
 }
 
-/** 渲染采样写入接口（`RenderSharedState` 的子集）。 */
-export interface PredictionSampleSink {
-  addInput(dx: number, dy: number, keys: number): void;
-  writeRenderSample(tMs: number, x: number, y: number, z: number, i0: number): void;
-}
-
 /** 实体运行期宿主的最小接口（`EntityGameplay` 满足）。 */
 export interface PredictionGameplayLike {
   update(dt: number, state?: PredictionPhysState): void;
@@ -92,14 +85,11 @@ export interface PredictionGameplayLike {
 
 export interface CreatePlayerPresentationOptions {
   phys(): PredictionPhysLike | null;
-  shared: PredictionSampleSink;
   gameplay(): PredictionGameplayLike | null;
-  /** 读本帧输入（调用后共享槽写入完成，app 侧才清 dx/dy）。 */
+  /** 读本帧输入。 */
   input(): PredictionInput;
   /** 物理 tick 后清零鼠标增量（按键掩码保留为按住状态）。 */
   clearInputDeltas(): void;
-  /** 渲染采样序号（app 持有自增游标；每次调用返回当前值并 +1）。 */
-  nextRenderSampleIndex(): number;
   hooks?: PredictionHooks;
 }
 
@@ -134,13 +124,11 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     lastTickMs === 0 ? 1 / 66 : Math.min((now - lastTickMs) / 1000, 0.1);
 
   /** 一次物理步的共同实现：`dt` 由调用方决定（rAF 变步长 / 固定步长时钟）。 */
-  const runStep = (now: number, dt: number, skipAuthorityHint: boolean | null): boolean => {
+  const runStep = (now: number, dt: number): boolean => {
     const phys = options.phys();
     if (!phys) return false;
 
     const plan = hooks.beginFrame ? hooks.beginFrame(now) : { run: true };
-    // 固定步长模式下 skipAuthority 由 step() 传入（时钟模式下无回放语义，默认 false）。
-    const skipAuthority = skipAuthorityHint ?? plan.skipAuthority === true;
     if (!plan.run) {
       // 物理未推进：只有单步闸门这类「本帧跳过但时基要继续走」的场景才推进基准。
       if (plan.stepTimebase !== false) lastTickMs = now;
@@ -150,21 +138,17 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
 
     lastTickMs = now;
 
-    // 输入 → 共享槽（Worker 权威模拟与主线程消费同一份输入）。
     const input = options.input();
-    options.shared.addInput(input.dx, input.dy, input.keys);
+    hooks.beforeTick?.(now, dt);
 
-    // 权威帧消费 + 速度外推校准（debug 的 replayMode 经 skipAuthority 跳过）。
-    hooks.beforeTick?.(now, dt, skipAuthority);
-
-    // 推进本地预测物理：碰撞/传送/死亡判定都在物理内部。
+    // 推进主线程单权威物理：碰撞/传送/死亡判定都在物理内部。
     phys.tick(dt, input.keys, input.dx, input.dy);
     hooks.afterTick?.(now, dt);
 
     // 鼠标增量是一次性的；按键掩码保留为「按住」状态。
     options.clearInputDeltas();
 
-    // 物理事件：传送/死亡等；app 在 onPhysEvent 里做采样世代失效与状态机回调。
+    // 物理事件：传送/死亡等；app 在 onPhysEvent 里做相机贴齐与状态机回调。
     if (hooks.onPhysEvent && typeof phys.take_event === 'function') {
       for (;;) {
         const event = phys.take_event();
@@ -173,10 +157,9 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
       }
     }
 
-    // 读状态：渲染、采样、相机、实体都基于同一份状态（同拍同源）。
+    // 读状态：渲染、相机、实体都基于同一份状态（同拍同源）。
     const state = phys.state();
     hooks.afterState?.(state, dt, now);
-    options.shared.writeRenderSample(now, state.posX, state.posY, state.posZ, options.nextRenderSampleIndex());
     hooks.applyCamera?.(state);
 
     // 实体运行期与物理同帧推进（复用本拍已取出的 state，避免再跨 WASM 边界重读）。
@@ -195,12 +178,12 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
         return false;
       }
       const dt = plan.dtOverride ?? wallDt(now);
-      return runStep(now, dt, plan.skipAuthority === true ? true : null);
+      return runStep(now, dt);
     },
 
     step(dtSeconds: number, now?: number): boolean {
       if (!(dtSeconds > 0) || !Number.isFinite(dtSeconds)) return false;
-      return runStep(now ?? performance.now(), dtSeconds, null);
+      return runStep(now ?? performance.now(), dtSeconds);
     },
 
     resetTimebase(): void {

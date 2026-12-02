@@ -44,7 +44,7 @@
  * - 两个类的 `load` 都会改写自身样本：`InputRecorder.load` 抛出前就已把新样本写进数组，
  *   `InputPlayer.load` 先解析进临时录制器、成功后才接管，抛错时自身样本不变。
  */
-import type { KeyState } from '../../../../src/ts-shared/auth/shared-state.js';
+import type { KeyState } from '../../../../src/ts-shared/input/key-mask.js';
 
 /** 载荷 schema 标识；`InputRecorder.load` 与 `apps/debug/src/app.ts` 的 `loadPlaybackFromJson` 都要求载荷的 `schema` 与之严格相等，不等即抛错。 */
 export const INPUT_REPLAY_SCHEMA = 'websurf-debug/input-replay@1';

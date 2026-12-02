@@ -3,7 +3,7 @@
  */
 
 import type { SkyboxFacePng } from '../../../../src/ts-shared/world/skybox-extract.js';
-export type { KeyState } from '../../../../src/ts-shared/auth/shared-state.js';
+export type { KeyState } from '../../../../src/ts-shared/input/key-mask.js';
 
 /** 主线程（或 Render Worker）装载场景所需的数据载荷。 */
 export interface SceneDataMessage {

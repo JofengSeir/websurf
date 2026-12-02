@@ -33,7 +33,7 @@ import * as THREE from 'three';
 import { PhysWorld, mosaic_decode, initSync } from '../../pkg/websurf_wasm.js';
 import { LOCKED_TICK_RATE, type RuntimeConfig } from '../config.js';
 import type { SceneDataMessage } from '../worker/worker-types.js';
-import { KEY_MASK, type ShmState, type MsgState } from '../../../../src/ts-shared/auth/shared-state.js';
+import { KEY_MASK } from '../../../../src/ts-shared/input/key-mask.js';
 import { base64ToBytes } from '../../../../src/ts-shared/wasm/loader.js';
 import { reportInjectStatsOnce } from '../../../../src/renderer-shared/scene/inject-stats.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
@@ -231,7 +231,7 @@ export class RendererMain {
 
   /** 默认跳高（HU）：由 config 的 `jumpSpeed²/(2·gravity)` 反推（与共享 `params.ts` 同式），
    *  「跳跃增幅区」离开时用这个值把跳高压回去；未 init 前保持 Rust 默认 57。 */
-  private defaultJumpHeight = 57;
+  private defaultJumpHeight = 52.5625;
 
   private readonly renderMode: 'main' | 'worker';
   private renderWorker: Worker | null = null;
@@ -256,17 +256,13 @@ export class RendererMain {
   /** 共享状态通道（SAB、消息回退，或单权威模式的惰性占位）；双线模式校准器从它读权威帧，
    *  `tick` 向它写输入与渲染采样。 */
   constructor(
-    private readonly shared: ShmState | MsgState,
     renderMode: 'main' | 'worker' = 'main',
   ) {
     this.renderMode = renderMode;
 
     // 主线程物理/呈现同意循环：序列与 debug 共用一份（`src/ts-shared/app/player-presentation.ts`）。
-    // game 的特色只有两点——holdPoint 冻结（tick 后把物理写回存点位姿）与直接写 camera；
-    // 权威校准、输入写共享槽、渲染采样、实体运行期推进都在共享实现里。
     this.presentation = createPlayerPresentation({
       phys: () => this.predPhys,
-      shared: this.shared,
       gameplay: () => this.gameplay,
       input: () => {
         this._inputScratch.keys = this.pendingKeys;
@@ -280,7 +276,6 @@ export class RendererMain {
         this.pendingDy = 0;
         this.pendingKeys &= ~KEY_MASK.wheelJump;
       },
-      nextRenderSampleIndex: () => this.renderSampleIndex++,
       hooks: {
         beginFrame: () => (this.predReady && this.predPhys !== null ? this._planRun : this._planSkip),
         beforeTick: () => {},
@@ -296,7 +291,6 @@ export class RendererMain {
           const ev = event as { kind?: string } | null;
           if (ev && (ev.kind === 'teleport' || ev.kind === 'death')) {
             this.snapCamera();
-            this.bumpSampleEpoch();
           }
         },
         applyCamera: (st) => {
@@ -450,7 +444,6 @@ export class RendererMain {
   /** 失效世代 +1（本地计数器）并调 `shared.resetRenderSample()` 让 Worker 丢弃既有采样配对。 */
   private bumpSampleEpoch(): void {
     this.sampleEpoch++;
-    this.shared.resetRenderSample();
   }
 
   /** 采样索引空间重启：序号归零 + 失效世代 +1（两者必须同时做，否则新序号会与旧代同号项混淆）。 */
@@ -485,7 +478,7 @@ export class RendererMain {
     const p = config.physics;
     this.defaultJumpHeight = p.gravity > 0
       ? (p.jumpSpeed * p.jumpSpeed) / (2 * p.gravity)
-      : 57;
+      : 52.5625;
     if (this.renderMode === 'worker') {
       this.renderSab = new SharedArrayBuffer(RENDER_SAB_BYTES);
       this.renderSabViews = createRenderSabViews(this.renderSab);

@@ -14,7 +14,7 @@
  */
 
 import type { KeyState } from '../worker/worker-types.js';
-import { keysToMask } from '../../../../src/ts-shared/auth/shared-state.js';
+import { keysToMask } from '../../../../src/ts-shared/input/key-mask.js';
 import type { BindableAction } from './keymap.js';
 
 /** 由 action→code[] 键位表构建 code→action 反查表；同一 code 绑多个动作时后写者胜。 */
