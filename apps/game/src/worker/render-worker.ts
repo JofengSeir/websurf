@@ -1,0 +1,312 @@
+/**
+ * `apps/game` OffscreenCanvas 独立渲染 Worker：
+ * 持有唯一的 `RenderSession` 与 `BrushEntityVisibility`，在独立线程以自身 `requestAnimationFrame`
+ * 驱动 WebGL2 绘制，通过无锁 `SharedArrayBuffer` 读取主线程 1000Hz 视觉相机位姿并回写遥测。
+ *
+ * 架构约束：所有渲染装配/绘制步骤均走共享 `RenderSession`，不直接调用任何 `check-render-parity.mjs`
+ * 禁词 API。
+ */
+
+/// <reference lib="webworker" />
+
+import { initSync, mosaic_decode } from '../../pkg/websurf_wasm.js';
+import { base64ToBytes, fetchWasmBytes } from '../../../../src/ts-shared/wasm/loader.js';
+import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
+import { BrushEntityVisibility } from '../../../../src/renderer-shared/scene/brush-entity-visibility.js';
+import { buildSkyboxCubeTexture } from '../../../../src/renderer-shared/environment/skybox.js';
+import { reportInjectStatsOnce } from '../../../../src/renderer-shared/scene/inject-stats.js';
+import { applyLightingPresentation, applyRenderPrefs, seedRenderPrefsCache } from '../../../../src/renderer-shared/config/render-prefs.js';
+import { setOptimizeFlags } from '../../../../src/renderer-shared/config/optimize-flags.js';
+import {
+  createRenderSabViews,
+  readRenderPose,
+  RENDER_FLAG_HIDDEN,
+  RENDER_FLAG_PRED_READY,
+  RENDER_FLAG_RUNNING,
+  writeRenderTelemetry,
+  type RenderPoseScratch,
+  type RenderSabViews,
+  type RenderWorkerInMessage,
+  type RenderWorkerOutMessage,
+} from '../../../../src/renderer-shared/render/render-sab.js';
+
+let session: RenderSession | null = null;
+let brushVisibility: BrushEntityVisibility | null = null;
+let sabViews: RenderSabViews | null = null;
+let sceneReady = false;
+let pendingInjectReport = false;
+let injectReported = false;
+let wasmReady = false;
+let initPromise: Promise<void> | null = null;
+
+const poseScratch: RenderPoseScratch = {
+  x: 0,
+  y: 100,
+  z: 0,
+  yawRad: 0,
+  pitchRad: 0,
+  fovDeg: 73.74,
+  flags: 0,
+};
+
+const DT_RING_CAP = 240;
+const dtRing = new Float64Array(DT_RING_CAP);
+let dtWriteIdx = 0;
+let dtCount = 0;
+let lastRafAt = 0;
+let frameCount = 0;
+let emaFps = 0;
+let lastDrawnChunks = 0;
+let lastTotalChunks = 0;
+
+function postOut(msg: RenderWorkerOutMessage): void {
+  self.postMessage(msg);
+}
+
+function renderLoop(now: number): void {
+  self.requestAnimationFrame(renderLoop);
+  if (!session || !sabViews || !sceneReady) return;
+  if (!readRenderPose(sabViews, poseScratch)) return;
+  const flags = poseScratch.flags;
+  if ((flags & RENDER_FLAG_RUNNING) === 0 || (flags & RENDER_FLAG_HIDDEN) !== 0) {
+    lastRafAt = 0;
+    return;
+  }
+
+  if (lastRafAt > 0) {
+    const dt = now - lastRafAt;
+    if (dt > 0 && dt < 500) {
+      dtRing[dtWriteIdx] = dt;
+      dtWriteIdx = (dtWriteIdx + 1) % DT_RING_CAP;
+      if (dtCount < DT_RING_CAP) dtCount++;
+      const instFps = 1000 / dt;
+      emaFps = emaFps > 0 ? emaFps * 0.9 + instFps * 0.1 : instFps;
+    }
+  }
+  lastRafAt = now;
+
+  session.camera.position.set(poseScratch.x, poseScratch.y, poseScratch.z);
+  session.camera.rotation.set(poseScratch.pitchRad, poseScratch.yawRad, 0, 'YXZ');
+  if (poseScratch.fovDeg > 0 && Math.abs(session.camera.fov - poseScratch.fovDeg) > 1e-4) {
+    session.setFov(poseScratch.fovDeg);
+  }
+
+  const t0 = performance.now();
+  const vis = session.frame({ updateNearPlane: (flags & RENDER_FLAG_PRED_READY) !== 0 });
+  const frameMs = performance.now() - t0;
+  frameCount++;
+
+  if (pendingInjectReport && !injectReported) {
+    injectReported = true;
+    pendingInjectReport = false;
+    reportInjectStatsOnce(session.scene);
+  }
+
+  if (vis) {
+    lastDrawnChunks = vis.visible;
+    lastTotalChunks = vis.visible + vis.culledByDistance + vis.culledByPvs;
+  }
+  const pvsStats = session.pvsManager?.getStats();
+  writeRenderTelemetry(
+    sabViews,
+    frameCount,
+    frameMs,
+    emaFps,
+    lastDrawnChunks,
+    lastTotalChunks,
+    vis?.culledByPvs ?? 0,
+    pvsStats?.visibleCount ?? 0,
+    session.camera.near,
+    session.camera.far,
+  );
+}
+
+async function ensureWasm(wasmUrl: string, wasmB64?: string): Promise<void> {
+  if (wasmReady) return;
+  if (wasmB64) {
+    initSync({ module: base64ToBytes(wasmB64).buffer as ArrayBuffer });
+    wasmReady = true;
+    return;
+  }
+  const bytes = await fetchWasmBytes(wasmUrl);
+  initSync({ module: bytes.buffer as ArrayBuffer });
+  wasmReady = true;
+}
+
+self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
+  const msg = e.data;
+  if (!msg || typeof msg !== 'object') return;
+
+  if (msg.type === 'init') {
+    initPromise = (async () => {
+      try {
+        await ensureWasm(msg.wasmUrl, msg.wasmB64);
+        seedRenderPrefsCache(msg.prefs);
+        applyRenderPrefs(msg.prefs);
+        sabViews = createRenderSabViews(msg.renderSab);
+        session = new RenderSession({
+          canvas: msg.canvas,
+          width: msg.width,
+          height: msg.height,
+          dpr: msg.dpr,
+          app: 'game',
+          backgroundColor: 0x222222,
+          mosaic: { decode: mosaic_decode },
+          viewportSource: 'full-window',
+          probe: false,
+        });
+        session.camera.position.set(0, 100, 0);
+        self.requestAnimationFrame(renderLoop);
+        postOut({ type: 'ready' });
+      } catch (err) {
+        postOut({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+      }
+    })();
+    return;
+  }
+
+  if (msg.type === 'load-scene') {
+    void (async () => {
+      if (initPromise) await initPromise;
+      if (!session) {
+        postOut({ type: 'scene-error', reqId: msg.reqId, message: 'RenderSession 未初始化' });
+        return;
+      }
+      try {
+        sceneReady = false;
+        const skyboxTexture = await buildSkyboxCubeTexture(msg.skyboxFaces);
+        const result = await session.loadScene({
+          glb: msg.glb,
+          pvsJson: msg.pvsJson,
+          skyCamera: msg.skyCamera,
+          fogParams: msg.fogParams,
+          skyboxTexture,
+          mosaicManifest: msg.mosaicManifest,
+          quality: msg.quality,
+          entityIoJson: msg.entityIoJson,
+        });
+        brushVisibility?.dispose();
+        brushVisibility = new BrushEntityVisibility();
+        brushVisibility.build(session.scene);
+        pendingInjectReport = result.applied;
+        injectReported = false;
+        lastRafAt = 0;
+        sceneReady = true;
+        const g = globalThis as {
+          __vbspLoadTimings?: Record<string, number>;
+          __vbspSubdivPerf?: unknown;
+          __vbspVLightPerf?: unknown;
+        };
+        postOut({
+          type: 'scene-loaded',
+          reqId: msg.reqId,
+          deathThresholdY: result.bbox.min.y,
+          applied: result.applied,
+          loadTimings: g.__vbspLoadTimings,
+          subdivPerf: g.__vbspSubdivPerf,
+          vlightPerf: g.__vbspVLightPerf,
+        });
+      } catch (err) {
+        postOut({
+          type: 'scene-error',
+          reqId: msg.reqId,
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+    })();
+    return;
+  }
+
+  if (msg.type === 'dispose-scene') {
+    sceneReady = false;
+    pendingInjectReport = false;
+    injectReported = false;
+    brushVisibility?.dispose();
+    brushVisibility = null;
+    session?.disposeScene();
+    return;
+  }
+
+  if (msg.type === 'resize') {
+    if (!session && initPromise) {
+      void initPromise.then(() => session?.resize(msg.width, msg.height));
+    } else {
+      session?.resize(msg.width, msg.height);
+    }
+    return;
+  }
+
+  if (msg.type === 'entity-cmd') {
+    const c = msg.cmd;
+    if (c.kind === 'brush-hidden') brushVisibility?.setEntityHidden(c.entity, c.hidden);
+    else if (c.kind === 'brush-offset') {
+      brushVisibility?.setEntityOffset(c.entity, c.offset);
+      session?.setEntityOffset(c.entity, c.offset);
+    } else if (c.kind === 'brush-rotation') {
+      brushVisibility?.setEntityRotation(c.entity, c.angles);
+      session?.setEntityRotation(c.entity, c.angles);
+    } else if (c.kind === 'sprite-visible') {
+      session?.setSpriteVisible(c.entity, c.visible);
+    } else if (c.kind === 'particle-active') {
+      session?.setParticleActive(c.entity, c.active);
+    }
+    return;
+  }
+
+  if (msg.type === 'prefs-cmd') {
+    const applyCmd = () => {
+      const c = msg.cmd;
+      if (c.kind === 'render-prefs') {
+        seedRenderPrefsCache(c.prefs);
+        applyRenderPrefs(c.prefs);
+      } else if (c.kind === 'lighting') {
+        applyLightingPresentation(c.patch);
+      } else if (c.kind === 'lighting-mode') {
+        session?.setLightingMode(c.mode);
+      } else if (c.kind === 'fov') {
+        session?.setFov(c.fov);
+      } else if (c.kind === 'cull-distance') {
+        session?.setCullDistance(c.dist);
+      } else if (c.kind === 'near-params') {
+        session?.setNearParams(c.probeDist, c.ratio);
+      } else if (c.kind === 'texture-quality') {
+        void session?.applyTextureQuality(c.quality);
+      } else if (c.kind === 'optimize-flags') {
+        setOptimizeFlags(c.flags);
+      }
+    };
+    if (!session && initPromise) {
+      void initPromise.then(applyCmd);
+    } else {
+      applyCmd();
+    }
+    return;
+  }
+
+  if (msg.type === 'get-stats') {
+    const dts: number[] = [];
+    const start = (dtWriteIdx - dtCount + DT_RING_CAP) % DT_RING_CAP;
+    for (let i = 0; i < dtCount; i++) {
+      dts.push(dtRing[(start + i) % DT_RING_CAP]);
+    }
+    const g = globalThis as {
+      __vbspSceneStats?: () => unknown;
+      __vbspLoadTimings?: Record<string, number>;
+      __vbspSubdivPerf?: unknown;
+      __vbspVLightPerf?: unknown;
+    };
+    postOut({
+      type: 'stats',
+      reqId: msg.reqId,
+      dts,
+      sceneStats: g.__vbspSceneStats ? g.__vbspSceneStats() : null,
+      loadTimings: g.__vbspLoadTimings,
+      subdivPerf: g.__vbspSubdivPerf,
+      vlightPerf: g.__vbspVLightPerf,
+      drawnChunks: lastDrawnChunks,
+      totalChunks: lastTotalChunks,
+      frameCount,
+      emaFps,
+    });
+  }
+};

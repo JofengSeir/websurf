@@ -68,6 +68,7 @@ const KEEP_MULTI = [
   'index.html',
   'app.js',
   'worker.js',
+  'render-worker.js',
   'styles.css',
   WASM_FILE,
   'textures.mtz',
@@ -152,6 +153,12 @@ async function buildMulti(wasmPath) {
     outfile: join(DIST, 'worker.js'),
     options: { logLevel: 'info' },
   });
+  await bundleEsm({
+    build,
+    entry: join(ROOT, 'src', 'worker', 'render-worker.ts'),
+    outfile: join(DIST, 'render-worker.js'),
+    options: { logLevel: 'info' },
+  });
 
   // 在 app.js 最前面插入 __VBSP_WASM_URL__：multi 形态由页面按相对 dist/ 的路径 fetch wasm
   const appPath = join(DIST, 'app.js');
@@ -178,6 +185,7 @@ async function buildMulti(wasmPath) {
     './index.html',
     './app.js',
     './worker.js',
+    './render-worker.js',
     './' + WASM_FILE,
     './textures.mtz',
     './vmts.json',

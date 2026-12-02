@@ -12,6 +12,7 @@
  * 边界：只读字节、不联网；PNG 解码与纹理上传在浏览器侧完成（createImageBitmap）。
  */
 import * as THREE from 'three';
+import { create2dCanvas } from '../render/canvas-compat.js';
 import {
   collectSkyboxFaces,
   skynameFromEntities,
@@ -35,7 +36,7 @@ export async function buildSkyboxCubeTexture(
 ): Promise<THREE.CubeTexture | null> {
   if (!faces || faces.length !== 6) return null;
   const bySlot = new Map(faces.map((f) => [f.slot, f.png] as const));
-  const images: (ImageBitmap | HTMLCanvasElement)[] = [];
+  const images: (ImageBitmap | HTMLCanvasElement | OffscreenCanvas)[] = [];
   try {
     for (const slot of SLOT_ORDER) {
       const png = bySlot.get(slot);
@@ -54,13 +55,11 @@ export async function buildSkyboxCubeTexture(
 }
 
 
-/** 把位图按顺时针 90° 的整数倍转进一张画布（CubeTexture 的六个面源可以是 canvas）。 */
-function rotateBitmap(src: ImageBitmap, turnsCw: number): HTMLCanvasElement {
+/** 把位图按顺时针 90° 的整数倍转进一张画布（CubeTexture 的六个面源可以是 canvas / OffscreenCanvas）。 */
+function rotateBitmap(src: ImageBitmap, turnsCw: number): HTMLCanvasElement | OffscreenCanvas {
   const swap = turnsCw % 2 !== 0;
-  const canvas = document.createElement('canvas');
-  canvas.width = swap ? src.height : src.width;
-  canvas.height = swap ? src.width : src.height;
-  const ctx = canvas.getContext('2d');
+  const canvas = create2dCanvas(swap ? src.height : src.width, swap ? src.width : src.height);
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return canvas;
   ctx.translate(canvas.width / 2, canvas.height / 2);
   ctx.rotate((turnsCw * Math.PI) / 2);

@@ -19,6 +19,7 @@
  * 无握手会静默忽略新消息；2026-11-17 名字门控失效事故）。
  */
 
+import type { SkyboxFacePng } from '../../../../src/ts-shared/world/skybox-extract.js';
 import type {
   AddVelocityMessage,
   ConfigMessage,
@@ -139,6 +140,8 @@ export interface SceneDataMessage {
   /** 纹理画质 manifest：`{ 纹理名(小写 basetexture): mosaic v4 字节码 }` JSON。
    * 画质切换（原始/压缩低清）时按贴图名查表，`mosaic_decode` 还原低清 PNG 替换。 */
   mosaicManifest?: string; skyboxTexture?: import('three').CubeTexture | null;
+  /** Render Worker 模式下直接传 6 面 PNG 字节，在 Worker 内解码 CubeTexture。 */
+  skyboxFaces?: SkyboxFacePng[] | null;
   /** 地图线性雾（`env_fog_controller`，见 renderer-shared/environment/fog-controller.js）；无控制器为 null。 */
   fogParams?: { color: number; start: number; end: number; maxDensity: number } | null;
   /** 3D 天空盒的 `sky_camera` 参数（见 renderer-shared/environment/miniature-sky.js）；无则不加天空层。 */

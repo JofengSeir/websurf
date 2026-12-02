@@ -15,6 +15,7 @@
  */
 
 import * as THREE from 'three';
+import { create2dCanvas } from '../render/canvas-compat.js';
 
 import { parseEntityBlocks as parseEntityBlocksShared, type KeyValuePair } from '../../ts-shared/entity/map-data.js';
 import { particleStartsActive } from './entity-extras/entity-state.js';
@@ -338,10 +339,8 @@ export function collectParticleEntities(
 function makeBeamTexture(): THREE.Texture {
   const width = 64;
   const height = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
+  const canvas = create2dCanvas(width, height);
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return new THREE.Texture();
   const img = ctx.createImageData(width, height);
   // V≥0.375 的基础阶梯剖面（U 升序，RGB 来自 laser01 实测；线性插值，黑带保留）。
@@ -419,10 +418,8 @@ function makeBeamTexture(): THREE.Texture {
 function makeHazeTexture(): THREE.Texture {
   const w = 128;
   const h = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = w;
-  canvas.height = h;
-  const ctx = canvas.getContext('2d');
+  const canvas = create2dCanvas(w, h);
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return new THREE.Texture();
   const img = ctx.createImageData(w, h);
   for (let y = 0; y < h; y++) {
@@ -467,10 +464,8 @@ function makeHazeTexture(): THREE.Texture {
 function makeSoftBarTexture(): THREE.Texture {
   const width = 64;
   const height = 8;
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext('2d');
+  const canvas = create2dCanvas(width, height);
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return new THREE.Texture();
   const img = ctx.createImageData(width, height);
   for (let y = 0; y < height; y++) {
@@ -508,10 +503,8 @@ function makeSoftBarTexture(): THREE.Texture {
  */
 function makeGlowTexture(): THREE.Texture {
   const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
+  const canvas = create2dCanvas(size, size);
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return new THREE.Texture();
   const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
   gradient.addColorStop(0.0, 'rgba(255,255,255,1)');
@@ -537,10 +530,8 @@ function makeGlowTexture(): THREE.Texture {
  */
 function makeBallTexture(): THREE.Texture {
   const size = 128;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
+  const canvas = create2dCanvas(size, size);
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return new THREE.Texture();
   const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
   gradient.addColorStop(0.0, 'rgba(255,255,255,1)');

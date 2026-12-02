@@ -22,6 +22,7 @@
  */
 
 import * as THREE from 'three';
+import { create2dCanvas } from '../render/canvas-compat.js';
 
 import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from './particles.js';
 
@@ -101,10 +102,8 @@ const LASER_VISIBLE_HALF_FRACTION = 0.625; // 半亮带 / 四边形全宽
 const LASER_CULL_DISTANCE = 18000;
 function makeLaserTexture(): THREE.Texture {
   const size = 64;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
+  const canvas = create2dCanvas(size, size);
+  const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return new THREE.Texture();
   const img = ctx.createImageData(size, size);
   for (let y = 0; y < size; y++) {

@@ -42,6 +42,22 @@ import type { LightingMode } from '../../../../src/renderer-shared/shader/lightm
 import { applyLightingPresentation, type RenderLightingPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../../../src/renderer-shared/camera/pose-entry.js';
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
+import { readRenderPrefs, type RenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
+import {
+  createRenderSabViews,
+  readRenderTelemetry,
+  RENDER_FLAG_HIDDEN,
+  RENDER_FLAG_PRED_READY,
+  RENDER_FLAG_RUNNING,
+  RENDER_SAB_BYTES,
+  writeRenderPose,
+  type RenderEntityCmd,
+  type RenderPrefsCmd,
+  type RenderSabViews,
+  type RenderTelemetryScratch,
+  type RenderWorkerInMessage,
+  type RenderWorkerOutMessage,
+} from '../../../../src/renderer-shared/render/render-sab.js';
 import { BrushEntityVisibility } from '../../../../src/renderer-shared/scene/brush-entity-visibility.js';
 import type { EntitySystemStats } from '../../../../src/ts-shared/entity/entity-system.js';
 import type { RawPlayerState } from '../../../../src/ts-shared/entity/host.js';
@@ -228,14 +244,35 @@ export class RendererMain {
    * `'worker'` = 旧双线（消费权威帧做校准）。由端入口显式传入。
    */
   private readonly authorityMode: 'main' | 'worker';
+  private readonly renderMode: 'main' | 'worker';
+  private renderWorker: Worker | null = null;
+  private renderSab: SharedArrayBuffer | null = null;
+  private renderSabViews: RenderSabViews | null = null;
+  private renderReqId = 1;
+  private renderSceneWaiters = new Map<number, { res: (v: { deathThresholdY: number; applied: boolean }) => void; rej: (e: Error) => void }>();
+  private renderStatsWaiters = new Map<number, (v: unknown) => void>();
+  private renderHidden = false;
+  private readonly telemetryScratch: RenderTelemetryScratch = {
+    frameCount: 0,
+    lastFrameMs: 0,
+    emaFps: 0,
+    drawnChunks: 0,
+    totalChunks: 0,
+    pvsHidden: 0,
+    pvsClusters: 0,
+    nearPlane: 7,
+    farPlane: 100000,
+  };
 
   /** 共享状态通道（SAB、消息回退，或单权威模式的惰性占位）；双线模式校准器从它读权威帧，
    *  `tick` 向它写输入与渲染采样。 */
   constructor(
     private readonly shared: ShmState | MsgState,
     authorityMode: 'main' | 'worker',
+    renderMode: 'main' | 'worker' = 'main',
   ) {
     this.authorityMode = authorityMode;
+    this.renderMode = renderMode;
     this.calibrator = new AuthorityCalibrator({
       readAuth: () => this.shared.readAuthoritative(),
       readAuthVersion: () => this.shared.readAuthoritativeVersion(),
@@ -515,6 +552,79 @@ export class RendererMain {
     this.defaultJumpHeight = p.gravity > 0
       ? (p.jumpSpeed * p.jumpSpeed) / (2 * p.gravity)
       : 57;
+    if (this.renderMode === 'worker') {
+      this.renderSab = new SharedArrayBuffer(RENDER_SAB_BYTES);
+      this.renderSabViews = createRenderSabViews(this.renderSab);
+      const offscreen = canvas.transferControlToOffscreen();
+      const worker = new Worker('./render-worker.js', { type: 'module' });
+      this.renderWorker = worker;
+      worker.onmessage = (e: MessageEvent<RenderWorkerOutMessage>) => {
+        const msg = e.data;
+        if (!msg || typeof msg !== 'object') return;
+        if (msg.type === 'scene-loaded') {
+          const g = globalThis as {
+            __vbspLoadTimings?: Record<string, number>;
+            __vbspSubdivPerf?: unknown;
+            __vbspVLightPerf?: unknown;
+          };
+          if (msg.loadTimings) g.__vbspLoadTimings = msg.loadTimings;
+          if (msg.subdivPerf) g.__vbspSubdivPerf = msg.subdivPerf;
+          if (msg.vlightPerf) g.__vbspVLightPerf = msg.vlightPerf;
+          const w = this.renderSceneWaiters.get(msg.reqId);
+          if (w) {
+            this.renderSceneWaiters.delete(msg.reqId);
+            w.res({ deathThresholdY: msg.deathThresholdY, applied: msg.applied });
+          }
+        } else if (msg.type === 'scene-error') {
+          const w = this.renderSceneWaiters.get(msg.reqId);
+          if (w) {
+            this.renderSceneWaiters.delete(msg.reqId);
+            w.rej(new Error(msg.message));
+          }
+        } else if (msg.type === 'stats') {
+          const w = this.renderStatsWaiters.get(msg.reqId);
+          if (w) {
+            this.renderStatsWaiters.delete(msg.reqId);
+            w(msg);
+          }
+        } else if (msg.type === 'error') {
+          console.error('[render-worker] 错误:', msg.message);
+        }
+      };
+      const initMsg: RenderWorkerInMessage = {
+        type: 'init',
+        canvas: offscreen,
+        renderSab: this.renderSab,
+        width,
+        height,
+        dpr,
+        wasmUrl: './websurf_wasm_bg.wasm',
+        prefs: readRenderPrefs(),
+      };
+      worker.postMessage(initMsg, [offscreen]);
+      this.camera = new THREE.PerspectiveCamera(readRenderPrefs().camera.fov, width / Math.max(height, 1), 7, 100000);
+      this.camera.position.set(0, 100, 0);
+      (globalThis as { __vbspWorkerStats?: () => Promise<unknown> }).__vbspWorkerStats = () => this.getWorkerStats();
+      (globalThis as { __vbspRenderProbe?: { snapshot: () => unknown } }).__vbspRenderProbe = {
+        snapshot: () => {
+          if (this.renderSabViews) readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
+          return {
+            scope: 'game',
+            renderMode: 'worker',
+            prefs: readRenderPrefs(),
+            cull: { distance: 0, auto: 0, configured: readRenderPrefs().culling.distance },
+            pvs: {
+              enabled: readRenderPrefs().culling.pvs,
+              pvsHidden: this.telemetryScratch.pvsHidden,
+              clusters: this.telemetryScratch.pvsClusters,
+            },
+            telemetry: { ...this.telemetryScratch },
+          };
+        },
+      };
+      return;
+    }
+
     this.session = new RenderSession({
       canvas,
       width,
@@ -538,10 +648,41 @@ export class RendererMain {
    * `buildWorldBundle` 的产物装配，本工程内没有其它发送方。
    */
   async loadScene(data: SceneDataMessage): Promise<void> {
-    if (!this.session) return;
     const mosaicManifest = data.mosaicManifest
       ? (JSON.parse(data.mosaicManifest) as Record<string, string>)
       : null;
+    if (this.renderMode === 'worker' && this.renderWorker) {
+      const reqId = this.renderReqId++;
+      const res = await new Promise<{ deathThresholdY: number; applied: boolean }>((res, rej) => {
+        this.renderSceneWaiters.set(reqId, { res, rej });
+        const transfer: Transferable[] = [data.glb];
+        if (data.skyboxFaces) {
+          for (const f of data.skyboxFaces) {
+            if (f.png.byteOffset === 0 && f.png.byteLength === f.png.buffer.byteLength) {
+              transfer.push(f.png.buffer);
+            }
+          }
+        }
+        const msg: RenderWorkerInMessage = {
+          type: 'load-scene',
+          reqId,
+          glb: data.glb,
+          pvsJson: data.pvsJson,
+          skyCamera: data.skyCamera ?? null,
+          fogParams: data.fogParams ?? null,
+          skyboxFaces: data.skyboxFaces ?? null,
+          mosaicManifest,
+          quality: this.config.texture.quality,
+          entityIoJson: data.entityIoJson ?? null,
+        };
+        this.renderWorker!.postMessage(msg, transfer);
+      });
+      this.pendingInjectReport = res.applied;
+      this.onSceneLoaded?.(res.deathThresholdY);
+      this.setupGameplay(data.entityIoJson);
+      return;
+    }
+    if (!this.session) return;
     const result = await this.session.loadScene({
       glb: data.glb,
       pvsJson: data.pvsJson,
@@ -592,6 +733,7 @@ export class RendererMain {
       onBrushSolidChange: (entity, solid) => {
         this.onBrushSolidForAuthority?.(entity, solid);
         this.brushVisibility?.setEntityHidden(entity, !solid);
+        this.sendRenderEntityCmd({ kind: 'brush-hidden', entity, hidden: !solid });
       },
       // 移动 brush 位移 → 合并几何顶点偏移（与物理侧 `set_brush_offset` 同期生效；
       // 渲染端只改 position 顶点，物理端由 EntityGameplay 统一驱动）。
@@ -599,22 +741,27 @@ export class RendererMain {
         this.onBrushOffsetForAuthority?.(entity, [offset[0], offset[1], offset[2]]);
         this.brushVisibility?.setEntityOffset(entity, offset);
         this.session?.setEntityOffset(entity, offset);
+        this.sendRenderEntityCmd({ kind: 'brush-offset', entity, offset: [offset[0], offset[1], offset[2]] });
       },
       // 旋转 brush 角度 → 动态实体组绕 BSP origin 旋转（仅影响渲染几何，碰撞保持出生姿态）。
       onBrushRotationChange: (entity, angles) => {
         this.brushVisibility?.setEntityRotation(entity, angles);
         this.session?.setEntityRotation(entity, angles);
+        this.sendRenderEntityCmd({ kind: 'brush-rotation', entity, angles: [angles[0], angles[1], angles[2]] });
       },
       // prop_dynamic TurnOn/TurnOff 与 StartDisabled 初态 → 隐藏/显示 prop_ 合并区间（不改碰撞）。
       onPropVisibleChange: (entity, visible) => {
         this.brushVisibility?.setEntityHidden(entity, !visible);
+        this.sendRenderEntityCmd({ kind: 'brush-hidden', entity, hidden: !visible });
       },
       // env_sprite ShowSprite/HideSprite/ToggleSprite 与 info_particle_system Start/Stop → 驱动渲染图元。
       onSpriteVisibleChange: (entity, visible) => {
         this.session?.setSpriteVisible(entity, visible);
+        this.sendRenderEntityCmd({ kind: 'sprite-visible', entity, visible });
       },
       onParticleActiveChange: (entity, active) => {
         this.session?.setParticleActive(entity, active);
+        this.sendRenderEntityCmd({ kind: 'particle-active', entity, active });
       },
     });
     this.gameplay.load(entityIoJson);
@@ -650,6 +797,10 @@ export class RendererMain {
 
   /** 贴图画质切换：算法与状态在共享会话，本端只转发。 */
   async applyTextureQuality(quality: 'original' | 'mini'): Promise<void> {
+    if (this.renderMode === 'worker') {
+      this.sendRenderPrefsCmd({ kind: 'texture-quality', quality });
+      return;
+    }
     await this.session?.applyTextureQuality(quality);
   }
 
@@ -657,6 +808,7 @@ export class RendererMain {
   start(): void {
     if (this.running) return;
     this.running = true;
+    this.syncPoseToSab();
     this.simClock?.start();
     this.rafId = requestAnimationFrame(this.boundTick);
   }
@@ -664,6 +816,7 @@ export class RendererMain {
   /** 停止 rAF 循环并注销句柄（在途回调由 `tick` 开头的 `running` 判定自行退出）；模拟时钟一并停止。 */
   stop(): void {
     this.running = false;
+    this.syncPoseToSab();
     this.simClock?.stop();
     if (this.rafId !== 0) {
       cancelAnimationFrame(this.rafId);
@@ -682,6 +835,7 @@ export class RendererMain {
     this.brushVisibility?.dispose();
     this.brushVisibility = null;
     this.session?.disposeScene();
+    if (this.renderWorker) this.renderWorker.postMessage({ type: 'dispose-scene' } satisfies RenderWorkerInMessage);
     this.predPhys = null;
     this.predReady = false;
     this.lastKnownOnLadder = undefined;
@@ -707,21 +861,68 @@ export class RendererMain {
   /** 面板实时调整探测距离与收缩系数：转发共享会话的近平面控制器。 */
   setNearParams(probeDist?: number, ratio?: number): void {
     this.session?.setNearParams(probeDist, ratio);
+    this.sendRenderPrefsCmd({ kind: 'near-params', probeDist, ratio });
   }
 
   /** 设置视野角 FOV（度）：写相机并立刻更新投影矩阵。 */
   setFov(fov: number): void {
+    if (this.camera && Number.isFinite(fov) && fov > 0) {
+      this.camera.fov = fov;
+      this.camera.updateProjectionMatrix();
+    }
     this.session?.setFov(fov);
+    this.sendRenderPrefsCmd({ kind: 'fov', fov });
   }
 
-  /**
-   * 面板单点改写静态光照项（曝光 / 光照项 gamma / prop ambient cube 亮度）：经共享呈现档
-   * `src/renderer-shared/config/render-prefs.ts` 的唯一字段级入口 `applyLightingPresentation`
-   * 施加——改的是共享 uniform，立即生效、不重编译材质。各字段的接受窗口由
-   * `src/renderer-shared/shader/lightmap-shader.ts` 的对应 setter 把关（窗口外的值被忽略）。
-   */
   applyLighting(patch: Partial<RenderLightingPrefs>): void {
     applyLightingPresentation(patch);
+    this.sendRenderPrefsCmd({ kind: 'lighting', patch });
+  }
+
+  syncRenderPrefs(prefs: RenderPrefs): void {
+    this.sendRenderPrefsCmd({ kind: 'render-prefs', prefs });
+  }
+
+  setHidden(hidden: boolean): void {
+    this.renderHidden = hidden;
+    this.syncPoseToSab();
+  }
+
+  private sendRenderEntityCmd(cmd: RenderEntityCmd): void {
+    if (this.renderMode !== 'worker' || !this.renderWorker) return;
+    this.renderWorker.postMessage({ type: 'entity-cmd', cmd } satisfies RenderWorkerInMessage);
+  }
+
+  private sendRenderPrefsCmd(cmd: RenderPrefsCmd): void {
+    if (this.renderMode !== 'worker' || !this.renderWorker) return;
+    this.renderWorker.postMessage({ type: 'prefs-cmd', cmd } satisfies RenderWorkerInMessage);
+  }
+
+  private async getWorkerStats(): Promise<unknown> {
+    if (this.renderMode !== 'worker' || !this.renderWorker) return null;
+    const reqId = this.renderReqId++;
+    return new Promise((res) => {
+      this.renderStatsWaiters.set(reqId, res);
+      this.renderWorker!.postMessage({ type: 'get-stats', reqId } satisfies RenderWorkerInMessage);
+    });
+  }
+
+  private syncPoseToSab(): void {
+    if (!this.renderSabViews || !this.camera) return;
+    let flags = 0;
+    if (this.predReady) flags |= RENDER_FLAG_PRED_READY;
+    if (this.running) flags |= RENDER_FLAG_RUNNING;
+    if (this.renderHidden) flags |= RENDER_FLAG_HIDDEN;
+    writeRenderPose(
+      this.renderSabViews,
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      this.camera.rotation.y,
+      this.camera.rotation.x,
+      this.camera.fov,
+      flags,
+    );
   }
 
   // ── 主线程唯一物理线 ───────────────────────────────────────
@@ -783,6 +984,7 @@ export class RendererMain {
       return r[0];
     });
     this.predReady = true;
+    this.syncPoseToSab();
     // 新世界从整步开始，不继承上一张图的物理累加余量。
     this.physicsAccumulator = 0;
     // T-731/F4：新世界首帧 dt 取 1/64，不继承上一张图的 rAF 时戳（同 disposeScene 处的说明）
@@ -1048,6 +1250,7 @@ export class RendererMain {
     if (!prev || alpha >= 1) {
       cam.rotation.set(pitch * DEG2RAD, yaw * DEG2RAD, 0, 'YXZ');
       cam.position.set(cur.x, cur.y, cur.z);
+      this.syncPoseToSab();
       return;
     }
     cam.rotation.set(pitch * DEG2RAD, yaw * DEG2RAD, 0, 'YXZ');
@@ -1056,6 +1259,7 @@ export class RendererMain {
       prev.y + (cur.y - prev.y) * alpha,
       prev.z + (cur.z - prev.z) * alpha,
     );
+    this.syncPoseToSab();
   }
 
   /**
@@ -1066,7 +1270,7 @@ export class RendererMain {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.boundTick);
     this.onBeforeRender?.(now);
-    if (!this.renderer || !this.scene || !this.camera) return;
+    if (this.renderMode === 'main' && (!this.renderer || !this.scene || !this.camera)) return;
 
     const frameNow = performance.now();
     if (this.simClock?.running) {
@@ -1076,6 +1280,8 @@ export class RendererMain {
       this.stepVisual(frameNow);
       if (this.presentation?.update(now)) this.updateCamera(performance.now());
     }
+
+    if (this.renderMode === 'worker') return;
 
     // 2+3. 共享会话：可见性判定 → 近平面贴墙（隔帧）→ 天空/主世界绘制。
     // 近平面只在物理就绪后探测（物理未就绪时相机停在初始位姿，探测没有意义）。
@@ -1092,26 +1298,25 @@ export class RendererMain {
 
   /** 画布尺寸变化：同步 renderer 尺寸与相机宽高比（高度为 0 时按 1 处理）。 */
   resize(width: number, height: number): void {
+    if (this.camera) {
+      this.camera.aspect = width / Math.max(height, 1);
+      this.camera.updateProjectionMatrix();
+    }
     this.session?.resize(width, height);
+    if (this.renderMode === 'worker' && this.renderWorker) {
+      this.renderWorker.postMessage({ type: 'resize', width, height } satisfies RenderWorkerInMessage);
+    }
   }
 
   /** 设置剔除距离（世界单位，面板「渲染距离」滑块；0 = 自动）。 */
   setRenderDistance(dist: number): void {
     this.session?.setCullDistance(dist);
+    this.sendRenderPrefsCmd({ kind: 'cull-distance', dist });
   }
 
-
-  /**
-   * 切换光照模式（面板「预烘焙 / 纯纹理」）：只改共享 uniform，立即生效。
-   *
-   * 机制（见 `src/renderer-shared/shader/lightmap-shader.ts` 的 `setLightingMode`）：全场景注入材质共用
-   * 同一个 `vbspBakedMix` uniform，world lightmap / 逐顶点光照 / ambient cube 三条烘焙路径都按它
-   * 分支 ⇒ 不重建场景、不重编译材质、不打断输入与物理，分块与材质分组也不变。
-   *
-   * @param mode `baked` = 预烘焙（吃 atlas + 逐顶点 + ambient cube）；`texture` = 纯纹理（只上漫反射贴图）。
-   */
   setLightingMode(mode: LightingMode): void {
     this.session?.setLightingMode(mode);
+    this.sendRenderPrefsCmd({ kind: 'lighting-mode', mode });
   }
 
   /** 读当前光照模式（诊断用；转发给共享会话）。 */
@@ -1137,7 +1342,7 @@ export class RendererMain {
     const probe = {
       /** 物理、场景与相机是否都已就绪（脚本据此判断探针可用时机）。 */
       get ready(): boolean {
-        return self.predReady && self.scene !== null && self.camera !== null;
+        return self.predReady && (self.scene !== null || self.renderMode === 'worker') && self.camera !== null;
       },
       /**
        * 预测物理世界句柄（验证仪器）：给行为回放脚本直接读写 `set_state` /

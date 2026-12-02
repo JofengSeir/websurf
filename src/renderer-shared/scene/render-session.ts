@@ -21,6 +21,7 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { createRenderer, precompileScene } from '../render/create-renderer.js';
+import type { RenderCanvas } from '../render/canvas-compat.js';
 import { installRenderProbe } from '../render/render-probe.js';
 import { assembleScene } from './assemble-scene.js';
 import { detectDxtCapabilities, type VbspDxtStats } from './dxt-texture.js';
@@ -118,7 +119,7 @@ export type RenderSessionApp = 'viewer' | 'debug' | 'game';
 
 /** 会话构造参数：只保留「创建一次」的东西；每张图的数据走 `loadScene`。 */
 export interface RenderSessionOptions {
-  canvas: HTMLCanvasElement;
+  canvas: RenderCanvas;
   width: number;
   height: number;
   dpr?: number;
@@ -130,7 +131,7 @@ export interface RenderSessionOptions {
   /** 探针视口声明：debug 的画布在布局内，viewer/game 整窗。 */
   viewportSource?: 'layout-canvas' | 'full-window';
   /** 探针读画布的回调；缺省用构造时传入的 canvas。 */
-  canvasProvider?: () => HTMLCanvasElement | null;
+  canvasProvider?: () => RenderCanvas | null;
   /** 是否安装只读渲染探针（默认 true；自动化/单测可关）。 */
   probe?: boolean;
   /** 根对象的 `userData.isBspModel` 标记（game/debug 的旧释放路径按它识别；默认 true）。 */

@@ -14,10 +14,11 @@
  *   - `toneMapping = NoToneMapping`：呈现档（曝光 / γ）由共享光照层负责，不走 tone mapping。
  */
 import * as THREE from 'three';
+import type { RenderCanvas } from './canvas-compat.js';
 
 export interface CreateRendererOptions {
-  /** 画布（三端各自页面上那一个）。 */
-  canvas: HTMLCanvasElement;
+  /** 画布（主线程 HTMLCanvasElement 或渲染 Worker OffscreenCanvas）。 */
+  canvas: RenderCanvas;
   /** 绘制缓冲尺寸（CSS 像素；调用方负责在窗口 resize 后重新 `setSize`）。 */
   width: number;
   height: number;
@@ -28,7 +29,7 @@ export interface CreateRendererOptions {
 /** 三端唯一的 `WebGLRenderer` 构造点：上下文参数与输出链参数一起定死。 */
 export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer {
   const renderer = new THREE.WebGLRenderer({
-    canvas: opts.canvas,
+    canvas: opts.canvas as unknown as HTMLCanvasElement,
     antialias: true,
     powerPreference: 'high-performance',
   });

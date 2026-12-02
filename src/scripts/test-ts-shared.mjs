@@ -3876,3 +3876,42 @@ test('mergeRigidPivotByMaterial: 动态实体组内不透明合批保留身份�
   assert.deepEqual(batched.userData.vbspDynamicEntityPivot, [1, 2, 3]);
   assert.ok(group.children.includes(m3));
 });
+
+test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () => {
+  const {
+    RENDER_SAB_BYTES,
+    createRenderSabViews,
+    writeRenderPose,
+    readRenderPose,
+    writeRenderTelemetry,
+    readRenderTelemetry,
+  } = await loadTsBundle('src/renderer-shared/render/render-sab.ts', 'render-sab');
+  const sab = new SharedArrayBuffer(RENDER_SAB_BYTES);
+  const views = createRenderSabViews(sab);
+  writeRenderPose(views, 10, 20, 30, 1.5, -0.25, 73.74, 3);
+  const pose = { x: 0, y: 0, z: 0, yawRad: 0, pitchRad: 0, fovDeg: 0, flags: 0 };
+  assert.equal(readRenderPose(views, pose), true);
+  assert.equal(pose.x, 10);
+  assert.equal(pose.y, 20);
+  assert.equal(pose.z, 30);
+  assert.equal(pose.yawRad, 1.5);
+  assert.equal(pose.pitchRad, -0.25);
+  assert.equal(pose.fovDeg, 73.74);
+  assert.equal(pose.flags, 3);
+
+  writeRenderTelemetry(views, 120, 4.5, 220.5, 821, 1434, 10, 4, 7, 300000);
+  const tel = {
+    frameCount: 0, lastFrameMs: 0, emaFps: 0, drawnChunks: 0, totalChunks: 0,
+    pvsHidden: 0, pvsClusters: 0, nearPlane: 0, farPlane: 0,
+  };
+  assert.equal(readRenderTelemetry(views, tel), true);
+  assert.equal(tel.frameCount, 120);
+  assert.equal(tel.lastFrameMs, 4.5);
+  assert.equal(tel.emaFps, 220.5);
+  assert.equal(tel.drawnChunks, 821);
+  assert.equal(tel.totalChunks, 1434);
+  assert.equal(tel.pvsHidden, 10);
+  assert.equal(tel.pvsClusters, 4);
+  assert.equal(tel.nearPlane, 7);
+  assert.equal(tel.farPlane, 300000);
+});

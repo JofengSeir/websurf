@@ -310,11 +310,17 @@ function putCache(p: RenderPrefs): void {
 /** 立刻落盘（迁移这类一次性写入走它，避免「写完就关页面」丢掉）。 */
 function writeRawNow(p: RenderPrefs): void {
   putCache(p);
+  if (typeof localStorage === 'undefined') return;
   try {
     localStorage.setItem(renderPrefsKey(), JSON.stringify(p));
   } catch (err) {
     console.warn('[render-prefs] 保存失败:', err);
   }
+}
+
+/** 渲染 Worker 启动/同步用：直接把主线程快照写入内存缓存，不碰 localStorage。 */
+export function seedRenderPrefsCache(p: RenderPrefs): void {
+  putCache(p);
 }
 
 /** 合并落盘：180ms 内的连续写入只落最后一次。 */
@@ -324,6 +330,7 @@ export function flushRenderPrefs(): void {
 }
 
 function readRaw(key: string): unknown {
+  if (typeof localStorage === 'undefined') return null;
   try {
     const raw = localStorage.getItem(key);
     return raw ? (JSON.parse(raw) as unknown) : null;

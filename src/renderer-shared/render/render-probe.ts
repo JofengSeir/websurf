@@ -17,6 +17,7 @@
 import { getReflectionEnvMapState } from '../shader/lightmap-shader.js';
 import { readRenderPrefs, renderPrefsFingerprint } from '../config/render-prefs.js';
 import type { PoseScope } from '../camera/pose-entry.js';
+import type { RenderCanvas } from './canvas-compat.js';
 
 /** 视口来源声明（D3）：debug 的画布在布局内（`#previewArea`），game/viewer 用整窗画布。 */
 export type ViewportSource = 'layout-canvas' | 'full-window';
@@ -28,7 +29,7 @@ export interface RenderProbeSuppliers {
   /** 视口来源声明（D3：只声明、不改布局）。 */
   viewportSource: ViewportSource;
   /** 主画布（读 `getBoundingClientRect` 与 CSS 尺寸）。 */
-  canvas: () => HTMLCanvasElement | null;
+  canvas: () => RenderCanvas | null;
   /** 剔除距离：生效值 / 自动值 / 档值（0 = 自动）。 */
   cull?: () => { distance: number; auto: number; configured: number } | null;
   /** PVS：开关 / 上帧 PVS 剔除块数 / 当前可见 cluster 数。 */
@@ -93,9 +94,14 @@ function viewportMatches(source: ViewportSource, rect: { width: number; height: 
 }
 
 /** 读画布矩形；无画布时所有数值为 0、`matches=false`。 */
-function readViewport(source: ViewportSource, canvas: HTMLCanvasElement | null): RenderProbeViewport {
+function readViewport(source: ViewportSource, canvas: RenderCanvas | null): RenderProbeViewport {
   if (!canvas) return { x: 0, y: 0, w: 0, h: 0, aspect: 0, source, matches: false };
-  const r = canvas.getBoundingClientRect();
+  if (typeof (canvas as HTMLCanvasElement).getBoundingClientRect !== 'function') {
+    const w = Math.round(canvas.width);
+    const h = Math.round(canvas.height);
+    return { x: 0, y: 0, w, h, aspect: +(w / Math.max(h, 1)).toFixed(4), source, matches: w > 0 && h > 0 };
+  }
+  const r = (canvas as HTMLCanvasElement).getBoundingClientRect();
   const w = Math.round(r.width);
   const h = Math.round(r.height);
   return {

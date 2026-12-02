@@ -148,6 +148,13 @@ async function main(): Promise<void> {
       : '[authority] 双线模式（legacy）：Worker 权威 + 主线程预测',
   );
 
+  const renderMode = resolveRenderMode();
+  console.info(
+    renderMode === 'worker'
+      ? '[render-mode] OffscreenCanvas 独立渲染 Worker 模式（?render=main 可回切主线程 A/B）'
+      : '[render-mode] 主线程渲染模式',
+  );
+
   // 0.1 共享内存通道判定（仅双线模式需要；单权威主线程没有跨线程通道，
   //     也不应弹「无 SharedArrayBuffer 兼容模式」降级提示）
   const sharedMemory = authorityMode === 'worker' ? resolveSharedMemory() : false;
@@ -166,7 +173,7 @@ async function main(): Promise<void> {
         url: './websurf_wasm_bg.wasm',
       },
     },
-    createGameHooks(authorityMode),
+    createGameHooks(authorityMode, renderMode),
   );
   appRuntime = runtime;
 
@@ -218,7 +225,35 @@ async function main(): Promise<void> {
   // 5. 输入绑定（按键簇标签先就位，避免首帧显示 HTML 里的默认键名）
   initKeyHud();
   bindInput();
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      renderer?.setHidden(document.hidden);
+    });
+  }
   startInputLoop();
+}
+
+/** 渲染归属解析：`?render=main` 或 `__vbspRenderWorkerOff` 回切主线程；否则在支持 OffscreenCanvas+SAB 的非单文件环境下启用独立渲染 Worker。 */
+function resolveRenderMode(): 'main' | 'worker' {
+  const g = globalThis as { __vbspRenderWorkerOff?: boolean };
+  if (g.__vbspRenderWorkerOff === true) return 'main';
+  const search = typeof location !== 'undefined' ? location.search : '';
+  const param = new URLSearchParams(search).get('render');
+  if (param === 'main') return 'main';
+  const isolated = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
+  const capable =
+    isolated &&
+    typeof SharedArrayBuffer !== 'undefined' &&
+    typeof Worker !== 'undefined' &&
+    typeof OffscreenCanvas !== 'undefined' &&
+    typeof HTMLCanvasElement !== 'undefined' &&
+    typeof HTMLCanvasElement.prototype.transferControlToOffscreen === 'function' &&
+    !readEmbedded('__VBSP_WORKER_JS__');
+  if (param === 'worker' && !capable) {
+    console.warn('[render-mode] 当前环境不支持 OffscreenCanvas + SharedArrayBuffer，回退主线程渲染');
+    return 'main';
+  }
+  return capable ? 'worker' : 'main';
 }
 
 /** 权威物理归属解析：`?authority=worker` → 旧双线；缺省/其他值 → 单权威主线程（T-D132）。 */
@@ -255,7 +290,10 @@ function readEmbedded(name: string): string | undefined {
  * - bridgePhase='after-init'：game 的 InputBridge 构造参数含 renderer，旧序在 init/start 后才建。
  * - initWorker：game 无 InputBridge.sendInit，`{type:'init'}` 必须在 wasm-init 之前直接发。
  */
-function createGameHooks(authorityMode: AppAuthorityMode): AppHooks<RuntimeConfig, RendererMain, InputBridge, Worker | null> {
+function createGameHooks(
+  authorityMode: AppAuthorityMode,
+  renderMode: 'main' | 'worker',
+): AppHooks<RuntimeConfig, RendererMain, InputBridge, Worker | null> {
   return {
     // 主线程 wasm 懒初始化（BspProcessor + PhysWorld 同模块；dist 内嵌 base64）
     ensureMainWasm: (ctx) =>
@@ -265,7 +303,7 @@ function createGameHooks(authorityMode: AppAuthorityMode): AppHooks<RuntimeConfi
     // Step2 只迁装配骨架；BSP→SceneData 流程仍在 handleLoadBsp，Step3（scene-loader）再收。
     onSceneBundle: (_bundle, _message) => {},
     // 权威归属显式传给渲染器：main 模式跳过权威帧校准链（公共呈现序列不改）
-    createRenderer: (shared) => new RendererMain(shared, authorityMode),
+    createRenderer: (shared) => new RendererMain(shared, authorityMode, renderMode),
     createInputBridge: (ctx) => new InputBridge(ctx.worker, ctx.renderer!, ctx.config),
     initWorker: (ctx) => {
       // 权威 Worker 的共享通道初始化：必须先于 wasm-init（否则 authLoop 以 shared=null 起步）
@@ -811,7 +849,9 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
     const skyCamera: SkyCameraParams | null = skyCameraFromEntities(entitiesJson);
 
     // 渲染场景（GLB + PVS + spawn）
-    advanceLoading('构建渲染场景 (GLB)'); const skyboxTexture = await buildSkyboxCubeTexture(skyboxFaces);
+    advanceLoading('构建渲染场景 (GLB)');
+    const useWorkerRender = resolveRenderMode() === 'worker';
+    const skyboxTexture = useWorkerRender ? null : await buildSkyboxCubeTexture(skyboxFaces);
     await renderer.loadScene({
       type: 'scene-data',
       glb: bundle.glbBytes,
@@ -822,7 +862,11 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       spawn: bundle.spawn,
       glbSizeKb: Math.round(bundle.glbBytes.byteLength / 1024),
       numSpawnPoints: bundle.spawnList.length,
-      hasPvs: bundle.pvsJson.length > 2, skyboxTexture, fogParams, skyCamera,
+      hasPvs: bundle.pvsJson.length > 2,
+      skyboxTexture,
+      skyboxFaces: useWorkerRender ? skyboxFaces : null,
+      fogParams,
+      skyCamera,
       entityIoJson: bundle.entityIoJson,
     });
 
@@ -1074,14 +1118,18 @@ function setupRenderPanel(): void {
       if (!item.pref) return; // game 不显示排查开关
       writeRenderPrefs(prefsPathPatch(item.pref, value));
       mirrorRenderPrefToConfig(item, value);
-      applyRenderPrefs(readRenderPrefs());
+      const prefs = readRenderPrefs();
+      applyRenderPrefs(prefs);
+      renderer?.syncRenderPrefs(prefs);
     },
     reset(item) {
       if (!item.pref) return;
       const def = readPrefsPath(defaultRenderPrefs(), item.pref);
       writeRenderPrefs(prefsPathPatch(item.pref, def));
       mirrorRenderPrefToConfig(item, def);
-      applyRenderPrefs(readRenderPrefs());
+      const prefs = readRenderPrefs();
+      applyRenderPrefs(prefs);
+      renderer?.syncRenderPrefs(prefs);
     },
     afterWrite(item) {
       if (item.apply !== 'live') {
