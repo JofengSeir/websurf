@@ -118,7 +118,7 @@ const REQUIRED = {
     'src/renderer-shared/scene/particles.ts',
     'src/ts-shared/app/config-sync.ts',
   ],
-  'debug/worker': ['src/ts-shared/auth/worker-dispatch.ts', 'src/ts-shared/auth/worker-protocol.ts'],
+  'debug/worker': ['src/ts-shared/app/bsp-worker-handler.ts'],
   'game/app': [
     'src/renderer-shared/scene/render-session.ts',
     'src/renderer-shared/environment/post-fx.ts',
@@ -256,7 +256,6 @@ const FORBIDDEN_IN_VIEWER = [
  */
 const LINE_COUNT_ALLOW = new Map([
   ['src/ts-shared/wasm/loader.ts', { maxRatio: 1.4, reason: 'debug 内嵌 wasm 分支只在 debug 产物展开' }],
-  ['src/ts-shared/phys/param-defaults.ts', { maxRatio: 1.2, reason: 'debug worker 多物理调试默认值（doctor）' }],
 ]);
 const LINE_WARN_RATIO = 1.15;
 const LINE_FAIL_RATIO = 2.0;

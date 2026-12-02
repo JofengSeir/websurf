@@ -102,7 +102,6 @@ const ASSEMBLY = [
     needle: 'new PhysWorld(',
     what: '物理世界实例化',
     files: [
-      'apps/debug/src/worker/main.ts',
       'apps/debug/src/renderer/renderer-main.ts',
       'apps/game/src/renderer/renderer-main.ts',
     ],

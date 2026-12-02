@@ -25,7 +25,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| `apps/debug`、`apps/game`、`apps/viewer` | 三端工程；各自独立 npm，Rust 侧是仓库根**唯一** Cargo workspace 的成员（`apps/<app>/crates/wasm` 薄导出壳），共用根 `Cargo.toml` / `Cargo.lock` / `target/`（D-133 收口）。物理与渲染：`apps/game` 为主线程单权威物理 + 自动 `OffscreenCanvas` Render Worker（`apps/game/src/worker/main.ts` 仅作短生命周期 BSP Loader Worker，已移除旧 `?authority=worker` 双线与手动 `?render=` 参数），`apps/debug` 保持 Worker 双线（D-132） |
+| `apps/debug`、`apps/game`、`apps/viewer` | 三端工程；各自独立 npm，Rust 侧是仓库根**唯一** Cargo workspace 的成员（`apps/<app>/crates/wasm` 薄导出壳），共用根 `Cargo.toml` / `Cargo.lock` / `target/`（D-133 收口）。物理与渲染：`apps/game` 为主线程单权威物理 + 自动 `OffscreenCanvas` Render Worker（`apps/game/src/worker/main.ts` 仅作短生命周期 BSP Loader Worker，已移除旧 `?authority=worker` 双线与手动 `?render=` 参数），`apps/debug` 同样主线程单权威物理 + 短生命周期 BSP Loader Worker（D-132 收尾） |
 | `src/phys` | 共享物理内核（Rust，`websurf-phys`） |
 | `src/wasm-core` | BSP / 模型 / 材质 / GLB 导出的共享核心（Rust，`websurf-wasm-core`） |
 | `src/wasm-bindings` | 三端共享的 `#[wasm_bindgen]` 绑定与 feature 分层（Rust，`websurf-wasm-bindings`） |
@@ -65,7 +65,7 @@ npm run dev:check              # 三端产物完整性 / mtime 过期 STALE 提�
 
 > 静态服务是 `src/scripts/serve.mjs`（Node，不依赖系统 Python）；`serve.py` 只为旧脚本兼容。打包模板 `dist/serve.mjs` 同样带 COOP/COEP 响应头。
 
-> **双 bundle 注意**：`web/app.js`（主线程）与 `web/worker.js`（权威物理 Worker）分开打包。`build:app` 会经 `prebuild:app` 自动先重编 `worker.js`；若手工跳过钩子只编 app，浏览器会静默跑旧 worker。改 `WorkerMessage` / `MainMessage` 语义时必须同步 `+1` `src/ts-shared/auth/worker-protocol.ts` 的 `WORKER_PROTOCOL`（D-135 引入 `world-bin` 消息后为 **4**）。
+> **双 bundle 注意**：`web/app.js`（主线程）与 `web/worker.js`（BSP Loader Worker）分开打包。`build:app` 会经 `prebuild:app` 自动先重编 `worker.js`；若手工跳过钩子只编 app，浏览器会静默跑旧 worker。改 `WorkerMessage` / `MainMessage` 语义时必须同步 `+1` `src/ts-shared/auth/worker-protocol.ts` 的 `WORKER_PROTOCOL`（D-135 引入 `world-bin` 消息后为 **4**）。
 
 ### 2.2 Rust 侧
 
