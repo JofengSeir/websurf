@@ -36,6 +36,12 @@ export interface RenderPoseScratch {
   yawRad: number;
   pitchRad: number;
   fovDeg: number;
+  prevX: number;
+  prevY: number;
+  prevZ: number;
+  physAccSec: number;
+  physStepSec: number;
+  writtenAbsMs: number;
   flags: number;
 }
 
@@ -66,6 +72,12 @@ export function writeRenderPose(
   yawRad: number,
   pitchRad: number,
   fovDeg: number,
+  prevX: number,
+  prevY: number,
+  prevZ: number,
+  physAccSec: number,
+  physStepSec: number,
+  writtenAbsMs: number,
   flags: number,
 ): void {
   const seq = Atomics.load(v.i32, 0);
@@ -76,7 +88,13 @@ export function writeRenderPose(
   v.f64[4] = yawRad;
   v.f64[5] = pitchRad;
   v.f64[6] = fovDeg;
-  v.i32[16] = flags;
+  v.f64[7] = prevX;
+  v.f64[8] = prevY;
+  v.f64[9] = prevZ;
+  v.f64[10] = physAccSec;
+  v.f64[11] = physStepSec;
+  v.f64[12] = writtenAbsMs;
+  v.i32[26] = flags;
   Atomics.store(v.i32, 0, seq + 2);
 }
 
@@ -90,7 +108,13 @@ export function readRenderPose(v: RenderSabViews, out: RenderPoseScratch): boole
     const yawRad = v.f64[4];
     const pitchRad = v.f64[5];
     const fovDeg = v.f64[6];
-    const flags = v.i32[16];
+    const prevX = v.f64[7];
+    const prevY = v.f64[8];
+    const prevZ = v.f64[9];
+    const physAccSec = v.f64[10];
+    const physStepSec = v.f64[11];
+    const writtenAbsMs = v.f64[12];
+    const flags = v.i32[26];
     const s2 = Atomics.load(v.i32, 0);
     if (s1 === s2) {
       out.x = x;
@@ -99,6 +123,12 @@ export function readRenderPose(v: RenderSabViews, out: RenderPoseScratch): boole
       out.yawRad = yawRad;
       out.pitchRad = pitchRad;
       out.fovDeg = fovDeg;
+      out.prevX = prevX;
+      out.prevY = prevY;
+      out.prevZ = prevZ;
+      out.physAccSec = physAccSec;
+      out.physStepSec = physStepSec;
+      out.writtenAbsMs = writtenAbsMs;
       out.flags = flags;
       return true;
     }
@@ -167,7 +197,8 @@ export type RenderEntityCmd =
   | { kind: 'brush-offset'; entity: number; offset: [number, number, number] }
   | { kind: 'brush-rotation'; entity: number; angles: [number, number, number] }
   | { kind: 'sprite-visible'; entity: number; visible: boolean }
-  | { kind: 'particle-active'; entity: number; active: boolean };
+  | { kind: 'particle-active'; entity: number; active: boolean }
+  | { kind: 'laser-clips'; fractions: number[] };
 
 export type RenderPrefsCmd =
   | { kind: 'render-prefs'; prefs: RenderPrefs }

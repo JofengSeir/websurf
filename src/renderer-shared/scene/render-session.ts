@@ -1116,6 +1116,10 @@ export class RenderSession {
     this.laserBeams?.trace(null, trace ?? undefined);
   }
 
+  setLaserClipFractions(fractions: readonly number[]): void {
+    this.laserBeams?.applyClipFractions(fractions);
+  }
+
   /** 只做可见性判定（debug 的按需渲染需要在决定是否出帧前先知道有无变化）。 */
   updateVisibility(): VisibilityUpdateResult {
     const dbgVis = !!(globalThis as { __vbspDrawDebug?: { on?: boolean } }).__vbspDrawDebug?.on;
@@ -1365,7 +1369,10 @@ export class RenderSession {
       if (this.textureScrolls.length > 0) updateTextureScrolls(this.textureScrolls, dt);
       if (this.rotButtons.length > 0) updateRotButtons(this.rotButtons, dt);
       if (!skipDecor) {
-        if (this.laserBeams) this.laserBeams.update(animDt, this.camera);
+        if (this.laserBeams) {
+          const viewH = this.renderer.domElement.height / Math.max(1, this.renderer.getPixelRatio());
+          this.laserBeams.update(animDt, this.camera, viewH);
+        }
         if (this.particleSystems) this.particleSystems.update(animDt, this.camera);
         // 资产实体图元（sprite/文字/beam）是屏幕朝向的：相机一动就要重写四边形顶点。
         if (this.entityExtras) {

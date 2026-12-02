@@ -771,7 +771,7 @@ export class RendererMain {
       this.physicsAccumulator -= step;
       steps++;
     }
-    this.updateCamera(now);
+    if (steps > 0) this.updateCamera(now);
   }
 
   // ── 生命周期 ───────────────────────────────────────────────

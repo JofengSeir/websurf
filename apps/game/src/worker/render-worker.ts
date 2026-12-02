@@ -36,6 +36,7 @@ let sabViews: RenderSabViews | null = null;
 let sceneReady = false;
 let pendingInjectReport = false;
 let injectReported = false;
+let pendingLaserClips: number[] | null = null;
 let wasmReady = false;
 let initPromise: Promise<void> | null = null;
 
@@ -46,6 +47,12 @@ const poseScratch: RenderPoseScratch = {
   yawRad: 0,
   pitchRad: 0,
   fovDeg: 73.74,
+  prevX: 0,
+  prevY: 100,
+  prevZ: 0,
+  physAccSec: 1,
+  physStepSec: 1 / 66,
+  writtenAbsMs: 0,
   flags: 0,
 };
 
@@ -85,7 +92,17 @@ function renderLoop(now: number): void {
   }
   lastRafAt = now;
 
-  session.camera.position.set(poseScratch.x, poseScratch.y, poseScratch.z);
+  const stepSec = poseScratch.physStepSec > 1e-4 ? poseScratch.physStepSec : 1 / 66;
+  const elapsedSec = Math.min(
+    stepSec,
+    Math.max(0, (performance.timeOrigin + performance.now() - poseScratch.writtenAbsMs) / 1000),
+  );
+  const alpha = Math.max(0, Math.min(1, (poseScratch.physAccSec + elapsedSec) / stepSec));
+  session.camera.position.set(
+    poseScratch.prevX + (poseScratch.x - poseScratch.prevX) * alpha,
+    poseScratch.prevY + (poseScratch.y - poseScratch.prevY) * alpha,
+    poseScratch.prevZ + (poseScratch.z - poseScratch.prevZ) * alpha,
+  );
   session.camera.rotation.set(poseScratch.pitchRad, poseScratch.yawRad, 0, 'YXZ');
   if (poseScratch.fovDeg > 0 && Math.abs(session.camera.fov - poseScratch.fovDeg) > 1e-4) {
     session.setFov(poseScratch.fovDeg);
@@ -192,6 +209,9 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
         injectReported = false;
         lastRafAt = 0;
         sceneReady = true;
+        if (pendingLaserClips) {
+          session.setLaserClipFractions(pendingLaserClips);
+        }
         const g = globalThis as {
           __vbspLoadTimings?: Record<string, number>;
           __vbspSubdivPerf?: unknown;
@@ -221,6 +241,7 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
     sceneReady = false;
     pendingInjectReport = false;
     injectReported = false;
+    pendingLaserClips = null;
     brushVisibility?.dispose();
     brushVisibility = null;
     session?.disposeScene();
@@ -249,6 +270,9 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
       session?.setSpriteVisible(c.entity, c.visible);
     } else if (c.kind === 'particle-active') {
       session?.setParticleActive(c.entity, c.active);
+    } else if (c.kind === 'laser-clips') {
+      pendingLaserClips = c.fractions;
+      if (sceneReady) session?.setLaserClipFractions(c.fractions);
     }
     return;
   }

@@ -199,14 +199,12 @@ function isVisibleInHierarchy(object: THREE.Object3D): boolean {
  * 都不参与命中；而 `Raycaster` 会命中它们的 mesh，导致梁被提前截断（用户报的「坡上该有的
  * 光线没画出来」多半就是这类误截）。BSP 里这些面都是具名材质，按材质名排除。
  */
-function isNonSolidSurface(object: THREE.Object3D): boolean {
-  const mesh = object as THREE.Mesh;
+function isNonSolidSurface(hit: THREE.Intersection): boolean {
+  const mesh = hit.object as THREE.Mesh;
   const material = mesh.material;
   if (!material) return false;
-  const materials = Array.isArray(material) ? material : [material];
-  return materials.some(
-    (m) => typeof m?.name === 'string' && /water|trigger|tools[\\/]|nodraw|clip|sky/i.test(m.name),
-  );
+  const mat = Array.isArray(material) ? material[hit.face?.materialIndex ?? 0] : material;
+  return typeof mat?.name === 'string' && /water|trigger|tools[\\/]|nodraw|clip|sky/i.test(mat.name);
 }
 
 /** 渲染层：一个 BatchMesh（每束 Core + Glow 共 8 顶点 4 三角），每帧按相机重建面向相机的窄带。 */
@@ -286,6 +284,8 @@ export class LaserBeams {
     physTrace?: (start: THREE.Vector3, end: THREE.Vector3) => number,
   ): void {
     const dir = new THREE.Vector3();
+    const hitNormal = new THREE.Vector3();
+    const normalMat = new THREE.Matrix3();
     for (const beam of this.beams) {
       dir.subVectors(beam.end, beam.start);
       const length = dir.length();
@@ -312,11 +312,18 @@ export class LaserBeams {
       ray.near = 0.5;
       ray.far = Math.max(0.5, length - 0.5);
       const hits = ray.intersectObject(worldRoot, true);
-      const hit = hits.find((h) => isVisibleInHierarchy(h.object) && !isNonSolidSurface(h.object));
+      const hit = hits.find((h) => {
+        if (!isVisibleInHierarchy(h.object) || isNonSolidSurface(h)) return false;
+        if (h.face?.normal) {
+          hitNormal.copy(h.face.normal).applyMatrix3(normalMat.getNormalMatrix(h.object.matrixWorld)).normalize();
+          if (Math.abs(dir.dot(hitNormal)) < 0.05) return false;
+        }
+        return true;
+      });
       if (hit) {
         beam.clippedEnd.copy(beam.start).addScaledVector(dir, hit.distance);
         const mat = (hit.object as THREE.Mesh).material;
-        const first = Array.isArray(mat) ? mat[0] : mat;
+        const first = Array.isArray(mat) ? mat[hit.face?.materialIndex ?? 0] : mat;
         beam.hitMaterial = typeof first?.name === 'string' ? first.name : '(anon)';
       } else {
         beam.clippedEnd.copy(beam.end);
@@ -325,7 +332,32 @@ export class LaserBeams {
     }
   }
 
-  update(dt: number, camera: THREE.Camera): void {
+  /** 直接应用外部（如主线程物理世界）预计算好的截断比例数组，保证 Render Worker 与主线程 100% 等价。 */
+  applyClipFractions(fractions: readonly number[]): void {
+    const dir = new THREE.Vector3();
+    const count = Math.min(this.beams.length, fractions.length);
+    for (let i = 0; i < count; i++) {
+      const beam = this.beams[i];
+      dir.subVectors(beam.end, beam.start);
+      const length = dir.length();
+      if (length < 0.1) {
+        beam.clippedEnd.copy(beam.end);
+        beam.hitMaterial = undefined;
+        continue;
+      }
+      dir.multiplyScalar(1 / length);
+      const frac = fractions[i];
+      if (frac >= 0 && frac < 1) {
+        beam.clippedEnd.copy(beam.start).addScaledVector(dir, Math.max(0, length * frac - 0.5));
+        beam.hitMaterial = '(phys)';
+      } else {
+        beam.clippedEnd.copy(beam.end);
+        beam.hitMaterial = undefined;
+      }
+    }
+  }
+
+  update(dt: number, camera: THREE.Camera, viewportHeight?: number): void {
     this.elapsed += dt;
     camera.getWorldDirection(this.tmpForward);
     const forward = this.tmpForward;
@@ -334,9 +366,12 @@ export class LaserBeams {
     const fallback = this.tmpUp;
     const mid = this.tmpMid;
     const pa = this.positions;
-    // 屏幕空间补偿所需的像素焦距：focalPx = (视口高/2) / tan(fov/2)。
-    // 取 window.innerHeight 作为画布 CSS 高度（debug 页面 canvas 铺满窗口、dpr=1，截图 1304×876 佐证）。
-    const viewH = typeof window !== 'undefined' && window.innerHeight > 0 ? window.innerHeight : 900;
+    const viewH =
+      viewportHeight && viewportHeight > 0
+        ? viewportHeight
+        : typeof window !== 'undefined' && window.innerHeight > 0
+          ? window.innerHeight
+          : 900;
     const persp = camera as THREE.PerspectiveCamera;
     const fovRad = persp.isPerspectiveCamera ? (persp.fov * Math.PI) / 180 : Math.PI / 3;
     const focalPx = viewH / 2 / Math.tan(fovRad / 2);

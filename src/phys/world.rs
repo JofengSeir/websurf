@@ -1633,6 +1633,75 @@ impl World {
         brush_result
     }
 
+    /// 零体积线段追踪（`env_laser` 等细线用）：忽略与射线近乎平行的共面擦边命中
+    /// （`dot(dir, normal) > -0.05`，约 2.86° 内），避免贴坡铺设的光束被坡面 `DIST_EPSILON` 误截。
+    pub fn trace_line(&mut self, start: &V3, end: &V3) -> TraceResult {
+        const LINE_GRAZING_DOT: f64 = -0.05;
+        let dx = end[0] - start[0];
+        let dy = end[1] - start[1];
+        let dz = end[2] - start[2];
+        let len = (dx * dx + dy * dy + dz * dz).sqrt();
+        if len < 1e-6 {
+            return TraceResult::new(*end);
+        }
+        let dir = [dx / len, dy / len, dz / len];
+        let zero = [0.0, 0.0, 0.0];
+        let (s_min, s_max) = sweep_bounds(start, end, &zero, &zero);
+        let mut best = TraceResult::new(*end);
+
+        self.collect_brush_candidates(&s_min, &s_max);
+        let brush_ids = std::mem::take(&mut self.scratch_brush_ids);
+        for &idx in &brush_ids {
+            let b = &self.solids[idx];
+            if b.min[0] > s_max[0]
+                || b.max[0] < s_min[0]
+                || b.min[1] > s_max[1]
+                || b.max[1] < s_min[1]
+                || b.min[2] > s_max[2]
+                || b.max[2] < s_min[2]
+            {
+                continue;
+            }
+            let mut cand = TraceResult::new(*end);
+            clip_box_to_brush(b, start, end, &zero, &zero, &mut cand);
+            if cand.fraction < best.fraction
+                && cand.normal.map_or(false, |n| dot(&dir, &n) <= LINE_GRAZING_DOT)
+            {
+                best = cand;
+            }
+        }
+        self.scratch_brush_ids = brush_ids;
+
+        if !self.tri_meshes.is_empty() {
+            self.collect_tri_candidates(&s_min, &s_max);
+            let tri_ids = std::mem::take(&mut self.scratch_tri_ids);
+            for &idx in &tri_ids {
+                let e = &self.tri_grid.entries[idx];
+                if e.min_x > s_max[0]
+                    || e.max_x < s_min[0]
+                    || e.min_y > s_max[1]
+                    || e.max_y < s_min[1]
+                    || e.min_z > s_max[2]
+                    || e.max_z < s_min[2]
+                {
+                    continue;
+                }
+                let mut cand = TraceResult::new(*end);
+                clip_box_to_triangle(
+                    &e.mesh, e.a, e.b, e.c, start, end, &zero, &zero, &mut cand,
+                );
+                if cand.fraction < best.fraction
+                    && cand.normal.map_or(false, |n| dot(&dir, &n) <= LINE_GRAZING_DOT)
+                {
+                    best = cand;
+                }
+            }
+            self.scratch_tri_ids = tri_ids;
+        }
+
+        finish_trace(best, start, end)
+    }
+
     /// 盒（盒心 `origin` + 偏移 `mins` / `maxs`）在该点是否自由：与任何 brush、任何三角形
     /// 都不相交。
     ///

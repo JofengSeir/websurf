@@ -518,8 +518,7 @@ impl PhysWorld {
     /// 这里盒半径 0，只判断线段本身是否碰到实体 brush（触发体/水面不在物理世界里，
     /// 天然被忽略）。用途：`env_laser` 的静态截断。
     pub fn debug_line_trace(&mut self, sx: f64, sy: f64, sz: f64, ex: f64, ey: f64, ez: f64) -> Vec<f64> {
-        let zero = [0.0, 0.0, 0.0];
-        let r = self.world.trace(&[sx, sy, sz], &[ex, ey, ez], &zero, &zero);
+        let r = self.world.trace_line(&[sx, sy, sz], &[ex, ey, ez]);
         let n = r.normal.unwrap_or([0.0, 0.0, 0.0]);
         vec![r.fraction, n[0], n[1], n[2]]
     }
@@ -1653,5 +1652,47 @@ mod sv_maxvelocity_tests {
         pw.player.velocity = [4000.0, -4000.0, 3000.0];
         pw.clamp_horizontal_speed();
         assert_eq!(pw.player.velocity, [3500.0, -3500.0, 3000.0]);
+    }
+
+    #[test]
+    fn trace_line_ignores_grazing_surface_and_clips_wall() {
+        use crate::phys::world::{Brush, Plane, World};
+        let mut w = World::new();
+        let pl = |n: [f64; 3], d: f64| Plane { normal: n, dist: d };
+        // Floor brush at y = 0
+        w.solids.push(Brush {
+            planes: vec![
+                pl([0.0, 1.0, 0.0], 0.0),
+                pl([0.0, -1.0, 0.0], 100.0),
+                pl([1.0, 0.0, 0.0], 200.0),
+                pl([-1.0, 0.0, 0.0], 200.0),
+                pl([0.0, 0.0, 1.0], 200.0),
+                pl([0.0, 0.0, -1.0], 200.0),
+            ],
+            min: [-200.0, -100.0, -200.0],
+            max: [200.0, 0.0, 200.0],
+            entity: -1,
+        });
+        // Wall brush at x = 50
+        w.solids.push(Brush {
+            planes: vec![
+                pl([1.0, 0.0, 0.0], 50.0),
+                pl([-1.0, 0.0, 0.0], 0.0),
+                pl([0.0, 1.0, 0.0], 100.0),
+                pl([0.0, -1.0, 0.0], 100.0),
+                pl([0.0, 0.0, 1.0], 100.0),
+                pl([0.0, 0.0, -1.0], 100.0),
+            ],
+            min: [0.0, -100.0, -100.0],
+            max: [50.0, 100.0, 100.0],
+            entity: -1,
+        });
+        w.build_index();
+        // Grazing line flush along y=0.001 floor surface -> should NOT clip
+        let grazing = w.trace_line(&[-150.0, 0.001, 0.0], &[-50.0, 0.001, 0.0]);
+        assert!((grazing.fraction - 1.0).abs() < 1e-9, "grazing frac={}", grazing.fraction);
+        // Perpendicular line hitting brush wall at x=50 -> should clip
+        let wall = w.trace_line(&[100.0, 10.0, 0.0], &[0.0, 10.0, 0.0]);
+        assert!((wall.fraction - 0.5).abs() < 1e-3, "wall frac={}", wall.fraction);
     }
 }

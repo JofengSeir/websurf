@@ -40,6 +40,7 @@ import type { LightingMode } from '../../../../src/renderer-shared/shader/lightm
 import { applyLightingPresentation, type RenderLightingPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../../../src/renderer-shared/camera/pose-entry.js';
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
+import { collectLaserBeams } from '../../../../src/renderer-shared/scene/lasers.js';
 import { readRenderPrefs, type RenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import {
   createRenderSabViews,
@@ -159,6 +160,7 @@ export class RendererMain {
    * 量程 48–2000，由 `setComputeRateCap` 改写。
    */
   private computeRateCap = COMPUTE_CAP_DEFAULT;
+  private lastEntityIoJson: string | undefined = undefined;
 
   // ── 视觉线（计算步频率）与物理线（physics.tickRate）分离 ─────────────
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
@@ -420,9 +422,7 @@ export class RendererMain {
       this.physicsAccumulator -= step;
       steps++;
     }
-    // 无论本拍是否跨过物理步边界，physicsAccumulator 都已推进 ⇒ 刷新一次位置插值，
-    // 保证每计算步输出连续相位。
-    this.updateCamera(now);
+    if (steps > 0) this.updateCamera(now);
   }
 
   /** 渲染前钩子：由 app.ts 注入按键、Q/E 转向与滚轮跳采样，确保在同帧渲染前入队。 */
@@ -606,6 +606,7 @@ export class RendererMain {
       });
       this.pendingInjectReport = res.applied;
       this.onSceneLoaded?.(res.deathThresholdY);
+      this.lastEntityIoJson = data.entityIoJson;
       this.setupGameplay(data.entityIoJson);
       return;
     }
@@ -831,6 +832,28 @@ export class RendererMain {
     if (this.predReady) flags |= RENDER_FLAG_PRED_READY;
     if (this.running) flags |= RENDER_FLAG_RUNNING;
     if (this.renderHidden) flags |= RENDER_FLAG_HIDDEN;
+    const writtenAbsMs = performance.timeOrigin + performance.now();
+    if (this.cameraCur && this.cameraPrev && !this.holdPoint && this.simClock?.running) {
+      const physStepSec = 1 / this.physicsTickHz();
+      const physAccSec = this.physicsAccumulator + this.simClock.pendingMs / 1000;
+      writeRenderPose(
+        this.renderSabViews,
+        this.cameraCur.x,
+        this.cameraCur.y,
+        this.cameraCur.z,
+        this.camera.rotation.y,
+        this.camera.rotation.x,
+        this.camera.fov,
+        this.cameraPrev.x,
+        this.cameraPrev.y,
+        this.cameraPrev.z,
+        physAccSec,
+        physStepSec,
+        writtenAbsMs,
+        flags,
+      );
+      return;
+    }
     writeRenderPose(
       this.renderSabViews,
       this.camera.position.x,
@@ -839,6 +862,12 @@ export class RendererMain {
       this.camera.rotation.y,
       this.camera.rotation.x,
       this.camera.fov,
+      this.camera.position.x,
+      this.camera.position.y,
+      this.camera.position.z,
+      1,
+      1,
+      writtenAbsMs,
       flags,
     );
   }
@@ -900,6 +929,13 @@ export class RendererMain {
       const r = phys.debug_line_trace(s.x, s.y, s.z, e.x, e.y, e.z);
       return r[0];
     });
+    if (this.renderMode === 'worker' && this.lastEntityIoJson) {
+      const beams = collectLaserBeams(this.lastEntityIoJson);
+      if (beams.length > 0) {
+        const fractions = beams.map((b) => phys.debug_line_trace(b.start.x, b.start.y, b.start.z, b.end.x, b.end.y, b.end.z)[0]);
+        this.sendRenderEntityCmd({ kind: 'laser-clips', fractions });
+      }
+    }
     this.predReady = true;
     this.syncPoseToSab();
     // 新世界从整步开始，不继承上一张图的物理累加余量。
