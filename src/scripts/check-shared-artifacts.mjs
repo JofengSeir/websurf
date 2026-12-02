@@ -189,6 +189,7 @@ const NUMERIC_RENAME_ALLOW = new Set([
   // 数字后缀归一化后逐字相同，同一份源码、同一套导出，非实现分叉。
   'src/renderer-shared/shader/water/planar-reflect.ts',
   'src/renderer-shared/shader/water/refract-underwater.ts',
+  'src/ts-shared/entity/classes/brush.ts',
 ]);
 
 /**
@@ -203,24 +204,6 @@ const KNOWN_CONTENT_DIFF_ALLOW = new Map([
   // v2 增强插件落地后 debug bundle 顶层命名空间变化，esbuild 把解构别名从
   // `distance`（game）改成 `distance2`（debug）；语义相同，非实现分叉。
   ['src/renderer-shared/scene/rot-buttons.ts', 'esbuild 顶层重命名导致解构别名 distance2/distance 差异（语义相同）'],
-  // 移动 brush / brush 实体可见性接入 game 端后，debug 侧增强插件也静态+动态引用本模块，
-  // esbuild 在 debug 产物里把模块包进 `__esm` 延迟初始化包装（多出包装行与缩进），
-  // 与 game 的内联形态文本不同；两侧是同一份源码、同一套导出，非实现分叉。
-  [
-    'src/renderer-shared/scene/brush-entity-visibility.ts',
-    'debug 增强插件同时引用触发 esbuild __esm 延迟初始化包装（包装行/缩进差异，语义相同）',
-  ],
-  // T-P2-5 跨端 start_solid 契约：debug 的增强插件动态 import brush-visibility 后，esbuild
-  // 把它的静态依赖链（start-solid.ts → brush.ts）也包进 __esm 延迟初始化包装；game/viewer
-  // 无插件是内联形态。差异只是 wrapper 行、声明提升与 init_start_solid() 调用，语义同一份。
-  [
-    'src/ts-shared/entity/start-solid.ts',
-    'debug 增强插件动态 import 触发 __esm 包装（声明提升/wrapper 差异，语义相同）',
-  ],
-  [
-    'src/ts-shared/entity/classes/brush.ts',
-    'debug 侧 brush.ts 因依赖 start-solid 被卷入 __esm 包装（多 init_start_solid()，语义相同）',
-  ],
 ]);
 
 /** 允许只出现在个别端 app.js 的共享模块（白名单，出现新的独有模块即分叉）。 */

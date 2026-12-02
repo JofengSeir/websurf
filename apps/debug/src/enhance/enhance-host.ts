@@ -36,10 +36,6 @@ const PLUGIN_FACTORIES: Readonly<Record<string, EnhancePluginFactory>> = {
     const mod = await import('./plugins/runtime-teleport.js');
     return mod.createRuntimeTeleportPlugin(runtime);
   },
-  'brush-visibility': async (runtime) => {
-    const mod = await import('./plugins/brush-visibility.js');
-    return mod.createBrushVisibilityPlugin(runtime);
-  },
   'prop-appearance': async (runtime) => {
     const mod = await import('./plugins/prop-appearance.js');
     return mod.createPropAppearancePlugin(runtime);

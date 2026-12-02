@@ -195,12 +195,10 @@ const dom = {
 	optPredictiveBudgetChk: document.getElementById('optPredictiveBudget') as HTMLInputElement | null,
 	// 「增强插件（实验）」区：默认全关；勾选 → EnhanceHost.setEnabled → 动态 import 插件
 	enhRuntimeTeleportChk: document.getElementById('enhRuntimeTeleport') as HTMLInputElement | null,
-	enhBrushVisibilityChk: document.getElementById('enhBrushVisibility') as HTMLInputElement | null,
 	enhPropAppearanceChk: document.getElementById('enhPropAppearance') as HTMLInputElement | null,
 	enhDamageHealthChk: document.getElementById('enhDamageHealth') as HTMLInputElement | null,
 	enhFadeScreenChk: document.getElementById('enhFadeScreen') as HTMLInputElement | null,
 	enhanceStatusLine: document.getElementById('enhanceStatusLine') as HTMLElement | null,
-	enhBrushVisibilityStatus: document.getElementById('enhBrushVisibilityStatus') as HTMLElement | null,
 	enhPropAppearanceStatus: document.getElementById('enhPropAppearanceStatus') as HTMLElement | null,
 	enhDamageHealthStatus: document.getElementById('enhDamageHealthStatus') as HTMLElement | null,
 	enhFadeScreenStatus: document.getElementById('enhFadeScreenStatus') as HTMLElement | null,
@@ -275,28 +273,9 @@ function refreshEnhanceStatusLines(): void {
 		el.classList.toggle('hidden', !status);
 		el.textContent = status ? `${label}：${status}` : '';
 	};
-	setPluginLine(dom.enhBrushVisibilityStatus, 'brush-visibility', '动态 brush');
 	setPluginLine(dom.enhPropAppearanceStatus, 'prop-appearance', 'prop 外观');
 	setPluginLine(dom.enhDamageHealthStatus, 'damage-health', '伤害 / 生命');
 	setPluginLine(dom.enhFadeScreenStatus, 'fade-screen', '屏幕渐变');
-}
-
-/**
- * 动态 brush 可见性的「几何所有者」只能有一个：
- * - 插件 brush-visibility 启用时由插件隐藏/恢复合并几何（主渲染器让位）；
- * - 插件关闭后主渲染器按 `EntityGameplay` 已生效的实心状态重放并接管。
- *
- * 两套 `BrushEntityVisibility` 同时改同一批顶点时，恢复顺序会把对方的恢复覆盖掉，
- * 表现为「Enable 后几何仍然隐藏」（2026-11-23 recheck 复测），所以这里做交接。
- */
-let brushVisibilityPluginActive = false;
-function syncBrushVisibilityOwner(): void {
-	const active =
-		enhanceHost?.status().some((item) => item.id === 'brush-visibility' && item.enabled && item.loaded) ?? false;
-	if (active === brushVisibilityPluginActive) return;
-	brushVisibilityPluginActive = active;
-	rendererMain?.setBrushVisibilityDeferred(active);
-	if (!active) rendererMain?.resyncBrushVisibility();
 }
 /** config 段同步实例（P5）：AppRuntime 就绪后构造；sendConfig + renderer.applyConfigPatch 走适配器。 */
 let configSync: ConfigSync<RuntimeConfig> | null = null;
@@ -444,7 +423,6 @@ async function main(): Promise<void> {
 			// 同时同步 brush 可见性所有者：插件接管/交还主渲染器，避免两套实例互相覆盖。
 			onStatusChanged: () => {
 				refreshEnhanceStatusLines();
-				syncBrushVisibilityOwner();
 			},
 		},
 	);
@@ -2201,13 +2179,6 @@ function bindUI(): void {
 		dom.enhRuntimeTeleportChk.checked = enhanceHost?.isEnabled('runtime-teleport') ?? false;
 		dom.enhRuntimeTeleportChk.addEventListener('change', (e) => {
 			enhanceHost?.setEnabled('runtime-teleport', (e.target as HTMLInputElement).checked);
-			refreshEnhanceStatusLines();
-		});
-	}
-	if (dom.enhBrushVisibilityChk) {
-		dom.enhBrushVisibilityChk.checked = enhanceHost?.isEnabled('brush-visibility') ?? false;
-		dom.enhBrushVisibilityChk.addEventListener('change', (e) => {
-			enhanceHost?.setEnabled('brush-visibility', (e.target as HTMLInputElement).checked);
 			refreshEnhanceStatusLines();
 		});
 	}
