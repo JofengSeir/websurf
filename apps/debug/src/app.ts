@@ -3171,7 +3171,7 @@ function setError(msg: string): void {
 		dom.errorEl.textContent = msg;
 		dom.errorEl.style.display = msg ? 'block' : 'none';
 	}
-	console.error(`[app] ${msg}`);
+	if (msg) console.error(`[app] ${msg}`);
 }
 
 // ---------------------------------------------------------------------------
