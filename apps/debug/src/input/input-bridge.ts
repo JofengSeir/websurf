@@ -34,7 +34,7 @@ export class InputBridge {
   /** 主线程物理世界建好后绑定：重放面板覆盖（含 tickRate 与碰撞箱）并刷新面板。 */
   attachWorld(phys: PhysWorld | null): void {
     this.physicsParams.attach(phys);
-    this.applyConfiguredHull();
+    this.syncRendererHull();
     this.emitSnapshot();
   }
 
@@ -44,7 +44,7 @@ export class InputBridge {
 
     if (section === 'player') {
       // 面板手动碰撞箱优先；否则跟随 player 段（半径/站立/蹲下高度）。
-      this.applyConfiguredHull();
+      this.syncRendererHull();
       return;
     }
 
@@ -53,7 +53,7 @@ export class InputBridge {
     this.renderer.setPredictionParams(buildDebugPredictionParams(this.config));
     // config 先写全量参数，再重放面板覆盖：手动/地图值优先于配置默认值。
     this.physicsParams.attach(this.renderer.getPhysWorld());
-    this.applyConfiguredHull();
+    this.syncRendererHull();
   }
 
   sendRespawn(): void {
@@ -84,18 +84,20 @@ export class InputBridge {
 
   sendSetHull(hull: { halfWidth: number; standHeight: number; duckHeight: number }): void {
     this.physicsParams.setHull(hull);
+    this.syncRendererHull();
     this.emitSnapshot();
   }
 
   sendResetHull(): void {
     this.physicsParams.resetHull();
+    this.syncRendererHull();
     this.emitSnapshot();
   }
 
   sendSetAutoRestoreHull(enabled: boolean): void {
     this.physicsParams.autoRestoreHull = enabled;
     this.physicsParams.attach(this.renderer.getPhysWorld());
-    this.applyConfiguredHull();
+    this.syncRendererHull();
     this.emitSnapshot();
   }
 
@@ -105,9 +107,13 @@ export class InputBridge {
     this.emitSnapshot();
   }
 
-  /** 未手动改过碰撞箱时，把 player 段的三围写进物理（面板默认值不是运行时真相）。 */
-  private applyConfiguredHull(): void {
-    if (this.physicsParams.getHullState().source === 'manual') return;
+  /** 把面板碰撞箱（手动优先）同步到渲染器的可视化/回放记录，避免只改 PhysWorld。 */
+  private syncRendererHull(): void {
+    const state = this.physicsParams.getHullState();
+    if (state.source === 'manual') {
+      this.renderer.setPredictionHull(state.hull.halfWidth, state.hull.standHeight, state.hull.duckHeight);
+      return;
+    }
     const p = this.config.player;
     this.renderer.setPredictionHull(p.radius, p.standHeight, p.duckHeight);
   }
