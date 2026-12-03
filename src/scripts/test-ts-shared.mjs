@@ -5276,3 +5276,389 @@ test('lasers: raycastSolidFraction 命中比例与非实心/不可见/掠射放�
   planeRoot.updateMatrixWorld(true);
   assert.equal(raycastSolidFraction(planeRoot, start, end), 1, "掠射面放行");
 });
+
+
+// ── viewer 二进制回放：文件类型嗅探、位姿角度与 Shavit .replay 合成解析（S12）──
+// 合成缓冲区全部在测试内按格式规范手工写字节：FINAL 头行 "<版本>:<标签>\n" + 按版本门槛的
+// 小端二进制头 + 定长帧区（每 cell 4 B）；V2 头行 "<帧数>:<标签>\n" + 6-cell 定长帧区。
+const filekindMod = await loadTsBundle('apps/viewer/src/core/filekind.ts', 'viewer-filekind');
+const poseMod = await loadTsBundle('apps/viewer/src/core/pose.ts', 'viewer-pose');
+
+const S12_SHAVIT_MAGIC_TEXT = '{SHAVITREPLAYFORMAT}';
+const S12_FINAL_TAG = S12_SHAVIT_MAGIC_TEXT + '{FINAL}';
+const S12_V2_TAG = S12_SHAVIT_MAGIC_TEXT + '{V2}';
+
+function s12U8(text) {
+  const out = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) out[i] = text.charCodeAt(i) & 0xff;
+  return out;
+}
+
+function s12Concat(parts) {
+  let total = 0;
+  for (const part of parts) total += part.length;
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const part of parts) {
+    out.set(part, off);
+    off += part.length;
+  }
+  return out;
+}
+
+function s12PadTo(bytes, len) {
+  const out = new Uint8Array(len);
+  out.set(bytes, 0);
+  return out;
+}
+
+// 帧内前 7 个字段：x/y/z/pitch/yaw（f32）、buttons（i32）、flags（u32，仅 cells>=8 的版本写入）。
+function s12FrameBytes(version, frames) {
+  const cells = version >= 10 ? 11 : version >= 6 ? 10 : version >= 2 ? 8 : 6;
+  const bytes = new Uint8Array(frames.length * cells * 4);
+  const dv = new DataView(bytes.buffer);
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const base = i * cells * 4;
+    dv.setFloat32(base + 0, f.x, true);
+    dv.setFloat32(base + 4, f.y, true);
+    dv.setFloat32(base + 8, f.z, true);
+    dv.setFloat32(base + 12, f.pitch, true);
+    dv.setFloat32(base + 16, f.yaw, true);
+    dv.setInt32(base + 20, f.buttons | 0, true);
+    if (cells >= 8) dv.setUint32(base + 24, (f.flags | 0) >>> 0, true);
+  }
+  return bytes;
+}
+
+// FINAL 合成：头行 + 按版本门槛写的小端二进制头 +（可选 offsets 占位区）+ 帧区。
+function s12ShavitFinal(opts = {}) {
+  const version = opts.version ?? 12;
+  const frames = opts.frames ?? [];
+  const headerBytes = [];
+  const pushU8 = (v) => headerBytes.push(v & 0xff);
+  const pushI32 = (v) => {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setInt32(0, v, true);
+    headerBytes.push(b[0], b[1], b[2], b[3]);
+  };
+  const pushF32 = (v) => {
+    const b = new Uint8Array(4);
+    new DataView(b.buffer).setFloat32(0, v, true);
+    headerBytes.push(b[0], b[1], b[2], b[3]);
+  };
+  const pushNt = (s) => {
+    for (let i = 0; i < s.length; i++) pushU8(s.charCodeAt(i));
+    pushU8(0);
+  };
+  const has = (min) => version >= min;
+  if (has(3)) pushNt(opts.map ?? 'ze_test');
+  if (has(3)) pushU8(opts.style ?? 3);
+  if (has(3)) pushU8(opts.track ?? 1);
+  if (has(3)) pushI32(opts.preFrames ?? 0);
+  pushI32(opts.frameCount ?? frames.length);
+  pushF32(opts.time ?? 12.5);
+  if (has(4)) pushI32(opts.steamId ?? 123456);
+  if (has(5)) pushI32(opts.postFrames ?? 0);
+  if (has(5)) pushF32(opts.tickrate ?? 100);
+  if (has(8)) {
+    const zone = opts.zone ?? [0.5, -0.25];
+    pushF32(zone[0]);
+    pushF32(zone[1]);
+  }
+  if (has(10)) pushU8(opts.stage ?? 2);
+  if (has(12)) pushI32(opts.timestamp ?? 1700000000);
+  if (has(11)) pushU8(opts.offsetsLength ?? 0);
+  return s12Concat([
+    s12U8(String(version) + ':' + S12_FINAL_TAG + '\n'),
+    Uint8Array.from(headerBytes),
+    new Uint8Array(opts.offsetsBytesLength ?? 0),
+    s12FrameBytes(version, frames),
+  ]);
+}
+
+// V2 合成：头行数字即帧数，无二进制头；每帧 6 cell（24 B）。
+function s12ShavitV2(frames) {
+  const bytes = new Uint8Array(frames.length * 24);
+  const dv = new DataView(bytes.buffer);
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    const base = i * 24;
+    dv.setFloat32(base + 0, f.x, true);
+    dv.setFloat32(base + 4, f.y, true);
+    dv.setFloat32(base + 8, f.z, true);
+    dv.setFloat32(base + 12, f.pitch, true);
+    dv.setFloat32(base + 16, f.yaw, true);
+    dv.setInt32(base + 20, f.buttons | 0, true);
+  }
+  return s12Concat([s12U8(String(frames.length) + ':' + S12_V2_TAG + '\n'), bytes]);
+}
+
+// KSF .rec 头部（24 B）：i32 魔数 / 保留 / tick 数 / bookmark 数（v3 再加帧宽与扩展块 cell 数）。
+function s12RecHead(magic) {
+  const bytes = new Uint8Array(24);
+  const dv = new DataView(bytes.buffer);
+  dv.setInt32(0, magic, true);
+  dv.setInt32(4, 0, true);
+  dv.setInt32(8, 1000, true);
+  dv.setInt32(12, 3, true);
+  if (magic === 3) {
+    dv.setInt32(16, 10, true);
+    dv.setInt32(20, 0, true);
+  }
+  return bytes;
+}
+
+// 假 File：记录 slice 参数，arrayBuffer 返回被切下的字节。
+function s12FakeFile(bytes) {
+  const calls = [];
+  return {
+    calls,
+    slice(start, end) {
+      calls.push([start, end]);
+      return { arrayBuffer: async () => bytes.slice(start, end).buffer };
+    },
+  };
+}
+
+test('viewer filekind: kindOfHead 只按文件头魔数区分 bsp/demo/replay/rec/unknown', () => {
+  const { kindOfHead, FILE_KIND_LABEL, BSP_MAGIC } = filekindMod;
+  assert.equal(BSP_MAGIC, 'VBSP');
+  assert.equal(kindOfHead(s12U8('VBSP')), 'bsp');
+  assert.equal(kindOfHead(s12PadTo(s12U8('VBSPMAP'), 64)), 'bsp');
+  assert.equal(kindOfHead(s12U8('vbsp map')), 'unknown', 'BSP 魔数大小写敏感');
+  assert.equal(kindOfHead(s12U8('HL2DEMO\0demo payload')), 'demo');
+  assert.equal(kindOfHead(s12U8('HL2DEMO')), 'unknown', 'demo 魔数必须含结尾 NUL');
+  const oneFrame = [{ x: 1, y: 2, z: 3, pitch: 0, yaw: 0, buttons: 0, flags: 0 }];
+  assert.equal(kindOfHead(s12ShavitFinal({ frames: oneFrame }).subarray(0, 64)), 'replay');
+  assert.equal(kindOfHead(s12U8(S12_SHAVIT_MAGIC_TEXT)), 'replay', '魔数出现在前 64 字节内即可');
+  assert.equal(kindOfHead(s12RecHead(2)), 'rec');
+  assert.equal(kindOfHead(s12RecHead(3)), 'rec');
+  assert.equal(kindOfHead(new Uint8Array(64)), 'unknown', '全零头不属于任何类型');
+  assert.equal(kindOfHead(new Uint8Array(0)), 'unknown', '空头不抛异常');
+  assert.deepEqual(
+    ['bsp', 'replay', 'demo', 'rec', 'unknown'].map((kind) => FILE_KIND_LABEL[kind]),
+    ['.bsp 地图', '.replay 记录', '.dem 录像', '.rec 记录（KSF）', '未知类型'],
+  );
+});
+
+test('viewer filekind: sniffFileKind 只切片读前 64 字节且异常回落 unknown', async () => {
+  const { sniffFileKind } = filekindMod;
+  const bspFile = s12FakeFile(s12PadTo(s12U8('VBSP'), 128));
+  assert.equal(await sniffFileKind(bspFile), 'bsp');
+  assert.deepEqual(bspFile.calls, [[0, 64]], '只请求前 64 字节');
+  assert.equal(await sniffFileKind(s12FakeFile(s12PadTo(s12RecHead(2), 80))), 'rec');
+  assert.equal(await sniffFileKind(s12FakeFile(s12PadTo(s12U8('HL2DEMO\0'), 32))), 'demo');
+  const oneFrame = [{ x: 1, y: 2, z: 3, pitch: 5, yaw: 10, buttons: 0, flags: 0 }];
+  assert.equal(await sniffFileKind(s12FakeFile(s12ShavitFinal({ frames: oneFrame }))), 'replay');
+  const sliceBoom = {
+    slice() {
+      throw new Error('slice failed');
+    },
+  };
+  assert.equal(await sniffFileKind(sliceBoom), 'unknown', '切片抛错按未知类型返回');
+  const readBoom = {
+    slice: () => ({
+      arrayBuffer: async () => {
+        throw new Error('read failed');
+      },
+    }),
+  };
+  assert.equal(await sniffFileKind(readBoom), 'unknown', '读取抛错按未知类型返回');
+});
+
+test('viewer pose: wrapDeg 归一与 bspYawToCsYaw 的 +180 语义', () => {
+  const { wrapDeg, bspYawToCsYaw } = poseMod;
+  assert.equal(wrapDeg(0), 0);
+  assert.equal(wrapDeg(360), 0);
+  assert.equal(wrapDeg(725), 5);
+  assert.equal(wrapDeg(-90), 270);
+  assert.equal(wrapDeg(540), 180);
+  assert.equal(wrapDeg(-0), 0);
+  assert.ok(Object.is(wrapDeg(-0), 0), '-0 归一为 +0');
+  assert.equal(bspYawToCsYaw(0), 180);
+  assert.equal(bspYawToCsYaw(180), 0);
+  assert.equal(bspYawToCsYaw(-90), 90);
+  assert.equal(bspYawToCsYaw(90), 270);
+  assert.equal(bspYawToCsYaw(725), 185);
+  assert.equal(bspYawToCsYaw(360), 180);
+});
+
+test('viewer shavit: v12 FINAL 合成回放解析出头部、坐标映射、时间轴与速度', () => {
+  const { parseShavitReplay, SHAVIT_MAX_VERSION } = shavitMod;
+  assert.equal(SHAVIT_MAX_VERSION, 12);
+  const buf = s12ShavitFinal({
+    frames: [
+      { x: 100, y: 200, z: 300, pitch: 10, yaw: 90, buttons: 5, flags: 1 },
+      { x: 110, y: 220, z: 330, pitch: -5, yaw: 180, buttons: 0, flags: 0 },
+    ],
+  });
+  assert.equal(buf.length, 167, '31 B 头行 + 48 B 二进制头 + 2 × 44 B 帧');
+  const parsed = parseShavitReplay(buf);
+  assert.equal(parsed.header.version, 12);
+  assert.equal(parsed.header.format, 'final');
+  assert.equal(parsed.header.map, 'ze_test');
+  assert.equal(parsed.header.style, 3);
+  assert.equal(parsed.header.track, 1);
+  assert.equal(parsed.header.preFrames, 0);
+  assert.equal(parsed.header.frameCount, 2);
+  assert.equal(parsed.header.postFrames, 0);
+  assert.equal(parsed.header.totalFrames, 2);
+  assert.equal(parsed.header.time, 12.5);
+  assert.equal(parsed.header.steamId, 123456);
+  assert.equal(parsed.header.steamIdDisplay, '[U:1:123456]');
+  assert.equal(parsed.header.tickrate, 100);
+  assert.deepEqual(parsed.header.zoneOffset, [0.5, -0.25]);
+  assert.equal(parsed.header.stage, 2);
+  assert.equal(parsed.header.timestamp, 1700000000);
+  assert.equal(parsed.header.offsetsLength, 0);
+  assert.equal(parsed.count, 2);
+  assert.equal(parsed.frameStart, 79);
+  assert.deepEqual(Array.from(parsed.pos), [200, 300, 100, 220, 330, 110], 'Source [x,y,z] -> viewer [y,z,x]');
+  assert.deepEqual(Array.from(parsed.ang), [270, -10, 0, 0, 5, 0], 'yaw+180 归一、pitch 取反');
+  assert.equal(parsed.t[0], 0);
+  assert.equal(parsed.t[1], 0.01);
+  assert.deepEqual(Array.from(parsed.buttons), [5, 0]);
+  assert.deepEqual(Array.from(parsed.flags), [1, 0]);
+  assert.equal(parsed.hasFlags, true);
+  assert.deepEqual(parsed.warnings, []);
+  assert.ok(parsed.vel instanceof Float32Array);
+  assert.deepEqual(Array.from(parsed.vel), [2000, 3000, 1000, 2000, 3000, 1000]);
+  const raw = parseShavitReplay(buf, { mapping: { axesMode: 'raw', yawMode: 'raw' } });
+  assert.deepEqual(Array.from(raw.pos), [100, 200, 300, 110, 220, 330]);
+  assert.deepEqual(Array.from(raw.ang), [90, 10, 0, 180, -5, 0]);
+  assert.deepEqual(Array.from(raw.vel), [1000, 2000, 3000, 1000, 2000, 3000]);
+});
+
+test('viewer shavit: v4 旧版头兼容 preFrames 扣减、tickrate 兜底与 timestamp 回退', () => {
+  const { parseShavitReplay } = shavitMod;
+  const frames = [
+    { x: 1, y: 2, z: 3, pitch: 0, yaw: 0, buttons: 0, flags: 0 },
+    { x: 4, y: 5, z: 6, pitch: 0, yaw: 0, buttons: 0, flags: 0 },
+    { x: 7, y: 8, z: 9, pitch: 0, yaw: 0, buttons: 0, flags: 0 },
+    { x: 10, y: 11, z: 12, pitch: 0, yaw: 0, buttons: 0, flags: 0 },
+  ];
+  const buf = s12ShavitFinal({ version: 4, preFrames: 2, frameCount: 4, frames });
+  const parsed = parseShavitReplay(buf);
+  assert.equal(parsed.header.version, 4);
+  assert.equal(parsed.header.format, 'final');
+  assert.equal(parsed.header.map, 'ze_test');
+  assert.equal(parsed.header.preFrames, 2);
+  assert.equal(parsed.header.frameCount, 2, 'v4 头部 frameCount 已含 prerun，读侧要扣掉');
+  assert.equal(parsed.header.postFrames, 0);
+  assert.equal(parsed.header.totalFrames, 4);
+  assert.equal(parsed.header.steamId, 123456);
+  assert.equal(parsed.header.tickrate, 128, '无 tickrate 字段时按兜底值');
+  assert.equal(parsed.header.timestamp, null);
+  assert.equal(parsed.hasFlags, true, 'v4 cells=8 含 flags');
+  assert.deepEqual(Array.from(parsed.flags), [0, 0, 0, 0]);
+  assert.equal(parsed.count, 4);
+  assert.equal(parsed.t[0], -2 / 128, 'prerun 段时间为负');
+  assert.equal(parsed.t[3], 1 / 128);
+  assert.deepEqual(Array.from(parsed.pos.subarray(0, 3)), [2, 3, 1]);
+  assert.ok(
+    parsed.warnings.some((w) => w.includes('头部没有 tickrate 字段')),
+    parsed.warnings.join(' | '),
+  );
+  const withFallback = parseShavitReplay(buf, { timestampFallback: 1700000000 });
+  assert.equal(withFallback.header.timestamp, 1700000000, 'timestamp 缺失时用调用方兜底');
+  assert.equal(withFallback.header.version, 4);
+});
+
+test('viewer shavit: V2 合成回放映射与帧区截断', () => {
+  const { parseShavitReplay } = shavitMod;
+  const buf = s12ShavitV2([
+    { x: 10, y: 20, z: 30, pitch: 10, yaw: 0, buttons: 7 },
+    { x: 40, y: 50, z: 60, pitch: -5, yaw: 90, buttons: 8 },
+  ]);
+  assert.equal(buf.length, 27 + 48, '27 B 头行（2 位帧数）+ 2 × 24 B 帧');
+  const parsed = parseShavitReplay(buf);
+  assert.equal(parsed.header.format, 'v2');
+  assert.equal(parsed.header.version, 0);
+  assert.equal(parsed.header.map, '');
+  assert.equal(parsed.header.preFrames, 0);
+  assert.equal(parsed.header.frameCount, 2);
+  assert.equal(parsed.header.totalFrames, 2);
+  assert.equal(parsed.header.time, null);
+  assert.equal(parsed.header.steamId, null);
+  assert.equal(parsed.header.steamIdDisplay, null);
+  assert.equal(parsed.header.tickrate, 128);
+  assert.deepEqual(parsed.header.zoneOffset, [0, 0]);
+  assert.equal(parsed.header.stage, 0);
+  assert.equal(parsed.header.offsetsLength, 0);
+  assert.equal(parsed.count, 2);
+  assert.equal(parsed.hasFlags, false);
+  assert.deepEqual(Array.from(parsed.flags), [0, 0]);
+  assert.deepEqual(Array.from(parsed.buttons), [7, 8]);
+  assert.deepEqual(Array.from(parsed.pos), [20, 30, 10, 50, 60, 40]);
+  assert.deepEqual(Array.from(parsed.ang), [180, -10, 0, 270, 5, 0]);
+  assert.equal(parsed.t[0], 0);
+  assert.equal(parsed.t[1], 1 / 128);
+  assert.ok(parsed.warnings.some((w) => w.includes('V2 格式头部没有 tickrate')), parsed.warnings.join(' | '));
+  assert.deepEqual(Array.from(parsed.vel), [3840, 3840, 3840, 3840, 3840, 3840]);
+  assert.throws(() => parseShavitReplay(buf.slice(0, buf.length - 1)), /文件被截断/);
+});
+
+test('viewer shavit: 头行/版本/帧数/tickrate 非法输入被拒绝', () => {
+  const { parseShavitReplay } = shavitMod;
+  assert.throws(() => parseShavitReplay(s12U8('12:{SHAVITREPLAYFORMAT}{FINAL}')), /前 64 字节内没有换行符/);
+  assert.throws(() => parseShavitReplay(s12U8('12 {SHAVITREPLAYFORMAT}{FINAL}\n')), /缺少「<数字>:」前缀/);
+  assert.throws(() => parseShavitReplay(s12U8('abc:{SHAVITREPLAYFORMAT}{FINAL}\n')), /不是非负整数/);
+  assert.throws(() => parseShavitReplay(s12U8('-1:{SHAVITREPLAYFORMAT}{FINAL}\n')), /不是非负整数/);
+  assert.throws(() => parseShavitReplay(s12U8('12:{SHAVITREPLAYFORMAT}{OLD}\n')), /不支持的 Shavit 回放格式/);
+  assert.throws(() => parseShavitReplay(s12U8('not a replay at all')), /缺少 \{SHAVITREPLAYFORMAT\} 魔数/);
+  assert.throws(
+    () => parseShavitReplay(s12U8('13:{SHAVITREPLAYFORMAT}{FINAL}\n')),
+    /高于 viewer 支持的最高版本 12/,
+  );
+  assert.throws(
+    () => parseShavitReplay(s12ShavitFinal({ version: 12, frameCount: 0, frames: [] })),
+    /无有效 run 帧/,
+  );
+  const oneFrame = [{ x: 1, y: 2, z: 3, pitch: 0, yaw: 0, buttons: 0, flags: 0 }];
+  assert.throws(
+    () => parseShavitReplay(s12ShavitFinal({ version: 12, tickrate: NaN, frames: oneFrame })),
+    /tickrate 无效/,
+  );
+  const ok = s12ShavitFinal({ version: 12, frames: oneFrame });
+  assert.throws(() => parseShavitReplay(ok.slice(0, ok.length - 4)), /文件被截断/);
+});
+
+test('viewer shavit: NaN 帧沿用上一帧、末尾多余字节与 offsets 区跳过', () => {
+  const { parseShavitReplay } = shavitMod;
+  const nanish = parseShavitReplay(
+    s12ShavitFinal({
+      frames: [
+        { x: 1, y: 2, z: 3, pitch: 10, yaw: 90, buttons: 0, flags: 0 },
+        { x: NaN, y: 200, z: 300, pitch: NaN, yaw: 90, buttons: 0, flags: 0 },
+      ],
+    }),
+  );
+  assert.deepEqual(Array.from(nanish.pos), [2, 3, 1, 2, 3, 1], '非有限位置沿用上一帧');
+  assert.deepEqual(Array.from(nanish.ang), [270, -10, 0, 270, -10, 0], '非有限视角沿用上一帧');
+  assert.ok(nanish.warnings.some((w) => w.includes('1 帧位置数值无效')), nanish.warnings.join(' | '));
+  assert.ok(nanish.warnings.some((w) => w.includes('1 帧视角数值无效')), nanish.warnings.join(' | '));
+
+  const extra = s12Concat([
+    s12ShavitFinal({ frames: [{ x: 1, y: 2, z: 3, pitch: 0, yaw: 0, buttons: 0, flags: 0 }] }),
+    s12U8('!!'),
+  ]);
+  const extraParsed = parseShavitReplay(extra);
+  assert.equal(extraParsed.count, 1);
+  assert.ok(
+    extraParsed.warnings.some((w) => w.includes('文件末尾多出 2 字节')),
+    extraParsed.warnings.join(' | '),
+  );
+
+  const withOffsets = parseShavitReplay(
+    s12ShavitFinal({
+      offsetsLength: 2,
+      offsetsBytesLength: 12,
+      frames: [{ x: 1, y: 2, z: 3, pitch: 10, yaw: 90, buttons: 0, flags: 0 }],
+    }),
+  );
+  assert.equal(withOffsets.header.offsetsLength, 2);
+  assert.equal(withOffsets.frameStart, 79 + 12, 'offsets 区按 (len-1)*12 整段跳过');
+  assert.deepEqual(Array.from(withOffsets.pos), [2, 3, 1]);
+  assert.deepEqual(withOffsets.warnings, []);
+});
