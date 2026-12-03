@@ -169,6 +169,18 @@ export class RendererMain {
   /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
   private cameraCurAtMs = 0;
   /**
+   * 相机位姿槽位池（3 个预分配对象）：`applyCamera` 每个物理步轮转复写，避免 64tick 下
+   * 每步新建 `CameraState`。任一时刻最多只有 `cameraCur` / `cameraPrev` 两个槽位被引用，
+   * 第三槽可安全复用（`cameraPrev2` 的旧值在 `applyCamera` 里会被先重算）。
+   */
+  private readonly cameraSlots: CameraState[] = [
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+  ];
+  /** 上次写入相机的位姿（角度为弧度）：位姿未变时跳过重复 `position.set` / `rotation.set`。 */
+  private readonly lastCamPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, pitch: NaN };
+  /**
    * 视觉视角（度）：由 `stepVisual()` 在每个计算步消费 `viewDx/viewDy` 后累加，
    * 与输入事件回调、64tick 物理都解耦；`updateCamera` 直接用它摆相机，
    * 不等物理 tick（否则视角落后约 15.6ms）。
@@ -273,7 +285,9 @@ export class RendererMain {
           if (this.holdPoint) {
             const h = this.holdPoint;
             this.predPhys?.set_state(h.x, h.y, h.z, h.yaw, h.pitch, 0, 0, 0, h.onGround);
+            return true;
           }
+          return false;
         },
         onPhysEvent: (event) => {
           const ev = event as { kind?: string } | null;
@@ -283,13 +297,12 @@ export class RendererMain {
         },
         applyCamera: (st) => {
           if (!this.camera) return;
-          const next: CameraState = {
-            x: st.posX,
-            y: st.posY + st.eyeHeight,
-            z: st.posZ,
-            yaw: st.yaw,
-            pitch: st.pitch,
-          };
+          const next = this.takeCameraSlot();
+          next.x = st.posX;
+          next.y = st.posY + st.eyeHeight;
+          next.z = st.posZ;
+          next.yaw = st.yaw;
+          next.pitch = st.pitch;
           const now = performance.now();
           const prev = this.cameraCur;
           const snapped = !prev || this.shouldSnapCamera(prev, next, now);
@@ -1090,6 +1103,20 @@ export class RendererMain {
   /** 绑定后的 rAF 回调（`start` 与 `tick` 都把它交给 rAF，避免每次 bind 产生新函数）。 */
   private readonly boundTick = this.tick.bind(this);
 
+  /**
+   * 取一个当前未被 `cameraCur` / `cameraPrev` 引用的位姿槽位（原地复写，零分配）。
+   * 3 槽里最多 2 个被引用，必有可用槽；若引用关系异常则回落到 0 号槽（行为与新建对象一致）。
+   */
+  private takeCameraSlot(): CameraState {
+    const cur = this.cameraCur;
+    const prev = this.cameraPrev;
+    for (let i = 0; i < this.cameraSlots.length; i++) {
+      const slot = this.cameraSlots[i];
+      if (slot !== cur && slot !== prev) return slot;
+    }
+    return this.cameraSlots[0];
+  }
+
   /** 传送/重生/读点后立即将相机贴齐物理最新状态，不从旧位置插值飞过去。 */
   private snapCamera(): void {
     this.viewDx = 0;
@@ -1101,13 +1128,12 @@ export class RendererMain {
         posX: number; posY: number; posZ: number;
         yaw: number; pitch: number; eyeHeight: number;
       };
-      const next: CameraState = {
-        x: st.posX,
-        y: st.posY + st.eyeHeight,
-        z: st.posZ,
-        yaw: st.yaw,
-        pitch: st.pitch,
-      };
+      const next = this.takeCameraSlot();
+      next.x = st.posX;
+      next.y = st.posY + st.eyeHeight;
+      next.z = st.posZ;
+      next.yaw = st.yaw;
+      next.pitch = st.pitch;
       this.cameraPrev2 = next;
       this.cameraPrev = next;
       this.cameraCur = next;
@@ -1142,7 +1168,9 @@ export class RendererMain {
     const prev = this.cameraPrev;
     const yaw = this.viewInitialized ? this.viewYaw : cur.yaw;
     const pitch = this.viewInitialized ? this.viewPitch : cur.pitch;
-    cam.rotation.set(pitch * DEG2RAD, yaw * DEG2RAD, 0, 'YXZ');
+    let px = cur.x;
+    let py = cur.y;
+    let pz = cur.z;
 
     if (prev && this.simClock?.running) {
       const stepSec = 1 / this.physicsTickHz();
@@ -1151,36 +1179,43 @@ export class RendererMain {
       if (Number.isFinite(rawPhaseSec)) {
         if (rawPhaseSec >= 0) {
           const alpha = Math.min(1, rawPhaseSec / stepSec);
-          if (alpha >= 1) {
-            cam.position.set(cur.x, cur.y, cur.z);
-          } else {
-            cam.position.set(
-              prev.x + (cur.x - prev.x) * alpha,
-              prev.y + (cur.y - prev.y) * alpha,
-              prev.z + (cur.z - prev.z) * alpha,
-            );
+          if (alpha < 1) {
+            px = prev.x + (cur.x - prev.x) * alpha;
+            py = prev.y + (cur.y - prev.y) * alpha;
+            pz = prev.z + (cur.z - prev.z) * alpha;
           }
-          this.syncPoseToSab();
-          return;
+        } else {
+          const prev2 = this.cameraPrev2;
+          if (prev2) {
+            const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
+            px = prev2.x + (prev.x - prev2.x) * alpha;
+            py = prev2.y + (prev.y - prev2.y) * alpha;
+            pz = prev2.z + (prev.z - prev2.z) * alpha;
+          } else {
+            px = prev.x;
+            py = prev.y;
+            pz = prev.z;
+          }
         }
-        const prev2 = this.cameraPrev2;
-        if (prev2) {
-          const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
-          cam.position.set(
-            prev2.x + (prev.x - prev2.x) * alpha,
-            prev2.y + (prev.y - prev2.y) * alpha,
-            prev2.z + (prev.z - prev2.z) * alpha,
-          );
-          this.syncPoseToSab();
-          return;
-        }
-        cam.position.set(prev.x, prev.y, prev.z);
-        this.syncPoseToSab();
-        return;
       }
     }
-    cam.position.set(cur.x, cur.y, cur.z);
-    this.syncPoseToSab();
+
+    // worker 模式 1000Hz 下位姿常与上一次相同：跳过重复的 position/rotation 写入与四元数重算。
+    const yawRad = yaw * DEG2RAD;
+    const pitchRad = pitch * DEG2RAD;
+    const last = this.lastCamPose;
+    if (last.x !== px || last.y !== py || last.z !== pz || last.yaw !== yawRad || last.pitch !== pitchRad) {
+      cam.position.set(px, py, pz);
+      cam.rotation.set(pitchRad, yawRad, 0, 'YXZ');
+      last.x = px;
+      last.y = py;
+      last.z = pz;
+      last.yaw = yawRad;
+      last.pitch = pitchRad;
+    }
+    // worker 模式的位姿由 rAF `tick()` 的 `{ type: 'render' }` 消息精确投递，SAB 位姿在该模式下
+    // 冗余；生命周期调用（start/stop/setHidden/buildPredictionWorld 等）仍各自同步，见调用点。
+    if (this.renderMode !== 'worker') this.syncPoseToSab();
   }
 
   /**

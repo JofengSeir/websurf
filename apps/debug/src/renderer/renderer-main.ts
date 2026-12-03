@@ -283,6 +283,18 @@ export class RendererMain {
   /** `currPhysState` 对应的墙钟毫秒（插值分母/停摆判断使用）。 */
   private currPhysStateAtMs = 0;
   /**
+   * 相机位姿槽位池（3 个预分配对象）：`applyCamera` 每个物理步轮转复写，避免 64Hz
+   * 每步新建 `CameraState`。任一时刻最多只有 `currPhysState` / `prevPhysState` 两个槽位
+   * 被引用，第三槽可安全复用（`prev2PhysState` 的旧值在 `applyCamera` 里会被先重算）。
+   */
+  private readonly cameraSlots: CameraState[] = [
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+  ];
+  /** 上次写入相机控制器的位姿（角度为弧度）：位姿未变时跳过重复同步与 `needsRender`。 */
+  private readonly lastCamPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, pitch: NaN };
+  /**
    * 视觉视角（度）：由 `stepVisual()` 在每个计算步消费 `viewDx/viewDy` 后累加，
    * 与输入事件回调、64tick 物理都解耦；`updateCamera` 直接用它摆相机。
    * 物理 tick 的 `applyCamera` 只在首次初始化/位姿突变/定身时从 state 对齐角度。
@@ -487,6 +499,9 @@ export class RendererMain {
         },
         afterTick: (now, _dt) => {
           this.diagVelocity('tick', now);
+          // afterTick 只做只读诊断采样、从不改写 predPhys：返回 false 让共享呈现循环
+          // 复用本步 `phys.tick()` 已取到的状态，跳过重复 `phys.state()`（P6）。
+          return false;
         },
         onPhysEvent: (event) => {
           const ev = event as RenderPhysEvent;
@@ -524,7 +539,12 @@ export class RendererMain {
             this.wasPoseHeld = true;
             const yawDeg = hold.yawRad * (180 / Math.PI);
             const pitchDeg = hold.pitchRad * (180 / Math.PI);
-            const held: CameraState = { x: hold.x, y: hold.y, z: hold.z, yaw: yawDeg, pitch: pitchDeg };
+            const held = this.takeCameraSlot();
+            held.x = hold.x;
+            held.y = hold.y;
+            held.z = hold.z;
+            held.yaw = yawDeg;
+            held.pitch = pitchDeg;
             this.prev2PhysState = held;
             this.prevPhysState = held;
             this.currPhysState = held;
@@ -542,13 +562,12 @@ export class RendererMain {
             this.prevPhysState = null;
             this.currPhysState = null;
           }
-          const next: CameraState = {
-            x: st.posX,
-            y: st.posY + st.eyeHeight,
-            z: st.posZ,
-            yaw: st.yaw,
-            pitch: st.pitch,
-          };
+          const next = this.takeCameraSlot();
+          next.x = st.posX;
+          next.y = st.posY + st.eyeHeight;
+          next.z = st.posZ;
+          next.yaw = st.yaw;
+          next.pitch = st.pitch;
           const prev = this.currPhysState;
           const snapped = !prev || !this.viewInitialized || this.shouldSnapCamera(prev, next, now);
           this.prev2PhysState = snapped ? next : (this.prevPhysState ?? prev);
@@ -593,6 +612,20 @@ export class RendererMain {
     return this.physicsTickRate;
   }
 
+  /**
+   * 取一个当前未被 `currPhysState` / `prevPhysState` 引用的位姿槽位（原地复写，零分配）。
+   * 3 槽里最多 2 个被引用，必有可用槽；若引用关系异常则回落到 0 号槽（行为与新建对象一致）。
+   */
+  private takeCameraSlot(): CameraState {
+    const cur = this.currPhysState;
+    const prev = this.prevPhysState;
+    for (let i = 0; i < this.cameraSlots.length; i++) {
+      const slot = this.cameraSlots[i];
+      if (slot !== cur && slot !== prev) return slot;
+    }
+    return this.cameraSlots[0];
+  }
+
   /** 传送/重生/读点后立即将相机贴齐物理最新状态，消除任何跨图插值或暂停延迟。 */
   private snapCamera(): void {
     this.viewDx = 0;
@@ -604,13 +637,12 @@ export class RendererMain {
         posX: number; posY: number; posZ: number;
         yaw: number; pitch: number; eyeHeight: number;
       };
-      const next: CameraState = {
-        x: st.posX,
-        y: st.posY + st.eyeHeight,
-        z: st.posZ,
-        yaw: st.yaw,
-        pitch: st.pitch,
-      };
+      const next = this.takeCameraSlot();
+      next.x = st.posX;
+      next.y = st.posY + st.eyeHeight;
+      next.z = st.posZ;
+      next.yaw = st.yaw;
+      next.pitch = st.pitch;
       this.prev2PhysState = next;
       this.prevPhysState = next;
       this.currPhysState = next;
@@ -663,6 +695,11 @@ export class RendererMain {
       cc.setYawPitch(hold.yawRad, hold.pitchRad, false);
       cc.update();
       cc.setPosition(hold.x, hold.y, hold.z);
+      this.lastCamPose.x = hold.x;
+      this.lastCamPose.y = hold.y;
+      this.lastCamPose.z = hold.z;
+      this.lastCamPose.yaw = hold.yawRad;
+      this.lastCamPose.pitch = hold.pitchRad;
       this.needsRender = true;
       return;
     }
@@ -679,8 +716,9 @@ export class RendererMain {
     const prev = this.prevPhysState;
     const yaw = this.viewInitialized ? this.viewYaw : cur.yaw;
     const pitch = this.viewInitialized ? this.viewPitch : cur.pitch;
-    cc.setYawPitch(yaw * DEG2RAD, pitch * DEG2RAD, false);
-    cc.update();
+    let px = cur.x;
+    let py = cur.y;
+    let pz = cur.z;
     if (prev && this.simClock?.running) {
       const stepSec = 1 / this.physicsTickHz();
       const clockRemSec = this.simClock.pendingMs / 1000;
@@ -688,35 +726,39 @@ export class RendererMain {
       if (Number.isFinite(rawPhaseSec)) {
         if (rawPhaseSec >= 0) {
           const alpha = Math.min(1, rawPhaseSec / stepSec);
-          if (alpha >= 1) {
-            cc.setPosition(cur.x, cur.y, cur.z);
-          } else {
-            cc.setPosition(
-              prev.x + (cur.x - prev.x) * alpha,
-              prev.y + (cur.y - prev.y) * alpha,
-              prev.z + (cur.z - prev.z) * alpha,
-            );
+          if (alpha < 1) {
+            px = prev.x + (cur.x - prev.x) * alpha;
+            py = prev.y + (cur.y - prev.y) * alpha;
+            pz = prev.z + (cur.z - prev.z) * alpha;
           }
-          this.needsRender = true;
-          return;
+        } else {
+          const prev2 = this.prev2PhysState;
+          if (prev2) {
+            const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
+            px = prev2.x + (prev.x - prev2.x) * alpha;
+            py = prev2.y + (prev.y - prev2.y) * alpha;
+            pz = prev2.z + (prev.z - prev2.z) * alpha;
+          } else {
+            px = prev.x;
+            py = prev.y;
+            pz = prev.z;
+          }
         }
-        const prev2 = this.prev2PhysState;
-        if (prev2) {
-          const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
-          cc.setPosition(
-            prev2.x + (prev.x - prev2.x) * alpha,
-            prev2.y + (prev.y - prev2.y) * alpha,
-            prev2.z + (prev.z - prev2.z) * alpha,
-          );
-          this.needsRender = true;
-          return;
-        }
-        cc.setPosition(prev.x, prev.y, prev.z);
-        this.needsRender = true;
-        return;
       }
     }
-    cc.setPosition(cur.x, cur.y, cur.z);
+    // 1000Hz 计算步里位姿常与上一次相同：跳过重复的 yaw/pitch/position 同步与 needsRender 置位。
+    const yawRad = yaw * DEG2RAD;
+    const pitchRad = pitch * DEG2RAD;
+    const last = this.lastCamPose;
+    if (last.x === px && last.y === py && last.z === pz && last.yaw === yawRad && last.pitch === pitchRad) return;
+    cc.setYawPitch(yawRad, pitchRad, false);
+    cc.update();
+    cc.setPosition(px, py, pz);
+    last.x = px;
+    last.y = py;
+    last.z = pz;
+    last.yaw = yawRad;
+    last.pitch = pitchRad;
     this.needsRender = true;
   }
 
@@ -1985,6 +2027,8 @@ export class RendererMain {
       | { posX: number; posY: number; posZ: number; yaw: number; pitch: number; eyeHeight: number }
       | undefined;
     if (!st || !this.cameraController) return;
+    // 事件级路径（回放写回）不复用槽位池：`prev2PhysState` 可能仍指向池内对象，
+    // 原地复写会改写插值历史；此路径每次人工触发一次，分配开销无关紧要。
     const next: CameraState = {
       x: st.posX,
       y: st.posY + st.eyeHeight,
