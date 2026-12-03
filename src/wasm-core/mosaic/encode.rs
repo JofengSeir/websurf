@@ -244,3 +244,166 @@ fn img_to_code_rgba(img: &image::RgbaImage, name: &str) -> String {
     // 尾换行是格式的一部分（不是排版）：mtz 侧的 render_bytecode 同样以换行收尾
     format!("#mosaic v4\n{line}\n")
 }
+
+#[cfg(test)]
+mod tests {
+    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的编码侧测试（只调用公开纯函数，
+    //! 不改生产实现）。
+    use super::*;
+    use image::{DynamicImage, ImageFormat as PngFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    /// 按 (x, y) 生成 RGBA 图。
+    fn rgba_image(width: u32, height: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> RgbaImage {
+        let mut img = RgbaImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                img.put_pixel(x, y, Rgba(f(x, y)));
+            }
+        }
+        img
+    }
+
+    /// 把合成图编码成 PNG 字节（测试内不落盘）。
+    fn png_bytes(img: &RgbaImage) -> Vec<u8> {
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut Cursor::new(&mut out), PngFormat::Png)
+            .expect("合成 PNG 编码应成功");
+        out
+    }
+
+    /// 从字节码文本里取 B[ 条目的 宽x高。
+    fn dims_of(code: &str) -> (u32, u32) {
+        let line = code.lines().find(|l| l.starts_with("B[")).expect("应含 B[ 行");
+        let rest = line.strip_prefix("B[").expect("B[ 前缀");
+        let size = rest.rsplit_once(':').expect("B 应含 名字:尺寸").1;
+        let size = size.split(']').next().expect("尺寸段");
+        let (w, h) = size.split_once('x').expect("尺寸应为 WxH");
+        (w.parse().expect("宽"), h.parse().expect("高"))
+    }
+
+    /// 字节码 → PNG 字节 → RGBA 图（复用真实解码路径）。
+    fn decode_png(code: &str, scale: u32) -> RgbaImage {
+        let png = crate::mosaic::decode::code_to_img(code, scale).expect("字节码应可还原");
+        image::load_from_memory(&png).expect("还原的 PNG 应可解析").to_rgba8()
+    }
+
+    /// 同一张图走 img_to_code（先编码 PNG）与走 img_to_code_dyn（已解码图）必须逐字节一致；
+    /// 覆盖单色、4 色、8 色、100x50 非正方形与全透明五种输入。
+    #[test]
+    fn img_to_code_and_dyn_are_byte_identical() {
+        let cases: Vec<(&str, RgbaImage)> = vec![
+            ("solid", rgba_image(8, 8, |_, _| [10, 20, 30, 255])),
+            (
+                "four_color",
+                rgba_image(4, 4, |x, y| match (x / 2, y / 2) {
+                    (0, 0) => [255, 0, 0, 255],
+                    (0, _) => [0, 255, 0, 255],
+                    (_, 0) => [0, 0, 255, 255],
+                    _ => [255, 255, 0, 255],
+                }),
+            ),
+            (
+                "eight_color",
+                rgba_image(8, 8, |x, _| {
+                    [(x * 32) as u8, (255 - x * 32) as u8, (x * 16) as u8, 255]
+                }),
+            ),
+            (
+                "non_square",
+                rgba_image(100, 50, |x, y| {
+                    [((x * 5) % 256) as u8, ((y * 5) % 256) as u8, 128, 255]
+                }),
+            ),
+            (
+                "fully_transparent",
+                rgba_image(12, 7, |x, y| {
+                    [200, 100, 50, if (x + y) % 2 == 0 { 0 } else { 10 }]
+                }),
+            ),
+        ];
+        for (name, img) in cases {
+            let png = png_bytes(&img);
+            let decoded = image::load_from_memory(&png).expect("合成 PNG 应可解析");
+            let from_png = img_to_code(&png, "textures/case").expect("PNG 应可编码");
+            let from_dyn = img_to_code_dyn(&decoded, "textures/case");
+            assert_eq!(from_png, from_dyn, "case={name} 两条入口必须逐字节一致");
+            assert!(from_png.starts_with("#mosaic v4\n"), "case={name} 缺版本行");
+            assert!(from_png.ends_with('\n'), "case={name} 尾换行是格式的一部分");
+            assert!(from_png.contains("B[textures/case:"), "case={name}");
+        }
+    }
+
+    /// 编码 → 解码往返：网格尺寸、PNG 取幂后的尺寸与调色板保真（单色 / 4 色 / 非正方形）。
+    #[test]
+    fn encode_decode_roundtrip_sizes_and_palette() {
+        // 单色 4x4：网格 4x4；scale=8 → 长边 32，全部像素回到原色
+        let solid = rgba_image(4, 4, |_, _| [255, 0, 0, 255]);
+        let code = img_to_code(&png_bytes(&solid), "solid").expect("单色图应可编码");
+        assert_eq!(dims_of(&code), (4, 4));
+        let decoded = decode_png(&code, 8);
+        assert_eq!(decoded.dimensions(), (32, 32));
+        for p in decoded.pixels() {
+            assert_eq!(p.0, [255, 0, 0, 255]);
+        }
+
+        // 4 色 2x2：网格 2x2；scale=1 → 2x2，解码图逐像素回到原 4 色（最近色重映射无偏差）
+        let quad = rgba_image(2, 2, |x, y| match (x, y) {
+            (0, 0) => [255, 0, 0, 255],
+            (1, 0) => [0, 255, 0, 255],
+            (0, 1) => [0, 0, 255, 255],
+            _ => [255, 255, 0, 255],
+        });
+        let code = img_to_code(&png_bytes(&quad), "quad").expect("4 色图应可编码");
+        assert_eq!(dims_of(&code), (2, 2));
+        let decoded = decode_png(&code, 1);
+        assert_eq!(decoded.dimensions(), (2, 2));
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            assert_eq!(decoded.get_pixel(x, y).0, quad.get_pixel(x, y).0);
+        }
+
+        // 100x50 非正方形：长边缩到 50 → 网格 50x25；scale=2 → 长边 128、短边 64（各自向上取 2 的幂）
+        let wide = rgba_image(100, 50, |x, y| [(x * 2) as u8, (y * 5) as u8, 64, 255]);
+        let code = img_to_code(&png_bytes(&wide), "wide").expect("非正方形图应可编码");
+        assert_eq!(dims_of(&code), (50, 25));
+        let decoded = decode_png(&code, 2);
+        assert_eq!(decoded.dimensions(), (128, 64));
+    }
+
+    /// 半透明与全透明输入：T[ 只在全局不透明度 < 250 时写出；全透明图退化为单色黑，
+    /// 透明掩码每格都是 1（不可见）故仍写出 A[，单色调色板不写 R[；解码侧把 T[200] 还原到所有
+    /// 不透明格的 alpha。
+    #[test]
+    fn encode_writes_opacity_and_transparency_mask_conditionally() {
+        let translucent = rgba_image(4, 4, |_, _| [50, 60, 70, 200]);
+        let code = img_to_code(&png_bytes(&translucent), "t").expect("半透明图应可编码");
+        assert!(code.contains("T[200]"), "格 alpha 均值 200 应写出 T[200]：{code}");
+        assert!(!code.contains("A["), "全可见时不应写透明掩码：{code}");
+        let decoded = decode_png(&code, 1);
+        for p in decoded.pixels() {
+            assert_eq!(p.0, [50, 60, 70, 200]);
+        }
+
+        // 全透明：所有格 vis=false → 单色黑调色板、无 A[ / R[ 字段；缺 T[ 时解码按 255
+        let clear = rgba_image(6, 6, |_, _| [1, 2, 3, 0]);
+        let code = img_to_code(&png_bytes(&clear), "clear").expect("全透明图应可编码");
+        assert!(code.contains("C[000000]"), "全透明应退化为单色黑：{code}");
+        assert!(code.contains("A["), "每格都不可见 → 掩码非 0，必须写出：{code}");
+        assert!(!code.contains("R["), "单色调色板不写索引：{code}");
+        let decoded = decode_png(&code, 1);
+        assert_eq!(decoded.dimensions(), (8, 8));
+        for p in decoded.pixels() {
+            assert_eq!(p.0, [0, 0, 0, 0], "透明掩码命中 → alpha 归 0");
+        }
+    }
+
+    /// 非图片字节必须返回 Err（错误串以「打开图片失败」开头），不得 panic。
+    #[test]
+    fn img_to_code_rejects_non_png_bytes() {
+        let err = img_to_code(b"not a png", "bad").expect_err("非图片字节应报错");
+        assert!(err.starts_with("打开图片失败"), "实际错误：{err}");
+        assert!(img_to_code(&[], "empty").is_err(), "空字节应报错");
+    }
+}
+

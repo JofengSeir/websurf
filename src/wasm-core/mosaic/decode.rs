@@ -184,3 +184,165 @@ pub fn code_to_img(code: &str, scale: u32) -> Result<Vec<u8>, String> {
     let _ = name;
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的解码侧测试（含畸形字节码的
+    //! 防 panic 校验，不改生产实现）。
+    use super::*;
+    use image::{DynamicImage, ImageFormat as PngFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    /// 按 (x, y) 生成 RGBA 图。
+    fn rgba_image(width: u32, height: u32, f: impl Fn(u32, u32) -> [u8; 4]) -> RgbaImage {
+        let mut img = RgbaImage::new(width, height);
+        for y in 0..height {
+            for x in 0..width {
+                img.put_pixel(x, y, Rgba(f(x, y)));
+            }
+        }
+        img
+    }
+
+    /// 把合成图编码成 PNG 字节（测试内不落盘）。
+    fn png_bytes(img: &RgbaImage) -> Vec<u8> {
+        let mut out = Vec::new();
+        DynamicImage::ImageRgba8(img.clone())
+            .write_to(&mut Cursor::new(&mut out), PngFormat::Png)
+            .expect("合成 PNG 编码应成功");
+        out
+    }
+
+    /// 字节码 → PNG 字节 → RGBA 图。
+    fn decode_png(code: &str, scale: u32) -> RgbaImage {
+        let png = code_to_img(code, scale).expect("字节码应可还原");
+        image::load_from_memory(&png).expect("还原的 PNG 应可解析").to_rgba8()
+    }
+
+    /// base64url 解码：空串 → 空字节；6+6 bit 取高 8 位；字母表外字符返回 None。
+    #[test]
+    fn unb64_decodes_known_groups_and_rejects_alien_chars() {
+        assert_eq!(unb64(""), Some(Vec::new()));
+        assert_eq!(unb64("AA"), Some(vec![0]));
+        // '_' = 63、'w' = 48：12 bit 中取高 8 位 = 0xFF，余 4 bit 丢弃
+        assert_eq!(unb64("_w"), Some(vec![0xFF]));
+        // 4 字符 = 24 bit = 恰好 3 字节
+        assert_eq!(unb64("AwgR"), Some(vec![0x03, 0x08, 0x11]));
+        assert_eq!(unb64("!!!"), None);
+        assert_eq!(unb64("AB=C"), None, "标准 base64 的 = 不在字母表内");
+    }
+
+    /// 6 位十六进制解析：先 trim；长度不为 6 或含非 16 进制字符 → None。
+    #[test]
+    fn parse_hex_trims_and_validates() {
+        assert_eq!(parse_hex(" FF0000 "), Some([255, 0, 0]));
+        assert_eq!(parse_hex("00ff00"), Some([0, 255, 0]));
+        assert_eq!(parse_hex("FF00"), None);
+        assert_eq!(parse_hex("GG0000"), None);
+        assert_eq!(parse_hex("FF000"), None);
+    }
+
+    /// 用编码侧产出的字节码往返：2 色棋盘 4x4 → scale=1 解码为 4x4，且逐像素配色一致。
+    #[test]
+    fn code_to_img_roundtrips_encode_output() {
+        let img = rgba_image(4, 4, |x, y| {
+            if (x + y) % 2 == 0 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        let code = crate::mosaic::encode::img_to_code(&png_bytes(&img), "checker")
+            .expect("棋盘图应可编码");
+        let decoded = decode_png(&code, 1);
+        assert_eq!(decoded.dimensions(), (4, 4));
+        for y in 0..4 {
+            for x in 0..4 {
+                assert_eq!(decoded.get_pixel(x, y).0, img.get_pixel(x, y).0);
+            }
+        }
+    }
+
+    /// scale = 0 按默认 8 处理：与显式 scale = 8 产出逐字节一致的 PNG。
+    #[test]
+    fn scale_zero_means_default_eight() {
+        let img = rgba_image(2, 2, |_, _| [1, 2, 3, 255]);
+        let code = crate::mosaic::encode::img_to_code(&png_bytes(&img), "d")
+            .expect("合成图应可编码");
+        let zero = code_to_img(&code, 0).expect("scale=0 应取默认 8");
+        let eight = code_to_img(&code, 8).expect("scale=8");
+        assert_eq!(zero, eight);
+        let dims = image::load_from_memory(&zero)
+            .expect("还原的 PNG 应可解析")
+            .to_rgba8()
+            .dimensions();
+        assert_eq!(dims, (16, 16));
+    }
+
+    /// 畸形 / 截断的 #mosaic 字节码一律返回 Err，不得 panic。
+    #[test]
+    fn rejects_malformed_bytecodes_without_panic() {
+        let cases: &[(&str, &str)] = &[
+            ("", "空文本"),
+            ("hello", "无 B[ 行"),
+            ("#mosaic v4\n", "只有版本行"),
+            ("B[name]", "B 缺 WxH"),
+            ("B[name:4]", "尺寸缺 x"),
+            ("B[name:ax4]C[FFFFFF]", "宽非数字"),
+            ("B[name:4xb]C[FFFFFF]", "高非数字"),
+            ("B[name:2x2]", "缺调色板"),
+            ("B[name:2x2]C[]", "调色板为空"),
+            ("B[name:2x2]C[XYZ]", "颜色非 16 进制"),
+            ("B[name:2x2]C[000000]T[ff]", "T 非十进制"),
+            ("B[name:2x2]C[000000]A[!!]", "A 非 base64url"),
+            ("B[name:2x2]C[000000]R[!!]", "R 非 base64url"),
+            ("B[name:2x2]C[000000,FFFFFF]R[AAA]", "R 字节数不符"),
+            ("B[name:2x2]C[000000,FFFFFF]A[AAA]", "A 字节数不符"),
+            ("B[name:0x2]C[FFFFFF]", "宽为 0"),
+            ("B[name:2x0]C[FFFFFF]", "高为 0"),
+            ("B[name:400x300]C[FFFFFF]", "网格超 100000 上限"),
+            (
+                "B[name:2x2]C[000000,000001,000002,000003,000004,000005,000006,000007,000008]",
+                "调色板超过 8 色",
+            ),
+            ("B[name:1x1]C[FFFFFF,000000]R[wA]", "调色板索引越界"),
+            ("B[name:1x1]C[000000,FFFFFF]R[g]", "R 含字母表外字符"),
+        ];
+        for (code, why) in cases {
+            assert!(code_to_img(code, 1).is_err(), "应拒绝：{why}（{code:?}）");
+        }
+
+        // 合法字节码删掉末尾 6 个字符（索引尾部 + 收尾括号）也必须 Err 而不是 panic
+        let img = rgba_image(10, 10, |x, y| {
+            if (x + y) % 2 == 0 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        });
+        let code = crate::mosaic::encode::img_to_code(&png_bytes(&img), "t")
+            .expect("合成图应可编码");
+        let cut = &code[..code.len() - 6];
+        assert!(code_to_img(cut, 1).is_err(), "截断字节码应报错");
+    }
+
+    /// 字段顺序不影响解析（逐段扫描），未知字段被忽略；T[ 还原为所有不透明格的 alpha。
+    #[test]
+    fn accepts_reordered_fields_and_ignores_unknown() {
+        let code = "B[u:2x1]C[FF0000,00FF00]R[AA]T[200]";
+        let decoded = decode_png(code, 1);
+        assert_eq!(decoded.dimensions(), (2, 2), "短边同样向上取 2 的幂（下限 2）");
+        assert_eq!(decoded.pixels().count(), 4);
+        for p in decoded.pixels() {
+            assert_eq!(p.0, [255, 0, 0, 200]);
+        }
+
+        let code = "B[u:1x1]Z[9]C[00FF00]";
+        let decoded = decode_png(code, 1);
+        assert_eq!(decoded.dimensions(), (2, 2), "1x1 网格在 scale=1 下长边取 2");
+        for p in decoded.pixels() {
+            assert_eq!(p.0, [0, 255, 0, 255], "缺 T[ 时 alpha 按 255");
+        }
+    }
+}
+

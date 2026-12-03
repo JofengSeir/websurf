@@ -325,3 +325,204 @@ impl ImageFormat {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的图像数据层测试（帧定位与逐格式
+    //! 解码，只读生产接口）。
+    use super::{convert_bgr, convert_bgra, ImageFormat, VTFImage};
+    use crate::texture_utils::vtf::{ResourceList, VTFHeader};
+    use crate::texture_utils::Error;
+    use image::DynamicImage;
+
+    /// 构造一份最小头：frames = 1、mipmap_count = 1、depth = 1，偏移计算退化为 0。
+    fn header_with(width: u16, height: u16, format: ImageFormat) -> VTFHeader {
+        VTFHeader {
+            signature: VTFHeader::SIGNATURE,
+            version: [7, 1],
+            header_size: 64,
+            width,
+            height,
+            flags: 0,
+            frames: 1,
+            first_frame: 0,
+            reflectivity: [0.0, 0.0, 0.0],
+            bumpmap_scale: 1.0,
+            highres_image_format: format,
+            mipmap_count: 1,
+            lowres_image_format: ImageFormat::Dxt1,
+            lowres_image_width: 0,
+            lowres_image_height: 0,
+            depth: 1,
+            resources: ResourceList::empty(),
+        }
+    }
+
+    /// 组装一个偏移为 0 的图像视图。
+    fn image_view<'a>(
+        format: ImageFormat,
+        width: u16,
+        height: u16,
+        bytes: &'a [u8],
+    ) -> VTFImage<'a> {
+        VTFImage::new(
+            header_with(width, height, format),
+            format,
+            width,
+            height,
+            bytes,
+            0,
+        )
+    }
+
+    /// DynamicImage → 逐像素 RGBA（Rgb8 图自动补 alpha = 255）。
+    fn rgba_pixels(img: DynamicImage) -> Vec<[u8; 4]> {
+        img.to_rgba8().pixels().map(|p| p.0).collect()
+    }
+
+    /// RGBA8888：原样保留四通道。
+    #[test]
+    fn rgba8888_keeps_channels() {
+        let img = image_view(ImageFormat::Rgba8888, 1, 1, &[1, 2, 3, 4])
+            .decode(0)
+            .expect("RGBA8888 应可解码");
+        assert_eq!(rgba_pixels(img), vec![[1, 2, 3, 4]]);
+    }
+
+    /// BGRA8888：内存序 B,G,R,A → 只交换 B/R，A 原位保留。
+    #[test]
+    fn bgra8888_swaps_red_and_blue_only() {
+        let img = image_view(ImageFormat::Bgra8888, 1, 1, &[10, 20, 30, 40])
+            .decode(0)
+            .expect("BGRA8888 应可解码");
+        assert_eq!(rgba_pixels(img), vec![[30, 20, 10, 40]]);
+    }
+
+    /// RGB888：三通道原样，输出补不透明 alpha。
+    #[test]
+    fn rgb888_keeps_rgb_and_adds_opaque_alpha() {
+        let img = image_view(ImageFormat::Rgb888, 1, 1, &[7, 8, 9])
+            .decode(0)
+            .expect("RGB888 应可解码");
+        assert_eq!(rgba_pixels(img), vec![[7, 8, 9, 255]]);
+    }
+
+    /// BGR888：内存序 B,G,R → 交换 B/R 后按 RGB 解释。
+    #[test]
+    fn bgr888_swaps_red_and_blue() {
+        let img = image_view(ImageFormat::Bgr888, 1, 1, &[3, 2, 1])
+            .decode(0)
+            .expect("BGR888 应可解码");
+        assert_eq!(rgba_pixels(img), vec![[1, 2, 3, 255]]);
+    }
+
+    /// ABGR8888 / ARGB8888：整像素重排到 RGBA。
+    #[test]
+    fn abgr_and_argb_reorder_to_rgba() {
+        // Abgr8888：内存序 A,B,G,R
+        let abgr = image_view(ImageFormat::Abgr8888, 1, 1, &[40, 30, 20, 10])
+            .decode(0)
+            .expect("ABGR8888 应可解码");
+        assert_eq!(rgba_pixels(abgr), vec![[10, 20, 30, 40]]);
+        // Argb8888：内存序 A,R,G,B
+        let argb = image_view(ImageFormat::Argb8888, 1, 1, &[40, 10, 20, 30])
+            .decode(0)
+            .expect("ARGB8888 应可解码");
+        assert_eq!(rgba_pixels(argb), vec![[10, 20, 30, 40]]);
+    }
+
+    /// Ia88 / I8 / Uv88 / Bgra4444：合成 1x1 帧的近似解码结果。
+    #[test]
+    fn synthetic_frames_decode_to_expected_rgba() {
+        assert_eq!(
+            rgba_pixels(image_view(ImageFormat::Ia88, 1, 1, &[100, 200]).decode(0).unwrap()),
+            vec![[100, 100, 100, 200]]
+        );
+        assert_eq!(
+            rgba_pixels(image_view(ImageFormat::I8, 1, 1, &[77]).decode(0).unwrap()),
+            vec![[77, 77, 77, 255]]
+        );
+        assert_eq!(
+            rgba_pixels(image_view(ImageFormat::Uv88, 1, 1, &[10, 20]).decode(0).unwrap()),
+            vec![[10, 20, 128, 255]]
+        );
+        // A4R4G4B4：A=0xF、R=0xF、G=0、B=0 → 小端 u16 = 0xFF00 → 字节 [0x00, 0xFF]
+        assert_eq!(
+            rgba_pixels(image_view(ImageFormat::Bgra4444, 1, 1, &[0x00, 0xFF]).decode(0).unwrap()),
+            vec![[255, 0, 0, 255]]
+        );
+    }
+
+    /// DXT1：单块 color0 = 0xF800（565 纯红）> color1 = 0x001F（纯蓝）→ 4 色不透明模式，
+    /// 4 字节索引全 0 → 16 个像素都取 color0。
+    #[test]
+    fn dxt1_single_block_decodes_to_color0() {
+        let block: [u8; 8] = [0x00, 0xF8, 0x1F, 0x00, 0x00, 0x00, 0x00, 0x00];
+        let img = image_view(ImageFormat::Dxt1, 4, 4, &block)
+            .decode(0)
+            .expect("DXT1 单块应可解码");
+        let pixels = rgba_pixels(img);
+        assert_eq!(pixels.len(), 16);
+        assert!(
+            pixels.iter().all(|p| *p == [255, 0, 0, 255]),
+            "实际首像素：{:?}",
+            pixels[0]
+        );
+    }
+
+    /// get_frame 返回精确切片；缓冲短于声明尺寸或偏移越界时返回 Err(InvalidImageData)。
+    #[test]
+    fn get_frame_returns_exact_slice_and_rejects_out_of_bounds() {
+        let bytes = [1u8, 2, 3, 4];
+        let view = image_view(ImageFormat::Rgba8888, 1, 1, &bytes);
+        assert_eq!(view.get_frame(0).unwrap().to_vec(), vec![1, 2, 3, 4]);
+
+        let short = [1u8, 2, 3];
+        let view = image_view(ImageFormat::Rgba8888, 1, 1, &short);
+        assert!(matches!(view.get_frame(0), Err(Error::InvalidImageData)));
+
+        let view = VTFImage::new(
+            header_with(1, 1, ImageFormat::Rgba8888),
+            ImageFormat::Rgba8888,
+            1,
+            1,
+            &bytes,
+            64,
+        );
+        assert!(matches!(view.get_frame(0), Err(Error::InvalidImageData)));
+        assert!(matches!(view.decode(0), Err(Error::InvalidImageData)));
+    }
+
+    /// 尺寸表外格式与「尺寸表有、解码无分支」的格式都返回 Err，不得 panic。
+    #[test]
+    fn unsupported_formats_return_err_not_panic() {
+        let view = image_view(ImageFormat::P8, 1, 1, &[0u8; 8]);
+        assert!(matches!(
+            view.get_frame(0),
+            Err(Error::UnsupportedImageFormat(ImageFormat::P8))
+        ));
+
+        let view = image_view(ImageFormat::Rgb565, 1, 1, &[0u8; 2]);
+        assert!(matches!(
+            view.decode(0),
+            Err(Error::UnsupportedImageFormat(ImageFormat::Rgb565))
+        ));
+    }
+
+    /// 通道重排辅助函数按整像素块处理，尾部不足一块的字节不处理。
+    #[test]
+    fn convert_helpers_align_to_pixel_blocks() {
+        let mut bgr = vec![1u8, 2, 3, 4, 5, 6];
+        convert_bgr(&mut bgr);
+        assert_eq!(bgr, vec![3, 2, 1, 6, 5, 4]);
+
+        let mut bgr_tail = vec![1u8, 2, 3, 9];
+        convert_bgr(&mut bgr_tail);
+        assert_eq!(bgr_tail, vec![3, 2, 1, 9]);
+
+        let mut bgra = vec![1u8, 2, 3, 4];
+        convert_bgra(&mut bgra);
+        assert_eq!(bgra, vec![3, 2, 1, 4]);
+    }
+}
+

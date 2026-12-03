@@ -638,3 +638,256 @@ pub fn get_mip_size(
 
     Ok(image_format.frame_size(mip_width as u32, mip_height as u32)? * mip_depth as u32)
 }
+
+#[cfg(test)]
+mod tests {
+    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的 VTF 头 / 资源表 / 偏移测试，
+    //! 只读生产接口，不改实现。
+    use super::*;
+    use crate::texture_utils::image::ImageFormat;
+    use crate::texture_utils::Error;
+    use std::io::Cursor;
+
+    /// 构造一份字段可控的最小头（frames = 1、mipmap_count = 1、depth = 1）。
+    fn header(version: [u32; 2]) -> VTFHeader {
+        VTFHeader {
+            signature: VTFHeader::SIGNATURE,
+            version,
+            header_size: 0,
+            width: 8,
+            height: 4,
+            flags: 0x1234_5678,
+            frames: 1,
+            first_frame: 0,
+            reflectivity: [0.25, 0.5, 0.75],
+            bumpmap_scale: 2.0,
+            highres_image_format: ImageFormat::Dxt1,
+            mipmap_count: 1,
+            lowres_image_format: ImageFormat::Rgba8888,
+            lowres_image_width: 2,
+            lowres_image_height: 1,
+            depth: 1,
+            resources: ResourceList::empty(),
+        }
+    }
+
+    /// 7.1：write 实写 63 字节（比 size() 少 1），回读各字段一致；7.1 无 depth 字段 → 1。
+    #[test]
+    fn header_roundtrip_v71_writes_63_bytes() {
+        let header = header([7, 1]);
+        let mut bytes = Vec::new();
+        header.write(&mut bytes).expect("写 7.1 头应成功");
+        assert_eq!(bytes.len(), 63);
+        assert_eq!(header.size(), 64);
+
+        let mut cursor = Cursor::new(bytes.as_slice());
+        let back = VTFHeader::read(&mut cursor).expect("回读 7.1 头应成功");
+        assert_eq!(cursor.position(), 63, "读侧恰好吃掉实写的 63 字节");
+        assert_eq!(back.signature, VTFHeader::SIGNATURE);
+        assert_eq!(back.version, [7, 1]);
+        assert_eq!(back.header_size, 64, "头长度位置写的是 size() 而非 header_size 字段");
+        assert_eq!((back.width, back.height), (8, 4));
+        assert_eq!(back.flags, 0x1234_5678);
+        assert_eq!((back.frames, back.first_frame), (1, 0));
+        assert_eq!(back.reflectivity, [0.25, 0.5, 0.75]);
+        assert_eq!(back.bumpmap_scale, 2.0);
+        assert_eq!(back.highres_image_format, ImageFormat::Dxt1);
+        assert_eq!(back.mipmap_count, 1);
+        assert_eq!(back.lowres_image_format, ImageFormat::Rgba8888);
+        assert_eq!((back.lowres_image_width, back.lowres_image_height), (2, 1));
+        assert_eq!(back.depth, 1, "版本门不成立时 depth 读成 1");
+        assert!(back.resources.resources.is_empty());
+    }
+
+    /// 7.2：版本门打开 depth，实写 65 字节；size() 报 80（不按实写长度算）。
+    #[test]
+    fn header_roundtrip_v72_reads_depth() {
+        let mut header = header([7, 2]);
+        header.depth = 5;
+        let mut bytes = Vec::new();
+        header.write(&mut bytes).expect("写 7.2 头应成功");
+        assert_eq!(bytes.len(), 65);
+        assert_eq!(header.size(), 80);
+
+        let back = VTFHeader::read(&mut Cursor::new(bytes.as_slice())).expect("回读 7.2 头应成功");
+        assert_eq!(back.depth, 5);
+        assert!(back.resources.resources.is_empty(), "7.2 无资源表");
+    }
+
+    /// 7.3：资源表往返（含 u64 占位），实写长度 == size() == 80 + 8×条目数。
+    #[test]
+    fn header_roundtrip_v73_with_resources() {
+        let mut header = header([7, 3]);
+        header.resources = ResourceList {
+            resources: vec![
+                Resource {
+                    ty: ResourceType::VTF_LEGACY_RSRC_LOW_RES_IMAGE,
+                    data: 100,
+                },
+                Resource {
+                    ty: ResourceType::VTF_LEGACY_RSRC_IMAGE,
+                    data: 104,
+                },
+            ],
+        };
+        let mut bytes = Vec::new();
+        header.write(&mut bytes).expect("写 7.3 头应成功");
+        assert_eq!(bytes.len(), 96);
+        assert_eq!(header.size(), 96);
+
+        let back = VTFHeader::read(&mut Cursor::new(bytes.as_slice())).expect("回读 7.3 头应成功");
+        assert_eq!(back.resources.resources.len(), 2);
+        assert_eq!(
+            back.resources
+                .get_by_type(ResourceType::VTF_LEGACY_RSRC_LOW_RES_IMAGE)
+                .map(|r| r.data),
+            Some(100)
+        );
+        assert_eq!(
+            back.resources
+                .get_by_type(ResourceType::VTF_LEGACY_RSRC_IMAGE)
+                .map(|r| r.data),
+            Some(104)
+        );
+        assert_eq!(back.depth, 1);
+    }
+
+    /// get_by_type 按整个 flags 字节比较，不是位判断：同 id 但 flags 置位的条目不命中常量。
+    #[test]
+    fn resource_lookup_compares_whole_flags_byte() {
+        let flagged = ResourceType {
+            id: [0x01, 0x00, 0x00],
+            flags: 0x02,
+        };
+        assert!(!flagged.has_resource_type(), "flags 的 0x02 位置位 → false");
+        assert!(ResourceType::VTF_LEGACY_RSRC_LOW_RES_IMAGE.has_resource_type());
+
+        let mut list = ResourceList::empty();
+        list.resources.push(Resource { ty: flagged, data: 7 });
+        assert!(list
+            .get_by_type(ResourceType::VTF_LEGACY_RSRC_LOW_RES_IMAGE)
+            .is_none());
+        assert_eq!(list.get_by_type(flagged).map(|r| r.data), Some(7));
+    }
+
+    /// 版本门：主版本 < 7 时两个门都不成立，只写 63 字节且 depth / 资源表回落到 1 / 空。
+    #[test]
+    fn version_gates_only_apply_from_v7() {
+        let header = header([6, 9]);
+        let mut bytes = Vec::new();
+        header.write(&mut bytes).expect("写头应成功");
+        assert_eq!(bytes.len(), 63);
+        let back = VTFHeader::read(&mut Cursor::new(bytes.as_slice())).expect("回读应成功");
+        assert_eq!(back.version, [6, 9]);
+        assert_eq!(back.depth, 1);
+        assert!(back.resources.resources.is_empty());
+    }
+
+    /// 非法魔数 → Err(Error::InvalidSignature)；合法签名但字段不全 → Err(Error::Io)。
+    #[test]
+    fn invalid_signature_and_truncated_header_return_err() {
+        assert!(matches!(VTF::read(&[0u8; 64]), Err(Error::InvalidSignature)));
+
+        let mut bytes = vec![0u8; 63];
+        bytes[0..4].copy_from_slice(b"VTF\0");
+        assert!(VTFHeader::read(&mut Cursor::new(&bytes[..])).is_ok(), "全 0 字段应可读");
+        bytes[0] = b'X';
+        assert!(matches!(
+            VTFHeader::read(&mut Cursor::new(&bytes[..])),
+            Err(Error::InvalidSignature)
+        ));
+
+        // 只有签名 + 版本 + 头长度 16 字节，后续字段读取报 Io
+        let mut short = Vec::new();
+        short.extend_from_slice(&VTFHeader::SIGNATURE.to_le_bytes());
+        short.extend_from_slice(&7u32.to_le_bytes());
+        short.extend_from_slice(&1u32.to_le_bytes());
+        short.extend_from_slice(&64u32.to_le_bytes());
+        assert!(matches!(
+            VTFHeader::read(&mut Cursor::new(&short[..])),
+            Err(Error::Io(_))
+        ));
+    }
+
+    /// 高清图格式判别值不在 ImageFormat 表内 → Err(Error::InvalidImageFormat(127))。
+    #[test]
+    fn unknown_image_format_is_rejected() {
+        let mut bytes = Vec::new();
+        header([7, 1]).write(&mut bytes).expect("写头应成功");
+        bytes[52..56].copy_from_slice(&127u32.to_le_bytes());
+        assert!(matches!(
+            VTFHeader::read(&mut Cursor::new(&bytes[..])),
+            Err(Error::InvalidImageFormat(127))
+        ));
+    }
+
+    /// 资源偏移被 VTF::read 直接当作低清 / 高清图起点：合成缓冲里两段像素应能被 get_frame 取到。
+    #[test]
+    fn resource_offsets_locate_image_data() {
+        let mut header = header([7, 3]);
+        header.width = 1;
+        header.height = 1;
+        header.lowres_image_format = ImageFormat::Rgba8888;
+        header.lowres_image_width = 1;
+        header.lowres_image_height = 1;
+        header.highres_image_format = ImageFormat::Rgba8888;
+        header.resources = ResourceList {
+            resources: vec![
+                Resource {
+                    ty: ResourceType::VTF_LEGACY_RSRC_LOW_RES_IMAGE,
+                    data: 100,
+                },
+                Resource {
+                    ty: ResourceType::VTF_LEGACY_RSRC_IMAGE,
+                    data: 104,
+                },
+            ],
+        };
+        let mut bytes = Vec::new();
+        header.write(&mut bytes).expect("写头应成功");
+        assert_eq!(bytes.len(), 96);
+        bytes.resize(100, 0);
+        bytes.extend_from_slice(&[1, 2, 3, 4]); // 低清图像素
+        bytes.extend_from_slice(&[5, 6, 7, 8]); // 高清图像素
+
+        let vtf = VTF::read(&bytes).expect("回读应成功");
+        assert_eq!(vtf.lowres_image.get_frame(0).unwrap().to_vec(), vec![1, 2, 3, 4]);
+        assert_eq!(vtf.highres_image.get_frame(0).unwrap().to_vec(), vec![5, 6, 7, 8]);
+    }
+
+    /// 头里声明的偏移越过缓冲末尾时 VTF::read 不校验（文档语义），但取帧返回
+    /// Err(InvalidImageData)，不得 panic。
+    #[test]
+    fn out_of_bounds_image_data_errors_at_frame_access() {
+        let mut header = header([7, 1]);
+        header.width = 4;
+        header.height = 4;
+        header.highres_image_format = ImageFormat::Rgba8888;
+        // 低清图幅 0x0 且格式 Dxt1 → 单帧 0 字节，高清图偏移 = header_size 字段 64
+        header.lowres_image_format = ImageFormat::Dxt1;
+        header.lowres_image_width = 0;
+        header.lowres_image_height = 0;
+        header.header_size = 64;
+        let mut bytes = Vec::new();
+        header.write(&mut bytes).expect("写头应成功"); // 7.1 实写 63 字节
+        let vtf = VTF::read(&bytes).expect("读头不校验数据区");
+        assert!(matches!(vtf.highres_image.get_frame(0), Err(Error::InvalidImageData)));
+        assert!(matches!(vtf.lowres_image.get_frame(0), Err(Error::InvalidImageData)));
+        assert!(matches!(vtf.highres_image.decode(0), Err(Error::InvalidImageData)));
+    }
+
+    /// get_mip_size 的宽高恒取头里的高清图幅、逐级右移且钳到 1；get_offset 在
+    /// mipmap_count = 1 时帧偏移 = 单帧字节数 × frame，slice 步长 = 单层字节数。
+    #[test]
+    fn mip_size_and_single_mip_frame_offset() {
+        let header = header([7, 1]);
+        assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 0, 1).unwrap(), 16);
+        assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 1, 1).unwrap(), 8);
+        assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 8, 1).unwrap(), 8, "右移到 0 时钳到 1");
+        assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 0, 4).unwrap(), 64, "depth 是独立乘数");
+        assert_eq!(get_offset(&header, &ImageFormat::Dxt1, 0, 0, 0, 0).unwrap(), 0);
+        assert_eq!(get_offset(&header, &ImageFormat::Dxt1, 1, 0, 0, 0).unwrap(), 16);
+        assert_eq!(get_offset(&header, &ImageFormat::Dxt1, 2, 0, 0, 0).unwrap(), 32);
+        assert_eq!(get_offset(&header, &ImageFormat::Dxt1, 0, 0, 1, 0).unwrap(), 16);
+    }
+}
