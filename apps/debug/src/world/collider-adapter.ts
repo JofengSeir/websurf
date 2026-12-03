@@ -3,9 +3,10 @@
  * 产出的 `WasmBrush[]` JSON 映射成 cs-movement 形状的 `Brush[]` / `LadderVolume[]`
  *（类型定义在 `apps/debug/src/physics/physics/Collision/Collision.types.ts`）。
  *
- * ## 定位：主线程的本地副本，不参与物理
- * 物理侧另有一份同源解析：worker 里的 `PhysWorld::build_world`（`src/phys/mod.rs`）吃
- * **同一串** `brushJson`，在 Rust 内建 `World.solids` / `World.ladders` 并承担碰撞与梯子判定。
+ * ## 定位：主线程渲染/调试侧的本地副本，不参与物理判定
+ * 权威碰撞解析在主线程物理侧：`RendererMain.buildPredictionWorld` 调 `PhysWorld::build_world`
+ *（`src/phys/mod.rs`）吃**同一串** `brushJson`，在 Rust 内建 `World.solids` / `World.ladders`
+ * 并承担碰撞与梯子判定。
  * 本文件的产出只填 `RendererMain` 的本地数组 `solids` / `ladders` / `colliders`
  *（`apps/debug/src/renderer/renderer-main.ts` 的 `loadScene`），供
  * `apps/debug/src/renderer/collider-debug.ts` 画 brush 线框与命中、
@@ -31,48 +32,14 @@
  * `JSON.parse` 的异常不兜；`WasmBrush` 结构缺字段时在该字段的读取处抛错。
  * 本文件不抛自有错误、不打印日志。
  *
- * ## 本工作区内零调用点的导出
- * `verifyOutwardNormals` / `formatAdaptStats` 与 `AdaptedBrushes.stats` 全仓无消费点
- *（`loadScene` 只取 `solids` / `ladders`）。
+ * ## 无外部消费点的字段
+ * `AdaptedBrushes.stats`（含 `skipReasons`）全仓无消费点：`loadScene` 只取 `solids` / `ladders`，
+ * 本文件也不打印日志——统计仅供调试时临时观察。
  */
 
 import type { Vec3 } from '../physics/math/vec3.js';
 import type { Brush, LadderVolume, Plane } from '../physics/physics/Collision/Collision.types.js';
 import { type WasmBrush, type WasmBrushPlane } from './types.js';
-
-// ---------------------------------------------------------------------------
-// 法线朝外校验：结果类型
-// ---------------------------------------------------------------------------
-
-/** 单个 brush 的法线朝外校验结果（由 `verifyOutwardNormals` 逐 brush 产出）。 */
-export interface BrushNormalCheck {
-  /** brush 在**入参数组**中的下标（入参通常是 solids 与 ladders 的合并顺序）。 */
-  brushIndex: number;
-  /** 该 brush 的平面数。 */
-  numPlanes: number;
-  /** AABB 中心（判定用的参考点，按 `min` / `max` 逐轴取中值，不是几何重心）。 */
-  center: Vec3;
-  /** 判为朝外的平面数。 */
-  outwardCount: number;
-  /** 判为朝内的平面数；与 `outwardCount` 之和恒为 `numPlanes`。 */
-  inwardCount: number;
-  /** 判为朝内的平面在 `brush.planes` 中的下标（按扫描顺序）。 */
-  inwardPlanes: number[];
-  /** `outwardCount === numPlanes`。平面数为 0 时循环不执行、两侧都是 0，故判为通过。 */
-  passed: boolean;
-}
-
-/** 整批 brush 的法线朝外校验结果。 */
-export interface NormalCheckReport {
-  /** 入参 brush 总数（= `brushes.length`）。 */
-  total: number;
-  /** `passed` 为真的 brush 数。 */
-  passed: number;
-  /** `passed` 为假的 brush 数；与 `passed` 之和恒为 `total`。 */
-  failed: number;
-  /** 逐 brush 结果，顺序与入参一致。 */
-  brushes: BrushNormalCheck[];
-}
 
 // ---------------------------------------------------------------------------
 // ladder 面朝向
@@ -257,87 +224,3 @@ export function adaptBrushes(wasmJson: string): AdaptedBrushes {
   return { solids, ladders, stats };
 }
 
-// ---------------------------------------------------------------------------
-// 法线朝外批量校验
-// ---------------------------------------------------------------------------
-
-/**
- * 校验一批 brush 的平面法线是否全部朝外。
- *
- * 逐 brush 取 AABB 中心 `c`，对每个平面算 `d = dot(n, c) - dist`：
- * `d <= 1e-3` 计朝外，否则计朝内并记录平面下标；`passed` 要求朝外数等于平面总数。
- * 判定把 AABB 中心当内部点，故对中心落在凸包外的退化 brush 会给出朝内的结论。
- *
- * @param brushes 待校验的 brush 列表（可传 `solids` 与 `ladders` 的合并数组）。
- * @returns 报告；`total` / `passed` / `failed` 与 `brushes` 逐项对应。
- */
-export function verifyOutwardNormals(brushes: Brush[]): NormalCheckReport {
-  const report: NormalCheckReport = {
-    total: brushes.length,
-    passed: 0,
-    failed: 0,
-    brushes: [],
-  };
-
-  for (let i = 0; i < brushes.length; i++) {
-    const brush = brushes[i];
-    const center: Vec3 = {
-      x: (brush.min.x + brush.max.x) * 0.5,
-      y: (brush.min.y + brush.max.y) * 0.5,
-      z: (brush.min.z + brush.max.z) * 0.5,
-    };
-
-    let outward = 0;
-    let inward = 0;
-    const inwardPlanes: number[] = [];
-
-    for (let j = 0; j < brush.planes.length; j++) {
-      const p = brush.planes[j];
-      const d = p.normal.x * center.x + p.normal.y * center.y + p.normal.z * center.z - p.dist;
-      if (d <= 1e-3) {
-        // 中心在平面内侧（含 1e-3 容差）→ 法线朝外
-        outward++;
-      } else {
-        inward++;
-        inwardPlanes.push(j);
-      }
-    }
-
-    const passed = outward === brush.planes.length;
-    report.brushes.push({
-      brushIndex: i,
-      numPlanes: brush.planes.length,
-      center,
-      outwardCount: outward,
-      inwardCount: inward,
-      inwardPlanes,
-      passed,
-    });
-    if (passed) {
-      report.passed++;
-    } else {
-      report.failed++;
-    }
-  }
-
-  return report;
-}
-
-// ---------------------------------------------------------------------------
-// 统计格式化
-// ---------------------------------------------------------------------------
-
-/**
- * 把转换统计拼成单行文本（供调用方自行 `console.log`，本文件不打印）。
- * 字段顺序固定：`total` / `solids` / `ladders` / `skipped`，
- * 括注内按 `empty` / `fewPlanes` / `badAabb` / `notSolidLadder` 排列。
- */
-export function formatAdaptStats(stats: AdaptBrushStats): string {
-  const r = stats.skipReasons;
-  return (
-    `[AdaptBrushes] total=${stats.total} solids=${stats.solids} ` +
-    `ladders=${stats.ladders} skipped=${stats.skipped} ` +
-    `(empty=${r.emptyPlanes} fewPlanes=${r.tooFewPlanes} ` +
-    `badAabb=${r.invalidAabb} notSolidLadder=${r.notSolidNotLadder})`
-  );
-}

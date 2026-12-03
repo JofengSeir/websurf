@@ -2,28 +2,18 @@
  * WebSurf-game — 主线程入口（`main` 装配全流程，文件末 `void main()` 触发）。
  *
  * 装配顺序：
- * 1. `#preview` 画布缺失即报错返回；否则判通道：`crossOriginIsolated` 且
- *    `SharedArrayBuffer` 可用 → 新建 `SharedArrayBuffer(SHARED_BUFFER_SIZE)`，
- *    否则该实参传 `null`，由 `createMainSharedState` 落到 postMessage 回退通道。
- * 2. 建权威 Worker：`__VBSP_WORKER_JS__` 存在则把内嵌代码做成 Blob URL 装载
- *    （module worker 在 `file://` 下被 CORS 拒绝），否则装载 `./worker.js`（module）。
- * 3. `RendererMain` = 主线程物理+渲染线；`InputBridge` = 面板参数与传送/重生的发送口；
- *    `PanelController` = ESC 面板，其构造回调直达 `RendererMain` 的对应 setter。
- * 4. `bindInput` 绑 DOM 事件，`startInputLoop` 起 rAF 输入循环。
+ * 1. `#preview` 画布缺失即报错返回；`resolveRenderMode()` 判定渲染模式
+ *    （isolated + SAB + OffscreenCanvas 且非内嵌 worker → 'worker'，否则 'main'）。
+ * 2. `createAppRuntime()` 完成共享 bootstrap：wasm 注入、InputBridge、RendererMain、
+ *    初始化与启动；本文件保留面板/输入/HUD/载图等端特有装配。
  *
- * P2 Step2（共享 bootstrap）：通道判定/Worker 创建/wasm 注入/共享状态/桥接/渲染器+
- * 通用回调骨架/init·start/主线程 wasm 预热已下沉到 `src/ts-shared/app/app-runtime.ts`
- * 的 `createAppRuntime()`；本文件 `main()` 只保留端特有装配（面板/输入/HUD/载图）。
- *
- * 线程分工：Worker 独立跑固定步长权威模拟并回发权威帧与碰撞事件；主线程全速跑渲染物理。
- * 两者消费同一份输入——`RendererMain.tick` 每帧把 `feedInput` 暂存的鼠标增量与键位掩码
- * 写入共享输入槽，Worker 从该槽取。
- *
- * 主线程 → Worker：`init`、`wasm-init`、`world-json`、`set-spawn-points`、
- * `sync-render-state`，以及经 `InputBridge` 发出的 `config`、`respawn`、`teleport`、
- * `set-death-threshold`。
- * Worker → 主线程：`phys-frame`（权威帧）、`phys-event`（落地/撞墙修正）、`health-log`、
- * `error`、`world-build-ms`、`world-parse-ms`。
+ * 线程分工（D-136 收口）：
+ * - **物理**：主线程单权威——`RendererMain` 每帧经 `PlayerPresentation` 推进唯一 PhysWorld，
+ *   碰撞与渲染同帧同源；没有 Worker 权威实例，也没有共享输入槽 / 权威帧。
+ * - **渲染**：具备隔离环境（COOP/COEP + SAB）时可选 OffscreenCanvas Render Worker，经
+ *   `src/renderer-shared/render/render-sab.ts` 读主线程写入的相机位姿与遥测渲染（只回 ACK，
+ *   不反写物理/相机）；无隔离环境自动回退主线程渲染。
+ * - **BSP 解析**：短生命周期 BSP Loader Worker（`loadBspInWorker`，解析/GLB 导出后即结束）。
  */
 
 import { createConfig, LOCKED_TICK_RATE, applyConfigPatch } from './config.js'; import { optDom } from './dom-optional.js';
@@ -125,9 +115,9 @@ const savePointStore = new SavePointStore();
 let holdPoint: SavePoint | null = null;
 
 /**
- * P2 Step2：game 薄入口——通道/Worker/wasm 注入/共享状态/桥接/渲染器+通用回调骨架/
+ * P2 Step2：game 薄入口——通道判定/renderMode/wasm 注入/桥接/渲染器+通用回调骨架/
  * init·start/主线程 wasm 预热全部走共享 createAppRuntime()（9 步固定序见 runtime 文件头）；
- * 本函数只保留端特有装配：共享内存判定与日志、面板、输入/HUD 与输入循环。
+ * 本函数只保留端特有装配：面板、输入/HUD 与输入循环。
  */
 async function main(): Promise<void> {
   if (!dom.canvas) {
@@ -174,7 +164,7 @@ async function main(): Promise<void> {
     applyPatch: (section, patch) => applyConfigPatch(config, section, patch),
     send: (section, patch) => bridge?.sendConfig(section, patch),
   });
-  // 启动段：此时世界未建，Worker 会丢弃 config（既有行为，不在此修）
+  // 启动段：此时世界未建，与物理相关的段先暂存（既有行为，不在此修）
   syncFullConfig();
 
   // 4. 面板（参数变更实时同步主线程物理；构造与回调见 createPanel）
@@ -276,8 +266,8 @@ function createPanel(bridgeImpl: InputBridge): PanelController {
         setStatus(`已读点 #${i + 1} @ (${sp.x.toFixed(0)}, ${sp.y.toFixed(0)}, ${sp.z.toFixed(0)})`, 'success');
       }
     },
-    // task-95：计算频率上限（physics.computeRateCap，独立于物理步长 tickRate）：两种权威
-    // 模式都用它泵计算时钟；main 单权威模式在计算步内按 tickRate 做固定物理步进。
+    // task-95：计算频率上限（physics.computeRateCap，独立于物理步长 tickRate）：主线程
+    // 计算时钟按它泵帧，并在计算步内按 tickRate 做固定物理步进。
     // HUD「计算 xxxHz / 呈现 xxxfps」读模拟时钟统计（未接线时传 null 即显示 —）。
     (hz) => renderer?.setComputeRateCap(hz),
     () => renderer?.simClockStats ?? null,
@@ -314,10 +304,10 @@ function bindInput(): void {
     const r = mouseBuffer.process(mx, my);
     if (!r) return;
     const mask = keyboard.getMask();
-    // 灵敏度输入层应用：物理两端 sensitivity 固定 1，这里乘入角度增量后统一分发
-    // （改灵敏度只改这个系数，双端物理用同一份已缩放输入 → 角度永不因灵敏度分叉）
+    // 灵敏度输入层应用：物理侧 sensitivity 固定 1，这里乘入角度增量后统一分发
+    // （改灵敏度只改这个系数，物理只吃这一份已缩放输入 → 角度永不因灵敏度分叉）
     const { dx, dy } = layerMouseDelta(r.dx, r.dy, config.input.sensitivity);
-    renderer?.feedInput(dx, dy, mask); // 主线程渲染物理输入（RendererMain.tick 同写 SAB 权威端）
+    renderer?.feedInput(dx, dy, mask); // 主线程渲染物理输入
   };
   if ('onpointerrawupdate' in window && window.isSecureContext) {
     window.addEventListener('pointerrawupdate', (e) => {
@@ -382,9 +372,8 @@ function bindInput(): void {
     // 按键捕获门控：仅锁定时接受按键；退锁（ESC 打开面板）后忽略面板内按键
     keyboard.setEnabled(locked);
     keyboard.reset();
-    // 清预测实例残留输入（防 ESC 前最后输入/按住键残留）；权威键位由下一帧
-    // 输入循环写 0 兜底（退锁后 mask 恒 0 → RendererMain.tick 统一写 SAB，
-    // 一帧内自愈；bridge.addInput 为历史 no-op 占位，显式清权威键位见 blur 处理器）
+    // 清主线程物理待喂输入（防 ESC 前最后输入/按住键残留）；退锁后输入循环
+    // 每帧喂 mask=0，一帧内自愈。
     renderer?.clearPendingInput();
     // 重锁时清滚轮跳 pending（面板期间滚动不产生跳跃）
     wheelJumpPending = false;
@@ -399,10 +388,8 @@ function bindInput(): void {
 
   window.addEventListener('blur', () => {
     keyboard.reset();
-    // 页面失焦：rAF 后台停摆会冻结 SAB 输入槽（I_KEYS 停在失焦前键位，Worker
-    // 权威模拟按旧键位继续移动）——立即显式写 keysMask=0 清权威键位（SAB 路径
-    // Atomics.store(I_KEYS,0)；MsgState 回退 post input{keys:0}，共享层 addInput
-    // 双通道同接口）+ 清预测待喂输入。
+    // 页面失焦：rAF 后台停摆会让主线程物理停在失焦前键位继续移动——立即显式
+    // clearPendingInput 清待喂键位/视角增量。
     renderer?.clearPendingInput();
   });
 
@@ -452,9 +439,8 @@ function bindInput(): void {
 
   // Spawn 选择（input + change 双监听：重选当前值/部分浏览器只触发 input 时
   // 也能响应；去重防重复传送——同步自主项目修复）
-  // 注意：必须走 bridge.sendTeleport（主线程预测物理 + Worker 权威物理双端
-  // 同步）——直接调 renderer.teleportToSpawn 只传主线程，权威帧 >200 兜底
-  // 会把传送点拉回旧位置（"传送初始点出现问题"根因）
+  // 注意：统一走 bridge.sendTeleport（直接转发到主线程 renderer.teleportToSpawn）——
+  // 面板各处保持同一入口，避免绕开 InputBridge 造成行为分叉。
   let lastTeleportIdx = -1;
   const onSpawnPick = (idx: number): void => {
     if (idx === lastTeleportIdx || Number.isNaN(idx)) return;
@@ -552,7 +538,7 @@ function reportLowFps(fps: number, now: number): void {
   }
 }
 
-/** 主线程渲染前采样：按键 → SAB/预测输入槽（与渲染同帧同拍，消除独立 rAF 顺序错位带来的 1 帧延迟）。 */
+/** 主线程渲染前采样：按键/滚轮 → 主线程物理输入（与渲染同帧同拍，消除独立 rAF 顺序错位带来的 1 帧延迟）。 */
 function startInputLoop(): void {
   let fpsFrames = 0;
   let fpsTime = 0;
@@ -697,14 +683,14 @@ function updateKeyHud(state: KeyState): void {
 }
 
 /**
- * 主线程加载 BSP（唯一物理线：解析 + 渲染 + 构建物理世界全部在主线程）。
- * Worker 已不参与地图加载/解析。
+ * 主线程加载 BSP（物理与渲染均在主线程；BSP 解析可经短生命周期 Loader Worker）。
+ * `loadBspInWorker` 不可用/失败时回退主线程 `BspProcessor` 解析，两条路径共用 buildWorldBundle。
  * 公共化：BspProcessor 导出管线收敛到 ts-shared buildWorldBundle（colliderSource
  * auto + 默认纹理包回退 + GLB 导出 + 出生点解析全部共享）。
  */
 /** 最近一次载入的地图文件引用（面板重载类项改完要重建它；File 引用不占内存）。 */
 let lastMapFile: File | null = null;
-/** T-731/F3：loadScene 回调先记下场景包围盒最小 Y（death_y）；buildPredictionWorld 之后再写双端
+/** T-731/F3：loadScene 回调先记下场景包围盒最小 Y（death_y）；buildPredictionWorld 之后再下发
  *  ——回调到达时 predPhys 还是 null，当场 setDeathY 是空跑。 */
 let pendingDeathY: number | null = null;
 /** 面板「重载类」项改完后的重建计时器（250 ms 内多次写入只重建一次）。 */
@@ -780,7 +766,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
       entitiesJson = proc.parse_entities();
       bundle = await buildWorldBundle(proc, {
-        // T-D135：game 的物理与 Worker 只吃 WSBW 二进制，不再序列化两份大 JSON。
+        // T-D135：主线程物理与 BSP Loader Worker 只吃 WSBW 二进制，不再序列化两份大 JSON。
         colliderEncoding: 'bin',
         decompressMtz: decompress_mtz,
         onProgress: (stage) => advanceLoading(stage),
@@ -812,7 +798,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       entityIoJson: bundle.entityIoJson,
     });
 
-    // 主线程物理世界（渲染线）
+    // 主线程物理世界（唯一物理世界）
     advanceLoading('构建物理世界');
     // 二进制块先给主线程建世界，之后才允许 transfer（顺序即所有权，见 worker-protocol-types）。
     renderer.buildPredictionWorld({
@@ -823,27 +809,19 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       teleportJson: bundle.teleportJson,
       spawn: bundle.spawn,
     });
-    // T-731/F3：death_y 双端补设。loadScene 回调先到（此时 predPhys 还是 null，setDeathY
-    // 空跑），权威端则从未有发送方——两端都保持 Rust 默认 -100_000，掉出地图永不死亡重生。
-    // 现在渲染实例已就绪：经 runtime.sendDeathThreshold（deathThresholdPolicy='after-scene'
-    // 的端侧调用点）= 渲染端 setDeathY + Worker `set-death-threshold`（分发器会写入全部权威
-    // 实例并记忆，世界重建后 reapplyDeathY 重放）。
+    // T-731/F3：death_y 现在补设。loadScene 回调先到（此时 predPhys 还是 null，setDeathY
+    // 空跑），故这里等渲染/物理实例就绪后再经 runtime.sendDeathThreshold（
+    // deathThresholdPolicy='after-scene'）下发：渲染端 setDeathY 写主线程物理，
+    // 世界重建后由宿主重新补设。
     if (pendingDeathY !== null) {
       appRuntime?.sendDeathThreshold(pendingDeathY);
       pendingDeathY = null;
     }
-    // Worker 权威物理世界（地图碰撞；独立固定步长权威帧计算）。
-    // 单权威主线程模式（authorityMode='main'）没有 Worker：整段不发，主线程 predPhys 即唯一世界
-    // （因此也不做两个大 JSON 的结构化克隆与 `set-spawn-points` 的重复序列化）。
-    //
-    // ⚠️ **顺序仍为"主线程世界建完再发"**（2026-09-20 实测过提前发送，更差）：
-    // 提前到 `buildPredictionWorld` 之前曾让 Worker 内构建 3147ms → 3454ms、首个权威帧
-    // 22.19s → 22.57s（主线程与 Worker 抢 CPU/内存带宽）。T-D135 改发 WSBW 二进制
-    // （world-bin）消掉的是"JSON 字符串化 + Worker 侧 JSON.parse"，发送顺序不动；
-    // 而且 transfer 语义本身就要求主线程先用同一块 buffer 建完世界。
+    // 单权威主线程物理：predPhys 即唯一世界，没有 Worker 权威实例，
+    // 也没有 world-bin 的跨线程 transfer / 权威帧同步。
     // 出生点列表（spawn 下拉切换用）
     renderer.setSpawnPoints(bundle.spawnList);
-    // 双端参数同步（Worker 权威 + 主线程渲染物理；含灵敏度，防操作分叉）
+    // 参数同步（主线程物理 + 面板/输入；含灵敏度，防操作分叉）
     syncFullConfig();
 
     sceneReady = true;
@@ -900,7 +878,7 @@ function startHoldPoint(): void {
   setStatus('已定在存点（松开 C 恢复速度）', 'success');
 }
 
-/** C 键松开：解除冻结并恢复存点速度（主线程 + 权威同步）。 */
+/** C 键松开：解除冻结并恢复存点速度。 */
 function endHoldPoint(): void {
   if (!holdPoint || !renderer) return;
   renderer.releaseHoldPoint(holdPoint);

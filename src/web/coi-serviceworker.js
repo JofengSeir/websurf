@@ -1,7 +1,7 @@
 /* COI Serviceworker —— 静态托管（GitHub Pages 等）上注入跨源隔离响应头，
  * 使 SharedArrayBuffer / crossOriginIsolated 可用。精简自 gzuidhof/coi-serviceworker（MIT）。
  * 同一文件双重身份：页面上下文负责注册 + 激活后 reload；SW 上下文给响应加 COOP/COEP。
- * 注册失败 / 浏览器不支持时静默跳过——调用方已有 MsgState 降级通道兜底。
+ * 注册失败 / 浏览器不支持时静默跳过——调用方自动回退主线程渲染（物理始终主线程单权威）。
  * 预缓存清单与缓存名由构建时注入（__PRECACHE_MANIFEST__ / __CACHE_NAME__），multi 模式部署生效。
  * 未注入时（dev 直读 web/）两者都走 typeof 安全回退，不会抛 ReferenceError。 */
 const PRECACHE_MANIFEST =
@@ -51,7 +51,7 @@ if (typeof window === "undefined") {
   if (!window.crossOriginIsolated && window.isSecureContext && "serviceWorker" in navigator) {
     // 已重载过但仍无 crossOriginIsolated → 直接走降级，避免无限循环
     if (sessionStorage.getItem("wsf-coi-reloaded")) {
-      console.warn('[COI] 已重载但 crossOriginIsolated 仍不可用，走 MsgState 降级');
+      console.warn('[COI] 已重载但 crossOriginIsolated 仍不可用，回退主线程渲染');
     } else {
       navigator.serviceWorker
         .register('./coi-serviceworker.js')
@@ -77,7 +77,7 @@ if (typeof window === "undefined") {
           }, 0);
         })
         .catch(() => {
-          /* 注册失败（如 file://）→ 静默，调用方走 MsgState 回退 */
+          /* 注册失败（如 file://）→ 静默，调用方回退主线程渲染 */
         });
     }
   }

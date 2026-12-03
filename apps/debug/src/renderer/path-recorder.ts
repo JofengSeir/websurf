@@ -6,10 +6,9 @@
  * - **渲染物理线**：主线程 `predPhys`。上游调用点 `apps/debug/src/renderer/renderer-main.ts`
  *   的 `addRender` 在每个 rAF 物理步里调一次（推进物理、读 `predPhys.state()` 之后），
  *   故节点率 = 渲染帧率。
- * - **tick 物理线**：Worker 权威帧。同一文件的 `addTick` 只在权威帧版本号 `V_A` 变化时落点，
- *   故节点率 = 权威固定步长的倒数。该步长由面板 `tickRate` 经
- *   `apps/debug/src/worker/main.ts` 的 `getConfigTickRate` / `onTickRateChange` 交给
- *   `src/ts-shared/auth/auth-loop.ts` 的 `AuthLoop.setFixedDt`。
+ * - **tick 物理线**：主线程物理的固定步。同一文件的 `addTick` 只在步号 `V_A` 变化时落点，
+ *   故节点率 = 固定步长的倒数。该步长由面板 `tickRate` 经 `RendererMain.setPhysicsTickRate`
+ *   设置（主线程单权威物理，D-136 后无 Worker 权威线）。
  *
  * 点位语义：两条线都取 `PhysWorld` 状态的三元组 `(posX, posY, posZ)`，即物理原点；同一次
  * 状态读取里 `camY = posY + eyeHeight` 才是眼睛位置，故该原点是**脚底中心**。
@@ -17,26 +16,20 @@
  * 绘制约定：节点之间**直连直线段**（节点处即硬转折），不插值、不展开成轴对齐阶梯；
  * 相邻节点距离 > `JUMP_BREAK` 处不连线（传送/重生会拉出横跨地图的假直线）。
  *
- * **render 节点索引空间与渲染采样传输共享**：`addRender` 恒 append，使记录器的 render 节点
- * 下标与调用点 `shared.writeRenderSample(..., i0, ...)` 的 `i0` 一一对应（Worker 据此把发布
- * 位置标成「渲染轨迹上的第 i0 个采样点」，见 `src/ts-shared/auth/shared-state.ts` 的
- * `writeRenderSample` / `readRenderSample`）。绘制、导出、计数另受 `rec` 标记门控。
- * 两个索引空间同步重启的唯一入口是 `clear`：调用点的 `clearPath` 同时调 `PathRecorder.clear()`
- * 并把渲染采样序号归零。因此导出里的 render 数组是「记录期子集」，其下标不等于 `i0`
- * （离线消费按 `t` 对齐）。
+ * **索引空间**：只有 `rec` 为真（记录期落点）的节点参与绘制、导出与计数；未记录期
+ * `addRender` 直接早退（不 append），故导出里的 render 数组就是记录期节点本身，
+ * 与任何外部采样序号无关。
  *
- * **tick 节点的时间戳由调用方给出**，本文件不取时钟：调用点传
- * `shared.readPublishedTau() > 0 ? τ : now`——τ 是本帧发布所依据的渲染采样时刻，未投影时
- * `readPublishedTau()` 返回 0，调用点回落到轮询时刻 `now`。`addTick` 只对它做非递减钳制
- * （见 `lastTickT`）。
+ * **tick 节点的时间戳由调用方给出**，本文件不取时钟：调用点传 `performance.now()`
+ * （物理推进后的当前时刻）。`addTick` 只对它做非递减钳制（见 `lastTickT`）。
  *
  * **三个距离量是三件不同的事，不可互相替代**：
  * - **垂距** `PathPoint.perp`：tick 点到渲染折线的最短距离（投影钳位到线段）。只扫
  *   `±PERP_WINDOW_MS` 时间窗内的线段，属面板实时指示的**近似**口径。
  * - **偏差梳** `deviStats()` 的 `mean/max/green/yellow/red`：tick 点与**同一时刻**渲染位置的
  *   差（按 `t` 在渲染节点间线性插值），含切向滞后，会被传送放大。
- * - **残差** `PathPoint.residual`：权威自身 post-tick 位置与发布（投影）位置的距离，
- *   由调用方传入；本仓唯一调用点传 `undefined`，故当前无数据。
+ * - **残差** `PathPoint.residual`：历史字段（旧双线时代由 Worker 权威侧传入），本仓唯一
+ *   调用点传 `undefined`，故当前恒无数据。
  */
 import * as THREE from 'three';
 import {
@@ -49,20 +42,19 @@ import {
 
 /** 路径节点。 */
 export interface PathPoint {
-  /** 时间戳（ms）：render 节点为主线程 `performance.now()`；tick 节点的取值见文件头。 */
+  /** 时间戳（ms）：调用方传入的 `performance.now()`；tick 节点另经非递减钳制（见文件头）。 */
   t: number;
   /** 脚底中心坐标（HU）——`PhysWorld` 状态的三元组原样，不做任何换算。 */
   x: number;
   y: number;
   z: number;
-  /** 残差（HU）：权威自身 post-tick 位置与发布（投影）位置的距离；仅 tick 节点、且调用方传入有限值时才存在。 */
+  /** 残差（HU）：历史字段（旧双线时代的权威/发布位置差）；当前调用点恒传 `undefined`，故实际不出现。 */
   residual?: number;
   /** 垂距（HU）：该 tick 点到渲染折线的最短距离；仅当 `perpDistAt` 返回有限值时才存在。 */
   perp?: number;
   /**
    * 该 render 节点是**在记录状态下**落点的（绘制/导出/计数只看它）。
-   * `addRender` 恒 append（索引空间与采样传输共享），但只有 `rec` 为真的节点才连线与导出
-   * ——开录前的节点只用于对齐 `i0`，不进导出文件。
+   * `addRender` 在未记录期直接早退，故该字段当前恒为 true——保留给导出过滤的形状兼容。
    */
   rec?: boolean;
   /**
@@ -346,9 +338,9 @@ class LineBuffer {
 /**
  * 两条物理线的路径记录器：一个场景组 + 四个绘制缓冲 + 两份节点真值 + 统计累加量。
  *
- * 上游（写）：`apps/debug/src/renderer/renderer-main.ts` 在同一个 rAF 物理步里先按新到的
- * 权威帧调 `addTick`，再推进 `predPhys.tick` 并读状态调 `addRender`；`residual` 恒传
- * `undefined`。
+ * 上游（写）：`apps/debug/src/renderer/renderer-main.ts` 在同一个 rAF 里读同一个主线程物理
+ * 世界的状态：同一个物理步先后调 `addTick`（固定步节点）与 `addRender`（渲染帧节点）；
+ * `residual` 恒传 `undefined`。
  * 下游（读）：同文件的 `counts` / `deviStats` / `shapeStats` / `exportPathJson` /
  * `exportPathCsv` / 各组 `set*Visible`，再经 `apps/debug/src/app.ts` 的 `updatePathCountsUI`
  * 与两个导出按钮落到 UI 与文件。
@@ -360,7 +352,6 @@ class LineBuffer {
  * 不变量：
  * - `counts().render` 与 `renderNodes` 中 `rec` 为真的个数同步（两者都只在 `addRender`
  *   的记录分支里 +1）；
- * - render 节点下标与调用点的渲染采样序号同空间，唯一同步重启点是 `clear`（见文件头）；
  * - 一次录制内 tick 节点时间戳非递减（见 `lastTickT`）；
  * - 跳变段既不进绘制缓冲、也不进 `shapeStats` 的段计数、也不进偏差梳统计。
  */
@@ -393,7 +384,7 @@ export class PathRecorder {
   private prevTick2: PathPoint | null = null;
   /** 记录开关：`start`/`stop` 写，`addTick`/`addRender`/导出/计数读。 */
   private recording = false;
-  /** 上一次已记录的权威帧版本号（`V_A` 自 1 起递增，故 -1 与任何真实帧都不等）。 */
+  /** 上一个已记录的固定步号（本地单调 `tickSeq`，自 0 起；-1 为哨兵，与任何真实步号都不等）。 */
   private lastTickVa = -1;
   /**
    * 上一个 tick 节点的时间戳（**非递减守卫**）。
@@ -455,10 +446,10 @@ export class PathRecorder {
   }
 
   /** 开始记录。**不清空**已有节点（便于分多段累加；要清空请显式调 `clear`）。
-   *  同时把 `lastTickVa` 置 -1：停/启之间会跨过重生或换图，下一个权威帧必须无条件落点。 */
+   *  同时把 `lastTickVa` 置 -1：停/启之间会跨过重生或换图，下一个物理步必须无条件落点。 */
   start(): void {
     this.recording = true;
-    // 重新开始会跨越重生/换图：把版本号哨兵复位，使下一个权威帧无条件记一次
+    // 重新开始会跨越重生/换图：把步号哨兵复位，使下一个物理步无条件记一次
     this.lastTickVa = -1;
   }
 
@@ -469,7 +460,7 @@ export class PathRecorder {
 
   /**
    * 点数统计（UI 显示用；均为**节点数**，不是绘制顶点数）。
-   * `render` = **记录期**落点数（不含为对齐索引空间而 append 的未记录节点，见 `addRender`）；
+   * `render` = **记录期**落点数（未记录期 `addRender` 直接早退，见 `addRender`）；
    * `tick` = tick 节点数。
    */
   counts(): { render: number; tick: number } {
@@ -480,8 +471,8 @@ export class PathRecorder {
    * 记一个渲染物理节点。调用点 `apps/debug/src/renderer/renderer-main.ts` 在每个物理步
    * 里调一次（`predPhys.tick` 之后读 `predPhys.state()`）。
    *
-   * **未记录时早退**：`RendererMain.renderSampleIndex` 已独立维护 `writeRenderSample` 的 `i0`
-   * 序号；若在未录制期也以 1000Hz 持续 append `PathPoint`，会导致 `renderNodes` 无上限增长并触发 Major GC。
+   * **未记录时早退**：非录制期不 append `PathPoint`——否则以 1000Hz 持续增长会拖出
+   * `renderNodes` 无上限增长与 Major GC。
    * @param t 主线程 `performance.now()`（ms）
    * @param extra 可选的逐步状态（速度/着地/按键掩码/步长）：只在记录期节点上写入，
    *   供离线逐帧重放定位「某一步速度被清零」这类问题（见 `PathPoint` 同名字段注释）。
@@ -518,7 +509,7 @@ export class PathRecorder {
   }
 
   /**
-   * 记一个 tick 物理节点（Worker 权威帧）。**仅当 `va` 变化**才落点；未在记录时直接返回，
+   * 记一个 tick 物理节点（主线程物理的固定步）。**仅当 `va` 变化**才落点；未在记录时直接返回，
    * 连 `lastTickVa` 也不更新。
    *
    * 落点内容与副作用：
@@ -529,9 +520,9 @@ export class PathRecorder {
    *   三点算出；没有 `prevTick2` 时按 0° 处理）。
    * - 同时算垂距（`perpDistAt`，只有有限值才写进 `perp`）与偏差梳（`sampleRenderAt` 取同时刻
    *   渲染位置；取不到则本点不计入偏差统计）。
-   * @param va 权威帧版本号 `V_A`（自 1 起；0 表示通道未开始，调用点拿不到）
-   * @param t 本节点时间戳（ms）：调用点传 `shared.readPublishedTau() > 0 ? τ : 轮询时刻`
-   * @param residual 残差（HU）：权威自身 post-tick 位置与发布位置的距离；调用点无此数据时传 `undefined`
+   * @param va 本地单调物理步号（调用点 `tickSeq` 自增；同一个步只落一次）
+   * @param t 本节点时间戳（ms）：调用点传 `performance.now()`
+   * @param residual 历史字段（旧双线时代的权威/发布位置差）；当前调用点无此数据，传 `undefined`
    */
   addTick(
     va: number,
@@ -743,8 +734,7 @@ export class PathRecorder {
 
   /** 清空两份节点数组、四个绘制缓冲与全部统计累加量，并把 `prevRender`/两个 `prevTick`、
    *  `lastTickVa`、`lastTickT` 复位到初值；**不改** `recording`（清数据不改变记录状态）。
-   *  调用点 `apps/debug/src/renderer/renderer-main.ts` 的 `clearPath` 与本方法配对：那里同时
-   *  把渲染采样序号归零，两个索引空间才重新对齐（见文件头）。 */
+   *  调用点 `apps/debug/src/renderer/renderer-main.ts` 的 `clearPath` 只调本方法。 */
   clear(): void {
     this.renderBuf.clear();
     this.tickBuf.clear();
@@ -958,8 +948,8 @@ export class PathRecorder {
    * - `schema`/`unit`/`point`/`sampling`/`timebase`/`drawing` 是写死的说明性字符串（代码字面量）
    * - `meta` = 调用方传入的会话标签（缺省为 `{}`；调用点传 source/href/recordedAt）
    * - `summary` = `deviStats()`（垂距 / 偏差梳 / 残差三组统计）
-   * - `render`：只含 `rec` 为真的记录期节点，每项 `{t,x,y,z}`——是 `renderNodes` 的子集，
-   *   故其下标不等于渲染采样传输的 `i0`（见文件头），外部按 `t` 对齐
+   * - `render`：只含 `rec` 为真的记录期节点，每项 `{t,x,y,z}`（未记录期不 append，
+   *   故就是记录期节点本身），外部按 `t` 对齐
    * - `tick`：每项 `{t,x,y,z}`，仅当该节点有 `residual` 时多一个 `residual` 字段
    * 注意 `sampling`/`timebase`/`drawing` 是**代码里的字符串字面量**：`drawing` 原先写成三档，
    * 而 `turnColor` 实际只有两档（≤20° 琥珀 / >20° 红）——2026-10-09 已把该字面量改齐两档。
@@ -975,10 +965,10 @@ export class PathRecorder {
         point: 'feet-center (PhysWorld origin: posX/posY/posZ)',
         sampling:
           'render = 主线程 predPhys 每个 rAF 物理步一个节点；' +
-          'tick = Worker 权威帧每来一帧新的（V_A 变化）一个节点',
+          'tick = 主线程物理每个固定步一个节点（本地单调步号变化）',
         timebase:
-          'render.t = performance.now()（主线程渲染时钟）；' +
-          'tick.t = 该帧发布所依据的渲染时钟采样时刻 τ（readPublishedTau；0=未投影 → 轮询时刻）',
+          'render.t = 调用方传入的 performance.now()（主线程渲染时钟）；' +
+          'tick.t = 调用方传入的 performance.now()（addTick 只做非递减钳制）',
         drawing:
           `3D 绘制为分段直线（跳变 >${JUMP_BREAK} HU 处断开），` +
           'tick 段按折角着色，只有两档：≤20° 保持 tick 线本色（琥珀）、>20° 染红标出硬折角。本导出为未做任何展开的原始节点',

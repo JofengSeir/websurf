@@ -3,20 +3,19 @@
  *
  * 背景（2026-11-18，用户要求「三端最大程度共用一份物理与画面，仅保留各自特色」）：
  * 审计（.tmp/audit/REVIEW_VERDICT.md）显示主线程物理装配是最大结构重复——debug 与 game
- * 的 `renderer-main.ts` 各自维护一份「dt 时基 → 写输入共享槽 → 权威校准 → 推进预测物理
- * → 消费物理事件 → 写渲染采样 → 摆相机 → 推进实体运行期」的逐帧序列（顺序必须一致，
- * 否则权威插值/采样世代/相机插值会分叉）。本模块把这套顺序收成一份实现。
+ * 的 `renderer-main.ts` 各自维护一份「dt 时基 → 喂输入 → 推进主线程物理 → 消费物理事件
+ * → 读状态 → 摆相机 → 推进实体运行期」的逐帧序列（顺序必须一致，否则相机插值与实体
+ * 运行期会分叉）。本模块把这套顺序收成一份实现。
  *
  * 职责边界：
- * - 共享（本文件）：dt 时基（首帧 1/64、上限 0.1s）、输入写共享槽、物理 tick、
- *   物理事件消费、渲染采样写入（i0 序号由 app 提供）、相机摆放调用、实体运行期 update；
- *   顺序与原 debug/game `tick()` 逐条对齐。
+ * - 共享（本文件）：dt 时基（首帧 1/64、上限 0.1s）、喂输入、物理 tick、
+ *   物理事件消费、读状态、相机摆放调用、实体运行期 update；顺序与原 debug/game
+ *   `tick()` 逐条对齐。
  * - app 特色（全部走 hooks）：
- *   - debug：replay 步长/单步闸门、replayMode 跳过权威、pathRecorder、速度诊断、
- *     传送事件使采样世代失效、cameraController + poseHold 相机；
+ *   - debug：replay 步长/单步闸门、pathRecorder、速度诊断、
+ *     cameraController + poseHold 相机；
  *   - game：holdPoint 冻结（tick 后把物理写回存点位姿）、直接写 camera。
- * - 权威校准（`AuthorityCalibrator`）仍是 app 侧实例：它需要 app 的「是否重置」生命周期
- *   与回调，不随本模块搬家；本模块只负责在正确位置调用。
+ * - 物理只在本模块推进一次（主线程单权威；D-136 后不再有第二权威实例，也没有跨线程校准）。
  *
  * 调用方契约：
  * - 每帧 rAF 调用一次 `update(now)`；物理未就绪或闸门跳过时返回 false，内部仍按
@@ -48,7 +47,7 @@ export interface PredictionPhysState {
   onGround: boolean;
 }
 
-/** 本帧待喂输入（app 从输入桥/设备掩码读取；共享槽由本模块写入）。 */
+/** 本帧待喂输入（app 从设备/回放缓冲合并后传入；本模块只喂给物理，不写任何共享槽）。 */
 export interface PredictionInput {
   keys: number;
   dx: number;
@@ -68,9 +67,9 @@ export interface PredictionHooks {
   beforeTick?(now: number, dt: number): void;
   /** 物理 tick 之后、读 state 之前：game 的 holdPoint 冻结、debug 的速度诊断。 */
   afterTick?(now: number, dt: number): void;
-  /** 物理事件（teleport/death 等）；debug 用它在传送时 bumpSampleEpoch。 */
+  /** 物理事件（teleport/death 等）；debug 用它在传送时贴齐相机。 */
   onPhysEvent?(event: unknown): void;
-  /** 读 state 之后、写渲染采样之前：debug 的 pathRecorder 渲染线记录。 */
+  /** 读 state 之后、摆相机之前：debug 的 pathRecorder 渲染线记录。 */
   afterState?(state: PredictionPhysState, dt: number, now: number): void;
   /** 相机摆放（debug 走 cameraController + poseHold；game 直接写 camera）。 */
   applyCamera?(state: PredictionPhysState): void;

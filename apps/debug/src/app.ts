@@ -1,6 +1,6 @@
 /**
  * apps/debug 的主线程装配入口。
- * 依次完成：取得全部 DOM 句柄 → 建主线程共享状态 → 起短生命周期 BSP Loader Worker
+ * 依次完成：取得全部 DOM 句柄 → 起短生命周期 BSP Loader Worker
  * （只解析 BSP/导出 GLB）→ 装配主线程单权威物理并驱动渲染 → 绑定键盘/鼠标与参数面板
  * → 注册文件加载入口。物理、渲染、面板、HUD 与输入采集全部在主线程（与 game 同形）。
  */
@@ -240,7 +240,6 @@ const mouseBuffer = new MouseBuffer();
 const pointerLock = new PointerLockController();
 
 let inputBridge: InputBridge | null = null;
-/** 跨线程状态通道（src/ts-shared/auth/shared-state.ts 的 createMainSharedState）：有 SAB 时输入与权威帧走共享槽，无 SAB 时走 MsgState 的 postMessage 通道（phys-frame 由 recvFrame 收回）。 */
 
 /**
  * 出生点传送去重游标：与上一次相同（或非数）的索引不再下发，
@@ -394,7 +393,7 @@ async function main(): Promise<void> {
 	rendererMain.onMapPhysicsParam = (name, value) => inputBridge?.sendSetMapPhysicsParam(name, value);
 
 	// 可选增强插件宿主（默认全关 ⇒ 不动态 import 插件、rendererMain.onEntityEvent 保持 null、零成本）。
-	// 传送只走 InputBridge 一条路：它直接写主线程权威物理（含 bumpSampleEpoch）。
+	// 传送只走 InputBridge 一条路：它直接写主线程权威物理。
 	// 落点朝向缺省时保持当前朝向；实体的 angles 已由 EntitySystem 换算成项目 yaw 度。
 	enhanceHost = new EnhanceHost(
 		{
@@ -487,7 +486,7 @@ function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> 
 		health: (message) => pushHealthLog(message),
 		onCullStats: (stats) => updateCullStatsUI(stats as CullStatsLike),
 		onSceneLoaded: (deathY) => {
-			// 双端阈值由 runtime 按 policy 立即下发；这里只记录端侧副本
+			// 阈值由 runtime 按 policy 立即下发；这里只记录端侧副本
 			sceneDeathY = deathY;
 		},
 		onPhysEvent: (event) => onRenderPhysEvent(event as RenderPhysEvent),
@@ -728,7 +727,7 @@ function updateCullStatsUI(msg: CullStatsLike): void {
 // ---------------------------------------------------------------------------
 // 物理路径记录（面板接线）
 // 两条线共用一个 PathRecorder：渲染线 = 主线程渲染物理每个物理步一个节点，
-// tick 线 = 权威帧节点。节点取脚底中心（PhysWorld origin 的 x/y/z），按计算节点采样而非定时轮询。
+// tick 线 = 主线程物理每个固定步一个节点。节点取脚底中心（PhysWorld origin 的 x/y/z），按计算节点采样而非定时轮询。
 // ---------------------------------------------------------------------------
 
 /** 刷新记录状态、点数、垂距/偏差梳与折线自检（面板与导出按钮都调它）。 */
@@ -969,7 +968,7 @@ function enqueueSynthetic(dx: number, dy: number, keys: number): void {
 }
 
 /**
- * 对齐回放起点：把 meta 里的物理参数、碰撞箱与起点状态写回渲染物理（参数另经 inputBridge 下发 Worker）。
+ * 对齐回放起点：把 meta 里的物理参数、碰撞箱与起点状态写回主线程渲染物理。
  *
  * 缺 initialState 时返回 false，调用方据此拒绝回放。
  */
@@ -977,7 +976,7 @@ function armReplay(meta: Partial<InputReplayMeta>): boolean {
 	if (!rendererMain) return false;
 	const init = meta.initialState;
 	if (!init) return false;
-	// 1) 物理参数 + 碰撞箱：渲染物理走 setter，Worker 走 inputBridge 消息
+	// 1) 物理参数 + 碰撞箱：直接写渲染物理持有的 PhysWorld（面板操作另经 inputBridge 转发）
 	if (meta.physics && Object.keys(meta.physics).length > 0) {
 		rendererMain.setPredictionParams(meta.physics);
 		inputBridge?.sendConfig('physics', meta.physics);
@@ -1003,7 +1002,7 @@ function armReplay(meta: Partial<InputReplayMeta>): boolean {
 	// 相机与渲染状态立即跟上，避免首帧位置读数带上残留
 	rendererMain.syncCameraToCurrentState();
 	lastSeedRestored = seedRestored;
-	// 3) 回放模式：物理 dt 改用录制步长并关闭权威实时耦合（apps/debug/src/renderer/renderer-main.ts 的 setReplayMode）
+	// 3) 回放模式：物理 dt 改用录制步长（apps/debug/src/renderer/renderer-main.ts 的 setReplayMode）
 	rendererMain.setReplayMode(true);
 	rendererMain.clearPendingInput();
 	return true;
@@ -1231,10 +1230,9 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	 */
 	setManualSteps: (n: number): void => rendererMain?.setManualSteps(n),
 	/**
-	 * 直接开关渲染器的"回放模式"（关权威实时耦合 + dt 覆盖；见 renderer-main）。
+	 * 直接开关渲染器的"回放模式"（dt 覆盖为录制步长；见 renderer-main）。
 	 * 只给无头验证的对照实验用（模块内部由 play()/stopPlay() 自动管理）：
-	 * 对照 A = 录制时也关掉权威耦合 → 轨迹应当逐位复现；
-	 * 对照 B（默认，用户真实情形）= 录制时权威耦合是开的 → 轨迹带权威线抖动。
+	 * 当前主线程单权威物理下回放完全确定性；保留该开关仅为无头对照的可控性。
 	 */
 	setReplayMode: (on: boolean): void => rendererMain?.setReplayMode(on),
 	/**
@@ -1331,14 +1329,14 @@ function bindInput(canvas: HTMLCanvasElement): void {
 		if (rendererMain?.dismissInteractUi()) event.preventDefault();
 	});
 
-	// 鼠标移动：主线程渲染物理输入（灵敏度在此乘入；渲染 tick 同写 SAB 权威端）
+	// 鼠标移动：主线程渲染物理输入（灵敏度在此乘入）
 	let rawMouseActive = false;
 	const handleMouseDelta = (mx: number, my: number): void => {
 		const r = mouseBuffer.process(mx, my);
 		if (!r) return;
 		const mask = keyboard.getMask();
-		// 灵敏度输入层应用：物理两端 sensitivity 固定 1，这里乘入角度增量后统一分发
-		// （改灵敏度只改这个系数，双端物理用同一份已缩放输入 → 角度永不因灵敏度分叉）
+		// 灵敏度输入层应用：物理侧 sensitivity 固定 1，这里乘入角度增量后统一分发
+		// （改灵敏度只改这个系数，物理只吃这一份已缩放输入 → 角度永不因灵敏度分叉）
 		const { dx, dy } = layerMouseDelta(r.dx, r.dy, config.input.sensitivity);
 		rendererMain?.feedInput(dx, dy, mask);
 	};
@@ -1415,10 +1413,8 @@ function bindInput(canvas: HTMLCanvasElement): void {
 		rendererMain?.resize(canvas.clientWidth, canvas.clientHeight, window.devicePixelRatio);
 	});
 
-	// 失焦：rAF 后台停摆会冻结 SAB 输入槽（I_KEYS 停在失焦前键位，Worker 权威
-	// 模拟按旧键位继续移动）——立即显式写 keysMask=0 清权威键位（SAB 路径
-	// Atomics.store(I_KEYS,0)；MsgState 回退 post input{keys:0}，共享层 addInput
-	// 双通道同接口，与 game blur 修复同款）。退锁路径由下一帧输入循环写 0 兜底，
+	// 失焦：rAF 后台停摆会让主线程物理停在失焦前键位继续移动——立即显式
+	// clearPendingInput 清待喂键位/视角增量。退锁路径由下一帧输入循环写 0 兜底，
 	// 此处针对的是后台标签页 rAF 暂停场景。
 	window.addEventListener('blur', () => {
 		keyboard.reset();
@@ -1506,7 +1502,7 @@ function loadUiPrefs(): void {
  * 面板勾选、启动回填两处都走这里；`water.ts` / `post-fx.ts` 每帧读 `optimizeFlag()` 即时生效。
  *
  * 不经过 `configSync`：debug 的段清单是静态契约（`src/scripts/check-config-sync-contract.mjs`
- * 锁定启动 5 段 / 载图 7 段），且这些开关只作用主线程渲染，不需要下发给物理 Worker。
+ * 锁定启动 5 段 / 载图 7 段），且这些开关只作用主线程渲染，不影响物理。
  */
 function applyOptimizeFlags(): void {
 	setOptimizeFlags(config.optimize);
@@ -1682,7 +1678,7 @@ function bindUI(): void {
 		void handleBspFile(file);
 	});
 
-	// 物理模式：physics/noclip（立即生效双端）
+	// 物理模式：physics/noclip（立即生效）
 	dom.physicsModeSelect?.addEventListener('change', (e) => {
 		const mode = (e.target as HTMLSelectElement).value as 'noclip' | 'physics';
 		applyConfigPatch(config, 'physics', { mode });
@@ -1747,7 +1743,7 @@ function bindUI(): void {
 		saveUiPrefs();
 	});
 
-	// 俯仰角限制（相机 pitch clamp，度；渲染端即时生效 + Worker 协议同步）
+	// 俯仰角限制（相机 pitch clamp，度；渲染端即时生效）
 	bindSlider(dom.pitchLimitRange, dom.pitchLimitNum, (v) => {
 		applyConfigPatch(config, 'input', { pitchLimit: v });
 		rendererMain?.applyConfigPatch('input', { pitchLimit: v });
@@ -1755,7 +1751,7 @@ function bindUI(): void {
 		saveUiPrefs();
 	}, (v) => v);
 
-	// 视距剔除距离（渲染器实时生效 + Worker 协议兼容保留）
+	// 视距剔除距离（渲染器实时生效）
 	// **必须同时写渲染偏好**：载图（含回放换图、重生）时 `RenderSession` 是按
 	// `readRenderPrefs().culling.distance` 重新设剔除距离的；只写 UI 偏好的话，
 	// 下一次载图会退回自动档（PVS 开 = 18000），用户设的 2000 就丢了。
@@ -1798,14 +1794,14 @@ function bindUI(): void {
 			return;
 		}
 		inputBridge?.sendRespawn();
-		// 纯 Rust 重生后归零校准基线（防旧权威帧把重生位置拉回）
+		// 纯 Rust 重生后把相机/渲染状态贴回物理状态
 		const st = rendererMain?.getCurrentState();
 		if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
 	});
 
 	// Spawn 选择（input + change 双监听：重选当前值/部分浏览器只触发 input 时
 	// 也能响应；去重防重复传送——同步自主项目修复）。
-	// 传送只走 InputBridge（直接写主线程权威物理）+ resetTo 清校准基线。
+	// 传送只走 InputBridge（直接写主线程权威物理）+ resetTo 贴齐状态。
 	const onSpawnPick = (idx: number): void => {
 		if (idx === lastTeleportIdx || Number.isNaN(idx)) return;
 		lastTeleportIdx = idx;
@@ -1907,7 +1903,7 @@ function bindUI(): void {
 		if (dom.addTeleportForm) dom.addTeleportForm.style.display = 'none';
 	});
 
-	// 自定义传送点列表操作（go = 双端传送 + resetTo；delete = 移除）
+	// 自定义传送点列表操作（go = 传送 + resetTo；delete = 移除）
 	dom.customTeleportList?.addEventListener('click', (e) => {
 		const target = (e.target as HTMLElement).closest('button');
 		if (!target) return;
@@ -2259,7 +2255,7 @@ function bindNearParamControls(): void {
 }
 
 // ---------------------------------------------------------------------------
-// 文件处理（阶段 1：主线程解析 BSP + 构建物理 + 渲染，Worker 过渡保留并行物理）
+// 文件处理（阶段 1：主线程解析 BSP + 构建物理 + 渲染；BSP 解析可经短生命周期 Loader Worker）
 // ---------------------------------------------------------------------------
 
 /**
@@ -2332,7 +2328,7 @@ async function handleBspFile(file: File): Promise<void> {
  * 主线程解析 BSP（参照 game handleLoadBsp 顺序）：
  * BspProcessor → metadata → 借用导出（brush/tri/spawn/teleport/pvs）→ mosaicManifest
  * → 默认纹理包（内嵌 base64 / fetch textures.mtz）→ export_glb* → 渲染场景 →
- * buildPredictionWorld → Worker 过渡（同一字节仍发 Worker 并行物理，渲染不用其输出）。
+ * buildPredictionWorld → 主线程物理世界（同一份 brush JSON；渲染与物理同源）。
  * 公共化：导出管线收敛到 ts-shared buildWorldBundle（colliderSource 三档 +
  * 缺失纹理 + 阶段进度回调全部共享）。
  */
@@ -2579,7 +2575,7 @@ function escapeHtml(s: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// 渲染物理事件（Rust take_event → 计时挑战状态机；主线程消费，权威侧不消费）
+// 渲染物理事件（Rust take_event → 计时挑战状态机；主线程消费）
 // ---------------------------------------------------------------------------
 
 /** teleport → 检查点记录 / 终点完成；death → 死亡统计 + 检查点回退。 */
@@ -2607,7 +2603,7 @@ function onRenderPhysEvent(ev: RenderPhysEvent): void {
 }
 
 // ---------------------------------------------------------------------------
-// 物理控制面板（阶段 4：参数迁主线程，snapshot 镜像双端）
+// 物理控制面板（阶段 4：参数迁主线程，snapshot 回填面板）
 // ---------------------------------------------------------------------------
 
 /** 参数来源标签（默认/手动/地图设置）。色值与页面内联样式的
@@ -2618,7 +2614,7 @@ const SOURCE_LABEL: Record<ParamSource, { text: string; color: string }> = {
 	map: { text: '地图设置', color: 'var(--warn)' },
 };
 
-/** 面板渲染抑制（snapshot 回填时防触发 input 事件回发 Worker，防循环）。 */
+/** 面板渲染抑制（snapshot 回填时防触发性写回，防循环）。 */
 let panelSuppress = false;
 
 /** 物理参数持久化的 app 键：debug/game 共用存储布局、按 app 隔离（game 侧将来接同一套）。 */
@@ -2634,7 +2630,7 @@ let pendingPhysicsPrefs: PhysicsParamOverrides = {};
 let physicsPrefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
 /**
- * task-95：计算帧率上限（独立参数 `computeRateCap`，不是 `tickRate`——后者是权威物理步长/难度，
+ * task-95：计算帧率上限（独立参数 `computeRateCap`，不是 `tickRate`——后者是物理固定步长/难度，
  * 48–128）。默认值固定为 `COMPUTE_CAP_DEFAULT`（1000Hz，owner 2026-11-19 指定；最高 2000Hz）；
  * 只在用户没手动改过/没从存档恢复时下发默认值，默认值本身不落盘。
  */
@@ -2655,8 +2651,8 @@ function isDefaultComputeCap(p: { name: string; value: number | boolean }): bool
 }
 
 /**
- * task-95：下发计算帧率上限默认值（主线程 config + Worker 参数镜像 + 主线程模拟时钟）；
- * 手动值/存档值优先，只把当前 config 值镜像给时钟。权威物理步长 tickRate 不受影响。
+ * task-95：下发计算帧率上限默认值（主线程 config + 主线程模拟时钟）；
+ * 手动值/存档值优先，只把当前 config 值镜像给时钟。物理固定步长 tickRate 不受影响。
  */
 function applyDefaultComputeCap(): void {
 	if (computeCapUserTouched || computeCapRestoredFromPrefs) {
@@ -2670,7 +2666,7 @@ function applyDefaultComputeCap(): void {
 
 /**
  * 恢复默认后把 computeRateCap 拉回 `COMPUTE_CAP_DEFAULT`。
- * 无参 `reset-physics-param` 会让 Worker 回落到 `PARAM_DEFS` 的定义默认值；顺序在 reset 之后发，
+ * 无参 `reset-physics-param` 会让物理参数回落到 `PARAM_DEFS` 的定义默认值；顺序在 reset 之后发，
  * 让快照回填时按「默认值」显示且不写 param-prefs。
  * 注意：tickRate 的「恢复默认」是另一件独立的事（回 64Hz），不走这里。
  */
@@ -2682,7 +2678,7 @@ function restoreDefaultComputeCap(): void {
 	inputBridge?.sendSetPhysicsParam('computeRateCap', COMPUTE_CAP_DEFAULT);
 }
 
-/** 启动恢复：逐项发 set-physics-param，Worker 的 `setParam` 会记为 source='manual'。 */
+/** 启动恢复：逐项发 set-physics-param，参数的 `setParam` 会记为 source='manual'。 */
 function restorePhysicsParamPrefs(): void {
 	const prefs = loadPhysicsParamPrefs(PHYSICS_PREFS_APP, PARAM_NAMES);
 	physicsPrefsRestored = true;
@@ -2751,15 +2747,15 @@ function initPhysicsPanel(): void {
 		if (!name) return;
 		const value = el.type === 'checkbox' ? el.checked : Number(el.value);
 		// task-95：手动改 computeRateCap（= 计算帧率上限）→ 标记手动优先，并立即镜像主线程模拟时钟
-		// （Worker 侧照旧走 sendSetPhysicsParam，Worker 的 setParam 会按 def.min/max 钳制）。
-		// 注意 tickRate（模拟频率/难度）不在这里处理：它是普通物理参数，只走 Worker 固定步长。
+		// （同时照旧走 sendSetPhysicsParam 写参数表，setParam 会按 def.min/max 钳制）。
+		// 注意 tickRate（模拟频率/难度）不在这里处理：它是普通物理参数，决定物理固定步长。
 		if (name === 'computeRateCap' && typeof value === 'number' && Number.isFinite(value)) {
 			computeCapUserTouched = true;
 			config.physics.computeRateCap = value;
 			rendererMain?.setComputeRateCap(value);
 		}
 		// 横向限速（用户设置项）：0 = 关闭（只跟随地图 `sv_maxvelocity`）。生效值由共享
-		// `EntityGameplay` 取「地图值与用户值」的较小者后下发渲染物理线 + 权威侧；这里只镜像配置。
+		// `EntityGameplay` 取「地图值与用户值」的较小者后下发主线程物理；这里只镜像配置。
 		if (name === 'maxHorizontalSpeed' && typeof value === 'number' && Number.isFinite(value)) {
 			config.physics.maxHorizontalSpeed = value;
 			rendererMain?.setHorizontalSpeedCap(value);
@@ -2772,9 +2768,9 @@ function initPhysicsPanel(): void {
 			const rangeEl = document.querySelector(`[data-param="${name}"]`) as HTMLInputElement | null;
 			if (rangeEl && Number.isFinite(value)) rangeEl.value = String(value);
 		}
-		// 发 Worker（权威 set_params；快照回传后镜像主线程实例）。
+		// 发参数表（set_params；快照回传后镜像主线程实例）。
 		// 注意布尔开关：`Number.isFinite(true/false)` 恒为 false——2026-11-18 前这里只放行数字，
-		// 面板上的「自动连跳 / 连跳限速 / 推开仅在嵌入时」三个开关点了不发消息、Worker 收不到。
+		// 面板上的「自动连跳 / 连跳限速 / 推开仅在嵌入时」三个开关点了不发消息、参数表收不到。
 		if (typeof value === 'boolean' || Number.isFinite(value)) {
 			inputBridge?.sendSetPhysicsParam(name, value);
 		}
@@ -2879,12 +2875,12 @@ function sendHullFromInputs(): void {
 	if (dom.hullScaleNum) dom.hullScaleNum.value = '1';
 }
 
-/** 物理参数快照回填面板（Worker physics-snapshot 消息）。 */
+/** 物理参数快照回填面板（InputBridge 回传的 physics-snapshot）。 */
 function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 	panelSuppress = true;
 	try {
 		for (const p of msg.params) {
-			// task-95：未改动过的 computeRateCap 默认值在 UI 显示「默认」（Worker 侧会记为 manual）
+			// task-95：未改动过的 computeRateCap 默认值在 UI 显示「默认」（参数表会记为 manual）
 			const isDefaultCap = isDefaultComputeCap(p);
 			const label = SOURCE_LABEL[isDefaultCap ? 'mode-default' : (p.source as ParamSource)] ?? SOURCE_LABEL['mode-default'];
 			const numEl = document.querySelector(`[data-param-input="${p.name}"]`) as HTMLInputElement | null;
@@ -2900,7 +2896,7 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 				else inputEl.value = String(p.value);
 			}
 			// task-95：computeRateCap 是主线程计算帧率上限 → 回填时同步主线程模拟时钟
-			// （覆盖恢复/用户手动两种来源）。它不影响权威 Worker 固定步长（那是 tickRate）。
+			// （覆盖恢复/用户手动两种来源）。它不影响物理固定步长（那是 tickRate）。
 			if (p.name === 'computeRateCap' && typeof p.value === 'number') {
 				config.physics.computeRateCap = p.value;
 				rendererMain?.setComputeRateCap(p.value);

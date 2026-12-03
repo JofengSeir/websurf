@@ -9,15 +9,13 @@
 //!   产出 `WasmBrush[]` JSON；tri / teleport 同为 TS 侧 `buildWorldBundle` 产出的 JSON。
 //!   三者一并交给 `build_world`，由 `parse_brushes` / `parse_tri_meshes`
 //!   反序列化后建索引 —— **brush 与 tri 都走 JSON 中转**，没有任何内存直传通道。
-//! - 下游（消费状态）：主线程渲染线在 `RendererMain.tick` 里调 `tick` + `state`
-//!   （`apps/game/src/renderer/renderer-main.ts`）；权威 Worker 侧同样用
-//!   `tick`（`src/ts-shared/auth/auth-loop.ts` 的 `phys.tick`），再把结果按定标写进 SAB
-//!   （`src/ts-shared/auth/shared-state.ts` 的 `writeAuthoritative`）。
-//! - 每个工程运行时恰有 2 个实例：主线程预测实例（`apps/game/src/renderer/renderer-main.ts`、
-//!   `apps/debug/src/renderer/renderer-main.ts` 的 `RendererMain.buildPredictionWorld`）
-//!   与 Worker 权威实例（`apps/game/src/worker/main.ts`、`apps/debug/src/worker/main.ts`
-//!   注入的 `createPhysWorld`）。`src/ts-shared/auth/worker-dispatch.ts` 只在宿主注入
-//!   `tickPhys` / `scratch` 时才另建实例，当前三个工程均未注入。
+//! - 下游（消费状态）：主线程单权威物理——两端 `RendererMain.tick` 经
+//!   `createPlayerPresentation` 调 `tick` + `state`（`apps/game/src/renderer/renderer-main.ts`、
+//!   `apps/debug/src/renderer/renderer-main.ts`）；渲染与相机消费同一份状态，没有第二权威实例。
+//! - 每个工程运行时恰有 1 个实例：`RendererMain.buildPredictionWorld` 建的主线程物理世界
+//!   （`apps/game/src/renderer/renderer-main.ts`、`apps/debug/src/renderer/renderer-main.ts`）。
+//!   旧双线时代的 Worker 权威实例已退役（`apps/*/src/worker/main.ts` 现在只是短生命周期
+//!   BSP Loader Worker，不建 `PhysWorld`）。
 //! - 本 crate 只被 `apps/debug` 与 `apps/game` 依赖：两者的 `crates/wasm/src/lib.rs`
 //!   各有一行 `pub use websurf_phys::phys::PhysWorld;`，两边的 `crates/wasm/Cargo.toml`
 //!   都以 `path = "../../../../src"` 指到本目录。`apps/viewer` 是纯查看器，
@@ -59,7 +57,7 @@ pub mod hull_bevels;
 pub mod phy_hulls;
 
 /// 种子面 v2：实例状态的可序列化投影（`src/phys/seed.rs` 的 `SEED_SCHEMA_VERSION = 2`），
-/// 供 scratch 实例从权威实例单向播种，不做任何反向写入。
+/// 供调试/回放工具实例从主线程物理单向播种，不做任何反向写入。
 #[cfg(feature = "phys-debug")]
 mod seed;
 
@@ -535,7 +533,7 @@ impl PhysWorld {
         self.player.pitch -= dy * (self.params.sensitivity * player::M_YAW);
         self.player.pitch = clamp_pitch(self.player.pitch);
         // Q/E 已由 JS 输入层生成等效鼠标量（yaw_bind_speed/M_YAW 像素/秒，与鼠标同通道，
-        // 双端消费同源输入 → 角度天然一致），物理不再内部旋转
+        // 只喂主线程物理 → 角度输入单源），物理不再内部旋转
         if self.noclip {
             noclip_step(&mut self.player, dt, &self.params);
         } else {
@@ -619,7 +617,7 @@ impl PhysWorld {
 
     /// 用 9 个标量覆盖玩家的位置 / 朝向 / 速度 / 着地，并把 `prev_origin` 同步到新位置。
     ///
-    /// 用途是"把权威状态写回某实例、再从该点继续推进"（重锚）。只改这 9 项：
+    /// 用途是把状态写回实例、再从该点继续推进（重锚 / 回放对齐）。只改这 9 项：
     /// 不改蹲伏态、不改计时器、不改传送冷却、不产生事件。
     // 9 个标量是跨端重锚契约（TS 侧按位置传方位/朝向/速度/着地），改签名会跨端漂移；
     // 函数体只有逐项赋值。
@@ -657,9 +655,8 @@ impl PhysWorld {
     }
 
     /// 只覆盖速度（HU/s）：位置、朝向、着地均不动。
-    /// 供"位置不覆盖、仅用速度渐进对齐"的校准路径使用，避免改写位置造成视觉跳变。
-    /// 消费方：`src/ts-shared/phys/authority-calibrator.ts` 的
-    /// `correctFromAuthority` / `calibrateVelocity`。
+    /// 保留给"位置不覆盖、仅用速度渐进对齐"的重锚路径（wasm 导出基线登记），
+    /// 避免改写位置造成视觉跳变；当前仓内无调用点。
     pub fn set_velocity(&mut self, vx: f64, vy: f64, vz: f64) {
         self.player.velocity = [vx, vy, vz];
     }
@@ -776,7 +773,7 @@ impl PhysWorld {
     ///
     /// 只动该实体的 brush 并重建 brush 空间索引（`BrushGrid` 是按值副本），三角网格不变。
     /// 返回命中的 brush 数（0 = 该实体没有实心 brush）。消费方：TS 移动 brush 驱动
-    /// （`EntityGameplay` → 主线程预测物理）每帧下发；权威 Worker 侧是否跟随见宿主接线。
+    /// （`EntityGameplay` → 主线程单权威物理）每帧下发。
     pub fn set_brush_offset(&mut self, entity: i32, x: f64, y: f64, z: f64) -> usize {
         if entity < 0 || !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return 0;
@@ -905,7 +902,7 @@ impl PhysWorld {
     }
 
     /// 设置死亡 Y 阈值（HU）：`origin.y` 低于该值即在下一个非 noclip 步被判掉落死亡。
-    /// 权威侧在 world 重建后会重放最近一次设定值（`src/ts-shared/auth/worker-dispatch.ts` 的 `set_death_y` 重放）。
+    /// 世界重建后由宿主重新下发（`RendererMain.setDeathY` / 载图完成后的补设）。
     pub fn set_death_y(&mut self, y: f64) {
         self.death_y = y;
     }

@@ -19,11 +19,12 @@
  *   dist/LICENSE.cs-movement、dist/NOTICE.cs-movement — 许可证产物级副本
  *   dist/serve.mjs、dist/play.cmd、dist/play.sh — 同上（两种形态都写）
  *
- * 运行时回退（实现在 apps/game/src/app.ts 与 src/ts-shared/auth/shared-state.ts）：
- *   __VBSP_WORKER_JS__ 存在 → Worker 用 Blob URL 装载（file:// 下 module worker 被 CORS 拒）；
+ * 运行时回退（实现在 apps/game/src/app.ts 与 src/ts-shared/app/app-runtime.ts）：
+ *   __VBSP_WORKER_JS__ 存在 → BSP Loader Worker 用 Blob URL 装载（file:// 下 module worker 被 CORS 拒）；
  *   __VBSP_WASM_B64__ 存在 → initSync 同步实例化（file:// 下无法 fetch）；
- *   SharedArrayBuffer 不可用 → 输入/物理通道落到 MsgState 的 postMessage 回退；
- *   __VBSP_TEXTURES_MTZ_B64__ 在 apps/game/src 内当前没有读取点（apps/debug 侧有）。
+ *   无 SharedArrayBuffer / crossOriginIsolated → 不启用 OffscreenCanvas Render Worker，回退主线程渲染
+ *   （物理始终是主线程单权威，不依赖 SAB）；
+ *   __VBSP_TEXTURES_MTZ_B64__ 供 BSP Loader Worker 解压材质包（主线程回退路径不读）。
  *
  * 打包内核（esbuild 由本脚本注入、cleanDist 先删后建、__VBSP_ 前缀拼装、许可证唯一源拷贝）：
  *   src/scripts/lib/dist-pack.mjs
