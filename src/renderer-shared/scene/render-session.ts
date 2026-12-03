@@ -344,6 +344,11 @@ export class RenderSession {
   private gpuSkippedFrames = 0;
   private inPrewarm = false;
   private emaFrameIntervalMs = 16.67;
+  private _lastFrameSkipped = false;
+
+  get lastFrameSkipped(): boolean {
+    return this._lastFrameSkipped;
+  }
   /**
    * 后台/前台切换的软重置（审查 P1-4）：只清采样窗口/稳定计数，**保留档位与粘滞**。
    * 隐藏期间不采样由 `FrameBudgetController.update()` 的 `document.hidden` 守卫兜底；
@@ -1326,9 +1331,9 @@ export class RenderSession {
     // `globalThis.__vbspBudgetLevel` 暴露给各降级点（bloom 光晕 cadence、水面镜面 cadence 等）。
     // 采样用渲染段而不是整帧 tick：物理/粒子抖动不应触发画质降级。
     const tBudget = performance.now();
-    // 预测预算（PB-3）：统一门控。关着时下面的 begin/evaluate/record 全部不调用，水面/泛光
-    // 的执行路径与改造前一致；每帧先把单帧瞬态复位（水面/泛光再按需置位）。
-    const predOn = optimizeFlag('predictiveBudget');
+    this._lastFrameSkipped = false;
+    // 预测预算（PB-3）：高刷（>100Hz）开启前瞻让路；60Hz 屏帧预算 16.67ms 极宽裕，不拿 320Hz 的 2.45ms 槽阈值压低水面/泛光更新频次。
+    const predOn = optimizeFlag('predictiveBudget') && this.emaFrameIntervalMs <= 10;
     this.frameCtx.predictiveActive = predOn;
     this.frameCtx.predSkipWaterRt = false;
     this.frameCtx.predSuppressWaterForce = false;
@@ -1352,6 +1357,7 @@ export class RenderSession {
       };
       if (this.gpuFences.length >= maxInFlight) {
         this.gpuSkippedFrames++;
+        this._lastFrameSkipped = true;
         this.budget.lastStart = tBudget;
         return this.lastVisibility;
       }
@@ -1544,7 +1550,7 @@ export class RenderSession {
     gLast.__vbspLastFrameMs = frameCpuMs;
     // T-P2-1：dt 与等级走上下文（updateFrameBudget 的 write() 更新 `frameCtx.budgetLevel`），
     // 帧末再镜像旧的全局键 + `__vbspDebug` 供外部诊断（只写）。
-    this.frameCtx.lastFrameDtMs = budgetDt;
+    this.frameCtx.lastFrameDtMs = this.emaFrameIntervalMs > 10 ? 0 : budgetDt;
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx);
     mirrorFrameContext(this.frameCtx);
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function') {

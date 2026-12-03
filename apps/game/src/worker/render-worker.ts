@@ -72,10 +72,30 @@ function postOut(msg: RenderWorkerOutMessage): void {
   self.postMessage(msg);
 }
 
-function renderOneFrame(now: number): void {
+function renderOneFrame(
+  now: number,
+  snapshot?: {
+    x?: number;
+    y?: number;
+    z?: number;
+    yawRad?: number;
+    pitchRad?: number;
+    fovDeg?: number;
+    flags?: number;
+  },
+): void {
   if (!session || !sabViews || !sceneReady) return;
-  if (!readRenderPose(sabViews, poseScratch)) return;
-  const flags = poseScratch.flags;
+  const hasSnapshot =
+    snapshot !== undefined &&
+    typeof snapshot.x === 'number' &&
+    typeof snapshot.y === 'number' &&
+    typeof snapshot.z === 'number' &&
+    typeof snapshot.yawRad === 'number' &&
+    typeof snapshot.pitchRad === 'number' &&
+    typeof snapshot.fovDeg === 'number' &&
+    typeof snapshot.flags === 'number';
+  if (!hasSnapshot && !readRenderPose(sabViews, poseScratch)) return;
+  const flags = hasSnapshot ? snapshot.flags! : poseScratch.flags;
   if ((flags & RENDER_FLAG_RUNNING) === 0 || (flags & RENDER_FLAG_HIDDEN) !== 0) {
     lastRafAt = 0;
     return;
@@ -93,26 +113,34 @@ function renderOneFrame(now: number): void {
   }
   lastRafAt = now;
 
-  const stepSec = poseScratch.physStepSec > 1e-4 ? poseScratch.physStepSec : 1 / 66;
-  const elapsedSec = Math.min(
-    stepSec,
-    Math.max(0, (performance.timeOrigin + performance.now() - poseScratch.writtenAbsMs) / 1000),
-  );
-  const alpha = Math.max(0, Math.min(1, (poseScratch.physAccSec + elapsedSec) / stepSec));
-  session.camera.position.set(
-    poseScratch.prevX + (poseScratch.x - poseScratch.prevX) * alpha,
-    poseScratch.prevY + (poseScratch.y - poseScratch.prevY) * alpha,
-    poseScratch.prevZ + (poseScratch.z - poseScratch.prevZ) * alpha,
-  );
-  session.camera.rotation.set(poseScratch.pitchRad, poseScratch.yawRad, 0, 'YXZ');
-  if (poseScratch.fovDeg > 0 && Math.abs(session.camera.fov - poseScratch.fovDeg) > 1e-4) {
-    session.setFov(poseScratch.fovDeg);
+  if (hasSnapshot) {
+    session.camera.position.set(snapshot.x!, snapshot.y!, snapshot.z!);
+    session.camera.rotation.set(snapshot.pitchRad!, snapshot.yawRad!, 0, 'YXZ');
+    if (snapshot.fovDeg! > 0 && Math.abs(session.camera.fov - snapshot.fovDeg!) > 1e-4) {
+      session.setFov(snapshot.fovDeg!);
+    }
+  } else {
+    const stepSec = poseScratch.physStepSec > 1e-4 ? poseScratch.physStepSec : 1 / 66;
+    const elapsedSec = Math.min(
+      stepSec,
+      Math.max(0, (performance.timeOrigin + performance.now() - poseScratch.writtenAbsMs) / 1000),
+    );
+    const alpha = Math.max(0, Math.min(1, (poseScratch.physAccSec + elapsedSec) / stepSec));
+    session.camera.position.set(
+      poseScratch.prevX + (poseScratch.x - poseScratch.prevX) * alpha,
+      poseScratch.prevY + (poseScratch.y - poseScratch.prevY) * alpha,
+      poseScratch.prevZ + (poseScratch.z - poseScratch.prevZ) * alpha,
+    );
+    session.camera.rotation.set(poseScratch.pitchRad, poseScratch.yawRad, 0, 'YXZ');
+    if (poseScratch.fovDeg > 0 && Math.abs(session.camera.fov - poseScratch.fovDeg) > 1e-4) {
+      session.setFov(poseScratch.fovDeg);
+    }
   }
 
   const t0 = performance.now();
   const vis = session.frame({ updateNearPlane: (flags & RENDER_FLAG_PRED_READY) !== 0 });
   const frameMs = performance.now() - t0;
-  frameCount++;
+  if (!session.lastFrameSkipped) frameCount++;
 
   if (pendingInjectReport && !injectReported) {
     injectReported = true;
@@ -252,7 +280,7 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
 
   if (msg.type === 'render') {
     try {
-      renderOneFrame(performance.now());
+      renderOneFrame(performance.now(), msg);
     } finally {
       if (sabViews) ackRenderFrame(sabViews, msg.seq);
     }

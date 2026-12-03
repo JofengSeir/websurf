@@ -154,10 +154,18 @@ export class RendererMain {
   private lastEntityIoJson: string | undefined = undefined;
 
   // ── 视觉线（计算步频率）与物理线（physics.tickRate）分离 ─────────────
+  /** 上上一步物理的眼位（供 vsync 回溯插值用）。 */
+  private cameraPrev2: CameraState | null = null;
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
   private cameraPrev: CameraState | null = null;
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
   private cameraCur: CameraState | null = null;
+  private readonly rafDtRing = new Float64Array(240);
+  private rafDtWriteIdx = 0;
+  private rafDtCount = 0;
+  private lastRafNow = 0;
+  private lastOvershootMs = 0;
+  private workerBusySkipped = 0;
   /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
   private cameraCurAtMs = 0;
   /**
@@ -286,8 +294,10 @@ export class RendererMain {
           const prev = this.cameraCur;
           const snapped = !prev || this.shouldSnapCamera(prev, next, now);
           if (snapped) {
+            this.cameraPrev2 = next;
             this.cameraPrev = next;
           } else {
+            this.cameraPrev2 = this.cameraPrev ?? prev;
             this.cameraPrev = prev;
           }
           this.cameraCur = next;
@@ -486,6 +496,7 @@ export class RendererMain {
       this.camera = new THREE.PerspectiveCamera(readRenderPrefs().camera.fov, width / Math.max(height, 1), 7, 100000);
       this.camera.position.set(0, 100, 0);
       (globalThis as { __vbspWorkerStats?: () => Promise<unknown> }).__vbspWorkerStats = () => this.getWorkerStats();
+      (globalThis as { __vbspPacing?: () => unknown }).__vbspPacing = () => this.getPacingSnapshot();
       (globalThis as { __vbspRenderProbe?: { snapshot: () => unknown } }).__vbspRenderProbe = {
         snapshot: () => {
           if (this.renderSabViews) readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
@@ -520,6 +531,23 @@ export class RendererMain {
     this.scene = this.session.scene;
     this.camera = this.session.camera;
     this.camera.position.set(0, 100, 0); // 初始位姿；之后每帧由 tick 从物理状态覆盖
+    (globalThis as { __vbspPacing?: () => unknown }).__vbspPacing = () => this.getPacingSnapshot();
+  }
+
+  private getPacingSnapshot(): unknown {
+    const arr: number[] = [];
+    const start = (this.rafDtWriteIdx - this.rafDtCount + this.rafDtRing.length) % this.rafDtRing.length;
+    for (let i = 0; i < this.rafDtCount; i++) arr.push(this.rafDtRing[(start + i) % this.rafDtRing.length]);
+    arr.sort((a, b) => a - b);
+    const pct = (p: number) => (arr.length ? +arr[Math.min(arr.length - 1, Math.floor(arr.length * p))].toFixed(2) : 0);
+    return {
+      renderMode: this.renderMode,
+      rafCount: this.rafDtCount,
+      rafDt: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), max: pct(1) },
+      lastOvershootMs: +this.lastOvershootMs.toFixed(2),
+      workerBusySkipped: this.workerBusySkipped,
+      gpuQueue: (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue ?? null,
+    };
   }
 
   /**
@@ -1080,6 +1108,7 @@ export class RendererMain {
         yaw: st.yaw,
         pitch: st.pitch,
       };
+      this.cameraPrev2 = next;
       this.cameraPrev = next;
       this.cameraCur = next;
       this.cameraCurAtMs = now;
@@ -1089,6 +1118,7 @@ export class RendererMain {
       this.updateCamera(now);
       return;
     }
+    this.cameraPrev2 = null;
     this.cameraPrev = null;
     this.cameraCur = null;
     this.viewInitialized = false;
@@ -1104,36 +1134,52 @@ export class RendererMain {
     return now - this.cameraCurAtMs > 200;
   }
 
-  /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs`）。 */
-  private updateCamera(_now: number): void {
+  /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs - overshootSec`）。 */
+  private updateCamera(_now: number, overshootSec = 0): void {
     const cur = this.cameraCur;
     const cam = this.camera;
     if (!cur || !cam) return;
     const prev = this.cameraPrev;
-    let alpha = 1;
+    const yaw = this.viewInitialized ? this.viewYaw : cur.yaw;
+    const pitch = this.viewInitialized ? this.viewPitch : cur.pitch;
+    cam.rotation.set(pitch * DEG2RAD, yaw * DEG2RAD, 0, 'YXZ');
+
     if (prev && this.simClock?.running) {
       const stepSec = 1 / this.physicsTickHz();
       const clockRemSec = this.simClock.pendingMs / 1000;
-      alpha = (this.physicsAccumulator + clockRemSec) / stepSec;
-      if (!Number.isFinite(alpha)) alpha = 1;
-      alpha = Math.max(0, Math.min(1, alpha));
+      const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
+      if (Number.isFinite(rawPhaseSec)) {
+        if (rawPhaseSec >= 0) {
+          const alpha = Math.min(1, rawPhaseSec / stepSec);
+          if (alpha >= 1) {
+            cam.position.set(cur.x, cur.y, cur.z);
+          } else {
+            cam.position.set(
+              prev.x + (cur.x - prev.x) * alpha,
+              prev.y + (cur.y - prev.y) * alpha,
+              prev.z + (cur.z - prev.z) * alpha,
+            );
+          }
+          this.syncPoseToSab();
+          return;
+        }
+        const prev2 = this.cameraPrev2;
+        if (prev2) {
+          const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
+          cam.position.set(
+            prev2.x + (prev.x - prev2.x) * alpha,
+            prev2.y + (prev.y - prev2.y) * alpha,
+            prev2.z + (prev.z - prev2.z) * alpha,
+          );
+          this.syncPoseToSab();
+          return;
+        }
+        cam.position.set(prev.x, prev.y, prev.z);
+        this.syncPoseToSab();
+        return;
+      }
     }
-    // 角度不吃物理插值：`viewYaw/viewPitch` 由 stepVisual 按计算步累加，
-    // 直接摆相机才是零物理 tick 延迟；位置按精确仿真相位在前后两份 state 间插值。
-    const yaw = this.viewInitialized ? this.viewYaw : cur.yaw;
-    const pitch = this.viewInitialized ? this.viewPitch : cur.pitch;
-    if (!prev || alpha >= 1) {
-      cam.rotation.set(pitch * DEG2RAD, yaw * DEG2RAD, 0, 'YXZ');
-      cam.position.set(cur.x, cur.y, cur.z);
-      this.syncPoseToSab();
-      return;
-    }
-    cam.rotation.set(pitch * DEG2RAD, yaw * DEG2RAD, 0, 'YXZ');
-    cam.position.set(
-      prev.x + (cur.x - prev.x) * alpha,
-      prev.y + (cur.y - prev.y) * alpha,
-      prev.z + (cur.z - prev.z) * alpha,
-    );
+    cam.position.set(cur.x, cur.y, cur.z);
     this.syncPoseToSab();
   }
 
@@ -1144,22 +1190,55 @@ export class RendererMain {
   private tick(now: number): void {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.boundTick);
+    if (this.lastRafNow > 0) {
+      const dt = now - this.lastRafNow;
+      if (dt > 0 && dt < 500) {
+        this.rafDtRing[this.rafDtWriteIdx] = dt;
+        this.rafDtWriteIdx = (this.rafDtWriteIdx + 1) % this.rafDtRing.length;
+        if (this.rafDtCount < this.rafDtRing.length) this.rafDtCount++;
+      }
+    }
+    this.lastRafNow = now;
     this.onBeforeRender?.(now);
     if (this.renderMode === 'main' && (!this.renderer || !this.scene || !this.camera)) return;
 
     const frameNow = performance.now();
+    const diffMs = frameNow - now;
+    const stepSec = 1 / this.physicsTickHz();
+    const overshootSec = diffMs > 0 && diffMs < 50 ? Math.min(diffMs / 1000, stepSec * 1.5) : 0;
+    this.lastOvershootMs = overshootSec * 1000;
+
     if (this.simClock?.running) {
       this.simClock.pump(frameNow);
       this.stepVisual(frameNow);
+      if (overshootSec > 0) this.updateCamera(frameNow, overshootSec);
     } else {
       this.stepVisual(frameNow);
       if (this.presentation?.update(now)) this.updateCamera(performance.now());
     }
 
     if (this.renderMode === 'worker') {
-      if (this.renderWorker && this.renderSabViews && !this.renderHidden && !isRenderWorkerBusy(this.renderSabViews)) {
-        const seq = requestRenderFrame(this.renderSabViews);
-        this.renderWorker.postMessage({ type: 'render', seq } satisfies RenderWorkerInMessage);
+      if (this.renderWorker && this.renderSabViews && !this.renderHidden) {
+        if (isRenderWorkerBusy(this.renderSabViews)) {
+          this.workerBusySkipped++;
+        } else if (this.camera) {
+          const seq = requestRenderFrame(this.renderSabViews);
+          let flags = 0;
+          if (this.predReady) flags |= RENDER_FLAG_PRED_READY;
+          if (this.running) flags |= RENDER_FLAG_RUNNING;
+          if (this.renderHidden) flags |= RENDER_FLAG_HIDDEN;
+          this.renderWorker.postMessage({
+            type: 'render',
+            seq,
+            x: this.camera.position.x,
+            y: this.camera.position.y,
+            z: this.camera.position.z,
+            yawRad: this.camera.rotation.y,
+            pitchRad: this.camera.rotation.x,
+            fovDeg: this.camera.fov,
+            flags,
+          } satisfies RenderWorkerInMessage);
+        }
       }
       return;
     }

@@ -271,7 +271,13 @@ export class RendererMain {
   private noclipActive = false;
   // ── 视觉线（计算步频率）与物理线（physics.tickRate）分离 ─────────────
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
+  private prev2PhysState: CameraState | null = null;
   private prevPhysState: CameraState | null = null;
+  private readonly rafDtRing = new Float64Array(240);
+  private rafDtWriteIdx = 0;
+  private rafDtCount = 0;
+  private lastRafNow = 0;
+  private lastOvershootMs = 0;
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
   private currPhysState: CameraState | null = null;
   /** `currPhysState` 对应的墙钟毫秒（插值分母/停摆判断使用）。 */
@@ -519,6 +525,7 @@ export class RendererMain {
             const yawDeg = hold.yawRad * (180 / Math.PI);
             const pitchDeg = hold.pitchRad * (180 / Math.PI);
             const held: CameraState = { x: hold.x, y: hold.y, z: hold.z, yaw: yawDeg, pitch: pitchDeg };
+            this.prev2PhysState = held;
             this.prevPhysState = held;
             this.currPhysState = held;
             this.currPhysStateAtMs = now;
@@ -531,6 +538,7 @@ export class RendererMain {
             // poseHold 释放：丢弃冻结期间的样本，下一份物理 state 重建视角/位置。
             this.wasPoseHeld = false;
             this.viewInitialized = false;
+            this.prev2PhysState = null;
             this.prevPhysState = null;
             this.currPhysState = null;
           }
@@ -543,6 +551,7 @@ export class RendererMain {
           };
           const prev = this.currPhysState;
           const snapped = !prev || !this.viewInitialized || this.shouldSnapCamera(prev, next, now);
+          this.prev2PhysState = snapped ? next : (this.prevPhysState ?? prev);
           this.prevPhysState = snapped ? next : prev;
           this.currPhysState = next;
           this.currPhysStateAtMs = now;
@@ -602,6 +611,7 @@ export class RendererMain {
         yaw: st.yaw,
         pitch: st.pitch,
       };
+      this.prev2PhysState = next;
       this.prevPhysState = next;
       this.currPhysState = next;
       this.currPhysStateAtMs = now;
@@ -611,6 +621,7 @@ export class RendererMain {
       this.updateCamera(now);
       return;
     }
+    this.prev2PhysState = null;
     this.prevPhysState = null;
     this.currPhysState = null;
     this.viewInitialized = false;
@@ -643,8 +654,8 @@ export class RendererMain {
     this.updateCamera(now);
   }
 
-  /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs`）。 */
-  private updateCamera(_now: number): void {
+  /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs - overshootSec`）。 */
+  private updateCamera(_now: number, overshootSec = 0): void {
     const cc = this.cameraController;
     if (!cc) return;
     const hold = this.poseHold;
@@ -658,6 +669,7 @@ export class RendererMain {
     if (this.wasPoseHeld) {
       this.wasPoseHeld = false;
       this.viewInitialized = false;
+      this.prev2PhysState = null;
       this.prevPhysState = null;
       this.currPhysState = null;
       return;
@@ -665,29 +677,46 @@ export class RendererMain {
     const cur = this.currPhysState;
     if (!cur) return;
     const prev = this.prevPhysState;
-    let alpha = 1;
-    if (prev && this.simClock?.running) {
-      const stepSec = 1 / this.physicsTickHz();
-      const clockRemSec = this.simClock.pendingMs / 1000;
-      alpha = (this.physicsAccumulator + clockRemSec) / stepSec;
-      if (!Number.isFinite(alpha)) alpha = 1;
-      alpha = Math.max(0, Math.min(1, alpha));
-    }
-    // 角度不吃物理插值：viewYaw/viewPitch 由 stepVisual 按计算步累加，直接摆相机才没有
-    // 64tick 延迟；位置按精确仿真相位在前后两份 state 间插值。
     const yaw = this.viewInitialized ? this.viewYaw : cur.yaw;
     const pitch = this.viewInitialized ? this.viewPitch : cur.pitch;
     cc.setYawPitch(yaw * DEG2RAD, pitch * DEG2RAD, false);
     cc.update();
-    if (!prev || alpha >= 1) {
-      cc.setPosition(cur.x, cur.y, cur.z);
-    } else {
-      cc.setPosition(
-        prev.x + (cur.x - prev.x) * alpha,
-        prev.y + (cur.y - prev.y) * alpha,
-        prev.z + (cur.z - prev.z) * alpha,
-      );
+    if (prev && this.simClock?.running) {
+      const stepSec = 1 / this.physicsTickHz();
+      const clockRemSec = this.simClock.pendingMs / 1000;
+      const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
+      if (Number.isFinite(rawPhaseSec)) {
+        if (rawPhaseSec >= 0) {
+          const alpha = Math.min(1, rawPhaseSec / stepSec);
+          if (alpha >= 1) {
+            cc.setPosition(cur.x, cur.y, cur.z);
+          } else {
+            cc.setPosition(
+              prev.x + (cur.x - prev.x) * alpha,
+              prev.y + (cur.y - prev.y) * alpha,
+              prev.z + (cur.z - prev.z) * alpha,
+            );
+          }
+          this.needsRender = true;
+          return;
+        }
+        const prev2 = this.prev2PhysState;
+        if (prev2) {
+          const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
+          cc.setPosition(
+            prev2.x + (prev.x - prev2.x) * alpha,
+            prev2.y + (prev.y - prev2.y) * alpha,
+            prev2.z + (prev.z - prev2.z) * alpha,
+          );
+          this.needsRender = true;
+          return;
+        }
+        cc.setPosition(prev.x, prev.y, prev.z);
+        this.needsRender = true;
+        return;
+      }
     }
+    cc.setPosition(cur.x, cur.y, cur.z);
     this.needsRender = true;
   }
 
@@ -850,6 +879,20 @@ export class RendererMain {
       this.otherTriggerDebugVisible,
     );
     this.planeInfoEnabled = config.debug.showPlaneInfo;
+    (globalThis as { __vbspPacing?: () => unknown }).__vbspPacing = () => {
+      const arr: number[] = [];
+      const start = (this.rafDtWriteIdx - this.rafDtCount + this.rafDtRing.length) % this.rafDtRing.length;
+      for (let i = 0; i < this.rafDtCount; i++) arr.push(this.rafDtRing[(start + i) % this.rafDtRing.length]);
+      arr.sort((a, b) => a - b);
+      const pct = (p: number) => (arr.length ? +arr[Math.min(arr.length - 1, Math.floor(arr.length * p))].toFixed(2) : 0);
+      return {
+        renderMode: 'main',
+        rafCount: this.rafDtCount,
+        rafDt: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), max: pct(1) },
+        lastOvershootMs: +this.lastOvershootMs.toFixed(2),
+        gpuQueue: (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue ?? null,
+      };
+    };
 
     this.needsRender = true;
   }
@@ -1138,10 +1181,28 @@ export class RendererMain {
     //    默认（正常游玩）由固定步长时钟 `simClock` 驱动，见 `stepFixedSimulation`；
     //    渲染前补 pump 一次消除 setTimeout 4ms 量化与 rAF 节拍错位导致的重复冻结帧；
     //    回放/单步闸门这类需要 rAF 变步长的模式仍走这里的 `update(now)`。
+    if (this.lastRafNow > 0) {
+      const dt = now - this.lastRafNow;
+      if (dt > 0 && dt < 500) {
+        this.rafDtRing[this.rafDtWriteIdx] = dt;
+        this.rafDtWriteIdx = (this.rafDtWriteIdx + 1) % this.rafDtRing.length;
+        if (this.rafDtCount < this.rafDtRing.length) this.rafDtCount++;
+      }
+    }
+    this.lastRafNow = now;
+    const frameNow = performance.now();
+    const diffMs = frameNow - now;
+    const stepSec = 1 / this.physicsTickHz();
+    const overshootSec = diffMs > 0 && diffMs < 50 ? Math.min(diffMs / 1000, stepSec * 1.5) : 0;
+    this.lastOvershootMs = overshootSec * 1000;
+
     if (this.replayMode || this.stepGated) this.presentation?.update(now);
-    else if (this.simClock?.running) this.simClock.pump(performance.now());
+    else if (this.simClock?.running) this.simClock.pump(frameNow);
     // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并消除定时器量化/相位锯齿。
-    this.stepVisual(performance.now());
+    this.stepVisual(frameNow);
+    if (overshootSec > 0 && !this.replayMode && !this.stepGated && this.simClock?.running) {
+      this.updateCamera(frameNow, overshootSec);
+    }
 
     // ⓪-2 飞行轨迹录制：记**相机**位姿（不是脚底），所以放在相机摆放之后、渲染之前；
     //      复播中也照记（可以把一条轨迹的某一段再录成新轨迹）。

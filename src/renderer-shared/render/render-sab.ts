@@ -257,7 +257,17 @@ export type RenderWorkerInMessage =
     }
   | { type: 'dispose-scene' }
   | { type: 'resize'; width: number; height: number; dpr?: number }
-  | { type: 'render'; seq: number }
+  | {
+      type: 'render';
+      seq: number;
+      x?: number;
+      y?: number;
+      z?: number;
+      yawRad?: number;
+      pitchRad?: number;
+      fovDeg?: number;
+      flags?: number;
+    }
   | { type: 'entity-cmd'; cmd: RenderEntityCmd }
   | { type: 'prefs-cmd'; cmd: RenderPrefsCmd }
   | { type: 'get-stats'; reqId: number };
