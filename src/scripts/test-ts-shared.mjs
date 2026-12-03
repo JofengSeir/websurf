@@ -3870,3 +3870,474 @@ test('dpr-watcher: checkEvery 非法值按 1 处理（每次 poll 都读）', ()
   assert.equal(watcher.poll(), false);
   assert.equal(reads, 3);
 });
+
+// ── 渲染档 / 面板规格 / 帧预算：纯逻辑与状态机 ─────────────────────────────────
+
+// 渲染档：默认档结构、路径读写往返、归一化清洗、指纹敏感度、生效行格式。
+const {
+  LEGACY_PREFS_KEYS,
+  LEGACY_RENDER_PREFS_KEY,
+  RENDER_PREFS_KEY_PREFIX,
+  RENDER_PREFS_VERSION,
+  RENDER_EXTRAS_DEFAULTS,
+  RENDER_DEBUG_DEFAULTS,
+  RENDER_DEFAULT_FOV,
+  RENDER_DEFAULT_CULL_DISTANCE,
+  RENDER_DEFAULT_PVS,
+  defaultRenderPrefs,
+  readPrefsPath,
+  prefsPathPatch,
+  writeRenderPrefs,
+  flushRenderPrefs,
+  readRenderPrefs,
+  renderPrefsFingerprint,
+  describeRenderPrefs,
+  renderPrefsScope,
+  renderPrefsKey,
+} = await loadTsBundle('src/renderer-shared/config/render-prefs.ts', 'render-prefs');
+const {
+  RENDER_PANEL_SPEC,
+  RENDER_PANEL_GROUPS,
+  panelItemsFor,
+  panelGroupsFor,
+} = await loadTsBundle('src/renderer-shared/config/render-panel-spec.ts', 'render-panel-spec');
+const { FrameBudgetController } = await loadTsBundle('src/renderer-shared/scene/frame-budget.ts', 'frame-budget');
+
+/** 把单叶补丁合并回一份完整档（测试里做「写 → 读」往返用）。 */
+function applyPrefPatch(prefs, patch) {
+  const next = { ...prefs };
+  for (const key of Object.keys(patch)) {
+    const value = patch[key];
+    if (value !== null && typeof value === 'object') next[key] = { ...prefs[key], ...value };
+    else next[key] = value;
+  }
+  return next;
+}
+
+test('render-prefs: 默认档版本/结构与常量一致，且每次返回独立对象', () => {
+  const d = defaultRenderPrefs();
+  assert.equal(RENDER_PREFS_VERSION, 4);
+  assert.equal(LEGACY_RENDER_PREFS_KEY, 'vbsp:renderPrefs');
+  assert.equal(RENDER_PREFS_KEY_PREFIX, 'vbsp:renderPrefs:');
+  assert.deepEqual([...LEGACY_PREFS_KEYS], ['vbsp:panelPrefs', 'vbsp:uiPrefs']);
+  assert.deepEqual(d, {
+    version: 4,
+    lighting: { exposure: 2, lightGamma: 1, ambientScale: 1, mode: 'baked' },
+    textureQuality: 'original',
+    culling: { distance: 0, pvs: true },
+    camera: { fov: 73.74 },
+    extras: {
+      lightFloor: 0,
+      propCubeGain: 2.44,
+      bumpStrength: 0.35,
+      bumpDetail: 0.6,
+      fogMaxDensity: 0,
+      fogScale: 1,
+      nearPlaneScale: 1,
+    },
+    debug: {
+      lightmapStage: 'auto',
+      outputGamma22: true,
+      vertexLightingOff: false,
+      transChunking: true,
+      bumpOff: false,
+      worldTransitionOff: false,
+      envMapAll: false,
+      albedoOnly: false,
+      lightmapOnly: false,
+      texLinear: false,
+      fullbrightNames: '',
+    },
+  });
+  assert.deepEqual(d.extras, RENDER_EXTRAS_DEFAULTS);
+  assert.deepEqual(d.debug, RENDER_DEBUG_DEFAULTS);
+  assert.equal(RENDER_DEFAULT_FOV, 73.74);
+  assert.equal(RENDER_DEFAULT_CULL_DISTANCE, 0);
+  assert.equal(RENDER_DEFAULT_PVS, true);
+  const d2 = defaultRenderPrefs();
+  d.lighting.exposure = 99;
+  d.extras.bumpStrength = 99;
+  assert.equal(d2.lighting.exposure, 2, '默认档不得共享可变对象');
+  assert.equal(d2.extras.bumpStrength, 0.35);
+});
+
+test('render-prefs: readPrefsPath/prefsPathPatch 各段往返一致', () => {
+  const d = defaultRenderPrefs();
+  assert.equal(renderPrefsScope(), 'shared', 'Node 无 __VBSP_APP__/location 时回退 shared');
+  assert.equal(renderPrefsKey(), 'vbsp:renderPrefs:shared');
+  const cases = [
+    ['lighting.exposure', 12.5],
+    ['lighting.lightGamma', 2.2],
+    ['lighting.ambientScale', 0.5],
+    ['textureQuality', 'mini'],
+    ['culling.distance', 18000],
+    ['culling.pvs', false],
+    ['camera.fov', 90],
+    ['extras.lightFloor', 0.25],
+    ['extras.propCubeGain', 3],
+    ['extras.bumpStrength', 0.5],
+    ['extras.bumpDetail', 1.5],
+    ['extras.fogMaxDensity', 0.5],
+    ['extras.fogScale', 2],
+    ['extras.nearPlaneScale', 1.5],
+    ['debug.lightmapStage', 'native'],
+    ['debug.outputGamma22', false],
+    ['debug.transChunking', false],
+    ['debug.bumpOff', true],
+    ['debug.fullbrightNames', 'a,b'],
+  ];
+  for (const [path, value] of cases) {
+    const patch = prefsPathPatch(path, value);
+    const dot = path.indexOf('.');
+    const expected = dot < 0
+      ? { textureQuality: value }
+      : { [path.slice(0, dot)]: { [path.slice(dot + 1)]: value } };
+    assert.deepEqual(patch, expected, path + ' 补丁形状');
+    assert.equal(readPrefsPath(applyPrefPatch(d, patch), path), value, path + ' 往返一致');
+  }
+  // 四段之外的顶层字段一律进 extras；无点路径按 textureQuality 处理
+  assert.deepEqual(prefsPathPatch('extras.bumpStrength', 0.7), { extras: { bumpStrength: 0.7 } });
+  assert.deepEqual(prefsPathPatch('nope.x', 1), { extras: { x: 1 } });
+  assert.deepEqual(prefsPathPatch('textureQuality', 'mini'), { textureQuality: 'mini' });
+  // 缺失路径返回 0；布尔 false / 合法 0 不被误判
+  assert.equal(readPrefsPath(d, 'lighting.nope'), 0);
+  assert.equal(readPrefsPath(d, 'nope'), 0);
+  assert.equal(readPrefsPath(d, 'nope.sub'), 0);
+  assert.equal(readPrefsPath(d, 'culling.pvs'), true);
+  assert.equal(readPrefsPath(d, 'culling.distance'), 0);
+  assert.equal(readPrefsPath(d, 'extras.lightFloor'), 0, '合法 0 与缺失同形（0）');
+});
+
+test('render-prefs: readRenderPrefs 在 Node 下走默认档并暴露指纹/来源', () => {
+  const savedFp = globalThis.__vbspRenderPrefsFp;
+  const savedSource = globalThis.__vbspRenderPrefsSource;
+  try {
+    const p = readRenderPrefs();
+    assert.equal(p.version, 4);
+    assert.deepEqual(p, defaultRenderPrefs(), '无 localStorage/location 时读默认档');
+    assert.equal(globalThis.__vbspRenderPrefsFp, renderPrefsFingerprint(p), '读取后把指纹写到诊断键');
+    assert.equal(globalThis.__vbspRenderPrefsSource, 'storage');
+  } finally {
+    if (savedFp === undefined) delete globalThis.__vbspRenderPrefsFp;
+    else globalThis.__vbspRenderPrefsFp = savedFp;
+    if (savedSource === undefined) delete globalThis.__vbspRenderPrefsSource;
+    else globalThis.__vbspRenderPrefsSource = savedSource;
+  }
+});
+
+test('render-prefs: 指纹确定性且对 25 个生效字段逐一敏感', () => {
+  const base = defaultRenderPrefs();
+  const fp = renderPrefsFingerprint(base);
+  assert.match(fp, /^[0-9a-f]{8}$/, 'FNV-1a 32 位 → 8 位十六进制');
+  assert.equal(renderPrefsFingerprint(defaultRenderPrefs()), fp, '同档必同指纹');
+  assert.equal(renderPrefsFingerprint({ ...base, version: 999 }), fp, 'version 不参与指纹');
+  const changes = [
+    ['lighting.exposure', 3.1],
+    ['lighting.lightGamma', 1.5],
+    ['lighting.ambientScale', 0.5],
+    ['lighting.mode', 'texture'],
+    ['textureQuality', 'mini'],
+    ['culling.distance', 18000],
+    ['culling.pvs', false],
+    ['camera.fov', 90],
+    ['extras.lightFloor', 0.1],
+    ['extras.propCubeGain', 3],
+    ['extras.bumpStrength', 0.5],
+    ['extras.bumpDetail', 0.9],
+    ['extras.fogMaxDensity', 0.5],
+    ['extras.fogScale', 2],
+    ['extras.nearPlaneScale', 1.5],
+    ['debug.lightmapStage', 'native'],
+    ['debug.outputGamma22', false],
+    ['debug.vertexLightingOff', true],
+    ['debug.bumpOff', true],
+    ['debug.worldTransitionOff', true],
+    ['debug.envMapAll', true],
+    ['debug.albedoOnly', true],
+    ['debug.lightmapOnly', true],
+    ['debug.texLinear', true],
+    ['debug.fullbrightNames', 'a,b'],
+  ];
+  const seen = new Set([fp]);
+  for (const [path, value] of changes) {
+    const changed = renderPrefsFingerprint(applyPrefPatch(base, prefsPathPatch(path, value)));
+    assert.notEqual(changed, fp, path + ' 变化必须改变指纹');
+    assert.equal(seen.has(changed), false, path + ' 指纹不得与既有值碰撞');
+    seen.add(changed);
+  }
+  assert.equal(seen.size, changes.length + 1, '每个生效字段都独立影响指纹');
+});
+
+test('render-prefs: describeRenderPrefs 生效行格式与 debug 摘要', () => {
+  const d = defaultRenderPrefs();
+  const fp = renderPrefsFingerprint(d);
+  assert.equal(
+    describeRenderPrefs(d),
+    '[render-prefs] 生效：exposure=2 lightGamma=1 ambientScale=1 mode=baked quality=original'
+      + ' fov=73.74 cull=0（0=自动） pvs=on fp=' + fp
+      + ' lightFloor=0 cubeGain=2.44 bump=0.35/0.6 fogMax=0 fogScale=1 nearScale=1'
+      + ' source=storage dbg=- scope=shared',
+  );
+  const tweaked = applyPrefPatch(d, {
+    culling: { pvs: false },
+    debug: { lightmapStage: 'native', outputGamma22: false, texLinear: true, fullbrightNames: 'a,b' },
+  });
+  const line = describeRenderPrefs(tweaked);
+  assert.ok(line.includes(' pvs=off '), 'PVS 关显示 off：' + line);
+  assert.ok(line.includes(' dbg=stage=native,g22=off,texLinear,fullbright=a,b '), 'debug 摘要只列非默认项：' + line);
+  assert.ok(line.includes(' fp=' + renderPrefsFingerprint(tweaked) + ' '), 'fp 与指纹一致');
+  assert.ok(line.endsWith(' scope=shared'));
+});
+
+test('render-panel-spec: 每项 pref 都能在默认档解析且类型与控件匹配', () => {
+  const d = defaultRenderPrefs();
+  assert.ok(RENDER_PANEL_SPEC.length >= 20, '规格表至少 20 项');
+  assert.ok(RENDER_PANEL_GROUPS.length >= 5);
+  const groups = new Set(RENDER_PANEL_GROUPS);
+  const ids = new Set();
+  const apps = ['debug', 'viewer', 'game'];
+  let withPref = 0;
+  for (const item of RENDER_PANEL_SPEC) {
+    assert.equal(ids.has(item.id), false, 'id 不得重复: ' + item.id);
+    ids.add(item.id);
+    assert.ok(groups.has(item.group), item.id + ' 分组合法');
+    assert.ok(['live', 'reload', 'rebuild'].includes(item.apply), item.id + ' 生效方式合法');
+    assert.ok(item.label.length > 0 && item.title.length > 0, item.id + ' 文案非空');
+    assert.ok(item.apps.length > 0 && item.apps.every((a) => apps.includes(a)), item.id + ' apps 合法');
+    assert.notEqual(Boolean(item.pref), Boolean(item.global), item.id + ' pref/global 必须二选一');
+    if (item.pref) {
+      withPref++;
+      let cur = d;
+      let found = true;
+      for (const seg of item.pref.split('.')) {
+        if (cur !== null && typeof cur === 'object' && seg in cur) cur = cur[seg];
+        else { found = false; break; }
+      }
+      assert.ok(found, item.id + ' pref 路径必须存在于默认档: ' + item.pref);
+      const want = item.kind === 'slider' ? 'number' : item.kind === 'toggle' ? 'boolean' : 'string';
+      assert.equal(typeof cur, want, item.id + ' 默认值类型匹配 ' + item.kind);
+      assert.equal(typeof readPrefsPath(d, item.pref), want, item.id + ' readPrefsPath 类型一致');
+      if (item.kind === 'slider') {
+        assert.equal(typeof item.min, 'number', item.id + ' min');
+        assert.equal(typeof item.max, 'number', item.id + ' max');
+        assert.equal(typeof item.step, 'number', item.id + ' step');
+        assert.ok(item.min < item.max, item.id + ' min < max');
+        assert.ok(item.step > 0, item.id + ' step > 0');
+        assert.ok(cur >= item.min && cur <= item.max, item.id + ' 默认值落在量程内');
+      }
+      if (item.kind === 'select') {
+        assert.ok(Array.isArray(item.options) && item.options.length > 0, item.id + ' select 必须有 options');
+        assert.ok(item.options.some((o) => o.value === cur), item.id + ' 默认值必须是某个 option');
+      }
+    } else {
+      assert.equal(typeof item.global, 'string');
+      assert.ok(item.global.startsWith('__vbsp'), item.id + ' global 键以 __vbsp 开头');
+    }
+  }
+  assert.ok(withPref >= 15, '大多数项落渲染档（实际 ' + withPref + '）');
+  // panelItemsFor / panelGroupsFor 过滤与顺序
+  const debugItems = panelItemsFor('debug');
+  assert.ok(debugItems.length > 0);
+  assert.ok(debugItems.every((i) => i.apps.includes('debug')));
+  assert.deepEqual(debugItems, RENDER_PANEL_SPEC.filter((i) => i.apps.includes('debug')), '按表内顺序返回');
+  const viewerGroups = panelGroupsFor('viewer');
+  assert.ok(viewerGroups.length > 0);
+  assert.ok(viewerGroups.every((g) => RENDER_PANEL_SPEC.some((i) => i.group === g && i.apps.includes('viewer'))), '空组不返回');
+  assert.deepEqual(viewerGroups, RENDER_PANEL_GROUPS.filter((g) => viewerGroups.includes(g)), '分组顺序遵循 RENDER_PANEL_GROUPS');
+  assert.equal(panelItemsFor('game').length > 0, true, 'game 也有精简项');
+});
+
+test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
+  try {
+    const first = writeRenderPrefs({
+      lighting: { exposure: Number.NaN, lightGamma: Number.POSITIVE_INFINITY, ambientScale: -8 },
+      textureQuality: 'mini',
+      culling: { distance: Number.NaN, pvs: 'yes' },
+      camera: { fov: Number.NaN },
+      extras: { lightFloor: Number.NaN, propCubeGain: 3.5, fogScale: 0, nearPlaneScale: -2 },
+      debug: { lightmapStage: 'bogus', outputGamma22: false, texLinear: true, fullbrightNames: 42 },
+    });
+    assert.equal(first.version, 4);
+    assert.equal(first.lighting.exposure, 2, 'NaN 回落默认');
+    assert.equal(first.lighting.lightGamma, 1, 'Infinity 回落默认');
+    assert.equal(first.lighting.ambientScale, -8, '负值本身合法（normalize 只清洗类型/非有限值）');
+    assert.equal(first.lighting.mode, 'baked');
+    assert.equal(first.textureQuality, 'mini');
+    assert.equal(first.culling.distance, 0);
+    assert.equal(first.culling.pvs, true, '非布尔回落默认');
+    assert.equal(first.camera.fov, 73.74);
+    assert.equal(first.extras.lightFloor, 0);
+    assert.equal(first.extras.propCubeGain, 3.5);
+    assert.equal(first.extras.fogScale, 1, '非正雾倍率回落默认');
+    assert.equal(first.extras.nearPlaneScale, 1, '非正近裁面缩放回落默认');
+    assert.equal(first.debug.lightmapStage, 'auto', '非法光照阶段回落 auto');
+    assert.equal(first.debug.outputGamma22, false);
+    assert.equal(first.debug.texLinear, true);
+    assert.equal(first.debug.fullbrightNames, '', '非字符串回落默认');
+    // 第二次写只合并提供的段，其余保持上一次的值
+    const second = writeRenderPrefs({ camera: { fov: 90 }, lighting: { mode: 'texture' } });
+    assert.equal(second.camera.fov, 90);
+    assert.equal(second.lighting.mode, 'texture');
+    assert.equal(second.textureQuality, 'mini', '缺省段保持已存档值');
+    assert.equal(second.extras.propCubeGain, 3.5);
+    assert.equal(second.debug.texLinear, true);
+    assert.equal(writeRenderPrefs({ lighting: { mode: 'whacky' } }).lighting.mode, 'baked', '非 texture 一律 baked');
+  } finally {
+    flushRenderPrefs();
+  }
+});
+
+// 帧预算：纯状态机（fake RenderFrameContext + 受控 dt 流），无需 rAF/DOM。
+const BUDGET_GLOBAL_KEYS = ['__vbspBudget', '__vbspBudgetOn', '__vbspBudgetForce', '__vbspBudgetLevel'];
+function saveBudgetGlobals() {
+  const saved = {};
+  for (const key of BUDGET_GLOBAL_KEYS) saved[key] = globalThis[key];
+  return saved;
+}
+function restoreBudgetGlobals(saved) {
+  for (const key of BUDGET_GLOBAL_KEYS) {
+    if (saved[key] === undefined) delete globalThis[key];
+    else globalThis[key] = saved[key];
+  }
+}
+
+test('frame-budget: 60Hz/160Hz 稳定流不误降级（无单槽帧就不升档）', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    for (const dtMs of [1000 / 60, 6.25]) {
+      const ctrl = new FrameBudgetController();
+      const ctx = { budgetLevel: 0 };
+      assert.equal(ctrl.level, 0);
+      for (let i = 0; i < 200; i++) ctrl.update(2, dtMs, ctx);
+      assert.equal(ctrl.level, 0, dtMs.toFixed(2) + 'ms 流无单槽帧 → 不升档');
+      assert.equal(ctx.budgetLevel, 0);
+      assert.equal(globalThis.__vbspBudget.level, 0);
+      assert.equal(globalThis.__vbspBudget.up, 0);
+      assert.equal(globalThis.__vbspBudget.dt, +dtMs.toFixed(3), '诊断行记录真实帧间隔');
+      assert.equal(globalThis.__vbspBudget.doubles30, 30, '慢/高刷屏的每帧都算双槽');
+      assert.equal(globalThis.__vbspBudget.doublePct, 1);
+      assert.equal(globalThis.__vbspBudget.stable, 0, '全双槽 → 稳定计数恒 0');
+    }
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('frame-budget: 320Hz 丢槽流在 30 帧评估点升 L1、10 帧后升 L2', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: 0 };
+    const single = 3.1;
+    const doubleSlot = 6.2;
+    for (let i = 0; i < 30; i++) {
+      const lost = i < 2;
+      ctrl.update(lost ? 5 : 2, lost ? doubleSlot : single, ctx);
+      if (i === 28) assert.equal(ctrl.level, 0, '29 帧未到 30 帧评估点');
+    }
+    assert.equal(ctrl.level, 1, '最近 30 帧 2 次双槽 + 存在单槽 → 升 L1');
+    assert.equal(ctx.budgetLevel, 1, '档位必须写进帧上下文');
+    assert.equal(globalThis.__vbspBudget.level, 1);
+    assert.equal(globalThis.__vbspBudget.up, 1);
+    assert.equal(globalThis.__vbspBudget.hold, 180, '升档后最短保持 180 帧');
+    assert.equal(globalThis.__vbspBudget.doubles30, 2);
+    assert.equal(globalThis.__vbspBudget.doublePct, 0.067);
+    for (let i = 0; i < 10; i++) ctrl.update(5, doubleSlot, ctx);
+    assert.equal(ctrl.level, 2, 'L1 下最近 30 帧双槽 ≥5 → 升 L2');
+    assert.equal(ctx.budgetLevel, 2);
+    assert.equal(globalThis.__vbspBudget.up, 2);
+    assert.equal(globalThis.__vbspBudget.hold, 180);
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('frame-budget: 持续健康窗口在粘滞期满后降回 L0', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: 0 };
+    for (let i = 0; i < 30; i++) ctrl.update(i < 2 ? 5 : 2, i < 2 ? 6.2 : 3.1, ctx);
+    assert.equal(ctrl.level, 1);
+    assert.equal(globalThis.__vbspBudget.down, 0);
+    // 之后全为 3.1ms 单槽帧：粘滞 180 帧 + 恢复窗口 120 帧 + 约 1s 干净时长后降档
+    for (let i = 0; i < 700; i++) ctrl.update(2, 3.1, ctx);
+    assert.equal(ctrl.level, 0, '粘滞期满且恢复窗口持续健康 → 降回 L0');
+    assert.equal(ctx.budgetLevel, 0);
+    assert.equal(globalThis.__vbspBudget.down, 1);
+    assert.equal(globalThis.__vbspBudget.doubles120, 0);
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('frame-budget: softResetWindow 丢弃切回首帧超大 dt', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: 0 };
+    for (let i = 0; i < 100; i++) ctrl.update(2, 3.1, ctx);
+    assert.equal(globalThis.__vbspBudget.stable, 100);
+    ctrl.softResetWindow();
+    ctrl.update(2, 250, ctx);
+    assert.equal(globalThis.__vbspBudget.doubles120, 0, '切回首帧 250ms 不得记成双槽');
+    assert.equal(globalThis.__vbspBudget.stable, 0, '软重置清空稳定计数，且首帧不采样');
+    assert.equal(globalThis.__vbspBudget.doubles30, 0);
+    ctrl.update(2, 3.1, ctx);
+    assert.equal(globalThis.__vbspBudget.stable, 1, '丢弃只发生一次，下一帧恢复采样');
+    assert.equal(globalThis.__vbspBudget.doubles120, 0);
+    assert.equal(ctrl.level, 0, '软重置不改变档位');
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('frame-budget: __vbspBudgetOn=false 复位 L0 且不采样', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: 0 };
+    for (let i = 0; i < 30; i++) ctrl.update(i < 2 ? 5 : 2, i < 2 ? 6.2 : 3.1, ctx);
+    assert.equal(ctrl.level, 1);
+    const doublesBefore = globalThis.__vbspBudget.doubles120;
+    globalThis.__vbspBudgetOn = false;
+    ctrl.update(2, 6.2, ctx);
+    assert.equal(ctrl.level, 0, '逃生舱开关立即复位 L0');
+    assert.equal(ctx.budgetLevel, 0);
+    assert.equal(globalThis.__vbspBudget.level, 0);
+    assert.equal(globalThis.__vbspBudget.doubles120, doublesBefore, '关闭期间不采样（窗口不变）');
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('frame-budget: __vbspBudgetForce 钳制 0..2，reset 归零档位/窗口', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: -1 };
+    globalThis.__vbspBudgetForce = 1.9;
+    ctrl.update(1, 3.1, ctx);
+    assert.equal(ctrl.level, 1, 'force 向下取整');
+    assert.equal(ctx.budgetLevel, 1);
+    assert.equal(globalThis.__vbspBudgetForce, 1.9, '测试不修改 force 键本身');
+    globalThis.__vbspBudgetForce = -3;
+    ctrl.update(1, 3.1, ctx);
+    assert.equal(ctrl.level, 0, 'force 负数钳到 0');
+    globalThis.__vbspBudgetForce = 5;
+    ctrl.update(1, 3.1, ctx);
+    assert.equal(ctrl.level, 2, 'force 超过 2 钳到 2');
+    assert.equal(globalThis.__vbspBudget.level, 2);
+    delete globalThis.__vbspBudgetForce;
+    ctrl.reset();
+    assert.equal(ctrl.level, 0);
+    assert.equal(ctrl.lastStart, 0);
+    assert.equal(globalThis.__vbspBudgetLevel, 0, 'reset 把诊断档位镜像归零');
+    globalThis.__vbspBudgetLevel = 2;
+    ctrl.update(1, 3.1, ctx);
+    assert.equal(globalThis.__vbspBudgetLevel, 2, 'update 只写帧上下文，不碰镜像键');
+    assert.equal(ctx.budgetLevel, 0, '硬重置后窗口为空，不升档');
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
