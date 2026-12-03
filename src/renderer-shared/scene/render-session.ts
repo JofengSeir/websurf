@@ -1343,7 +1343,7 @@ export class RenderSession {
         this.emaFrameIntervalMs = this.emaFrameIntervalMs * 0.85 + budgetDt * 0.15;
       }
       this.drainGpuFences(gl, tBudget);
-      const maxInFlight = this.emaFrameIntervalMs > 10 ? 1 : 2;
+      const maxInFlight = this.emaFrameIntervalMs > 10 ? 2 : 3;
       (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue = {
         inFlight: this.gpuFences.length,
         maxInFlight,
