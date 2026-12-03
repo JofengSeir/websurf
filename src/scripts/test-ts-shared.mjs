@@ -3688,3 +3688,185 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
   assert.equal(tel.nearPlane, 7);
   assert.equal(tel.farPlane, 300000);
 });
+
+// ── 输入层 / 窗口关闭 / DPR：纯逻辑边界 ─────────────────────────────────────────
+
+// 输入层：Pointer Lock 首事件丢弃、CLAMP 削平、灵敏度二次钳制、raw/mousemove 锁存。
+const { MouseBuffer } = await loadTsBundle('src/ts-shared/input/mouse-buffer.ts', 'input-mouse-buffer');
+const {
+  INPUT_CLAMP,
+  M_YAW,
+  layerMouseDelta,
+  qeEquivalentDx,
+  bindAdaptiveMouseDelta,
+} = await loadTsBundle('src/ts-shared/input/input-layer.ts', 'input-layer');
+const { shouldConfirmClose } = await loadTsBundle('src/ts-shared/dom/close-guard.ts', 'close-guard');
+const { DPR_CHECK_EVERY_DEFAULT, createDprWatcher } = await loadTsBundle('src/ts-shared/dom/dpr-watcher.ts', 'dpr-watcher');
+
+test('mouse-buffer: 未锁定不产出、锁定首事件丢弃、超限削平保留符号', () => {
+  const buffer = new MouseBuffer();
+  assert.equal(buffer.process(10, 20), null, '未锁定时不产出增量');
+  buffer.onLockChange(true);
+  assert.equal(buffer.process(10, 20), null, '锁定后的首个事件必须丢弃（避免视角突跳）');
+  assert.deepEqual(buffer.process(3, -4), { dx: 3, dy: -4 }, '阈值内增量原样直出');
+  assert.deepEqual(buffer.process(5000, -5000), { dx: 1000, dy: -1000 }, '超限削到 ±1000 且保留方向');
+  buffer.onLockChange(false);
+  assert.equal(buffer.process(7, 8), null, '解锁后不再产出');
+});
+
+test('mouse-buffer: push 累加、drain 取走清零、clear 不改锁定状态', () => {
+  const buffer = new MouseBuffer();
+  buffer.onLockChange(true);
+  buffer.push(10, 20);
+  buffer.push(4, -6);
+  buffer.push(1200, -1200);
+  assert.deepEqual(buffer.drain(), { dx: 1004, dy: -1006 }, 'push 累加，单次超限先削平');
+  assert.deepEqual(buffer.drain(), { dx: 0, dy: 0 }, 'drain 之后必须清零');
+  buffer.push(5, 5);
+  buffer.clear();
+  assert.deepEqual(buffer.drain(), { dx: 0, dy: 0 }, 'clear 只清累加量');
+  buffer.push(2, 3);
+  assert.deepEqual(buffer.drain(), { dx: 2, dy: 3 }, 'clear 不改变 locked，后续 push 仍然有效');
+  buffer.push(1, 1);
+  buffer.onLockChange(true);
+  assert.deepEqual(buffer.drain(), { dx: 0, dy: 0 }, '锁定状态变化会清空累积量并重新丢弃首事件');
+});
+
+test('input-layer: layerMouseDelta 先乘灵敏度再二次钳制', () => {
+  assert.deepEqual(layerMouseDelta(10, -10, 1.5), { dx: 15, dy: -15 });
+  assert.deepEqual(layerMouseDelta(700, -700, 2), { dx: 1000, dy: -1000 }, '乘完灵敏度后钳到 ±INPUT_CLAMP');
+  assert.deepEqual(layerMouseDelta(1000, -1000, 2), { dx: 1000, dy: -1000 });
+  assert.deepEqual(layerMouseDelta(0, 0, 1.5), { dx: 0, dy: 0 });
+  assert.equal(INPUT_CLAMP, 1000);
+});
+
+test('input-layer: qeEquivalentDx 与 speed/M_YAW*dt 等价且同样钳制', () => {
+  assert.equal(M_YAW, 0.022);
+  const dtF = 1 / 144;
+  const speed = 720;
+  assert.ok(Math.abs(qeEquivalentDx(speed, dtF) - (speed / M_YAW) * dtF) < 1e-9);
+  assert.ok(Math.abs(qeEquivalentDx(speed, dtF) - 720 / 0.022 / 144) < 1e-9, '144Hz 单帧折算约 227px');
+  assert.equal(qeEquivalentDx(720, 1), INPUT_CLAMP, '大 dt 折算后必须钳到上限');
+  assert.equal(qeEquivalentDx(-720, 1), -INPUT_CLAMP, '负角速度钳到下限');
+});
+
+test('input-layer: bindAdaptiveMouseDelta 的 raw 锁存与 mousemove 回退', () => {
+  const listeners = new Map();
+  const target = {
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  const emit = (type, event) => {
+    for (const fn of listeners.get(type) ?? []) fn(event);
+  };
+  const deltas = [];
+  let active = false;
+  const binding = bindAdaptiveMouseDelta({
+    onDelta: (mx, my) => deltas.push([mx, my]),
+    isActive: () => active,
+    target,
+    rawUpdateSupported: true,
+  });
+  assert.equal(listeners.get('pointerrawupdate').size, 1);
+  assert.equal(listeners.get('mousemove').size, 1);
+  emit('pointerrawupdate', { movementX: 5, movementY: 5 });
+  emit('mousemove', { movementX: 7, movementY: 7 });
+  assert.deepEqual(deltas, [], '未激活时两条事件都丢弃');
+  active = true;
+  emit('pointerrawupdate', { movementX: 0, movementY: 0 });
+  emit('mousemove', { movementX: 1, movementY: 2 });
+  assert.deepEqual(deltas, [[1, 2]], 'raw 零增量不锁存，mousemove 仍可作为首个增量');
+  emit('pointerrawupdate', { movementX: 4, movementY: -4 });
+  emit('mousemove', { movementX: 100, movementY: 100 });
+  assert.deepEqual(deltas, [[1, 2], [4, -4]], 'raw 一旦产出增量，mousemove 停用（否则灵敏度翻倍）');
+  binding.resetRawLatch();
+  emit('mousemove', { movementX: 9, movementY: 9 });
+  assert.deepEqual(deltas, [[1, 2], [4, -4], [9, 9]], 'resetRawLatch 后回退到 mousemove');
+  binding.dispose();
+  assert.equal(listeners.get('pointerrawupdate').size, 0);
+  assert.equal(listeners.get('mousemove').size, 0);
+});
+
+test('input-layer: 未声明 pointerrawupdate 的目标只绑 mousemove', () => {
+  const listeners = new Map();
+  const target = {
+    addEventListener(type, fn) {
+      listeners.set(type, fn);
+    },
+    removeEventListener(type) {
+      listeners.delete(type);
+    },
+  };
+  const deltas = [];
+  const binding = bindAdaptiveMouseDelta({
+    onDelta: (mx, my) => deltas.push([mx, my]),
+    isActive: () => true,
+    target,
+  });
+  assert.equal(listeners.has('pointerrawupdate'), false, '默认探测不到 raw 时不绑该事件');
+  assert.equal(typeof listeners.get('mousemove'), 'function');
+  listeners.get('mousemove')({ movementX: 3, movementY: 4 });
+  assert.deepEqual(deltas, [[3, 4]]);
+  binding.dispose();
+  assert.equal(listeners.size, 0);
+});
+
+test('close-guard: hasMap 或 viewer 回放会话任一成立才拦', () => {
+  assert.equal(shouldConfirmClose({ hasMap: false }), false, '空页面刷新 / 关闭不弹框');
+  assert.equal(shouldConfirmClose({ hasMap: true }), true);
+  assert.equal(shouldConfirmClose({ hasMap: false, hasSession: true }), true, 'viewer 只开回放也拦');
+  assert.equal(shouldConfirmClose({ hasMap: false, hasSession: false }), false);
+  assert.equal(shouldConfirmClose({ hasMap: true, hasSession: false }), true);
+});
+
+test('dpr-watcher: 默认 30 次 poll 才读一次、变化回调且返回值与 current 同步', () => {
+  let reads = 0;
+  let dpr = 1;
+  const seen = [];
+  const watcher = createDprWatcher(
+    (next) => seen.push(next),
+    DPR_CHECK_EVERY_DEFAULT,
+    () => {
+      reads += 1;
+      return dpr;
+    },
+  );
+  assert.equal(DPR_CHECK_EVERY_DEFAULT, 30);
+  assert.equal(reads, 1, '构造时必须先读一次初值');
+  assert.equal(watcher.current(), 1);
+  for (let i = 0; i < 29; i++) assert.equal(watcher.poll(), false);
+  assert.equal(reads, 1, '未到 30 次不读 dpr');
+  dpr = 2;
+  assert.equal(watcher.poll(), true, '第 30 次读到变化');
+  assert.equal(reads, 2);
+  assert.deepEqual(seen, [2]);
+  assert.equal(watcher.current(), 2);
+  for (let i = 0; i < 30; i++) assert.equal(watcher.poll(), false, '读到相同值不回调');
+  assert.equal(reads, 3);
+  dpr = 1.5;
+  for (let i = 0; i < 29; i++) watcher.poll();
+  assert.equal(watcher.poll(), true);
+  assert.deepEqual(seen, [2, 1.5]);
+});
+
+test('dpr-watcher: checkEvery 非法值按 1 处理（每次 poll 都读）', () => {
+  let reads = 0;
+  const watcher = createDprWatcher(
+    () => {},
+    0,
+    () => {
+      reads += 1;
+      return 1;
+    },
+  );
+  assert.equal(reads, 1);
+  assert.equal(watcher.poll(), false);
+  assert.equal(reads, 2);
+  assert.equal(watcher.poll(), false);
+  assert.equal(reads, 3);
+});
