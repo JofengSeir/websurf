@@ -121,6 +121,10 @@ mod teleport_switch_tests;
 #[cfg(test)]
 mod world_bin_tests;
 
+/// CS:S 66-tick 默认不变量（起跳/摩擦/空中转向）与 `World::trace_line` 边界回归。
+#[cfg(test)]
+mod css_trace_tests;
+
 use player::{create_player, player_tick, PhysParams, Player};
 use teleport::{check_death, TeleportManager};
 use world::{Brush, LadderVolume, TriMesh, World};
