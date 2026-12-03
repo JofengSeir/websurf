@@ -35,7 +35,6 @@ import { ACTION_LABELS, codeLabel, loadKeymap, type BindableAction } from './inp
 import type { KeyState } from './worker/worker-types.js';
 import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
-import { offerFullscreenAfterLoad, requestAppFullscreen } from '../../../src/ts-shared/dom/fullscreen.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
@@ -417,8 +416,6 @@ function bindInput(): void {
   });
 
   // 加载地图按钮 → 触发隐藏 file input。
-  // 这里绝不能先 requestFullscreen：全屏请求会消耗本次手势的 transient activation，
-  // 后面的 input.click() 就打不开文件选择器；原生 picker 一开还会把全屏退掉。
   optDom<HTMLButtonElement>('loadMapBtn')?.addEventListener('click', () => {
     dom.fileInput?.click();
   });
@@ -428,8 +425,7 @@ function bindInput(): void {
     // 记住 File 引用（不复制字节、不额外占内存）：面板「重载类」项改完要重建这张图
     lastMapFile = file;
     await handleLoadBsp(file.name, await file.arrayBuffer());
-    // 只有真正载入成功才提示；解析失败由 handleLoadBsp 内部置错，sceneReady 保持 false。
-    if (sceneReady) offerFullscreenAfterLoad();
+    // 解析失败由 handleLoadBsp 内部置错，sceneReady 保持 false。
   };
 
   dom.fileInput?.addEventListener('change', async (e) => {
@@ -440,7 +436,7 @@ function bindInput(): void {
     await loadMapFile(file);
   });
 
-  // 拖放 .bsp 载图：drop 本身是可信用户手势，可以在同一事件里直接全屏。
+  // 拖放 .bsp 载图。
   window.addEventListener('dragover', (e) => {
     if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
   });
@@ -449,7 +445,6 @@ function bindInput(): void {
     if (!file) return;
     e.preventDefault();
     if (!/\.bsp$/i.test(file.name)) return;
-    requestAppFullscreen();
     void loadMapFile(file);
   });
 

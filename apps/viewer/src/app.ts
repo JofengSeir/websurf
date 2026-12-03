@@ -22,7 +22,6 @@
 
 import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
-import { offerFullscreenAfterLoad, requestAppFullscreen } from '../../../src/ts-shared/dom/fullscreen.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
 import { DEG2RAD, FLY_SPEED } from './core/constants.js'; import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../../src/renderer-shared/camera/pose-entry.js';
 import { ViewerScene } from './core/scene.js';
@@ -660,8 +659,7 @@ const loadingOverlay = createLoadingOverlay(() => ({
   pct: document.getElementById('loadingPct'),
 }));
 
-async function loadBsp(file: File, offerFullscreen = false): Promise<void> {
-  // 文件选择器的 change 没有可用激活，这里不请求全屏；拖放路径在 drop 里直接请求。
+async function loadBsp(file: File): Promise<void> {
   lastBspFile = file;
   if (bspLoading) return;
   bspLoading = true;
@@ -709,7 +707,6 @@ async function loadBsp(file: File, offerFullscreen = false): Promise<void> {
         `${result.spawnPoints.length} 出生点，GLB ${glbKb} KB${initialPoseNote(init)}`,
     );
     loadingOverlay.finish();
-    if (offerFullscreen) offerFullscreenAfterLoad();
   } catch (e) {
     loadingOverlay.hide();
     const [human, raw] = humanizeBspError(e);
@@ -759,7 +756,7 @@ bspFileInput?.addEventListener('change', () => {
   const file = bspFileInput.files?.[0];
   bspFileInput.value = '';
   if (file) {
-    void loadBsp(file, true); // 选择器路径载入成功后给「进入全屏」按钮
+    void loadBsp(file);
   }
 });
 // 引导层第二条按钮走的输入：不预设类型，一律按内容分派
@@ -804,7 +801,7 @@ function resetDemoSession(): void {
 async function routeFile(file: File): Promise<void> {
   const kind = await sniffFileKind(file);
   if (kind === 'bsp') {
-    await loadBsp(file, true);
+    await loadBsp(file);
     return;
   }
   if (kind === 'replay' || kind === 'rec') {
@@ -840,8 +837,6 @@ window.addEventListener('drop', (e) => {
   hud.setDropActive(false);
   const file = e.dataTransfer?.files?.[0];
   if (!file) return;
-  // drop 是可信手势：.bsp 拖放直接全屏；按扩展名预判，真正的类型仍由 routeFile 嗅探。
-  if (/\.bsp$/i.test(file.name)) requestAppFullscreen();
   void routeFile(file);
 });
 
