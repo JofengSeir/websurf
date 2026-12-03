@@ -1422,3 +1422,125 @@ mod typed {
         Ok(int > 0)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vbsp::error::EntityParseError;
+
+    /// 按 `read_entities` 的口径造实体视图：`entities` 整体小写、`raw` 保留原文。
+    fn entities_from(text: &str) -> Entities {
+        Entities {
+            entities: text.to_ascii_lowercase(),
+            raw: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn iter_splits_blocks_by_braces_only() {
+        let lump = "preamble\n{ \"a\" \"1\" }\n{ \"b\" \"2\" }\ntrailing text";
+        let entities = entities_from(lump);
+
+        let blocks: Vec<&str> = entities.iter().map(|entity| entity.as_str()).collect();
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0], "{ \"a\" \"1\" }");
+        assert_eq!(blocks[1], "{ \"b\" \"2\" }");
+        assert_eq!(entities.raw(), lump);
+    }
+
+    #[test]
+    fn iter_skips_blank_lump_and_drops_unclosed_tail() {
+        for lump in ["", "   ", "\n\t\r\n"] {
+            let entities = entities_from(lump);
+            assert_eq!(entities.iter().count(), 0, "空/空白 lump 不应产出实体块");
+        }
+
+        let entities = entities_from("{ \"a\" \"1\" } { \"b\" \"2\" ");
+        let blocks: Vec<&str> = entities.iter().map(|entity| entity.as_str()).collect();
+        assert_eq!(blocks, vec!["{ \"a\" \"1\" }"], "未闭合的残尾应被丢弃");
+
+        // 只有开括号 / 只有闭括号都不得 panic（iter 没有错误路径）。
+        assert_eq!(entities_from("{").iter().count(), 0);
+        assert_eq!(entities_from("}").iter().count(), 0);
+        assert_eq!(entities_from("}{ }").iter().count(), 1);
+    }
+
+    #[test]
+    fn properties_scan_quoted_pairs_in_order() {
+        let entities = entities_from(
+            "{ \"classname\" \"light\" \"message\" \"hello world\" \"targetname\" \"\" \"origin\" \"1 2 3\" }",
+        );
+        let entity = entities.iter().next().expect("应切出一个实体块");
+
+        let properties: Vec<(&str, &str)> = entity.properties().collect();
+        assert_eq!(
+            properties,
+            vec![
+                ("classname", "light"),
+                ("message", "hello world"),
+                ("targetname", ""),
+                ("origin", "1 2 3"),
+            ]
+        );
+
+        // 引号不成对：已产出的键值对保留，扫描提前结束，不 panic。
+        let unbalanced = entities_from("{ \"classname\" \"light\" \"broken }");
+        let entity = unbalanced.iter().next().expect("应切出一个实体块");
+        let properties: Vec<(&str, &str)> = entity.properties().collect();
+        assert_eq!(properties, vec![("classname", "light")]);
+    }
+
+    #[test]
+    fn prop_takes_first_duplicate_and_debug_keeps_last() {
+        let entities = entities_from(
+            "{ \"classname\" \"light\" \"onstarttouch\" \"first\" \"onstarttouch\" \"second\" }",
+        );
+        let entity = entities.iter().next().expect("应切出一个实体块");
+
+        assert!(matches!(entity.prop("onstarttouch"), Ok("first")));
+        let debug = format!("{entity:?}");
+        assert!(
+            debug.contains("\"onstarttouch\": \"second\""),
+            "Debug 是键值表、重复键取末个：{debug}"
+        );
+
+        assert!(matches!(
+            entity.prop("missing"),
+            Err(EntityParseError::NoSuchProperty("missing"))
+        ));
+
+        let entities = entities_from("{ \"targetname\" \"\" }");
+        let entity = entities.iter().next().expect("应切出一个实体块");
+        assert!(matches!(entity.prop("targetname"), Ok("")));
+    }
+
+    #[test]
+    fn prop_parse_converts_values_by_type() {
+        let entities = entities_from(
+            "{ \"health\" \"125\" \"speed\" \"1.5\" \"solid\" \"0\" \"origin\" \"1 2 3\" \"small\" \"999\" }",
+        );
+        let entity = entities.iter().next().expect("应切出一个实体块");
+
+        assert!(matches!(entity.prop_parse::<u32>("health"), Ok(125)));
+        assert!(matches!(
+            entity.prop_parse::<f32>("speed"),
+            Ok(speed) if (speed - 1.5).abs() < f32::EPSILON
+        ));
+        assert!(matches!(entity.prop_parse::<bool>("solid"), Ok(false)));
+        assert!(matches!(entity.prop_parse::<[u8; 3]>("origin"), Ok([1, 2, 3])));
+
+        // 元素不足 -> ElementCount；元素越界 -> Int；键缺失 -> NoSuchProperty。
+        assert!(matches!(
+            entity.prop_parse::<[u8; 3]>("health"),
+            Err(EntityParseError::ElementCount)
+        ));
+        assert!(matches!(
+            entity.prop_parse::<u8>("small"),
+            Err(EntityParseError::Int(_))
+        ));
+        assert!(matches!(
+            entity.prop_parse::<u32>("missing"),
+            Err(EntityParseError::NoSuchProperty("missing"))
+        ));
+    }
+}

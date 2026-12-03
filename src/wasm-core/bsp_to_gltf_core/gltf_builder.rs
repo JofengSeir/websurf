@@ -625,3 +625,314 @@ fn push_texture(buffer: &mut Vec<u8>, gltf: &mut Root, texture: TextureData) -> 
         extras: Default::default(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gltf::Glb;
+    use gltf_json::accessor::{ComponentType, GenericComponentType, Type};
+    use gltf_json::buffer::Target;
+    use gltf_json::mesh::{Mode, Primitive, Semantic};
+    use gltf_json::validation::Checked::Valid;
+    use gltf_json::{Accessor, Buffer, Mesh, Node, Scene};
+    use std::borrow::Cow;
+    use std::collections::BTreeMap;
+
+    fn read_u32_le(bytes: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes([
+            bytes[offset],
+            bytes[offset + 1],
+            bytes[offset + 2],
+            bytes[offset + 3],
+        ])
+    }
+
+    /// 最小三角网格 + 一张 4x4 贴图：按 `convert.rs` 的方式组装 GLB，校验二进制封装格式。
+    ///
+    /// `gltf_builder` 本身只产出 glTF 对象与 BIN 字节，GLB 的组装在
+    /// `bsp_to_gltf_core/convert.rs`；这里复刻同一组装方式，从而让
+    /// `push_material` 写进 buffer 的 PNG 与 buffer view 偏移一起被端到端校验。
+    #[test]
+    fn glb_wraps_minimal_triangle_mesh() {
+        // ---- 最小三角网格：3 个 f32 顶点（36 字节）+ 3 个 u32 索引（12 字节） ----
+        let mut root = Root::default();
+        let mut buffer: Vec<u8> = Vec::new();
+        let mut triangle_bytes: Vec<u8> = Vec::new();
+        for position in [[0.0f32, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]] {
+            for channel in position {
+                triangle_bytes.extend_from_slice(&channel.to_le_bytes());
+            }
+        }
+        for index in [0u32, 1, 2] {
+            triangle_bytes.extend_from_slice(&index.to_le_bytes());
+        }
+        buffer.extend_from_slice(&triangle_bytes);
+
+        root.buffer_views.push(View {
+            buffer: Index::new(0),
+            byte_length: USize64(36),
+            byte_offset: Some(USize64(0)),
+            byte_stride: None,
+            extensions: Default::default(),
+            extras: Default::default(),
+            name: None,
+            target: Some(Valid(Target::ArrayBuffer)),
+        });
+        root.buffer_views.push(View {
+            buffer: Index::new(0),
+            byte_length: USize64(12),
+            byte_offset: Some(USize64(36)),
+            byte_stride: None,
+            extensions: Default::default(),
+            extras: Default::default(),
+            name: None,
+            target: Some(Valid(Target::ArrayBuffer)),
+        });
+        root.accessors.push(Accessor {
+            buffer_view: Some(Index::new(0)),
+            byte_offset: None,
+            count: USize64(3),
+            component_type: Valid(GenericComponentType(ComponentType::F32)),
+            extensions: Default::default(),
+            extras: Default::default(),
+            type_: Valid(Type::Vec3),
+            min: None,
+            max: None,
+            name: None,
+            normalized: false,
+            sparse: None,
+        });
+        root.accessors.push(Accessor {
+            buffer_view: Some(Index::new(1)),
+            byte_offset: None,
+            count: USize64(3),
+            component_type: Valid(GenericComponentType(ComponentType::U32)),
+            extensions: Default::default(),
+            extras: Default::default(),
+            type_: Valid(Type::Scalar),
+            min: None,
+            max: None,
+            name: None,
+            normalized: false,
+            sparse: None,
+        });
+
+        let mut attributes = BTreeMap::new();
+        attributes.insert(Valid(Semantic::Positions), Index::new(0));
+        root.meshes.push(Mesh {
+            extensions: Default::default(),
+            extras: Default::default(),
+            name: Some("test_triangle".to_string()),
+            primitives: vec![Primitive {
+                attributes,
+                extensions: Default::default(),
+                extras: Default::default(),
+                indices: Some(Index::new(1)),
+                material: None,
+                mode: Valid(Mode::Triangles),
+                targets: None,
+            }],
+            weights: None,
+        });
+        root.nodes.push(Node {
+            camera: None,
+            children: None,
+            extensions: Default::default(),
+            extras: Default::default(),
+            matrix: None,
+            mesh: Some(Index::new(0)),
+            name: Some("test_triangle_node".to_string()),
+            rotation: None,
+            scale: None,
+            translation: None,
+            skin: None,
+            weights: None,
+        });
+        root.scenes.push(Scene {
+            name: Some("test_scene".to_string()),
+            extensions: None,
+            extras: Default::default(),
+            nodes: vec![Index::new(0)],
+        });
+        root.scene = Some(Index::new(0));
+
+        // ---- 经生产代码追加一张 4x4 贴图（PNG 字节进入 BIN） ----
+        let texture = TextureData::from_image(
+            "test_alpha_texture".to_string(),
+            DynamicImage::ImageRgba8(image::RgbaImage::from_fn(4, 4, |x, y| {
+                image::Rgba([(x * 60) as u8, (y * 60) as u8, 0x80, 0xFF])
+            })),
+        );
+        let mut material = MaterialData::default();
+        material.name = "test_material".to_string();
+        material.color = [10, 20, 30, 255];
+        material.texture = Some(texture);
+
+        let mut index_cache = GltfIndexCache::new(&root);
+        push_material(&mut buffer, &mut root, material, &mut index_cache);
+        assert_eq!(root.images.len(), 1);
+        assert_eq!(root.textures.len(), 1);
+        assert_eq!(root.buffer_views.len(), 3, "三角网格两个 view + 贴图 view");
+
+        let image_view_offset = root.buffer_views[2]
+            .byte_offset
+            .map_or(0, |offset| offset.0 as usize);
+        let image_view_length = root.buffer_views[2].byte_length.0 as usize;
+        let png_bytes = buffer[image_view_offset..image_view_offset + image_view_length].to_vec();
+
+        root.buffers.push(Buffer {
+            byte_length: USize64(buffer.len() as u64),
+            extensions: Default::default(),
+            extras: Default::default(),
+            name: None,
+            uri: None,
+        });
+
+        // ---- 按 convert.rs 的方式组装 GLB ----
+        let json_text = serde_json::to_string(&root).expect("glTF JSON 序列化");
+        let json_offset = (json_text.len() as u32 + 3) & !3;
+        pad_byte_vector(&mut buffer);
+        let bin_len = buffer.len();
+        let glb = Glb {
+            header: gltf::binary::Header {
+                magic: *b"glTF",
+                version: 2,
+                length: json_offset + bin_len as u32,
+            },
+            bin: Some(Cow::Owned(buffer)),
+            json: Cow::Owned(json_text.clone().into_bytes()),
+        };
+        let glb_bytes = glb.to_vec().expect("GLB 序列化");
+
+        // 头：魔数 0x46546C67（b"glTF"）、version 2、总字节长与头部长度一致。
+        assert_eq!(&glb_bytes[0..4], b"glTF");
+        assert_eq!(read_u32_le(&glb_bytes, 4), 2);
+        assert_eq!(
+            read_u32_le(&glb_bytes, 8) as usize,
+            glb_bytes.len(),
+            "GLB 头部总长度必须与实际字节数一致"
+        );
+
+        // JSON chunk：长度 4 字节对齐、尾部空格补齐、内容可反序列化。
+        let json_length = read_u32_le(&glb_bytes, 12) as usize;
+        assert_eq!(json_length, json_offset as usize);
+        assert_eq!(json_length % 4, 0);
+        assert_eq!(&glb_bytes[16..20], b"JSON");
+        let json_start = 20;
+        let json_payload = &glb_bytes[json_start..json_start + json_length];
+        assert_eq!(&json_payload[..json_text.len()], json_text.as_bytes());
+        assert!(
+            json_payload[json_text.len()..].iter().all(|&byte| byte == b' '),
+            "JSON chunk 尾部必须用空格补齐"
+        );
+        assert_eq!(
+            json_length - json_text.len(),
+            (4 - json_text.len() % 4) % 4,
+            "JSON chunk 补齐只允许 0..=3 个空格"
+        );
+
+        let parsed: serde_json::Value =
+            serde_json::from_slice(json_payload).expect("JSON chunk 必须可反序列化");
+        for key in ["meshes", "accessors", "bufferViews"] {
+            let non_empty = parsed
+                .get(key)
+                .and_then(|value| value.as_array())
+                .map_or(false, |array| !array.is_empty());
+            assert!(non_empty, "JSON 缺少非空的 {key}");
+        }
+        let parsed_views = parsed
+            .get("bufferViews")
+            .and_then(|value| value.as_array())
+            .expect("bufferViews");
+        assert_eq!(parsed_views.len(), 3);
+        assert_eq!(
+            parsed
+                .pointer("/images/0/mimeType")
+                .and_then(|value| value.as_str()),
+            Some("image/png")
+        );
+
+        // BIN chunk：长度 4 字节对齐、尾部 NUL 补齐、内容全部落在 buffer 内。
+        let bin_header_start = json_start + json_length;
+        let bin_length = read_u32_le(&glb_bytes, bin_header_start) as usize;
+        let bin_start = bin_header_start + 8;
+        assert_eq!(&glb_bytes[bin_header_start + 4..bin_start], b"BIN\0");
+        assert_eq!(bin_length % 4, 0);
+        assert_eq!(bin_start + bin_length, glb_bytes.len());
+        let bin = &glb_bytes[bin_start..bin_start + bin_length];
+        assert!(bin_length >= bin_len);
+        assert!(
+            bin[bin_len..].iter().all(|&byte| byte == 0),
+            "BIN chunk 尾部必须用 0 补齐"
+        );
+
+        // 每个 bufferView 都落在 BIN chunk 内，accessor 的 bufferView 下标合法。
+        for view in parsed_views {
+            let offset = view
+                .get("byteOffset")
+                .and_then(|value| value.as_u64())
+                .unwrap_or(0) as usize;
+            let length = view
+                .get("byteLength")
+                .and_then(|value| value.as_u64())
+                .expect("bufferView.byteLength") as usize;
+            assert!(offset + length <= bin.len(), "bufferView 超出 BIN chunk：{view}");
+        }
+        for accessor in parsed
+            .get("accessors")
+            .and_then(|value| value.as_array())
+            .expect("accessors")
+        {
+            let view_index = accessor
+                .get("bufferView")
+                .and_then(|value| value.as_u64())
+                .expect("accessor.bufferView") as usize;
+            assert!(view_index < parsed_views.len());
+        }
+
+        // 三角网格字节与贴图 PNG 都按 push 时记录的位置落在 BIN 里。
+        assert_eq!(&bin[..triangle_bytes.len()], triangle_bytes.as_slice());
+        assert_eq!(
+            &bin[image_view_offset..image_view_offset + image_view_length],
+            png_bytes.as_slice()
+        );
+        let decoded =
+            image::load_from_memory(&bin[image_view_offset..image_view_offset + image_view_length])
+                .expect("PNG 贴图应可解码");
+        assert_eq!((decoded.width(), decoded.height()), (4, 4));
+        assert_eq!(decoded.to_rgba8().get_pixel(0, 0).0, [0, 0, 0x80, 0xFF]);
+    }
+
+    #[test]
+    fn texture_has_alpha_holes_uses_one_percent_threshold() {
+        // 10x10 中 2 个像素 alpha < 32 = 2% >= 1% => true
+        let sparse = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(10, 10, |x, y| {
+            if x < 2 && y == 0 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([1, 2, 3, 255])
+            }
+        }));
+        assert!(texture_has_alpha_holes(&sparse));
+
+        // 100x100 中仅 1 个镂空像素 = 0.01% < 1% => false
+        let almost_solid = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(100, 100, |x, y| {
+            if x == 0 && y == 0 {
+                image::Rgba([0, 0, 0, 0])
+            } else {
+                image::Rgba([1, 2, 3, 255])
+            }
+        }));
+        assert!(!texture_has_alpha_holes(&almost_solid));
+
+        // 全不透明 / 无 alpha 通道 => false
+        let opaque = DynamicImage::ImageRgba8(image::RgbaImage::from_fn(4, 4, |_, _| {
+            image::Rgba([9, 9, 9, 255])
+        }));
+        assert!(!texture_has_alpha_holes(&opaque));
+        let rgb = DynamicImage::ImageRgb8(image::RgbImage::from_fn(4, 4, |_, _| {
+            image::Rgb([9, 9, 9])
+        }));
+        assert!(!texture_has_alpha_holes(&rgb));
+    }
+}

@@ -198,3 +198,180 @@ impl<R: BinReaderExt + Read> LumpReader<R> {
         Ok(entries)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use binrw::io::Cursor;
+    use std::borrow::Cow;
+
+    /// 版本号固定为 1；数据用 `Cow::Owned` 传入（与 `BspFile::lump_reader` 的借用形态不同，
+    /// 但对读取逻辑等价）。
+    fn lump_reader(data: Vec<u8>, lump: LumpType) -> LumpReader<Cursor<Cow<'static, [u8]>>> {
+        LumpReader::new(Cow::Owned(data), lump, 1)
+    }
+
+    #[test]
+    fn reads_entities_as_lowercase_view_and_lossless_raw() {
+        let original = b"{ \"ClassName\" \"Light\" }".to_vec();
+        let mut reader = lump_reader(original.clone(), LumpType::Entities);
+        assert_eq!(reader.version(), 1);
+
+        let entities = reader.read_entities().expect("合法 UTF-8 实体 lump");
+        assert_eq!(entities.entities, "{ \"classname\" \"light\" }");
+        assert_eq!(entities.raw, "{ \"ClassName\" \"Light\" }");
+        assert_eq!(reader.into_data().as_ref(), original.as_slice());
+    }
+
+    #[test]
+    fn rejects_non_utf8_entity_lump() {
+        let mut reader = lump_reader(vec![b'{', 0xFF, 0xFE], LumpType::Entities);
+        assert!(
+            matches!(reader.read_entities(), Err(BspError::String(_))),
+            "非 UTF-8 实体 lump 必须返回 StringError"
+        );
+    }
+
+    #[test]
+    fn read_vec_splits_equal_sized_records() {
+        let mut data = Vec::new();
+        for value in [1u32, 2, 3] {
+            data.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let mut reader = lump_reader(data, LumpType::Entities);
+        let values = reader
+            .read_vec::<_, u32>(|inner| inner.read::<u32>())
+            .expect("3 条 u32 记录");
+        assert_eq!(values, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn read_vec_rejects_non_multiple_length() {
+        let mut reader = lump_reader(vec![0u8; 33], LumpType::Leaves);
+        match reader.read_vec::<_, Leaf>(|inner| inner.read::<Leaf>()) {
+            Err(BspError::InvalidLumpSize {
+                lump,
+                element_size,
+                lump_size,
+            }) => {
+                assert_eq!(lump, LumpType::Leaves);
+                assert_eq!(element_size, 32);
+                assert_eq!(lump_size, 33);
+            }
+            other => panic!("33 不是 32 的整数倍，应报 InvalidLumpSize，实际：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_past_end_returns_error_without_panic() {
+        let mut reader = lump_reader(vec![1, 2], LumpType::Entities);
+        let error = reader.read::<u32>().expect_err("只有 2 字节，读不出 u32");
+        assert!(
+            matches!(error, BspError::IO(_) | BspError::MalformedData(_)),
+            "越界读取应映射为 IO / MalformedData，实际：{error:?}"
+        );
+    }
+
+    #[test]
+    fn read_visdata_short_lump_returns_default() {
+        for length in [0usize, 4, 7] {
+            let mut reader = lump_reader(vec![0u8; length], LumpType::Visibility);
+            let visdata = reader.read_visdata().expect("短 lump 不应报错");
+            assert_eq!(visdata.cluster_count, 0);
+            assert!(visdata.pvs_offsets.is_empty());
+            assert!(visdata.pas_offsets.is_empty());
+            assert!(visdata.data.is_empty());
+        }
+    }
+
+    #[test]
+    fn read_visdata_keeps_offsets_relative_to_lump_start() {
+        // 2 个簇：4 字节 cluster_count + 2 * (pvs i32, pas i32) = 20 字节表头。
+        let mut data = vec![0u8; 40];
+        data[0..4].copy_from_slice(&2u32.to_le_bytes());
+        for (slot, offset) in [20i32, 24, 28, 32].into_iter().enumerate() {
+            let start = 4 + slot * 4;
+            data[start..start + 4].copy_from_slice(&offset.to_le_bytes());
+        }
+        data[20] = 0xAA;
+        data[24] = 0xCC;
+        data[28] = 0xDD;
+        data[32] = 0xEE;
+
+        let mut reader = lump_reader(data, LumpType::Visibility);
+        let visdata = reader.read_visdata().expect("可见性 lump 应可读取");
+
+        assert_eq!(visdata.cluster_count, 2);
+        assert_eq!(visdata.pvs_offsets, vec![20, 28]);
+        assert_eq!(visdata.pas_offsets, vec![24, 32]);
+        // data 是整个 lump（含表头），偏移可直接当索引用。
+        assert_eq!(visdata.data.len(), 40);
+        assert_eq!(visdata.data[visdata.pvs_offsets[0] as usize], 0xAA);
+        assert_eq!(visdata.data[visdata.pas_offsets[0] as usize], 0xCC);
+        assert_eq!(visdata.data[visdata.pvs_offsets[1] as usize], 0xDD);
+        assert_eq!(visdata.data[visdata.pas_offsets[1] as usize], 0xEE);
+    }
+
+    /// 造一条 32 字节的 v0 Leaf 记录：contents / cluster 之外的字节留 0。
+    fn leaf_record(contents: i32, cluster: i16) -> [u8; 32] {
+        let mut record = [0u8; 32];
+        record[0..4].copy_from_slice(&contents.to_le_bytes());
+        record[4..6].copy_from_slice(&cluster.to_le_bytes());
+        record
+    }
+
+    #[test]
+    fn read_leaves_uses_v1_records_when_capacity_matches() {
+        // 2 条 v1 记录 = 2 * (32 + 24) = 112 字节；max_leaf_index=1 < 112/56=2 走 v1。
+        let mut data = Vec::new();
+        for (contents, cluster) in [(11i32, 1i16), (22, 2)] {
+            data.extend_from_slice(&leaf_record(contents, cluster));
+            data.extend_from_slice(&[0xEE; 24]);
+        }
+        assert_eq!(data.len(), 112);
+
+        let mut reader = lump_reader(data, LumpType::Leaves);
+        let leaves = reader.read_leaves(1).expect("v1 leaves lump");
+        assert_eq!(leaves.len(), 2);
+        assert_eq!((leaves[0].contents, leaves[0].cluster), (11, 1));
+        assert_eq!((leaves[1].contents, leaves[1].cluster), (22, 2));
+    }
+
+    #[test]
+    fn read_leaves_falls_back_to_v0_when_56_byte_alignment_missing() {
+        let mut data = leaf_record(33, 3).to_vec();
+        data.extend_from_slice(&leaf_record(44, 4));
+        assert_eq!(data.len(), 64);
+
+        let mut reader = lump_reader(data, LumpType::Leaves);
+        let leaves = reader.read_leaves(0).expect("v0 leaves lump");
+        assert_eq!(leaves.len(), 2);
+        assert_eq!(leaves[0].contents, 33);
+        assert_eq!(leaves[1].contents, 44);
+    }
+
+    #[test]
+    fn read_leaves_v0_fallback_reports_invalid_record_size() {
+        // 112 能被 56 整除，但 max_leaf_index=2 不满足 < 2，退回 32 字节记录；
+        // 112 不是 32 的整数倍 => InvalidLumpSize，不 panic。
+        let mut data = Vec::new();
+        for (contents, cluster) in [(11i32, 1i16), (22, 2)] {
+            data.extend_from_slice(&leaf_record(contents, cluster));
+            data.extend_from_slice(&[0xEE; 24]);
+        }
+
+        let mut reader = lump_reader(data, LumpType::Leaves);
+        match reader.read_leaves(2) {
+            Err(BspError::InvalidLumpSize {
+                element_size,
+                lump_size,
+                ..
+            }) => {
+                assert_eq!(element_size, 32);
+                assert_eq!(lump_size, 112);
+            }
+            other => panic!("应报 InvalidLumpSize，实际：{other:?}"),
+        }
+    }
+}
