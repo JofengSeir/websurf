@@ -483,15 +483,22 @@ function bindInput(): void {
  *  避免用户只能报「帧率不行」而无定位信息。仅在低帧时打印，正常机器零噪音。 */
 let lowFpsWarnedAt = 0;
 let lowFpsStreak = 0;
-let frameDeltas: number[] = [];
+/** 最近 120 帧帧间隔环形缓冲：热路径只写槽位，不再 push/shift（长会话零数组搬移）。 */
+const frameDeltas = new Float64Array(120);
+let frameDeltaAt = 0;
+let frameDeltaCount = 0;
 function reportLowFps(fps: number, now: number): void {
   if (!sceneReady) return; // 加载/合并期本来就会掉帧，不算问题
   lowFpsStreak++;
   if (lowFpsStreak < 3 || now - lowFpsWarnedAt < 8000) return;
   lowFpsWarnedAt = now;
   lowFpsStreak = 0;
-  const sorted = frameDeltas.slice().sort((a, b) => a - b);
-  const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+  // 仅在低频自检（≥8s 一次）时按有效样本拷贝排序；环形缓冲未回绕时 tail 槽是旧 0，不能整段排。
+  const count = frameDeltaCount;
+  const sorted = new Float64Array(count);
+  for (let i = 0; i < count; i++) sorted[i] = frameDeltas[i];
+  sorted.sort();
+  const median = count ? sorted[Math.floor(count / 2)] : 0;
   let gpu = '?';
   try {
     const canvas = document.querySelector('canvas');
@@ -543,11 +550,14 @@ function startInputLoop(): void {
   });
   const sampleFrame = (now: number): void => {
     dprWatcher.poll();
+    // HUD 双指标（计算 Hz / 呈现 fps）：并入本 rAF，500ms 节流与 DOM 去重在 tickComputeHud 内
+    panel?.tickComputeHud(now);
     // FPS 显示（左上角，每秒刷新；不依赖场景就绪）
     fpsFrames++;
     if (lastFrameAt !== 0) {
-      frameDeltas.push(now - lastFrameAt);
-      if (frameDeltas.length > 120) frameDeltas.shift();
+      frameDeltas[frameDeltaAt] = now - lastFrameAt;
+      frameDeltaAt = (frameDeltaAt + 1) % frameDeltas.length;
+      if (frameDeltaCount < frameDeltas.length) frameDeltaCount++;
     }
     lastFrameAt = now;
     if (now - fpsTime >= 1000) {
@@ -567,7 +577,7 @@ function startInputLoop(): void {
     if (!bridge || !sceneReady) return;
     // 未锁定（面板打开）时强制输入为 0：面板内按键不进入物理（keyboard 已禁用，
     // 这里双保险防 ESC 前后按键状态残留）
-    const keyState = keyboard.getState();
+    const keyState = keyboard.getStateRef();
     const mask = pointerLock.isLocked() ? keysToMask(keyState) : 0;
     updateKeyHud(keyState); // 左下角按键簇高亮（仅状态变化时写 DOM）
     // 滚轮跳：仅锁定时并入本帧输入（消费一次即清；renderer.feedInput 内对 wheelJump 做锁存，防被高刷覆盖）
@@ -599,7 +609,35 @@ function startInputLoop(): void {
   }
 }
 
-let lastSpeedHtml = '';
+/** 速度面板的持久子节点：数字用 Text、分隔符/单位用 span，首版建好后只改 nodeValue/display。 */
+interface SpeedHudNodes {
+  main: Text;
+  sep: HTMLSpanElement;
+  second: Text;
+  unit: HTMLSpanElement;
+}
+let speedHudNodes: SpeedHudNodes | null = null;
+/** 上一次渲染内容键（mode|主数字|次数字）：未变化时零 DOM 写。 */
+let lastSpeedKey = '';
+
+/** 首次建持久子节点（彻底替代 8Hz 的 innerHTML 重建）。 */
+function ensureSpeedHudNodes(el: HTMLElement): SpeedHudNodes {
+  if (speedHudNodes) return speedHudNodes;
+  el.textContent = '';
+  const main = document.createTextNode('');
+  const sep = document.createElement('span');
+  sep.className = 'vsep';
+  sep.textContent = '｜';
+  sep.style.display = 'none';
+  const second = document.createTextNode('');
+  const unit = document.createElement('span');
+  unit.className = 'unit';
+  unit.textContent = ' u/s';
+  el.append(main, sep, second, unit);
+  speedHudNodes = { main, sep, second, unit };
+  return speedHudNodes;
+}
+
 /** 速度面板：从主线程唯一物理线采样，8Hz 低频。纯数字无文字；文本未变时不触碰 DOM。 */
 function updateSpeedHud(): void {
   if (!renderer || !dom.statsEl) return;
@@ -608,16 +646,16 @@ function updateSpeedHud(): void {
   const vertical = Math.abs(v.y);
   const total = Math.hypot(v.x, v.y, v.z);
   const mode = config.hud.speedMode;
-  const text =
-    mode === 'lateral'
-      ? `${lateral.toFixed(0)}<span class="unit"> u/s</span>`
-      : mode === 'lateral-vertical'
-        ? `${lateral.toFixed(0)}<span class="vsep">｜</span>${vertical.toFixed(0)}<span class="unit"> u/s</span>`
-        : `${total.toFixed(0)}<span class="unit"> u/s</span>`;
-  if (text !== lastSpeedHtml) {
-    lastSpeedHtml = text;
-    dom.statsEl.innerHTML = text;
-  }
+  // 主数字：lateral / total；lateral-vertical 模式再把竖直速度作为次数字（其余模式隐藏）。
+  const mainText = (mode === 'lateral' || mode === 'lateral-vertical' ? lateral : total).toFixed(0);
+  const secondText = mode === 'lateral-vertical' ? vertical.toFixed(0) : '';
+  const key = `${mode}|${mainText}|${secondText}`;
+  if (key === lastSpeedKey) return;
+  lastSpeedKey = key;
+  const nodes = ensureSpeedHudNodes(dom.statsEl);
+  nodes.main.nodeValue = mainText;
+  nodes.second.nodeValue = secondText;
+  nodes.sep.style.display = secondText === '' ? 'none' : '';
 }
 
 // ── 左下角按键簇（#keys）：标签取自当前键位、高亮取实时输入 ─────────────

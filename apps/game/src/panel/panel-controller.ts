@@ -53,9 +53,13 @@ export class PanelController {
   private recordingHandler: ((e: KeyboardEvent) => void) | null = null;
   /** task-95：用户是否手动调过 computeRateCap（手动值优先于默认值，并走 panelPrefs 持久化）。 */
   private computeRateTouched = false;
-  /** task-95：HUD「呈现 fps」rAF 自采样计数。 */
+  /** task-95：HUD「呈现 fps」自采样计数（由主 rAF 每帧调 tickComputeHud 累加）。 */
   private hudFpsFrames = 0;
   private hudFpsAt = 0;
+  /** HUD「计算/呈现」行的元素：构造时缓存一次，避免每帧 getElementById。 */
+  private readonly hudComputeEl: HTMLElement | null;
+  /** 上一次写入 HUD 的文本：仅内容变化时触碰 DOM。 */
+  private hudLastText = '';
 
   constructor(
     private readonly config: RuntimeConfig,
@@ -117,9 +121,11 @@ export class PanelController {
     this.sendAllPrefs();
     this.applyCrosshair();
     this.applyHudVisibility();
-    // task-95：启动「计算帧率上限」默认值（固定 1000Hz，存档手动值优先）+ HUD 双指标
+    // task-95：启动「计算帧率上限」默认值（固定 1000Hz，存档手动值优先）
     this.applyDefaultComputeCap();
-    this.startComputeHud();
+    // HUD 双指标：不再自起第二条 rAF，由 app.ts 主输入循环每帧调 tickComputeHud（500ms 节流在方法内）
+    this.hudComputeEl = document.getElementById('computeStats');
+    this.hudFpsAt = performance.now();
   }
 
   /** 按指针锁定与场景就绪刷新可见性：`!getLocked() || !sceneReady` 时移除 `hidden` 类。 */
@@ -958,24 +964,25 @@ export class PanelController {
   }
 
   /**
-   * HUD 双指标行：每 ~500ms 刷新「计算 xxxHz / 呈现 xxxfps」。
-   * 计算侧读 `renderer.simClockStats`（未接线/回放/单步闸门时显示 —）；呈现侧用 rAF 帧数自采样。
+   * HUD 双指标行：由 app.ts 主输入循环（渲染前 rAF）每帧调用，内部每 ~500ms 刷新一次
+   * 「计算 xxxHz / 呈现 xxxfps」。
+   * 计算侧读 `renderer.simClockStats`（未接线/回放/单步闸门时显示 —）；呈现侧用调用次数自采样。
+   * 元素在构造时缓存一次，且仅在文本变化时写 textContent（长会话零 innerHTML/零多余 DOM 写）。
    */
-  private startComputeHud(): void {
-    const el = document.getElementById('computeStats');
+  tickComputeHud(now: number): void {
+    const el = this.hudComputeEl;
     if (!el) return; // 页面未提供 HUD 行（测试/裁剪构建）→ 静默跳过
-    this.hudFpsAt = performance.now();
-    const tick = (now: number): void => {
-      requestAnimationFrame(tick);
-      this.hudFpsFrames += 1;
-      const elapsedMs = now - this.hudFpsAt;
-      if (elapsedMs < 500) return;
-      const fps = (this.hudFpsFrames * 1000) / elapsedMs;
-      this.hudFpsFrames = 0;
-      this.hudFpsAt = now;
-      el.textContent = formatComputeHudText(this.getSimClockStats?.() ?? null, fps);
-    };
-    requestAnimationFrame(tick);
+    this.hudFpsFrames += 1;
+    const elapsedMs = now - this.hudFpsAt;
+    if (elapsedMs < 500) return;
+    const fps = (this.hudFpsFrames * 1000) / elapsedMs;
+    this.hudFpsFrames = 0;
+    this.hudFpsAt = now;
+    const text = formatComputeHudText(this.getSimClockStats?.() ?? null, fps);
+    if (text !== this.hudLastText) {
+      this.hudLastText = text;
+      el.textContent = text;
+    }
   }
 
   /** 同步 HUD 显隐（速度读数 / 左下按键簇 / 左上帧率）。 */

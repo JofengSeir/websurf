@@ -126,6 +126,8 @@ const { buildWorldBundle } = await loadTsBundle('src/ts-shared/phys/world-builde
 // 实体运行期宿主：验证 load() 保留出生期 func_door 镜像并在 update() 重放到 predPhys。
 const { EntityGameplay } = await loadTsBundle('src/ts-shared/gameplay/entity-gameplay.ts', 'entity-gameplay');
 const { EntitySystem, createRecordingHost } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'entity-system');
+// 预测呈现循环：验证 P6 的 phys.tick 返回状态复用与 afterTick/take_event 回退条件。
+const { createPlayerPresentation } = await loadTsBundle('src/ts-shared/app/player-presentation.ts', 'player-presentation');
 
 // 近平面控制器：验证纯转视角不触发球距离重扫、ratio=0 命中短路。
 const { NearPlaneController } = await loadTsBundle('src/renderer-shared/camera/near-plane.ts', 'near-plane');
@@ -4339,6 +4341,192 @@ test('frame-budget: __vbspBudgetForce 钳制 0..2，reset 归零档位/窗口', 
     assert.equal(ctx.budgetLevel, 0, '硬重置后窗口为空，不升档');
   } finally {
     restoreBudgetGlobals(saved);
+  }
+});
+
+
+// ── P2/P6 优化回归：低刷预算、镜像零分配、tick 状态复用、诊断事件摊还截断 ──
+
+test('frame-budget: lowRefresh 立即回 L0、本帧不评估升档，诊断对象跨帧原地复用', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    // 构造 L1：30 帧里 2 次双槽 + 28 次单槽（320Hz 丢槽流）
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: 0 };
+    for (let i = 0; i < 30; i++) ctrl.update(i < 2 ? 5 : 2, i < 2 ? 6.2 : 3.1, ctx);
+    assert.equal(ctrl.level, 1, '前置：应已升到 L1');
+    const diag = globalThis.__vbspBudget;
+    assert.equal(typeof diag, 'object');
+
+    // 低刷帧：即使 dt=16.7ms 属双槽，也不得升档；从 L1 立即回 L0
+    const lowCtx = { budgetLevel: 0 };
+    ctrl.update(2, 16.7, lowCtx, true);
+    assert.equal(ctrl.level, 0, '低刷帧立即回 L0');
+    assert.equal(lowCtx.budgetLevel, 0, '档位写回帧上下文');
+    assert.strictEqual(globalThis.__vbspBudget, diag, '__vbspBudget 必须跨帧复用同一对象');
+    assert.equal(diag.level, 0);
+    assert.equal(diag.down, 1);
+    assert.equal(diag.hold, 0, '低刷回 L0 清粘滞');
+    assert.equal(diag.cleanMs, 0, '低刷回 L0 清干净时长');
+    // 继续低刷 30 帧全双槽：本帧不评估升档 → 不得重新升 L1/L2
+    for (let i = 0; i < 30; i++) ctrl.update(5, 16.7, lowCtx, true);
+    assert.equal(ctrl.level, 0, '低刷期间不评估升档');
+    assert.strictEqual(globalThis.__vbspBudget, diag);
+    assert.equal(diag.up, 1, '低刷期间不新增升档计数');
+
+    // frameCtx.lowRefresh（第 4 参缺省）同口径
+    const ctx2 = { budgetLevel: 0, lowRefresh: true };
+    for (let i = 0; i < 30; i++) ctrl.update(i < 2 ? 5 : 2, i < 2 ? 6.2 : 3.1, ctx2);
+    assert.equal(ctrl.level, 0, 'frameCtx.lowRefresh=true 时同样不升档');
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('frame-budget: 低刷从 L2 直接回 L0，并清粘滞/干净时长', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: 0 };
+    for (let i = 0; i < 30; i++) ctrl.update(i < 2 ? 5 : 2, i < 2 ? 6.2 : 3.1, ctx);
+    assert.equal(ctrl.level, 1);
+    for (let i = 0; i < 10; i++) ctrl.update(5, 6.2, ctx);
+    assert.equal(ctrl.level, 2, '前置：L1 后双槽 ≥5 → L2');
+    assert.ok(globalThis.__vbspBudget.hold > 0, '前置：升档后有粘滞');
+    ctrl.update(2, 16.7, ctx, true);
+    assert.equal(ctrl.level, 0, '低刷帧跨两级直接回 L0');
+    assert.equal(ctx.budgetLevel, 0);
+    assert.equal(globalThis.__vbspBudget.down, 1);
+    assert.equal(globalThis.__vbspBudget.hold, 0);
+    assert.equal(globalThis.__vbspBudget.cleanMs, 0);
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('frame-budget: L1→L2 需要当前窗口仍有单槽证据，单槽滚出后不盲升', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    const ctrl = new FrameBudgetController();
+    const ctx = { budgetLevel: 0 };
+    for (let i = 0; i < 30; i++) ctrl.update(i < 2 ? 5 : 2, i < 2 ? 6.2 : 3.1, ctx);
+    assert.equal(ctrl.level, 1);
+    // 60 帧中性 dt（4.0ms：>单槽阈值 3.6 且 <双槽阈值 4.8）→ 单槽样本滚出 60 帧窗口，且不满足升 L2 判据
+    for (let i = 0; i < 60; i++) ctrl.update(2, 4.0, ctx);
+    assert.equal(ctrl.level, 1, '中性帧不触发升档');
+    // 再给 10 帧双槽：doubles30=10 已过 L2 数量线，但窗口内已无单槽帧 → 守卫阻止盲升 L2
+    for (let i = 0; i < 10; i++) ctrl.update(5, 6.2, ctx);
+    assert.equal(ctrl.level, 1, '无单槽证据时 L1 不得升 L2');
+    assert.equal(globalThis.__vbspBudget.up, 1, '升档计数不增加');
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('render-context: mirrorFrameContext 原地更新 __vbspDebug 且 lowRefresh 不进镜像', () => {
+  const savedDebug = globalThis.__vbspDebug;
+  const savedLevel = globalThis.__vbspBudgetLevel;
+  const savedDt = globalThis.__vbspLastFrameDtMs;
+  const savedForce = globalThis.__vbspWaterForcePass;
+  try {
+    globalThis.__vbspDebug = undefined;
+    const ctx = createRenderFrameContext();
+    assert.equal(ctx.lowRefresh, false, '新上下文默认非低刷');
+    ctx.budgetLevel = 1;
+    ctx.lastFrameDtMs = 7.5;
+    ctx.lowRefresh = true;
+    mirrorFrameContext(ctx);
+    const first = globalThis.__vbspDebug;
+    assert.deepEqual(first, { budgetLevel: 1, lastFrameDtMs: 7.5 }, '低刷瞬态字段不得进镜像');
+    assert.equal(Object.prototype.hasOwnProperty.call(first, 'lowRefresh'), false);
+    assert.equal(globalThis.__vbspBudgetLevel, 1);
+    assert.equal(globalThis.__vbspLastFrameDtMs, 7.5);
+    // 连续帧：复用同一镜像对象（零分配），字段随上下文更新
+    ctx.budgetLevel = 2;
+    ctx.lastFrameDtMs = 4.2;
+    mirrorFrameContext(ctx);
+    assert.strictEqual(globalThis.__vbspDebug, first, '连续调用必须复用同一 __vbspDebug 对象');
+    assert.deepEqual(first, { budgetLevel: 2, lastFrameDtMs: 4.2 });
+    assert.equal(globalThis.__vbspBudgetLevel, 2);
+    // waterForcePass：预热有值才写，回到运行期清一次键
+    ctx.waterForcePass = 'mirror';
+    mirrorFrameContext(ctx);
+    assert.equal(globalThis.__vbspWaterForcePass, 'mirror');
+    ctx.waterForcePass = undefined;
+    mirrorFrameContext(ctx);
+    assert.equal('__vbspWaterForcePass' in globalThis, false, '运行期无值时应清掉预热键');
+  } finally {
+    if (savedDebug === undefined) delete globalThis.__vbspDebug;
+    else globalThis.__vbspDebug = savedDebug;
+    if (savedLevel === undefined) delete globalThis.__vbspBudgetLevel;
+    else globalThis.__vbspBudgetLevel = savedLevel;
+    if (savedDt === undefined) delete globalThis.__vbspLastFrameDtMs;
+    else globalThis.__vbspLastFrameDtMs = savedDt;
+    if (savedForce === undefined) delete globalThis.__vbspWaterForcePass;
+    else globalThis.__vbspWaterForcePass = savedForce;
+  }
+});
+
+test('player-presentation: tick 快照有效时复用 state()，afterTick 改写/take_event 时回退', () => {
+  const state = {
+    posX: 1, posY: 2, posZ: 3, yaw: 0, pitch: 0,
+    eyeHeight: 64, velX: 0, velY: 0, velZ: 0, onGround: true,
+  };
+  const input = { keys: 0, dx: 0, dy: 0 };
+  const makePhys = (counters, tickImpl) => ({
+    tick: tickImpl ?? (() => { counters.tickCalls++; return state; }),
+    state: () => { counters.stateCalls++; return state; },
+  });
+  const makePres = (phys, hooks) => createPlayerPresentation({
+    phys: () => phys,
+    gameplay: () => null,
+    input: () => input,
+    clearInputDeltas: () => {},
+    hooks,
+  });
+
+  // ① tick 返回有效快照、afterTick 未改写 → 复用快照，不再调 state()
+  const c1 = { tickCalls: 0, stateCalls: 0 };
+  let camState = null;
+  const pres1 = makePres(makePhys(c1), { afterTick: () => false, applyCamera: (s) => { camState = s; } });
+  assert.equal(pres1.step(1 / 64, 1000), true);
+  assert.equal(c1.tickCalls, 1);
+  assert.equal(c1.stateCalls, 0, '复用 tick 快照应省掉第二次 WASM state()');
+  assert.strictEqual(camState, state, '相机拿到的就是 tick 返回的同一对象');
+
+  // ② afterTick 返回 true（钩子改写物理）→ 快照失效，回退 state()
+  const c2 = { tickCalls: 0, stateCalls: 0 };
+  makePres(makePhys(c2), { afterTick: () => true }).step(1 / 64, 1000);
+  assert.equal(c2.stateCalls, 1, 'afterTick 改写后必须重新读 state()');
+
+  // ③ take_event 取到事件 → 事件回调可能改写物理，同样回退 state()
+  const c3 = { tickCalls: 0, stateCalls: 0 };
+  let pending = 1;
+  const phys3 = {
+    tick: () => { c3.tickCalls++; return state; },
+    state: () => { c3.stateCalls++; return state; },
+    take_event: () => (pending-- > 0 ? { kind: 'teleport' } : null),
+  };
+  makePres(phys3, { onPhysEvent: () => {} }).step(1 / 64, 2000);
+  assert.equal(c3.stateCalls, 1, '取到事件后必须重新读 state()');
+
+  // ④ tick 返回 void（旧实现）→ 没有快照可用，回退 state()
+  const c4 = { tickCalls: 0, stateCalls: 0 };
+  makePres(makePhys(c4, () => { c4.tickCalls++; })).step(1 / 64, 3000);
+  assert.equal(c4.stateCalls, 1, 'tick 无返回值时回退 state()');
+});
+
+test('entity-system: 高频 emit 摊还截断，保留最新事件且不无限增长', () => {
+  const { host } = createRecordingHost();
+  const sys = new EntitySystem({ host });
+  try {
+    for (let i = 0; i < 5000; i++) sys.emit({ kind: 'diag', detail: String(i) });
+    assert.ok(sys.events.length <= 2048, '事件缓冲不得超过 2× 上限，实际 ' + sys.events.length);
+    assert.ok(sys.events.length >= 1024, '至少保留最近一整窗（1024）');
+    assert.equal(sys.events[sys.events.length - 1].detail, '4999', '必须保留最新一条');
+    assert.equal(sys.events[0].detail, String(5000 - sys.events.length), '截断后首条为窗口内最旧事件');
+  } finally {
+    sys.dispose();
   }
 });
 

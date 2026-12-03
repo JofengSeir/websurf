@@ -127,6 +127,14 @@ export class KeyboardInput {
     return { ...this.state };
   }
 
+  /**
+   * 返回当前按键状态的**只读引用**（逐帧采样热路径用：掩码换算与 HUD 高亮只读）。
+   * 与 `getState()` 的浅拷贝不同，这里不分配对象；调用方不得修改返回值。
+   */
+  getStateRef(): Readonly<KeyState> {
+    return this.state;
+  }
+
   /** 返回当前按键位掩码（由共享层 `keysToMask` 从 `state` 换算）。 */
   getMask(): number {
     return keysToMask(this.state);
