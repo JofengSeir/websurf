@@ -1,32 +1,31 @@
 /**
- * `apps/game` 主线程渲染器：物理、相机、场景与光照都在本线程，Worker 只跑权威物理。
+ * `apps/game` 主线程渲染器：主线程是唯一权威（物理、相机、场景与光照都在本线程），
+ * Worker 只在 `renderMode === 'worker'` 时跑 OffscreenCanvas 渲染。
  *
  * 职责（按调用顺序）：
  * - `init`：建共享 `RenderSession`（renderer/scene/camera/光照/探针都在共享层）；
  * - `loadScene`：把 GLB/PVS/天空/雾/画质清单交给 `RenderSession.loadScene`，取回包围盒与
  *   `applied` 统计；
  * - `buildPredictionWorld`：用 `apps/game/pkg/websurf_wasm.js` 的 `PhysWorld` 建主线程物理世界；
- * - `tick`：每 rAF 一次 —— 输入写共享槽 → 消费权威帧 → 推进主线程物理 → 写渲染采样 →
- *   相机取物理状态 → `RenderSession.frame()`（可见性 + 近平面 + 天空/主世界 draw）。
+ * - `tick`：每 rAF 一次 —— 喂输入 → 推进主线程物理/视觉线 → 相机取物理状态 →
+ *   `RenderSession.frame()`（可见性 + 近平面 + 天空/主世界 draw）；Worker 渲染模式下再把相机
+ *   位姿写进共享 RenderSAB。
  *
  * 关键不变量：
  * - 场景根（`userData.isBspModel`）由共享会话 `loadScene` 挂载、`disposeScene` 摘除；相机位姿
  *   只由 `tick` 从 `PhysWorld.state()` 写入（y = `posY + eyeHeight`）；
  * - 装配顺序（punctual 光源摘除 → lightmap → 合并 → 终扫 → 预编译）是共享
  *   `assembleScene` + `RenderSession` 的契约，本文件不得重写；
- * - 渲染采样与渲染状态读取同拍同源；采样流的失效世代由
- *   `src/ts-shared/auth/shared-state.ts` 的 `resetRenderSample` 独占维护，调用方不传世代。
+ * - 物理主线程单权威：Worker 渲染时只经 `src/renderer-shared/render/render-sab.ts` 的
+ *   RenderSAB 读相机位姿与遥测、绘制并回执帧号，不反写任何物理/相机状态。
  *
  * 消息与数据流：
  * - 上游：`apps/game/src/app.ts` 调 `init` / `loadScene` / `buildPredictionWorld` / `feedInput` /
- *   `start` 等，并注册 `onSceneLoaded` 与 `onSyncRenderState` 两个回调；
- * - 下行：`tick` 经 `shared.addInput` 把输入交给 Worker 权威帧；`onSyncRenderState` 由
- *   `apps/game/src/app.ts` 转成 `sync-render-state` 消息；权威碰撞事件 `phys-event` 由该文件转成
- *   `applyCollisionCorrection`；
- * - 与共享层的边界：本文件只按同签名调用 `ShmState` / `MsgState` 的 `addInput` /
- *   `readAuthoritative` / `writeRenderSample` / `resetRenderSample`（两者由
- *   `src/ts-shared/auth/shared-state.ts` 的 `createMainSharedState` 选择）；写出的渲染采样又被
- *   `apps/game/src/worker/main.ts` 读走，用于在渲染时钟上取点后发布权威位置。
+ *   `start` 等，并注册 `onSceneLoaded` 等回调；
+ * - 下行：`tick` 在主线程推进物理后经 `syncPoseToSab()` 把相机位姿写入 RenderSAB
+ *   （`writeRenderPose`）并 `postMessage` 通知渲染 Worker 绘制；画质/场景命令同走该通道；
+ * - 与共享层的边界：渲染装配与绘制步骤全部走 `src/renderer-shared` 的 `RenderSession`，
+ *   本文件不复制共享渲染步骤、也不写物理副作用。
  */
 
 import * as THREE from 'three';
@@ -92,18 +91,6 @@ interface CameraState {
   pitch: number;
 }
 
-/**
- * 渲染采样传输契约（两个实现见 `src/ts-shared/auth/shared-state.ts` 的 `ShmState` 与 `MsgState`，
- * 签名一致；本文件只按契约调用，由 typecheck 保证）：
- * ```ts
- * writeRenderSample(tMs, x, y, z, i0): void; // 本帧渲染时刻 + 渲染位置 + 采样序号
- * resetRenderSample(): void;                 // 失效世代 +1 并清样本槽（Worker 丢弃缓存）
- * ```
- * 载荷 = 4 个 f64（`tMs` / x / y / z）+ 采样序号与失效世代两个 i64 槽；写侧不加锁、不等对端，
- * 用 seqlock 序号把一个写入周期包成「偶数 → 奇数 → 偶数」。
- * 世代槽**不由本文件传入**：`resetRenderSample` 自增它、`writeRenderSample` 就地读它。
- */
-
 
 /** 主线程渲染器（职责与数据流见文件头）；实例由 `apps/game/src/app.ts` 创建并驱动。 */
 export class RendererMain {
@@ -150,8 +137,8 @@ export class RendererMain {
   private readonly _planRun = { run: true };
   private readonly _planSkip = { run: false };
   /**
-   * 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、输入写共享槽、
-   * 权威校准、推进预测物理、写渲染采样、摆相机、推进实体运行期——与 debug 共用同一份序列。
+   * 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、喂输入给主线程物理、
+   * 消费物理事件、读状态、摆相机、推进实体运行期——与 debug 共用同一份序列。
    * game 的特色只有两处 hooks：holdPoint 冻结分支与直接写 camera（无回放/单步/诊断）。
    */
   private presentation: PlayerPresentation | null = null;
@@ -202,17 +189,6 @@ export class RendererMain {
    */
   private physicsAccumulator = 0;
 
-  // ── 渲染采样传输（Worker 按渲染时钟 τ 在本折线上取点后发布权威位置）──────
-  // 契约见文件头（writeRenderSample / resetRenderSample）。
-  /** 渲染采样序号（每写一次 +1；Worker 用它标注样本身份）。
-   *  仅在 resetSampleStream()（失效世代 +1，索引空间重启）时归零。 */
-  private renderSampleIndex = 0;
-  /**
-   * 渲染器侧的失效世代计数器：只在 `bumpSampleEpoch` 内自增，**本文件没有其它读取点**
-   * （真正生效的是 `src/ts-shared/auth/shared-state.ts` 的 `resetRenderSample`，它自增共享槽
-   * 里的世代，`writeRenderSample` 也不接收世代参数）。
-   */
-  private sampleEpoch = 0;
   /**
    * 待跑一次的注入生效性统计（`applyLightmap` 施加成功时置位、`tick` 在首帧
    * `renderer.render()` 之后消费一次）。
@@ -259,8 +235,6 @@ export class RendererMain {
     farPlane: 100000,
   };
 
-  /** 共享状态通道（SAB、消息回退，或单权威模式的惰性占位）；双线模式校准器从它读权威帧，
-   *  `tick` 向它写输入与渲染采样。 */
   constructor(
     renderMode: 'main' | 'worker' = 'main',
   ) {
@@ -444,32 +418,6 @@ export class RendererMain {
 
   /** 地图 `servercommand` 映射出的物理参数（`sv_airaccelerate` / `sv_enablebunnyhopping` 等）。 */
   onMapPhysicsParam: ((name: string, value: number | boolean) => void) | null = null;
-
-  /** 失效世代 +1（本地计数器）并调 `shared.resetRenderSample()` 让 Worker 丢弃既有采样配对。 */
-  private bumpSampleEpoch(): void {
-    this.sampleEpoch++;
-  }
-
-  /** 采样索引空间重启：序号归零 + 失效世代 +1（两者必须同时做，否则新序号会与旧代同号项混淆）。 */
-  private resetSampleStream(): void {
-    this.renderSampleIndex = 0;
-    this.bumpSampleEpoch();
-  }
-
-  /**
-   * 渲染主线 → 权威同步回调（校准器在传送豁免期、常规反向重锚、yaw 分叉兜底三条路径上携带
-   * 渲染帧完整状态调用它）。`apps/game/src/app.ts` 注册后据此给 Worker 发 `sync-render-state`。
-   *
-   * @param teleport true = 真位置突变（Worker 允许丢弃未消费输入增量）；
-   *   false = 常规反向重锚（Worker 保留输入增量）。
-   */
-  onSyncRenderState: ((s: {
-    posX: number; posY: number; posZ: number;
-    yaw: number; pitch: number;
-    velX: number; velY: number; velZ: number;
-    onGround: boolean;
-    eyeHeight: number;
-  }, teleport: boolean) => void) | null = null;
 
   /** 建共享渲染会话并保留 renderer/scene/camera 别名；必须在 `loadScene` 之前调用。 */
   init(canvas: HTMLCanvasElement, width: number, height: number, dpr: number, config: RuntimeConfig): void {
@@ -754,7 +702,7 @@ export class RendererMain {
   }
 
   /** 释放当前地图：摘除并释放 BSP 场景根（`userData.isBspModel` 的子树）、清 PVS/LOD 与主线程
-   *  物理、丢弃待喂输入、复位注入统计开关与校准器、重启渲染采样流。
+   *  物理、丢弃待喂输入、复位注入统计开关与呈现循环时基。
    *  不销毁 renderer/scene/camera 本身——换图后由 `loadScene` 继续复用。 */
   disposeScene(): void {
     // 实体副作用宿主（含实体系统）先释放：持有玩家实体与 I/O 队列，换图必须重建
@@ -780,8 +728,6 @@ export class RendererMain {
     // 换图：注入生效性统计要对新场景重跑（否则第二张图不再报告注入状态）
     this.pendingInjectReport = false;
     this.injectReported = false;
-    // 换图后渲染采样流不连续 → 索引空间重启（世代 +1，Worker 丢弃旧图缓存）
-    this.resetSampleStream();
   }
 
   /** 面板实时调整探测距离与收缩系数：转发共享会话的近平面控制器。 */
@@ -910,7 +856,7 @@ export class RendererMain {
     initSync({ module: buf });
   }
 
-  /** 建主线程物理世界（唯一物理线：世界 + 碰撞 + 输入 + 传送），并复位校准器与渲染采样流。 */
+  /** 建主线程物理世界（唯一物理线：世界 + 碰撞 + 输入 + 传送），并复位呈现循环时基。 */
   buildPredictionWorld(world: {
     /** WSBW 二进制块（T-D135）；两块同时存在时优先，缺省回退 JSON。 */
     brushBin?: ArrayBuffer;
@@ -962,8 +908,6 @@ export class RendererMain {
     this.physicsAccumulator = 0;
     // T-731/F4：新世界首帧 dt 取 1/64，不继承上一张图的 rAF 时戳（同 disposeScene 处的说明）
     this.presentation?.resetTimebase();
-    // 新世界：渲染采样流不连续 → 索引空间重启（世代 +1，Worker 丢弃旧世界缓存）
-    this.resetSampleStream();
   }
 
   /** 物理/视觉输入入队（app 事件回调喂入；dx/dy 为角度增量、keysMask 为键位掩码）。
@@ -979,7 +923,7 @@ export class RendererMain {
     this.pendingKeys = (keysMask & ~KEY_MASK.wheelJump) | wheelBit;
   }
 
-  /** 清空待喂输入（退锁/重锁、读点、noclip 切换与校准器兜底同步时调用，防残留增量污染新状态）。 */
+  /** 清空待喂输入（退锁/重锁、读点、noclip 切换与 resetTo 时调用，防残留增量污染新状态）。 */
   clearPendingInput(): void {
     this.pendingDx = 0;
     this.pendingDy = 0;
@@ -988,19 +932,16 @@ export class RendererMain {
     this.viewDy = 0;
   }
 
-  /** 重生：直接让主线程物理调 `respawn`（不经 Worker），随后重启渲染采样流。 */
+  /** 重生：直接让主线程物理调 `respawn`（不经 Worker），随后同步相机。 */
   respawn(): void {
     this.predPhys?.respawn();
     this.snapCamera();
-    // 位置突变 → 采样流不连续：世代 +1（Worker 丢弃旧位置缓存）
-    this.bumpSampleEpoch();
   }
 
   /** 传送至指定出生点索引（面板 spawn 下拉；索引空间由 `setSpawnPoints` 设入）。 */
   teleportToSpawn(idx: number): void {
     this.predPhys?.teleport_to_spawn(idx);
     this.snapCamera();
-    this.bumpSampleEpoch();
   }
 
   /** 设置物理实例的出生点列表（`[[x, y, z, yaw], ...]`，序列化成 JSON 传入）；失败只打日志。 */
@@ -1047,9 +988,7 @@ export class RendererMain {
     };
   }
 
-  /** 读点：把存点全状态写进主线程物理，随后按传送口径处理——重启渲染采样流、清待喂输入，并以
-   * `teleport = true` 调 `onSyncRenderState`（`apps/game/src/app.ts` 据此发 `sync-render-state`，
-   * 让 Worker 也把权威状态置到存点并丢弃未消费输入增量）。
+  /** 读点：把存点全状态写进主线程物理，随后同步相机并清待喂输入。
    * `eyeHeight` 取当前姿态值（存点不含蹲伏态），物理未建时回落 `EYE_STAND`。 */
   loadSavepoint(sp: {
     x: number; y: number; z: number;
@@ -1059,7 +998,6 @@ export class RendererMain {
   }): void {
     this.predPhys?.set_state(sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.vx, sp.vy, sp.vz, sp.onGround);
     this.snapCamera();
-    this.bumpSampleEpoch();
     this.clearPendingInput();
   }
 
@@ -1086,14 +1024,6 @@ export class RendererMain {
     this.loadSavepoint(sp);
   }
 
-  /**
-   * 权威碰撞事件入口（`apps/game/src/app.ts` 收到 `phys-event` 后调用）：只有 `land` 且渲染自身
-   * 已着地时才写物理——把 `onGround` 置真、速度取事件携带的权威速度（缺省回落渲染自身速度），
-   * 位置与角度写回刚读到的当前值（故零变化）。`blocked` 与三个位置/角度入参不生效，细节见
-   * `src/ts-shared/phys/authority-calibrator.ts` 的 `applyCollisionCorrection`。
-   */
-  applyCollisionCorrection(_kind: 'land' | 'blocked', _pos: number[], _yawDeg: number, _pitchDeg: number, _vel?: number[]): void {}
-
   /** 面板参数实时同步到主线程物理实例（JSON 走 `set_params`）；失败只打日志。 */
   setPredictionParams(params: Record<string, unknown>): void {
     try {
@@ -1112,8 +1042,8 @@ export class RendererMain {
   }
 
   /**
-   * noclip 开关同步到主线程物理（`set_noclip`，物理内部切换到无碰撞移动），随后重启渲染采样流
-   * 并清待喂输入（轨迹不连续）。渲染侧无额外分支——`tick` 照常读物理状态。
+   * noclip 开关同步到主线程物理（`set_noclip`，物理内部切换到无碰撞移动），并清待喂输入
+   * （轨迹不连续）。渲染侧无额外分支——`tick` 照常读物理状态。
    */
   setPredictionNoclip(active: boolean): void {
     try {
@@ -1121,8 +1051,6 @@ export class RendererMain {
     } catch (err) {
       console.error('[renderer] set_noclip 失败:', err);
     }
-    // 模式切换后轨迹不连续 → 世代 +1
-    this.bumpSampleEpoch();
     this.clearPendingInput();
   }
 

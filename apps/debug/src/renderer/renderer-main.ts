@@ -19,8 +19,7 @@
  *
  * debug 侧子管理器：`CameraController`（视角输入）、
  * `ColliderDebug`（碰撞体与触发器可视化）、`PathRecorder`（物理轨迹取样）、
- * `PlaneInspector`（准星射线）。主线程单权威物理后不再有跨线权威校准。
- * 渲染采样写入共享内存的口径见本文件内紧随共享内存导入的那段说明。
+ * `PlaneInspector`（准星射线）。主线程单权威物理，物理与渲染同帧同源。
  */
 
 import { writeRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
@@ -71,22 +70,6 @@ import { BrushEntityVisibility } from '../../../../src/renderer-shared/scene/bru
 import { InteractVisualizer } from './interact-visualizer.js';
 import { InteractUi } from './interact-ui.js';
 import { collectEntityChain, entityDisplayName, entityHasOutputs, resolveTargetEntities } from './entity-chain.js';
-
-/**
- * 渲染采样传输（主线程 → Worker）：本文件把「本地物理每帧的脚底位置 + 该帧渲染时钟」
- * 写进共享内存，Worker 再把权威发布位置投影到这条采样轨迹上。
- *
- * 只用三个方法，实现在 `src/ts-shared/auth/shared-state.ts` 的 `ShmState`（SAB 通道）
- * 与 `MsgState`（消息回退通道）；`createMainSharedState` 择一返回，两者同签名，故本类
- * 只按 `SharedState` 类型持有：
- * - `writeRenderSample(tMs, x, y, z, i0)`：写入时**不接受 epoch 参数**——世代槽由
- *   `shared-state` 独占并就地读取。`i0` 是本次采样在 `PathRecorder` 渲染节点索引空间里的
- *   下标，由 `renderSampleIndex` 自增提供。
- * - `resetRenderSample()`：采样失效世代 +1；Worker 侧在服务请求前用 `readRenderEpoch`
- *   复检，不一致即丢弃旧世代缓存。
- * - `readPublishedTau()`：最近一次权威发布所依据的渲染时钟 τ（毫秒）；返回 0 时调用点
- *   回落墙钟 `now`。
- */
 
 /**
  * 准星射线检测间距（帧）：`planeInspectCounter` 计满 `planeInspectInterval` 才调一次
@@ -191,12 +174,6 @@ export class RendererMain {
   private interactVisualizer: InteractVisualizer | null = null;
   /** 可交互实体 UI（准星 F/G 提示 + G 关联浮层 + 完整信息抽屉）；DOM 常驻，换图只 reset。 */
   private interactUi: InteractUi | null = null;
-  /**
-   * 动态 brush 可见性是否由增强插件（brush-visibility）独占管理。
-   * 插件启用时它自己隐藏/恢复几何；主渲染器同时做会让同一区间被两套实例各自
-   * 塌缩/恢复，恢复顺序一乱就出现「Enable 后仍然隐藏」（2026-11-23 复测）。
-   */
-  private brushVisibilityDeferred = false;
   /** 会话字段的本地别名（物理/可视化/探针既有读点；只读，不另建实例）。 */
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
@@ -328,7 +305,7 @@ export class RendererMain {
   private readonly _planSkip: { run: boolean; stepTimebase?: boolean } = { run: false, stepTimebase: false };
   /**
    * 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、输入采样、
-   * 推进物理步、消费物理事件、写渲染采样、摆相机、推进实体运行期。
+   * 推进物理步、消费物理事件、读状态、摆相机、推进实体运行期。
    *
    * 过去这套逐帧序列 debug 与 game 各写一份（且 game 缺校准/事件/相机细节），顺序一旦分叉就会
    * 表现成「同一张图两端手感不同」。debug 的特色（回放步长、单步闸门、replayMode、路径记录、
@@ -420,21 +397,6 @@ export class RendererMain {
   /** 死亡 Y 阈值：`loadScene` 末尾经 `onSceneLoaded` 回调上报，`setDeathY` 记录并透传物理实例。 */
   private deathY: number | null = null;
 
-  // ── 渲染采样传输（Worker 把权威发布位置投影到这条采样轨迹上）──────
-  // 三个方法的语义见文件头说明。
-  /**
-   * 渲染采样序号：与 `PathRecorder` 的渲染节点索引空间同拍同源——同一帧内 `addRender`
-   * 落点后紧跟 `writeRenderSample`，故 `i0` 就是该节点在记录器里的下标。只有 `clearPath()`
-   * 把它归零；跨失效世代不归零（世代由共享内存的世代槽表达，序号保持单调即可与旧世代
-   * 残留项区分）。
-   */
-  private sampleEpoch = 0;
-
-  /** 采样流失效：本地计数 +1（诊断用）。 */
-  private bumpSampleEpoch(): void {
-    this.sampleEpoch++;
-  }
-
   /** 剔除统计回调（app.ts 注册为 HUD 刷新；`emitCullStats` 最多每 100ms 触发一次）。 */
   onCullStats: ((stats: CullStatsLike) => void) | null = null;
   /** 场景加载完成回调：`loadScene` 末尾传出场景包围盒最小 Y（死亡阈值的下界）。 */
@@ -522,11 +484,10 @@ export class RendererMain {
         },
         onPhysEvent: (event) => {
           const ev = event as RenderPhysEvent;
-          // Rust 内部传送（地图触发区）是位置突变：相机样本必须立即贴齐，否则会从旧位置
-          // 线性插值穿过地图；采样流同时失效（Worker 丢弃旧世界缓存）。
+          // Rust 内部传送（地图触发区）是位置突变：相机必须立即贴齐，否则会从旧位置
+          // 线性插值穿过地图。
           if (ev.kind === 'teleport') {
             this.snapCamera();
-            this.bumpSampleEpoch();
           }
           this.onPhysEvent?.(ev);
         },
@@ -898,7 +859,7 @@ export class RendererMain {
    *
    * three.js 的 `scene.remove()` 只摘除场景图，geometry/material/纹理仍留在 GPU 侧，反复
    * 加载会持续占用显存与 JS 堆。本方法递归 dispose 每个 `userData.isBspModel` 子树，释放
-   * three.js 的渲染列表缓存，再清空本地引用、子管理器状态、渲染物理线与权威校准状态。
+   * three.js 的渲染列表缓存，再清空本地引用、子管理器状态与本地物理状态。
    */
   disposeScene(): void {
     // 实体副作用宿主（含实体系统）先释放：它持有玩家实体与 I/O 队列，换图必须重建
@@ -937,8 +898,6 @@ export class RendererMain {
     this.deathY = null;
     // 换图时停掉飞行复播（轨迹本身保留：同一张图重载后还能直接 seek）
     this.stopFlightPlayback();
-    // 换图使采样流不连续 → 采样失效世代 +1
-    this.bumpSampleEpoch();
     this.needsRender = true;
   }
 
@@ -1077,28 +1036,22 @@ export class RendererMain {
       onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),
       // brush 实体开关 → 合并几何区间隐藏（`solid=false` ⇒ 隐藏；与物理侧 set_brush_solid
       // 同期生效）。只影响渲染，不改碰撞语义（碰撞已由 EntityGameplay 落到物理线）。
-      // 插件启用时让位：两套 BrushEntityVisibility 同时改同一批顶点，恢复会互相覆盖。
       onBrushSolidChange: (entity, solid) => {
-        // 物理侧已由 EntityGameplay 处理，这里只管渲染显隐（插件接管时让位）。
-        if (this.brushVisibilityDeferred) return;
+        // 物理侧已由 EntityGameplay 处理，这里只管渲染显隐。
         this.brushVisibility?.setEntityHidden(entity, !solid);
       },
       // 移动 brush 位移 → 合并几何顶点偏移（与物理侧 `set_brush_offset` 同期生效）。
-      // 插件接管可见性时同样让位：两套实例写同一批顶点会互相覆盖，插件不负责位移。
       onBrushOffsetChange: (entity, offset) => {
         this.session?.setEntityOffset(entity, offset);
-        if (this.brushVisibilityDeferred) return;
         this.brushVisibility?.setEntityOffset(entity, offset);
       },
-      // 旋转 brush 角度 → 动态实体组绕 BSP origin 旋转（插件接管可见性时同样让位）。
+      // 旋转 brush 角度 → 动态实体组绕 BSP origin 旋转。
       onBrushRotationChange: (entity, angles) => {
         this.session?.setEntityRotation(entity, angles);
-        if (this.brushVisibilityDeferred) return;
         this.brushVisibility?.setEntityRotation(entity, angles);
       },
-      // prop_dynamic 显隐 → 隐藏/显示 prop_ 区间（不改碰撞；插件接管时让位）。
+      // prop_dynamic 显隐 → 隐藏/显示 prop_ 区间（不改碰撞）。
       onPropVisibleChange: (entity, visible) => {
-        if (this.brushVisibilityDeferred) return;
         this.brushVisibility?.setEntityHidden(entity, !visible);
       },
       // env_sprite / info_particle_system 运行期显隐与启停 → 驱动 RenderSession 渲染图元。
@@ -1139,25 +1092,6 @@ export class RendererMain {
     return this.gameplay?.entityStats() ?? null;
   }
 
-  /**
-   * 动态 brush 可见性是否改由增强插件（`brush-visibility`）独占管理。
-   * 插件启用时传 true：主渲染器不再对 brush 事件改动几何；关闭时传 false 并调用
-   * `resyncBrushVisibility()` 按当前实心状态接管，避免插件实例与主实例互相覆盖恢复。
-   */
-  setBrushVisibilityDeferred(deferred: boolean): void {
-    this.brushVisibilityDeferred = deferred;
-  }
-
-  /**
-   * 按实体 I/O 已生效的 brush 实心状态重放一遍几何可见性。
-   * 用于「插件接管 → 交还主渲染器」时，把插件期间隐藏/恢复过的区间对齐到物理状态。
-   */
-  resyncBrushVisibility(): void {
-    this.gameplay?.forEachBrushSolid((entity, solid) => {
-      this.brushVisibility?.setEntityHidden(entity, !solid);
-    });
-  }
-
   /** 启动渲染循环（幂等：已在运行时直接返回）。 */
   start(): void {
     if (this.running) return;
@@ -1181,10 +1115,10 @@ export class RendererMain {
   /** 绑定一次的 tick 引用（rAF 每帧登记同一函数对象）。 */
   private readonly boundTick = this.tick.bind(this);
 
-  /** 一个渲染帧的全部工作，顺序固定：① 物理段——输入写共享内存 → 权威帧校准 → 推进本地
-   * 物理 → 消费物理事件 → 写渲染采样 → 摆放相机 → 隔帧近平面探测；② 视距剔除；③ 碰撞可视化
-   * 更新；④ 限流的准星射线；⑤ 渲染；⑥ 每 100ms 一次的剔除统计。物理段只在 `predReady` 为真
-   * 且单步闸门有余量时执行，其余各步每帧都跑。 */
+  /** 一个渲染帧的全部工作，顺序固定：① 物理段——喂输入 → 推进本地物理 → 消费物理事件 →
+   * 摆放相机 → 隔帧近平面探测；② 视距剔除；③ 碰撞可视化更新；④ 限流的准星射线；⑤ 渲染；
+   * ⑥ 每 100ms 一次的剔除统计。物理段只在 `predReady` 为真且单步闸门有余量时执行，
+   * 其余各步每帧都跑。 */
   private tick(now: number): void {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.boundTick);
@@ -1197,10 +1131,10 @@ export class RendererMain {
     //    放在物理段之前是必须的——相机摆放只读 `poseHold`，放在后面就会晚一帧。
     this.advanceFlightPlayback(now);
 
-    // ① 物理/权威/呈现同意循环（共享 `player-presentation`）：输入写共享内存 → 权威帧校准 →
-    //    推进本地物理 → 消费物理事件 → 写渲染采样 → 摆相机 → 推进实体运行期。
-    //    debug 特色（回放步长、单步闸门、replayMode 跳过权威、路径记录、速度诊断、poseHold
-    //    相机、传送事件使采样世代失效）全部在构造时登记的 hooks 里，逐帧序列本身与 game 共用。
+    // ① 物理/呈现同意循环（共享 `player-presentation`）：喂输入 → 推进本地物理 → 消费物理事件 →
+    //    读状态 → 摆相机 → 推进实体运行期。
+    //    debug 特色（回放步长、单步闸门、replayMode 跳过物理、路径记录、速度诊断、poseHold
+    //    相机）全部在构造时登记的 hooks 里，逐帧序列本身与 game 共用。
     //    默认（正常游玩）由固定步长时钟 `simClock` 驱动，见 `stepFixedSimulation`；
     //    渲染前补 pump 一次消除 setTimeout 4ms 量化与 rAF 节拍错位导致的重复冻结帧；
     //    回放/单步闸门这类需要 rAF 变步长的模式仍走这里的 `update(now)`。
@@ -1480,9 +1414,6 @@ export class RendererMain {
     this.pathGhostPlaying = false;
     this.pathGhostRatio = 1;
     this.pathRecorder.clear();
-    // 记录器的渲染节点索引空间重启，采样序号随之归零；同时让采样失效世代 +1，
-    // 避免新序号与 Worker 缓存里的旧世代同号项混淆。
-    this.bumpSampleEpoch();
     this.needsRender = true;
   }
 
@@ -1977,8 +1908,7 @@ export class RendererMain {
     this.predReady = true;
     this.noclipActive = false;
     this.presentation?.resetTimebase();
-    // 新世界：渲染采样流不连续 → 失效代数 +1；相机历史清空后由首帧重新贴齐
-    this.bumpSampleEpoch();
+    // 新世界：相机历史清空后由首帧重新贴齐。
     this.clearPendingInput();
     this.snapCamera();
   }
@@ -2076,10 +2006,9 @@ export class RendererMain {
   /**
    * 直接把玩家全状态写进渲染物理（**输入回放起点对齐专用**；debug 专属）。
    *
-   * 与 `resetTo` 的分工：`resetTo` 只负责"位置突变"的记账（权威校准状态归零 +
-   * 渲染采样失效世代 +1），本方法负责把 pos/yaw/pitch/**vel/onGround** 写进 Rust
-   * 物理实例。`teleportToPos` 做不到后者——传送会把速度清零，而回放起点为空中高速状态时
-   * 空中高速状态（清了速度就复现不出那一步）。
+   * 与 `resetTo` 的分工：`resetTo` 只负责"位置突变"的记账（清待喂输入 + 相机贴齐），
+   * 本方法负责把 pos/yaw/pitch/**vel/onGround** 写进 Rust 物理实例。`teleportToPos` 做不到
+   * 后者——传送会把速度清零，而回放起点可能是空中高速状态（清了速度就复现不出那一步）。
    */
   setPredictionState(
     posX: number, posY: number, posZ: number,
@@ -2175,8 +2104,6 @@ export class RendererMain {
     } catch (err) {
       console.error('[renderer] set_noclip 失败:', err);
     }
-    // 模式切换 = 轨迹不连续（无碰撞纯移动会瞬间脱离渲染折线）→ 失效代数 +1
-    this.bumpSampleEpoch();
     this.clearPendingInput();
   }
 
@@ -2184,14 +2111,12 @@ export class RendererMain {
   respawn(): void {
     this.predPhys?.respawn();
     this.snapCamera();
-    this.bumpSampleEpoch();
   }
 
   /** 传送至指定出生点索引（spawn 下拉）。 */
   teleportToSpawn(idx: number): void {
     this.predPhys?.teleport_to_spawn(idx);
     this.snapCamera();
-    this.bumpSampleEpoch();
   }
 
   /** 传送到任意坐标（自定义传送点；yaw 缺省 = 保持当前朝向）。 */
@@ -2201,7 +2126,6 @@ export class RendererMain {
     const cur = phys.state() as { yaw: number };
     phys.teleport_to(pos[0], pos[1], pos[2], yawDeg ?? cur.yaw);
     this.snapCamera();
-    this.bumpSampleEpoch();
   }
 
   /** 当前主线程物理实例（InputBridge 绑定面板参数/碰撞箱用；未建图时为 null）。 */
@@ -2255,13 +2179,6 @@ export class RendererMain {
     this.predPhys?.set_state(pos[0], pos[1], pos[2], yawDeg, pitchDeg, 0, 0, 0, true);
     this.clearPendingInput();
     this.snapCamera();
-    // 位置突变：渲染采样流不连续 → 失效代数 +1
-    this.bumpSampleEpoch();
-  }
-
-  /** 权威碰撞事件回调（主线程单权威保留空实现，满足共享渲染接口）。 */
-  applyCollisionCorrection(_kind: 'land' | 'blocked', _pos: number[], _yawDeg: number, _pitchDeg: number, _vel?: number[]): void {
-    // 主线程物理即权威，无跨线程校正可做。
   }
 
   /** 当前物理全状态（自定义传送点保存位置 / HUD 采样用）。 */
