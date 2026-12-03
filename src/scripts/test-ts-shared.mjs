@@ -4341,3 +4341,640 @@ test('frame-budget: __vbspBudgetForce 钳制 0..2，reset 归零档位/窗口', 
     restoreBudgetGlobals(saved);
   }
 });
+
+// ── 实体系统：Variant / entity-io / point_template 纯逻辑单测 ──
+const {
+  Variant,
+  FIELD_VOID,
+  FIELD_STRING,
+  FIELD_INTEGER,
+  FIELD_FLOAT,
+  FIELD_BOOLEAN,
+  FIELD_VECTOR,
+  FIELD_POSITION_VECTOR,
+  FIELD_COLOR32,
+  FIELD_EHANDLE,
+  FIELD_INPUT,
+  atoi,
+  atof,
+} = await loadTsBundle('src/ts-shared/entity/variant.ts', 'entity-variant-unit');
+
+const {
+  EventAction,
+  EntityOutput,
+  OutputEvent,
+  OutputTyped,
+  makeOutput,
+  fireTyped,
+  EVENT_FIRE_ALWAYS,
+  VMF_IOPARAM_STRING_DELIMITER,
+} = await loadTsBundle('src/ts-shared/entity/entity-io.ts', 'entity-io-unit');
+
+/** 把扁平 [key, value, ...] 摆成 VMF 实体块。 */
+function s6Block(flat) {
+  const lines = [];
+  for (let i = 0; i + 1 < flat.length; i += 2) {
+    lines.push('"' + flat[i] + '" "' + flat[i + 1] + '"');
+  }
+  return '{\n' + lines.join('\n') + '\n}';
+}
+
+/** 用 entities_text 直接加载一个 EntitySystem（块顺序即实体下标）。 */
+function s6Load(blocks) {
+  const { host, calls } = createRecordingHost();
+  const sys = new EntitySystem({ host });
+  sys.load({ entities_text: blocks.map(s6Block).join('\n'), volumes: [] });
+  return { sys, calls };
+}
+
+test('entity-variant: atoi/atof 只取数字前缀（0x 不当 16 进制）', () => {
+  assert.equal(atoi('42'), 42);
+  assert.equal(atoi('  -7abc'), -7);
+  assert.equal(atoi('+3'), 3);
+  assert.equal(atoi('12.9'), 12);
+  assert.equal(atoi('0x10'), 0, 'atoi 不认 16 进制前缀（parseInt 会得 16）');
+  assert.equal(atoi('abc'), 0);
+  assert.equal(atoi(''), 0);
+
+  assert.equal(atof('3.5e2'), 350);
+  assert.equal(atof('  -1.25xyz'), -1.25);
+  assert.equal(atof('.5'), 0.5);
+  assert.equal(atof('1e'), 1, '指数缺数字时只取整数前缀');
+  assert.equal(atof('abc'), 0);
+  assert.equal(atof(''), 0);
+});
+
+test('entity-variant: getter 类型严格，String() 是唯一回退 ToString 的通道', () => {
+  const v = Variant.void();
+  assert.equal(v.fieldType(), FIELD_VOID);
+  assert.equal(v.int(), 0);
+  assert.equal(v.bool(), false);
+  assert.equal(v.float(), 0);
+  assert.equal(v.string(), '');
+  assert.deepEqual(v.vector3D(), [0, 0, 0]);
+  assert.equal(v.entity(), null);
+  assert.equal(v.toString(), '');
+
+  const s = Variant.fromString('5');
+  assert.equal(s.fieldType(), FIELD_STRING);
+  assert.equal(s.string(), '5');
+  assert.equal(s.stringID(), '5');
+  assert.equal(s.int(), 0, 'getter 不隐式转换');
+  assert.equal(s.float(), 0);
+  assert.equal(s.bool(), false);
+  assert.equal(s.toString(), '5');
+
+  const nullString = Variant.fromString(null);
+  assert.equal(nullString.fieldType(), FIELD_STRING);
+  assert.equal(nullString.stringID(), null, 'NULL_STRING 与空串不同');
+  assert.equal(nullString.string(), '');
+
+  assert.equal(Variant.fromInt(5).string(), '5', '非 STRING 类型 String() 回退 ToString');
+  assert.equal(Variant.fromFloat(2.5).toString(), '2.5');
+  assert.equal(Variant.fromFloat(2.5).int(), 0);
+  assert.equal(Variant.fromBool(true).toString(), 'true');
+  assert.equal(Variant.fromBool(true).int(), 0);
+  assert.equal(Variant.fromInt(3.9).int(), 3, 'setInt 用 |0 截断');
+  assert.equal(Variant.fromInt(-3.9).int(), -3);
+
+  const vec = new Variant().setVector3D([1, 2, 3]);
+  assert.equal(vec.toString(), '[1 2 3]');
+  const vecCopy = vec.vector3D();
+  vecCopy[0] = 99;
+  assert.deepEqual(vec.vector3D(), [1, 2, 3], 'vector3D() 返回拷贝');
+
+  const col = new Variant().setColor32(1, 2, 3);
+  assert.equal(col.toString(), '1 2 3 255');
+  assert.deepEqual(col.color32(), { r: 1, g: 2, b: 3, a: 255 });
+  col.color32().r = 99;
+  assert.equal(col.color32().r, 1, 'color32() 返回拷贝');
+});
+
+test('entity-variant: STRING 转换矩阵覆盖 INT/FLOAT/BOOL/VECTOR/COLOR32/EHANDLE', () => {
+  const vec = Variant.fromString('10 20 30');
+  assert.equal(vec.convert(FIELD_VECTOR), true);
+  assert.equal(vec.fieldType(), FIELD_VECTOR);
+  assert.deepEqual(vec.vector3D(), [10, 20, 30]);
+
+  const pos = Variant.fromString('-1.5 .5 3e2');
+  assert.equal(pos.convert(FIELD_POSITION_VECTOR), true);
+  assert.deepEqual(pos.vector3D(), [-1.5, 0.5, 300]);
+
+  const partial = Variant.fromString('10 20');
+  partial.convert(FIELD_VECTOR);
+  assert.deepEqual(partial.vector3D(), [10, 20, 0], '缺分量补 0');
+
+  const garbage = Variant.fromString('a b c');
+  garbage.convert(FIELD_VECTOR);
+  assert.deepEqual(garbage.vector3D(), [0, 0, 0], '无数字前缀得零向量');
+
+  const intV = Variant.fromString('42');
+  assert.equal(intV.convert(FIELD_INTEGER), true);
+  assert.equal(intV.int(), 42);
+  const flt = Variant.fromString('3.9');
+  assert.equal(flt.convert(FIELD_FLOAT), true);
+  assert.equal(flt.float(), 3.9);
+  const fltToInt = Variant.fromString('3.9');
+  fltToInt.convert(FIELD_INTEGER);
+  assert.equal(fltToInt.int(), 3, '字符串转整数走 atoi，不是四舍五入');
+
+  const falsy = Variant.fromString('0');
+  falsy.convert(FIELD_BOOLEAN);
+  assert.equal(falsy.bool(), false);
+  const truthy = Variant.fromString('2');
+  truthy.convert(FIELD_BOOLEAN);
+  assert.equal(truthy.bool(), true);
+
+  const color = Variant.fromString('10 20 30 40');
+  assert.equal(color.convert(FIELD_COLOR32), true);
+  assert.deepEqual(color.color32(), { r: 10, g: 20, b: 30, a: 40 });
+  const colorNoAlpha = Variant.fromString('10 20 30');
+  colorNoAlpha.convert(FIELD_COLOR32);
+  assert.deepEqual(colorNoAlpha.color32(), { r: 10, g: 20, b: 30, a: 255 });
+
+  const eh = Variant.fromString('no_such_entity');
+  assert.equal(eh.convert(FIELD_EHANDLE), true);
+  assert.equal(eh.entity(), null, '字符串句柄无对应实体时解析为 null（不抛）');
+});
+
+test('entity-variant: 未列组合转换返回 false，FIELD_INPUT 接受但不改类型', () => {
+  const i = Variant.fromInt(1);
+  assert.equal(i.convert(FIELD_STRING), false, 'INTEGER → STRING 不在转换矩阵');
+  assert.equal(i.fieldType(), FIELD_INTEGER);
+  assert.equal(i.int(), 1);
+  assert.equal(Variant.fromBool(true).convert(FIELD_INTEGER), false);
+  assert.equal(Variant.fromFloat(2.5).convert(FIELD_STRING), false);
+  assert.equal(new Variant().setVector3D([1, 2, 3]).convert(FIELD_FLOAT), false);
+
+  const same = Variant.fromString('x');
+  assert.equal(same.convert(FIELD_STRING), true, '同类型转换恒 true');
+  const toVoid = Variant.fromString('x');
+  assert.equal(toVoid.convert(FIELD_VOID), true);
+  assert.equal(toVoid.fieldType(), FIELD_VOID);
+
+  const toInput = Variant.fromInt(7);
+  assert.equal(toInput.convert(FIELD_INPUT), true, 'FIELD_INPUT 直接接受');
+  assert.equal(toInput.fieldType(), FIELD_INTEGER, '接受但不改当前类型（SDK 行为）');
+  assert.equal(toInput.int(), 7);
+});
+
+test('entity-variant: INTEGER/FLOAT/BOOLEAN 互转与截断方向', () => {
+  const toFloat = Variant.fromInt(5);
+  assert.equal(toFloat.convert(FIELD_FLOAT), true);
+  assert.equal(toFloat.float(), 5);
+  const toBool = Variant.fromInt(5);
+  assert.equal(toBool.convert(FIELD_BOOLEAN), true);
+  assert.equal(toBool.bool(), true);
+  const zero = Variant.fromInt(0);
+  zero.convert(FIELD_BOOLEAN);
+  assert.equal(zero.bool(), false);
+
+  const neg = Variant.fromFloat(-2.7);
+  assert.equal(neg.convert(FIELD_INTEGER), true);
+  assert.equal(neg.int(), -2, 'Math.trunc 向零截断');
+  const pos = Variant.fromFloat(2.9);
+  pos.convert(FIELD_INTEGER);
+  assert.equal(pos.int(), 2);
+  const half = Variant.fromFloat(-0.5);
+  half.convert(FIELD_BOOLEAN);
+  assert.equal(half.bool(), true, '非零浮点转 boolean 为 true');
+  assert.equal(Variant.fromBool(true).convert(FIELD_FLOAT), false);
+});
+
+test('entity-variant: setFromField 按声明类型写入，INPUT/VOID 落 void', () => {
+  assert.equal(new Variant().setFromField(FIELD_INTEGER, '7abc').int(), 7);
+  assert.equal(new Variant().setFromField(FIELD_FLOAT, '2.5x').float(), 2.5);
+  assert.equal(new Variant().setFromField(FIELD_BOOLEAN, 0).bool(), false);
+  assert.equal(new Variant().setFromField(FIELD_BOOLEAN, 1).bool(), true);
+  assert.equal(new Variant().setFromField(FIELD_STRING, null).stringID(), null);
+  assert.equal(new Variant().setFromField(FIELD_STRING, 42).string(), '42');
+  assert.deepEqual(
+    new Variant().setFromField(FIELD_COLOR32, { r: 1, g: 2, b: 3 }).color32(),
+    { r: 1, g: 2, b: 3, a: 255 },
+    'COLOR32 缺省 alpha 补 255',
+  );
+  assert.deepEqual(
+    new Variant().setFromField(FIELD_COLOR32, undefined).color32(),
+    { r: 0, g: 0, b: 0, a: 255 },
+  );
+  assert.equal(new Variant().setFromField(FIELD_EHANDLE, null).entity(), null);
+  assert.equal(
+    new Variant().setFromField(FIELD_INPUT, 'x').fieldType(),
+    FIELD_VOID,
+    'FIELD_INPUT 没有 Set 分支',
+  );
+  assert.equal(new Variant().setFromField(FIELD_VOID, 'x').fieldType(), FIELD_VOID);
+  const ch = new Variant().setFromField('character', '65');
+  assert.equal(ch.fieldType(), FIELD_INTEGER);
+  assert.equal(ch.int(), 65);
+});
+
+test('entity-variant: clone 深拷贝 vector/color，EHANDLE 仍共享引用', () => {
+  const src = Variant.fromFloat(1.5);
+  const clone = src.clone();
+  assert.notEqual(clone, src);
+  assert.equal(clone.fieldType(), FIELD_FLOAT);
+  clone.setFloat(9.5);
+  assert.equal(src.float(), 1.5);
+
+  const vec = new Variant().setVector3D([1, 2, 3]);
+  const vecClone = vec.clone();
+  vec.setVector3D([9, 9, 9]);
+  assert.deepEqual(vecClone.vector3D(), [1, 2, 3]);
+
+  const col = new Variant().setColor32(1, 2, 3, 4);
+  const colClone = col.clone();
+  col.setColor32(9, 9, 9, 9);
+  assert.deepEqual(colClone.color32(), { r: 1, g: 2, b: 3, a: 4 });
+
+  const ref = { targetname: 'ent_a', classname: 'info_target' };
+  const ent = new Variant().setEntity(ref);
+  assert.equal(ent.clone().entity(), ref, 'EHANDLE 是浅拷贝');
+});
+
+test('entity-io: EventAction 逗号/ESC 双分隔符、默认值与负延迟原样保留', () => {
+  assert.equal(VMF_IOPARAM_STRING_DELIMITER, '\x1b');
+  EventAction.resetIdStamp();
+  const a = new EventAction('btn,Press,hello,1.5,2');
+  assert.equal(a.target, 'btn');
+  assert.equal(a.targetInput, 'Press');
+  assert.equal(a.parameter, 'hello');
+  assert.equal(a.delay, 1.5);
+  assert.equal(a.timesToFire, 2);
+  assert.equal(a.idStamp, 1, 'idStamp 从 1 递增');
+  assert.equal(new EventAction('btn,Press,,2,-1').idStamp, 2);
+
+  const noParam = new EventAction('btn,Press,,2,-1');
+  assert.equal(noParam.parameter, null, '空参数是 NULL_STRING，不是空串');
+  assert.equal(noParam.delay, 2);
+  assert.equal(noParam.timesToFire, -1);
+  assert.equal(new EventAction('btn,Press,,2,0').timesToFire, EVENT_FIRE_ALWAYS, 'times=0 退化为无限');
+
+  const minimal = new EventAction('btn');
+  assert.equal(minimal.target, 'btn');
+  assert.equal(minimal.targetInput, 'Use', '空 input 默认 Use');
+  assert.equal(minimal.parameter, null);
+  assert.equal(minimal.delay, 0);
+  assert.equal(minimal.timesToFire, -1);
+  assert.equal(new EventAction('').target, null);
+  const nullAction = new EventAction(null);
+  assert.equal(nullAction.target, null);
+  assert.equal(nullAction.targetInput, null, 'null 构造不补默认 input');
+
+  const esc = new EventAction(
+    'btn' + VMF_IOPARAM_STRING_DELIMITER + 'Press' + VMF_IOPARAM_STRING_DELIMITER +
+      'hello, world' + VMF_IOPARAM_STRING_DELIMITER + '0.5' + VMF_IOPARAM_STRING_DELIMITER + '3',
+  );
+  assert.equal(esc.parameter, 'hello, world', 'ESC 分隔时参数内逗号保留');
+  assert.equal(esc.delay, 0.5);
+  assert.equal(esc.timesToFire, 3);
+
+  const badDelay = new EventAction('btn,Press,,abc,abc');
+  assert.equal(badDelay.delay, 0, '非数字延迟按 atof 得 0');
+  assert.equal(badDelay.timesToFire, EVENT_FIRE_ALWAYS, '非数字次数 atoi=0 ⇒ 无限');
+  assert.equal(new EventAction('btn,Press,,-2,1').delay, -2, '负延迟原样保留，不在解析层钳 0');
+});
+
+test('entity-io: EntityOutput 头插顺序、最大延迟与受控删除', () => {
+  const out = new EntityOutput();
+  assert.equal(out.numberOfElements(), 0);
+  assert.equal(out.getFirstAction(), null);
+  assert.equal(out.getMaxDelay(), 0);
+
+  out.parseEventAction('a,Use,,1,-1');
+  out.parseEventAction('b,Use,,2.5,-1');
+  assert.equal(out.numberOfElements(), 2);
+  assert.equal(out.getFirstAction().target, 'b', 'AddEventAction 头插：后解析的排前面');
+  assert.deepEqual(out.getActionList().map((action) => action.target), ['b', 'a']);
+  assert.equal(out.getMaxDelay(), 2.5);
+
+  const first = out.getFirstAction();
+  out.removeEventAction(first);
+  assert.equal(out.numberOfElements(), 1);
+  assert.equal(out.getFirstAction().target, 'a');
+  out.removeEventAction(new EventAction('x,Use,,0,-1'));
+  assert.equal(out.numberOfElements(), 1, '移除未登记 action 不误删');
+
+  assert.equal(out.currentValue().fieldType(), FIELD_VOID, '输出默认参数是 VOID');
+  out.addEventAction(new EventAction('c,Use,,0,-1'));
+  assert.equal(out.getFirstAction().target, 'c');
+  out.deleteAllElements();
+  assert.equal(out.numberOfElements(), 0);
+});
+
+test('entity-io: FireOutput 按 timesToFire 递减并当场删除，-1 永不删除', () => {
+  const once = new EntityOutput();
+  once.parseEventAction('dst,Use,,0,2');
+  assert.equal(once.getFirstAction().timesToFire, 2);
+  once.fireOutput(Variant.void(), null, null);
+  assert.equal(once.numberOfElements(), 1);
+  assert.equal(once.getFirstAction().timesToFire, 1);
+  once.fireOutput(Variant.void(), null, null);
+  assert.equal(once.numberOfElements(), 0, '次数用尽的动作在 fire 当场移除');
+
+  const forever = new EntityOutput();
+  forever.parseEventAction('dst,Use,,0,-1');
+  for (let i = 0; i < 3; i += 1) forever.fireOutput(Variant.void(), null, null);
+  assert.equal(forever.numberOfElements(), 1);
+  assert.equal(forever.getFirstAction().timesToFire, -1);
+
+  const mixed = new EntityOutput();
+  mixed.parseEventAction('finite,Use,,0,1');
+  mixed.parseEventAction('infinite,Use,,0,-1');
+  mixed.fireOutput(Variant.void(), null, null);
+  assert.equal(mixed.numberOfElements(), 1, '只删除有次数的那条');
+  assert.equal(mixed.getFirstAction().target, 'infinite');
+});
+
+test('entity-io: OutputTyped/makeOutput/fireTyped 按声明类型读写', () => {
+  assert.ok(makeOutput('event') instanceof OutputEvent);
+  assert.ok(makeOutput('nonsense') instanceof OutputEvent, '未知 kind 落 OutputEvent');
+  assert.ok(makeOutput('float') instanceof OutputTyped);
+
+  const floatOut = makeOutput('float');
+  floatOut.init('2.5');
+  assert.equal(floatOut.get(), 2.5);
+  fireTyped(floatOut, 7, null, null);
+  assert.equal(floatOut.get(), 7, 'fireTyped 对 OutputTyped 走 set');
+
+  const intOut = makeOutput('int');
+  intOut.init('7abc');
+  assert.equal(intOut.get(), 7, 'int 输出 init 走 atoi');
+  const stringOut = makeOutput('string');
+  stringOut.init(42);
+  assert.equal(stringOut.get(), '42');
+  const vectorOut = makeOutput('vector');
+  vectorOut.init([1, 2, 3]);
+  assert.deepEqual(vectorOut.get(), [1, 2, 3]);
+  const colorOut = makeOutput('color32');
+  colorOut.init({ r: 1, g: 2, b: 3 });
+  assert.deepEqual(colorOut.get(), { r: 1, g: 2, b: 3, a: 255 });
+  const ref = { targetname: 'ent_a', classname: 'info_target' };
+  const handleOut = makeOutput('ehandle');
+  handleOut.init(ref);
+  assert.equal(handleOut.get(), ref);
+  const boolOut = new OutputTyped(FIELD_BOOLEAN);
+  boolOut.init(1);
+  assert.equal(boolOut.get(), true);
+
+  const variantOut = makeOutput('variant');
+  variantOut.init('hello');
+  assert.equal(variantOut.get().fieldType(), FIELD_VOID, 'variant 输出没有 Set 分支，落 VOID');
+
+  const plainOut = new EntityOutput();
+  plainOut.parseEventAction('dst,Use,,0,-1');
+  fireTyped(plainOut, 'whatever', null, null);
+  assert.ok(plainOut.getFirstAction(), 'fireTyped 派发不清空动作列表');
+});
+
+test('entity-io: FireOutput 延迟不对称——参数覆盖只取 ev.delay，无覆盖叠加 fDelay', () => {
+  const { sys } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger#1', 'dst,Kill,hello,1.5,1', 'OnTrigger#2', 'dst,Kill,,1.5,-1'],
+    ['classname', 'info_target', 'targetname', 'dst'],
+  ]);
+  try {
+    const relay = sys.getEntity(0);
+    assert.ok(relay);
+    const out = relay.output('OnTrigger');
+    assert.ok(out);
+    assert.equal(out.numberOfElements(), 2);
+    const pending = out.getActionList().map((action) => ({
+      idStamp: action.idStamp,
+      parameter: action.parameter,
+    }));
+    assert.deepEqual(pending.map((entry) => entry.parameter), [null, 'hello'], '头插后 #2 在前');
+
+    relay.fire('OnTrigger', null, null, 2);
+    const queued = sys.eventQueue.snapshot();
+    assert.equal(queued.length, 2);
+    const override = queued.find((event) => event.value.fieldType() === FIELD_STRING);
+    const inherit = queued.find((event) => event.value.fieldType() === FIELD_VOID);
+    assert.ok(override, '参数覆盖事件的值类型是 FIELD_STRING');
+    assert.ok(inherit, '无参数事件沿用 FIELD_VOID');
+    assert.equal(override.targetName, 'dst');
+    assert.equal(override.targetInput, 'Kill');
+    assert.equal(override.value.string(), 'hello');
+    assert.equal(override.fireTime, 1.5, '参数覆盖分支只取 ev.delay，丢弃 fDelay=2');
+    assert.equal(override.outputID, pending[1].idStamp);
+    assert.equal(inherit.fireTime, 3.5, '无参数分支 = ev.delay + fDelay');
+    assert.equal(inherit.outputID, pending[0].idStamp);
+    assert.equal(out.numberOfElements(), 1, 'times=1 的动作触发后立即删除');
+    assert.equal(out.getFirstAction().timesToFire, EVENT_FIRE_ALWAYS);
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('entity-io: 通配符 targetname 由事件队列遍历全部同名匹配', () => {
+  const { sys } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger', 'foo*,Kill,,0,-1'],
+    ['classname', 'info_target', 'targetname', 'foo1'],
+    ['classname', 'info_target', 'targetname', 'foo2'],
+    ['classname', 'info_target', 'targetname', 'bar'],
+  ]);
+  try {
+    sys.getEntity(0).fire('OnTrigger', null, null);
+    assert.equal(sys.eventQueue.pendingCount, 1);
+    const event = sys.eventQueue.snapshot()[0];
+    assert.equal(event.targetName, 'foo*', '通配符原样入队，展开在 ServiceEvents');
+    assert.equal(event.targetInput, 'Kill');
+    const processed = sys.frame(0.01);
+    assert.equal(processed, 1);
+    assert.equal(sys.eventQueue.pendingCount, 0);
+    assert.equal(sys.getEntity(1), undefined, 'foo1 被 Kill');
+    assert.equal(sys.getEntity(2), undefined, 'foo2 被 Kill');
+    assert.ok(sys.getEntity(3), 'bar 不匹配 foo* 不受影响');
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('entity-io: 负延迟原样入队并在下一次 ServiceEvents 立即派发，非数字延迟落 0', () => {
+  const { sys } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger#1', 'dst,Kill,,-2,-1', 'OnTrigger#2', 'dst,Kill,,abc,-1'],
+    ['classname', 'info_target', 'targetname', 'dst'],
+  ]);
+  try {
+    const out = sys.getEntity(0).output('OnTrigger');
+    assert.ok(out);
+    const delays = out.getActionList().map((action) => action.delay);
+    assert.deepEqual(delays, [0, -2], '头插后 [#2 delay=atof(abc)=0, #1 delay=-2]');
+    sys.getEntity(0).fire('OnTrigger', null, null);
+    const queued = sys.eventQueue.snapshot();
+    assert.deepEqual(queued.map((event) => event.fireTime), [-2, 0]);
+    sys.frame(0);
+    assert.equal(sys.eventQueue.pendingCount, 0);
+    assert.equal(sys.getEntity(1), undefined, '负延迟事件在下一次 ServiceEvents 立即派发');
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('point-template: Template01..16 成员登记，brush/trigger 出生摘除与 ForceSpawn 恢复', () => {
+  const { sys, calls } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger', 'tmpl,ForceSpawn,,0,-1'],
+    ['classname', 'point_template', 'targetname', 'tmpl', 'Template01', 'grp*', 'Template16', 'tri'],
+    ['classname', 'func_brush', 'targetname', 'grp_a'],
+    ['classname', 'func_brush', 'targetname', 'grp_b'],
+    ['classname', 'trigger_multiple', 'targetname', 'tri'],
+  ]);
+  try {
+    const stats = sys.templateStats();
+    assert.deepEqual(stats.managed, ['tmpl']);
+    assert.deepEqual(stats.skippedMultiSite, []);
+    assert.deepEqual(stats.skippedKeepMembers, []);
+    assert.equal(stats.managedMembers, 3);
+    assert.equal(stats.suppressedBrushes, 2);
+    assert.deepEqual(sys.suppressedBrushIndices(), [2, 3]);
+
+    const brushA = sys.getEntity(2);
+    const brushB = sys.getEntity(3);
+    const trigger = sys.getEntity(4);
+    assert.equal(brushA.disabled, true);
+    assert.equal(brushA.getBool('brushOn'), false);
+    assert.equal(brushB.disabled, true);
+    assert.equal(brushB.getBool('brushOn'), false);
+    assert.equal(trigger.disabled, true);
+    assert.equal(trigger.triggerSolidFlag, false, 'trigger 摘除要同时关 FSOLID_TRIGGER');
+    assert.equal(sys.getEntity(0).disabled, false, '模板之外的实体不受影响');
+    assert.deepEqual(calls.brushEnabled, [[2, false], [3, false]]);
+
+    assert.equal(sys.acceptInputOn('tmpl', 'ForceSpawn'), 1);
+    assert.deepEqual(calls.brushEnabled, [[2, false], [3, false], [2, true], [3, true]]);
+    assert.equal(brushA.disabled, false);
+    assert.equal(brushA.getBool('brushOn'), true);
+    assert.equal(brushB.disabled, false);
+    assert.equal(brushB.getBool('brushOn'), true);
+    assert.equal(trigger.disabled, false);
+    assert.equal(trigger.triggerSolidFlag, true);
+    assert.deepEqual(sys.suppressedBrushIndices(), []);
+    assert.equal(sys.templateStats().suppressedBrushes, 0);
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('point-template: spawnflags bit0 保留成员，多站点/无站点模板不接管', () => {
+  const { sys, calls } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src_keep', 'OnTrigger', 'tmpl_keep,ForceSpawn,,0,-1'],
+    ['classname', 'point_template', 'targetname', 'tmpl_keep', 'Template01', 'm1', 'spawnflags', '1'],
+    ['classname', 'func_brush', 'targetname', 'm1'],
+    ['classname', 'logic_relay', 'targetname', 'src_multi_a', 'OnTrigger', 'tmpl_multi,ForceSpawn,,0,-1'],
+    ['classname', 'logic_relay', 'targetname', 'src_multi_b', 'OnTrigger', 'tmpl_multi,ForceSpawn,,0,-1'],
+    ['classname', 'point_template', 'targetname', 'tmpl_multi', 'Template01', 'm2'],
+    ['classname', 'func_brush', 'targetname', 'm2'],
+    ['classname', 'point_template', 'targetname', 'tmpl_none', 'Template01', 'm3'],
+    ['classname', 'func_brush', 'targetname', 'm3'],
+  ]);
+  try {
+    const stats = sys.templateStats();
+    assert.deepEqual(stats.managed, []);
+    assert.deepEqual(stats.skippedKeepMembers, ['tmpl_keep']);
+    assert.deepEqual(stats.skippedMultiSite, ['tmpl_multi']);
+    assert.equal(stats.managedMembers, 0);
+    assert.equal(stats.suppressedBrushes, 0);
+    assert.deepEqual(calls.brushEnabled, []);
+    assert.deepEqual(sys.suppressedBrushIndices(), []);
+    for (const index of [2, 6, 8]) {
+      const member = sys.getEntity(index);
+      assert.equal(member.disabled, false, 'index ' + index + ' 应保持出生状态');
+      assert.equal(member.getBool('brushOn', true), true);
+    }
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('point-template: ForceSpawn 按出生快照恢复，StartDisabled 成员恢复后仍关闭', () => {
+  const { sys, calls } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger', 'tmpl,ForceSpawn,,0,-1'],
+    ['classname', 'point_template', 'targetname', 'tmpl', 'Template01', 'b1', 'Template02', 't1'],
+    ['classname', 'func_brush', 'targetname', 'b1', 'StartDisabled', '1'],
+    ['classname', 'trigger_multiple', 'targetname', 't1', 'StartDisabled', '1'],
+  ]);
+  try {
+    const brush = sys.getEntity(2);
+    const trigger = sys.getEntity(3);
+    assert.equal(brush.disabled, true, 'StartDisabled 的 brush 出生即关');
+    assert.equal(brush.getBool('brushOn'), false);
+    assert.equal(trigger.disabled, true);
+    assert.equal(trigger.triggerSolidFlag, false);
+    assert.deepEqual(sys.suppressedBrushIndices(), [2]);
+    assert.deepEqual(calls.brushEnabled, [[2, false]]);
+
+    assert.equal(sys.acceptInputOn('tmpl', 'ForceSpawn'), 1);
+    assert.equal(brush.disabled, true, 'ForceSpawn 恢复快照而不是无条件打开');
+    assert.equal(brush.getBool('brushOn'), false);
+    assert.equal(trigger.disabled, true);
+    assert.equal(trigger.triggerSolidFlag, false);
+    assert.deepEqual(calls.brushEnabled, [[2, false], [2, false]], '按快照写回 brushOn=false');
+    assert.deepEqual(sys.suppressedBrushIndices(), []);
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('point-template: 循环引用的模板互相登记成员，ForceSpawn 不死循环', () => {
+  const { sys } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src_a', 'OnTrigger', 'tmpl_a,ForceSpawn,,0,-1'],
+    ['classname', 'logic_relay', 'targetname', 'src_b', 'OnTrigger', 'tmpl_b,ForceSpawn,,0,-1'],
+    ['classname', 'point_template', 'targetname', 'tmpl_a', 'Template01', 'tmpl_b'],
+    ['classname', 'point_template', 'targetname', 'tmpl_b', 'Template01', 'tmpl_a'],
+  ]);
+  try {
+    const stats = sys.templateStats();
+    assert.deepEqual(stats.managed, ['tmpl_a', 'tmpl_b']);
+    assert.equal(stats.managedMembers, 2);
+    assert.equal(stats.suppressedBrushes, 0);
+    const a = sys.getEntity(2);
+    const b = sys.getEntity(3);
+    assert.equal(a.disabled, true, '被 tmpl_b 登记为成员');
+    assert.equal(b.disabled, true, '被 tmpl_a 登记为成员');
+
+    assert.equal(sys.acceptInputOn('tmpl_a', 'ForceSpawn'), 1);
+    assert.equal(b.disabled, false, 'ForceSpawn(tmpl_a) 恢复成员 tmpl_b');
+    assert.equal(a.disabled, true);
+    assert.equal(sys.acceptInputOn('tmpl_b', 'ForceSpawn'), 1);
+    assert.equal(a.disabled, false);
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('point-template: 同名多实体全部登记，env_entity_maker 按 EntityTemplate 归属，AUTOSPAWN 立即恢复', () => {
+  const { sys, calls } = s6Load([
+    ['classname', 'logic_relay', 'targetname', 'src_dup', 'OnTrigger', 'tmpl_dup,ForceSpawn,,0,-1'],
+    ['classname', 'point_template', 'targetname', 'tmpl_dup', 'Template01', 'dup'],
+    ['classname', 'func_brush', 'targetname', 'dup'],
+    ['classname', 'func_brush', 'targetname', 'dup'],
+    ['classname', 'logic_relay', 'targetname', 'src_maker', 'OnTrigger', 'maker,ForceSpawn,,0,-1'],
+    ['classname', 'env_entity_maker', 'targetname', 'maker', 'EntityTemplate', 'tmpl_maker'],
+    ['classname', 'point_template', 'targetname', 'tmpl_maker', 'Template01', 'mm'],
+    ['classname', 'func_brush', 'targetname', 'mm'],
+    ['classname', 'logic_relay', 'targetname', 'src_auto', 'OnTrigger', 'maker_auto,ForceSpawn,,0,-1'],
+    ['classname', 'env_entity_maker', 'targetname', 'maker_auto', 'EntityTemplate', 'tmpl_auto', 'spawnflags', '1'],
+    ['classname', 'point_template', 'targetname', 'tmpl_auto', 'Template01', 'am'],
+    ['classname', 'func_brush', 'targetname', 'am'],
+  ]);
+  try {
+    const stats = sys.templateStats();
+    assert.deepEqual(stats.managed, ['tmpl_dup', 'tmpl_maker', 'tmpl_auto']);
+    assert.equal(stats.managedMembers, 4, '同名两个 dup 都被登记');
+    assert.deepEqual(sys.suppressedBrushIndices(), [2, 3, 7], 'AUTOSPAWN 的 am 已恢复，不算摘除');
+    assert.deepEqual(calls.brushEnabled, [[2, false], [3, false], [7, false], [11, false], [11, true]]);
+
+    const autoMember = sys.getEntity(11);
+    assert.equal(autoMember.disabled, false, 'AUTOSPAWN 把模板成员恢复回世界');
+    assert.equal(autoMember.getBool('brushOn'), true);
+
+    assert.equal(sys.acceptInputOn('tmpl_dup', 'ForceSpawn'), 1);
+    assert.deepEqual(calls.brushEnabled, [
+      [2, false], [3, false], [7, false], [11, false], [11, true], [2, true], [3, true],
+    ]);
+    assert.equal(sys.getEntity(2).disabled, false);
+    assert.equal(sys.getEntity(3).disabled, false);
+    assert.deepEqual(sys.suppressedBrushIndices(), [7]);
+  } finally {
+    sys.dispose();
+  }
+});
