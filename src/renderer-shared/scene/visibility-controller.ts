@@ -247,6 +247,24 @@ export class VisibilityController {
   private pvsDataBroken = false;
   /** `[pvs] 无 visdata` 的 info 每张图只打一次。 */
   private pvsNoDataLogged = false;
+  /**
+   * 每帧复用的剔除分项计数（P4）：原实现每帧新建 `{ pvs, distance }` 并挂在返回值里。
+   * 调用点（RenderSession.frame / debug）均只当帧消费，不跨帧保留旧返回值。
+   */
+  private readonly cullReasons = { pvs: 0, distance: 0 };
+  /** 每帧复用的 `update()` 返回值（P4）：原地回填，避免每帧新建 10 字段对象。 */
+  private readonly updateResult: VisibilityUpdateResult = {
+    visible: 0,
+    culledByDistance: 0,
+    culledByPvs: 0,
+    cullDistance: 0,
+    pvsActive: false,
+    changed: false,
+    reasons: this.cullReasons,
+    clusterAtCamera: -1,
+    pvsClusterValid: false,
+    cameraInSolid: false,
+  };
 
   clear(): void {
     this.items.length = 0;
@@ -840,7 +858,9 @@ export class VisibilityController {
     // 块的 cluster 归属在装载期一次性算定（见 `assignClusters`），这样「看得见才画」才是可验证的单一语义。
     let nearTotal = 0;
     let nearVisible = 0;
-    const reasons = { pvs: 0, distance: 0 };
+    const reasons = this.cullReasons;
+    reasons.pvs = 0;
+    reasons.distance = 0;
     const visRow = pvsActive && pvsClusterValid && !cullAll && pvs && pvs.visibleRow ? pvs.visibleRow() : null;
     const rowVer = pvsActive && pvsClusterValid && !cullAll && pvs && typeof pvs.visibleRowVersion === 'number'
       ? pvs.visibleRowVersion
@@ -982,17 +1002,16 @@ export class VisibilityController {
         item.mesh.visible = level === LOD_NEAR && triState !== 0;
       }
     }
-    return {
-      visible,
-      culledByDistance,
-      culledByPvs,
-      cullDistance: this.cullDistance,
-      pvsActive,
-      changed,
-      reasons,
-      clusterAtCamera: pvsActive ? camLeafCluster : -1,
-      pvsClusterValid: pvsActive && pvsClusterValid,
-      cameraInSolid: pvsActive && camDirectCluster < 0,
-    };
+    const result = this.updateResult;
+    result.visible = visible;
+    result.culledByDistance = culledByDistance;
+    result.culledByPvs = culledByPvs;
+    result.cullDistance = this.cullDistance;
+    result.pvsActive = pvsActive;
+    result.changed = changed;
+    result.clusterAtCamera = pvsActive ? camLeafCluster : -1;
+    result.pvsClusterValid = pvsActive && pvsClusterValid;
+    result.cameraInSolid = pvsActive && camDirectCluster < 0;
+    return result;
   }
 }

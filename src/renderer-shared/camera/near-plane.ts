@@ -150,6 +150,22 @@ export class NearPlaneController {
   private _nearUsedRayFallback = false;
   /** 最近一次 `probeChunk` 实际测试的三角形计数（诊断用）。 */
   private _nearTestedTris = 0;
+  /** 近平面候选块（P4）：预分配复用，避免相机移动 >2HU 时每帧新建数组。 */
+  private readonly _nearCandidates: THREE.Mesh[] = [];
+  /**
+   * `probeChunkWithMatrix` 的逐三角形 scratch（P4）：原实现每块新建 `testTri` 闭包并捕获
+   * idx/arr/原点/stop/reach/bestSq/tested；这些状态只在一块的扫描内有效，放进成员后零分配。
+   */
+  private _nearTriIdx: ArrayLike<number> | undefined;
+  private _nearTriArr: ArrayLike<number> = [];
+  private _nearTriOx = 0;
+  private _nearTriOy = 0;
+  private _nearTriOz = 0;
+  private _nearTriStopSq = -1;
+  private _nearTriReach = Infinity;
+  private _nearTriBestSq = Infinity;
+  /** `__vbspNearStats` 快照（P4）：预分配后原地更新，避免每帧新建对象与 toFixed 字符串。 */
+  private readonly _nearStatsDiag = { minD: 0 as number | null, candidates: 0, tris: 0, near: 0, probe: 0, k: 0 };
 
   /**
    * 块级世界 AABB 缓存（挂在 `mesh.userData.__nearBox`，按 geometry.uuid 与 matrixWorld 失效）。
@@ -280,6 +296,22 @@ export class NearPlaneController {
     return grid;
   }
 
+  /** 近平面候选收集（P4）：原 `update` 内每帧新建的递归闭包，改为类方法 + 成员 `_nearCandidates`。 */
+  private nearVisit(obj: THREE.Object3D, probe: number): void {
+    if (!obj.visible) return;
+    if ((obj as THREE.Mesh).isMesh) {
+      const mesh = obj as THREE.Mesh;
+      const box = this.worldBoxOf(mesh);
+      if (box && box.distanceToPoint(this._nearOrigin) <= probe) {
+        this._nearCandidates.push(mesh);
+      }
+    }
+    const children = obj.children;
+    for (let i = 0; i < children.length; i++) {
+      this.nearVisit(children[i], probe);
+    }
+  }
+
   /**
    * 逐块探测：先按三角形 AABB 把「离探测球 probe 之外」的面丢掉，再对剩下的几十个面求
    * **点到三角形最近距离**，返回最近表面距离（无命中为 `Infinity`；非等比缩放返回 `NaN` 由调用方回退）。
@@ -356,45 +388,24 @@ export class NearPlaneController {
     const oL = this._nearOriginL.copy(this._nearOrigin).applyMatrix4(inv);
     const localProbe = probe / s;
     const localStopSq = stopDist > 0 ? (stopDist / s) * (stopDist / s) : -1;
-    const ox = oL.x;
-    const oy = oL.y;
-    const oz = oL.z;
     const idx = geom.index?.array as ArrayLike<number> | undefined;
     const triCount = idx ? idx.length / 3 : pos.count / 3;
-    const arr = pos.array as ArrayLike<number>;
-    let bestSq = Infinity;
-    let reach = localProbe * localProbe;
-    let tested = 0;
-    const testTri = (t: number): boolean => {
-      const i0 = idx ? idx[t * 3] : t * 3;
-      const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
-      const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
-      const ax = arr[i0 * 3], ay = arr[i0 * 3 + 1], az = arr[i0 * 3 + 2];
-      const bx = arr[i1 * 3], by = arr[i1 * 3 + 1], bz = arr[i1 * 3 + 2];
-      const cx = arr[i2 * 3], cy = arr[i2 * 3 + 1], cz = arr[i2 * 3 + 2];
-      // 三角形 AABB 到球心的平方距离（分量钳制）——球外 ⇒ 最近表面距离必然 > current reach，丢掉
-      const loX = ax < bx ? (ax < cx ? ax : cx) : bx < cx ? bx : cx;
-      const hiX = ax > bx ? (ax > cx ? ax : cx) : bx > cx ? bx : cx;
-      const loY = ay < by ? (ay < cy ? ay : cy) : by < cy ? by : cy;
-      const hiY = ay > by ? (ay > cy ? ay : cy) : by > cy ? by : cy;
-      const loZ = az < bz ? (az < cz ? az : cz) : bz < cz ? bz : cz;
-      const hiZ = az > bz ? (az > cz ? az : cz) : bz > cz ? bz : cz;
-      const dx = ox < loX ? loX - ox : ox > hiX ? ox - hiX : 0;
-      const dy = oy < loY ? loY - oy : oy > hiY ? oy - hiY : 0;
-      const dz = oz < loZ ? loZ - oz : oz > hiZ ? oz - hiZ : 0;
-      if (dx * dx + dy * dy + dz * dz > reach) return false;
-      tested++;
-      const d2 = pointTriangleDist2(ox, oy, oz, ax, ay, az, bx, by, bz, cx, cy, cz);
-      if (d2 < bestSq) {
-        bestSq = d2;
-        if (d2 < reach) reach = d2;
-        if (localStopSq > 0 && d2 <= localStopSq) return true;
-      }
-      return false;
-    };
+    // P4：逐三角形探测状态放进成员 scratch，`testTri` 提升为类方法 `probeTri`（原实现每块
+    // 新建闭包并捕获 idx/arr/原点/stop/reach/bestSq/tested，相机移动 >2HU 时每帧按块分配）。
+    this._nearTriIdx = idx;
+    this._nearTriArr = pos.array as ArrayLike<number>;
+    this._nearTriOx = oL.x;
+    this._nearTriOy = oL.y;
+    this._nearTriOz = oL.z;
+    this._nearTriStopSq = localStopSq;
+    this._nearTriReach = localProbe * localProbe;
+    this._nearTriBestSq = Infinity;
     const grid = this.triGridOf(mesh, geom, pos, idx, triCount);
     if (grid) {
       // 球覆盖的格子再往外扩 1 格：三角形按「自身 AABB 覆盖的格子」登记，扩一格保证不漏边界。
+      const ox = this._nearTriOx;
+      const oy = this._nearTriOy;
+      const oz = this._nearTriOz;
       const gx0 = Math.max(0, Math.floor((ox - localProbe - grid.minX) / grid.csx) - 1);
       const gx1 = Math.min(grid.nx - 1, Math.floor((ox + localProbe - grid.minX) / grid.csx) + 1);
       const gy0 = Math.max(0, Math.floor((oy - localProbe - grid.minY) / grid.csy) - 1);
@@ -408,24 +419,57 @@ export class NearPlaneController {
             const from = grid.start[row + gx0];
             const to = grid.start[row + gx1 + 1];
             for (let k = from; k < to; k++) {
-              if (testTri(grid.items[k])) break outer;
+              if (this.probeTri(grid.items[k])) break outer;
             }
           }
         }
       }
-      if (!(localStopSq > 0 && bestSq <= localStopSq)) {
+      if (!(this._nearTriStopSq > 0 && this._nearTriBestSq <= this._nearTriStopSq)) {
         const big = grid.big;
         for (let k = 0; k < big.length; k++) {
-          if (testTri(big[k])) break;
+          if (this.probeTri(big[k])) break;
         }
       }
     } else {
       for (let t = 0; t < triCount; t++) {
-        if (testTri(t)) break;
+        if (this.probeTri(t)) break;
       }
     }
-    this._nearTestedTris += tested;
-    return bestSq === Infinity ? Infinity : Math.sqrt(bestSq) * s;
+    return this._nearTriBestSq === Infinity ? Infinity : Math.sqrt(this._nearTriBestSq) * s;
+  }
+
+  /** 单个三角形距离测试（P4）：原 `probeChunkWithMatrix` 内每块新建的闭包，改用成员 scratch。 */
+  private probeTri(t: number): boolean {
+    const idx = this._nearTriIdx;
+    const arr = this._nearTriArr;
+    const i0 = idx ? idx[t * 3] : t * 3;
+    const i1 = idx ? idx[t * 3 + 1] : t * 3 + 1;
+    const i2 = idx ? idx[t * 3 + 2] : t * 3 + 2;
+    const ax = arr[i0 * 3], ay = arr[i0 * 3 + 1], az = arr[i0 * 3 + 2];
+    const bx = arr[i1 * 3], by = arr[i1 * 3 + 1], bz = arr[i1 * 3 + 2];
+    const cx = arr[i2 * 3], cy = arr[i2 * 3 + 1], cz = arr[i2 * 3 + 2];
+    const ox = this._nearTriOx;
+    const oy = this._nearTriOy;
+    const oz = this._nearTriOz;
+    // 三角形 AABB 到球心的平方距离（分量钳制）——球外 ⇒ 最近表面距离必然 > current reach，丢掉
+    const loX = ax < bx ? (ax < cx ? ax : cx) : bx < cx ? bx : cx;
+    const hiX = ax > bx ? (ax > cx ? ax : cx) : bx > cx ? bx : cx;
+    const loY = ay < by ? (ay < cy ? ay : cy) : by < cy ? by : cy;
+    const hiY = ay > by ? (ay > cy ? ay : cy) : by > cy ? by : cy;
+    const loZ = az < bz ? (az < cz ? az : cz) : bz < cz ? bz : cz;
+    const hiZ = az > bz ? (az > cz ? az : cz) : bz > cz ? bz : cz;
+    const dx = ox < loX ? loX - ox : ox > hiX ? ox - hiX : 0;
+    const dy = oy < loY ? loY - oy : oy > hiY ? oy - hiY : 0;
+    const dz = oz < loZ ? loZ - oz : oz > hiZ ? oz - hiZ : 0;
+    if (dx * dx + dy * dy + dz * dz > this._nearTriReach) return false;
+    this._nearTestedTris++;
+    const d2 = pointTriangleDist2(ox, oy, oz, ax, ay, az, bx, by, bz, cx, cy, cz);
+    if (d2 < this._nearTriBestSq) {
+      this._nearTriBestSq = d2;
+      if (d2 < this._nearTriReach) this._nearTriReach = d2;
+      if (this._nearTriStopSq > 0 && d2 <= this._nearTriStopSq) return true;
+    }
+    return false;
   }
 
   /** 场景默认 near：clamp(maxDim/1000, CAMERA_NEAR_MIN, CAMERA_DEFAULT_NEAR_MAX)。 */
@@ -529,25 +573,11 @@ export class NearPlaneController {
     this._nearTestedTris = 0;
 
     // 1. 块级 AABB 粗筛：跳过不可见子树（隐藏的动态实体组），并按块世界 AABB 过滤 > probe 的块。
-    const candidates: THREE.Mesh[] = [];
+    // P4：候选数组预分配复用（原实现每帧新建）；collectRoots 仅在调用方没给 roots 时才分配。
+    const candidates = this._nearCandidates;
+    candidates.length = 0;
     const collectRoots = opts?.roots ?? Array.from(scene.children).filter((r) => r.userData?.isBspModel);
-    const visit = (obj: THREE.Object3D): void => {
-      if (!obj.visible) return;
-      if ((obj as THREE.Mesh).isMesh) {
-        const mesh = obj as THREE.Mesh;
-        const box = this.worldBoxOf(mesh);
-        if (box && box.distanceToPoint(this._nearOrigin) <= probe) {
-          candidates.push(mesh);
-        }
-      }
-      const children = obj.children;
-      for (let i = 0; i < children.length; i++) {
-        visit(children[i]);
-      }
-    };
-    for (const root of collectRoots) {
-      visit(root);
-    }
+    for (let i = 0; i < collectRoots.length; i++) this.nearVisit(collectRoots[i], probe);
 
     // 2. 逐块求「最近表面距离」并单调收紧上界：一旦发现更近的面，后续块只需扫 minD 以内；
     //    若已近到足以把 near 压到 CAMERA_NEAR_MIN，立即提前结束。
@@ -598,13 +628,14 @@ export class NearPlaneController {
       camera.updateProjectionMatrix();
     }
     // 诊断：最近命中距离 / 候选块数 / 本次 near / 视锥角倍率
-    (globalThis as unknown as { __vbspNearStats?: unknown }).__vbspNearStats = {
-      minD: isFinite(minD) ? +minD.toFixed(2) : null,
-      candidates: candidates.length,
-      tris: this._nearTestedTris,
-      near: +camera.near.toFixed(3),
-      probe: +probe.toFixed(1),
-      k: +k.toFixed(3),
-    };
+    // P4：预分配快照对象原地回填；用 Math.round 代替 toFixed（避免每帧分配字符串）。
+    const diag = this._nearStatsDiag;
+    diag.minD = isFinite(minD) ? Math.round(minD * 100) / 100 : null;
+    diag.candidates = candidates.length;
+    diag.tris = this._nearTestedTris;
+    diag.near = Math.round(camera.near * 1000) / 1000;
+    diag.probe = Math.round(probe * 10) / 10;
+    diag.k = Math.round(k * 1000) / 1000;
+    (globalThis as unknown as { __vbspNearStats?: unknown }).__vbspNearStats = diag;
   }
 }

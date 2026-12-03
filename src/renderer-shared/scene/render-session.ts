@@ -213,6 +213,13 @@ export interface RenderSessionStats {
   reasons: { pvs: number; distance: number };
 }
 
+/** GPU fence 环形缓冲容量（P4）：`maxInFlight` 实测 ≤3，留 1 格兜底；满容按 FIFO 淘汰最旧。 */
+const GPU_FENCE_CAPACITY = 4;
+/** `!dbgOn` 时共用的空 `mark()`（P4）：避免每帧新建闭包。 */
+const NOOP_MARK = (): void => {};
+/** `!dbgOn` 时共用的空 times 表（P4）：只在 `dbgOn` 分支内被读写。 */
+const EMPTY_TIMES: Record<string, number> = {};
+
 /**
  * 三端唯一的渲染会话。
  *
@@ -251,6 +258,8 @@ export class RenderSession {
   private lastVisMs = 0;
   /** 主模型根（`mergeIntoNewRoot` 的产物；未合并时是 `assembleScene` 的 mapRoot）。 */
   private root: THREE.Object3D | null = null;
+  /** `shrinkNearPlane` 的根列表（P4）：预分配后原地复用，避免每帧 `[this.root]` 分配。 */
+  private readonly nearRoots: THREE.Object3D[] = [];
   /** 声明了 Source `TextureScroll` 的共享贴图（装配后收集一次，见 `frame()`）。 */
   private textureScrolls: TextureScrollEntry[] = [];
   /** 上一帧时间戳（毫秒）：给 `TextureScroll` 算 `dt`。 */
@@ -340,7 +349,18 @@ export class RenderSession {
   private readonly spotHitNormal = new THREE.Vector3();
   private readonly fallbackSpotTrace = (s: THREE.Vector3, e: THREE.Vector3): number =>
     this.root ? raycastSolidFraction(this.root, s, e, this.spotRaycaster, this.spotRayDir, this.spotNormalMat, this.spotHitNormal) : 1;
-  private readonly gpuFences: Array<{ sync: WebGLSync; createdAt: number }> = [];
+  /**
+   * GPU fence 环形缓冲（P4）：预分配固定槽位 + `gpuFenceHead/Count`，避免每帧新建
+   * `{ sync, createdAt }` 与数组 `push`/`shift` 带来的分配与搬移。
+   */
+  private readonly gpuFenceSlots: Array<{ sync: WebGLSync | null; createdAt: number }> = Array.from(
+    { length: GPU_FENCE_CAPACITY },
+    () => ({ sync: null, createdAt: 0 }),
+  );
+  private gpuFenceHead = 0;
+  private gpuFenceCount = 0;
+  /** `__vbspGpuQueue` 诊断快照（P4）：预分配后原地更新，供 debug/game 的 `__vbspPacing()` 读取。 */
+  private readonly gpuQueueDiag = { inFlight: 0, maxInFlight: 0, skipped: 0, intervalMs: 0 };
   private gpuSkippedFrames = 0;
   private inPrewarm = false;
   private emaFrameIntervalMs = 16.67;
@@ -526,6 +546,8 @@ export class RenderSession {
     }
 
     this.root = asm.root;
+    this.nearRoots.length = 0;
+    this.nearRoots.push(asm.root);
     // T-N6（T-P1-5b 遗留）：`merge === false` 时装配阶段不走 `mergeMain`，动态实体因此既没打标
     // 也没收组，`dynGroups` 恒空 ⇒ 动态 brush 的矩阵冻结豁免与 docs 里的「动态组」全部失效。
     // 这里在装配后补同一份 mark/collect；A/B 关闭（pending 为 null）时整段不执行。
@@ -907,6 +929,7 @@ export class RenderSession {
       disposeObject(this.root);
       this.scene.remove(this.root);
       this.root = null;
+      this.nearRoots.length = 0;
     }
     if (this.skyGroup) {
       disposeObject(this.skyGroup);
@@ -1369,13 +1392,13 @@ export class RenderSession {
       }
       this.drainGpuFences(gl, tBudget);
       const maxInFlight = this.emaFrameIntervalMs > 10 ? 2 : 3;
-      (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue = {
-        inFlight: this.gpuFences.length,
-        maxInFlight,
-        skipped: this.gpuSkippedFrames,
-        intervalMs: +this.emaFrameIntervalMs.toFixed(2),
-      };
-      if (this.gpuFences.length >= maxInFlight) {
+      const gpuQueueDiag = this.gpuQueueDiag;
+      gpuQueueDiag.inFlight = this.gpuFenceCount;
+      gpuQueueDiag.maxInFlight = maxInFlight;
+      gpuQueueDiag.skipped = this.gpuSkippedFrames;
+      gpuQueueDiag.intervalMs = Math.round(this.emaFrameIntervalMs * 100) / 100;
+      (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue = gpuQueueDiag;
+      if (this.gpuFenceCount >= maxInFlight) {
         this.gpuSkippedFrames++;
         this._lastFrameSkipped = true;
         this.budget.lastStart = tBudget;
@@ -1390,14 +1413,16 @@ export class RenderSession {
     // vis/near/sort/water/sky 各段的毫秒数（2026-11 定位「人一动就掉帧」用的就是它）。
     const dbgOn = !!(globalThis as { __vbspDrawDebug?: { on?: boolean } }).__vbspDrawDebug?.on;
     const tFrame = dbgOn ? performance.now() : 0;
-    const times: Record<string, number> = {};
+    // P4：关闭时共用 EMPTY_TIMES 与 NOOP_MARK，热路径不建对象/闭包；`times` 只在 dbgOn 分支读写。
+    const times: Record<string, number> = dbgOn ? {} : EMPTY_TIMES;
     let tLast = dbgOn ? performance.now() : 0;
-    const mark = (n: string): void => {
-      if (!dbgOn) return;
-      const now = performance.now();
-      times[n] = +(now - tLast).toFixed(2);
-      tLast = now;
-    };
+    const mark: (n: string) => void = dbgOn
+      ? (n: string): void => {
+          const now = performance.now();
+          times[n] = +(now - tLast).toFixed(2);
+          tLast = now;
+        }
+      : NOOP_MARK;
     const frameNow = performance.now();
     const cullAll = (globalThis as { __vbspPvsCullAll?: boolean }).__vbspPvsCullAll === true;
     const activePvs =
@@ -1469,7 +1494,7 @@ export class RenderSession {
         this.camera.position.x,
         this.camera.position.y,
         this.camera.position.z,
-        [this.root],
+        this.nearRoots,
       );
     }
     mark('near');
@@ -1554,12 +1579,13 @@ export class RenderSession {
         geometries: this.renderer.info.memory.geometries,
         times,
       };
-      // 逐帧环形日志（最近 600 帧）：抓「偶发长帧」用——轮询只会看到中位数，看不到尖峰。
+      // 逐帧环形日志（最近 1200 帧，P4）：抓「偶发长帧」用——轮询只会看到中位数，看不到尖峰。
       // 用法：`__vbspDrawDebug={on:true}` 跑一段，之后在控制台读 `__vbspFrameLog`。
+      // 每次淘汰 600 条而非每帧 1 条：长测时避免每帧 `splice` 搬移整个数组。
       const g = globalThis as { __vbspFrameLog?: Array<Record<string, number>> };
       const log = g.__vbspFrameLog ?? (g.__vbspFrameLog = []);
       log.push(times);
-      if (log.length > 600) log.splice(0, log.length - 600);
+      if (log.length >= 1200) log.splice(0, 600);
     }
     const frameCpuMs = performance.now() - tBudget;
     // 供水面 RT 的「按预算跳过」判断用：上一帧的整帧 CPU 成本与 rAF 帧间隔（都含本帧之前的信息）。
@@ -1575,7 +1601,21 @@ export class RenderSession {
     mirrorFrameContext(this.frameCtx);
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (sync) this.gpuFences.push({ sync, createdAt: performance.now() });
+      if (sync) {
+        // 满容兜底：上方 `gpuFenceCount >= maxInFlight` 已提前 return，正常路径不会到这里；
+        // 若诊断取值/异常让窗口变大，按 FIFO 淘汰最旧，保证不泄漏 sync。
+        if (this.gpuFenceCount >= GPU_FENCE_CAPACITY) {
+          const oldest = this.gpuFenceSlots[this.gpuFenceHead];
+          if (oldest.sync) gl.deleteSync(oldest.sync);
+          oldest.sync = null;
+          this.gpuFenceHead = (this.gpuFenceHead + 1) % GPU_FENCE_CAPACITY;
+          this.gpuFenceCount--;
+        }
+        const slot = this.gpuFenceSlots[(this.gpuFenceHead + this.gpuFenceCount) % GPU_FENCE_CAPACITY];
+        slot.sync = sync;
+        slot.createdAt = performance.now();
+        this.gpuFenceCount++;
+      }
       gl.flush();
     }
     return this.lastVisibility;
@@ -1583,19 +1623,31 @@ export class RenderSession {
 
   private clearGpuFences(): void {
     const gl = this.renderer.getContext() as WebGL2RenderingContext | null;
-    if (gl && typeof gl.deleteSync === 'function') {
-      for (const f of this.gpuFences) gl.deleteSync(f.sync);
+    for (let i = 0; i < GPU_FENCE_CAPACITY; i++) {
+      const slot = this.gpuFenceSlots[i];
+      if (slot.sync && gl && typeof gl.deleteSync === 'function') gl.deleteSync(slot.sync);
+      slot.sync = null;
     }
-    this.gpuFences.length = 0;
+    this.gpuFenceHead = 0;
+    this.gpuFenceCount = 0;
   }
 
   private drainGpuFences(gl: WebGL2RenderingContext, nowMs: number): void {
-    while (this.gpuFences.length > 0) {
-      const head = this.gpuFences[0];
-      const status = gl.getSyncParameter(head.sync, gl.SYNC_STATUS);
+    while (this.gpuFenceCount > 0) {
+      const head = this.gpuFenceSlots[this.gpuFenceHead];
+      const sync = head.sync;
+      if (!sync) {
+        // 防御路径：槽位已空但计数未清（不应出现），跳过而不是死循环。
+        this.gpuFenceHead = (this.gpuFenceHead + 1) % GPU_FENCE_CAPACITY;
+        this.gpuFenceCount--;
+        continue;
+      }
+      const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
       if (status === gl.SIGNALED || nowMs - head.createdAt > 250) {
-        gl.deleteSync(head.sync);
-        this.gpuFences.shift();
+        gl.deleteSync(sync);
+        head.sync = null;
+        this.gpuFenceHead = (this.gpuFenceHead + 1) % GPU_FENCE_CAPACITY;
+        this.gpuFenceCount--;
       } else {
         break;
       }
