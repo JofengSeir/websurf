@@ -104,6 +104,17 @@ export class WorldTexts {
   private readonly batch: BillboardQuadBatch | null;
   private readonly quads: WorldTextQuad[];
   private readonly basis: BillboardBasis = { rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
+  /** 上一帧写入的相机基向量（NaN = 尚未写入）：静止帧跳过顶点重写与 GPU 上传。 */
+  private readonly lastBasis: BillboardBasis = {
+    rx: Number.NaN,
+    ry: Number.NaN,
+    rz: Number.NaN,
+    ux: Number.NaN,
+    uy: Number.NaN,
+    uz: Number.NaN,
+  };
+  /** 文本/UV 脏标记：`message` 构造期固定；保留标记供将来动态改文本时强制重写。 */
+  private textDirty = true;
 
   constructor(entities: WorldTextEntity[]) {
     this.count = entities.length;
@@ -221,6 +232,18 @@ export class WorldTexts {
   update(camera: THREE.Camera): void {
     if (!this.batch) return;
     billboardBasisOf(camera, this.basis);
+    // 文字内容建好后不变：四边形只随相机基向量变化，与同目录 sprites.ts / beams.ts
+    // 的脏检查同口径——基向量（近似）不变时整帧零重写、零 needsUpdate 上传。
+    const b = this.basis;
+    const lb = this.lastBasis;
+    const basisSame =
+      Math.abs(b.rx - lb.rx) < 1e-6
+      && Math.abs(b.ry - lb.ry) < 1e-6
+      && Math.abs(b.rz - lb.rz) < 1e-6
+      && Math.abs(b.ux - lb.ux) < 1e-6
+      && Math.abs(b.uy - lb.uy) < 1e-6
+      && Math.abs(b.uz - lb.uz) < 1e-6;
+    if (basisSame && !this.textDirty) return;
     this.batch.begin();
     for (let i = 0; i < this.quads.length; i++) {
       const quad = this.quads[i];
@@ -240,6 +263,13 @@ export class WorldTexts {
       );
     }
     this.batch.end();
+    this.textDirty = false;
+    lb.rx = b.rx;
+    lb.ry = b.ry;
+    lb.rz = b.rz;
+    lb.ux = b.ux;
+    lb.uy = b.uy;
+    lb.uz = b.uz;
   }
 
   dispose(): void {

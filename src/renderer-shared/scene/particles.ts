@@ -792,6 +792,11 @@ class RopeRibbon {
   private readonly spawnAccum: { value: number };
   private readonly maxPoints: number;
   private readonly scrollOffset = { value: 0 };
+  /** 每帧重建条带用的临时向量（复用，避免每帧 new 4 个 Vector3）。 */
+  private readonly tmpUp = new THREE.Vector3(0, 1, 0);
+  private readonly tmpDir = new THREE.Vector3();
+  private readonly tmpPerp = new THREE.Vector3();
+  private readonly tmpToCam = new THREE.Vector3();
 
   constructor(entity: ParticleEntity, profile: RopeProfile, textures: { beam: THREE.Texture; softBar: THREE.Texture }) {
     this.entityIndex = entity.entityIndex ?? -1;
@@ -904,10 +909,10 @@ class RopeRibbon {
     }
     for (const mesh of this.meshes) mesh.visible = true;
     const cameraPos = camera.position;
-    const up = new THREE.Vector3(0, 1, 0);
-    const dir = new THREE.Vector3();
-    const perp = new THREE.Vector3();
-    const toCam = new THREE.Vector3();
+    const up = this.tmpUp;
+    const dir = this.tmpDir;
+    const perp = this.tmpPerp;
+    const toCam = this.tmpToCam;
     let dist = 0;
 
     // 点列只算一份；层与层的差别只有 halfW（宽度系数）、wob 幅度与顶点 alpha。
@@ -1359,22 +1364,35 @@ class AlchParticleField {
 /** 光效对象的距离剔除上限（HU）。取地图剔除档的上限量级：更远时块本身已被剔除，光效没有意义。 */
 const PARTICLE_CULL_DISTANCE = 18000;
 
-/** 求顶层对象的包围球（局部坐标 == root 坐标，root 恒为单位变换）。sprite 用位置+缩放近似。 */
-function cullBoundOf(obj: THREE.Object3D): { center: THREE.Vector3; radius: number } | null {
-  const center = new THREE.Vector3();
-  let radius = 0;
+/** `cullBoundOf()` 复用的模块级临时量（同步调用、无重入）。 */
+const _cullBox = new THREE.Box3();
+const _cullTmpBox = new THREE.Box3();
+const _cullPoint = new THREE.Vector3();
+const _cullSphere = new THREE.Sphere();
+
+/**
+ * 求顶层对象的包围球（局部坐标 == root 坐标，root 恒为单位变换）。sprite 用位置+缩放近似。
+ * `out` 已存在时原地回填 `center` / `radius`（周期刷新不产生新对象），否则只在此次创建对象。
+ */
+function cullBoundOf(
+  obj: THREE.Object3D,
+  out?: { center: THREE.Vector3; radius: number },
+): { center: THREE.Vector3; radius: number } | null {
   let any = false;
   obj.updateMatrixWorld(true);
-  const box = new THREE.Box3();
-  const tmp = new THREE.Box3();
+  const box = _cullBox.makeEmpty();
+  const tmp = _cullTmpBox;
   obj.traverse((node) => {
     const sprite = node as THREE.Sprite;
     if (sprite.isSprite) {
       const s = sprite.scale;
       const r = Math.max(Math.abs(s.x), Math.abs(s.y), 1) * 0.75;
-      const p = new THREE.Vector3().setFromMatrixPosition(sprite.matrixWorld);
-      box.expandByPoint(p.clone().addScalar(-r));
-      box.expandByPoint(p.clone().addScalar(r));
+      const p = _cullPoint.setFromMatrixPosition(sprite.matrixWorld);
+      const px = p.x;
+      const py = p.y;
+      const pz = p.z;
+      box.expandByPoint(p.set(px - r, py - r, pz - r));
+      box.expandByPoint(p.set(px + r, py + r, pz + r));
       any = true;
       return;
     }
@@ -1391,10 +1409,12 @@ function cullBoundOf(obj: THREE.Object3D): { center: THREE.Vector3; radius: numb
     any = true;
   });
   if (!any || box.isEmpty()) return null;
-  box.getBoundingSphere(new THREE.Sphere(center, 0));
-  radius = box.getBoundingSphere(new THREE.Sphere()).radius;
+  const sphere = box.getBoundingSphere(_cullSphere);
+  const target = out ?? { center: new THREE.Vector3(), radius: 0 };
+  target.center.copy(sphere.center);
   // 动态部分（粒子飘移/缩放脉动）留 15% 余量
-  return { center, radius: radius * 1.15 + 8 };
+  target.radius = sphere.radius * 1.15 + 8;
+  return target;
 }
 
 export class ParticleSystems {
@@ -1409,7 +1429,7 @@ export class ParticleSystems {
   private readonly hazeTexture: THREE.Texture;
   /** 包围球是否已经算过（首帧模拟跑完才算，见 update）。 */
   private cullTagged = false;
-  /** 包围球刷新计数：rope/尾迹顶点每帧在动，隔帧刷新避免用旧包围球误剔。 */
+  /** 包围球刷新计数：rope/尾迹顶点每帧在动，隔 120 帧刷新一次，避免用旧包围球误剔。 */
   private cullTagFrame = 0;
   private readonly motes: BeamMotes[] = [];
   /** 符文祭坛（alch）的两层 PCF 粒子（环几何由 brush 实体负责，不在这里）。 */
@@ -1698,9 +1718,10 @@ export class ParticleSystems {
       haze.rotateY(Math.PI);
     }
     // 包围球：首帧模拟跑完再算（构造时 rope/尾迹顶点缓冲还是空的，算出来会贴在原点；
-    // 那样整片光效都会被判到视锥外而消失）；之后每 30 帧刷新一次，rope 顶点一直在动。
+    // 那样整片光效都会被判到视锥外而消失）；之后每 120 帧刷新一次，rope 顶点一直在动。
+    // 全部动态粒子都被 Stop 时包围球不再变化，跳过重算（静态对象只在首帧算一次）。
     this.cullTagFrame++;
-    if (!this.cullTagged || this.cullTagFrame % 30 === 0) {
+    if (!this.cullTagged || (this.cullTagFrame % 120 === 0 && this.hasActiveDynamicParticles())) {
       this.tagCullBounds();
       this.cullTagged = true;
     }
@@ -1824,13 +1845,25 @@ export class ParticleSystems {
     }
   }
 
-  /** 构造完成后给每个顶层对象记一份包围球（只算一次；动态部分留了余量）。 */
+  /** 是否还有推进模拟的动态粒子（rope / 祭坛场）；全部被 Stop 时包围球不会变。 */
+  private hasActiveDynamicParticles(): boolean {
+    for (const rope of this.ropes) {
+      if (!this.suppressed.has(rope.entityIndex)) return true;
+    }
+    for (const field of this.alchFields) {
+      if (!this.suppressed.has(field.entityIndex)) return true;
+    }
+    return false;
+  }
+
+  /** 给每个顶层对象记一份包围球（首帧计算；存在的对象原地回填，不重新分配）。 */
   private tagCullBounds(): void {
     for (const child of this.root.children) {
       // 合批网格是全局一张（细粒度可见性由槽位塌陷负责），不要给它算包围球，
       // 否则整张批会被一个错的包围球整片剔掉。
       if (child.userData.vbspNoCull) continue;
-      const bound = cullBoundOf(child);
+      const prev = child.userData.cullBound as { center: THREE.Vector3; radius: number } | undefined;
+      const bound = cullBoundOf(child, prev);
       if (bound) child.userData.cullBound = bound;
     }
   }
