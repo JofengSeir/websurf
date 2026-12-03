@@ -26,10 +26,11 @@ import type { KeyState } from './worker/worker-types.js';
 import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
+import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
-import { layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
+import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
 import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities, type SkyCameraParams } from '../../../src/renderer-shared/environment/miniature-sky.js';
 import { RendererMain } from './renderer/renderer-main.js';
 import { PanelController } from './panel/panel-controller.js';
@@ -299,7 +300,6 @@ function bindInput(): void {
     renderer?.usePressed();
   });
 
-  let rawMouseActive = false;
   const handleMouseDelta = (mx: number, my: number): void => {
     const r = mouseBuffer.process(mx, my);
     if (!r) return;
@@ -309,18 +309,10 @@ function bindInput(): void {
     const { dx, dy } = layerMouseDelta(r.dx, r.dy, config.input.sensitivity);
     renderer?.feedInput(dx, dy, mask); // 主线程渲染物理输入
   };
-  if ('onpointerrawupdate' in window && window.isSecureContext) {
-    window.addEventListener('pointerrawupdate', (e) => {
-      if (!pointerLock.isLocked()) return;
-      const pe = e as PointerEvent;
-      if (pe.movementX === 0 && pe.movementY === 0) return;
-      rawMouseActive = true;
-      handleMouseDelta(pe.movementX, pe.movementY);
-    });
-  }
-  window.addEventListener('mousemove', (e) => {
-    if (!pointerLock.isLocked() || rawMouseActive) return;
-    handleMouseDelta(e.movementX, e.movementY);
+  // 鼠标增量：pointerrawupdate 优先 / mousemove 自动回退 + 锁变化复位，共享输入层统一实现。
+  const mouseDelta = bindAdaptiveMouseDelta({
+    isActive: () => pointerLock.isLocked(),
+    onDelta: (mx, my) => handleMouseDelta(mx, my),
   });
   keyboard.onStateChange((mask) => {
     if (pointerLock.isLocked() && sceneReady) renderer?.feedInput(0, 0, mask);
@@ -367,7 +359,7 @@ function bindInput(): void {
   });
 
   pointerLock.onLockChange((locked) => {
-    rawMouseActive = false;
+    mouseDelta.resetRawLatch();
     mouseBuffer.onLockChange(locked);
     // 按键捕获门控：仅锁定时接受按键；退锁（ESC 打开面板）后忽略面板内按键
     keyboard.setEnabled(locked);
@@ -544,18 +536,13 @@ function startInputLoop(): void {
   let fpsTime = 0;
   let lastQeMs = 0;
   let lastFrameAt = 0;
-  let lastDpr = window.devicePixelRatio;
-  let dprCheckCounter = 0;
   let lastWorkerFrames = renderer?.getRenderedFrameCount() ?? null;
+  // 跨屏 DPR 变化（浏览器不派发 resize）：共享轮询器每 30 帧读一次，变了按新 dpr 重设尺寸。
+  const dprWatcher = createDprWatcher((dpr) => {
+    if (dom.canvas) renderer?.resize(dom.canvas.clientWidth, dom.canvas.clientHeight, dpr);
+  });
   const sampleFrame = (now: number): void => {
-    if (++dprCheckCounter >= 30) {
-      dprCheckCounter = 0;
-      const curDpr = window.devicePixelRatio;
-      if (curDpr !== lastDpr) {
-        lastDpr = curDpr;
-        if (dom.canvas) renderer?.resize(dom.canvas.clientWidth, dom.canvas.clientHeight, curDpr);
-      }
-    }
+    dprWatcher.poll();
     // FPS 显示（左上角，每秒刷新；不依赖场景就绪）
     fpsFrames++;
     if (lastFrameAt !== 0) {

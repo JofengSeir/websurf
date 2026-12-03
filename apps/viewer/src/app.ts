@@ -21,6 +21,7 @@
  */
 
 import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
+import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
 import { DEG2RAD, FLY_SPEED } from './core/constants.js'; import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../../src/renderer-shared/camera/pose-entry.js';
@@ -89,6 +90,11 @@ try {
   );
   throw e;
 }
+
+/** 跨屏 DPR 变化（浏览器不派发 resize）：共享轮询器每 30 帧读一次，变了按新 dpr 重设画布尺寸。 */
+const dprWatcher = createDprWatcher((dpr) => {
+  if (scene.renderer.getPixelRatio() !== Math.min(dpr, 2)) scene.resize(gameCanvas);
+});
 
 const fly = new FlyCam(); installPoseEntry({ applyPose: (p) => { fly.setPose({ pos: [p.pos[0], feetFromCameraPose(p)[1], p.pos[2]], ang: [p.yawDeg, p.pitchDeg] }); }, readPose: () => cameraPoseOf(scene.camera), releasePose: () => {} }, 'viewer');
 fly.attach(gameCanvas);
@@ -1007,6 +1013,7 @@ const MOVING_MIN = 200;
 
 function frame(now: number): void {
   requestAnimationFrame(frame);
+  dprWatcher.poll(); // 跨屏 DPR：每 30 帧读一次（变化在回调里重设画布尺寸）
 
   // task-95：HUD「呈现 xxxfps」——每 ~500ms 用 rAF 帧数折算（viewer 没有权威模拟时钟，
   // 计算侧读数只在 debug/game 端存在；本端只显示呈现侧，不伪造「计算 —」以外的东西）。
@@ -1186,9 +1193,6 @@ function frame(now: number): void {
 
   if (now - hudAt >= 80) {
     hudAt = now;
-    if (scene.renderer.getPixelRatio() !== Math.min(window.devicePixelRatio || 1, 2)) {
-      scene.resize(gameCanvas);
-    }
     hud.setPose(poseText(fly.getPose()));
     s.timeline.refresh();
     // 遥测 HUD：速度双读数（横向/竖向）+ 按键可视化（跟随轨道当前帧）。

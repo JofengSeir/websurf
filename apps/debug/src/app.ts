@@ -10,6 +10,7 @@ import { KeyboardInput } from './input/keyboard.js';
 import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
+import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
 import {
@@ -35,7 +36,7 @@ import { createAppRuntime, type AppHooks } from '../../../src/ts-shared/app/app-
 import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/config-sync.js';
 import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
 
-import { layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
+import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
 import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs, readPrefsPath as readPrefsField, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, type RenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags()（定义见共享模块头注释）
 import { OPTIMIZE_PRESETS, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
@@ -1330,7 +1331,6 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	});
 
 	// 鼠标移动：主线程渲染物理输入（灵敏度在此乘入）
-	let rawMouseActive = false;
 	const handleMouseDelta = (mx: number, my: number): void => {
 		const r = mouseBuffer.process(mx, my);
 		if (!r) return;
@@ -1340,18 +1340,10 @@ function bindInput(canvas: HTMLCanvasElement): void {
 		const { dx, dy } = layerMouseDelta(r.dx, r.dy, config.input.sensitivity);
 		rendererMain?.feedInput(dx, dy, mask);
 	};
-	if ('onpointerrawupdate' in window && window.isSecureContext) {
-		window.addEventListener('pointerrawupdate', (e) => {
-			if (!pointerLock.isLocked() || inputReplaying) return;
-			const pe = e as PointerEvent;
-			if (pe.movementX === 0 && pe.movementY === 0) return;
-			rawMouseActive = true;
-			handleMouseDelta(pe.movementX, pe.movementY);
-		});
-	}
-	window.addEventListener('mousemove', (e) => {
-		if (!pointerLock.isLocked() || inputReplaying || rawMouseActive) return;
-		handleMouseDelta(e.movementX, e.movementY);
+	// 鼠标增量：pointerrawupdate 优先 / mousemove 自动回退 + 锁变化复位，共享输入层统一实现。
+	const mouseDelta = bindAdaptiveMouseDelta({
+		isActive: () => pointerLock.isLocked() && !inputReplaying,
+		onDelta: (mx, my) => handleMouseDelta(mx, my),
 	});
 	keyboard.onStateChange((mask) => {
 		if (pointerLock.isLocked() && !inputReplaying && sceneReady) {
@@ -1385,7 +1377,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 	// Pointer Lock 状态变化
 	pointerLock.onLockChange((locked) => {
-		rawMouseActive = false;
+		mouseDelta.resetRawLatch();
 		mouseBuffer.onLockChange(locked);
 		keyboard.reset();
 		wheelJumpPending = false;
@@ -2958,18 +2950,13 @@ function startInputLoop(): void {
 	// HUD 本地采样：FPS 主线程 rAF 计数；stats/game-stats 10Hz
 	let lastStatsAt = 0;
 	let lastGameStatsAt = 0;
-	let lastDpr = window.devicePixelRatio;
-	let dprCheckCounter = 0;
+	// 跨屏 DPR 变化（浏览器不派发 resize）：共享轮询器每 30 帧读一次，变了按新 dpr 重设尺寸。
+	const dprWatcher = createDprWatcher((dpr) => {
+		const cv = document.getElementById('preview');
+		if (cv) rendererMain?.resize(cv.clientWidth, cv.clientHeight, dpr);
+	});
 	const sampleFrame = (now: number): void => {
-		if (++dprCheckCounter >= 30) {
-			dprCheckCounter = 0;
-			const curDpr = window.devicePixelRatio;
-			if (curDpr !== lastDpr) {
-				lastDpr = curDpr;
-				const cv = document.getElementById('preview');
-				if (cv) rendererMain?.resize(cv.clientWidth, cv.clientHeight, curDpr);
-			}
-		}
+		dprWatcher.poll();
 		// FPS 计数（每秒一次刷新 localFps，供 HUD 显示）
 		fpsFrames++;
 		if (now - fpsTime >= 1000) {
