@@ -96,11 +96,14 @@ const g = globalThis as {
  * 逃生舱：`__vbspWaterRefrCadence=1` 回全帧率，`=3` 更省（画质未验证）。
  */
 let refrSinceRender = 0;
-function refrCadence(level: number): number {
+function refrCadence(level: number, frame?: RenderFrameContext): number {
   const forced = (g as { __vbspWaterRefrCadence?: number }).__vbspWaterRefrCadence;
   if (typeof forced === 'number' && Number.isFinite(forced) && forced > 0) {
     return Math.max(1, Math.round(forced));
   }
+  // P3 低刷满帧：60Hz 屏 + 预算 L0（没有降级理由）且预测没要求让路时不再隔帧——
+  // 隔帧在 60Hz 上只有 30fps 的水面更新，观感是明显卡顿。高刷屏/降级档保持原逻辑。
+  if (frame?.lowRefresh === true && clampBudgetLevel(level) === 0 && frame.predSkipWaterRt !== true) return 1;
   // 默认隔帧（实测见上：慢帧 22~24% → 13~16%，mean −0.3~0.4ms）。
   // 2026-11-19：慢机掉槽时按帧预算等级再放宽（见 mirrorCadence 同批实测，水面 pass 合计
   // 约 1.3ms/帧，是重载区超槽的主因）。A/B：`__vbspWaterRefrBudget = false`。
@@ -213,11 +216,13 @@ function hasUninitializedMirrorTarget(visibleHeights: Set<number> | null): boole
  * 帧预算控制器升到 2 级时再降到每 3 帧（原有 L2 降级点）。
  * 逃生舱：`__vbspWaterMirrorCadence=1` 回每帧（A/B 或发现拖影时用）。
  */
-function mirrorCadence(level: number): number {
+function mirrorCadence(level: number, frame?: RenderFrameContext): number {
   const forced = (g as { __vbspWaterMirrorCadence?: number }).__vbspWaterMirrorCadence;
   if (typeof forced === 'number' && Number.isFinite(forced) && forced > 0) {
     return Math.max(1, Math.round(forced));
   }
+  // P3 低刷满帧（同 refrCadence）：60Hz + L0 且预测未让路时镜面每帧重渲。
+  if (frame?.lowRefresh === true && clampBudgetLevel(level) === 0 && frame.predSkipWaterRt !== true) return 1;
   const budgetOn = (g as { __vbspWaterMirrorBudget?: boolean }).__vbspWaterMirrorBudget !== false;
   // 预算等级由调用方传（T-P2-1，同 refrCadence）。
   const budgetLevel = clampBudgetLevel(level);
@@ -326,7 +331,7 @@ function renderRefractOnlyPass(
   if (!needsInit && !refrCameraMoved(camera)) return;
   const budgetLevel = frame ? clampBudgetLevel(frame.budgetLevel) : readBudgetLevelEscapeHatch();
   const lastDtMs = frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
-  const baseEvery = refrCadence(budgetLevel);
+  const baseEvery = refrCadence(budgetLevel, frame);
   const throttled = predThrottledActive && frame?.waterForcePass === undefined;
   const forceRefresh =
     throttled && (predRefrNeedsRefresh(camera) || refrSinceRender >= PRED_REFR_MAX_AGE);
@@ -440,8 +445,8 @@ export function renderWaterFramePasses(
   // 的调度：本帧渲了折射，镜面就顺延到下一帧补渲（滞后最多 +1 帧，远小于 3 帧交错的可见阈值）。
   // 早期「每帧都重渲」的结论对**画质**成立（拖影主要来自倒影滞后），但代价是双趟帧扎堆。
   // 上下文优先、globalThis 逃生舱兜底（T-P2-1）。
-  const baseRefrEvery = refrCadence(budgetLevel);
-  const mirrorEvery = mirrorCadence(budgetLevel);
+  const baseRefrEvery = refrCadence(budgetLevel, frame);
+  const mirrorEvery = mirrorCadence(budgetLevel, frame);
   const refrEvery = predThrottled ? predRefrCadence(baseRefrEvery) : baseRefrEvery;
   const forceRefresh =
     predThrottled && (predRefrNeedsRefresh(camera) || refrSinceRender >= PRED_REFR_MAX_AGE);
@@ -475,15 +480,21 @@ export function renderWaterFramePasses(
   // （如连跑 3 帧水面 pass 导致 GPU/ANGLE 队列背压掉槽）。当 cadence >= 2 时，任意两趟整场景
   // 水面 pass 之间至少间隔 minPassGap 帧（预热 forcedPass / 首帧建 RT / 强制 cadence=1 / 恢复回退时放行）。
   const forcedGap = (g as { __vbspWaterPassGap?: number }).__vbspWaterPassGap;
+  // P3 低刷满帧：60Hz + L0 且预测未让路时不设帧间冷却（cadence=1 时每帧最多一趟 pass，
+  // 冷却门只在 cadence≥2 的调度下有存在意义）。强制 gap 逃生舱仍优先。
+  const lowRefreshFullFrame =
+    frame?.lowRefresh === true && budgetLevel === 0 && frame.predSkipWaterRt !== true;
   const minPassGap = mirrorInit
     ? 1
     : typeof forcedGap === 'number' && Number.isFinite(forcedGap) && forcedGap >= 1
       ? Math.round(forcedGap)
-      : forcedPass !== undefined || !hasRefractionTarget() || refrEvery <= 1 || mirrorEvery <= 1
-        ? 1
-        : Math.min(refrEvery, mirrorEvery) >= 6
-          ? 3
-          : 2;
+      : lowRefreshFullFrame
+        ? 0
+        : forcedPass !== undefined || !hasRefractionTarget() || refrEvery <= 1 || mirrorEvery <= 1
+          ? 1
+          : Math.min(refrEvery, mirrorEvery) >= 6
+            ? 3
+            : 2;
   if (framesSinceAnyPass < minPassGap) return;
   const overdue = refrSinceRender >= refrEvery * 2 || mirrorSinceRender >= mirrorEvery * 2;
   if (!predThrottled && forcedPass === undefined && hasRefractionTarget() && !overdue) {

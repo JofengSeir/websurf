@@ -551,9 +551,14 @@ export class BloomPostFx {
     // 「保留光晕、只牺牲快速移动时的更新率」的折中。A/B：`__vbspBloomBudgetCadence=false`
     // 关掉按等级降级；`__vbspBloomCadence` 数值仍可强制指定（仅测量用）。
     const lvl = budgetLevel(this.frameCtx);
+    // P3 低刷满帧：60Hz 屏 + 预算 L0（没有降级理由）且预测没要求让路时，光效层不再隔帧
+    // （隔帧在 60Hz 上是 30fps 的光晕更新）。高刷屏 / 降级档保持原节拍；
+    // `__vbspBloomBudgetCadence=false` 逃生舱仍优先。
+    const lowRefreshFullFrame =
+      this.frameCtx?.lowRefresh === true && lvl === 0 && this.frameCtx.predSkipBloom !== true;
     const budgetCadence = envDisabled('__vbspBloomBudgetCadence')
       ? 2
-      : lvl >= 2 ? 6 : lvl >= 1 ? 4 : 2;
+      : lowRefreshFullFrame ? 1 : lvl >= 2 ? 6 : lvl >= 1 ? 4 : 2;
     const cadence = Math.max(1, Math.round(envPositiveNumber('__vbspBloomCadence', budgetCadence)));
     const wantRedraw = this.glowTick % cadence === 0;
     const budgetEnabled = !envDisabled('__vbspBudgetOn');

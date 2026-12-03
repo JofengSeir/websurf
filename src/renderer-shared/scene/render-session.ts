@@ -344,6 +344,15 @@ export class RenderSession {
   private gpuSkippedFrames = 0;
   private inPrewarm = false;
   private emaFrameIntervalMs = 16.67;
+  /**
+   * 低刷屏判定（P3）：渲染段帧间隔的平滑值（EMA 0.9/0.1）与有效样本数。
+   * 60Hz 屏每帧 ≈16.7ms，旧逻辑把它当「持续掉槽」会把水体/泛光永久降到 30fps；
+   * 样本 ≥8 且 EMA >10ms 时置 frameCtx.lowRefresh，让可选 pass 跑满帧（预算等级仍为 0 时）。
+   */
+  private emaFrameDtMs = 0;
+  private emaFrameSamples = 0;
+  /** 可见性切回的首帧间隔跨了整个不可见期，丢弃一次（与预算控制器的 skipSampleOnce 同口径）。 */
+  private emaSkipNext = false;
   private _lastFrameSkipped = false;
 
   get lastFrameSkipped(): boolean {
@@ -356,6 +365,7 @@ export class RenderSession {
    */
   private readonly onVisibilityChange = (): void => {
     this.budget.softResetWindow();
+    this.emaSkipNext = true;
   };
 
   private bbox = new THREE.Box3();
@@ -1341,6 +1351,16 @@ export class RenderSession {
     this.frameCtx.lastWaterPassMs = 0;
     this.frameCtx.lastBloomPassMs = 0;
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
+    // 低刷屏（P3）：平滑判定 60Hz。只吃有效样本（>0 且 <500ms）；可见性切回首帧丢弃一次，
+    // 否则一次切页的长间隔会把 EMA 拉高。高刷屏 EMA ≤10ms ⇒ 保持 false，节拍与之前完全一致。
+    if (this.emaSkipNext) {
+      this.emaSkipNext = false;
+    } else if (budgetDt > 0 && budgetDt < 500) {
+      this.emaFrameDtMs = this.emaFrameSamples === 0 ? budgetDt : this.emaFrameDtMs * 0.9 + budgetDt * 0.1;
+      this.emaFrameSamples++;
+    }
+    const lowRefresh = this.emaFrameSamples >= 8 && this.emaFrameDtMs > 10;
+    this.frameCtx.lowRefresh = lowRefresh;
     const gpuFenceActive = !this.inPrewarm && (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
     const gl = gpuFenceActive ? (this.renderer.getContext() as WebGL2RenderingContext | null) : null;
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function') {
@@ -1551,7 +1571,7 @@ export class RenderSession {
     // T-P2-1：dt 与等级走上下文（updateFrameBudget 的 write() 更新 `frameCtx.budgetLevel`），
     // 帧末再镜像旧的全局键 + `__vbspDebug` 供外部诊断（只写）。
     this.frameCtx.lastFrameDtMs = this.emaFrameIntervalMs > 10 ? 0 : budgetDt;
-    this.budget.update(frameCpuMs, budgetDt, this.frameCtx);
+    this.budget.update(frameCpuMs, budgetDt, this.frameCtx, lowRefresh);
     mirrorFrameContext(this.frameCtx);
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
