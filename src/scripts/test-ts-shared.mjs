@@ -4978,3 +4978,301 @@ test('point-template: 同名多实体全部登记，env_entity_maker 按 EntityT
     sys.dispose();
   }
 });
+
+
+// ── S7：brush 实体显隐/位移 与 lasers 收集/裁剪/射线 ──
+const { BrushEntityVisibility } = await loadTsBundle(
+  'src/renderer-shared/scene/brush-entity-visibility.ts',
+  'brush-entity-visibility-unit',
+);
+const { collectLaserBeams, raycastSolidFraction, LaserBeams } = await loadTsBundle(
+  'src/renderer-shared/scene/lasers.ts',
+  'renderer-lasers-unit',
+);
+
+/** 造一张 12 个顶点 / 12 个 index 的合并几何：前 6 个 index 属实体 10，后 6 个属实体 20。 */
+function s7BrushScene() {
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute(
+    'position',
+    new THREE.BufferAttribute(new Float32Array([
+      0, 0, 0, 1, 0, 0, 0, 1, 0,
+      10, 10, 10, 11, 10, 10, 10, 11, 10,
+      20, 20, 20, 21, 20, 20, 20, 21, 20,
+      30, 30, 30, 31, 30, 30, 30, 31, 30,
+    ]), 3),
+  );
+  geometry.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  geometry.userData.websurfMergeSourceTable = {
+    ranges: [
+      { start: 0, count: 6, meshName: 'brush_10' },
+      { start: 6, count: 6, meshName: 'brush_20' },
+    ],
+  };
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+  const root = new THREE.Group();
+  root.add(mesh);
+  return { root, geometry, mesh };
+}
+
+/** 由 [键, 值] 对数组拼 VMF 实体文本（每行一对 "k" "v"）。 */
+function s7EntityText(blocks) {
+  const nl = String.fromCharCode(10);
+  return blocks
+    .map((pairs) => '{' + nl + pairs.map(([k, v]) => '"' + k + '" "' + v + '"').join(nl) + nl + '}')
+    .join(nl);
+}
+
+test('brush-entity-visibility: 来源表登记、逐实体隐藏与精确恢复', () => {
+  const { root, geometry, mesh } = s7BrushScene();
+  const mod = new BrushEntityVisibility();
+  const originalIndex = Array.from(geometry.index.array);
+  const originalPosition = Array.from(geometry.attributes.position.array);
+  try {
+    mod.build(root);
+    const stats = mod.stats();
+    assert.equal(stats.sceneLoaded, true);
+    assert.equal(stats.entities, 2);
+    assert.equal(stats.groupEntities, 0);
+    assert.equal(stats.slots, 2);
+    assert.equal(stats.triangles, 4);
+    assert.equal(stats.indexSlots, 2, "有 index 缓冲时按 index 区间登记");
+    assert.equal(stats.vertexSlots, 0);
+    assert.equal(stats.tablesAccepted, 1);
+    assert.equal(stats.skippedGeometries, 0);
+    assert.deepEqual(stats.limitations, []);
+
+    // 实体 10：只折叠自己区间（前 6 个 index），实体 20 的区间必须原样。
+    assert.deepEqual(mod.setEntityHidden(10, true), { status: "changed", rebuilt: false, triangles: 2, slots: 1 });
+    assert.deepEqual(Array.from(geometry.index.array), [0, 0, 0, 0, 0, 0, 6, 7, 8, 9, 10, 11]);
+    assert.deepEqual(Array.from(geometry.attributes.position.array), originalPosition, "隐藏只写 index，不动 position");
+    assert.equal(mesh.visible, true, "逐区间路径不切 mesh.visible");
+    let after = mod.stats();
+    assert.equal(after.hiddenEntities, 1);
+    assert.equal(after.hiddenSlots, 1);
+    assert.equal(after.hiddenTriangles, 2);
+    assert.equal(after.hiddenIndexSlots, 1);
+    assert.equal(after.hiddenVertexSlots, 0);
+    assert.equal(after.desiredHidden, 1);
+
+    // 重复隐藏同态 → unchanged，不重复备份。
+    assert.deepEqual(mod.setEntityHidden(10, true), { status: "unchanged", rebuilt: false });
+
+    // 实体 20：后 6 个 index 归零，实体 10 的区间保持折叠。
+    assert.deepEqual(mod.setEntityHidden(20, true), { status: "changed", rebuilt: false, triangles: 2, slots: 1 });
+    assert.deepEqual(Array.from(geometry.index.array), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    assert.equal(mod.stats().hiddenEntities, 2);
+
+    // 恢复实体 10：逐元素写回备份，实体 20 仍折叠。
+    assert.deepEqual(mod.setEntityHidden(10, false), { status: "changed", rebuilt: false, triangles: 2, slots: 1 });
+    assert.deepEqual(Array.from(geometry.index.array), [0, 1, 2, 3, 4, 5, 0, 0, 0, 0, 0, 0]);
+    assert.deepEqual(Array.from(geometry.attributes.position.array), originalPosition);
+
+    assert.deepEqual(mod.setEntityHidden(20, false), { status: "changed", rebuilt: false, triangles: 2, slots: 1 });
+    assert.deepEqual(Array.from(geometry.index.array), originalIndex);
+    after = mod.stats();
+    assert.equal(after.hiddenEntities, 0);
+    assert.equal(after.hiddenSlots, 0);
+    assert.equal(after.hiddenTriangles, 0);
+  } finally {
+    mod.dispose();
+  }
+});
+
+test('brush-entity-visibility: 位移按基准累加，归零无漂移', () => {
+  const { root, geometry } = s7BrushScene();
+  const mod = new BrushEntityVisibility();
+  const originalPosition = Array.from(geometry.attributes.position.array);
+  try {
+    mod.build(root);
+    assert.deepEqual(mod.setEntityOffset(10, [10, 20, 30]), { status: "changed", rebuilt: false, triangles: 2, slots: 1 });
+    const moved = Array.from(geometry.attributes.position.array);
+    for (let i = 0; i < 18; i += 3) {
+      assert.equal(moved[i], originalPosition[i] + 10);
+      assert.equal(moved[i + 1], originalPosition[i + 1] + 20);
+      assert.equal(moved[i + 2], originalPosition[i + 2] + 30);
+    }
+    // 实体 20 的顶点不受影响。
+    for (let i = 18; i < 36; i += 1) assert.equal(moved[i], originalPosition[i]);
+
+    // 同值再设置 → unchanged，且不重复叠加。
+    assert.deepEqual(mod.setEntityOffset(10, [10, 20, 30]), { status: "unchanged", rebuilt: false });
+    assert.deepEqual(Array.from(geometry.attributes.position.array), moved);
+
+    // 归零：基准 + 0 逐分量精确等于原值（无累积误差）。
+    assert.deepEqual(mod.setEntityOffset(10, [0, 0, 0]), { status: "changed", rebuilt: false, triangles: 2, slots: 1 });
+    assert.deepEqual(Array.from(geometry.attributes.position.array), originalPosition);
+  } finally {
+    mod.dispose();
+  }
+});
+
+test('brush-entity-visibility: 未知实体 no-op，dispose 还原全部缓冲', () => {
+  const { root, geometry } = s7BrushScene();
+  const mod = new BrushEntityVisibility();
+  const originalIndex = Array.from(geometry.index.array);
+  const originalPosition = Array.from(geometry.attributes.position.array);
+  try {
+    mod.build(root);
+    assert.deepEqual(mod.setEntityHidden(99, true), { status: "unresolved", rebuilt: false });
+    assert.deepEqual(mod.setEntityOffset(99, [1, 2, 3]), { status: "unresolved", rebuilt: false });
+    assert.equal(mod.stats().unresolvedEvents, 1, "隐藏未命中计数；位移未命中不计数");
+    assert.deepEqual(Array.from(geometry.index.array), originalIndex);
+    assert.deepEqual(Array.from(geometry.attributes.position.array), originalPosition);
+
+    // 隐藏 + 位移叠在一起后 dispose：index 备份还原，顶点回到基准。
+    mod.setEntityHidden(10, true);
+    mod.setEntityOffset(10, [5, 6, 7]);
+    mod.setEntityHidden(20, true);
+    mod.dispose();
+    assert.deepEqual(Array.from(geometry.index.array), originalIndex);
+    assert.deepEqual(Array.from(geometry.attributes.position.array), originalPosition);
+    const stats = mod.stats();
+    assert.equal(stats.sceneLoaded, false);
+    assert.equal(stats.entities, 0);
+    assert.equal(stats.hiddenEntities, 0);
+    assert.equal(stats.unresolvedEvents, 0);
+  } finally {
+    mod.dispose();
+  }
+});
+
+test('brush-entity-visibility: 缺 sceneRoot 只记录限制不抛错', () => {
+  const mod = new BrushEntityVisibility();
+  try {
+    mod.build(undefined);
+    const stats = mod.stats();
+    assert.equal(stats.sceneLoaded, false);
+    assert.equal(stats.entities, 0);
+    assert.equal(stats.limitations.length, 1);
+    assert.match(stats.limitations[0], /sceneRoot/);
+    assert.deepEqual(mod.setEntityHidden(1, true), { status: "unresolved", rebuilt: false });
+  } finally {
+    mod.dispose();
+  }
+});
+
+test('lasers: collectLaserBeams 过滤、轴映射与宽度/颜色解析', () => {
+  const blocks = [
+    [
+      ["classname", "info_target"],
+      ["targetname", "laser_end"],
+      ["origin", "100 200 300"],
+    ],
+    [
+      ["classname", "env_laser"],
+      ["spawnflags", "1"],
+      ["origin", "0 10 20"],
+      ["LaserTarget", "laser_end"],
+      ["width", "0.5"],
+      ["rendercolor", "203 249 254"],
+      ["renderamt", "100"],
+      ["TextureScroll", "2"],
+    ],
+    // spawnflags 没有 bit0 → 不发光。
+    [["classname", "env_laser"], ["spawnflags", "0"], ["origin", "0 0 0"], ["LaserTarget", "laser_end"]],
+    // bit0 以外（bit1）不算开启。
+    [["classname", "env_laser"], ["spawnflags", "2"], ["origin", "0 0 0"], ["LaserTarget", "laser_end"]],
+    // 缺 LaserTarget、或目标名不存在 → 过滤。
+    [["classname", "env_laser"], ["spawnflags", "1"], ["origin", "0 0 0"]],
+    [["classname", "env_laser"], ["spawnflags", "1"], ["origin", "0 0 0"], ["LaserTarget", "not_there"]],
+  ];
+  const beams = collectLaserBeams(JSON.stringify({ entities_text: s7EntityText(blocks) }));
+  assert.equal(beams.length, 1);
+  const beam = beams[0];
+  // Source Z-up (0,10,20) → Y-up 置换 (y,z,x) = (10,20,0)。
+  assert.deepEqual([beam.start.x, beam.start.y, beam.start.z], [10, 20, 0]);
+  assert.deepEqual([beam.end.x, beam.end.y, beam.end.z], [200, 300, 100]);
+  assert.deepEqual([beam.clippedEnd.x, beam.clippedEnd.y, beam.clippedEnd.z], [200, 300, 100], "初始裁剪终点=终点");
+  assert.equal(beam.width, 0.5);
+  assert.equal(beam.scrollRate, 2);
+  const k = 100 / 255;
+  const expected = new THREE.Color().setRGB((203 / 255) * k, (249 / 255) * k, (254 / 255) * k, THREE.SRGBColorSpace);
+  assert.ok(Math.abs(beam.color.r - expected.r) < 1e-12);
+  assert.ok(Math.abs(beam.color.g - expected.g) < 1e-12);
+  assert.ok(Math.abs(beam.color.b - expected.b) < 1e-12);
+
+  // 非法 JSON 静默回退空数组；已解析块数组与 JSON 路径同构。
+  assert.deepEqual(collectLaserBeams("{oops"), []);
+  assert.deepEqual(collectLaserBeams(null), []);
+  const parsed = collectLaserBeams([
+    { classname: "info_target", targetname: "t", origin: "1 2 3" },
+    { classname: "env_laser", spawnflags: "1", origin: "4 5 6", LaserTarget: "t" },
+  ]);
+  assert.equal(parsed.length, 1);
+  assert.deepEqual([parsed[0].start.x, parsed[0].start.y, parsed[0].start.z], [5, 6, 4]);
+  assert.deepEqual([parsed[0].end.x, parsed[0].end.y, parsed[0].end.z], [2, 3, 1]);
+  assert.equal(parsed[0].width, 1, "缺 width 默认 1");
+  assert.equal(parsed[0].scrollRate, 0, "缺 TextureScroll 默认 0");
+  assert.ok(Math.abs(parsed[0].color.r - 1) < 1e-12, "缺 rendercolor/renderamt 时按白色满亮");
+});
+
+test('lasers: applyClipFractions 按分数截断终点并标记命中材质', () => {
+  const makeBeam = (x, length) => {
+    const start = new THREE.Vector3(x, 0, 0);
+    const end = new THREE.Vector3(x + length, 0, 0);
+    return { start, end, clippedEnd: end.clone(), width: 1, scrollRate: 0, color: new THREE.Color(1, 1, 1) };
+  };
+  const inst = Object.create(LaserBeams.prototype);
+  inst.beams = [makeBeam(0, 100), makeBeam(10, 100), makeBeam(20, 100), makeBeam(0, 100)];
+  inst.applyClipFractions([0.5, 1.0, 0]);
+  assert.equal(inst.beams[0].clippedEnd.x, 49.5, "0.5 → start + dir*(100*0.5-0.5)");
+  assert.equal(inst.beams[0].hitMaterial, "(phys)");
+  assert.equal(inst.beams[1].clippedEnd.x, 110, "1.0 → 终点原样");
+  assert.equal(inst.beams[1].hitMaterial, undefined);
+  assert.equal(inst.beams[2].clippedEnd.x, 20, "0 → 起点");
+  assert.equal(inst.beams[2].hitMaterial, "(phys)", "frac=0 仍属截断分支（命中面贴着起点）");
+  assert.equal(inst.beams[3].clippedEnd.x, 100, "fractions 短于 beams 时多余束保持原终点");
+
+  // 负分数（未命中）走放行分支：终点原样、不标材质。
+  const neg = makeBeam(0, 100);
+  const instNeg = Object.create(LaserBeams.prototype);
+  instNeg.beams = [neg];
+  instNeg.applyClipFractions([-0.25]);
+  assert.equal(neg.clippedEnd.x, 100);
+  assert.equal(neg.hitMaterial, undefined);
+
+  // 极短束（<0.1）不进入分数路径：终点=end，且不标命中。
+  const short = makeBeam(0, 0.05);
+  const instShort = Object.create(LaserBeams.prototype);
+  instShort.beams = [short];
+  instShort.applyClipFractions([0.5]);
+  assert.equal(short.clippedEnd.x, 0.05);
+  assert.equal(short.hitMaterial, undefined);
+});
+
+test('lasers: raycastSolidFraction 命中比例与非实心/不可见/掠射放行', () => {
+  const start = new THREE.Vector3(0, 0, 100);
+  const end = new THREE.Vector3(0, 0, -100);
+  const makeBox = (material) => {
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10), material);
+    const root = new THREE.Group();
+    root.add(mesh);
+    root.updateMatrixWorld(true);
+    return { root, mesh };
+  };
+  const solidMat = new THREE.MeshBasicMaterial();
+  solidMat.name = "concrete";
+  const solid = makeBox(solidMat);
+  // box 前表面 z=5：ray.near=0.5 命中 distance=95，总长 200 → 0.475。
+  assert.ok(Math.abs(raycastSolidFraction(solid.root, start, end) - 0.475) < 1e-9);
+  assert.equal(raycastSolidFraction(solid.root, new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 0.2)), 1, "极短射线直接放行");
+
+  const waterMat = new THREE.MeshBasicMaterial();
+  waterMat.name = "water";
+  assert.equal(raycastSolidFraction(makeBox(waterMat).root, start, end), 1, "非实心材质放行");
+
+  const hidden = makeBox(solidMat);
+  hidden.mesh.visible = false;
+  assert.equal(raycastSolidFraction(hidden.root, start, end), 1, "不可见网格放行");
+
+  // 法线几乎垂直于射线（掠射）的面不当作实心命中。
+  const planeMat = new THREE.MeshBasicMaterial();
+  planeMat.name = "concrete";
+  const plane = new THREE.Mesh(new THREE.PlaneGeometry(10, 10), planeMat);
+  plane.rotation.y = Math.PI / 2 - 0.001;
+  const planeRoot = new THREE.Group();
+  planeRoot.add(plane);
+  planeRoot.updateMatrixWorld(true);
+  assert.equal(raycastSolidFraction(planeRoot, start, end), 1, "掠射面放行");
+});
