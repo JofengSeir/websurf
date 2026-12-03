@@ -25,8 +25,12 @@
 
 /** 预测物理实例的最小接口（`PhysWorld` 的子集；debug/game 的 wasm 实例都满足）。 */
 export interface PredictionPhysLike {
-  /** 推进一个物理步；dx/dy 为鼠标增量，keys 为按键掩码。 */
-  tick(dt: number, keys: number, dx: number, dy: number): void;
+  /**
+   * 推进一个物理步；dx/dy 为鼠标增量，keys 为按键掩码。
+   * Rust `PhysWorld::tick` 返回本步后的状态对象（与 `state()` 同形），返回它可省一次
+   * WASM→JS 的反射封装；只推进不返回的 `void` 实现仍然兼容。
+   */
+  tick(dt: number, keys: number, dx: number, dy: number): PredictionPhysState | void;
   /** 读取当前玩家状态（脚底 origin + 眼高 + 角度 + 速度 + 着地）。 */
   state(): PredictionPhysState;
   /** 非阻塞取一个物理事件（teleport/death 等）；无事件返回 null。 */
@@ -65,8 +69,12 @@ export interface PredictionHooks {
   beginFrame?(now: number): { run: boolean; dtOverride?: number | null; stepTimebase?: boolean };
   /** 物理 tick 之前：app 诊断/记录。 */
   beforeTick?(now: number, dt: number): void;
-  /** 物理 tick 之后、读 state 之前：game 的 holdPoint 冻结、debug 的速度诊断。 */
-  afterTick?(now: number, dt: number): void;
+  /**
+   * 物理 tick 之后、读 state 之前：game 的 holdPoint 冻结、debug 的速度诊断。
+   * 返回 `true` 表示钩子改写了 `phys` 状态（如 holdPoint 把玩家写回冻结位姿），
+   * 此时 `tick()` 返回的快照已失效，必须重新 `phys.state()` 读一次。
+   */
+  afterTick?(now: number, dt: number): boolean | void;
   /** 物理事件（teleport/death 等）；debug 用它在传送时贴齐相机。 */
   onPhysEvent?(event: unknown): void;
   /** 读 state 之后、摆相机之前：debug 的 pathRecorder 渲染线记录。 */
@@ -141,23 +149,35 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     hooks.beforeTick?.(now, dt);
 
     // 推进主线程单权威物理：碰撞/传送/死亡判定都在物理内部。
-    phys.tick(dt, input.keys, input.dx, input.dy);
-    hooks.afterTick?.(now, dt);
+    // `tick()` 返回的正是本步后的状态对象（Rust 侧同一次 `state_js()` 封装）；
+    // 无改写的常规帧直接复用它，省掉第二次跨 WASM 边界的 `state()`。
+    const tickState = phys.tick(dt, input.keys, input.dx, input.dy);
+    // afterTick 返回 true = 钩子改写了 phys 状态（如 game 的 holdPoint 冻结），快照失效。
+    let mutated = hooks.afterTick?.(now, dt) === true;
 
     // 鼠标增量是一次性的；按键掩码保留为「按住」状态。
     options.clearInputDeltas();
 
     // 物理事件：传送/死亡等；app 在 onPhysEvent 里做相机贴齐与状态机回调。
+    // 回调可能联动改写物理状态，因此只要取到过事件就回退重读 state。
     if (hooks.onPhysEvent && typeof phys.take_event === 'function') {
       for (;;) {
         const event = phys.take_event();
         if (!event) break;
         hooks.onPhysEvent(event);
+        mutated = true;
       }
     }
 
     // 读状态：渲染、相机、实体都基于同一份状态（同拍同源）。
-    const state = phys.state();
+    const reusedState =
+      !mutated
+      && !!tickState
+      && typeof tickState === 'object'
+      && typeof (tickState as PredictionPhysState).posX === 'number'
+        ? (tickState as PredictionPhysState)
+        : null;
+    const state = reusedState ?? phys.state();
     hooks.afterState?.(state, dt, now);
     hooks.applyCamera?.(state);
 

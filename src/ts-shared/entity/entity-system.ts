@@ -136,10 +136,11 @@ function hasUseBehaviour(entity: Entity): boolean {
  * 地图实体运行期。零 `three` / 零 DOM 依赖，可直接在 Node 里跑地图 I/O 夹具。
  */
 /**
- * 诊断事件环形缓冲上限。
+ * 诊断事件缓冲上限。
  * `emit()` 每个输入/副作用都会 push 一条，而 `events` 只在 `unload()` 清空；长会话下
  * 会无限增长（观测模式下这些事件大多被丢弃），造成堆占用与 GC 抖动。保留最近 1024 条
  * 足够做诊断，且不影响 `onEvent` 回调（回调每次仍会收到完整事件）。
+ * 截断是摊还的：见 `emit()`（长度不超过 2×上限）。
  */
 const MAX_DIAG_EVENTS = 1024;
 
@@ -220,7 +221,10 @@ export class EntitySystem implements EntityRuntime {
       time: g_Runtime.time,
     };
     this.events.push(full);
-    if (this.events.length > MAX_DIAG_EVENTS) {
+    // 摊还截断：原实现每条超限都 `splice(0, 1)`，在地图连锁输出 / 长会话高频 emit 下
+    // 每次都要搬移整个数组（O(n²)）。改为攒到 2×上限再一次性削回上限：单条摊还 O(1)，
+    // 长度始终不超过 2×上限，仍保留最近 MAX_DIAG_EVENTS 条供诊断。
+    if (this.events.length >= MAX_DIAG_EVENTS * 2) {
       this.events.splice(0, this.events.length - MAX_DIAG_EVENTS);
     }
     this.options.onEvent?.(full);
