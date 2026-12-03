@@ -32,6 +32,11 @@ export interface RenderFrameContext {
   budgetLevel: number;
   /** 上一帧的 dt（ms）；0 = 未知（预热后首帧 / 非法值）。 */
   lastFrameDtMs: number;
+  /**
+   * 低刷屏（≈60Hz）判定：`RenderSession` 用平滑后的帧间隔得出，仅在 `budgetLevel === 0` 时
+   * 让水体/泛光跑满帧。**单帧瞬态**，和预测字段一样不进 `__vbspDebug` 镜像。
+   */
+  lowRefresh: boolean;
   /** 预热逃生舱：本帧只跑指定的一趟水面整场景 RT。运行期 undefined。 */
   waterForcePass?: 'refr' | 'mirror';
   /** 跨通道错峰令牌：本帧已执行过重型离屏渲染或大规模索引重建，后续可选通道顺延 1 帧。 */
@@ -63,6 +68,7 @@ export function createRenderFrameContext(): RenderFrameContext {
   return {
     budgetLevel: 0,
     lastFrameDtMs: 0,
+    lowRefresh: false,
     heavyPassUsed: false,
     predictiveActive: false,
     predSkipWaterRt: false,
@@ -112,11 +118,16 @@ export function outputGamma22Enabled(): boolean {
 }
 
 /**
- * 末梢镜像（**只写**）：把本帧的运行期字段并进 `globalThis.__vbspDebug`（Object.assign，
- * 不覆盖别人的字段），并继续写旧的 `__vbspBudgetLevel` / `__vbspLastFrameDtMs` /
- * `__vbspWaterForcePass`——`drop-recorder.ts` 与外部 CDP 脚本还在读，生产逻辑不再读回。
+ * 末梢镜像（**只写**）：把本帧的运行期字段并进 `globalThis.__vbspDebug`，并继续写旧的
+ * `__vbspBudgetLevel` / `__vbspLastFrameDtMs` / `__vbspWaterForcePass`——`drop-recorder.ts`
+ * 与外部 CDP 脚本还在读，生产逻辑不再读回。
  *
- * 只镜像「每帧真的会变」的三项；`waterInject` / `outputGamma22` 不是运行期总线（见文件头）。
+ * 零分配约定（本卡）：`__vbspDebug` 已存在时**原地更新**两个字段（复用同一对象），不再每帧
+ * `Object.assign` 出快照对象；只镜像「每帧真的会变」的两项，`lowRefresh` 等单帧瞬态字段
+ * 与预测字段一律不进镜像（`test-ts-shared.mjs` 有断言）。
+ *
+ * `__vbspWaterForcePass` 是预热专用键（运行期应为 undefined）：只在有值时写，无值且键存在时
+ * 清一次——稳态下不再每帧 `delete`，避免 V8 隐藏类去优化。
  */
 export function mirrorFrameContext(ctx: RenderFrameContext): void {
   const g = globalThis as {
@@ -127,12 +138,16 @@ export function mirrorFrameContext(ctx: RenderFrameContext): void {
   };
   g.__vbspBudgetLevel = ctx.budgetLevel;
   g.__vbspLastFrameDtMs = ctx.lastFrameDtMs;
-  if (ctx.waterForcePass) g.__vbspWaterForcePass = ctx.waterForcePass;
-  else delete g.__vbspWaterForcePass;
-  const snapshot: Record<string, unknown> = {
-    budgetLevel: ctx.budgetLevel,
-    lastFrameDtMs: ctx.lastFrameDtMs,
-  };
-  if (ctx.waterForcePass) snapshot.waterForcePass = ctx.waterForcePass;
-  g.__vbspDebug = Object.assign(g.__vbspDebug ?? {}, snapshot);
+  const debug = g.__vbspDebug;
+  if (debug && typeof debug === 'object') {
+    debug.budgetLevel = ctx.budgetLevel;
+    debug.lastFrameDtMs = ctx.lastFrameDtMs;
+  } else {
+    g.__vbspDebug = { budgetLevel: ctx.budgetLevel, lastFrameDtMs: ctx.lastFrameDtMs };
+  }
+  if (ctx.waterForcePass) {
+    g.__vbspWaterForcePass = ctx.waterForcePass;
+  } else if (g.__vbspWaterForcePass !== undefined) {
+    delete g.__vbspWaterForcePass;
+  }
 }

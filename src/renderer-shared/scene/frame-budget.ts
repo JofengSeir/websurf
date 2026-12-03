@@ -1,12 +1,12 @@
 /**
- * 帧预算状态机（P2-2c 从 `render-session.ts` 原样搬出，逻辑零改动）。
+ * 帧预算状态机（P2-2c 从 `render-session.ts` 原样搬出；本卡加低刷保护与零分配诊断行）。
  *
  * 为什么独立成类：这套判定有 17 个私有采样状态（帧间隔环、恢复窗口位环、粘滞/评估计时），
  * 混在 `RenderSession` 里既读不出「哪些是采样、哪些是决策」，也无法单独对拍。
  * 会话侧只保留 4 个接触点：`update()`、`reset()`、`softResetWindow()`、`lastStart`。
  *
  * 档位经 `RenderFrameContext.budgetLevel` 显式下传（T-P2-1），本类不读 globalThis 里的档位；
- * 诊断用的 `__vbspBudget` 仍由这里写（只写）。
+ * 诊断用的 `__vbspBudget` 仍由这里写（只写；预分配对象原地更新，不再每帧新建 12 字段对象）。
  */
 import type { RenderFrameContext } from './render-context.js';
 
@@ -31,6 +31,26 @@ const BUDGET_EVALUATE_INTERVAL = 10;
 /** 采样窗口帧数（最近 60 帧的 rAF 帧间隔）。 */
 const BUDGET_DT_WINDOW = 60;
 
+/** 升 L2 判据窗口（最近 30 帧的双槽数）与阈值。 */
+const BUDGET_L2_WINDOW = 30;
+const BUDGET_L2_UP_DOUBLES = 5;
+
+/** `globalThis.__vbspBudget` 诊断对象形状：预分配后原地更新，避免每帧对象分配。 */
+interface BudgetDiag {
+  level: number;
+  dt: number;
+  cpu: number;
+  doubles30: number;
+  doubles120: number;
+  doublePct: number;
+  stable: number;
+  hold: number;
+  cleanMs: number;
+  up: number;
+  down: number;
+  forced: boolean;
+}
+
 export class FrameBudgetController {
   /** 当前档位：0=不降级，1=bloom 光晕降频，2=再叠加水面镜面降频。 */
   level = 0;
@@ -43,6 +63,14 @@ export class FrameBudgetController {
   private readonly dt = new Float32Array(BUDGET_DT_WINDOW);
   private dtAt = 0;
   private dtCount = 0;
+  /** 最近 60 帧里的双槽/单槽帧数：采样时增量维护，诊断行不再每帧扫描 60 槽。 */
+  private doubleSlots60 = 0;
+  private singleSlots60 = 0;
+  /** 最近 30 帧「是否双槽」位环 + 增量双槽数（升 L2 判据用）。 */
+  private readonly dt30 = new Uint8Array(BUDGET_L2_WINDOW);
+  private dt30At = 0;
+  private dt30Count = 0;
+  private doubleSlots30 = 0;
   /** 距下一次评估还有多少帧。 */
   private evaluateIn = BUDGET_EVALUATE_FIRST_FRAMES;
   /** 升档后的最短保持帧数（期间不降档，避免「降级→恢复→再掉」的振荡）。 */
@@ -58,6 +86,21 @@ export class FrameBudgetController {
   private recoverMs = 0;
   /** 页面隐藏/切回后的首帧 dt 跨了整个不可见期，丢弃一次采样。 */
   private skipSampleOnce = false;
+  /** 预分配的 `__vbspBudget` 诊断对象：每帧原地回填，避免 12 字段对象分配。 */
+  private readonly diag: BudgetDiag = {
+    level: 0,
+    dt: 0,
+    cpu: 0,
+    doubles30: 0,
+    doubles120: 0,
+    doublePct: 0,
+    stable: 0,
+    hold: 0,
+    cleanMs: 0,
+    up: 0,
+    down: 0,
+    forced: false,
+  };
 
 /**
  * 帧预算状态机（task-33 方案 C1 的修订版）。**主信号是 rAF 帧间隔**，而不是渲染段 CPU：
@@ -70,6 +113,12 @@ export class FrameBudgetController {
  * 2) 页面隐藏期间与「切回后的第一帧」不采样（`document.hidden` / `skipSampleOnce`）；
  * 3) `loadScene()` 与 `prewarmPasses()` 入口调 `reset()` 硬重置（清窗口/稳定计数/
  *    粘滞/档位），否则新图第一帧拿到的评估窗口里混着旧图样本。
+ *
+ * 低刷保护（本卡）：60Hz 屏 dt 恒 ≈16.67ms，全部 > 双槽阈值，只按旧判据会被当成「持续掉槽」
+ * 而误升 L1/L2（水体/泛光被永久降频）。`update()` 的第 4 参 `lowRefresh`（或
+ * `frameCtx.lowRefresh`）为真且无 `__vbspBudgetForce` 时：立即回 L0（`down++`、清粘滞与
+ * 干净时长）且本帧不评估升档；同时 `L1→L2` 增加「窗口内出现过单槽帧」守卫，避免升档后
+ * 单槽证据滚出窗口还继续加码。
  *
  * 判定（2026-11-19 改敏感版，未变）：每 10 帧评估一次，最多 2 级；
  * - 升 L1：最近 30 帧里双槽帧（dt>4.8ms）≥2（≈6.7%）或最近 60 帧占比 ≥8%；
@@ -85,94 +134,71 @@ export class FrameBudgetController {
  *
  * 关闭开关：`globalThis.__vbspBudgetOn = false`；强制档位：`__vbspBudgetForce = 0|1|2`。
  */
-update(cpuMs: number, dtMs: number, frameCtx: RenderFrameContext): void {
+update(cpuMs: number, dtMs: number, frameCtx: RenderFrameContext, lowRefresh = false): void {
   this.lastCpuMs = cpuMs;
   const g = globalThis as {
     __vbspBudgetOn?: boolean;
     __vbspBudgetForce?: number;
     __vbspBudgetLevel?: number;
-    __vbspBudget?: {
-      level: number;
-      ms: number;
-      dt: number;
-      doublePct: number;
-      doubles30: number;
-      doubles60: number;
-      doubles120: number;
-      recoverMs: number;
-      stable: number;
-      up: number;
-      down: number;
-      hold: number;
-    };
-  };
-  const write = (): void => {
-    // 等级写进上下文（唯一生产读点来源）；旧的 `__vbspBudgetLevel` 由帧末
-    // `mirrorFrameContext` 统一镜像，这里不再各写一份。
-    frameCtx.budgetLevel = this.level;
-    g.__vbspBudget = {
-      level: this.level,
-      ms: +this.lastCpuMs.toFixed(3),
-      dt: +dtMs.toFixed(3),
-      doublePct: this.doublePct(),
-      doubles30: this.doubles(30),
-      doubles60: this.doubles(60),
-      doubles120: this.recoverDoubles,
-      recoverMs: Math.round(this.recoverMs),
-      stable: this.stableFrames,
-      up: this.up,
-      down: this.down,
-      hold: this.hold,
-    };
+    __vbspBudget?: BudgetDiag;
   };
   // ① 逃生舱/预热：不采样、不清窗口（窗口由 loadScene/prewarm 入口的硬重置负责）。
   if (g.__vbspBudgetOn === false) {
     this.level = 0;
-    write();
+    this.writeDiag(dtMs, frameCtx, g);
     return;
   }
   // ② 隐藏期间不采样，也不消费 skip 标记；切回后的首帧间隔跨了整个隐藏期，丢弃一次。
   if (typeof document !== 'undefined' && document.hidden) {
-    write();
+    this.writeDiag(dtMs, frameCtx, g);
     return;
   }
   if (this.skipSampleOnce) {
     this.skipSampleOnce = false;
-    write();
+    this.writeDiag(dtMs, frameCtx, g);
     return;
   }
-  // ③ 滚动窗口采样 rAF 帧间隔 + 恢复窗口。
-  if (dtMs > 0) {
-    this.dt[this.dtAt] = dtMs;
-    this.dtAt = (this.dtAt + 1) % this.dt.length;
-    this.dtCount = Math.min(this.dtCount + 1, this.dt.length);
-    this.stableFrames = dtMs > BUDGET_DOUBLE_SLOT_MS ? 0 : this.stableFrames + 1;
-    this.sampleRecoverWindow(dtMs);
+  // ③ 滚动窗口采样 rAF 帧间隔 + 恢复窗口（双槽/单槽计数与 30 帧位环增量维护）。
+  if (dtMs > 0) this.sampleDt(dtMs);
+  const forced = typeof g.__vbspBudgetForce === 'number';
+  // ④ 低刷屏（≈60Hz）：dt 恒 > 双槽阈值，双槽占比判据在低刷屏上无意义 —— 立即回 L0 且本帧
+  //    不评估升档，避免 60Hz 屏被误判成掉槽机而永久锁在 L1/L2（水体/泛光 10Hz）。
+  if ((lowRefresh || frameCtx.lowRefresh) && !forced) {
+    if (this.level > 0) {
+      this.level = 0;
+      this.down++;
+    }
+    this.hold = 0;
+    this.recoverMs = 0;
+    this.writeDiag(dtMs, frameCtx, g);
+    return;
   }
-  if (typeof g.__vbspBudgetForce === 'number') {
-    this.level = Math.max(0, Math.min(2, Math.floor(g.__vbspBudgetForce)));
-    write();
+  if (forced) {
+    this.level = Math.max(0, Math.min(2, Math.floor(g.__vbspBudgetForce as number)));
+    this.writeDiag(dtMs, frameCtx, g);
     return;
   }
   // 每 `BUDGET_EVALUATE_INTERVAL` 帧评估一次；窗口未填满前不动作。
   this.evaluateIn--;
   if (this.hold > 0) this.hold--;
   if (this.evaluateIn > 0 || this.dtCount < BUDGET_EVALUATE_FIRST_FRAMES) {
-    write();
+    this.writeDiag(dtMs, frameCtx, g);
     return;
   }
   this.evaluateIn = BUDGET_EVALUATE_INTERVAL;
-  const doubles30 = this.doubles(30);
-  const doubles60 = this.doubles(60);
+  const doubles30 = this.doubleSlots30;
+  const doubles60 = this.doubleSlots60;
   const ratio60 = doubles60 / Math.max(1, this.dtCount);
   if (this.level === 0) {
-    if ((doubles30 >= 2 || ratio60 >= 0.08) && this.hasSingleSlot(60)) {
+    if ((doubles30 >= 2 || ratio60 >= 0.08) && this.hasSingleSlot()) {
       this.level = 1;
       this.up++;
       this.hold = 180;
     }
   } else if (this.level === 1) {
-    if (doubles30 >= 5 || ratio60 >= 0.15) {
+    // L1→L2 增加单槽守卫（本卡）：升 L1 时窗口里有单槽证据，但 30 帧后它可能滚出窗口；
+    // 此时再按双槽数升 L2 会把「高刷屏偶发长帧」当成慢机，故要求当前窗口仍有单槽帧。
+    if ((doubles30 >= BUDGET_L2_UP_DOUBLES || ratio60 >= 0.15) && this.hasSingleSlot()) {
       this.level = 2;
       this.up++;
       this.hold = 180;
@@ -186,7 +212,54 @@ update(cpuMs: number, dtMs: number, frameCtx: RenderFrameContext): void {
     this.down++;
     this.recoverMs = 0;
   }
-  write();
+  this.writeDiag(dtMs, frameCtx, g);
+}
+
+/** 采样一帧帧间隔：60 帧原始 dt 环 + 双槽/单槽增量计数 + 30 帧双槽位环 + 恢复窗口。 */
+private sampleDt(dtMs: number): void {
+  const isDouble = dtMs > BUDGET_DOUBLE_SLOT_MS;
+  if (this.dtCount >= BUDGET_DT_WINDOW) {
+    const old = this.dt[this.dtAt];
+    if (old > BUDGET_DOUBLE_SLOT_MS) this.doubleSlots60--;
+    else if (old < BUDGET_SINGLE_SLOT_MS) this.singleSlots60--;
+  }
+  this.dt[this.dtAt] = dtMs;
+  this.dtAt = (this.dtAt + 1) % BUDGET_DT_WINDOW;
+  if (this.dtCount < BUDGET_DT_WINDOW) this.dtCount++;
+  if (isDouble) this.doubleSlots60++;
+  else if (dtMs < BUDGET_SINGLE_SLOT_MS) this.singleSlots60++;
+  if (this.dt30Count >= BUDGET_L2_WINDOW) this.doubleSlots30 -= this.dt30[this.dt30At];
+  this.dt30[this.dt30At] = isDouble ? 1 : 0;
+  this.dt30At = (this.dt30At + 1) % BUDGET_L2_WINDOW;
+  if (this.dt30Count < BUDGET_L2_WINDOW) this.dt30Count++;
+  if (isDouble) this.doubleSlots30++;
+  this.stableFrames = isDouble ? 0 : this.stableFrames + 1;
+  this.sampleRecoverWindow(dtMs);
+}
+
+/** 回填帧上下文档位 + 原地更新 `__vbspBudget` 诊断对象（预分配，零分配；不读回任何全局键）。 */
+private writeDiag(
+  dtMs: number,
+  frameCtx: RenderFrameContext,
+  g: { __vbspBudgetForce?: number; __vbspBudget?: BudgetDiag },
+): void {
+  // 等级写进上下文（唯一生产读点来源）；旧的 `__vbspBudgetLevel` 由帧末
+  // `mirrorFrameContext` 统一镜像，这里不再各写一份。
+  frameCtx.budgetLevel = this.level;
+  const d = this.diag;
+  d.level = this.level;
+  d.dt = +dtMs.toFixed(3);
+  d.cpu = +this.lastCpuMs.toFixed(3);
+  d.doubles30 = this.doubleSlots30;
+  d.doubles120 = this.recoverDoubles;
+  d.doublePct = this.doublePct();
+  d.stable = this.stableFrames;
+  d.hold = this.hold;
+  d.cleanMs = Math.round(this.recoverMs);
+  d.up = this.up;
+  d.down = this.down;
+  d.forced = typeof g.__vbspBudgetForce === 'number';
+  g.__vbspBudget = d;
 }
 
 /**
@@ -224,6 +297,12 @@ private clearSamples(): void {
   this.dt.fill(0);
   this.dtAt = 0;
   this.dtCount = 0;
+  this.doubleSlots60 = 0;
+  this.singleSlots60 = 0;
+  this.dt30.fill(0);
+  this.dt30At = 0;
+  this.dt30Count = 0;
+  this.doubleSlots30 = 0;
   this.stableFrames = 0;
   this.recoverRing.fill(0);
   this.recoverAt = 0;
@@ -252,32 +331,15 @@ softResetWindow(): void {
   this.skipSampleOnce = true;
 }
 
-/** 最近 `n` 帧样本里的双槽帧（dt>BUDGET_DOUBLE_SLOT_MS）个数（按时间顺序取最后 n 个）。 */
-private doubles(n: number): number {
-  const len = this.dt.length;
-  const count = Math.min(this.dtCount, n);
-  const start = (this.dtAt - count + len * 2) % len;
-  let dbl = 0;
-  for (let i = 0; i < count; i++) if (this.dt[(start + i) % len] > BUDGET_DOUBLE_SLOT_MS) dbl++;
-  return dbl;
-}
-
-/** 最近 `n` 帧里是否出现过单槽帧（dt<BUDGET_SINGLE_SLOT_MS）——证明这台机器的 320Hz 档确实可达。 */
-private hasSingleSlot(n: number): boolean {
-  const len = this.dt.length;
-  const count = Math.min(this.dtCount, n);
-  const start = (this.dtAt - count + len * 2) % len;
-  for (let i = 0; i < count; i++) if (this.dt[(start + i) % len] < BUDGET_SINGLE_SLOT_MS) return true;
-  return false;
+/** 最近 60 帧里是否出现过单槽帧（dt<BUDGET_SINGLE_SLOT_MS）——证明这台机器的 320Hz 档确实可达。 */
+private hasSingleSlot(): boolean {
+  return this.singleSlots60 > 0;
 }
 
 /** 滚动窗口里「双槽帧」占比（dt>BUDGET_DOUBLE_SLOT_MS）；窗口未填满按已有样本算。 */
 private doublePct(): number {
   const n = this.dtCount;
   if (n === 0) return 0;
-  let dbl = 0;
-  for (let i = 0; i < n; i++) if (this.dt[i] > BUDGET_DOUBLE_SLOT_MS) dbl++;
-  return +(dbl / n).toFixed(3);
+  return +(this.doubleSlots60 / n).toFixed(3);
 }
 }
-
