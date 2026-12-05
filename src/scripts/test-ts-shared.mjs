@@ -3722,22 +3722,32 @@ test('frame-pacer: 320Hz 旁路、60Hz worker latent 安全延时与峰值回退
   }
   assert.equal(hiSubmits, 12);
 
-  // 2) 60Hz worker：进入 latent 并按 peakFrameMs 计算安全延时；峰值飙升时立刻退回 0ms 直发
+  // 2) 60Hz worker：默认 mode='off' 稳锁帧率；显式开启 __vbspLowLatencyMode='latent' 时按 peakFrameMs 计算安全延时并在峰值飙升时退回 0ms
   const loWorker = new FramePacer({ renderMode: 'worker', supportsLatent: true });
   for (let i = 0; i < 12; i++) loWorker.beginRaf(i * 16.67, i * 16.67, 1 / 66);
-  const info60 = loWorker.beginRaf(12 * 16.67, 12 * 16.67, 1 / 66);
-  assert.equal(info60.isLowRefresh, true);
-  assert.equal(info60.mode, 'latent');
-  loWorker.dispatch({ canRun: () => true, submitMain: () => true });
-  const snap1 = loWorker.snapshot();
-  assert.ok(snap1.lastLatentDelayMs >= 2 && snap1.lastLatentDelayMs <= 6);
-  loWorker.cancelPending();
+  const info60Default = loWorker.beginRaf(12 * 16.67, 12 * 16.67, 1 / 66);
+  assert.equal(info60Default.isLowRefresh, true);
+  assert.equal(info60Default.mode, 'off');
 
-  loWorker.recordFrameCost(10);
-  let immediateCalls = 0;
-  loWorker.dispatch({ canRun: () => true, submitMain: () => { immediateCalls++; return true; } });
-  assert.equal(loWorker.snapshot().lastLatentDelayMs, 0);
-  assert.equal(immediateCalls, 1);
+  const savedLowLatencyMode = globalThis.__vbspLowLatencyMode;
+  try {
+    globalThis.__vbspLowLatencyMode = 'latent';
+    const info60 = loWorker.beginRaf(13 * 16.67, 13 * 16.67, 1 / 66);
+    assert.equal(info60.mode, 'latent');
+    loWorker.dispatch({ canRun: () => true, submitMain: () => true });
+    const snap1 = loWorker.snapshot();
+    assert.ok(snap1.lastLatentDelayMs >= 2 && snap1.lastLatentDelayMs <= 6);
+    loWorker.cancelPending();
+
+    loWorker.recordFrameCost(10);
+    let immediateCalls = 0;
+    loWorker.dispatch({ canRun: () => true, submitMain: () => { immediateCalls++; return true; } });
+    assert.equal(loWorker.snapshot().lastLatentDelayMs, 0);
+    assert.equal(immediateCalls, 1);
+  } finally {
+    if (savedLowLatencyMode === undefined) delete globalThis.__vbspLowLatencyMode;
+    else globalThis.__vbspLowLatencyMode = savedLowLatencyMode;
+  }
 
   // 3) 60Hz main：supportsLatent=false 时 mode='off'，snapshot 统计准确
   const loMain = new FramePacer({ renderMode: 'main', supportsLatent: false });

@@ -185,10 +185,15 @@ async function main(): Promise<void> {
   startInputLoop();
 }
 
-/** 渲染归属解析：支持 OffscreenCanvas + SAB 的非单文件环境下自动启用独立渲染 Worker，否则回退主线程。 */
+/**
+ * 渲染归属解析：三端统一默认走主线程直通渲染（`HTMLCanvasElement` + `desynchronized: true` +
+ * `alpha: false`）。Edge/Chromium 下 `OffscreenCanvas` 会静默拒绝 `desynchronized: true`
+ * （导致 60Hz 屏上 Viz/DWM 多排 2–3 帧延迟），故仅在显式设 `globalThis.__vbspRenderWorkerOn = true`
+ * 且环境支持 OffscreenCanvas + SAB 的非单文件环境下才启用 Render Worker。
+ */
 function resolveRenderMode(): 'main' | 'worker' {
-  const g = globalThis as { __vbspRenderWorkerOff?: boolean };
-  if (g.__vbspRenderWorkerOff === true) return 'main';
+  const g = globalThis as { __vbspRenderWorkerOn?: boolean };
+  if (g.__vbspRenderWorkerOn !== true) return 'main';
   const isolated = (globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true;
   const capable =
     isolated &&

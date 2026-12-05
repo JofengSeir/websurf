@@ -25,7 +25,7 @@
 
 | 位置 | 内容 |
 |---|---|
-| `apps/debug`、`apps/game`、`apps/viewer` | 三端工程；各自独立 npm，Rust 侧是仓库根**唯一** Cargo workspace 的成员（`apps/<app>/crates/wasm` 薄导出壳），共用根 `Cargo.toml` / `Cargo.lock` / `target/`（D-133 收口）。物理与渲染：`apps/game` 为主线程单权威物理 + 自动 `OffscreenCanvas` Render Worker（`apps/game/src/worker/main.ts` 仅作短生命周期 BSP Loader Worker，已移除旧 `?authority=worker` 双线与手动 `?render=` 参数），`apps/debug` 同样主线程单权威物理 + 短生命周期 BSP Loader Worker（D-132 收尾） |
+| `apps/debug`、`apps/game`、`apps/viewer` | 三端工程；各自独立 npm，Rust 侧是仓库根**唯一** Cargo workspace 的成员（`apps/<app>/crates/wasm` 薄导出壳），共用根 `Cargo.toml` / `Cargo.lock` / `target/`（D-133 收口）。物理与渲染：三端统一主线程单权威物理 + 主线程直通低延迟渲染（`RenderSession` + `FramePacer`，`apps/game` 原 `OffscreenCanvas` Render Worker 保留为 `__vbspRenderWorkerOn` 可选路径；`apps/<app>/src/worker/main.ts` 仅作短生命周期 BSP Loader Worker） |
 | `src/phys` | 共享物理内核（Rust，`websurf-phys`） |
 | `src/wasm-core` | BSP / 模型 / 材质 / GLB 导出的共享核心（Rust，`websurf-wasm-core`） |
 | `src/wasm-bindings` | 三端共享的 `#[wasm_bindgen]` 绑定与 feature 分层（Rust，`websurf-wasm-bindings`） |

@@ -210,7 +210,7 @@ export class FramePacer {
     if (ov === 'off') return 'off';
     if (ov === 'subframe') return 'subframe';
     if (ov === 'latent') return this.supportsLatent ? 'latent' : 'off';
-    return this.supportsLatent ? 'latent' : 'off';
+    return 'off';
   }
 }
 
