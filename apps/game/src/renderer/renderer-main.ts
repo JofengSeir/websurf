@@ -42,6 +42,7 @@ import { RenderSession } from '../../../../src/renderer-shared/scene/render-sess
 import { collectLaserBeams } from '../../../../src/renderer-shared/scene/lasers.js';
 import { readRenderPrefs, type RenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { optimizeFlags, setOptimizeFlags as setSharedOptimizeFlags, type OptimizeFlags } from '../../../../src/renderer-shared/config/optimize-flags.js';
+import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
 import {
   createRenderSabViews,
   isRenderWorkerBusy,
@@ -56,7 +57,6 @@ import {
   resetRenderFrameSync,
   writeRenderPose,
   type RenderEntityCmd,
-  type RenderGlAttrs,
   type RenderPrefsCmd,
   type RenderSabViews,
   type RenderTelemetryScratch,
@@ -163,20 +163,8 @@ export class RendererMain {
   private cameraPrev: CameraState | null = null;
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
   private cameraCur: CameraState | null = null;
-  private readonly rafDtRing = new Float64Array(240);
-  private rafDtWriteIdx = 0;
-  private rafDtCount = 0;
-  private lastRafNow = 0;
-  private lastOvershootMs = 0;
   private workerBusySkipped = 0;
-  private glAttrs: RenderGlAttrs | null = null;
-  private rafEmaMs = 0;
-  private rafEmaSamples = 0;
-  private subFrameTimers: Array<ReturnType<typeof setTimeout>> = [];
-  private subFramesSubmitted = 0;
-  private activeLowLatencyMode: 'subframe' | 'latent' | 'off' = 'off';
-  private peakWorkerFrameMs = 2.5;
-  private lastLatentDelayMs = 0;
+  private readonly pacer: FramePacer;
   /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
   private cameraCurAtMs = 0;
   /**
@@ -270,6 +258,7 @@ export class RendererMain {
     renderMode: 'main' | 'worker' = 'main',
   ) {
     this.renderMode = renderMode;
+    this.pacer = new FramePacer({ renderMode, supportsLatent: renderMode === 'worker' });
 
     // 主线程物理/呈现同意循环：序列与 debug 共用一份（`src/ts-shared/app/player-presentation.ts`）。
     this.presentation = createPlayerPresentation({
@@ -476,7 +465,7 @@ export class RendererMain {
         const msg = e.data;
         if (!msg || typeof msg !== 'object') return;
         if (msg.type === 'ready') {
-          if (msg.glAttrs) this.glAttrs = msg.glAttrs;
+          if (msg.glAttrs) this.pacer.setGlAttrs(msg.glAttrs);
         } else if (msg.type === 'scene-loaded') {
           const g = globalThis as {
             __vbspLoadTimings?: Record<string, number>;
@@ -522,7 +511,7 @@ export class RendererMain {
       this.camera = new THREE.PerspectiveCamera(readRenderPrefs().camera.fov, width / Math.max(height, 1), 7, 100000);
       this.camera.position.set(0, 100, 0);
       (globalThis as { __vbspWorkerStats?: () => Promise<unknown> }).__vbspWorkerStats = () => this.getWorkerStats();
-      (globalThis as { __vbspPacing?: () => unknown }).__vbspPacing = () => this.getPacingSnapshot();
+      installPacingDiag(this.pacer, () => ({ workerBusySkipped: this.workerBusySkipped }));
       (globalThis as { __vbspRenderProbe?: { snapshot: () => unknown } }).__vbspRenderProbe = {
         snapshot: () => {
           if (this.renderSabViews) readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
@@ -557,30 +546,8 @@ export class RendererMain {
     this.scene = this.session.scene;
     this.camera = this.session.camera;
     this.camera.position.set(0, 100, 0); // 初始位姿；之后每帧由 tick 从物理状态覆盖
-    this.glAttrs = this.session.getContextAttributes();
-    (globalThis as { __vbspPacing?: () => unknown }).__vbspPacing = () => this.getPacingSnapshot();
-  }
-
-  private getPacingSnapshot(): unknown {
-    const arr: number[] = [];
-    const start = (this.rafDtWriteIdx - this.rafDtCount + this.rafDtRing.length) % this.rafDtRing.length;
-    for (let i = 0; i < this.rafDtCount; i++) arr.push(this.rafDtRing[(start + i) % this.rafDtRing.length]);
-    arr.sort((a, b) => a - b);
-    const pct = (p: number) => (arr.length ? +arr[Math.min(arr.length - 1, Math.floor(arr.length * p))].toFixed(2) : 0);
-    return {
-      renderMode: this.renderMode,
-      glAttrs: this.glAttrs,
-      lowRefreshDisplay: this.rafEmaSamples >= 8 && this.rafEmaMs > 10.5,
-      lowLatencyMode: this.activeLowLatencyMode,
-      subFramesSubmitted: this.subFramesSubmitted,
-      peakWorkerFrameMs: +this.peakWorkerFrameMs.toFixed(2),
-      lastLatentDelayMs: this.lastLatentDelayMs,
-      rafCount: this.rafDtCount,
-      rafDt: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), max: pct(1) },
-      lastOvershootMs: +this.lastOvershootMs.toFixed(2),
-      workerBusySkipped: this.workerBusySkipped,
-      gpuQueue: (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue ?? null,
-    };
+    this.pacer.setGlAttrs(this.session.getContextAttributes());
+    installPacingDiag(this.pacer, () => ({ workerBusySkipped: this.workerBusySkipped }));
   }
 
   /**
@@ -754,7 +721,7 @@ export class RendererMain {
   /** 停止 rAF 循环并注销句柄（在途回调由 `tick` 开头的 `running` 判定自行退出）；模拟时钟一并停止。 */
   stop(): void {
     this.running = false;
-    this.clearSubFrameTimers();
+    this.pacer.resetTiming();
     this.syncPoseToSab();
     this.simClock?.stop();
     if (this.rafId !== 0) {
@@ -767,7 +734,7 @@ export class RendererMain {
    *  物理、丢弃待喂输入、复位注入统计开关与呈现循环时基。
    *  不销毁 renderer/scene/camera 本身——换图后由 `loadScene` 继续复用。 */
   disposeScene(): void {
-    this.clearSubFrameTimers();
+    this.pacer.cancelPending();
     // 实体副作用宿主（含实体系统）先释放：持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
@@ -1240,20 +1207,6 @@ export class RendererMain {
     if (this.renderMode !== 'worker') this.syncPoseToSab();
   }
 
-  private clearSubFrameTimers(): void {
-    for (let i = 0; i < this.subFrameTimers.length; i++) {
-      clearTimeout(this.subFrameTimers[i]);
-    }
-    this.subFrameTimers.length = 0;
-  }
-
-  private resolveLowLatencyMode(isLowRefresh: boolean): 'subframe' | 'latent' | 'off' {
-    if (!isLowRefresh) return 'off';
-    const ov = (globalThis as { __vbspLowLatencyMode?: unknown }).__vbspLowLatencyMode;
-    if (ov === 'off' || ov === 'latent' || ov === 'subframe') return ov;
-    return 'latent';
-  }
-
   private dispatchWorkerRender(flags: number, countBusySkip: boolean): boolean {
     if (!this.renderWorker || !this.renderSabViews || this.renderHidden || !this.camera) return false;
     if (isRenderWorkerBusy(this.renderSabViews)) {
@@ -1281,35 +1234,18 @@ export class RendererMain {
    */
   private tick(now: number): void {
     if (!this.running) return;
-    this.clearSubFrameTimers();
     this.rafId = requestAnimationFrame(this.boundTick);
-    if (this.lastRafNow > 0) {
-      const dt = now - this.lastRafNow;
-      if (dt > 0 && dt < 500) {
-        this.rafDtRing[this.rafDtWriteIdx] = dt;
-        this.rafDtWriteIdx = (this.rafDtWriteIdx + 1) % this.rafDtRing.length;
-        if (this.rafDtCount < this.rafDtRing.length) this.rafDtCount++;
-        this.rafEmaMs = this.rafEmaSamples === 0 ? dt : this.rafEmaMs * 0.9 + dt * 0.1;
-        this.rafEmaSamples++;
-      }
-    }
-    this.lastRafNow = now;
-    const isLowRefresh = this.rafEmaSamples >= 8 && this.rafEmaMs > 10.5;
-    const llMode = this.resolveLowLatencyMode(isLowRefresh);
-    this.activeLowLatencyMode = llMode;
     this.onBeforeRender?.(now);
     if (this.renderMode === 'main' && (!this.renderer || !this.scene || !this.camera)) return;
 
     const frameNow = performance.now();
-    const diffMs = frameNow - now;
     const stepSec = 1 / this.physicsTickHz();
-    const overshootSec = diffMs > 0 && diffMs < 50 ? Math.min(diffMs / 1000, stepSec * 1.5) : 0;
-    this.lastOvershootMs = overshootSec * 1000;
+    const pacing = this.pacer.beginRaf(now, frameNow, stepSec);
 
     if (this.simClock?.running) {
       this.simClock.pump(frameNow);
       this.stepVisual(frameNow);
-      if (overshootSec > 0) this.updateCamera(frameNow, overshootSec);
+      if (pacing.overshootSec > 0) this.updateCamera(frameNow, pacing.overshootSec);
     } else {
       this.stepVisual(frameNow);
       if (this.presentation?.update(now)) this.updateCamera(performance.now());
@@ -1317,74 +1253,33 @@ export class RendererMain {
 
     if (this.renderMode === 'worker') {
       if (this.renderWorker && this.renderSabViews && !this.renderHidden && this.camera) {
+        if (readRenderTelemetry(this.renderSabViews, this.telemetryScratch)) {
+          this.pacer.recordFrameCost(this.telemetryScratch.lastFrameMs);
+        }
         let flags = 0;
         if (this.predReady) flags |= RENDER_FLAG_PRED_READY;
         if (this.running) flags |= RENDER_FLAG_RUNNING;
         if (this.renderHidden) flags |= RENDER_FLAG_HIDDEN;
-        if (isLowRefresh) flags |= RENDER_FLAG_LOW_REFRESH;
-        if (llMode === 'latent' && this.predReady) {
-          readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
-          const rawMs = this.telemetryScratch.lastFrameMs;
-          if (rawMs > 0) {
-            const clamped = Math.max(1, Math.min(12, rawMs));
-            this.peakWorkerFrameMs =
-              clamped > this.peakWorkerFrameMs
-                ? clamped
-                : this.peakWorkerFrameMs * 0.96 + clamped * 0.04;
-          }
-          const delayMs = Math.floor(Math.max(0, Math.min(6, this.rafEmaMs - this.peakWorkerFrameMs - 7.0)));
-          this.lastLatentDelayMs = delayMs;
-          if (delayMs >= 2) {
-            this.subFrameTimers.push(
-              setTimeout(() => {
-                if (!this.running || this.renderHidden || !this.predReady) return;
-                const fNow = performance.now();
-                if (this.simClock?.running) this.simClock.pump(fNow);
-                this.stepVisual(fNow);
-                this.updateCamera(fNow, 0);
-                this.dispatchWorkerRender(flags, true);
-              }, delayMs),
-            );
-          } else {
-            this.dispatchWorkerRender(flags, true);
-          }
-        } else {
-          this.dispatchWorkerRender(flags, true);
-          if (llMode === 'subframe' && this.predReady) {
-            readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
-            const rawMs = this.telemetryScratch.lastFrameMs;
-            if (rawMs > 0) {
-              const clamped = Math.max(1, Math.min(12, rawMs));
-              this.peakWorkerFrameMs =
-                clamped > this.peakWorkerFrameMs
-                  ? clamped
-                  : this.peakWorkerFrameMs * 0.96 + clamped * 0.04;
-            }
-            const offset = Math.round(this.rafEmaMs * 0.45);
-            if (this.peakWorkerFrameMs < 4.5 && offset >= 4 && offset <= this.rafEmaMs - 7.0) {
-              const subFlags = flags | RENDER_FLAG_SUBFRAME;
-              this.subFrameTimers.push(
-                setTimeout(() => {
-                  if (!this.running || this.renderHidden || !this.predReady || !this.renderSabViews) return;
-                  readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
-                  if (this.telemetryScratch.lastFrameMs >= 5.5) return;
-                  const fNow = performance.now();
-                  if (this.simClock?.running) this.simClock.pump(fNow);
-                  this.stepVisual(fNow);
-                  this.updateCamera(fNow, 0);
-                  if (this.dispatchWorkerRender(subFlags, false)) this.subFramesSubmitted++;
-                }, offset),
-              );
-            }
-          }
-        }
+        if (pacing.isLowRefresh) flags |= RENDER_FLAG_LOW_REFRESH;
+        this.pacer.dispatch({
+          canRun: () => this.running && !this.renderHidden && this.predReady,
+          preparePose: (fNow) => {
+            if (this.simClock?.running) this.simClock.pump(fNow);
+            this.stepVisual(fNow);
+            this.updateCamera(fNow, 0);
+          },
+          submitMain: () => this.dispatchWorkerRender(flags, true),
+          submitSubframe: () => this.dispatchWorkerRender(flags | RENDER_FLAG_SUBFRAME, false),
+        });
       }
       return;
     }
 
     // 2+3. 共享会话：可见性判定 → 近平面贴墙（隔帧）→ 天空/主世界绘制。
     // 近平面只在物理就绪后探测（物理未就绪时相机停在初始位姿，探测没有意义）。
-    this.session?.frame({ updateNearPlane: this.predReady, lowRefresh: isLowRefresh });
+    const tRender = performance.now();
+    this.session?.frame({ updateNearPlane: this.predReady, lowRefresh: pacing.isLowRefresh });
+    this.pacer.recordFrameCost(performance.now() - tRender);
 
     // 3b. 首帧之后跑一次注入生效性统计（此刻材质已编译、onBeforeCompile 的回填已到位）
     if (this.pendingInjectReport && !this.injectReported && this.scene) {

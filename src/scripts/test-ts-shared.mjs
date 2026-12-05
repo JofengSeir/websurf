@@ -3706,6 +3706,47 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
   assert.equal(tel.farPlane, 300000);
 });
 
+test('frame-pacer: 320Hz 旁路、60Hz worker latent 安全延时与峰值回退', async () => {
+  const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer');
+  // 1) 320Hz 高刷：永远返回 mode='off'，立即提交
+  const hi = new FramePacer({ renderMode: 'worker', supportsLatent: true });
+  let hiSubmits = 0;
+  for (let i = 0; i < 12; i++) {
+    const t = i * 3.125;
+    const info = hi.beginRaf(t, t + 0.2, 1 / 66);
+    if (i >= 10) {
+      assert.equal(info.isLowRefresh, false);
+      assert.equal(info.mode, 'off');
+    }
+    hi.dispatch({ canRun: () => true, submitMain: () => { hiSubmits++; return true; } });
+  }
+  assert.equal(hiSubmits, 12);
+
+  // 2) 60Hz worker：进入 latent 并按 peakFrameMs 计算安全延时；峰值飙升时立刻退回 0ms 直发
+  const loWorker = new FramePacer({ renderMode: 'worker', supportsLatent: true });
+  for (let i = 0; i < 12; i++) loWorker.beginRaf(i * 16.67, i * 16.67, 1 / 66);
+  const info60 = loWorker.beginRaf(12 * 16.67, 12 * 16.67, 1 / 66);
+  assert.equal(info60.isLowRefresh, true);
+  assert.equal(info60.mode, 'latent');
+  loWorker.dispatch({ canRun: () => true, submitMain: () => true });
+  const snap1 = loWorker.snapshot();
+  assert.ok(snap1.lastLatentDelayMs >= 2 && snap1.lastLatentDelayMs <= 6);
+  loWorker.cancelPending();
+
+  loWorker.recordFrameCost(10);
+  let immediateCalls = 0;
+  loWorker.dispatch({ canRun: () => true, submitMain: () => { immediateCalls++; return true; } });
+  assert.equal(loWorker.snapshot().lastLatentDelayMs, 0);
+  assert.equal(immediateCalls, 1);
+
+  // 3) 60Hz main：supportsLatent=false 时 mode='off'，snapshot 统计准确
+  const loMain = new FramePacer({ renderMode: 'main', supportsLatent: false });
+  for (let i = 0; i < 12; i++) loMain.beginRaf(i * 16.67, i * 16.67);
+  assert.equal(loMain.isLowRefresh, true);
+  assert.equal(loMain.snapshot().lowLatencyMode, 'off');
+  assert.ok(Math.abs(loMain.snapshot().rafDt.p50 - 16.67) < 0.05);
+});
+
 // ── 输入层 / 窗口关闭 / DPR：纯逻辑边界 ─────────────────────────────────────────
 
 // 输入层：Pointer Lock 首事件丢弃、CLAMP 削平、灵敏度二次钳制、raw/mousemove 锁存。

@@ -17,6 +17,7 @@ import {
   RenderSession,
   type RenderSceneResult,
 } from '../../../../src/renderer-shared/scene/render-session.js';
+import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
 import { readRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { mosaic_decode } from './bsp.js';
@@ -35,6 +36,7 @@ export interface ViewerMapSky {
 export class ViewerScene {
   /** 三端唯一的渲染会话：renderer/scene/camera/装配/可见性/天空/画质都在里面。 */
   private readonly session: RenderSession;
+  private readonly pacer = new FramePacer({ renderMode: 'main', supportsLatent: false });
 
   constructor(canvas: HTMLCanvasElement) {
     this.session = new RenderSession({
@@ -49,6 +51,8 @@ export class ViewerScene {
     });
     (globalThis as unknown as { __vbspTextureQuality?: (q: 'original' | 'mini') => Promise<void> }).__vbspTextureQuality =
       (q) => this.applyTextureQuality(q);
+    this.pacer.setGlAttrs(this.session.getContextAttributes());
+    installPacingDiag(this.pacer);
     // 诊断：水面反射/材质定位需要遍历真实场景（只读；不参与渲染逻辑）
     (globalThis as unknown as { __vbspViewerScene?: THREE.Scene }).__vbspViewerScene = this.session.scene;
     (globalThis as unknown as { __vbspViewerCamera?: THREE.PerspectiveCamera }).__vbspViewerCamera =
@@ -113,8 +117,12 @@ export class ViewerScene {
   }
 
   /** 每帧绘制：可见性 → 近平面 → 天空/主世界（共享会话唯一实现）。 */
-  render(): void {
-    this.session.frame();
+  render(rafNowMs?: number): void {
+    const frameNow = performance.now();
+    const pacing = this.pacer.beginRaf(rafNowMs ?? frameNow, frameNow);
+    const tRender = performance.now();
+    this.session.frame({ lowRefresh: pacing.isLowRefresh });
+    this.pacer.recordFrameCost(performance.now() - tRender);
   }
 
   add(obj: THREE.Object3D): void {

@@ -53,6 +53,7 @@ import {
   COMPUTE_CAP_MIN,
 } from '../../../../src/ts-shared/app/compute-cap.js';
 import { CameraController } from './camera-controller.js';
+import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
 import { ColliderDebug } from './collider-debug.js';
 import { installDropRecorder, dropRecorderTick } from './drop-recorder.js';
 import type { PhyBevelPiece } from './collider-debug.js';
@@ -273,17 +274,7 @@ export class RendererMain {
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
   private prev2PhysState: CameraState | null = null;
   private prevPhysState: CameraState | null = null;
-  private readonly rafDtRing = new Float64Array(240);
-  private rafDtWriteIdx = 0;
-  private rafDtCount = 0;
-  private lastRafNow = 0;
-  private lastOvershootMs = 0;
-  private rafEmaMs = 0;
-  private rafEmaSamples = 0;
-  private lastRenderMs = 0;
-  private subFrameTimers: Array<ReturnType<typeof setTimeout>> = [];
-  private subFramesSubmitted = 0;
-  private activeLowLatencyMode: 'subframe' | 'latent' | 'off' = 'off';
+  private readonly pacer = new FramePacer({ renderMode: 'main', supportsLatent: false });
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
   private currPhysState: CameraState | null = null;
   /** `currPhysState` 对应的墙钟毫秒（插值分母/停摆判断使用）。 */
@@ -927,24 +918,8 @@ export class RendererMain {
       this.otherTriggerDebugVisible,
     );
     this.planeInfoEnabled = config.debug.showPlaneInfo;
-    (globalThis as { __vbspPacing?: () => unknown }).__vbspPacing = () => {
-      const arr: number[] = [];
-      const start = (this.rafDtWriteIdx - this.rafDtCount + this.rafDtRing.length) % this.rafDtRing.length;
-      for (let i = 0; i < this.rafDtCount; i++) arr.push(this.rafDtRing[(start + i) % this.rafDtRing.length]);
-      arr.sort((a, b) => a - b);
-      const pct = (p: number) => (arr.length ? +arr[Math.min(arr.length - 1, Math.floor(arr.length * p))].toFixed(2) : 0);
-      return {
-        renderMode: 'main',
-        glAttrs: this.session?.getContextAttributes() ?? null,
-        lowRefreshDisplay: this.rafEmaSamples >= 8 && this.rafEmaMs > 10.5,
-        lowLatencyMode: this.activeLowLatencyMode,
-        subFramesSubmitted: this.subFramesSubmitted,
-        rafCount: this.rafDtCount,
-        rafDt: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), max: pct(1) },
-        lastOvershootMs: +this.lastOvershootMs.toFixed(2),
-        gpuQueue: (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue ?? null,
-      };
-    };
+    this.pacer.setGlAttrs(this.session.getContextAttributes());
+    installPacingDiag(this.pacer);
 
     this.needsRender = true;
   }
@@ -957,7 +932,7 @@ export class RendererMain {
    * three.js 的渲染列表缓存，再清空本地引用、子管理器状态与本地物理状态。
    */
   disposeScene(): void {
-    this.clearSubFrameTimers();
+    this.pacer.cancelPending();
     // 实体副作用宿主（含实体系统）先释放：它持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
@@ -1199,7 +1174,7 @@ export class RendererMain {
   /** 停止渲染循环并取消已登记的 rAF。 */
   stop(): void {
     this.running = false;
-    this.clearSubFrameTimers();
+    this.pacer.resetTiming();
     this.simClock?.stop();
     if (this.rafId !== 0) {
       cancelAnimationFrame(this.rafId);
@@ -1208,20 +1183,6 @@ export class RendererMain {
   }
 
   // ── 渲染循环 ───────────────────────────────────────────────
-
-  private clearSubFrameTimers(): void {
-    for (let i = 0; i < this.subFrameTimers.length; i++) {
-      clearTimeout(this.subFrameTimers[i]);
-    }
-    this.subFrameTimers.length = 0;
-  }
-
-  private resolveLowLatencyMode(isLowRefresh: boolean): 'subframe' | 'latent' | 'off' {
-    if (!isLowRefresh) return 'off';
-    const ov = (globalThis as { __vbspLowLatencyMode?: unknown }).__vbspLowLatencyMode;
-    if (ov === 'off' || ov === 'subframe') return ov;
-    return 'off';
-  }
 
   /** 绑定一次的 tick 引用（rAF 每帧登记同一函数对象）。 */
   private readonly boundTick = this.tick.bind(this);
@@ -1232,7 +1193,6 @@ export class RendererMain {
    * 其余各步每帧都跑。 */
   private tick(now: number): void {
     if (!this.running) return;
-    this.clearSubFrameTimers();
     this.rafId = requestAnimationFrame(this.boundTick);
     // 掉帧记录器钩子放最前：它只看 rAF 间隔与上一帧留下的分段数据，不参与渲染。
     dropRecorderTick(now);
@@ -1250,32 +1210,16 @@ export class RendererMain {
     //    默认（正常游玩）由固定步长时钟 `simClock` 驱动，见 `stepFixedSimulation`；
     //    渲染前补 pump 一次消除 setTimeout 4ms 量化与 rAF 节拍错位导致的重复冻结帧；
     //    回放/单步闸门这类需要 rAF 变步长的模式仍走这里的 `update(now)`。
-    if (this.lastRafNow > 0) {
-      const dt = now - this.lastRafNow;
-      if (dt > 0 && dt < 500) {
-        this.rafDtRing[this.rafDtWriteIdx] = dt;
-        this.rafDtWriteIdx = (this.rafDtWriteIdx + 1) % this.rafDtRing.length;
-        if (this.rafDtCount < this.rafDtRing.length) this.rafDtCount++;
-        this.rafEmaMs = this.rafEmaSamples === 0 ? dt : this.rafEmaMs * 0.9 + dt * 0.1;
-        this.rafEmaSamples++;
-      }
-    }
-    this.lastRafNow = now;
-    const isLowRefresh = this.rafEmaSamples >= 8 && this.rafEmaMs > 10.5;
-    const llMode = this.resolveLowLatencyMode(isLowRefresh);
-    this.activeLowLatencyMode = llMode;
     const frameNow = performance.now();
-    const diffMs = frameNow - now;
     const stepSec = 1 / this.physicsTickHz();
-    const overshootSec = diffMs > 0 && diffMs < 50 ? Math.min(diffMs / 1000, stepSec * 1.5) : 0;
-    this.lastOvershootMs = overshootSec * 1000;
+    const pacing = this.pacer.beginRaf(now, frameNow, stepSec);
 
     if (this.replayMode || this.stepGated) this.presentation?.update(now);
     else if (this.simClock?.running) this.simClock.pump(frameNow);
     // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并消除定时器量化/相位锯齿。
     this.stepVisual(frameNow);
-    if (overshootSec > 0 && !this.replayMode && !this.stepGated && this.simClock?.running) {
-      this.updateCamera(frameNow, overshootSec);
+    if (pacing.overshootSec > 0 && !this.replayMode && !this.stepGated && this.simClock?.running) {
+      this.updateCamera(frameNow, pacing.overshootSec);
     }
 
     // ⓪-2 飞行轨迹录制：记**相机**位姿（不是脚底），所以放在相机摆放之后、渲染之前；
@@ -1359,52 +1303,40 @@ export class RendererMain {
     // 近平面在 noclip 下跳过（位置不受碰撞约束）。
     const shouldRender = this.predReady || this.needsRender;
     if (shouldRender) {
-      const tRender = performance.now();
-      this.session?.frame({
-        updateVisibility: false,
-        updateNearPlane: !this.noclipActive && !!this.bspModelScene,
-        lowRefresh: isLowRefresh,
-      });
-      this.lastRenderMs = performance.now() - tRender;
       this.needsRender = false;
-      if (
-        llMode === 'subframe' &&
-        this.predReady &&
-        !this.replayMode &&
-        !this.stepGated &&
-        (typeof document === 'undefined' || !document.hidden) &&
-        this.lastRenderMs < 4.5
-      ) {
-        const offset = Math.round(this.rafEmaMs * 0.45);
-        if (offset >= 4 && offset <= this.rafEmaMs - 7.0) {
-          this.subFrameTimers.push(
-            setTimeout(() => {
-              if (
-                !this.running ||
-                !this.predReady ||
-                this.replayMode ||
-                this.stepGated ||
-                (typeof document !== 'undefined' && document.hidden) ||
-                this.lastRenderMs >= 5.5
-              ) {
-                return;
-              }
-              const fNow = performance.now();
-              if (this.simClock?.running) this.simClock.pump(fNow);
-              this.stepVisual(fNow);
-              this.updateCamera(fNow, 0);
-              const tSub = performance.now();
-              this.session?.frame({
-                updateVisibility: false,
-                updateNearPlane: false,
-                lowRefresh: true,
-              });
-              this.lastRenderMs = performance.now() - tSub;
-              if (!this.session?.lastFrameSkipped) this.subFramesSubmitted++;
-            }, offset),
-          );
-        }
-      }
+      this.pacer.dispatch({
+        canRun: () =>
+          this.running &&
+          this.predReady &&
+          !this.replayMode &&
+          !this.stepGated &&
+          (typeof document === 'undefined' || !document.hidden),
+        preparePose: (fNow) => {
+          if (this.simClock?.running) this.simClock.pump(fNow);
+          this.stepVisual(fNow);
+          this.updateCamera(fNow, 0);
+        },
+        submitMain: () => {
+          const tRender = performance.now();
+          this.session?.frame({
+            updateVisibility: false,
+            updateNearPlane: !this.noclipActive && !!this.bspModelScene,
+            lowRefresh: pacing.isLowRefresh,
+          });
+          this.pacer.recordFrameCost(performance.now() - tRender);
+          return !this.session?.lastFrameSkipped;
+        },
+        submitSubframe: () => {
+          const tSub = performance.now();
+          this.session?.frame({
+            updateVisibility: false,
+            updateNearPlane: false,
+            lowRefresh: true,
+          });
+          this.pacer.recordFrameCost(performance.now() - tSub);
+          return !this.session?.lastFrameSkipped;
+        },
+      });
     }
 
     // ⑥ 剔除统计：至少间隔 100ms 才下发一次

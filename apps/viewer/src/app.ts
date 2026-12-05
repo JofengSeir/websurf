@@ -1186,7 +1186,7 @@ function frame(now: number): void {
     fly.applyTo(scene.camera);
   }
 
-  scene.render();
+  scene.render(now);
 
   // Source 实体运行期：与渲染同帧推进（相机位姿即玩家状态，0 延迟输出当帧消费）。
   entitySystem?.frame(dt);
