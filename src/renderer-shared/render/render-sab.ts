@@ -24,6 +24,7 @@ export const RENDER_FLAG_PRED_READY = 1;
 export const RENDER_FLAG_RUNNING = 2;
 export const RENDER_FLAG_HIDDEN = 4;
 export const RENDER_FLAG_LOW_REFRESH = 8;
+export const RENDER_FLAG_SUBFRAME = 16;
 
 export interface RenderGlAttrs {
   alpha: boolean;

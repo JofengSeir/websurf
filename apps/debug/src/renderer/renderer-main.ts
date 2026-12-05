@@ -1219,8 +1219,8 @@ export class RendererMain {
   private resolveLowLatencyMode(isLowRefresh: boolean): 'subframe' | 'latent' | 'off' {
     if (!isLowRefresh) return 'off';
     const ov = (globalThis as { __vbspLowLatencyMode?: unknown }).__vbspLowLatencyMode;
-    if (ov === 'off' || ov === 'latent' || ov === 'subframe') return ov;
-    return this.session?.getContextAttributes().desynchronized ? 'subframe' : 'latent';
+    if (ov === 'off' || ov === 'subframe') return ov;
+    return 'off';
   }
 
   /** 绑定一次的 tick 引用（rAF 每帧登记同一函数对象）。 */
@@ -1373,15 +1373,10 @@ export class RendererMain {
         !this.replayMode &&
         !this.stepGated &&
         (typeof document === 'undefined' || !document.hidden) &&
-        this.lastRenderMs < 5.5
+        this.lastRenderMs < 4.5
       ) {
-        const t1 = Math.max(4, Math.round(this.rafEmaMs / 3));
-        const t2 = Math.max(t1 + 4, Math.round((this.rafEmaMs * 2) / 3));
-        const maxOffset = this.rafEmaMs - 4.5;
-        const offsets = [t1, t2];
-        for (let i = 0; i < offsets.length; i++) {
-          const offset = offsets[i];
-          if (offset > maxOffset) continue;
+        const offset = Math.round(this.rafEmaMs * 0.45);
+        if (offset >= 4 && offset <= this.rafEmaMs - 7.0) {
           this.subFrameTimers.push(
             setTimeout(() => {
               if (
@@ -1390,7 +1385,7 @@ export class RendererMain {
                 this.replayMode ||
                 this.stepGated ||
                 (typeof document !== 'undefined' && document.hidden) ||
-                this.lastRenderMs >= 6.5
+                this.lastRenderMs >= 5.5
               ) {
                 return;
               }

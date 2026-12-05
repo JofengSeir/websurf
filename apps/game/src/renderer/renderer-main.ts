@@ -50,6 +50,7 @@ import {
   RENDER_FLAG_LOW_REFRESH,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
+  RENDER_FLAG_SUBFRAME,
   RENDER_SAB_BYTES,
   requestRenderFrame,
   resetRenderFrameSync,
@@ -174,6 +175,8 @@ export class RendererMain {
   private subFrameTimers: Array<ReturnType<typeof setTimeout>> = [];
   private subFramesSubmitted = 0;
   private activeLowLatencyMode: 'subframe' | 'latent' | 'off' = 'off';
+  private peakWorkerFrameMs = 2.5;
+  private lastLatentDelayMs = 0;
   /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
   private cameraCurAtMs = 0;
   /**
@@ -570,6 +573,8 @@ export class RendererMain {
       lowRefreshDisplay: this.rafEmaSamples >= 8 && this.rafEmaMs > 10.5,
       lowLatencyMode: this.activeLowLatencyMode,
       subFramesSubmitted: this.subFramesSubmitted,
+      peakWorkerFrameMs: +this.peakWorkerFrameMs.toFixed(2),
+      lastLatentDelayMs: this.lastLatentDelayMs,
       rafCount: this.rafDtCount,
       rafDt: { p50: pct(0.5), p95: pct(0.95), p99: pct(0.99), max: pct(1) },
       lastOvershootMs: +this.lastOvershootMs.toFixed(2),
@@ -1246,7 +1251,7 @@ export class RendererMain {
     if (!isLowRefresh) return 'off';
     const ov = (globalThis as { __vbspLowLatencyMode?: unknown }).__vbspLowLatencyMode;
     if (ov === 'off' || ov === 'latent' || ov === 'subframe') return ov;
-    return this.glAttrs?.desynchronized ? 'subframe' : 'latent';
+    return 'latent';
   }
 
   private dispatchWorkerRender(flags: number, countBusySkip: boolean): boolean {
@@ -1320,8 +1325,15 @@ export class RendererMain {
         if (llMode === 'latent' && this.predReady) {
           readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
           const rawMs = this.telemetryScratch.lastFrameMs;
-          const gpuMs = rawMs > 0 ? Math.max(1, Math.min(8, rawMs)) : 2.5;
-          const delayMs = Math.floor(Math.max(0, Math.min(9, this.rafEmaMs - gpuMs - 5.5)));
+          if (rawMs > 0) {
+            const clamped = Math.max(1, Math.min(12, rawMs));
+            this.peakWorkerFrameMs =
+              clamped > this.peakWorkerFrameMs
+                ? clamped
+                : this.peakWorkerFrameMs * 0.96 + clamped * 0.04;
+          }
+          const delayMs = Math.floor(Math.max(0, Math.min(6, this.rafEmaMs - this.peakWorkerFrameMs - 7.0)));
+          this.lastLatentDelayMs = delayMs;
           if (delayMs >= 2) {
             this.subFrameTimers.push(
               setTimeout(() => {
@@ -1340,28 +1352,29 @@ export class RendererMain {
           this.dispatchWorkerRender(flags, true);
           if (llMode === 'subframe' && this.predReady) {
             readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
-            const lastMs = this.telemetryScratch.lastFrameMs;
-            if (lastMs <= 0 || lastMs < 5.5) {
-              const t1 = Math.max(4, Math.round(this.rafEmaMs / 3));
-              const t2 = Math.max(t1 + 4, Math.round((this.rafEmaMs * 2) / 3));
-              const maxOffset = this.rafEmaMs - 4.5;
-              const offsets = [t1, t2];
-              for (let i = 0; i < offsets.length; i++) {
-                const offset = offsets[i];
-                if (offset > maxOffset) continue;
-                this.subFrameTimers.push(
-                  setTimeout(() => {
-                    if (!this.running || this.renderHidden || !this.predReady || !this.renderSabViews) return;
-                    readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
-                    if (this.telemetryScratch.lastFrameMs >= 6.5) return;
-                    const fNow = performance.now();
-                    if (this.simClock?.running) this.simClock.pump(fNow);
-                    this.stepVisual(fNow);
-                    this.updateCamera(fNow, 0);
-                    if (this.dispatchWorkerRender(flags, false)) this.subFramesSubmitted++;
-                  }, offset),
-                );
-              }
+            const rawMs = this.telemetryScratch.lastFrameMs;
+            if (rawMs > 0) {
+              const clamped = Math.max(1, Math.min(12, rawMs));
+              this.peakWorkerFrameMs =
+                clamped > this.peakWorkerFrameMs
+                  ? clamped
+                  : this.peakWorkerFrameMs * 0.96 + clamped * 0.04;
+            }
+            const offset = Math.round(this.rafEmaMs * 0.45);
+            if (this.peakWorkerFrameMs < 4.5 && offset >= 4 && offset <= this.rafEmaMs - 7.0) {
+              const subFlags = flags | RENDER_FLAG_SUBFRAME;
+              this.subFrameTimers.push(
+                setTimeout(() => {
+                  if (!this.running || this.renderHidden || !this.predReady || !this.renderSabViews) return;
+                  readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
+                  if (this.telemetryScratch.lastFrameMs >= 5.5) return;
+                  const fNow = performance.now();
+                  if (this.simClock?.running) this.simClock.pump(fNow);
+                  this.stepVisual(fNow);
+                  this.updateCamera(fNow, 0);
+                  if (this.dispatchWorkerRender(subFlags, false)) this.subFramesSubmitted++;
+                }, offset),
+              );
             }
           }
         }

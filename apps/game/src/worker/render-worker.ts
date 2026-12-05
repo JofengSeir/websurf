@@ -25,6 +25,7 @@ import {
   RENDER_FLAG_LOW_REFRESH,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
+  RENDER_FLAG_SUBFRAME,
   resetRenderFrameSync,
   writeRenderTelemetry,
   type RenderPoseScratch,
@@ -138,9 +139,11 @@ function renderOneFrame(
     }
   }
 
+  const isSubframe = (flags & RENDER_FLAG_SUBFRAME) !== 0;
   const t0 = performance.now();
   const vis = session.frame({
-    updateNearPlane: (flags & RENDER_FLAG_PRED_READY) !== 0,
+    updateVisibility: !isSubframe,
+    updateNearPlane: !isSubframe && (flags & RENDER_FLAG_PRED_READY) !== 0,
     lowRefresh: (flags & RENDER_FLAG_LOW_REFRESH) !== 0,
   });
   const frameMs = performance.now() - t0;
