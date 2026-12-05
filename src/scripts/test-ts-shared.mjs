@@ -3646,7 +3646,16 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
     requestRenderFrame,
     ackRenderFrame,
     resetRenderFrameSync,
+    RENDER_FLAG_PRED_READY,
+    RENDER_FLAG_RUNNING,
+    RENDER_FLAG_HIDDEN,
+    RENDER_FLAG_LOW_REFRESH,
   } = await loadTsBundle('src/renderer-shared/render/render-sab.ts', 'render-sab');
+  assert.equal(RENDER_FLAG_LOW_REFRESH, 8);
+  assert.equal(
+    (RENDER_FLAG_LOW_REFRESH & (RENDER_FLAG_PRED_READY | RENDER_FLAG_RUNNING | RENDER_FLAG_HIDDEN)),
+    0,
+  );
   const sab = new SharedArrayBuffer(RENDER_SAB_BYTES);
   const views = createRenderSabViews(sab);
   writeRenderPose(views, 10, 20, 30, 1.5, -0.25, 73.74, 8, 18, 28, 0.005, 1 / 66, 12345.5, 3);

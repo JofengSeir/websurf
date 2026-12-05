@@ -22,6 +22,7 @@ import {
   createRenderSabViews,
   readRenderPose,
   RENDER_FLAG_HIDDEN,
+  RENDER_FLAG_LOW_REFRESH,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
   resetRenderFrameSync,
@@ -138,7 +139,10 @@ function renderOneFrame(
   }
 
   const t0 = performance.now();
-  const vis = session.frame({ updateNearPlane: (flags & RENDER_FLAG_PRED_READY) !== 0 });
+  const vis = session.frame({
+    updateNearPlane: (flags & RENDER_FLAG_PRED_READY) !== 0,
+    lowRefresh: (flags & RENDER_FLAG_LOW_REFRESH) !== 0,
+  });
   const frameMs = performance.now() - t0;
   if (!session.lastFrameSkipped) frameCount++;
 
@@ -204,7 +208,7 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
           probe: false,
         });
         session.camera.position.set(0, 100, 0);
-        postOut({ type: 'ready' });
+        postOut({ type: 'ready', glAttrs: session.getContextAttributes() });
       } catch (err) {
         postOut({ type: 'error', message: err instanceof Error ? err.message : String(err) });
       }
@@ -372,6 +376,7 @@ self.onmessage = (e: MessageEvent<RenderWorkerInMessage>) => {
       totalChunks: lastTotalChunks,
       frameCount,
       emaFps,
+      glAttrs: session?.getContextAttributes(),
     });
   }
 };

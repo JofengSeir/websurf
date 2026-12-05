@@ -23,6 +23,13 @@ export const RENDER_SAB_BYTES = 256;
 export const RENDER_FLAG_PRED_READY = 1;
 export const RENDER_FLAG_RUNNING = 2;
 export const RENDER_FLAG_HIDDEN = 4;
+export const RENDER_FLAG_LOW_REFRESH = 8;
+
+export interface RenderGlAttrs {
+  alpha: boolean;
+  antialias: boolean;
+  desynchronized: boolean;
+}
 
 const SLOT_FRAME_REQ = 48;
 const SLOT_FRAME_ACK = 49;
@@ -273,7 +280,7 @@ export type RenderWorkerInMessage =
   | { type: 'get-stats'; reqId: number };
 
 export type RenderWorkerOutMessage =
-  | { type: 'ready' }
+  | { type: 'ready'; glAttrs?: RenderGlAttrs }
   | {
       type: 'scene-loaded';
       reqId: number;
@@ -296,5 +303,6 @@ export type RenderWorkerOutMessage =
       totalChunks: number;
       frameCount: number;
       emaFps: number;
+      glAttrs?: RenderGlAttrs;
     }
   | { type: 'error'; message: string };

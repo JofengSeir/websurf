@@ -7,7 +7,8 @@
  * try/catch 与耗时日志也是三份同构副本。本模块把参数与日志口径定死在一处。
  *
  * 口径（三端逐项一致，改这里即改三端）：
- *   - WebGL 上下文：`antialias: true` + `powerPreference: 'high-performance'`（无 alpha、无 stencil 变更）；
+ *   - WebGL 上下文：`alpha: false` + `antialias: true` + `powerPreference: 'high-performance'` +
+ *     `desynchronized: true`（允许绕过浏览器 Viz/DWM 合成队列；不支持时自动回退，`globalThis.__vbspDesync = false` 可关闭）；
  *   - `setPixelRatio(min(dpr, 2))`：高 DPI 下不再翻倍像素量；`setSize(w, h, false)` 不写画布样式；
  *   - `outputColorSpace = SRGBColorSpace`：输出端唯一一次 sRGB 编码（= 引擎 `MathLib_Init(gamma 2.2)` 的那次屏幕
  *     gamma 出口；光照项因此在共享着色器里保持线性，详见 `../shader/lightmap-shader.ts` 的输出编码说明）；
@@ -15,6 +16,24 @@
  */
 import * as THREE from 'three';
 import type { RenderCanvas } from './canvas-compat.js';
+
+export interface RendererContextAttrs {
+  alpha: boolean;
+  antialias: boolean;
+  desynchronized: boolean;
+}
+
+export function getRendererContextAttrs(renderer: THREE.WebGLRenderer): RendererContextAttrs {
+  const attrs = renderer.getContext()?.getContextAttributes() as
+    | (WebGLContextAttributes & { desynchronized?: boolean })
+    | null
+    | undefined;
+  return {
+    alpha: Boolean(attrs?.alpha),
+    antialias: Boolean(attrs?.antialias),
+    desynchronized: Boolean(attrs?.desynchronized),
+  };
+}
 
 export interface CreateRendererOptions {
   /** 画布（主线程 HTMLCanvasElement 或渲染 Worker OffscreenCanvas）。 */
@@ -28,8 +47,33 @@ export interface CreateRendererOptions {
 
 /** 三端唯一的 `WebGLRenderer` 构造点：上下文参数与输出链参数一起定死。 */
 export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer {
+  const canvasEl = opts.canvas as unknown as HTMLCanvasElement;
+  const wantDesync = (globalThis as { __vbspDesync?: boolean }).__vbspDesync !== false;
+  const baseAttrs: WebGLContextAttributes = {
+    alpha: false,
+    depth: true,
+    stencil: false,
+    antialias: true,
+    premultipliedAlpha: true,
+    preserveDrawingBuffer: false,
+    powerPreference: 'high-performance',
+  };
+  let gl: WebGL2RenderingContext | null = null;
+  if (typeof canvasEl.getContext === 'function') {
+    if (wantDesync) {
+      gl = canvasEl.getContext('webgl2', {
+        ...baseAttrs,
+        desynchronized: true,
+      } as WebGLContextAttributes) as WebGL2RenderingContext | null;
+    }
+    if (!gl) {
+      gl = canvasEl.getContext('webgl2', baseAttrs) as WebGL2RenderingContext | null;
+    }
+  }
   const renderer = new THREE.WebGLRenderer({
-    canvas: opts.canvas as unknown as HTMLCanvasElement,
+    canvas: canvasEl,
+    ...(gl ? { context: gl } : {}),
+    alpha: false,
     antialias: true,
     powerPreference: 'high-performance',
   });

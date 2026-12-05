@@ -20,7 +20,12 @@
  */
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { createRenderer, precompileScene } from '../render/create-renderer.js';
+import {
+  createRenderer,
+  getRendererContextAttrs,
+  precompileScene,
+  type RendererContextAttrs,
+} from '../render/create-renderer.js';
 import type { RenderCanvas } from '../render/canvas-compat.js';
 import { installRenderProbe } from '../render/render-probe.js';
 import { assembleScene } from './assemble-scene.js';
@@ -195,6 +200,8 @@ export interface RenderFrameOptions {
   updateVisibility?: boolean;
   /** 本帧是否做近平面贴墙探测（默认 true；debug 的 noclip 关掉）。 */
   updateNearPlane?: boolean;
+  /** 宿主已判定处于低刷新率屏（60Hz）时显式传入，避免子帧高频呈递干扰 lowRefresh 判定。 */
+  lowRefresh?: boolean;
 }
 
 /** 可见性统计（形状与 debug 的 `LodStats` 兼容）。 */
@@ -464,6 +471,11 @@ export class RenderSession {
   /** 当前主模型根（供端特有功能挂射线/碰撞/拾取用；不要在这里改材质/可见性）。 */
   get rootObject(): THREE.Object3D | null {
     return this.root;
+  }
+
+  /** 当前 WebGL2 上下文属性（alpha / antialias / desynchronized），供宿主决定低延迟呈递策略。 */
+  getContextAttributes(): RendererContextAttrs {
+    return getRendererContextAttrs(this.renderer);
   }
 
   /**
@@ -1365,14 +1377,6 @@ export class RenderSession {
     // 采样用渲染段而不是整帧 tick：物理/粒子抖动不应触发画质降级。
     const tBudget = performance.now();
     this._lastFrameSkipped = false;
-    // 预测预算（PB-3）：高刷（>100Hz）开启前瞻让路；60Hz 屏帧预算 16.67ms 极宽裕，不拿 320Hz 的 2.45ms 槽阈值压低水面/泛光更新频次。
-    const predOn = optimizeFlag('predictiveBudget') && this.emaFrameIntervalMs <= 10;
-    this.frameCtx.predictiveActive = predOn;
-    this.frameCtx.predSkipWaterRt = false;
-    this.frameCtx.predSuppressWaterForce = false;
-    this.frameCtx.predSkipBloom = false;
-    this.frameCtx.lastWaterPassMs = 0;
-    this.frameCtx.lastBloomPassMs = 0;
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
     // 低刷屏（P3）：平滑判定 60Hz。只吃有效样本（>0 且 <500ms）；可见性切回首帧丢弃一次，
     // 否则一次切页的长间隔会把 EMA 拉高。高刷屏 EMA ≤10ms ⇒ 保持 false，节拍与之前完全一致。
@@ -1382,8 +1386,19 @@ export class RenderSession {
       this.emaFrameDtMs = this.emaFrameSamples === 0 ? budgetDt : this.emaFrameDtMs * 0.9 + budgetDt * 0.1;
       this.emaFrameSamples++;
     }
-    const lowRefresh = this.emaFrameSamples >= 8 && this.emaFrameDtMs > 10;
+    const lowRefresh =
+      typeof opts.lowRefresh === 'boolean'
+        ? opts.lowRefresh
+        : this.emaFrameSamples >= 8 && this.emaFrameDtMs > 10;
     this.frameCtx.lowRefresh = lowRefresh;
+    // 预测预算（PB-3）：高刷（>100Hz）开启前瞻让路；60Hz 屏帧预算 16.67ms 极宽裕，不拿 320Hz 的 2.45ms 槽阈值压低水面/泛光更新频次。
+    const predOn = optimizeFlag('predictiveBudget') && !lowRefresh;
+    this.frameCtx.predictiveActive = predOn;
+    this.frameCtx.predSkipWaterRt = false;
+    this.frameCtx.predSuppressWaterForce = false;
+    this.frameCtx.predSkipBloom = false;
+    this.frameCtx.lastWaterPassMs = 0;
+    this.frameCtx.lastBloomPassMs = 0;
     const gpuFenceActive = !this.inPrewarm && (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
     const gl = gpuFenceActive ? (this.renderer.getContext() as WebGL2RenderingContext | null) : null;
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function') {
@@ -1391,7 +1406,7 @@ export class RenderSession {
         this.emaFrameIntervalMs = this.emaFrameIntervalMs * 0.85 + budgetDt * 0.15;
       }
       this.drainGpuFences(gl, tBudget);
-      const maxInFlight = this.emaFrameIntervalMs > 10 ? 2 : 3;
+      const maxInFlight = lowRefresh ? 2 : 3;
       const gpuQueueDiag = this.gpuQueueDiag;
       gpuQueueDiag.inFlight = this.gpuFenceCount;
       gpuQueueDiag.maxInFlight = maxInFlight;
@@ -1596,7 +1611,7 @@ export class RenderSession {
     gLast.__vbspLastFrameMs = frameCpuMs;
     // T-P2-1：dt 与等级走上下文（updateFrameBudget 的 write() 更新 `frameCtx.budgetLevel`），
     // 帧末再镜像旧的全局键 + `__vbspDebug` 供外部诊断（只写）。
-    this.frameCtx.lastFrameDtMs = this.emaFrameIntervalMs > 10 ? 0 : budgetDt;
+    this.frameCtx.lastFrameDtMs = lowRefresh ? 0 : budgetDt;
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx, lowRefresh);
     mirrorFrameContext(this.frameCtx);
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function') {
