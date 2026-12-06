@@ -93,6 +93,8 @@ export interface EntityRuntime {
   getPlayer(): Entity | null;
   /** 未知 classname 的 `On*` 键是否动态注册为输出（默认 true，见文件尾说明）。 */
   allowDynamicOutputs: boolean;
+  /** `targetname` / `classname` 被运行期 `AddOutput` 改写时同步刷新实体名索引。 */
+  refreshEntityIndex?(entity: Entity): void;
   /** think 状态变化通知（供 EntitySystem 维护活跃 think 集合，避免每帧全表扫描）。 */
   onThinkChanged?(entity: Entity, active: boolean): void;
 }
@@ -267,10 +269,12 @@ export class Entity implements EntityLike {
     // `targetname` 是硬编码特判，不在 datamap 里（baseentity_shared.cpp:441-445）。
     if (lower === 'targetname') {
       this.targetname = rawValue;
+      this.runtime.refreshEntityIndex?.(this);
       return true;
     }
     if (lower === 'classname') {
       this.classname = rawValue;
+      this.runtime.refreshEntityIndex?.(this);
       return true;
     }
     if (lower === 'model') {

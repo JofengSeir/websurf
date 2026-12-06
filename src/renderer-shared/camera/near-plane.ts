@@ -106,16 +106,12 @@ const NEAR_GRID_MIN_TRIS = 512;
 /** `probeChunk` 用的块级三角形空间网格（局部空间，见 `triGridOf`）。 */
 interface TriGrid {
   id: string;
-  /**
-   * 建栅格时的索引版本（`geometry.index.version`；无索引 = -1）。
-   *
-   * `cluster-filter` 会**原地重排** `outIndex`（PVS 换房间时 swap-remove / 全量重排）并
-   * `attr.needsUpdate = true` bump version；此时 slot→三角形 的映射已变，旧栅格必须重建，
-   * 否则 `probeTri` 按旧 slot 读到别的三角形 ⇒ 近平面探测漏判、贴墙穿模。
-   */
+  /** 建栅格时的索引版本（`geometry.index.version`；无索引或走不可变 origIndex 时 = -1）。 */
   v: number;
   /** 建栅格时的索引缓冲身份；索引对象被整体换掉时也要重建。 */
   ix: THREE.BufferAttribute | null;
+  /** 不可变原始索引数组引用（`clusterIndex.origIndex` 或 `__vbspFaceSort.origIndex`）；非空时永不因 `geom.index.version` 变化而重建。 */
+  src: ArrayLike<number> | null;
   minX: number;
   minY: number;
   minZ: number;
@@ -231,7 +227,30 @@ export class NearPlaneController {
    * 收窄到「球覆盖的格子 + 邻格 + 少量大三角形」，结果与全扫**完全等价**（后面仍做精确
    * 点到三角形距离），只是少了十几万次 AABB 比较。
    */
-  private triGridOf(mesh: THREE.Mesh, geom: THREE.BufferGeometry, pos: THREE.BufferAttribute, idx: ArrayLike<number> | undefined, triCount: number): TriGrid | null {
+  /** 解析探测与建栅格用的索引缓冲：优先使用不可变 `origIndex`（PVS / 透明排序原地重排时不变），避免每帧/切簇重建 TriGrid。 */
+  private resolveProbeIndex(
+    mesh: THREE.Mesh,
+    geom: THREE.BufferGeometry,
+  ): { idx: ArrayLike<number> | undefined; immutable: boolean } {
+    const ud = mesh.userData as {
+      clusterIndex?: { origIndex?: ArrayLike<number> };
+      __vbspFaceSort?: { origIndex?: ArrayLike<number> };
+    };
+    const clusterOrig = ud.clusterIndex?.origIndex;
+    if (clusterOrig) return { idx: clusterOrig, immutable: true };
+    const sortOrig = ud.__vbspFaceSort?.origIndex;
+    if (sortOrig) return { idx: sortOrig, immutable: true };
+    return { idx: geom.index?.array as ArrayLike<number> | undefined, immutable: false };
+  }
+
+  private triGridOf(
+    mesh: THREE.Mesh,
+    geom: THREE.BufferGeometry,
+    pos: THREE.BufferAttribute,
+    idx: ArrayLike<number> | undefined,
+    triCount: number,
+    immutable = false,
+  ): TriGrid | null {
     if (triCount < NEAR_GRID_MIN_TRIS) return null;
     const indexAttr = geom.index;
     const indexVersion = indexAttr ? indexAttr.version : -1;
@@ -239,8 +258,9 @@ export class NearPlaneController {
     if (
       cached &&
       cached.id === geom.uuid &&
-      cached.v === indexVersion &&
-      cached.ix === indexAttr
+      (immutable
+        ? cached.src === (idx ?? null)
+        : cached.src === null && cached.v === indexVersion && cached.ix === indexAttr)
     ) {
       return cached;
     }
@@ -299,8 +319,9 @@ export class NearPlaneController {
     for (let t = 0; t < triCount; t++) forEachCell(t, (cell) => { items[fillCursor[cell]++] = t; });
     const grid = {
       id: geom.uuid,
-      v: indexVersion,
-      ix: indexAttr,
+      v: immutable ? -1 : indexVersion,
+      ix: immutable ? null : indexAttr,
+      src: immutable ? (idx ?? null) : null,
       minX: bb.min.x,
       minY: bb.min.y,
       minZ: bb.min.z,
@@ -410,7 +431,7 @@ export class NearPlaneController {
     const oL = this._nearOriginL.copy(this._nearOrigin).applyMatrix4(inv);
     const localProbe = probe / s;
     const localStopSq = stopDist > 0 ? (stopDist / s) * (stopDist / s) : -1;
-    const idx = geom.index?.array as ArrayLike<number> | undefined;
+    const { idx, immutable } = this.resolveProbeIndex(mesh, geom);
     const triCount = idx ? idx.length / 3 : pos.count / 3;
     // P4：逐三角形探测状态放进成员 scratch，`testTri` 提升为类方法 `probeTri`（原实现每块
     // 新建闭包并捕获 idx/arr/原点/stop/reach/bestSq/tested，相机移动 >2HU 时每帧按块分配）。
@@ -422,7 +443,7 @@ export class NearPlaneController {
     this._nearTriStopSq = localStopSq;
     this._nearTriReach = localProbe * localProbe;
     this._nearTriBestSq = Infinity;
-    const grid = this.triGridOf(mesh, geom, pos, idx, triCount);
+    const grid = this.triGridOf(mesh, geom, pos, idx, triCount, immutable);
     if (grid) {
       // 球覆盖的格子再往外扩 1 格：三角形按「自身 AABB 覆盖的格子」登记，扩一格保证不漏边界。
       const ox = this._nearTriOx;
@@ -532,10 +553,10 @@ export class NearPlaneController {
         const geom = mesh.geometry as THREE.BufferGeometry;
         const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
         if (!pos) return;
-        const idx = geom.index?.array as ArrayLike<number> | undefined;
+        const { idx, immutable } = this.resolveProbeIndex(mesh, geom);
         const triCount = idx ? idx.length / 3 : pos.count / 3;
         const before = mesh.userData.__nearGrid;
-        if (this.triGridOf(mesh, geom, pos, idx, triCount) && mesh.userData.__nearGrid !== before) built++;
+        if (this.triGridOf(mesh, geom, pos, idx, triCount, immutable) && mesh.userData.__nearGrid !== before) built++;
       } catch {
         /* 单块跳过 */
       }

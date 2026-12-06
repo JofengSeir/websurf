@@ -217,6 +217,10 @@ export class EntitySystem implements EntityRuntime {
     else this.activeThinkers.delete(entity);
   }
 
+  refreshEntityIndex(entity: Entity): void {
+    this.entList.refresh(entity);
+  }
+
   // ── EntityRuntime 实现 ──
   now(): number {
     return g_Runtime.time;

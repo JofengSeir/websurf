@@ -6973,3 +6973,83 @@ test('prop: entity-io timesToFire 非正值永不下溢，正值按次删除（W
     assert.equal(out.getFirstAction().timesToFire, n);
   }
 });
+
+
+test('prop: NearPlane TriGrid 走不可变 origIndex 时 PVS/透明排序重排索引零重建且探测准确', () => {
+  const rng = makePrng(0x71e91d01);
+  const ctrl = new NearPlaneController();
+
+  for (const key of ['clusterIndex', '__vbspFaceSort']) {
+    const root = new THREE.Group();
+    root.userData.isBspModel = true;
+    const geom = new THREE.PlaneGeometry(100, 100, 30, 30);
+    const origIndex = new Uint32Array(geom.index.array);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    mesh.userData[key] = { origIndex };
+    mesh.updateMatrixWorld(true);
+    root.add(mesh);
+
+    assert.equal(ctrl.prewarmGrids(root), 1, key + ': 首次预热建 1 份 TriGrid');
+    const grid = mesh.userData.__nearGrid;
+    assert.ok(grid);
+    assert.equal(grid.src, origIndex, key + ': 应绑定不可变 origIndex');
+
+    const camera = new THREE.PerspectiveCamera(75, 16 / 9, 0.1, 8000);
+    camera.position.set(0, 0, 10);
+    camera.lookAt(0, 0, 0);
+    camera.updateMatrixWorld(true);
+
+    // 模拟 PVS 切簇 / 透明排序每帧原地打乱 geom.index.array 并 bump version：
+    // TriGrid 不得重建（prewarmGrids 返回 0，引用严格不变），且探测距离不受打乱索引影响。
+    const idxArr = geom.index.array;
+    for (let iter = 0; iter < 30; iter += 1) {
+      for (let i = 0; i < 60; i += 3) {
+        const a = Math.floor(rng() * (idxArr.length / 3)) * 3;
+        const b = Math.floor(rng() * (idxArr.length / 3)) * 3;
+        const t0 = idxArr[a], t1 = idxArr[a + 1], t2 = idxArr[a + 2];
+        idxArr[a] = idxArr[b]; idxArr[a + 1] = idxArr[b + 1]; idxArr[a + 2] = idxArr[b + 2];
+        idxArr[b] = t0; idxArr[b + 1] = t1; idxArr[b + 2] = t2;
+      }
+      geom.index.needsUpdate = true;
+      assert.equal(ctrl.prewarmGrids(root), 0, key + ': 原地重排索引不得触发 TriGrid 重建');
+      assert.equal(mesh.userData.__nearGrid, grid);
+      ctrl.invalidateCache();
+      ctrl.update(camera, root, 0, 0, 10, { roots: [root] });
+      assert.ok(camera.near < 10, key + ': 探测仍命中 z=0 平面并收缩 near');
+    }
+  }
+});
+
+test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 哈希索引', () => {
+  const rng = makePrng(0xadd007);
+  const { sys } = w15LoadSystem(
+    [
+      ['classname', 'info_target', 'targetname', 'old_a'],
+      ['classname', 'info_target', 'targetname', 'keep_b'],
+    ],
+    [],
+  );
+  try {
+    const ent = sys.getEntity(0);
+    const player = sys.getPlayer();
+    assert.equal(sys.entList.findFirstByName('old_a'), ent);
+
+    sys.acceptInputOn('old_a', 'AddOutput', Variant.fromString('targetname new_a'));
+    assert.equal(sys.entList.findFirstByName('old_a'), null, '旧名必须从索引摘除');
+    assert.equal(sys.entList.findFirstByName('new_a'), ent, '新名必须立即可查');
+
+    sys.acceptInputOn('!player', 'AddOutput', Variant.fromString('targetname vip_player'));
+    assert.equal(sys.entList.findFirstByName('vip_player'), player, '玩家伪实体 AddOutput targetname 同步入索引');
+
+    let curName = 'new_a';
+    for (let iter = 0; iter < 20; iter += 1) {
+      const nextName = 'dyn_' + iter + '_' + Math.floor(rng() * 10000);
+      sys.acceptInputOn(curName, 'AddOutput', Variant.fromString('targetname ' + nextName));
+      assert.equal(sys.entList.findFirstByName(curName), null);
+      assert.equal(sys.entList.findFirstByName(nextName), ent);
+      curName = nextName;
+    }
+  } finally {
+    sys.dispose();
+  }
+});

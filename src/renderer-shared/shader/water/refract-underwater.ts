@@ -164,7 +164,6 @@ const frameRateOf = () => Math.max(0, num(g.__vbspWaterFrameRate, 0));
  * ⇒ 整片水面被刷成白色奶油（游戏里同视角是深色通透的玻璃水）。缺深度来源，只能把混合比压到
  * 很小，让"透过水看到水底 + 掠射反射暗环境"主导观感。
  */
-const fogMixOf = () => Math.min(1, Math.max(0, num(g.__vbspWaterFogMix, 0.55)));
 /**
  * 水面自身的不透明度（真半透明）。
  *
@@ -892,11 +891,7 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
   // 兜底色同样是**泛白**（与 Rust 侧 `WATER_COLOR` 同口径；extras 缺 `fog` 时才用到）
   const fog = new THREE.Color().fromArray(w.fog ?? [0.87, 0.91, 0.93]);
   const refract = num(w.refractAmount, 0.6);
-  const fogStart = Math.max(0, num(w.fogStart, 0));
-  const fogEndRaw = num(w.fogEnd, 0);
-  const fogEnd = fogEndRaw > fogStart ? fogEndRaw : fallbackFogEndOf();
   const wave = waveOf() * Math.max(0.25, refract);
-  const fogMix = fogMixOf();
   // 涟漪滚动速率：**优先地图自带**的 `$scroll1`/`$scroll2`。
   // 2026-10-19 修正：此前为了在没有换帧时"看起来在动"而放大 4 倍；现在换帧（30fps）已按
   // SDK 生效，故回到地图作者写的原值（owner：平移本来就不该快）。
@@ -970,7 +965,6 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
 
   material.onBeforeCompile = (shader) => {
     shader.uniforms.vbspWaterTime = timeUniform;
-    shader.uniforms.vbspWaterTex = { value: rippleTexture() };
     shader.uniforms.vbspWaterWave = { value: wave };
     // ⚠️ VMT 里的 `$fogcolor` 是 **gamma/sRGB 空间**的数值（boreas 水面 120,200,255 ⇒ 0.47,0.78,1）。
     // 直接当线性值喂给 three，输出时再做 linear→sRGB ⇒ 颜色被提亮成近白（实测偏离目标 30%+）。
@@ -979,9 +973,6 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     shader.uniforms.vbspWaterFog = {
       value: new THREE.Vector3(fogLinear.r, fogLinear.g, fogLinear.b),
     };
-    shader.uniforms.vbspWaterFogStart = { value: fogStart };
-    shader.uniforms.vbspWaterFogEnd = { value: fogEnd };
-    shader.uniforms.vbspWaterFogMix = { value: fogMix };
     // 平面反射（three `Water.js` 手法）：镜像 RT + 共享纹理矩阵 + 法线扭曲 + 菲涅尔混合
     shader.uniforms.vbspWaterMirror = mirrorUniform;
     shader.uniforms.vbspWaterTextureMatrix = textureMatrixUniform;
@@ -1020,21 +1011,9 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     shader.uniforms.vbspWaterTintStrength = {
       value: Math.min(1, Math.max(0, num(g.__vbspWaterTint, tintDefault))),
     };
-    // 体积吸收（owner 指出的正确方向）：`absorb` 是每世界单位衰减系数、`thickness` 是水层厚度、
-    // `scatter` 是水体散射色（取 owner 游戏截图实测的 #2a91d3 附近）。
-    shader.uniforms.vbspWaterAbsorb = { value: Math.max(0, num(g.__vbspWaterAbsorb, 0.004)) };
-    shader.uniforms.vbspWaterAbsorbThickness = { value: Math.max(1, num(g.__vbspWaterThickness, 180)) };
     // 深水色：按 owner 游戏截图的实测目标 `#2a91d3` 反推的线性值
     // （0.035→sRGB≈0.22/56、0.30→≈0.62/158、0.60→≈0.81/207，对应 rgb(42,145,211)）。
     shader.uniforms.vbspWaterScatter = { value: new THREE.Vector3(0.035, 0.30, 0.60) };
-    shader.uniforms.vbspWaterDeepMix = { value: Math.min(1, Math.max(0, num(g.__vbspWaterDeepMix, 0.95))) };
-    // 真实水厚模型的参数（缺省值针对 100–300 单位深的池子）
-    shader.uniforms.vbspWaterThickness = { value: Math.max(1, num(g.__vbspWaterThickness, 180)) };
-    shader.uniforms.vbspWaterTransFloor = { value: Math.min(1, Math.max(0, num(g.__vbspWaterTransFloor, 0.45))) };
-    shader.uniforms.vbspWaterAlphaRef = { value: Math.max(1, num(g.__vbspWaterAlphaRef, 220)) };
-    // 光程过渡区间（世界单位）：薄于此 ≈ 全透，厚于彼 ≈ 全蓝
-    shader.uniforms.vbspWaterThickLo = { value: Math.max(1, num(g.__vbspWaterThickLo, 80)) };
-    shader.uniforms.vbspWaterThickHi = { value: Math.max(2, num(g.__vbspWaterThickHi, 600)) };
     shader.uniforms.vbspWaterSceneDist = sceneDistUniform;
   shader.uniforms.vbspWaterDepthTex = depthTexUniform;
   shader.uniforms.vbspWaterDepthTexOn = depthTexOn;
@@ -1065,11 +1044,7 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     // 近处近乎透明（看得清水底）、远处带蓝且更不透（"水底形如蓝天"）
     shader.uniforms.vbspWaterNearAlpha = { value: Math.min(1, Math.max(0, num(g.__vbspWaterNearAlpha, 0.15))) };
     shader.uniforms.vbspWaterFarAlpha = { value: Math.min(1, Math.max(0, num(g.__vbspWaterFarAlpha, 0.97))) };
-    // 蓝调/透明度渐变的距离区间（世界单位）：近处几乎全透，800 单位外完全"蓝天"
-    shader.uniforms.vbspWaterBlueStart = { value: Math.max(0, num(g.__vbspWaterBlueStart, 60)) };
-    shader.uniforms.vbspWaterBlueEnd = { value: Math.max(1, num(g.__vbspWaterBlueEnd, 800)) };
     shader.uniforms.vbspWaterReflTint = { value: new THREE.Vector3().fromArray(w.reflectTint ?? [1, 1, 1]) };
-    shader.uniforms.vbspWaterReflMix = { value: Math.min(1, Math.max(0, num(w.reflectAmount, 0.8))) };
     // T-650 v4 W-A：深水像素合成（A0 触发集：有效且 depthV≥阈值）；暗雾流恒 0 ⇒ 666 零改动。
     shader.uniforms.vbspWaterVoidMode = {
       value: darkFog ? 0 : Math.min(3, Math.max(0, Math.round(num(g.__vbspWaterVoidMode, 0)))),
@@ -1100,8 +1075,6 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     shader.uniforms.vbspWaterRefrOn = refrOnUniform;
     shader.uniforms.vbspWaterScreen = refrScreen;
     shader.uniforms.vbspWaterProjInv = refrProjInv;
-    shader.uniforms.vbspWaterViewInv = refrViewInv;
-    shader.uniforms.vbspWaterCamPos = refrCamPos;
     shader.uniforms.vbspWaterRefractTint = { value: new THREE.Vector3().fromArray(w.refractTint ?? [1, 1, 1]) };
     shader.uniforms.vbspWaterRefractAmt = { value: Math.max(0.05, refract) };
     shader.uniforms.vbspWaterDepthScale = depthScaleUniform;
@@ -1116,7 +1089,6 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     shader.uniforms.vbspWaterPatchDepth = depthHolder.depth;
     shader.uniforms.vbspWaterUsePatchDepth = depthHolder.use;
     shader.uniforms.vbspWaterDefaultDepth = { value: Math.min(1, Math.max(0, num(g.__vbspWaterDefaultDepth, 0.35))) };
-    shader.uniforms.vbspWaterAbove = { value: (w.aboveWater ?? true) ? 1 : 0 };
     shader.uniforms.vbspWaterShadeStrength = { value: shadeStrength };
     shader.uniforms.vbspWaterDebugDepth = { value: Math.max(0, num(g.__vbspWaterDebugDepth, 0)) };
     // 1 = 只测 ripple 段（品红）、2 = 只测 env 段（红）；数字方便区分两段是否都执行。

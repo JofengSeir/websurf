@@ -356,6 +356,8 @@ type FaceSortCache = {
   triA: Uint32Array;
   triB: Uint32Array;
   triC: Uint32Array;
+  /** 建缓存时的不可变原始索引缓冲（供 NearPlaneController TriGrid 直接读取，避免排序原地重排 geom.index 时误触发整块重建）。 */
+  origIndex: Uint32Array;
   triGroup: Uint16Array;
   /** 局部空间三角形重心（`[cx, cy, cz, ...]`），建缓存时预计算，避免每帧 9 次 BufferAttribute 读取。 */
   centroids: Float32Array;
@@ -499,6 +501,7 @@ export class TransparentSorter {
       const triA = new Uint32Array(triCount);
       const triB = new Uint32Array(triCount);
       const triC = new Uint32Array(triCount);
+      const origIndex = new Uint32Array(triCount * 3);
       const triGroup = new Uint16Array(triCount);
       const centroids = new Float32Array(triCount * 3);
       let ti = 0;
@@ -515,6 +518,9 @@ export class TransparentSorter {
           triA[ti] = a;
           triB[ti] = b;
           triC[ti] = cc;
+          origIndex[ti * 3] = a;
+          origIndex[ti * 3 + 1] = b;
+          origIndex[ti * 3 + 2] = cc;
           triGroup[ti] = gi;
           const ax = pos.getX(a), ay = pos.getY(a), az = pos.getZ(a);
           const bx = pos.getX(b), by = pos.getY(b), bz = pos.getZ(b);
@@ -543,6 +549,7 @@ export class TransparentSorter {
         triA,
         triB,
         triC,
+        origIndex,
         triGroup,
         centroids,
         isCoplanar,
