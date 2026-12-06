@@ -370,6 +370,13 @@ export class RenderSession {
   private gpuFenceCount = 0;
   /** `__vbspGpuQueue` 诊断快照（P4）：预分配后原地更新，供 debug/game 的 `__vbspPacing()` 读取。 */
   private readonly gpuQueueDiag = { inFlight: 0, maxInFlight: 0, skipped: 0, intervalMs: 0 };
+  private presentTarget: THREE.WebGLRenderTarget | null = null;
+  private presentTargetSamples = 0;
+  private presentScene: THREE.Scene | null = null;
+  private presentCam: THREE.OrthographicCamera | null = null;
+  private presentMat: THREE.ShaderMaterial | null = null;
+  private presentGeo: THREE.PlaneGeometry | null = null;
+  private readonly presentSize = new THREE.Vector2();
   /** 自动尖峰环形缓冲（32 槽预分配，热路径零分配）：专抓 4000 速等突发掉帧现场。 */
   private readonly spikeRing = Array.from({ length: 32 }, () => ({
     at: 0,
@@ -1610,6 +1617,12 @@ export class RenderSession {
     mark('water');
     // 泛光：场景先画进半浮点缓冲（天空两遍法也画进去），再统一合成到画布。
     // 没有 bloomFx（强度 0 / 上下文不支持）时走原来的直画路径。
+    const presentMode = this.inPrewarm ? 'direct' : this.resolvePresentMode();
+    const presentRt =
+      presentMode === 'rt' || presentMode === 'rt4'
+        ? this.ensurePresentTarget(presentMode === 'rt4' ? 4 : 0)
+        : null;
+    if (presentRt) this.renderer.setRenderTarget(presentRt);
     this.skyFog = renderSkyPass({
       renderer: this.renderer,
       scene: this.scene,
@@ -1639,7 +1652,15 @@ export class RenderSession {
         this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
       }
       bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
-      bloom.overlay();
+      bloom.overlay(presentRt);
+    }
+    if (presentRt && this.presentScene && this.presentCam && this.presentMat) {
+      const prevAutoClear = this.renderer.autoClear;
+      this.renderer.setRenderTarget(null);
+      this.renderer.autoClear = false;
+      (this.presentMat.uniforms.tDiffuse as { value: THREE.Texture | null }).value = presentRt.texture;
+      this.renderer.render(this.presentScene, this.presentCam);
+      this.renderer.autoClear = prevAutoClear;
     }
     // 预测预算（PB-2/3）：帧末回填四个通道的实测耗时（没跑的通道是 0，不参与 EMA）。
     // bloom 为 null 时也要回填 —— main/sky 已经有值。
@@ -2009,6 +2030,64 @@ export class RenderSession {
     };
   }
 
+  private resolvePresentMode(): 'direct' | 'rt' | 'rt4' {
+    const ov = (globalThis as { __vbspPresentMode?: unknown }).__vbspPresentMode;
+    let mode = typeof ov === 'string' ? ov : '';
+    if (!mode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
+      mode = new URLSearchParams(location.search).get('present') ?? '';
+    }
+    if (mode === 'direct' || mode === 'rt' || mode === 'rt4') return mode;
+    const attrs = this.getContextAttributes();
+    return attrs.desynchronized && !attrs.antialias ? 'rt' : 'direct';
+  }
+
+  private ensurePresentTarget(samples: number): THREE.WebGLRenderTarget {
+    this.renderer.getDrawingBufferSize(this.presentSize);
+    const w = Math.max(1, Math.floor(this.presentSize.x));
+    const h = Math.max(1, Math.floor(this.presentSize.y));
+    const maxSamples = (this.renderer.capabilities as { maxSamples?: number }).maxSamples ?? 0;
+    const targetSamples = samples > 0 ? Math.min(samples, maxSamples) : 0;
+    if (this.presentTarget && this.presentTargetSamples === targetSamples) {
+      if (this.presentTarget.width !== w || this.presentTarget.height !== h) {
+        this.presentTarget.setSize(w, h);
+      }
+      return this.presentTarget;
+    }
+    this.presentTarget?.dispose();
+    const rt = new THREE.WebGLRenderTarget(w, h, {
+      type: THREE.UnsignedByteType,
+      colorSpace: THREE.SRGBColorSpace,
+      minFilter: THREE.NearestFilter,
+      magFilter: THREE.NearestFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+      samples: targetSamples,
+    });
+    // 强制 RGBA8（无硬件 sRGB 编解码）+ isXRRenderTarget=true，使 three 0.165 的
+    // getUnlitUniformColorSpace / WebGLPrograms.outputColorSpace / toneMapping 与默认帧缓冲逐位等价。
+    (rt.texture as unknown as { internalFormat?: string }).internalFormat = 'RGBA8';
+    (rt as unknown as { isXRRenderTarget?: boolean }).isXRRenderTarget = true;
+    this.presentTarget = rt;
+    this.presentTargetSamples = targetSamples;
+    if (!this.presentScene) {
+      this.presentScene = new THREE.Scene();
+      this.presentCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+      this.presentGeo = new THREE.PlaneGeometry(2, 2);
+      this.presentMat = new THREE.ShaderMaterial({
+        uniforms: { tDiffuse: { value: null } },
+        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+        fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ gl_FragColor = texture2D(tDiffuse, vUv); }',
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
+      });
+      const quad = new THREE.Mesh(this.presentGeo, this.presentMat);
+      quad.frustumCulled = false;
+      this.presentScene.add(quad);
+    }
+    return this.presentTarget;
+  }
+
   /** 页面卸载：释放当前图 + renderer。 */
   dispose(): void {
     this.clearGpuFences();
@@ -2018,6 +2097,14 @@ export class RenderSession {
     this.disposeScene();
     this.bloomFx?.dispose();
     this.bloomFx = null;
+    this.presentTarget?.dispose();
+    this.presentTarget = null;
+    this.presentGeo?.dispose();
+    this.presentGeo = null;
+    this.presentMat?.dispose();
+    this.presentMat = null;
+    this.presentScene = null;
+    this.presentCam = null;
     this.renderer.dispose();
   }
 

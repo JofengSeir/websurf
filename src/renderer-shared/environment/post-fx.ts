@@ -672,7 +672,7 @@ export class BloomPostFx {
   }
 
   /** 亮部提取 + 两级模糊，最后加法叠加到画布。仅在 `glowTarget` 有更新时重跑前 6 趟模糊。 */
-  overlay(): void {
+  overlay(destTarget: THREE.WebGLRenderTarget | null = null): void {
     if (!this.enabled) return;
     // 本帧判定在 `renderGlow` 开头算好（同帧两趟共享）：捷径帧连 bright/blur/overlay 三趟都不做。
     // 主画面已是本帧新画的（`renderSkyPass` 每帧 clear + 重画）⇒ 不黑屏；本帧未叠加 ⇒ 无残留。
@@ -700,8 +700,8 @@ export class BloomPostFx {
       stats.blurRuns += 1;
     }
     stats.overlayRuns += 1;
-    // 叠加到画布（加法混合；不清理已画好的画面）
-    this.renderer.setRenderTarget(null);
+    // 叠加到画布或指定离屏呈现缓冲（加法混合；不清理已画好的画面）
+    this.renderer.setRenderTarget(destTarget);
     this.renderer.render(this.blurScene, this.quadCamera);
     if (tOverlay > 0 && this.frameCtx) {
       this.frameCtx.lastBloomPassMs += performance.now() - tOverlay;
