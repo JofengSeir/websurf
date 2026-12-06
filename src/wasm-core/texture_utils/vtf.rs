@@ -570,7 +570,7 @@ impl ResourceList {
 /// - `frame` 与 `face` 被加成一个线性项，头里没有面数字段：帧数与面数同时大于 1 时，
 ///   两组索引会落到同一偏移上。
 /// - `mip_level` 是 `i32`：负数会让前缀和从第 0 层起累加全部 mip，而后面 `mip_level as u32`
-///   的移位量按 31 取模。本仓调用点只传 0。
+///   交给 `get_mip_size` 的 `u32` 移位（越界按 0 再钳到 1）。本仓调用点只传 0。
 /// - 返回值不含视图自己的 `offset`：`src/wasm-core/texture_utils/image.rs` 的
 ///   `VTFImage::get_frame` 把它加在自己的 `offset` 上。
 ///
@@ -610,7 +610,9 @@ pub fn get_offset(
 /// - 宽高恒取 `header.width` / `header.height`（高清图幅），与低清图视图自己的宽高无关；
 ///   而 `VTFImage::get_frame` 的切片长度按视图的 `width` / `height` 算，低清视图上两者口径
 ///   不同。
-/// - 移位用 `wrapping_shr`：移位量按 31 取模，`mip_level >= 32` 会绕回。
+/// - 宽 / 高 / 深先扩到 `u32` 再 `checked_shr`：`width` / `height` / `depth` 是 `u16`，
+///   若直接对 `u16` 平移，移位量会被截到 `mip_level % 16`，`mipmap_count >= 17` 的
+///   贴图在高 mip 上会绕回大尺寸、把后续偏移算错；越界移位按 0 处理再钳到 1。
 /// - `depth` 是独立入参：调用方传 `header.depth` 取整卷、传 `1` 取单层。
 ///
 /// 格式不在 `ImageFormat::frame_size` 的表内 → `UnsupportedImageFormat`。
@@ -620,23 +622,23 @@ pub fn get_mip_size(
     mip_level: u32,
     depth: u16,
 ) -> Result<u32, Error> {
-    let mut mip_width = header.width.wrapping_shr(mip_level);
-    let mut mip_height = header.height.wrapping_shr(mip_level);
-    let mut mip_depth = depth.wrapping_shr(mip_level);
+    // 先扩到 u32 再移位：`u16::wrapping_shr` 只取移位量低 4 位（`mip_level % 16`），
+    // `mipmap_count >= 17` 时高 mip 会绕回大尺寸；`checked_shr` 越界给 0，再由下面的
+    // 钳位统一成 1。
+    let mip_width = u32::from(header.width)
+        .checked_shr(mip_level)
+        .unwrap_or(0)
+        .max(1);
+    let mip_height = u32::from(header.height)
+        .checked_shr(mip_level)
+        .unwrap_or(0)
+        .max(1);
+    let mip_depth = u32::from(depth)
+        .checked_shr(mip_level)
+        .unwrap_or(0)
+        .max(1);
 
-    // 右移到 0 时钳为 1：最粗一级的尺寸不小于 1
-    if mip_width < 1 {
-        mip_width = 1;
-    }
-
-    if mip_height < 1 {
-        mip_height = 1;
-    }
-    if mip_depth < 1 {
-        mip_depth = 1;
-    }
-
-    Ok(image_format.frame_size(mip_width as u32, mip_height as u32)? * mip_depth as u32)
+    Ok(image_format.frame_size(mip_width, mip_height)? * mip_depth)
 }
 
 #[cfg(test)]
@@ -884,6 +886,10 @@ mod tests {
         assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 0, 1).unwrap(), 16);
         assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 1, 1).unwrap(), 8);
         assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 8, 1).unwrap(), 8, "右移到 0 时钳到 1");
+        // u16 平移会按 mip_level % 16 绕回；扩到 u32 后越界必须仍是钳到 1（Dxt1 的 8 字节）。
+        assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 16, 1).unwrap(), 8, "mip 16 不回绕");
+        assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 31, 1).unwrap(), 8, "mip 31 不回绕");
+        assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 32, 1).unwrap(), 8, "mip 32 不回绕");
         assert_eq!(get_mip_size(&header, &ImageFormat::Dxt1, 0, 4).unwrap(), 64, "depth 是独立乘数");
         assert_eq!(get_offset(&header, &ImageFormat::Dxt1, 0, 0, 0, 0).unwrap(), 0);
         assert_eq!(get_offset(&header, &ImageFormat::Dxt1, 1, 0, 0, 0).unwrap(), 16);

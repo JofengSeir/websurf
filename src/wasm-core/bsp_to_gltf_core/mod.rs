@@ -47,7 +47,7 @@ pub(crate) mod materials;
 // `resolve_pakfile_materials`：它用 `fallback_texture_png` 给 PAKFILE 模型材质
 // 补 pakfile 内没有的贴图；`fallback_key` 在 crate 外无调用点，
 // 只由 `fallback_texture_png` 在 `materials.rs` 内部调用。
-pub use materials::{fallback_key, fallback_texture_png};
+pub use materials::{fallback_key, fallback_texture_png, FallbackStemIndex};
 
 use thiserror::Error;
 use ahash::RandomState;
@@ -217,6 +217,17 @@ pub struct ConvertOptions {
     /// **正常渲染路径必须保持 `false`**，否则贴图会变成 1×1。
     #[serde(default)]
     pub probe_only: bool,
+
+    /// 缺失纹理回退表的基名索引缓存（见 [`FallbackStemIndex`]）。
+    ///
+    /// 首次调用 [`ConvertOptions::fallback_texture_png`] 时按 `missing_fallback` 建一次并缓存：
+    /// 该表通常约 1 万键，旧实现每次基名兜底都重建一遍索引（「10×–200× 加载热点」之一）。
+    /// `missing_fallback` 在本仓构造后只读，故缓存不会失效；若外部先改表再调用，需重新构造选项。
+    ///
+    /// 字段公开仅因为本仓调用点（`src/wasm-bindings/src/bsp/{glb,glb_impl}.rs`）用结构体字面量
+    /// 加 `..ConvertOptions::default()` 构造——私有字段会破坏外部 FRU。正常路径不要手动填。
+    #[serde(skip)]
+    pub fallback_stems: std::sync::OnceLock<FallbackStemIndex>,
 }
 
 impl ConvertOptions {
@@ -233,6 +244,17 @@ impl ConvertOptions {
         self.generate_missing_list.hash(&mut hasher);
         hasher.finish()
     }
+
+    /// 按 [`fallback_texture_png`] 的规则查 `missing_fallback`（精确键 → 基名兜底）。
+    ///
+    /// 基名索引由 [`FallbackStemIndex`] 建一次并缓存在选项里；同一份选项被反复用于多张材质时
+    /// 不再为每张材质重建约 1 万键的索引。语义与直接调自由函数完全一致。
+    pub fn fallback_texture_png(&self, paths: &[&str], scale: u32) -> Option<Vec<u8>> {
+        let stems = self
+            .fallback_stems
+            .get_or_init(|| FallbackStemIndex::build(&self.missing_fallback));
+        materials::fallback_texture_png(&self.missing_fallback, stems, paths, scale)
+    }
 }
 
 /// 默认选项：`textures = true`、`texture_scale = 1.0`、`generate_missing_list = true`，
@@ -248,6 +270,7 @@ impl Default for ConvertOptions {
             vmt_fallback: std::collections::HashMap::new(),
             lightmap_max_atlas_area: 0,
             probe_only: false,
+            fallback_stems: std::sync::OnceLock::new(),
         }
     }
 }

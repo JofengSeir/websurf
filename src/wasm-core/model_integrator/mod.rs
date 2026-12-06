@@ -1076,7 +1076,7 @@ impl ModelIntegrator {
         // 为每个光照实体创建光源
         for (i, light_entity) in light_entities.iter().enumerate() {
             if let Some(origin) = &light_entity.properties.origin {
-                if let Some(position) = parse_origin_str(origin) {
+                if let Some(_position) = parse_origin_str(origin) {
                     // 解析真实光照参数
                     let (color, brightness) = self.parse_light_color(light_entity);
                     let classname = light_entity.properties.classname.as_str();
@@ -1154,10 +1154,15 @@ impl ModelIntegrator {
                         light.insert("direction".to_string(), serde_json::json!([direction[0], direction[1], direction[2]]));
                     }
 
+                    // KHR_lights_punctual 的 `light` 是**紧凑下标**（`extensions.KHR_lights_punctual.lights`
+                    // 数组内位置），不是实体枚举下标：前面若有一个缺 `origin` 的灯实体被跳过，
+                    // 直接用 `i` 会指向错误光源甚至越界。节点名仍按实体下标 `light_{i}`（由
+                    // `process_lights` 同名创建，运行期按实体跟随），这里只记紧凑光源下标。
+                    let compact_light_index = lights.len();
                     lights.push(serde_json::Value::Object(light));
 
-                    // 记录光照节点信息
-                    light_nodes.push((i, position));
+                    // 记录光照节点信息：(实体枚举下标, 紧凑光源下标)
+                    light_nodes.push((i, compact_light_index));
                 }
             }
         }
@@ -1175,12 +1180,12 @@ impl ModelIntegrator {
             // 为光照节点添加光源引用
             if let serde_json::Value::Object(ref mut obj) = json {
                 if let Some(serde_json::Value::Array(nodes)) = obj.get_mut("nodes") {
-                    for (light_index, _position) in light_nodes {
-                        // 查找对应的光照节点
+                    for (entity_index, light_index) in light_nodes {
+                        // 查找对应的光照节点（节点名按实体下标；光源下标写紧凑值）
                         for node in nodes.iter_mut() {
                             if let serde_json::Value::Object(ref mut node_obj) = node {
                                 if let Some(serde_json::Value::String(name)) = node_obj.get("name") {
-                                    if *name == format!("light_{}", light_index) {
+                                    if *name == format!("light_{}", entity_index) {
                                         // 添加光源扩展到节点
                                         if !node_obj.contains_key("extensions") {
                                             node_obj.insert("extensions".to_string(), serde_json::Value::Object(serde_json::Map::new()));

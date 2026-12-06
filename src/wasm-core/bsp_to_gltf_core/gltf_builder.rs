@@ -355,6 +355,10 @@ pub fn push_material(
     let lower_name = material.name.to_ascii_lowercase();
     let glass = lower_name.contains("glass");
     let ice = lower_name.contains("ice");
+    // 反射强度（`$envmap`）只给水面、玻璃或纯冰面写（避免不透明岩雪地形在暗洞里
+    // 反射白天室外天空盒）；extras 的写出条件与这条门控必须一致，否则不透明滚动/玻璃
+    // 材质的 `$envmap` 会整块丢在 extras 外。
+    let wants_envmap = material.water.is_some() || glass || (ice && second_index.is_none());
 
     Material {
         name: Some(material.name),
@@ -405,6 +409,11 @@ pub fn push_material(
             || bump_index.is_some()
             || detail_index.is_some()
             || material.envmap_mask.is_some()
+            // `$textureScroll` / `$envmap` 不是透明标记，但 extras 是它们唯一的落地通道：
+            // 不透明滚动面（roller / 传送带）与不透明玻璃/冰面都只靠这两项表达，必须进 extras。
+            // （`$envmap` 仍受下面 `wants_envmap` 类型门控，不因放宽外层条件复活岩雪反射。）
+            || material.texture_scroll.is_some()
+            || (wants_envmap && material.envmap_tint.is_some())
         {
             let mut ex = serde_json::Map::new();
             ex.insert("vbsp_wireframe".into(), serde_json::json!(material.wireframe));
@@ -438,8 +447,8 @@ pub fn push_material(
             if let Some(cutoff) = material.alpha_test {
                 ex.insert("vbsp_alpha_test".into(), serde_json::json!(cutoff));
             }
-            // 反射强度只给水面、玻璃或纯冰面写（避免无遮罩或不透明岩雪地形在暗洞内反射白天室外天空盒）。
-            if material.water.is_some() || glass || (ice && second_index.is_none()) {
+            // 反射强度只给水面、玻璃或纯冰面写（同一门控见函数上方的 `wants_envmap`）。
+            if wants_envmap {
                 if let Some(tint) = material.envmap_tint {
                     ex.insert("vbsp_envmap".into(), serde_json::json!(tint));
                 }

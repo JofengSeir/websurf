@@ -1013,34 +1013,46 @@ impl Bsp {
         Ok(())
     }
 
-    /// 通用查界：取 `indexes` 的**最大值**，转成 `usize` 后在 `list` 里取一次；
+    /// 通用查界：**逐项**检查所有下标非负，再取最大值转 `usize` 在 `list` 里取一次；
     /// 失败即返回 `ValidationError::ReferenceOutOfRange { source_, target, index, size }`。
     ///
-    /// 只验最大值，不是逐元素校验：非最大的越界项不会在这里暴露。负数下标在 `try_into()` 阶段
-    /// 就失败，所以只要最大值是负数同样报错。空迭代器直接返回 `Ok`——`T` 的具体类型只用于取下标。
-    fn validate_indexes<
-        'b,
-        Index: TryInto<usize> + Into<i64> + Copy + Ord + Default,
-        Indexes: Iterator<Item = Index>,
-        T: 'b,
-    >(
+    /// 旧实现只取 `max()` 再 `try_into()`：负下标只有在**恰好是最大值**时才暴露，
+    /// 只要同一关系里还有一个正下标，负项就被藏过去，下游 `as usize` 会把它变成巨大下标
+    /// （越界 panic 或读到错误数据）。因此这里先对每一项做 `i64` 判负，再沿用「取最大值
+    /// 查一次」的越界检查（非最大的正越界项仍不暴露）。空迭代器直接返回 `Ok`。
+    fn validate_indexes<'b, Index: Into<i64>, Indexes: Iterator<Item = Index>, T: 'b>(
         &'b self,
         indexes: Indexes,
         list: &[T],
         source: &'static str,
         target: &'static str,
     ) -> BspResult<()> {
-        let max = match indexes.max() {
-            Some(max) => max,
-            None => return Ok(()),
+        let mut max: Option<i64> = None;
+        for index in indexes {
+            let raw: i64 = index.into();
+            if raw < 0 {
+                return Err(ValidationError::ReferenceOutOfRange {
+                    source_: source,
+                    target,
+                    index: raw,
+                    size: list.len(),
+                }
+                .into());
+            }
+            if max.is_none_or(|current| raw > current) {
+                max = Some(raw);
+            }
+        }
+        let Some(max) = max else {
+            return Ok(());
         };
-        max.try_into()
+        usize::try_from(max)
             .ok()
             .and_then(|index| list.get(index))
             .ok_or_else(|| ValidationError::ReferenceOutOfRange {
                 source_: source,
                 target,
-                index: max.into(),
+                index: max,
                 size: list.len(),
             })?;
         Ok(())

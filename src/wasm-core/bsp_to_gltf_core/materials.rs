@@ -440,10 +440,12 @@ pub fn fallback_key(path: &str) -> String {
 /// 9259 条基名别名会让纹理包从 6.59 MB 涨到 12.18 MB（+85%），这里则是零体积代价。
 /// 基名在表内**不唯一就不兜**——宁可退回原行为，也不赌一张错的贴图。
 ///
-/// 成本：只在精确键全落空时才扫一遍表（约 1 万键），而本函数每张材质至多调两次，
-/// 不会进入逐面热路径。
+/// 成本：精确键是 O(候选数)。基名兜底旧实现每次调用都重建一遍约 1 万键的索引；现在索引由
+/// 调用方用 [`FallbackStemIndex::build`] 建一次复用（`ConvertOptions::fallback_texture_png`
+/// 用 `OnceLock` 缓存，`render_bundle` 按调用建一份），单次兜底只剩 O(候选数) 哈希查找。
 pub fn fallback_texture_png(
     fallback: &std::collections::HashMap<String, String>,
+    stems: &FallbackStemIndex,
     paths: &[&str],
     scale: u32,
 ) -> Option<Vec<u8>> {
@@ -460,30 +462,54 @@ pub fn fallback_texture_png(
     if fallback.is_empty() {
         return None;
     }
-    // 基名索引：值 `Some(code)` = 该基名唯一；`None` = 有多个同基名的键（歧义，不兜）
-    let mut stems: std::collections::HashMap<&str, Option<&String>> =
-        std::collections::HashMap::with_capacity(fallback.len());
-    for (k, code) in fallback {
-        let stem = k.rsplit('/').next().unwrap_or(k.as_str());
-        if let Some(slot) = stems.get_mut(stem) {
-            *slot = None;
-        } else {
-            stems.insert(stem, Some(code));
-        }
-    }
     for p in paths {
         if p.is_empty() {
             continue;
         }
         let key = fallback_key(p);
         let stem = key.rsplit('/').next().unwrap_or(key.as_str());
-        if let Some(Some(code)) = stems.get(stem) {
+        if let Some(code) = stems.key_for_stem(stem).and_then(|k| fallback.get(k)) {
             if let Ok(png) = crate::mosaic::decode::code_to_img(code, scale) {
                 return Some(png);
             }
         }
     }
     None
+}
+
+/// 缺失纹理回退表的**基名索引**：`基名 → 回退表键`；同一基名对应多条键时记 `None`（歧义，
+/// 不兜底，与原实现一致）。
+///
+/// 为什么单独抽出来：回退表通常约 1 万键，而 `fallback_texture_png` 每张材质至多调两次；
+/// 旧实现把这套 `HashMap<&str, Option<&String>>` 的构建放在函数**内部**，每次基名兜底都重建
+/// 一遍（「10×–200× 加载热点」之一）。现在建一次、多次复用。
+///
+/// 值存**回退表键**而不是 code：code 是上 MB 的 mosaic 字节码，复制一份纯属浪费；查找时再用
+/// 键从原表取 code，行为完全等价。
+#[derive(Debug, Clone, Default)]
+pub struct FallbackStemIndex {
+    stems: std::collections::HashMap<String, Option<String>>,
+}
+
+impl FallbackStemIndex {
+    /// 扫一遍回退表建索引；空表得到空索引（`fallback_texture_png` 仍按空表早退）。
+    pub fn build(fallback: &std::collections::HashMap<String, String>) -> Self {
+        let mut stems = std::collections::HashMap::with_capacity(fallback.len());
+        for key in fallback.keys() {
+            let stem = key.rsplit('/').next().unwrap_or(key.as_str());
+            if let Some(slot) = stems.get_mut(stem) {
+                *slot = None;
+            } else {
+                stems.insert(stem.to_string(), Some(key.clone()));
+            }
+        }
+        Self { stems }
+    }
+
+    /// 基名唯一时给出回退表键；歧义/未命中返回 `None`。
+    fn key_for_stem(&self, stem: &str) -> Option<&str> {
+        self.stems.get(stem).and_then(|slot| slot.as_deref())
+    }
 }
 
 /// 取 VMT 的着色器名：文件里**首个双引号对**内的 token
@@ -905,7 +931,7 @@ fn load_refract_material(
                 name: tex_name,
                 payload,
             }),
-            Err(_) => fallback_texture_png(&options.missing_fallback, &[np.as_str(), name], 8)
+            Err(_) => options.fallback_texture_png(&[np.as_str(), name], 8)
                 .and_then(|png| image::load_from_memory(&png).ok())
                 .map(|image| TextureData::from_image(tex_name, image)),
         }
@@ -970,7 +996,7 @@ fn load_bsp_blend_modulate(
             name: tex_name,
             payload,
         }),
-        Err(_) => fallback_texture_png(&options.missing_fallback, &[norm.as_str()], 8)
+        Err(_) => options.fallback_texture_png(&[norm.as_str()], 8)
             .and_then(|png| image::load_from_memory(&png).ok())
             .map(|image| TextureData::from_image(tex_name, image)),
     };
@@ -999,7 +1025,7 @@ fn load_bsp_detail(
             name: tex_name,
             payload,
         }),
-        Err(_) => fallback_texture_png(&options.missing_fallback, &[detail_path], 8)
+        Err(_) => options.fallback_texture_png(&[detail_path], 8)
             .and_then(|png| image::load_from_memory(&png).ok())
             .map(|image| TextureData::from_image(tex_name, image)),
     };
@@ -1206,7 +1232,7 @@ pub fn load_material_fallback_bsp(
             // 缺失纹理回退：按材质名查表（VMT 都找不到时没有 `$basetexture` 可用），
             // 解出的低清纹理随 GLB 一起下发。透明度未知，链路上的 `push_material`
             // 会按贴图自身的 alpha 镂空补判 MASK。
-            if let Some(image) = fallback_texture_png(&options.missing_fallback, &[name], 8)
+            if let Some(image) = options.fallback_texture_png(&[name], 8)
                 .and_then(|png| image::load_from_memory(&png).ok())
             {
                 return MaterialData {
@@ -1497,7 +1523,7 @@ pub(crate) fn load_material_bsp(
             // ② 必须在**这里**回退，而不是在外层 `Err` 分支：外层按材质名查表并返回
             //    `MaterialData::default()`，会把本 VMT 已解析到的
             //    `translucent` / `alpha_test` 一并丢掉（实机表现：镂空画成近黑实心块）；③ 半透明材质贴图拿不到时占位 alpha=51（BLEND+alpha=1 会把烟/雾画成白墙）。
-            match fallback_texture_png(&options.missing_fallback, &[base_texture, name], 8)
+            match options.fallback_texture_png(&[base_texture, name], 8)
                 .and_then(|png| image::load_from_memory(&png).ok())
             {
                 Some(image) => Some(TextureData::from_image(base_texture.to_string(), image)),
@@ -1754,7 +1780,7 @@ fn load_second_texture(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option
     let name = parse_dollar_basetexture2(vdf)?;
     match load_texture_payload_bsp(&name, bsp, options) {
         Ok(payload) => Some(TextureData { name, payload }),
-        Err(_) => fallback_texture_png(&options.missing_fallback, &[name.as_str()], 8)
+        Err(_) => options.fallback_texture_png(&[name.as_str()], 8)
             .and_then(|png| image::load_from_memory(&png).ok())
             .map(|image| TextureData::from_image(name, image)),
     }
@@ -1856,5 +1882,30 @@ mod tests {
         let (scale, ssbump) = super::parse_wvt_surface_params(vmt);
         assert!(ssbump);
         assert!((scale.expect("seamless_scale") - 0.00078125).abs() < 1e-7);
+    }
+
+    /// 基名索引：基名唯一才给键（含无斜杠的裸文件名），歧义/未命中返回 `None`；空表也安全。
+    #[test]
+    fn fallback_stem_index_only_matches_unique_stems() {
+        use std::collections::HashMap;
+
+        let mut table: HashMap<String, String> = HashMap::new();
+        table.insert("materials/foo/water.vmt".to_string(), "AAAA".to_string());
+        table.insert("materials/bar/water.vmt".to_string(), "BBBB".to_string());
+        table.insert("materials/baz/unique.vmt".to_string(), "CCCC".to_string());
+        table.insert("bare.vmt".to_string(), "DDDD".to_string());
+
+        let stems = super::FallbackStemIndex::build(&table);
+        assert_eq!(
+            stems.key_for_stem("unique.vmt"),
+            Some("materials/baz/unique.vmt")
+        );
+        assert_eq!(stems.key_for_stem("bare.vmt"), Some("bare.vmt"));
+        // 同一基名对应多条回退键 => 歧义，不赌一张错的贴图。
+        assert_eq!(stems.key_for_stem("water.vmt"), None);
+        assert_eq!(stems.key_for_stem("missing.vmt"), None);
+
+        let empty = super::FallbackStemIndex::build(&HashMap::new());
+        assert_eq!(empty.key_for_stem("anything.vmt"), None);
     }
 }

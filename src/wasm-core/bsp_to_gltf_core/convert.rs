@@ -1255,9 +1255,9 @@ fn water_key(name: &str) -> String {
     key
 }
 
-/// #2：按 BSP 面的世界 y 范围算每个水材质/水体块的 top-bottom 厚度，写入
-/// `vbsp_water.waterThickness`。只加数据，不改渲染；boreas 单层薄膜得到 0，
-/// 666 多层池得到明显厚度。
+/// #2：按 BSP 面的世界 **z**（Source Z-up 的竖直轴）范围算每个水材质/水体块的
+/// top-bottom 厚度，写入 `vbsp_water.waterThickness`。只加数据，不改渲染；
+/// boreas 单层薄膜得到 0，666 多层池得到明显厚度。
 ///
 /// `models` 是调用方 [`bsp_models`] 已收集好的模型列表（世界模型 + 可见 brush 实体），
 /// 这里直接复用，避免导出期再遍历一遍实体。
@@ -1278,9 +1278,9 @@ fn apply_water_thickness(root: &mut Root, models: &[BspModelExport<'_>]) {
             let key = water_key(texture.name());
             let set = layers.entry(key).or_default();
             for p in face.vertex_positions() {
-                // 水面三角面的顶点 y 有 1~2 单位的法线抖动；按 16 HU 量化再找间隔，
+                // 水面三角面的顶点 **z**（竖直轴）有 1~2 单位的法线抖动；按 16 HU 量化再找间隔，
                 // 否则 666 的 16 厚池子会被算成 1。Source 的 brush 网格也是 16 对齐。
-                set.insert((p.y / 16.0).round() as i32);
+                set.insert((p.z / 16.0).round() as i32);
             }
         }
     }
@@ -1290,14 +1290,14 @@ fn apply_water_thickness(root: &mut Root, models: &[BspModelExport<'_>]) {
         let mut thickness = 0.0f32;
         let mut prev: Option<i32> = None;
         let mut best = i32::MAX;
-        for &y in set {
+        for &layer in set {
             if let Some(p) = prev {
-                let gap = y - p;
+                let gap = layer - p;
                 if gap > 0 && gap < best {
                     best = gap;
                 }
             }
-            prev = Some(y);
+            prev = Some(layer);
         }
         if best != i32::MAX {
             thickness = best as f32 * 16.0;

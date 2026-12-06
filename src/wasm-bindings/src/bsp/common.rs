@@ -269,11 +269,13 @@ fn compute_vertices(planes: &[&vbsp::Plane]) -> Vec<[f32; 3]> {
         for j in (i + 1)..n {
             for k in (j + 1)..n {
                 if let Some(v) = plane_intersect(planes[i], planes[j], planes[k]) {
-                    // 验证 v 在所有平面的正侧
+                    // 验证 v 在所有平面的**内侧**：vbsp 平面法线朝外，内部满足
+                    // `dot(n,p) - dist <= 0`（与 `src/phys/world.rs` 的 `Brush` 同约定）。
+                    // 容差 1 HU：平面网格存在浮点/网格抖动，贴面顶点允许略微越界。
                     let mut valid = true;
                     for p in planes {
                         let d = p.normal.x * v[0] + p.normal.y * v[1] + p.normal.z * v[2] - p.dist;
-                        if d < -1.0 {
+                        if d > 1.0 {
                             valid = false;
                             break;
                         }
@@ -559,20 +561,22 @@ pub(crate) fn extract_brushes_planes(
                 ));
             }
         }
-        // 旋转平面法线到 Y-up，并翻转法线方向（vbsp 内部约定 → 扫掠侧约定）。
+        // 旋转平面法线到 Y-up（vbsp 与扫掠侧同约定，无需翻转）。
         //
-        // **法线方向**：`vbsp` 读出的平面是「法线朝内」约定（内部点 `dot(n,p)-dist >= 0`，
-        // `compute_vertices` 的 `d < -1.0` 检查与此一致）；扫掠侧要「法线朝外」
-        // （`src/phys/world.rs` 的 `Brush`：内部 = `dot(normal, p) - dist <= 0`）。
-        // 故对每个平面取负 `normal` 与 `dist`：`dot(-n,p)-(-dist) = -(dot(n,p)-dist)`，
-        // 内部点由 d >= 0 变成 d <= 0，半空间等价翻转；先旋转到 Y-up 再取负，二者可交换。
+        // **法线方向**：`vbsp` 读出的平面法线朝外（内部点 `dot(n,p)-dist <= 0`），
+        // `compute_vertices` 的 `d > 1.0` 检查与此一致；`src/phys/world.rs` 的 `Brush`
+        // 同样是「法线朝外」（内部 = `dot(normal, p) - dist <= 0`）。两边约定相同，故这里
+        // 只做 Z-up → Y-up 旋转，不再取负。
+        //
+        // `all_planes_src` 恒为**朝外**：常规 brush 第一次求交即命中（走原平面）；
+        // 少数编辑器生成的反向 brush 由下面的 flip 回退翻成朝外。
         let planes_yup: Vec<WasmBrushPlane> = all_planes_src
             .iter()
             .map(|(p, is_bevel)| {
                 let r = rotate_yup(&p.normal);
                 WasmBrushPlane {
-                    normal: [-r[0], -r[1], -r[2]],
-                    dist: -p.dist,
+                    normal: [r[0], r[1], r[2]],
+                    dist: p.dist,
                     // `is_real_face` 的几何判据在 BSP 坐标下算，与 Y-up 无关（同一批顶点）。
                     is_real_face: opts
                         .debug_plane_flags

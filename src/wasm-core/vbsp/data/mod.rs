@@ -74,7 +74,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::mem::{align_of, size_of};
 use std::ops::{Add, Index, Mul, Sub};
 use std::str::FromStr;
-use std::sync::Mutex;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use zip::result::ZipError;
 use zip::ZipArchive;
 
@@ -615,9 +616,10 @@ impl VisData {
     /// （LSB 在前），零字节转义后的下一字节是要跳过的**字节**数（每字节 = 8 个不可见簇），
     /// 压缩字节耗尽即跳出、剩余簇保持不可见。
     ///
-    /// 不做边界检查：`pvs_offsets[cluster]` 与 `data[offset..]` 都是直接索引，`cluster` 越界或
-    /// offset 落在 `data` 之外都会 panic；wasm 侧因此改在导出层逐簇调 `decode_pvs_row` 并自带
-    /// 边界判断。改 RLE 规则时两个函数必须同步。
+    /// 不做行偏移边界检查：`pvs_offsets[cluster]` 与 `data[offset..]` 都是直接索引，`cluster`
+    /// 越界或 offset 落在 `data` 之外都会 panic；wasm 侧因此改在导出层逐簇调 `decode_pvs_row`
+    /// 并自带边界判断。尾部位有界检查：最后一个非零字节覆盖到 `cluster_count` 之外的位会被
+    /// 跳过，不再 `BitVec::set` 越界 panic。改 RLE 规则时两个函数必须同步。
     pub fn visible_clusters(&self, cluster: i16) -> BitVec<u8> {
         let offset = self.pvs_offsets[cluster as usize] as usize;
         let pvs_buffer = &self.data[offset..];
@@ -642,7 +644,10 @@ impl VisData {
                 let packed = pvs_buffer[buffer_index];
                 for i in 0..8 {
                     let bit = 1 << i;
-                    if (packed & bit) == bit {
+                    // 最后一个非零字节可能覆盖到 `cluster_count` 之外（簇数不是 8 的倍数时
+                    // 尾部有未定义的位）：必须先判界再 set，否则 `BitVec::set` 越界 panic。
+                    // `cluster_index` 仍照常自增，RLE 语义与 `decode_pvs_row` 保持一致。
+                    if (packed & bit) == bit && cluster_index < self.cluster_count {
                         visible_clusters.set(cluster_index as u64, true);
                     }
                     cluster_index += 1;
@@ -741,11 +746,19 @@ pub struct VertNormalIndex {
 /// `PAKFILE` lump 的 zip 容器（`Bsp.pack`）：地图自带的材质与模型就以条目形式存在这里。
 ///
 /// `zip` 私有且必须持锁访问，所以对外只有 `read` / `get` / `has` / `into_zip` 四个口子。
+///
+/// 底层字节用 `Arc<[u8]>` 持有：`Cursor<Arc<[u8]>>` 仍然满足 `Read + Seek`，而
+/// `ZipArchive::clone` 只克隆游标（= `Arc` 计数 +1），不再深拷贝 50~200 MB 的 pakfile 字节。
+/// 克隆点原本是 `bsp.pack.clone().into_zip()`（模型解析要一份自有 zip），每次加载都会多拷
+/// 一整份 PAKFILE；改成共享后这次拷贝归零。
 pub struct Packfile {
-    zip: Mutex<ZipArchive<Cursor<Vec<u8>>>>,
+    zip: Mutex<ZipArchive<Cursor<Arc<[u8]>>>>,
+    /// 「ASCII 小写条目名 → 包内真实名」索引，与 `zip` 同生命周期；构建一次、所有大小写不敏感
+    /// 查找都是 O(1)。用 `Arc` 包住使 `Packfile::clone` 也是 O(1)（被克隆的 zip 内容完全相同）。
+    ci_index: Arc<HashMap<String, String>>,
     /// 解压结果缓存（见 [`PackCache`]）。
     cache: Mutex<PackCache>,
-    /// 取用计数：`get` 次数 / 缓存命中 / 实际解压次数与字节 / `ci_name` 扫描次数与比较条目数。
+    /// 取用计数：`get` 次数 / 缓存命中 / 实际解压次数与字节 / `ci_name` 次数与索引查找次数。
     /// 只用于定位性能瓶颈（`BspProcessor::pack_stats`），不参与任何判定。
     stats: Mutex<[u64; 6]>,
 }
@@ -795,14 +808,29 @@ impl PackCache {
     }
 }
 
+/// 建「ASCII 小写条目名 → 包内真实名」索引；同一小写名出现多次（仅大小写不同）时保留
+/// `file_names()` 顺序里的**第一个**，与原 `ci_name` 线性扫描的首命中语义一致。
+fn build_ci_index<R: Read + Seek>(zip: &ZipArchive<R>) -> HashMap<String, String> {
+    let mut index = HashMap::new();
+    for name in zip.file_names() {
+        index
+            .entry(name.to_ascii_lowercase())
+            .or_insert_with(|| name.to_string());
+    }
+    index
+}
+
 impl Clone for Packfile {
-    /// 深拷贝整个 `ZipArchive`（含底层字节缓冲），因此克隆不便宜；克隆期间持锁，锁中毒会 panic。
+    /// 克隆 `ZipArchive` 只复制游标（底层字节是 `Arc<[u8]>`，克隆即 `Arc` 计数 +1），不再
+    /// 深拷贝几十到几百 MB 的 PAKFILE；克隆期间持锁，锁中毒会 panic。
     ///
     /// **缓存不随克隆带走**（新实例从冷启动开始）：克隆的用途是 `bsp.pack.clone().into_zip()`
-    /// （模型解析要一份自有 zip），而把上百 MB 的解压缓存再拷一份纯属浪费。
+    /// （模型解析要一份自有 zip），而把上百 MB 的解压缓存再拷一份纯属浪费。小写索引与 zip 内容
+    /// 一一对应，直接共享 `Arc`（克隆体内容相同，索引也相同）。
     fn clone(&self) -> Self {
         Packfile {
             zip: Mutex::new(self.zip.lock().unwrap().clone()),
+            ci_index: Arc::clone(&self.ci_index),
             cache: Mutex::new(PackCache::default()),
             stats: Mutex::new([0; 6]),
         }
@@ -828,18 +856,27 @@ impl Debug for Packfile {
 }
 
 impl Packfile {
-    /// 用 PAKFILE lump 的字节建 zip 索引。传入的 `Cow` 一律 `into_owned`（必然拷贝一份）后交给
-    /// `ZipArchive`；zip 目录非法时返回 `BspError::Zip`。
+    /// 用 PAKFILE lump 的字节建 zip 索引。传入的 `Cow` 一律 `into_owned` 后转成 `Arc<[u8]>`
+    /// （这一次转换会分配并拷贝一遍字节，但只在加载时一次；换来后续所有 `Clone` 共享同一份
+    /// 字节、不再深拷贝）交给 `ZipArchive`；zip 目录非法时返回
+    /// `BspError::Zip`。同一遍里建好「小写条目名 → 真实名」索引，后续大小写不敏感查找不再扫描
+    /// 全部条目、也不逐条分配 String。
     ///
     /// 唯一构造点在 `vbsp/mod.rs` 的 `Bsp::read`，输入是 `PAKFILE` lump 的整段字节。本方法不做
     /// 缓存复用，重复调用会重复建索引。
     pub fn read(data: Cow<[u8]>) -> BspResult<Self> {
-        let reader = Cursor::new(data.into_owned());
-        let zip = Mutex::new(ZipArchive::new(reader)?);
-        Ok(Packfile { zip, cache: Mutex::new(PackCache::default()), stats: Mutex::new([0; 6]) })
+        let reader = Cursor::new(Arc::<[u8]>::from(data.into_owned()));
+        let zip = ZipArchive::new(reader)?;
+        let ci_index = Arc::new(build_ci_index(&zip));
+        Ok(Packfile {
+            zip: Mutex::new(zip),
+            ci_index,
+            cache: Mutex::new(PackCache::default()),
+            stats: Mutex::new([0; 6]),
+        })
     }
 
-    /// 取用计数快照：`get / 命中 / 解压次数 / 解压字节 / ci_name 次数 / ci_name 比较条目数`。
+    /// 取用计数快照：`get / 命中 / 解压次数 / 解压字节 / ci_name 次数 / ci_name 索引查找次数`。
     /// 仅用于性能定位（`BspProcessor::pack_stats`）。
     pub fn stats(&self) -> [u64; 6] {
         *self.stats.lock().unwrap()
@@ -861,7 +898,7 @@ impl Packfile {
         let real = match exact {
             Ok(true) => name.to_string(),
             Err(e) => return Err(e.into()),
-            Ok(false) => match self.ci_name(&zip, name) {
+            Ok(false) => match self.ci_name(name) {
                 Some(real) => real,
                 None => return Ok(None),
             },
@@ -896,33 +933,27 @@ impl Packfile {
         match exact {
             Ok(true) => Ok(true),
             Err(e) => Err(e.into()),
-            Ok(false) => Ok(self.ci_name(&zip, name).is_some()),
+            Ok(false) => Ok(self.ci_name(name).is_some()),
         }
     }
 
-    /// 大小写不敏感地解析条目在 zip 内的真实名：按 ASCII 小写逐条比对，返回包内实际写法的名字。
+    /// 大小写不敏感地解析条目在 zip 内的真实名：查构造期建好的小写索引，返回包内实际写法的名字。
     ///
     /// 为什么需要：VBSP 打包保留作者写的大小写（实测 `materials/RealWorldTextures/de_artcenter/…`、
     /// `materials/Silkroad/Ground/…`、`materials/WaterSource/River/…`），而材质加载侧只枚举 4 条
     /// 候选名（原名 / 全小写 / 全大写 / 斜杠换下划线，见 `bsp_to_gltf_core::materials`），混合大小写的
     /// 条目会全部落空、世界面就被当成「材质缺失」。只在精确匹配落空时调用，热路径不受影响。
     ///
-    /// **每次比较都 `to_ascii_lowercase()` 分配一个 String** —— 代价是「条目数 × 落空次数」。
-    /// 计数落在 `stats[4]`（次数）与 `stats[5]`（累计比较条目数），供性能定位。
-    fn ci_name(&self, zip: &ZipArchive<Cursor<Vec<u8>>>, name: &str) -> Option<String> {
-        let lower = name.to_ascii_lowercase();
-        let mut scanned = 0u64;
-        let hit = zip
-            .file_names()
-            .find(|n| {
-                scanned += 1;
-                n.to_ascii_lowercase() == lower
-            })
-            .map(|n| n.to_string());
+    /// 旧实现每次调用都扫描全部条目、逐条 `to_ascii_lowercase()` 分配 String（代价 =
+    /// 「条目数 × 落空次数」，pakfile 常见几千到几万条）；现在只在构造/克隆时建一次索引，
+    /// 每次查找 `to_ascii_lowercase()` 一次 + O(1) 哈希查找。
+    /// 计数落在 `stats[4]`（调用次数）与 `stats[5]`（索引查找次数，每次调用 +1），供性能定位。
+    fn ci_name(&self, name: &str) -> Option<String> {
+        let hit = self.ci_index.get(&name.to_ascii_lowercase()).cloned();
         {
             let mut s = self.stats.lock().unwrap();
             s[4] += 1;
-            s[5] += scanned;
+            s[5] += 1;
         }
         hit
     }
@@ -930,8 +961,8 @@ impl Packfile {
     /// 交出内层 `Mutex<ZipArchive<…>>`（所有权转移，不再拷贝）。
     ///
     /// 三个工程的导出层用它枚举材质/模型条目与取 `len()`；因为会消费 `self`，那边普遍先
-    /// `pack.clone()` 再 `into_zip()`。
-    pub fn into_zip(self) -> Mutex<ZipArchive<Cursor<Vec<u8>>>> {
+    /// `pack.clone()` 再 `into_zip()`（克隆现在只共享 `Arc<[u8]>`，见 `Clone for Packfile`）。
+    pub fn into_zip(self) -> Mutex<ZipArchive<Cursor<Arc<[u8]>>>> {
         self.zip
     }
 }
@@ -1051,6 +1082,57 @@ mod tests {
             let expect = matches!(t, 0 | 1 | 2 | 3 | 16 | 17 | 18 | 19);
             assert_eq!(is_visible(t), expect, "cluster {} visibility", t);
         }
+    }
+
+    /// 最后一个非零字节覆盖到 `cluster_count` 之外的尾部时，`visible_clusters` 必须跳过
+    /// 越界位而不是 `BitVec::set` panic（旧实现会在这里越界）。
+    #[test]
+    fn visible_clusters_skips_tail_bits_past_cluster_count() {
+        let vis = VisData {
+            cluster_count: 3,
+            pvs_offsets: vec![0],
+            pas_offsets: Vec::new(),
+            data: vec![0xFF],
+        };
+        let bits = vis.visible_clusters(0);
+        assert_eq!(bits.len(), 3);
+        assert!(bits[0]);
+        assert!(bits[1]);
+        assert!(bits[2]);
+    }
+
+    /// PAKFILE 的大小写不敏感查找走预建索引（一次构建、O(1) 查表），且 `Clone` 后仍可读。
+    #[test]
+    fn packfile_case_insensitive_lookup_uses_prebuilt_index() {
+        use std::io::Write;
+        use zip::write::FileOptions;
+
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("Materials/Foo/Bar.VTF", options).expect("start file");
+        writer.write_all(b"hello").expect("write entry");
+        writer
+            .start_file("materials/other/plain.txt", options)
+            .expect("start file");
+        writer.write_all(b"world").expect("write entry");
+        let bytes = writer.finish().expect("finish zip").into_inner();
+
+        let pack = Packfile::read(std::borrow::Cow::Owned(bytes)).expect("packfile");
+        assert_eq!(
+            pack.get("materials/foo/bar.vtf").expect("get").as_deref(),
+            Some(&b"hello"[..])
+        );
+        assert_eq!(
+            pack.get("MATERIALS/FOO/BAR.VTF").expect("get").as_deref(),
+            Some(&b"hello"[..])
+        );
+        assert!(pack.has("materials/OTHER/plain.txt").expect("has"));
+        assert_eq!(pack.get("materials/missing.vtf").expect("get"), None);
+        // 克隆只共享 `Arc<[u8]>` 与索引，行为不变。
+        assert_eq!(
+            pack.clone().get("materials/foo/bar.vtf").expect("get").as_deref(),
+            Some(&b"hello"[..])
+        );
     }
 }
 
