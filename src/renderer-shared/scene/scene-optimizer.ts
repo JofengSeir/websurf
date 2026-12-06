@@ -4,8 +4,8 @@
  * 的同名私有方法原样抽出、现居渲染共享层（game 经 tsconfig include 收编；逻辑零改动；this.camera / config.hud.fov 两个诊断读数改为入参传入）。
  *
  * 2026-10-03 Phase 3c 拆成「共享核 + 调用方包装」：mergeIntoChunks 是不改根、不挂载、不打日志的
- * 纯收集合并核（game 与 viewer 共用同一份算法）；root 挂载方式与诊断日志留在各调用方——game 的
- * optimizeScene 包装与拆分前逐行等价（先收集合并，再挂回 bspRoot、移除 GLB 子树、垫包围球、打统计）。
+ * 纯收集合并核（game 与 viewer 共用同一份算法）；root 挂载方式与诊断日志留在各调用方
+ * （先收集合并，再挂回 bspRoot / 新建 Group、移除 GLB 子树、垫包围球、打统计）。
  *
  * 合并期另按输入顺序记一张**来源区间表**（原 mesh 名 + 其 `userData.vbsp` 元数据，见 MergeSourceTable）
  * 挂到合并结果几何的 `userData` 上：块 mesh 是新建的、不带 name/userData，射线命中它之后要靠这张表
@@ -14,7 +14,7 @@
 
 import * as THREE from 'three';
 import { deinterleaveGeometry, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-// ── 空间分块合并参数（GLB 挂载后一次性执行；见 optimizeScene）──────────
+// ── 空间分块合并参数（GLB 挂载后一次性执行；见 mergeIntoChunks）──────────
 // GLTFLoader 按 GLB 的 primitive 逐个建 THREE.Mesh，图元多的地图因此会产生数万个 Mesh 对象：
 // 每帧都要遍历它们做剔除，可见的还要逐个 draw call。分块合并把这批 Mesh 收敛成数百个空间块
 // （块内先按材质实例分组，再合并成「每块一个 Mesh + 一份材质数组」），几何与材质实例不变；
@@ -177,7 +177,7 @@ export function normalizeMergeGroup(geoms: THREE.BufferGeometry[]): THREE.Buffer
         for (let i = 0; i < arr.length; i++) arr[i] = src[i] as number;
         // 长度自洽检查：分配式与比较式同为 count × itemSize，不等时打印属性名与三个长度
         if (arr.length !== a.count * a.itemSize) {
-          console.error(`[optimizeScene] 属性 ${name} 长度不自洽：array=${arr.length} count=${a.count} itemSize=${a.itemSize}`);
+          console.error(`[mergeIntoChunks] 属性 ${name} 长度不自洽：array=${arr.length} count=${a.count} itemSize=${a.itemSize}`);
         }
         g2.setAttribute(name, new THREE.BufferAttribute(arr, a.itemSize, a.normalized));
       }
@@ -813,7 +813,7 @@ export interface MergeStats {
   drawCallEst: number;
 }
 
-/** 把合并统计挂到产出根（`optimizeScene` / `mergeIntoNewRoot` 各调一次）。 */
+/** 把合并统计挂到产出根（`mergeIntoNewRoot` 调一次）。 */
 function attachMergeStats(root: THREE.Object3D, stats: MergeStats): void {
   (root.userData as { vbspMerge?: MergeStats }).vbspMerge = stats;
 }
@@ -845,69 +845,12 @@ export function padBoundingSpheres(root: THREE.Object3D, pad = FRUSTUM_PAD): voi
   }
 }
 
-// ── game 包装：签名与行为与抽取前逐行一致（loadScene 里挂载完 GLB 后执行一次）─────────────
-// 目的：把 GLTFLoader 逐 primitive 生成的数万个 Mesh 收敛成数百个空间块，降低每帧遍历与 draw call
-// 数量。载体是 BSP 场景根（`userData.isBspModel` 保持不变）：块 mesh 直接挂到它下面，原 GLB 子树移除。
-// 流程：
-// ① 收集与合并（mergeIntoChunks：收集单材质 Mesh、多材质烘焙保留、cell 自适应、逐 cell 合并）；
-// ② 替换场景内容，并给每块重算包围球后乘 FRUSTUM_PAD；
-// ③ 打印统计与「前向视锥可见块」估算（用入参 camera 与 fovDeg 粗估，仅诊断）。
-export function optimizeScene(
-  bspRoot: THREE.Scene,
-  gltfScene: THREE.Object3D,
-  camera: THREE.PerspectiveCamera | null,
-  fovDeg: number,
-  opts?: MergeOptions,
-): void {
-  const r = mergeIntoChunks(bspRoot, opts);
-  if (r.infos.length === 0) return;
-
-  // 替换：块 mesh 与保留 mesh 直接挂到 BSP 根（`add` 会自动让它们脱离原父节点），随后移除原
-  // GLB 子树（旧几何已在上面逐个 dispose）。`bspRoot.userData.isBspModel` 保持不变——
-  // disposeScene 与近平面自适应都依赖它
-  const totalMeshes = r.infos.length;
-  for (const m of r.chunks) bspRoot.add(m);
-  for (const m of r.keptMeshes) bspRoot.add(m);
-  bspRoot.remove(gltfScene);
-  padBoundingSpheres(bspRoot);
-  attachMergeStats(bspRoot, { meshes: totalMeshes, chunks: r.chunkCount, drawCallEst: r.drawCallEst });
-
-  // 统计 + 前向视锥可见块估算（块中心与相机方向的点积粗估，FOV 取入参 fovDeg）
-  const chunkBox = new THREE.Box3();
-  const chunkCenter = new THREE.Vector3();
-  const toCam = new THREE.Vector3();
-  let visibleEst = -1;
-  if (camera) {
-    camera.updateMatrixWorld(true);
-    const camDir = new THREE.Vector3();
-    camera.getWorldDirection(camDir);
-    const cosHalfFov = Math.cos((fovDeg / 2) * (Math.PI / 180));
-    visibleEst = 0;
-    for (const child of bspRoot.children) {
-      const mesh = child as THREE.Mesh;
-      chunkBox.setFromObject(mesh);
-      if (chunkBox.isEmpty()) continue;
-      chunkBox.getCenter(chunkCenter);
-      toCam.subVectors(chunkCenter, camera.position);
-      const dist = toCam.length();
-      if (dist < camera.far && toCam.dot(camDir) / dist > cosHalfFov) visibleEst++;
-    }
-  }
-  console.log(
-    `[optimizeScene] 分块合并: ${totalMeshes} mesh → ${r.chunkCount} 块` +
-      `（cellSize=${r.cellSize.toFixed(1)}、非空 cell=${r.cellsCount}）| ` +
-      `平均顶点/块 ${(r.vertsTotal / Math.max(r.chunkCount, 1)).toFixed(0)}（总顶点 ${r.vertsTotal}）| ` +
-      `draw call 估算 ${r.drawCallEst} | ` +
-      `前向视锥可见块估算 ${visibleEst >= 0 ? `${visibleEst}/${r.chunkCount}` : 'N/A（camera 未就绪）'}`,
-  );
-}
-
 /**
  * 「新根」口径的合并包装：合并 `src` 的图元到一个**新建的 Group** 并垫包围球，返回新根。
  *
- * 与 `optimizeScene` 的唯一差别是载体的归属——后者原地挂回传入的 BSP 根；本函数把根交给调用方，
- * 由调用方决定挂到哪个场景、是否替换自己的根引用（`apps/viewer` 的 model getter / 拾取 /
- * `worldBox` 都按根切换）。收集与合并算法、失败回退、垫球口径与 `optimizeScene` 同一份。
+ * 与「原地挂回」口径的唯一差别是载体的归属：本函数把新根交给调用方，由调用方决定挂到哪个场景、
+ * 是否替换自己的根引用（`apps/viewer` 的 model getter / 拾取 / `worldBox` 都按根切换）。
+ * 收集与合并算法、失败回退、垫球口径与 `mergeIntoChunks` 同一份。
  * 副作用：`src` 下被合并掉的原始几何会 dispose；`src` 本身**不**从任何父节点摘除。
  */
 export function mergeIntoNewRoot(src: THREE.Object3D, opts?: MergeOptions): THREE.Group {

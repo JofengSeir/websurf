@@ -492,16 +492,19 @@ let lowFpsStreak = 0;
 const frameDeltas = new Float64Array(120);
 let frameDeltaAt = 0;
 let frameDeltaCount = 0;
+/** 低帧自检排序缓冲：复用模块级数组，避免每次告警都新分配 + GC（只在低频告警路径写）。 */
+const sortedFrameDeltas = new Float64Array(frameDeltas.length);
 function reportLowFps(fps: number, now: number): void {
   if (!sceneReady) return; // 加载/合并期本来就会掉帧，不算问题
   lowFpsStreak++;
   if (lowFpsStreak < 3 || now - lowFpsWarnedAt < 8000) return;
   lowFpsWarnedAt = now;
   lowFpsStreak = 0;
-  // 仅在低频自检（≥8s 一次）时按有效样本拷贝排序；环形缓冲未回绕时 tail 槽是旧 0，不能整段排。
+  // 仅在低频自检（≥8s 一次）时按有效样本排序；复用模块级 scratch（零分配），
+  // 环形缓冲未回绕时 tail 槽是旧 0，只取前 `count` 个有效样本。
   const count = frameDeltaCount;
-  const sorted = new Float64Array(count);
-  for (let i = 0; i < count; i++) sorted[i] = frameDeltas[i];
+  const sorted = sortedFrameDeltas.subarray(0, count);
+  sorted.set(frameDeltas.subarray(0, count));
   sorted.sort();
   const median = count ? sorted[Math.floor(count / 2)] : 0;
   let gpu = '?';

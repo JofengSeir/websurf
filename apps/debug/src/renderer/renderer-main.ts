@@ -52,6 +52,12 @@ import {
   COMPUTE_CAP_MAX,
   COMPUTE_CAP_MIN,
 } from '../../../../src/ts-shared/app/compute-cap.js';
+import {
+  RendererMainBase,
+  buildPhysWorldData,
+  type CameraState,
+  type RendererWorldData,
+} from '../../../../src/ts-shared/app/renderer-main-base.js';
 import { CameraController } from './camera-controller.js';
 import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
 import { ColliderDebug } from './collider-debug.js';
@@ -116,14 +122,6 @@ export interface CullStatsLike {
 /** 渲染物理事件（`PhysWorld.take_event` 逐条取出、一次性消费；取到 null 即结束本轮）。
  * app.ts 的 `onRenderPhysEvent` 按 `kind` 分派：`teleport` 交给计时挑战记检查点/终点，
  * `death` 触发死亡统计并把玩家撤回检查点。 */
-/** 相机插值样本（眼位 + 物理 yaw/pitch，单位度；与 game 同名结构保持同形）。 */
-interface CameraState {
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  pitch: number;
-}
 
 export interface RenderPhysEvent {
   kind: string;
@@ -135,15 +133,15 @@ export interface RenderPhysEvent {
   yaw?: number;
 }
 
-// ── 空间分块合并（optimizeScene：GLB 挂载后执行一次；算法与参数在渲染共享核 ──
+// ── 空间分块合并（GLB 挂载后执行一次；算法与参数在渲染共享核 ──
 // 动机：GLTFLoader 对 GLB 的每个 primitive 建一个 THREE.Mesh，未合并时每帧三处开销都随
 // Mesh 数线性增长——renderer.render 的视锥剔除与逐 mesh draw call、可见性控制器的
 // 逐项距离判定（`visibility-controller.ts`）、近平面自适应的整树 traverse + 包围球测试。合并把对象压成「块」，一块的
-// draw call 数 = 该块的材质数。载体见 `optimizeScene` 薄委托；合并前的归一由共享核的默认钩子承担
-// （`scene-optimizer.ts` 的 `normalizeMergeGroup`，T-460 WP4 起三端同一份）。
+// draw call 数 = 该块的材质数。载体系共享会话的 `mergeIntoNewRoot`（`render-session.ts` 的 loadScene 调用）；
+// 合并前的归一由共享核的默认钩子承担（`scene-optimizer.ts` 的 `normalizeMergeGroup`，T-460 WP4 起三端同一份）。
 
 
-/** 分块合并总开关：false 时 `loadScene` 不调 `optimizeScene`，保留 GLTFLoader 原始场景图。 */
+/** 分块合并总开关：false 时 `loadScene` 不合并（`merge: false`），保留 GLTFLoader 原始场景图。 */
 const OPTIMIZE_SCENE_ENABLED = true;
 
 /**
@@ -166,7 +164,7 @@ function readLocalDebugFlag(key: string, fallback: boolean): boolean {
 
 /** 主线程渲染器：持有 WebGL 渲染器、场景、相机与全部子管理器。物理按固定 tick 步进，
  * 相机在 `stepVisual` / `updateCamera` 里按前后两份物理状态插值，视角按计算步消费。 */
-export class RendererMain {
+export class RendererMain extends RendererMainBase {
   /** 三端唯一渲染会话（`init` 建）：renderer/scene/camera 与所有共享渲染步骤都在里面。 */
   private session: RenderSession | null = null;
   /** 合并几何上的实体级可见性（`func_brush`/门开关时隐藏/恢复区间；与 game 共用共享模块）。 */
@@ -263,11 +261,6 @@ export class RendererMain {
   private predPhys: PhysWorld | null = null;
   /** 物理就绪标记：`buildPredictionWorld` 置真；`tick` 据此决定是否推进物理、是否渲染。 */
   private predReady = false;
-  /** 累计鼠标增量（`feedInput` 累加，每个物理步后清零）。 */
-  private pendingDx = 0;
-  private pendingDy = 0;
-  /** 待喂按键掩码（`feedInput` 直接覆盖）。 */
-  private pendingKeys = 0;
   /** noclip 标记（`setPredictionNoclip` 写入并透传 Rust `set_noclip`）：为真时 `tick` 跳过近平面探测。 */
   private noclipActive = false;
   // ── 视觉线（计算步频率）与物理线（physics.tickRate）分离 ─────────────
@@ -279,30 +272,6 @@ export class RendererMain {
   private currPhysState: CameraState | null = null;
   /** `currPhysState` 对应的墙钟毫秒（插值分母/停摆判断使用）。 */
   private currPhysStateAtMs = 0;
-  /**
-   * 相机位姿槽位池（3 个预分配对象）：`applyCamera` 每个物理步轮转复写，避免 64Hz
-   * 每步新建 `CameraState`。任一时刻最多只有 `currPhysState` / `prevPhysState` 两个槽位
-   * 被引用，第三槽可安全复用（`prev2PhysState` 的旧值在 `applyCamera` 里会被先重算）。
-   */
-  private readonly cameraSlots: CameraState[] = [
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-  ];
-  /** 上次写入相机控制器的位姿（角度为弧度）：位姿未变时跳过重复同步与 `needsRender`。 */
-  private readonly lastCamPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, pitch: NaN };
-  /**
-   * 视觉视角（度）：由 `stepVisual()` 在每个计算步消费 `viewDx/viewDy` 后累加，
-   * 与输入事件回调、64tick 物理都解耦；`updateCamera` 直接用它摆相机。
-   * 物理 tick 的 `applyCamera` 只在首次初始化/位姿突变/定身时从 state 对齐角度。
-   */
-  private viewYaw = 0;
-  private viewPitch = 0;
-  /** 待视觉线消费的鼠标增量：`feedInput` 只入队，不直接改相机/视角。 */
-  private viewDx = 0;
-  private viewDy = 0;
-  /** 视觉视角是否已从第一份物理 state 初始化（初始化前 stepVisual 只清队列）。 */
-  private viewInitialized = false;
   /** 上一份物理状态是否处于 poseHold（释放后需强制重建相机样本）。 */
   private wasPoseHeld = false;
   /** 本地物理步序号（pathRecorder 的 tick 线去重键；传送/重生也不归零）。 */
@@ -455,6 +424,7 @@ export class RendererMain {
 
 
   constructor() {
+    super();
     // config 由 init() 赋值
     // 主线程物理/呈现同意循环：序列与 game 共用一份（`src/ts-shared/app/player-presentation.ts`）；
     this.presentation = createPlayerPresentation({
@@ -621,6 +591,11 @@ export class RendererMain {
       if (slot !== cur && slot !== prev) return slot;
     }
     return this.cameraSlots[0];
+  }
+
+  /** 基座 `setSpawnPoints` / `getCurrentVel` 的物理实例入口（字段名各端历史不同，基座只认接口）。 */
+  protected getPredictionPhys(): PhysWorld | null {
+    return this.predPhys;
   }
 
   /** 传送/重生/读点后立即将相机贴齐物理最新状态，消除任何跨图插值或暂停延迟。 */
@@ -1979,37 +1954,9 @@ export class RendererMain {
   // ── 主线程唯一物理线（app.ts 接线入口）────────────────────
 
   /** 主线程构建 PhysWorld（唯一物理：世界+碰撞+输入+渲染）。 */
-  buildPredictionWorld(world: {
-    /** WSBW 二进制块（T-D135）；两块同时存在时优先，缺省回退 JSON。 */
-    brushBin?: ArrayBuffer;
-    triBin?: ArrayBuffer;
-    brushJson: string;
-    triJson: string;
-    teleportJson: string;
-    spawn: { x: number; y: number; z: number; yawDeg: number };
-  }): void {
+  buildPredictionWorld(world: RendererWorldData): void {
     const phys = new PhysWorld();
-    if (world.brushBin && world.triBin) {
-      phys.build_world_binary(
-        new Uint8Array(world.brushBin),
-        new Uint8Array(world.triBin),
-        world.teleportJson,
-        world.spawn.x,
-        world.spawn.y,
-        world.spawn.z,
-        world.spawn.yawDeg,
-      );
-    } else {
-      phys.build_world(
-        world.brushJson,
-        world.triJson,
-        world.teleportJson,
-        world.spawn.x,
-        world.spawn.y,
-        world.spawn.z,
-        world.spawn.yawDeg,
-      );
-    }
+    buildPhysWorldData(phys, world);
     if (this.deathY !== null) {
       phys.set_death_y(this.deathY);
     }
@@ -2112,14 +2059,6 @@ export class RendererMain {
     this.stepQuota = Math.floor(n);
   }
 
-  /** 清空待喂输入（Pointer Lock 退锁/重锁时调用，防残留输入污染）。 */
-  clearPendingInput(): void {
-    this.pendingDx = 0;
-    this.pendingDy = 0;
-    this.pendingKeys = 0;
-    this.viewDx = 0;
-    this.viewDy = 0;
-  }
 
   /**
    * 直接把玩家全状态写进渲染物理（**输入回放起点对齐专用**；debug 专属）。
@@ -2267,14 +2206,6 @@ export class RendererMain {
     return this.scene;
   }
 
-  /** 设置出生点列表（[[x,y,z,yaw], ...]，spawn 下拉切换用）。 */
-  setSpawnPoints(list: Array<[number, number, number, number]>): void {
-    try {
-      this.predPhys?.set_spawn_points(JSON.stringify(list));
-    } catch (err) {
-      console.error('[renderer] set_spawn_points 失败:', err);
-    }
-  }
 
   /** 设置死亡 Y 阈值（loadScene 后由 onSceneLoaded 回调传入）。 */
   setDeathY(y: number): void {
@@ -2282,12 +2213,6 @@ export class RendererMain {
     this.predPhys?.set_death_y(y);
   }
 
-  /** 当前物理速度（HUD/计时挑战采样用）。 */
-  getCurrentVel(): { x: number; y: number; z: number } {
-    if (!this.predPhys) return { x: 0, y: 0, z: 0 };
-    const st = this.predPhys.state() as { velX: number; velY: number; velZ: number };
-    return { x: st.velX, y: st.velY, z: st.velZ };
-  }
 
   /**
    * 位置突变归零（显式重置允许覆盖：respawn/teleport/noclip 切换/检查点回退）。

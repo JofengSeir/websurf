@@ -776,8 +776,9 @@ export class VisibilityController {
     return mapped;
   }
 
-  /** 每帧剔除：距离档（PVS 关时才有）与 PVS 可见集；`camera` 只用到 `position`（debug 侧只持有相机位置）。 */
-  update(camera: { position: THREE.Vector3 }, pvs: PvsQuery | null): VisibilityUpdateResult {
+  /** 每帧剔除：距离档（PVS 关时才有）与 PVS 可见集；`camera` 只用到 `position`（debug 侧只持有相机位置）。
+   *  返回的是内部复用对象本身（只读视图，调用方不得写回）。 */
+  update(camera: { position: THREE.Vector3 }, pvs: PvsQuery | null): Readonly<VisibilityUpdateResult> {
     const camPos = camera.position;
     let visible = 0;
     let culledByDistance = 0;

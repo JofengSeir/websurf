@@ -77,6 +77,12 @@ import {
   COMPUTE_CAP_MAX,
   COMPUTE_CAP_MIN,
 } from '../../../../src/ts-shared/app/compute-cap.js';
+import {
+  RendererMainBase,
+  buildPhysWorldData,
+  type CameraState,
+  type RendererWorldData,
+} from '../../../../src/ts-shared/app/renderer-main-base.js';
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import { Variant } from '../../../../src/ts-shared/entity/variant.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
@@ -85,18 +91,8 @@ const DEG2RAD = Math.PI / 180;
 /** 视觉俯仰钳制（度）：与 Rust `player::PITCH_CLAMP`（89）一致。 */
 const VIEW_PITCH_CLAMP = 89;
 
-/** 相机位姿快照（世界坐标眼位 + 角度，度）：固定步长物理每步记录一份，rAF 在两份之间插值。 */
-interface CameraState {
-  x: number;
-  y: number;
-  z: number;
-  yaw: number;
-  pitch: number;
-}
-
-
 /** 主线程渲染器（职责与数据流见文件头）；实例由 `apps/game/src/app.ts` 创建并驱动。 */
-export class RendererMain {
+export class RendererMain extends RendererMainBase {
   /** 三端唯一渲染会话（`init` 建）：renderer/scene/camera 与所有共享渲染步骤都在里面。 */
   private session: RenderSession | null = null;
   /** 会话字段的本地别名（物理/探针/回放既有读点；只读，不另建实例）。 */
@@ -131,11 +127,6 @@ export class RendererMain {
     yaw: number; pitch: number;
     onGround: boolean;
   } | null = null;
-  /** 待喂输入（`feedInput` 累加、`tick` 消费后把 dx/dy 清零）：dx/dy 为鼠标等效角度增量。 */
-  private pendingDx = 0;
-  private pendingDy = 0;
-  /**键位掩码（覆盖写：每次 `feedInput` 都替换，`tick` 消费后**不清**——按住状态要延续）。 */
-  private pendingKeys = 0;
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun = { run: true };
   private readonly _planSkip = { run: false };
@@ -167,31 +158,6 @@ export class RendererMain {
   private readonly pacer: FramePacer;
   /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
   private cameraCurAtMs = 0;
-  /**
-   * 相机位姿槽位池（3 个预分配对象）：`applyCamera` 每个物理步轮转复写，避免 64tick 下
-   * 每步新建 `CameraState`。任一时刻最多只有 `cameraCur` / `cameraPrev` 两个槽位被引用，
-   * 第三槽可安全复用（`cameraPrev2` 的旧值在 `applyCamera` 里会被先重算）。
-   */
-  private readonly cameraSlots: CameraState[] = [
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-  ];
-  /** 上次写入相机的位姿（角度为弧度）：位姿未变时跳过重复 `position.set` / `rotation.set`。 */
-  private readonly lastCamPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, pitch: NaN };
-  /**
-   * 视觉视角（度）：由 `stepVisual()` 在每个计算步消费 `viewDx/viewDy` 后累加，
-   * 与输入事件回调、64tick 物理都解耦；`updateCamera` 直接用它摆相机，
-   * 不等物理 tick（否则视角落后约 15.6ms）。
-   * 物理 tick 的 `applyCamera` 会用权威 state 重新对齐（同一份输入已消费，正常无跳变）。
-   */
-  private viewYaw = 0;
-  private viewPitch = 0;
-  /** 待视觉线消费的鼠标增量：`feedInput` 只入队，不直接改相机/视角。 */
-  private viewDx = 0;
-  private viewDy = 0;
-  /** 视觉视角是否已从第一份物理 state 初始化（初始化前 stepVisual 只清队列）。 */
-  private viewInitialized = false;
 
   /**
    * 固定步长模拟时钟（共享 `sim-clock`）：把「计算」从 rAF 解耦——rAF 只负责渲染，
@@ -257,6 +223,7 @@ export class RendererMain {
   constructor(
     renderMode: 'main' | 'worker' = 'main',
   ) {
+    super();
     this.renderMode = renderMode;
     this.pacer = new FramePacer({ renderMode, supportsLatent: renderMode === 'worker' });
 
@@ -892,37 +859,9 @@ export class RendererMain {
   }
 
   /** 建主线程物理世界（唯一物理线：世界 + 碰撞 + 输入 + 传送），并复位呈现循环时基。 */
-  buildPredictionWorld(world: {
-    /** WSBW 二进制块（T-D135）；两块同时存在时优先，缺省回退 JSON。 */
-    brushBin?: ArrayBuffer;
-    triBin?: ArrayBuffer;
-    brushJson: string;
-    triJson: string;
-    teleportJson: string;
-    spawn: { x: number; y: number; z: number; yawDeg: number };
-  }): void {
+  buildPredictionWorld(world: RendererWorldData): void {
     const phys = new PhysWorld();
-    if (world.brushBin && world.triBin) {
-      phys.build_world_binary(
-        new Uint8Array(world.brushBin),
-        new Uint8Array(world.triBin),
-        world.teleportJson,
-        world.spawn.x,
-        world.spawn.y,
-        world.spawn.z,
-        world.spawn.yawDeg,
-      );
-    } else {
-      phys.build_world(
-        world.brushJson,
-        world.triJson,
-        world.teleportJson,
-        world.spawn.x,
-        world.spawn.y,
-        world.spawn.z,
-        world.spawn.yawDeg,
-      );
-    }
+    buildPhysWorldData(phys, world);
     this.predPhys = phys;
     // 物理世界就绪后用 `MASK_SOLID` 口径重新截断 env_laser（共享会话持有光束对象）：
     // 零体积线段扫掠只认实体 brush，触发体 / nodraw / 水面天然被忽略。
@@ -958,14 +897,6 @@ export class RendererMain {
     this.pendingKeys = (keysMask & ~KEY_MASK.wheelJump) | wheelBit;
   }
 
-  /** 清空待喂输入（退锁/重锁、读点、noclip 切换与 resetTo 时调用，防残留增量污染新状态）。 */
-  clearPendingInput(): void {
-    this.pendingDx = 0;
-    this.pendingDy = 0;
-    this.pendingKeys = 0;
-    this.viewDx = 0;
-    this.viewDy = 0;
-  }
 
   /** 重生：直接让主线程物理调 `respawn`（不经 Worker），随后同步相机。 */
   respawn(): void {
@@ -979,26 +910,12 @@ export class RendererMain {
     this.snapCamera();
   }
 
-  /** 设置物理实例的出生点列表（`[[x, y, z, yaw], ...]`，序列化成 JSON 传入）；失败只打日志。 */
-  setSpawnPoints(list: Array<[number, number, number, number]>): void {
-    try {
-      this.predPhys?.set_spawn_points(JSON.stringify(list));
-    } catch (err) {
-      console.error('[renderer] set_spawn_points 失败:', err);
-    }
-  }
 
   /** 设置掉落死亡 Y 阈值（`loadScene` 之后由 `onSceneLoaded` 的调用方转交）。 */
   setDeathY(y: number): void {
     this.predPhys?.set_death_y(y);
   }
 
-  /** 读当前物理速度（面板速度显示按 8Hz 采样）；物理未建时返回零向量。 */
-  getCurrentVel(): { x: number; y: number; z: number } {
-    if (!this.predPhys) return { x: 0, y: 0, z: 0 };
-    const st = this.predPhys.state() as { velX: number; velY: number; velZ: number };
-    return { x: st.velX, y: st.velY, z: st.velZ };
-  }
 
   /** 读完整物理状态（位置/朝向/速度/着地），X 键存点采样用；物理未建时返回全零。 */
   getFullState(): {
@@ -1109,6 +1026,11 @@ export class RendererMain {
       if (slot !== cur && slot !== prev) return slot;
     }
     return this.cameraSlots[0];
+  }
+
+  /** 基座 `setSpawnPoints` / `getCurrentVel` 的物理实例入口（字段名各端历史不同，基座只认接口）。 */
+  protected getPredictionPhys(): PhysWorld | null {
+    return this.predPhys;
   }
 
   /** 传送/重生/读点后立即将相机贴齐物理最新状态，不从旧位置插值飞过去。 */
