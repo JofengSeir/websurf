@@ -1619,9 +1619,11 @@ export class RenderSession {
     // 没有 bloomFx（强度 0 / 上下文不支持）时走原来的直画路径。
     const presentMode = this.inPrewarm ? 'direct' : this.resolvePresentMode();
     const presentRt =
-      presentMode === 'rt' || presentMode === 'rt4'
-        ? this.ensurePresentTarget(presentMode === 'rt4' ? 4 : 0)
-        : null;
+      presentMode === 'blit'
+        ? this.ensurePresentTarget(0, false)
+        : presentMode === 'rt' || presentMode === 'rt4'
+          ? this.ensurePresentTarget(presentMode === 'rt4' ? 4 : 0, true)
+          : null;
     if (presentRt) this.renderer.setRenderTarget(presentRt);
     this.skyFog = renderSkyPass({
       renderer: this.renderer,
@@ -1633,6 +1635,40 @@ export class RenderSession {
       skyFog: this.skyFog,
     });
     const passTiming = predOn ? lastSkyPassTiming() : null;
+    if (presentMode === 'blit' && presentRt) {
+      this.renderer.setRenderTarget(null);
+      this.renderer.setScissorTest(false);
+      const gl = this.renderer.getContext() as WebGL2RenderingContext | WebGLRenderingContext;
+      const rtProps = this.renderer.properties.get(presentRt) as { __webglFramebuffer?: WebGLFramebuffer };
+      if ('blitFramebuffer' in gl && rtProps.__webglFramebuffer) {
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rtProps.__webglFramebuffer);
+        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
+        gl.blitFramebuffer(
+          0,
+          0,
+          presentRt.width,
+          presentRt.height,
+          0,
+          0,
+          presentRt.width,
+          presentRt.height,
+          gl.COLOR_BUFFER_BIT,
+          gl.NEAREST,
+        );
+        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
+        gl.flush();
+      } else {
+        this.ensurePresentQuad();
+        if (this.presentScene && this.presentCam && this.presentMat) {
+          const prevAutoClear = this.renderer.autoClear;
+          this.renderer.autoClear = false;
+          (this.presentMat.uniforms.tDiffuse as { value: THREE.Texture | null }).value = presentRt.texture;
+          this.renderer.render(this.presentScene, this.presentCam);
+          this.renderer.autoClear = prevAutoClear;
+          gl.flush();
+        }
+      }
+    }
     const bloom = this.ensureBloomFx();
     if (bloom) {
       // 主画面已直画完；这里只把加色光效单独渲到黑底缓冲，模糊后**加法叠加**回去。
@@ -1652,9 +1688,9 @@ export class RenderSession {
         this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
       }
       bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
-      bloom.overlay(presentRt);
+      bloom.overlay(presentMode === 'blit' ? null : presentRt);
     }
-    if (presentRt && this.presentScene && this.presentCam && this.presentMat) {
+    if ((presentMode === 'rt' || presentMode === 'rt4') && presentRt && this.presentScene && this.presentCam && this.presentMat) {
       const prevAutoClear = this.renderer.autoClear;
       this.renderer.setRenderTarget(null);
       this.renderer.autoClear = false;
@@ -2030,18 +2066,36 @@ export class RenderSession {
     };
   }
 
-  private resolvePresentMode(): 'direct' | 'rt' | 'rt4' {
+  private resolvePresentMode(): 'direct' | 'blit' | 'rt' | 'rt4' {
     const ov = (globalThis as { __vbspPresentMode?: unknown }).__vbspPresentMode;
     let mode = typeof ov === 'string' ? ov : '';
     if (!mode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
       mode = new URLSearchParams(location.search).get('present') ?? '';
     }
-    if (mode === 'direct' || mode === 'rt' || mode === 'rt4') return mode;
+    if (mode === 'direct' || mode === 'blit' || mode === 'rt' || mode === 'rt4') return mode;
     const attrs = this.getContextAttributes();
-    return attrs.desynchronized && !attrs.antialias ? 'rt' : 'direct';
+    return attrs.desynchronized && !attrs.antialias ? 'blit' : 'direct';
   }
 
-  private ensurePresentTarget(samples: number): THREE.WebGLRenderTarget {
+  private ensurePresentQuad(): void {
+    if (this.presentScene) return;
+    this.presentScene = new THREE.Scene();
+    this.presentCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    this.presentGeo = new THREE.PlaneGeometry(2, 2);
+    this.presentMat = new THREE.ShaderMaterial({
+      uniforms: { tDiffuse: { value: null } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+      fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ gl_FragColor = texture2D(tDiffuse, vUv); }',
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+    });
+    const quad = new THREE.Mesh(this.presentGeo, this.presentMat);
+    quad.frustumCulled = false;
+    this.presentScene.add(quad);
+  }
+
+  private ensurePresentTarget(samples: number, withQuad = false): THREE.WebGLRenderTarget {
     this.renderer.getDrawingBufferSize(this.presentSize);
     const w = Math.max(1, Math.floor(this.presentSize.x));
     const h = Math.max(1, Math.floor(this.presentSize.y));
@@ -2051,6 +2105,7 @@ export class RenderSession {
       if (this.presentTarget.width !== w || this.presentTarget.height !== h) {
         this.presentTarget.setSize(w, h);
       }
+      if (withQuad) this.ensurePresentQuad();
       return this.presentTarget;
     }
     this.presentTarget?.dispose();
@@ -2069,22 +2124,7 @@ export class RenderSession {
     (rt as unknown as { isXRRenderTarget?: boolean }).isXRRenderTarget = true;
     this.presentTarget = rt;
     this.presentTargetSamples = targetSamples;
-    if (!this.presentScene) {
-      this.presentScene = new THREE.Scene();
-      this.presentCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-      this.presentGeo = new THREE.PlaneGeometry(2, 2);
-      this.presentMat = new THREE.ShaderMaterial({
-        uniforms: { tDiffuse: { value: null } },
-        vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-        fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ gl_FragColor = texture2D(tDiffuse, vUv); }',
-        depthTest: false,
-        depthWrite: false,
-        toneMapped: false,
-      });
-      const quad = new THREE.Mesh(this.presentGeo, this.presentMat);
-      quad.frustumCulled = false;
-      this.presentScene.add(quad);
-    }
+    if (withQuad) this.ensurePresentQuad();
     return this.presentTarget;
   }
 
