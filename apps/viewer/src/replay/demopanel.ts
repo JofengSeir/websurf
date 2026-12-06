@@ -38,6 +38,50 @@ import { TRACK_PALETTE } from './tracks.js';
 import { FILE_KIND_LABEL, sniffFileKind } from '../core/filekind.js';
 import type { Clip, RuleConfig } from './types.js';
 
+/** 名称时间线里的一条「某槽位在某 tick 的名字」事件（预解码后的结果，不再保留原始字节）。 */
+interface SlotNameEvent {
+  tick: number;
+  slot: number;
+  name: string;
+  guid: string;
+  userId: number;
+  isBot: boolean;
+}
+
+/**
+ * userinfo 名称时间线的**预解码索引**（载入后不变）。
+ *
+ * 为什么需要：`nameAtSlot` / `nameAndGuidAtSlot` / `accountNames` 原先每次调用都从头遍历全部
+ * `userinfoTimeline` 快照，并把每个条目的字节**重新解码**一遍（每次 new TextDecoder + 拆 132B 记录）。
+ * 这三个函数在帧循环里被按玩家逐个调用（`refreshNames`），真录像上万快照时就是每帧上万次解码；
+ * 载入时解一次、按槽位分桶 + 二分查找即可，语义（取最后一个 <= tick 的事件）完全不变。
+ */
+interface SlotNameIndex {
+  /** 槽位 → 该槽位的全部名称事件（按快照顺序，tick 单调不减）。 */
+  bySlot: Map<number, SlotNameEvent[]>;
+  /** 同 `bySlot`，但只收「条目键号 == 记录槽号」的事件（`nameAndGuidAtSlot` 的旧口径）。 */
+  byKeyedSlot: Map<number, SlotNameEvent[]>;
+  /** guid → userinfo 里见过的名字（别名表用；与旧 `accountNames()` 同口径）。 */
+  accounts: Map<string, Set<string>>;
+}
+
+/** 二分：`list` 中最后一个 `tick <= atTick` 的下标；没有则 -1。 */
+function lastAtOrBefore(list: SlotNameEvent[], atTick: number): number {
+  let lo = 0;
+  let hi = list.length - 1;
+  let ans = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (list[mid].tick <= atTick) {
+      ans = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return ans;
+}
+
 /** 一位玩家在面板上的完整呈现数据：身份信息 + 其轨迹统计 + 在时间轴上的区间。 */
 interface DemoPlayerRow {
   info: DemoPlayerInfo;
@@ -672,6 +716,13 @@ export class DemoPanel {
   /** 秒/tick（头部 `playbackTime / playbackTicks`）；`tickRate()` 是它的倒数。 */
   private tickInterval = 1 / 66;
 
+  /** 名称时间线预解码索引（`load()` 解析完立即建；`reset()` 清空）。 */
+  private nameIndex: SlotNameIndex | null = null;
+  /** 对话区**渲染行**的会话秒（升序；`refreshChatState()` 的二分基础）。 */
+  private chatTimes: number[] = [];
+  /** 已点亮（`.dmp-chat-on`）的对话行数（增量刷新游标；暂停时它不变 ⇒ 零 DOM 写）。 */
+  private chatLit = 0;
+
   constructor(root: HTMLElement, opts: DemoPanelOptions = {}) {
     this.opts = opts;
     this.root = root;
@@ -770,6 +821,9 @@ export class DemoPanel {
     this.sessionsCache = null;
     this.rosterCache = null;
     this.viewTrackCache = null;
+    this.nameIndex = null;
+    this.chatTimes = [];
+    this.chatLit = 0;
     this.detailSubject = null;
     this.aliases = { namesByGuid: new Map(), guidByName: new Map(), unlinkedNames: new Set() };
     this.meta.textContent = '';
@@ -831,6 +885,8 @@ export class DemoPanel {
       return;
     }
     this.result = result;
+    // 名称时间线**预解码一次**（`nameAtSlot` 在帧循环里按玩家逐个调用，见 `SlotNameIndex` 注释）。
+    this.nameIndex = this.buildNameIndex();
     console.info('[demo] loaded', file.name, result.header.mapName, result.header.playbackTicks, 'ticks');
     // **别名表必须在渲染之前建好**（T-709 浏览器实测）：`renderTimeline` 在下面第 601 行就画了，
     // 而它读的是 `this.aliases`；先前把建表放在 `onParsed` 之前（更靠后）⇒ 首次载入时行提示里
@@ -865,19 +921,13 @@ export class DemoPanel {
    */
   private nameAtSlot(slot: number, atTick?: number): string {
     const now = atTick ?? (this.opts.currentTick ? this.opts.currentTick() : Infinity);
-    let best = '';
-    for (const snap of userinfoTimeline) {
-      if (snap.tick > now) break;
-      // 一个条目里可能有多条 `player_info_s`（见 `decodePlayerInfoRecords`）⇒ 必须逐条比槽号，
-      // 不能再拿 `e.idx` 直接当槽号（那只会读到该条目里的第一条）。
-      for (const e of snap.entries) {
-        for (const rec of decodePlayerInfoRecords(e.value, e.idx)) {
-          // 解码器已经把乱码挡掉（控制字符 / 替换字符 / 不可能的 userID）⇒ 这里保留上一个合法名的语义不变
-          if (rec.slot === slot && rec.name.length > 0) best = rec.name;
-        }
-      }
+    const list = this.nameIndex?.bySlot.get(slot);
+    if (!list || list.length === 0) return '';
+    // 取最后一个 <= now 且带合法名字的事件（解码器已挡掉乱码，空名跳过，与旧实现的 best 覆盖语义一致）
+    for (let i = lastAtOrBefore(list, now); i >= 0; i--) {
+      if (list[i].name.length > 0) return list[i].name;
     }
-    return best;
+    return '';
   }
 
   /**
@@ -1213,22 +1263,55 @@ export class DemoPanel {
    * 一个人中途退出又进来时，条上必须是分开的几段。
    */
   /**
+   * 把 `userinfoTimeline` 一次性解成**按槽位分桶的事件数组**（`SlotNameIndex`）。
+   *
+   * 与旧实现逐字节等价：同一快照里同一槽位可能有多条记录（`decodePlayerInfoRecords` 会拆 132B 分条），
+   * 桶内按快照顺序 push ⇒ 后出现的事件在数组后面，二分取最后一个 <= tick 即旧实现的「最后一个命中」。
+   */
+  private buildNameIndex(): SlotNameIndex {
+    const bySlot = new Map<number, SlotNameEvent[]>();
+    const byKeyedSlot = new Map<number, SlotNameEvent[]>();
+    const accounts = new Map<string, Set<string>>();
+    const push = (target: Map<number, SlotNameEvent[]>, slot: number, ev: SlotNameEvent): void => {
+      const list = target.get(slot);
+      if (list) list.push(ev);
+      else target.set(slot, [ev]);
+    };
+    for (const snap of userinfoTimeline) {
+      for (const e of snap.entries) {
+        if (!e.value || e.value.length === 0) continue;
+        for (const rec of decodePlayerInfoRecords(e.value, e.idx)) {
+          const ev: SlotNameEvent = {
+            tick: snap.tick,
+            slot: rec.slot,
+            name: rec.name,
+            guid: rec.guid,
+            userId: rec.userId,
+            isBot: rec.isBot,
+          };
+          push(bySlot, rec.slot, ev);
+          // `nameAndGuidAtSlot` 的旧口径：只认「条目键号 == 记录槽号」的条目。
+          if (rec.slot === e.idx) push(byKeyedSlot, rec.slot, ev);
+          if (rec.guid.length > 0 && rec.guid !== 'BOT') {
+            let names = accounts.get(rec.guid);
+            if (!names) {
+              names = new Set<string>();
+              accounts.set(rec.guid, names);
+            }
+            names.add(rec.name);
+          }
+        }
+      }
+    }
+    return { bySlot, byKeyedSlot, accounts };
+  }
+
+  /**
    * 真账号的已知名字（guid → userinfo 里见到的名字）。别名表用它把聊天里的候选名按**完全同名**连回账号
    * （实测 boreas2 的 `KKKsc01` 没有连接行，只能这样连）。
    */
   private accountNames(): Map<string, Set<string>> {
-    const out = new Map<string, Set<string>>();
-    for (const snap of userinfoTimeline) {
-      for (const e of snap.entries) {
-        for (const rec of decodePlayerInfoRecords(e.value, e.idx)) {
-          if (!rec.guid || rec.guid === 'BOT') continue;
-          const set = out.get(rec.guid) ?? new Set<string>();
-          set.add(rec.name);
-          out.set(rec.guid, set);
-        }
-      }
-    }
-    return out;
+    return this.nameIndex ? this.nameIndex.accounts : new Map();
   }
 
   /** 重建别名表（userinfo 名字 + 连接行 + 聊天发送者槽位一起重算）。 */
@@ -1246,17 +1329,10 @@ export class DemoPanel {
 
   /** 某槽位在 tick 时刻的 userinfo 名字与 guid（取最后一个 <= tick 的快照；没有则 null）。 */
   private nameAndGuidAtSlot(slot: number, tick: number): { name: string; guid: string } | null {
-    let best: { name: string; guid: string } | null = null;
-    for (const snap of userinfoTimeline) {
-      if (snap.tick > tick) break;
-      for (const e of snap.entries) {
-        if (e.idx !== slot) continue;
-        for (const rec of decodePlayerInfoRecords(e.value, e.idx)) {
-          if (rec.slot === slot) best = { name: rec.name, guid: rec.guid };
-        }
-      }
-    }
-    return best;
+    const list = this.nameIndex?.byKeyedSlot.get(slot);
+    if (!list || list.length === 0) return null;
+    const i = lastAtOrBefore(list, tick);
+    return i >= 0 ? { name: list[i].name, guid: list[i].guid } : null;
   }
 
   /**
@@ -1510,6 +1586,8 @@ export class DemoPanel {
       this.chat.innerHTML =
         '<div class="dmp-chat-empty">本录像没有文本消息' +
         '<span class="dmp-chat-hint">（服务端打印与玩家聊天都为空，才是真的没人说话）</span></div>';
+      this.chatTimes = [];
+      this.chatLit = 0;
       return;
     }
     // 与看板其余部分同一套语彙：等宽小字、行间发丝线、不铺色块。
@@ -1517,12 +1595,14 @@ export class DemoPanel {
     const rows: string[] = [];
     const allow = this.chatAllow();
     let shown = 0;
+    const times: number[] = [];
     for (const m of msgs) {
       const det = classifyChatDetailed(m.text);
       const kind = det.kind;
       if (allow && !allow.has(kind)) continue;
       shown++;
       const sec = this.secAt(m.tick);
+      times.push(Number(sec.toFixed(3)));
       const rec = kind === 'record' ? parseChatRecord(m.text) : null;
       // owner 2026-10-16：把两个相近但需求不同的功能拆开 ——
       //   · **跳转**挂在行首那个灰色时间上（点它 = 切到那人 + 跳到这一跑起点）
@@ -1575,6 +1655,8 @@ export class DemoPanel {
         ? rows.join('')
         : '<div class="dmp-chat-empty">勾选的类别里没有消息' +
           '<span class="dmp-chat-hint">（默认全显示：全勾或全不勾都是全显示，只有勾了一部分才过滤）</span></div>';
+    this.chatTimes = shown > 0 ? times : [];
+    this.chatLit = 0;
     /** 两个按钮共用同一份 data-*，参数口径也一致；区别只在调哪个回调。 */
     const bindRecordBtn = (
       sel: string,
@@ -1611,8 +1693,30 @@ export class DemoPanel {
     const now = this.secAt(this.opts.currentTick ? this.opts.currentTick() : 0);
     const box = this.chat;
     if (!box.firstElementChild) return;
-    for (const el2 of Array.from(box.children) as HTMLElement[]) {
-      el2.classList.toggle('dmp-chat-on', Number(el2.dataset.at ?? '0') <= now);
+    // 对话行按 tick 升序渲染 ⇒ 「已发生」的行是**前缀**：二分出前缀长度，只改跨越边界的行。
+    // 旧实现每帧 Array.from(所有行) + classList.toggle：暂停回看时仍是每帧几百次 DOM 写。
+    const times = this.chatTimes;
+    let lo = 0;
+    let hi = times.length - 1;
+    let lit = 0;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (times[mid] <= now) {
+        lit = mid + 1;
+        lo = mid + 1;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    if (lit > box.children.length) lit = box.children.length;
+    if (lit === this.chatLit) return;
+    const prev = this.chatLit;
+    this.chatLit = lit;
+    const children = box.children;
+    if (lit > prev) {
+      for (let i = prev; i < lit; i++) (children[i] as HTMLElement).classList.add('dmp-chat-on');
+    } else {
+      for (let i = lit; i < prev; i++) (children[i] as HTMLElement).classList.remove('dmp-chat-on');
     }
   }
 

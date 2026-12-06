@@ -44,6 +44,10 @@ import {
   type ServerClass,
 } from './tables.js';
 
+/** 共享 UTF-8 解码器：decode() 不传 stream 时无状态，可安全复用；
+ * 避免每个聊天包 / 字符串属性 / 名字条目都新建一个 TextDecoder（构造本身不便宜）。 */
+const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+
 /**
  * 网络消息类型号（`net_*` 0..6，`svc_*` 自 7 起）。
  *
@@ -465,12 +469,11 @@ function errText(e: unknown): string {
  * 其余 <0x20 的控制字节替换为单个空格，正文按 UTF-8 解码（玩家名与聊天含多字节字符）。
  */
 function decodeSayText2(bytes: Uint8Array): string {
-  const dec = new TextDecoder('utf-8', { fatal: false });
   let out = '';
   let run: number[] = [];
   const flush = (): void => {
     if (run.length > 0) {
-      out += dec.decode(new Uint8Array(run));
+      out += utf8Decoder.decode(new Uint8Array(run));
       run = [];
     }
   };
@@ -997,111 +1000,6 @@ function readStringTableEntries(
   // 早先的实现拿表里已有条目当历史，并附了一条"权威传的就是表自身的 entries"的注释 —— 那条注释
   // 与权威代码不符（已核对 `TableEntries::new` 与 `push`），故按权威改成**每次调用从空开始**。
   const history: string[] = [];
-  // **逐位扫描**（穷举，不猜语义）：`userinfo` 那条 1081 位载荷恰好 ≈ 1 条 `player_info_s`（132 字节），
-  // 但按现有布局「有无值」标志总读到 0 ⇒ 少读 1056 位。这里对条目起点后的 0..8 位逐个假设
-  // 「该位就是有无值标志」，从其后读 `u14 长度` + 字节，**判据是偏移 36 处出现 `BOT`**
-  // （`player_info_s` 的 `guid`，0x42 0x4F 0x54）—— 这是不需要任何真值就能判对错的硬信号。
-  if ((dataBits === 1081 || dataBits === 3227) && entryStepTrace.length < 250) {
-    const save = r.pos;
-    // 原始比特：条目起点后 24 位（直接看清「下标 / 文本段 / 有无值」各占哪几位；实测「有无值」
-    // 在 +11 位处三项判据同时成立 ⇒ 现有布局在它之前少了 5 位）。
-    const rawBytes = (r as unknown as { bytes: Uint8Array }).bytes;
-    let bitsStr = '';
-    for (let q = 0; q < 24; q++) bitsStr += String((rawBytes[(save + q) >> 3] >> ((save + q) & 7)) & 1);
-    entryStepTrace.push(`[原始] 起点=${save} 后 24 位=${bitsStr}`);
-    if (dataBits === 3227) {
-      // **搜 `BOT`（0x42 0x4F 0x54）的位位置**：每条 player_info_s 的 guid 都在偏移 36，
-      // 三条命中点之差就是真实条目步长 —— 不依赖任何布局假设。
-      const botAt: number[] = [];
-      for (let q = save; q + 24 < save + dataBits; q++) {
-        let a = 0, b2 = 0, c = 0;
-        for (let k = 0; k < 8; k++) {
-          a |= ((rawBytes[(q + k) >> 3] >> ((q + k) & 7)) & 1) << k;
-          b2 |= ((rawBytes[(q + 8 + k) >> 3] >> ((q + 8 + k) & 7)) & 1) << k;
-          c |= ((rawBytes[(q + 16 + k) >> 3] >> ((q + 16 + k) & 7)) & 1) << k;
-        }
-        if (a === 0x42 && b2 === 0x4f && c === 0x54) botAt.push(q);
-      }
-      entryStepTrace.push(`[BOT位] 载荷起点=${save} 命中 ${botAt.length} 处：${botAt.slice(0, 6).join(' ')}`);
-      // 三条条目的起点 = BOT位 − 313（guid 偏移 36 字节 = 288 位，加上头部 25 位）
-      for (let k2 = 0; k2 < botAt.length && k2 < 3; k2++) {
-        const st = botAt[k2] - 313;
-        let h = '';
-        for (let q = 0; q < 25; q++) h += String((rawBytes[(st + q) >> 3] >> ((st + q) & 7)) & 1);
-        entryStepTrace.push(`[头部] 第${k2 + 1}条@${st} 25位=${h}`);
-      }
-      if (botAt.length >= 2) {
-        const ds: number[] = [];
-        for (let i = 1; i < botAt.length; i++) ds.push(botAt[i] - botAt[i - 1]);
-        entryStepTrace.push(`[BOT位] 相邻差：${ds.slice(0, 6).join(' ')}`);
-      }
-      const dump = (at: number): string => {
-        let s2 = '';
-        for (let q = 0; q < 32; q++) s2 += String((rawBytes[(at + q) >> 3] >> ((at + q) & 7)) & 1);
-        return s2;
-      };
-      entryStepTrace.push(`[并排] 第1条@${save}: ${dump(save)}`);
-      entryStepTrace.push(`[并排] 第2条@${save + 1073}: ${dump(save + 1073)}`);
-      entryStepTrace.push(`[并排] 差@${save + 1073 - 8}: ${dump(save + 1073 - 8)}`);
-    }
-    // **硬切**：按实测步长 1073 位连续切段，逐段看前 48 字节（判定第 3 段是否仍是 player_info_s）。
-    if (dataBits === 3227) {
-      // **搜 `BOT`（0x42 0x4F 0x54）的位位置**：每条 player_info_s 的 guid 都在偏移 36，
-      // 三条命中点之差就是真实条目步长 —— 不依赖任何布局假设。
-      const botAt: number[] = [];
-      for (let q = save; q + 24 < save + dataBits; q++) {
-        let a = 0, b2 = 0, c = 0;
-        for (let k = 0; k < 8; k++) {
-          a |= ((rawBytes[(q + k) >> 3] >> ((q + k) & 7)) & 1) << k;
-          b2 |= ((rawBytes[(q + 8 + k) >> 3] >> ((q + 8 + k) & 7)) & 1) << k;
-          c |= ((rawBytes[(q + 16 + k) >> 3] >> ((q + 16 + k) & 7)) & 1) << k;
-        }
-        if (a === 0x42 && b2 === 0x4f && c === 0x54) botAt.push(q);
-      }
-      entryStepTrace.push(`[BOT位] 载荷起点=${save} 命中 ${botAt.length} 处：${botAt.slice(0, 6).join(' ')}`);
-      // 三条条目的起点 = BOT位 − 313（guid 偏移 36 字节 = 288 位，加上头部 25 位）
-      for (let k2 = 0; k2 < botAt.length && k2 < 3; k2++) {
-        const st = botAt[k2] - 313;
-        let h = '';
-        for (let q = 0; q < 25; q++) h += String((rawBytes[(st + q) >> 3] >> ((st + q) & 7)) & 1);
-        entryStepTrace.push(`[头部] 第${k2 + 1}条@${st} 25位=${h}`);
-      }
-      if (botAt.length >= 2) {
-        const ds: number[] = [];
-        for (let i = 1; i < botAt.length; i++) ds.push(botAt[i] - botAt[i - 1]);
-        entryStepTrace.push(`[BOT位] 相邻差：${ds.slice(0, 6).join(' ')}`);
-      }
-      for (let seg = 0; seg < 3; seg++) {
-        const at = save + 11 + seg * 1073;
-        let hex = '';
-        for (let q = 0; q < 48; q++) hex += (rawBytes[(at + q) >> 3] >> ((at + q) & 7) & 1 ? '' : '');
-        void hex;
-        const b: number[] = [];
-        for (let q = 0; q < 48; q++) {
-          let v = 0;
-          for (let k = 0; k < 8; k++) v |= ((rawBytes[(at + q * 8 + k) >> 3] >> ((at + q * 8 + k) & 7)) & 1) << k;
-          b.push(v);
-        }
-        const s = b.map((x) => x.toString(16).padStart(2, '0')).join(' ');
-        const asc = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(b)).replace(/[^\x20-\x7e]/g, '.');
-        entryStepTrace.push(`[硬切] 段${seg} 起点=${at} 首48B=${s} | ASCII=${asc}`);
-      }
-    }
-    for (let off = 0; off <= 1400; off++) {
-      r.seek(save + off);
-      const len = r.u(14);
-      if (len < 40 || len > 2048) continue;
-      const bytes = r.readBytes(len);
-      const g = bytes.subarray(36, 39);
-      const bot = g[0] === 0x42 && g[1] === 0x4f && g[2] === 0x54;
-      const nm = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, 16)).replace(/\0.*$/, '');
-      const guidStr = new TextDecoder('utf-8', { fatal: false }).decode(g);
-      const ascii = /^[\x20-\x7e]{2,}/.test(guidStr);
-      if (len >= 100 && len <= 200 && ascii) entryStepTrace.push(`[命中] off=${off} len=${len} 名=${JSON.stringify(nm)} guid=${JSON.stringify(guidStr.slice(0, 14))}`);
-    }
-    r.seek(save);
-    r.overflowed = false; // 诊断不得影响解析状态：扫描期间的长读会置位 overflowed，进而让条目循环整段跳过
-  }
   let lastEntry = -1;
   for (let i = 0; i < numEntries && !r.overflowed; i++) {
     // 诊断：逐步记录本条条目在流里的位置，供与载荷总长做**闭合校验**（各步消耗之和应约等于
@@ -1136,13 +1034,6 @@ function readStringTableEntries(
         len = r.u(lenBits);
         value = r.readBytes(len);
       }
-    }
-    if (dataBits === 3227 || dataBits === 1081) {
-      entryStepTrace.push(
-        `i=${i} entryBits=${entryBits} 起始=${pEntry} 下标=${index}(+${pIndex - pEntry}) ` +
-          `文本=${JSON.stringify(key).slice(0, 20)}(+${pText - pIndex},reuse=${reuse}) ` +
-          `u14长度=${len} 值后=${r.pos}(共${r.pos - pEntry}) 载荷=${dataBits}`,
-      );
     }
     const prev = table.get(index);
     table.set(index, {
@@ -1341,52 +1232,55 @@ function decodePacketEntities(
       }
       continue;
     }
-    if (ctx.trace || ctx.indexHistogram.size >= 0) {
-      const seen: number[] = [];
-      const snapBefore = ctx.trace ? new Map(props) : null;
-      const before = r.pos;
-      // 越界首现前后的实体号区间留逐项轨迹（定位「哪个属性的宽度解错」）
-      const steps = ctx.trace && entityIndex === 27 ? [] : undefined;
-      if (ctx.trace && entityIndex === 27) {
-        ctx.trace.push(`      [START] 包${ctx.packetIndex} #${entityIndex} $ {isEnter ? 'enter' : 'preserve'} class=${classId} 起始位=${r.pos}`);
+    // 属性列表必须**无条件**读取：原先这里是 if (ctx.trace || ctx.indexHistogram.size >= 0) {，
+    // 该条件恒为真（Map 的 size 永不为负），却把「诊断关闭时整条属性列表被跳过」的结构错误
+    // 藏在了死条件背后。现在主路径无条件读属性；轨迹与下标直方图这类诊断只在 trace 打开时收。
+    const tracing = ctx.trace !== null;
+    const seen: number[] = [];
+    const snapBefore = ctx.trace ? new Map(props) : null;
+    const before = r.pos;
+    // 越界首现前后的实体号区间留逐项轨迹（定位「哪个属性的宽度解错」）
+    const steps = ctx.trace && entityIndex === 27 ? [] : undefined;
+    if (ctx.trace && entityIndex === 27) {
+      ctx.trace.push(`      [START] 包${ctx.packetIndex} #${entityIndex} $ {isEnter ? 'enter' : 'preserve'} class=${classId} 起始位=${r.pos}`);
+    }
+    readPropList(r, flat, props, ctx.legacyPropOrder, tracing ? seen : undefined, steps);
+    if (ctx.trace && entityIndex === 27) {
+      ctx.trace.push(`      [END] 包${ctx.packetIndex} #${entityIndex} 结束位=${r.pos} 越界=${r.overflowed ? 1 : 0} 下标=[${seen.join(',')}]`);
+    }
+    if (ctx.trace && r.pos > end && ctx.overrunTraced < 10) {
+      ctx.overrunTraced++;
+      ctx.trace.push(
+        `  [OVERRUN] 包 ${ctx.packetIndex} 实体 ${entityIndex}(class=${classId}) 越界 ${r.pos - end} 位 ` +
+          `头起=${headStart} 下标=[${seen.join(',')}]`,
+      );
+    }
+    // 诊断：在每条实体记录的属性列表之后额外跳 N 位（可负）。用途——实测「第 1 条记录永远合法、
+    // 第 2 条永远越界」，说明第 1 条稳定地少读/多读了一段固定长度的位；这里用一维搜索找那个 N。
+    if (ctx.propListPadBits !== 0) r.skip(ctx.propListPadBits);
+    if (steps) ctx.trace!.push(`      [ITEMS] 包${ctx.packetIndex} #${entityIndex} ${steps.join(' ')}`);
+    // 追踪两类：前 40 条解码；以及任何带「世界坐标 / 视向」下标的解码（真录像里玩家才有）
+    const wantDetail =
+      ctx.trace !== null &&
+      (traceEnts < 40 || seen.some((v) => v === 13 || v === 14 || v === 15 || v === 16));
+    if (wantDetail) {
+      traceEnts++;
+      const cls = ctx.dataTables.classes.find((c) => c.id === classId);
+      const changed: string[] = [];
+      for (const [k, v] of props) {
+        if (snapBefore?.get(k) !== v) changed.push(`${k}=${JSON.stringify(v)}`);
       }
-      readPropList(r, flat, props, ctx.legacyPropOrder, seen, steps);
-      if (ctx.trace && entityIndex === 27) {
-        ctx.trace.push(`      [END] 包${ctx.packetIndex} #${entityIndex} 结束位=${r.pos} 越界=${r.overflowed ? 1 : 0} 下标=[${seen.join(',')}]`);
-      }
-      if (ctx.trace && r.pos > end && ctx.overrunTraced < 10) {
-        ctx.overrunTraced++;
-        ctx.trace.push(
-          `  [OVERRUN] 包 ${ctx.packetIndex} 实体 ${entityIndex}(class=${classId}) 越界 ${r.pos - end} 位 ` +
-            `头起=${headStart} 下标=[${seen.join(',')}]`,
-        );
-      }
-      // 诊断：在每条实体记录的属性列表之后额外跳 N 位（可负）。用途——实测「第 1 条记录永远合法、
-      // 第 2 条永远越界」，说明第 1 条稳定地少读/多读了一段固定长度的位；这里用一维搜索找那个 N。
-      if (ctx.propListPadBits !== 0) r.skip(ctx.propListPadBits);
-      if (steps) ctx.trace!.push(`      [ITEMS] 包${ctx.packetIndex} #${entityIndex} ${steps.join(' ')}`);
-      // 追踪两类：前 40 条解码；以及任何带「世界坐标 / 视向」下标的解码（真录像里玩家才有）
-      const wantDetail =
-        ctx.trace !== null &&
-        (traceEnts < 40 || seen.some((v) => v === 13 || v === 14 || v === 15 || v === 16));
-      if (wantDetail) {
-        traceEnts++;
-        const cls = ctx.dataTables.classes.find((c) => c.id === classId);
-        const changed: string[] = [];
-        for (const [k, v] of props) {
-          if (snapBefore?.get(k) !== v) changed.push(`${k}=${JSON.stringify(v)}`);
-        }
-        ctx.trace!.push(
-          `    [ENT] 包${ctx.packetIndex} #${entityIndex} ${isEnter ? 'enter' : 'delta'} class=${classId}(${cls?.name ?? '?'}) ` +
-            `flat=${flat.length} 起=${before} 消耗=${r.pos - before}位 下标=[${seen.join(',')}] ` +
-            `本帧变更=${changed.slice(0, 8).join(' ')}`,
-        );
-      }
+      ctx.trace!.push(
+        `    [ENT] 包${ctx.packetIndex} #${entityIndex} ${isEnter ? 'enter' : 'delta'} class=${classId}(${cls?.name ?? '?'}) ` +
+          `flat=${flat.length} 起=${before} 消耗=${r.pos - before}位 下标=[${seen.join(',')}] ` +
+          `本帧变更=${changed.slice(0, 8).join(' ')}`,
+      );
+    }
+    if (tracing) {
       for (const s of seen) {
         const key = `${classId}:${s}`;
         ctx.indexHistogram.set(key, (ctx.indexHistogram.get(key) ?? 0) + 1);
       }
-      continue;
     }
   }
   // **增量消息的实体载荷之后还有一张「显式删除表」**。引擎侧的证据在
@@ -1483,8 +1377,6 @@ export let flatIndexShift = 0;
 /** 诊断：`svc_UpdateStringTable` 消息数与并入的条目数。 */
 export let updateStringTableCount = 0;
 
-/** 诊断：字符串表条目逐步位置（闭合校验用）。 */
-export const entryStepTrace: string[] = [];
 export let updateStringTableEntries = 0;
 export const updateStringTableNames = new Map<string, number>();
 
@@ -1737,7 +1629,7 @@ export function decodeProp(
       // 这种形态（`ï¼` 正是 `％`(U+FF05 = EF BC 85) 被当 Latin-1 的结果），玩家名因此不可读。
       const raw = new Uint8Array(n);
       for (let i = 0; i < n; i++) raw[i] = r.u(8);
-      return new TextDecoder('utf-8', { fatal: false }).decode(raw);
+      return utf8Decoder.decode(raw);
     }
     case PropType.Array: {
       // 先读本帧实际元素个数（`Q_log2(numElements)+1` 位），再逐元素按模板解码

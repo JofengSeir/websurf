@@ -26,6 +26,10 @@ import { BitReader } from './bits.js';
 import { currentTickRef, type DemoServerInfo, type EntityProps, NetContext, parsePacket, resetUserinfoTimeline, userinfoTimeline, type DemoParseStats } from './net.js';
 import { readDataTables, type DataTables } from './tables.js';
 
+/** 共享 UTF-8 解码器：`decode()` 不带 stream 时无状态，可安全复用；
+ * 名字条目 / 聊天解码在加载与名称时间线里被调很多次，避免每次新建。 */
+const utf8Decoder = new TextDecoder('utf-8', { fatal: false });
+
 /** 文件头字段（`demoheader_t`）。 */
 export interface DemoHeader {
   demoprotocol: number;
@@ -340,6 +344,10 @@ export function parseSourceDemo(bytes: Uint8Array, opts: DemoParseOptions = {}):
   if (opts.trace) ctx.trace = opts.trace;
 
   const players: PlayerTrack[] = [];
+  // **诊断收集按需开启**：`playerDiag` 每个包都要遍历一次玩家实体的全部累积属性
+  // （`propTicks` / `lastValue` 还会无界增长），生产播放路径不需要它；只在传了 trace
+  // 的实测/诊断调用里收集。
+  const wantDiag = opts.trace !== undefined;
   const playerDiag = newPlayerSampleDiag();
   for (const m of messages) {
     if (m.cmd !== 1 && m.cmd !== 2) continue;
@@ -353,7 +361,7 @@ export function parseSourceDemo(bytes: Uint8Array, opts: DemoParseOptions = {}):
     currentTickRef.tick = m.tick;
     parsePacket(bytes.subarray(head, head + len), ctx, stats);
     // 每包解析完后立即采样：属性表里已有本 tick 的玩家位姿
-    samplePlayers(ctx, dataTables, m.tick, players, playerDiag, opts.sampleMode ?? 'players');
+    samplePlayers(ctx, dataTables, m.tick, players, wantDiag ? playerDiag : undefined, opts.sampleMode ?? 'players');
   }
 
   // 包内 `svc_UpdateStringTable` 的表号→表名路由已修正（见 `NetContext.stringTableIdNames`），
@@ -380,7 +388,7 @@ export function parseSourceDemo(bytes: Uint8Array, opts: DemoParseOptions = {}):
       const name = isMultiRecord ? 'multi' : plausibleName(v.value);
       // 诊断：把更新条目的原始 userdata 前 48 字节打出来。`player_info_s` 的名字在偏移 0、`userID`
       // 在偏移 32、`guid` 在偏移 36 —— 只要在偏移 36 处看到 `BOT`（0x42 0x4f 0x54）就说明对位。
-      if (playerDiag.userinfoUpdateHex.length < 12) {
+      if (wantDiag && playerDiag.userinfoUpdateHex.length < 12) {
         const hex = [...v.value.subarray(0, 48)].map((b) => b.toString(16).padStart(2, '0')).join(' ');
         playerDiag.userinfoUpdateHex.push(
           `idx=${k} key=${JSON.stringify(v.key)} len=${v.value.length} name=${JSON.stringify(name)} head=${hex}`,
@@ -388,14 +396,13 @@ export function parseSourceDemo(bytes: Uint8Array, opts: DemoParseOptions = {}):
       }
       // 诊断：按 `player_info_s`（132 字节）逐条切分该 blob，`name`@0 / `userID`@32 / `guid`@36。
       // 若逐条能读出可读名字与 `BOT`，说明线上真实形态就是「一次下发 N 条玩家记录」。
-      if (v.value.length >= 132 && playerDiag.userinfoUpdateHex.length < 24) {
+      if (wantDiag && v.value.length >= 132 && playerDiag.userinfoUpdateHex.length < 24) {
         const val = v.value;
-        const dec = new TextDecoder('utf-8', { fatal: false });
         const cstr = (from: number, max: number): string => {
           const end = Math.min(from + max, val.length);
           let e2 = end;
           for (let q = from; q < end; q++) if (val[q] === 0) { e2 = q; break; }
-          return dec.decode(val.subarray(from, e2));
+          return utf8Decoder.decode(val.subarray(from, e2));
         };
         const recs: string[] = [];
         for (let off = 0; off + 132 <= val.length && recs.length < 8; off += 132) {
@@ -418,21 +425,23 @@ export function parseSourceDemo(bytes: Uint8Array, opts: DemoParseOptions = {}):
   // 动机：这份录像的 `userinfo` 只有槽 0 有值（记录机器人），4 个真实玩家因此没有名字；
   // 权威实现的名字来自 `CCSPlayerResource` 的 `m_szPlayerName` 数组。先确认那些属性是否还在手里，
   // 再决定要不要把它接成名字来源。
-  for (const [entIdx, clsId] of ctx.entityClass) {
-    const cls = ctx.dataTables.classes.find((c) => c.id === clsId);
-    if (!cls || !/PlayerResource/i.test(cls.name)) continue;
-    const props = ctx.entityProps.get(entIdx);
-    if (!props) continue;
-    const keys = [...props.keys()];
-    // 键名多为纯数字（`001`/`002`…）⇒ 该类的扁平表里名字是空的；这里把**值**也带出来，
-    // 看 48 项里有没有字符串（玩家名就在 `m_szPlayerName` 数组里）。
-    const fl = ctx.flatFor(clsId);
-    const withVals = keys.slice(0, 60).map((k) => {
-      const idx = Number(k.split('#')[1]);
-      const fe = fl[idx] as { ownerTable?: string; prop?: { name?: string } } | undefined;
-      return `${fe?.ownerTable ?? '?'}/${fe?.prop?.name ?? k}=${JSON.stringify(props.get(k)).slice(0, 36)}`;
-    });
-    playerDiag.playerResource.set(entIdx, [`总属性数=${props.size}`, ...withVals]);
+  if (wantDiag) {
+    for (const [entIdx, clsId] of ctx.entityClass) {
+      const cls = ctx.dataTables.classes.find((c) => c.id === clsId);
+      if (!cls || !/PlayerResource/i.test(cls.name)) continue;
+      const props = ctx.entityProps.get(entIdx);
+      if (!props) continue;
+      const keys = [...props.keys()];
+      // 键名多为纯数字（`001`/`002`…）⇒ 该类的扁平表里名字是空的；这里把**值**也带出来，
+      // 看 48 项里有没有字符串（玩家名就在 `m_szPlayerName` 数组里）。
+      const fl = ctx.flatFor(clsId);
+      const withVals = keys.slice(0, 60).map((k) => {
+        const idx = Number(k.split('#')[1]);
+        const fe = fl[idx] as { ownerTable?: string; prop?: { name?: string } } | undefined;
+        return `${fe?.ownerTable ?? '?'}/${fe?.prop?.name ?? k}=${JSON.stringify(props.get(k)).slice(0, 36)}`;
+      });
+      playerDiag.playerResource.set(entIdx, [`总属性数=${props.size}`, ...withVals]);
+  }
   }
 
   const WATCH = [
@@ -553,7 +562,7 @@ function plausibleName(value: Uint8Array): string | null {
     }
   }
   if (end === 0) return null;
-  const name = new TextDecoder('utf-8', { fatal: false }).decode(value.subarray(0, end)).trim();
+  const name = utf8Decoder.decode(value.subarray(0, end)).trim();
   if (name.length === 0) return null;
   // 可打印性：不允许控制字符（换行/制表等都不该出现在名字里）
   for (let i = 0; i < name.length; i++) {
@@ -619,7 +628,6 @@ export function decodePlayerInfoRecords(value: Uint8Array | null | undefined, sl
   const v0 = value;
   if (!v0 || v0.length < 40) return [];
   const out: DemoPlayerInfo[] = [];
-  const dec = new TextDecoder('utf-8', { fatal: false });
   const chunks: Array<{ off: number; len: number }> = [];
   if (v0.length > RECORD_BYTES && v0.length % RECORD_BYTES === 0) {
     for (let off = 0; off < v0.length; off += RECORD_BYTES) chunks.push({ off, len: RECORD_BYTES });
@@ -636,7 +644,7 @@ export function decodePlayerInfoRecords(value: Uint8Array | null | undefined, sl
           break;
         }
       }
-      return dec.decode(v.subarray(from, end)).trim();
+      return utf8Decoder.decode(v.subarray(from, end)).trim();
     };
     // **清洗而不是丢弃**（T-700 实测）：名字字段只有 32 字节，中文名常在这里被切成半个 UTF-8 序列
     // （boreas dem 的回放 bot：hex 末尾是 `e59b9ee69400` ⇒ 解码成 U+FFFD）。旧口径遇到 U+FFFD 就
