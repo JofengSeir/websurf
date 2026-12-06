@@ -15,6 +15,7 @@ use wasm_bindgen::prelude::*;
 use websurf_phys::phys::world::TriMesh;
 use websurf_phys::phys::world_bin::{encode_brushes, encode_tri_meshes};
 use websurf_phys::phys::{PhysBrush, PhysPlane};
+use websurf_wasm_core::model_integrator::InMemoryModel;
 use websurf_wasm_core::render_bundle::PakfileModels;
 use websurf_wasm_core::vbsp;
 
@@ -116,7 +117,42 @@ pub(crate) fn model_colliders_bin(
     let phy = export_model_phy_colliders_data(bsp, pak)?;
     let phy_names: std::collections::HashSet<String> =
         phy.iter().map(|d| d.name.clone()).collect();
-    let visual = export_model_tri_colliders_data(bsp, pak)?;
+
+    // 两种退化情形直接走原调用：结果与旧实现逐位一致，且不多花一分钱。
+    // - 空 pak：旧调用在开头就 `return Ok(Vec::new())`（连置换面也不返回），不能拿哨兵顶开；
+    // - 一个 `.phy` 都没命中：过滤不了任何模型，原样解析全表（也省掉一次模型字节克隆）。
+    let visual = if pak.models.is_empty() || phy_names.is_empty() {
+        export_model_tri_colliders_data(bsp, pak)?
+    } else {
+        // 只让「没有 .phy 结果」的模型再走可视网格解析。`export_model_tri_colliders_data`
+        // 对每个模型都要 load_vmdl + 蒙皮 + 条带展平，而有 .phy 的模型产出的三角形随后
+        // 必被下面 `!phy_names.contains` 过滤掉 —— 那一遍解析是纯浪费（本卡的热点之一）。
+        let mut fallback: Vec<InMemoryModel> = pak
+            .models
+            .iter()
+            .filter(|m| !phy_names.contains(&m.name))
+            .cloned()
+            .collect();
+        if fallback.is_empty() {
+            // 全部模型都有 .phy：塞一个不可能匹配任何放置的哨兵（名字带 U+0001），顶开函数
+            // 开头的 `models.is_empty()` 提前返回，让末尾的置换面照常产出 —— 旧路径在
+            // models 非空时同样会在模型循环之后无条件追加置换面。
+            fallback.push(InMemoryModel {
+                name: "\u{1}__wsbw_displacement_only__".to_string(),
+                mdl: Vec::new(),
+                vvd: Vec::new(),
+                vtx: Vec::new(),
+            });
+        }
+        let scoped = PakfileModels {
+            models: fallback,
+            // 该出口只读这两个字段；entry_names 不参与，留空即可。
+            static_props: pak.static_props.clone(),
+            entry_names: Vec::new(),
+        };
+        export_model_tri_colliders_data(bsp, &scoped)?
+    };
+
     let mut merged = phy;
     merged.extend(
         visual

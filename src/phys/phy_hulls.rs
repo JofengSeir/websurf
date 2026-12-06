@@ -21,9 +21,9 @@
 //!
 //! 边界：纯几何，不读磁盘、不动玩家、不建索引（索引由 `World::build_index` 统一建）。
 //!
-//! 测试归属：`phy_hull_gate_tests`（3 项）。
+//! 测试归属：`phy_hull_gate_tests`（4 项）。
 
-use crate::phys::hull_bevels::{hull_bevels, BevelPlane};
+use crate::phys::hull_bevels::{face_planes, hull_bevels, BevelPlane};
 use crate::phys::world::{dot, Brush, Plane, TriMesh, V3};
 use std::collections::HashMap;
 
@@ -137,44 +137,47 @@ fn bounds(verts: &[V3]) -> (V3, V3) {
 }
 
 /// 把一个网格按连通分量拆块，逐块生成补面（顺序 = 顶点下标升序的第一个顶点所在块）。
+///
+/// 两段式：先用 [`face_planes`]（= `hull_bevels` 的第一步，两者同一份 `face_groups` 计算）
+/// 算真实面平面并判定凸性 / 有界性，**只有候选凸块才跑整套 `hull_bevels`**；非候选块
+/// （凹 / 开集 / 退化）直接带真实面平面与原始三角形返回，不做 box / edge bevel 生成。
 pub fn pieces_of_mesh(mesh: &TriMesh) -> Vec<HullPiece> {
     let mut pieces = Vec::new();
+    // remap 提到分量循环外：整网格只分配一次，每块用完把用过的槽位复位回 u32::MAX
+    // （旧实现每个分量都重建一条 O(顶点数) 的 Vec）。
+    let mut remap: Vec<u32> = vec![u32::MAX; mesh.vertices.len()];
     for ids in components(mesh.vertices.len(), &mesh.indices) {
         if ids.len() < 3 {
             continue;
         }
-        let mut remap: Vec<u32> = vec![u32::MAX; mesh.vertices.len()];
         let mut verts: Vec<V3> = Vec::with_capacity(ids.len());
         for &i in &ids {
             remap[i as usize] = verts.len() as u32;
             verts.push(mesh.vertices[i as usize]);
         }
-        let tris_local: Vec<[u32; 3]> = mesh
-            .indices
-            .iter()
-            .filter(|t| remap[t[0] as usize] != u32::MAX)
-            .map(|t| {
-                [
-                    remap[t[0] as usize],
-                    remap[t[1] as usize],
-                    remap[t[2] as usize],
-                ]
-            })
-            .collect();
-        let tris_origin: Vec<[u32; 3]> = mesh
-            .indices
-            .iter()
-            .filter(|t| remap[t[0] as usize] != u32::MAX)
-            .copied()
-            .collect();
+        // 一遍扫描同时产出局部下标三角形与原始下标三角形（旧实现把 indices filter 了两遍）。
+        let mut tris_local: Vec<[u32; 3]> = Vec::new();
+        let mut tris_origin: Vec<[u32; 3]> = Vec::new();
+        for t in &mesh.indices {
+            let a = remap[t[0] as usize];
+            if a == u32::MAX {
+                continue;
+            }
+            tris_local.push([a, remap[t[1] as usize], remap[t[2] as usize]]);
+            tris_origin.push(*t);
+        }
+        for &i in &ids {
+            remap[i as usize] = u32::MAX;
+        }
         if tris_local.is_empty() {
             continue;
         }
 
-        let bevels = hull_bevels(&verts, &tris_local);
-        // 凸性：顶点对**真实面**的越界量。凸包上应 ≤ 浮点级。
+        // 第一段：真实面平面 + 凸性。`face_planes` 与 `hull_bevels` 内部第一步是同一份
+        // `face_groups` 计算（`hull_bevel_tests` 有对拍），故凸性判据与旧实现逐位一致。
+        let faces = face_planes(&verts, &tris_local);
         let mut max_violation = f64::NEG_INFINITY;
-        for p in &bevels.faces {
+        for p in &faces {
             for v in &verts {
                 let d = dot(&p.normal, v) - p.dist;
                 if d > max_violation {
@@ -183,10 +186,33 @@ pub fn pieces_of_mesh(mesh: &TriMesh) -> Vec<HullPiece> {
             }
         }
         // 三个条件缺一不可：面数够、凸性达标、面集自带有界（否则补面会把它补成盒子）。
-        let convex = bevels.faces.len() >= MIN_FACES
+        let candidate = faces.len() >= MIN_FACES
             && max_violation <= HULL_CONVEX_TOL
-            && faces_are_bounded(&bevels.faces);
+            && faces_are_bounded(&faces);
         let (min, max) = bounds(&verts);
+        let face_count = faces.len();
+        if !candidate {
+            // 非候选块：不生成补面（planes 只带真实面，其余计数为 0；消费方只用 tris）。
+            pieces.push(HullPiece {
+                planes: faces,
+                generated: Vec::new(),
+                face_count,
+                box_added: 0,
+                edge_added: 0,
+                rejected: 0,
+                min,
+                max,
+                tris: tris_origin,
+                vertex_count: verts.len(),
+                triangle_count: tris_local.len(),
+                convex: false,
+                max_violation,
+            });
+            continue;
+        }
+
+        // 第二段：候选凸块才生成 VBSP 补面（box / edge bevel）。
+        let bevels = hull_bevels(&verts, &tris_local);
         pieces.push(HullPiece {
             generated: bevels.added.clone(),
             planes: bevels.planes(),
@@ -199,7 +225,7 @@ pub fn pieces_of_mesh(mesh: &TriMesh) -> Vec<HullPiece> {
             tris: tris_origin,
             vertex_count: verts.len(),
             triangle_count: tris_local.len(),
-            convex,
+            convex: true,
             max_violation,
         });
     }

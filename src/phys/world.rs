@@ -708,9 +708,21 @@ fn clip_box_to_triangle(
     let support = |u: &V3| dot(u, &va).max(dot(u, &vb)).max(dot(u, &vc));
 
     // 第 1 类：三角面 ⊕ 盒顶点（±n）
-    let mut planes: Vec<Plane> = Vec::with_capacity(26);
-    planes.push(Plane { normal: n, dist: d });
-    planes.push(Plane {
+    //
+    // 面集上限恰为 26：±n（2）+ 3 条三角边 × 3 条盒轴 × 2 个朝向（最多 18）+ ±三轴（6）。
+    // 用栈上定长数组替代 `Vec<Plane>`：本函数是 trace 热路径（一条扫掠可命中数百个
+    // 三角形），原实现每个候选三角形一次堆分配。写入顺序与旧实现逐条一致。
+    let mut planes = [Plane {
+        normal: [0.0, 0.0, 0.0],
+        dist: 0.0,
+    }; 26];
+    let mut plane_count = 0usize;
+    let mut push_raw = |p: Plane| {
+        planes[plane_count] = p;
+        plane_count += 1;
+    };
+    push_raw(Plane { normal: n, dist: d });
+    push_raw(Plane {
         normal: [-n[0], -n[1], -n[2]],
         dist: -d,
     });
@@ -718,8 +730,8 @@ fn clip_box_to_triangle(
     // 第 2 类：三角边 ⊕ 盒棱（三条盒轴）；±u 两个朝向都要（见函数注释：只压一个朝向时
     // 折痕附近障碍集偏大，盒会被提前挡住形成幽灵台阶）
     let axes: [V3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-    let push = |planes: &mut Vec<Plane>, u: V3| {
-        planes.push(Plane {
+    let mut push_u = |u: V3| {
+        push_raw(Plane {
             normal: u,
             dist: support(&u),
         });
@@ -733,8 +745,8 @@ fn clip_box_to_triangle(
                 continue; // 边与盒轴平行 ⇒ 该面退化成零面积，跳过
             }
             let u = [raw[0] / len, raw[1] / len, raw[2] / len];
-            push(&mut planes, u);
-            push(&mut planes, [-u[0], -u[1], -u[2]]);
+            push_u(u);
+            push_u([-u[0], -u[1], -u[2]]);
         }
     }
 
@@ -743,13 +755,10 @@ fn clip_box_to_triangle(
         for s in [1.0, -1.0] {
             let mut u: V3 = [0.0, 0.0, 0.0];
             u[i] = s;
-            planes.push(Plane {
-                normal: u,
-                dist: support(&u),
-            });
+            push_u(u);
         }
     }
-    if planes.len() < 4 {
+    if plane_count < 4 {
         return; // 退化保护（正常路径恒 26 张）
     }
 
@@ -780,7 +789,7 @@ fn clip_box_to_triangle(
     let solid_capable = n[1] <= 0.0 && dot(&n, &box_center) > d;
     let mut cand = TraceResult::new(*end);
     clip_planes(
-        &planes,
+        &planes[..plane_count],
         start,
         end,
         ClipBounds {

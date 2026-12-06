@@ -1359,12 +1359,33 @@ fn categorize_position(world: &mut World, p: &mut Player) {
     }
     let mins = p.mins();
     let maxs = p.maxs();
+    let hw = maxs[0];
+    let inset = (hw - 2.0).max(0.0);
     let tr = world.trace(
         &p.origin,
         &[p.origin[0], p.origin[1] - GROUND_TRACE_DIST, p.origin[2]],
         &mins,
         &maxs,
     );
+    // ── 空中剪枝：整箱下探全程无接触时，下面 5 个探针必然也全落空 ───────────────────
+    //
+    // 探针原点只把玩家原点沿 x/z 偏移 ±inset、y 不变，探针盒是
+    // [-1,0,-1]..[1,1,1]。只要探针盒在三个轴上都被玩家盒覆盖，探针的扫掠体就是整箱
+    // 扫掠体的子集：整箱 trace 无命中（fraction == 1.0 且非 start_solid）⇒ 探针必无命中
+    // ⇒ 不可能站得住，直接按空中返回。跳过空中每 tick 的 5 次 trace（跳跃/下落的大多数帧）。
+    //
+    // 覆盖性校验不能省：apply_hull 允许任意盒（窄/矮 hull 下探针可能伸出玩家盒）。
+    let probe_box_covered = mins[0] <= -inset - 1.0
+        && maxs[0] >= inset + 1.0
+        && mins[1] <= 0.0
+        && maxs[1] >= 1.0
+        && mins[2] <= -inset - 1.0
+        && maxs[2] >= inset + 1.0;
+    if probe_box_covered && tr.fraction >= 1.0 && !tr.start_solid {
+        p.on_ground = false;
+        p.contact_ticks = 0;
+        return;
+    }
     // ── 地面法线：**多点探针求和归一化** ────────────────────────────────────────────
     //
     // 为什么不能只看上面那个整箱 trace 的 `tr.normal`：它只给出**一张**赢了 enter_frac 的
@@ -1386,8 +1407,6 @@ fn categorize_position(world: &mut World, p: &mut Player) {
     //
     // **整箱 trace 仍然负责脚底高度与贴地吸附**（`tr.end_pos`），没有被改动——那部分有
     // `p2_gate_tests` 的 4 项回归护着。多点探针只参与"能不能站"与 `ground_normal`。
-    let hw = maxs[0];
-    let inset = (hw - 2.0).max(0.0);
     let probe_offsets: [[f64; 3]; 5] = [
         [0.0, 0.0, 0.0],
         [inset, 0.0, inset],
