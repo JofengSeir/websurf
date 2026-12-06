@@ -74,6 +74,8 @@ import {
 	setLightingMode as setLightingModeInShader,
 	setVhvLinear as setVhvLinearInShader,
 	getVhvLinear,
+	setSpotLights,
+	setDLights,
 	type LightingMode,
 } from '../shader/lightmap-shader.js';
 import { PvsManager } from '../../ts-shared/world/pvs-manager.js';
@@ -953,6 +955,10 @@ export class RenderSession {
       this.scene.remove(this.spotBeams);
       this.spotBeams = null;
     }
+    // 动态灯是全局 uniform：换图不清空，上一张图的 spot/dlight 参数会继续照亮新场景
+    // （表现为新图出现不属于它的光斑 / 方向光）。这里显式传空表复位。
+    setSpotLights([]);
+    setDLights([]);
     resetWaterShaders();
     // 自定义注入的贴图（双贴图过渡 / $bumpmap）不挂在材质标准槽位上，disposeObject 扫不到；
     // 这两个注册表是模块级强引用，不在这里清就会把上一张图的整批贴图留在显存里。
@@ -961,6 +967,8 @@ export class RenderSession {
     resetDetailTextures();
     resetRefractTextures();
     this.sorter.clear();
+    // 近平面的滞回状态（上一帧是否已有网格）跨图沿用会让新图首帧跳过 TriGrid 预建。
+    this.nearPlane.invalidateCache();
     clearSceneEnvironment(this.scene, { disposeBackground: true });
     this.renderer.renderLists.dispose();
     this.pvs = null;
@@ -987,6 +995,11 @@ export class RenderSession {
     // 场景扩展（激光 / 粒子）也属于旧图，换图时一起释放。
     this.disposeSceneExtras();
     this.decorHiddenByOpt = false;
+    // 泛光层缓存（加色 mesh 列表 / 标记数 / 场景结构指纹）都属于旧图：只置 glowDirty 不够，
+    // renderGlow 每帧都会读 glowMeshes，旧 mesh 已随 root 被 disposeObject 释放。
+    this.glowMeshes.length = 0;
+    this.glowMarked = 0;
+    this.glowSceneChildCount = -1;
     this.glowDirty = true;
   }
 

@@ -296,6 +296,9 @@ function makeRefractMaterial(
 	});
 	mat.name = src.name;
 	mat.userData = { ...(src.userData ?? {}) };
+	// 原材质被整槽替换后不再被任何 mesh 引用；挂到替换材质的 userData 上，交给 `disposeObject`
+	// 在换图时递归释放（连同它的贴图槽位），否则每次换图都会在显存里留下旧材质与贴图。
+	(mat.userData as Record<string, unknown>).__vbspReplacedMaterial = src;
 	(mat as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject = true;
 	activeEnvMaterials.push({ mat, wantsEnv: Boolean(ex.envmapTint) });
 	return mat;

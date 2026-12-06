@@ -411,9 +411,27 @@ export class TransparentSorter {
     return this.chunks.length;
   }
 
-  /** 换图/卸载时清空（原 `disposeScene` 里的 `this.transparentChunks = []`）。 */
+  /**
+   * 换图/卸载时清空（原 `disposeScene` 里的 `this.transparentChunks = []`）。
+   *
+   * 不只是丢块列表：`update` 的早退指纹（可见集哈希/数量、相机位置、PVS cluster）与
+   * 复用 scratch 都带着旧图状态。新图如果恰好撞上旧指纹（同块数、同 id 加权和、相机没动），
+   * 首帧会直接早退 ⇒ 新图的半透明块按默认 `renderOrder` 画，前后遮挡错乱。
+   * 这里把所有指纹复位成「从未排序」，确保换图后第一帧必排一次。
+   */
   clear(): void {
     this.chunks = [];
+    this.visMeshes.length = 0;
+    this.visSepInfos.length = 0;
+    this.visBounds = new Float64Array(0);
+    this.topoInDeg = new Int32Array(0);
+    this.topoVisited = new Uint8Array(0);
+    this.topoAdj = new Uint8Array(0);
+    this.topoOrder = new Int32Array(0);
+    this.sortLastPos.set(Number.NaN, Number.NaN, Number.NaN);
+    this.sortLastHash = 0;
+    this.sortLastVisible = -1;
+    this.faceSortLastPos.set(Number.NaN, Number.NaN, Number.NaN);
     this.lastPvsCluster = -2;
   }
 

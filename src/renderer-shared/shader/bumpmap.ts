@@ -122,6 +122,26 @@ export function applyBumpToMaterial(
 		const uv = /texture2D\(\s*map\s*,\s*([A-Za-z_]\w*)\s*\)/.exec(mapChunk)?.[1] ?? 'vMapUv';
 		const envChunk = (THREE.ShaderChunk as unknown as Record<string, string>).envmap_fragment ?? '';
 
+		// 细节注入的定位不能只认 '#include <map_fragment>'：世界过渡（WVT）seamless 模式会把标准 UV
+		// 采样整块换掉，最终 shader 里没有这个锚点（bumpmap 在 WVT 之后注册，onBeforeCompile 先跑 WVT）。
+		// 旧实现此时 replace 静默失败，而下面的 envPrep 仍引用 vbspBumpSample / vbspBumpFres /
+		// vbspBumpWvt ⇒ GLSL 编译失败、材质变黑。这里按锚点可用性分级定位：
+		//   1) 标准管线：#include <map_fragment>（原位置不变）；
+		//   2) WVT seamless：世界过渡恒会插入的 mix 行 —— 此时 diffuseColor 已是最终基础色，
+		//      只在它之后做法线扰动/Fresnel，绝不能再采样 map；
+		//   3) 兜底：#include <opaque_fragment> 之前（basic 管线 map 之后，uv 变量可用）。
+		// 三个锚点都找不到就直接放弃注入，宁可不加细节，也不产出编译不过的 shader。
+		const mapAnchor = '#include <map_fragment>';
+		const wvtMixAnchor = 'diffuseColor.rgb = mix(diffuseColor.rgb, vbspSecondColor, vbspFinalBlend);';
+		const envAnchor = '#include <envmap_fragment>';
+		const opaqueAnchor = '#include <opaque_fragment>';
+		const hasMapAnchor = shader.fragmentShader.includes(mapAnchor);
+		const hasWvtAnchor = !hasMapAnchor && shader.fragmentShader.includes(wvtMixAnchor);
+		const hasEnvAnchor = !hasMapAnchor && !hasWvtAnchor && shader.fragmentShader.includes(envAnchor);
+		const hasOpaqueAnchor =
+			!hasMapAnchor && !hasWvtAnchor && !hasEnvAnchor && shader.fragmentShader.includes(opaqueAnchor);
+		if (!hasMapAnchor && !hasWvtAnchor && !hasEnvAnchor && !hasOpaqueAnchor) return;
+
 		shader.uniforms.vbspBumpTex = { value: bump };
 		shader.uniforms.vbspBumpStrength = { value: strength };
 		shader.uniforms.vbspBumpDetail = { value: detailOverride() ?? DEFAULT_DETAIL };
@@ -165,8 +185,7 @@ export function applyBumpToMaterial(
 		].join('\n');
 
 		const isWvt = shader.fragmentShader.includes('vbspBlend');
-		const detailBlock = [
-			'#include <map_fragment>',
+		const detailLines = [
 			'\tvec4 vbspBumpSample = texture2D(vbspBumpTex, ' + uv + ');',
 			'\tvec2 vbspBumpXy = vbspBumpSample.xy * 2.0 - 1.0;',
 			...(isWvt ? ['\tfloat vbspBumpWvt = 1.0 - clamp(vbspBlend, 0.0, 1.0);'] : []),
@@ -180,9 +199,18 @@ export function applyBumpToMaterial(
 			'\t}',
 		].join('\n');
 
-		let frag = shader.fragmentShader
-			.replace('#include <common>', bumpDecls + '\n#include <common>')
-			.replace('#include <map_fragment>', detailBlock);
+		let frag = shader.fragmentShader.replace('#include <common>', bumpDecls + '\n#include <common>');
+		if (hasMapAnchor) {
+			frag = frag.replace(mapAnchor, mapAnchor + '\n' + detailLines);
+		} else if (hasWvtAnchor) {
+			// WVT seamless：diffuseColor 已被混成最终基础色，细节块只做扰动/反射调制，不再采样 map
+			frag = frag.replace(wvtMixAnchor, wvtMixAnchor + '\n' + detailLines);
+		} else if (hasEnvAnchor) {
+			// 兜底一：插在 envmap 之前 —— 下面的 envPrep 就替换在这个锚点上，必须让它更晚出现
+			frag = frag.replace(envAnchor, detailLines + '\n\t' + envAnchor);
+		} else {
+			frag = frag.replace(opaqueAnchor, detailLines + '\n\t' + opaqueAnchor);
+		}
 
 		const envPrep = [
 			'\tfloat vbspEnvMask = vbspBumpMaskMode > 1.5 ? vbspBumpSample.a : (vbspBumpMaskMode > 0.5 ? diffuseColor.a : 1.0);',

@@ -106,6 +106,16 @@ const NEAR_GRID_MIN_TRIS = 512;
 /** `probeChunk` 用的块级三角形空间网格（局部空间，见 `triGridOf`）。 */
 interface TriGrid {
   id: string;
+  /**
+   * 建栅格时的索引版本（`geometry.index.version`；无索引 = -1）。
+   *
+   * `cluster-filter` 会**原地重排** `outIndex`（PVS 换房间时 swap-remove / 全量重排）并
+   * `attr.needsUpdate = true` bump version；此时 slot→三角形 的映射已变，旧栅格必须重建，
+   * 否则 `probeTri` 按旧 slot 读到别的三角形 ⇒ 近平面探测漏判、贴墙穿模。
+   */
+  v: number;
+  /** 建栅格时的索引缓冲身份；索引对象被整体换掉时也要重建。 */
+  ix: THREE.BufferAttribute | null;
   minX: number;
   minY: number;
   minZ: number;
@@ -212,7 +222,8 @@ export class NearPlaneController {
   }
 
   /**
-   * 块级三角形空间网格（局部空间），挂在 `mesh.userData.__nearGrid`，按 geometry.uuid 失效。
+   * 块级三角形空间网格（局部空间），挂在 `mesh.userData.__nearGrid`，
+   * 按「geometry.uuid + 索引缓冲身份 + 索引版本」失效（见 `TriGrid.v`/`TriGrid.ix`）。
    *
    * 为什么：`probeChunk` 原本每次探测都把整块三角形扫一遍（合并块常在 1~3 万面），
    * CPU profile 里 `probeChunk` + `getVertexPosition` + `intersectTriangle` 合计约占主线程 12%。
@@ -222,8 +233,17 @@ export class NearPlaneController {
    */
   private triGridOf(mesh: THREE.Mesh, geom: THREE.BufferGeometry, pos: THREE.BufferAttribute, idx: ArrayLike<number> | undefined, triCount: number): TriGrid | null {
     if (triCount < NEAR_GRID_MIN_TRIS) return null;
+    const indexAttr = geom.index;
+    const indexVersion = indexAttr ? indexAttr.version : -1;
     const cached = mesh.userData.__nearGrid as (TriGrid & { id: string }) | undefined;
-    if (cached && cached.id === geom.uuid) return cached;
+    if (
+      cached &&
+      cached.id === geom.uuid &&
+      cached.v === indexVersion &&
+      cached.ix === indexAttr
+    ) {
+      return cached;
+    }
     if (!geom.boundingBox) geom.computeBoundingBox();
     const bb = geom.boundingBox;
     if (!bb) return null;
@@ -279,6 +299,8 @@ export class NearPlaneController {
     for (let t = 0; t < triCount; t++) forEachCell(t, (cell) => { items[fillCursor[cell]++] = t; });
     const grid = {
       id: geom.uuid,
+      v: indexVersion,
+      ix: indexAttr,
       minX: bb.min.x,
       minY: bb.min.y,
       minZ: bb.min.z,

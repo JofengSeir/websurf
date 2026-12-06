@@ -168,6 +168,10 @@ function makeRiverFallbackMaterial(src: THREE.MeshBasicMaterial): THREE.ShaderMa
     side: THREE.DoubleSide,
   });
   mat.name = src.name;
+  // 原 MeshBasicMaterial 被整槽替换后不再被任何 mesh 引用；挂到替换材质的 userData 上，
+  // 交给 `disposeObject` 在换图时递归释放（连同它的 11 个贴图槽位，含被 uMap 复用的 src.map）。
+  // 不登记的话每次换图都会在显存里留下旧水材质的贴图。
+  (mat.userData as Record<string, unknown>).__vbspReplacedMaterial = src;
   // 用 onBeforeRender 推进时间，避免依赖渲染循环改动
   mat.onBeforeRender = () => {
     mat.uniforms.uTime.value = performance.now() / 1000;
@@ -452,7 +456,9 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
     applyDetailShaders(skyGroup);
     applyRefractShaders(skyGroup);
     seedRiverWater(skyGroup);
-    applyWaterShaders(skyGroup);
+    // 天空盒里的水面只做着色，不能进主场景的水面剔除 / 镜像反射门控集合（它们用主相机与
+    // 主场景水位判定，天空盒是透视假象，登记进去会让水位平面与 RT 判断串味）。
+    applyWaterShaders(skyGroup, { registerPlanes: false });
     tintTexturelessWater(skyGroup);
     applyBumpShaders(skyGroup);
     if (maxAniso > 1) applySceneAnisotropy(skyGroup, maxAniso);

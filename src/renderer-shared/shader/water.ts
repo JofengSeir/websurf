@@ -600,6 +600,10 @@ const _mirrorLastPos = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
 const _mirrorLastDir = new THREE.Vector3();
 const _rtDir = new THREE.Vector3();
 function rtMovedSince(lastPos: THREE.Vector3, lastDir: THREE.Vector3, camera: THREE.Camera): boolean {
+  // 换图/复位后位姿缓存是 NaN（旧图相机位姿作废）：直接判「动过」，强制首帧重渲。
+  // 只比较距离不够——`NaN > eps` 恒为 false，而 `lastDir` 还可能是旧图方向、刚好满足
+  // `dot >= cos`，于是换图首帧水面 RT 不刷新，继续采样旧图内容。
+  if (!Number.isFinite(lastPos.x)) return true;
   camera.getWorldDirection(_rtDir);
   const eps = (g as { __vbspWaterRtEps?: number }).__vbspWaterRtEps ?? RT_MOVE_EPS;
   const cos = (g as { __vbspWaterRtCos?: number }).__vbspWaterRtCos ?? RT_TURN_COS;
@@ -656,6 +660,10 @@ export function resetWaterShaders(): void {
   predThrottledActive = false;
   _rtLastPos.set(Number.NaN, Number.NaN, Number.NaN);
   _mirrorLastPos.set(Number.NaN, Number.NaN, Number.NaN);
+  // 方向缓存也要复位：否则旧图前向可能与新相机前向几乎一致，配合 NaN 位置会让
+  // 「相机没动」判定误命中（NaN 比较的漏洞已由 `rtMovedSince` 的有限性检查兜住，这里双保险）。
+  _rtLastDir.set(0, 0, 0);
+  _mirrorLastDir.set(0, 0, 0);
 }
 
 export { applyWaterShaders, waterStats } from './water/refract-underwater.js';

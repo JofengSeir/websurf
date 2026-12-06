@@ -1183,7 +1183,13 @@ function materialSideName(m: THREE.Material): string {
  * 水面 `lightofs == -1` ⇒ 走 fullbright 分支，落到一个普通 `MeshBasicMaterial`；
  * 多材质合并块要逐槽注入。
  */
-export function applyWaterShaders(root: THREE.Object3D): number {
+export function applyWaterShaders(
+  root: THREE.Object3D,
+  opts?: { registerPlanes?: boolean },
+): number {
+  // 3D Skybox 分支传 registerPlanes:false：天空盒里的水面只是远景假象，不能登记进主世界的
+  // 水面高度表 / 剔除盒 / 镜面门控集合，否则主场景的水深归一化与镜面 RT 层会被它污染。
+  const registerPlanes = opts?.registerPlanes !== false;
   const reflOff = reflectOff();
   reflOnUniform.value = reflOff ? 0 : 1;
   const refrOff = refractionOff();
@@ -1239,7 +1245,7 @@ export function applyWaterShaders(root: THREE.Object3D): number {
       const geom = mesh.geometry;
       if (!geom.boundingSphere) geom.computeBoundingSphere();
       if (!geom.boundingBox) geom.computeBoundingBox();
-      if (geom.boundingBox) {
+      if (registerPlanes && geom.boundingBox) {
         waterMeshes.set(mesh, geom.boundingBox.max.y);
         mesh.updateMatrixWorld();
         waterBoxes.set(mesh, geom.boundingBox.clone().applyMatrix4(mesh.matrixWorld));
@@ -1256,7 +1262,7 @@ export function applyWaterShaders(root: THREE.Object3D): number {
       }
       for (const mm of mats) {
         if (readWater(mm)) {
-          materialHeight.set(mm, h);
+          if (registerPlanes) materialHeight.set(mm, h);
           if (/beneath/i.test(mm.name)) beneathMaterials.set(mm as THREE.MeshBasicMaterial, h);
         }
       }
@@ -1295,7 +1301,7 @@ export function applyWaterShaders(root: THREE.Object3D): number {
           side: materialSideName((Array.isArray(mesh.material) ? mesh.material[0] : mesh.material) as THREE.Material),
         });
       }
-      if (!reflOff) attachMirrorDriver(mesh, h);
+      if (registerPlanes && !reflOff) attachMirrorDriver(mesh, h);
     }
   });
   // 水深：VBSP 把水面 brush 的**顶面**与**底面**（`...water` / `..._beneath`）都导出来了
@@ -1467,5 +1473,10 @@ export function resetRefractionState(): void {
   depthTexOn.value = 1;
   refrUniform.value = null;
   sceneDistUniform.value = null;
+  // 水面高度表也是编译期 uniform：换图若不清，上一张图残留的 planeCount/planeA/planeB
+  // 会让 water 着色器按旧层数做深度查找（新图没有对应层时表现成整片水色/黑水）。
+  planeCount.value = 0;
+  planeA.value.set(0, 0, 0, 0);
+  planeB.value.set(0, 0, 0, 0);
   refrRendering = false;
 }

@@ -692,6 +692,9 @@ function queueIndexUpload(attr: THREE.BufferAttribute, start: number, count: num
       attr.addUpdateRange(clampedStart, clampedEnd - clampedStart);
     }
   }
+  // ⚠️ 这一行同时递增 BufferAttribute.version —— near-plane 的 TriGrid 缓存以
+  // 「geometry.uuid + 索引缓冲身份 + version」为键：索引原地重排后 version 变了，
+  // 下一帧探测即重建网格。不要改成不 bump version 的裸上传，否则三角槽位→网格映射失配。
   attr.needsUpdate = true;
 }
 
