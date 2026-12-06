@@ -80,6 +80,7 @@ import {
 import {
   RendererMainBase,
   buildPhysWorldData,
+  computeCameraPhaseAlpha,
   type CameraState,
   type RendererWorldData,
 } from '../../../../src/ts-shared/app/renderer-main-base.js';
@@ -1094,8 +1095,8 @@ export class RendererMain extends RendererMainBase {
       const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
       if (Number.isFinite(rawPhaseSec)) {
         if (rawPhaseSec >= 0) {
-          const alpha = Math.min(1, rawPhaseSec / stepSec);
-          if (alpha < 1) {
+          const alpha = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
+          if (alpha !== 1) {
             px = prev.x + (cur.x - prev.x) * alpha;
             py = prev.y + (cur.y - prev.y) * alpha;
             pz = prev.z + (cur.z - prev.z) * alpha;
@@ -1172,7 +1173,6 @@ export class RendererMain extends RendererMainBase {
     if (this.simClock?.running) {
       this.simClock.pump(frameNow);
       this.stepVisual(frameNow);
-      if (pacing.overshootSec > 0) this.updateCamera(frameNow, pacing.overshootSec);
     } else {
       this.stepVisual(frameNow);
       if (this.presentation?.update(now)) this.updateCamera(performance.now());

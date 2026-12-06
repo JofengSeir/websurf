@@ -147,3 +147,18 @@ export abstract class RendererMainBase {
     return { x: st.velX, y: st.velY, z: st.velZ };
   }
 }
+
+
+/**
+ * 计算相机位置插值/前导相位 `alpha`：
+ * - 高刷屏（`!lowRefresh`）：`[0, 1]` 纯插值；
+ * - 低刷屏（`lowRefresh`，59.94/60Hz）：默认叠加 `+0.5` 物理步前导（`[0.5, 1.5]`，可通过
+ *   `globalThis.__vbspLowRefreshLead` 在 `[0, 1]` 覆盖），把 66Hz 位置插值滞后减半，且跨物理步边界
+ *   连续（$C^1$）、静止时 `cur === prev` 零过冲。
+ */
+export function computeCameraPhaseAlpha(rawPhaseSec: number, stepSec: number, lowRefresh: boolean): number {
+  if (!Number.isFinite(rawPhaseSec) || !(stepSec > 0)) return 1;
+  const ov = (globalThis as { __vbspLowRefreshLead?: unknown }).__vbspLowRefreshLead;
+  const lead = typeof ov === 'number' && Number.isFinite(ov) ? Math.max(0, Math.min(1, ov)) : lowRefresh ? 0.5 : 0;
+  return Math.max(0, Math.min(1 + lead, rawPhaseSec / stepSec + lead));
+}

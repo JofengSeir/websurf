@@ -7053,3 +7053,44 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
     sys.dispose();
   }
 });
+
+
+const { computeCameraPhaseAlpha } = await loadTs('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
+
+test('prop: computeCameraPhaseAlpha 低刷半步前导跨物理步边界 C1 连续且静止零过冲', () => {
+  const rng = makePrng(0x5994c1);
+  const stepSec = 1 / 66;
+  const frameDtSec = 1 / 59.94;
+  const samplePos = (tSec, v, lowRefresh) => {
+    const tick = Math.floor(tSec / stepSec);
+    const remSec = tSec - tick * stepSec;
+    const prev = v * tick * stepSec;
+    const cur = v * (tick + 1) * stepSec;
+    const alpha = computeCameraPhaseAlpha(remSec, stepSec, lowRefresh);
+    return prev + (cur - prev) * alpha;
+  };
+
+  // 1) 恒速运动下，59.94Hz 采样跨 66Hz 物理步边界每帧位移严格等于 v * frameDtSec（无跳变）。
+  for (const lowRefresh of [false, true]) {
+    const v = 250 + rng() * 600;
+    let t = 0.05 + rng() * 0.2;
+    let prevPos = samplePos(t, v, lowRefresh);
+    for (let i = 0; i < 200; i++) {
+      t += frameDtSec;
+      const curPos = samplePos(t, v, lowRefresh);
+      assert.ok(Math.abs((curPos - prevPos) - v * frameDtSec) < 1e-9, 'lowRefresh=' + lowRefresh);
+      prevPos = curPos;
+    }
+  }
+
+  // 2) 低刷默认前导恰比高刷超前 0.5 * v * stepSec，且静止 (prev === cur) 零过冲。
+  const v = 400;
+  for (let i = 0; i < 40; i++) {
+    const remSec = rng() * stepSec * 0.999;
+    const hi = computeCameraPhaseAlpha(remSec, stepSec, false);
+    const lo = computeCameraPhaseAlpha(remSec, stepSec, true);
+    assert.ok(Math.abs((lo - hi) - 0.5) < 1e-12);
+    const stationary = 123.456;
+    assert.equal(stationary + (stationary - stationary) * lo, stationary);
+  }
+});

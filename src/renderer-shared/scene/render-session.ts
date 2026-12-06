@@ -1412,14 +1412,17 @@ export class RenderSession {
     this.frameCtx.predSkipBloom = false;
     this.frameCtx.lastWaterPassMs = 0;
     this.frameCtx.lastBloomPassMs = 0;
-    const gpuFenceActive = !this.inPrewarm && (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
+    const gpuFenceActive =
+      !this.inPrewarm &&
+      !lowRefresh &&
+      (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
     const gl = gpuFenceActive ? (this.renderer.getContext() as WebGL2RenderingContext | null) : null;
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function') {
       if (budgetDt > 0 && budgetDt < 250) {
         this.emaFrameIntervalMs = this.emaFrameIntervalMs * 0.85 + budgetDt * 0.15;
       }
       this.drainGpuFences(gl, tBudget);
-      const maxInFlight = lowRefresh ? 2 : 3;
+      const maxInFlight = 3;
       const gpuQueueDiag = this.gpuQueueDiag;
       gpuQueueDiag.inFlight = this.gpuFenceCount;
       gpuQueueDiag.maxInFlight = maxInFlight;
@@ -1432,6 +1435,14 @@ export class RenderSession {
         this.budget.lastStart = tBudget;
         return this.lastVisibility;
       }
+    } else {
+      if (this.gpuFenceCount > 0) this.clearGpuFences();
+      const gpuQueueDiag = this.gpuQueueDiag;
+      gpuQueueDiag.inFlight = 0;
+      gpuQueueDiag.maxInFlight = 0;
+      gpuQueueDiag.skipped = this.gpuSkippedFrames;
+      gpuQueueDiag.intervalMs = Math.round(this.emaFrameIntervalMs * 100) / 100;
+      (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue = gpuQueueDiag;
     }
     this.budget.lastStart = tBudget;
     this.frameCtx.heavyPassUsed = this.clusterRebuiltHeavy;

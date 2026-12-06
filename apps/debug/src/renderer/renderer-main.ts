@@ -55,6 +55,7 @@ import {
 import {
   RendererMainBase,
   buildPhysWorldData,
+  computeCameraPhaseAlpha,
   type CameraState,
   type RendererWorldData,
 } from '../../../../src/ts-shared/app/renderer-main-base.js';
@@ -697,8 +698,8 @@ export class RendererMain extends RendererMainBase {
       const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
       if (Number.isFinite(rawPhaseSec)) {
         if (rawPhaseSec >= 0) {
-          const alpha = Math.min(1, rawPhaseSec / stepSec);
-          if (alpha < 1) {
+          const alpha = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
+          if (alpha !== 1) {
             px = prev.x + (cur.x - prev.x) * alpha;
             py = prev.y + (cur.y - prev.y) * alpha;
             pz = prev.z + (cur.z - prev.z) * alpha;
@@ -1201,9 +1202,6 @@ export class RendererMain extends RendererMainBase {
     else if (this.simClock?.running) this.simClock.pump(frameNow);
     // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并消除定时器量化/相位锯齿。
     this.stepVisual(frameNow);
-    if (pacing.overshootSec > 0 && !this.replayMode && !this.stepGated && this.simClock?.running) {
-      this.updateCamera(frameNow, pacing.overshootSec);
-    }
 
     // ⓪-2 飞行轨迹录制：记**相机**位姿（不是脚底），所以放在相机摆放之后、渲染之前；
     //      复播中也照记（可以把一条轨迹的某一段再录成新轨迹）。
