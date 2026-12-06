@@ -443,6 +443,14 @@ export function createSimClock(options: SimClockOptions): SimClock {
         stepsTotal += 1;
       }
       recordRateSample(now, steps);
+    } else if (
+      sampleLen > 0
+      && now - sampleAt[(sampleHead + sampleLen - 1) % MAX_RATE_SAMPLES] > ACTUAL_WINDOW_MS
+    ) {
+      sampleHead = 0;
+      sampleLen = 0;
+      sampleSum = 0;
+      actualHz = 0;
     }
     return steps;
   }

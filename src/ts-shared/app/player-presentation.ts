@@ -131,11 +131,15 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     lastTickMs === 0 ? 1 / 66 : Math.min((now - lastTickMs) / 1000, 0.1);
 
   /** 一次物理步的共同实现：`dt` 由调用方决定（rAF 变步长 / 固定步长时钟）。 */
-  const runStep = (now: number, dt: number): boolean => {
+  const runStep = (
+    now: number,
+    dt: number,
+    precomputedPlan?: { run: boolean; stepTimebase?: boolean; dtOverride?: number | null },
+  ): boolean => {
     const phys = options.phys();
     if (!phys) return false;
 
-    const plan = hooks.beginFrame ? hooks.beginFrame(now) : { run: true };
+    const plan = precomputedPlan ?? (hooks.beginFrame ? hooks.beginFrame(now) : { run: true });
     if (!plan.run) {
       // 物理未推进：只有单步闸门这类「本帧跳过但时基要继续走」的场景才推进基准。
       if (plan.stepTimebase !== false) lastTickMs = now;
@@ -188,16 +192,16 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
 
   return {
     update(now: number): boolean {
+      const phys = options.phys();
+      if (!phys) return false;
       const plan = hooks.beginFrame ? hooks.beginFrame(now) : { run: true };
       if (!plan.run) {
-        const phys = options.phys();
-        if (!phys) return false;
         if (plan.stepTimebase !== false) lastTickMs = now;
         hooks.onPhysicsSkipped?.(now);
         return false;
       }
       const dt = plan.dtOverride ?? wallDt(now);
-      return runStep(now, dt);
+      return runStep(now, dt, plan);
     },
 
     step(dtSeconds: number, now?: number): boolean {

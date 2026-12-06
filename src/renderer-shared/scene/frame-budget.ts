@@ -59,8 +59,8 @@ export class FrameBudgetController {
   private lastCpuMs = 0;
   /** 上一帧 `frame()` 的进入时刻，用于算 rAF 帧间隔（控制器主信号）。 */
   lastStart = 0;
-  /** 最近 60 帧的帧间隔环形缓冲 + 游标 + 已填样本数。 */
-  private readonly dt = new Float32Array(BUDGET_DT_WINDOW);
+  /** 最近 60 帧的槽位分类环（0=正常, 1=单槽, 2=双槽）：入队与退队同源分类，避免 Float32 截断导致计数漂移。 */
+  private readonly dtSlotKind = new Uint8Array(BUDGET_DT_WINDOW);
   private dtAt = 0;
   private dtCount = 0;
   /** 最近 60 帧里的双槽/单槽帧数：采样时增量维护，诊断行不再每帧扫描 60 槽。 */
@@ -217,17 +217,18 @@ update(cpuMs: number, dtMs: number, frameCtx: RenderFrameContext, lowRefresh = f
 
 /** 采样一帧帧间隔：60 帧原始 dt 环 + 双槽/单槽增量计数 + 30 帧双槽位环 + 恢复窗口。 */
 private sampleDt(dtMs: number): void {
-  const isDouble = dtMs > BUDGET_DOUBLE_SLOT_MS;
+  const kind = dtMs > BUDGET_DOUBLE_SLOT_MS ? 2 : dtMs < BUDGET_SINGLE_SLOT_MS ? 1 : 0;
+  const isDouble = kind === 2;
   if (this.dtCount >= BUDGET_DT_WINDOW) {
-    const old = this.dt[this.dtAt];
-    if (old > BUDGET_DOUBLE_SLOT_MS) this.doubleSlots60--;
-    else if (old < BUDGET_SINGLE_SLOT_MS) this.singleSlots60--;
+    const oldKind = this.dtSlotKind[this.dtAt];
+    if (oldKind === 2) this.doubleSlots60--;
+    else if (oldKind === 1) this.singleSlots60--;
   }
-  this.dt[this.dtAt] = dtMs;
+  this.dtSlotKind[this.dtAt] = kind;
   this.dtAt = (this.dtAt + 1) % BUDGET_DT_WINDOW;
   if (this.dtCount < BUDGET_DT_WINDOW) this.dtCount++;
-  if (isDouble) this.doubleSlots60++;
-  else if (dtMs < BUDGET_SINGLE_SLOT_MS) this.singleSlots60++;
+  if (kind === 2) this.doubleSlots60++;
+  else if (kind === 1) this.singleSlots60++;
   if (this.dt30Count >= BUDGET_L2_WINDOW) this.doubleSlots30 -= this.dt30[this.dt30At];
   this.dt30[this.dt30At] = isDouble ? 1 : 0;
   this.dt30At = (this.dt30At + 1) % BUDGET_L2_WINDOW;
@@ -294,7 +295,7 @@ private recoverReady(): boolean {
 
 /** 清空预算采样与恢复窗口；档位/粘滞等「决策状态」由调用方决定是否保留。 */
 private clearSamples(): void {
-  this.dt.fill(0);
+  this.dtSlotKind.fill(0);
   this.dtAt = 0;
   this.dtCount = 0;
   this.doubleSlots60 = 0;

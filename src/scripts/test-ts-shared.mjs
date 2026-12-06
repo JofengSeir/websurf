@@ -5916,3 +5916,317 @@ test('viewer shavit: NaN 帧沿用上一帧、末尾多余字节与 offsets 区�
   assert.deepEqual(Array.from(withOffsets.pos), [2, 3, 1]);
   assert.deepEqual(withOffsets.warnings, []);
 });
+
+// ── 属性测试（Property-Based Tests，确定性 PRNG 驱动）─────────────────────────────────
+function makePrng(seed) {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) | 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test('prop: FrameBudgetController 增量计数与低刷/单槽不变量（含 3.6/4.8 精确边界）', () => {
+  const saved = saveBudgetGlobals();
+  try {
+    // 边界反例回归：120 帧精确 4.8 与 3.6 不得因 Float32 截断出现负计数
+    for (const edgeDt of [4.8, 3.6]) {
+      const ctrl = new FrameBudgetController();
+      const ctx = createRenderFrameContext();
+      for (let i = 0; i < 120; i++) ctrl.update(1, edgeDt, ctx);
+      assert.equal(globalThis.__vbspBudget.doubles30, 0);
+      assert.equal(globalThis.__vbspBudget.doubles120, 0);
+      assert.equal(globalThis.__vbspBudget.doublePct, 0);
+      assert.equal(ctrl.level, 0);
+    }
+
+    // 2000 帧随机流：对照精确滑窗 Oracle 验证所有不变量
+    const rng = makePrng(0x51a7b3c9);
+    const ctrl = new FrameBudgetController();
+    const ctx = createRenderFrameContext();
+    const dtChoices = [3.1, 3.6, 4.2, 4.8, 4.800001, 6.2, 16.67, 0, NaN];
+    let win60 = [];
+    let win30 = [];
+    let win120 = [];
+    for (let step = 0; step < 2000; step++) {
+      const r = rng();
+      if (r < 0.01) {
+        ctrl.reset();
+        win60 = [];
+        win30 = [];
+        win120 = [];
+        continue;
+      }
+      if (r < 0.025) {
+        ctrl.softResetWindow();
+        win60 = [];
+        win30 = [];
+        win120 = [];
+        // softResetWindow 丢弃下一帧采样
+        ctrl.update(1, 200, ctx, false);
+        assert.equal(globalThis.__vbspBudget.doubles120, 0);
+        continue;
+      }
+      const dtMs = dtChoices[Math.floor(rng() * dtChoices.length)];
+      const lowRefresh = rng() < 0.15;
+      ctrl.update(rng() * 4, dtMs, ctx, lowRefresh);
+      if (dtMs > 0) {
+        const isD = dtMs > 4.8 ? 1 : 0;
+        win60.push(isD);
+        if (win60.length > 60) win60.shift();
+        win30.push(isD);
+        if (win30.length > 30) win30.shift();
+        win120.push(isD);
+        if (win120.length > 120) win120.shift();
+      }
+      const b = globalThis.__vbspBudget;
+      const exp30 = win30.reduce((a, x) => a + x, 0);
+      const exp120 = win120.reduce((a, x) => a + x, 0);
+      const expPct = win60.length ? +(win60.reduce((a, x) => a + x, 0) / win60.length).toFixed(3) : 0;
+      assert.equal(b.doubles30, exp30, `step=${step} doubles30`);
+      assert.equal(b.doubles120, exp120, `step=${step} doubles120`);
+      assert.equal(b.doublePct, expPct, `step=${step} doublePct`);
+      assert.ok(b.doublePct >= 0 && b.doublePct <= 1, `step=${step} doublePct bounds`);
+      if (lowRefresh) assert.equal(ctrl.level, 0, `step=${step} lowRefresh forces L0`);
+    }
+  } finally {
+    restoreBudgetGlobals(saved);
+  }
+});
+
+test('prop: FramePacer 高刷旁路、分位数单调与 latent 峰值安全边界', async () => {
+  const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer-prop');
+  const rng = makePrng(0x20261206);
+  const savedMode = globalThis.__vbspLowLatencyMode;
+  try {
+    // 1) 高刷 500 帧：永远 off
+    const hi = new FramePacer({ renderMode: 'worker', supportsLatent: true });
+    let t = 0;
+    for (let i = 0; i < 500; i++) {
+      t += 2.8 + rng() * 0.7;
+      const info = hi.beginRaf(t, t + rng() * 0.5, 1 / 66);
+      assert.equal(info.isLowRefresh, false);
+      assert.equal(info.mode, 'off');
+      let called = 0;
+      hi.dispatch({ canRun: () => true, submitMain: () => { called++; return true; } });
+      assert.equal(called, 1);
+    }
+
+    // 2) 60Hz + latent：延时永远在安全上界内且单调分位数成立
+    globalThis.__vbspLowLatencyMode = 'latent';
+    const lo = new FramePacer({ renderMode: 'worker', supportsLatent: true });
+    let tLo = 0;
+    for (let i = 0; i < 500; i++) {
+      tLo += 15.5 + rng() * 2.5;
+      lo.beginRaf(tLo, tLo, 1 / 66);
+      lo.recordFrameCost(1 + rng() * 11);
+      lo.dispatch({ canRun: () => true, submitMain: () => true });
+      const snap = lo.snapshot();
+      assert.ok(snap.lastLatentDelayMs >= 0 && snap.lastLatentDelayMs <= 6);
+      if (snap.peakFrameMs >= 9.6) assert.equal(snap.lastLatentDelayMs, 0);
+      assert.ok(snap.rafDt.p50 <= snap.rafDt.p95 && snap.rafDt.p95 <= snap.rafDt.p99 && snap.rafDt.p99 <= snap.rafDt.max);
+      lo.cancelPending();
+    }
+  } finally {
+    if (savedMode === undefined) delete globalThis.__vbspLowLatencyMode;
+    else globalThis.__vbspLowLatencyMode = savedMode;
+  }
+});
+
+test('prop: PlayerPresentation beginFrame 单次调用与 tick 快照复用不变量', async () => {
+  const { createPlayerPresentation } = await loadTsBundle('src/ts-shared/app/player-presentation.ts', 'pp-prop');
+  const rng = makePrng(0x77aa11cc);
+  for (let i = 0; i < 300; i++) {
+    let quota = Math.floor(rng() * 4);
+    let beginCalls = 0;
+    let stateCalls = 0;
+    const returnsTickState = rng() < 0.75;
+    const mutatesAfterTick = rng() < 0.3;
+    const eventsToEmit = rng() < 0.25 ? 1 + Math.floor(rng() * 3) : 0;
+    let pendingEv = eventsToEmit;
+    const fakeState = { posX: i, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, yaw: 0, pitch: 0, eyeHeight: 64, onGround: true };
+    const phys = {
+      tick: () => (returnsTickState ? fakeState : undefined),
+      state: () => { stateCalls++; return fakeState; },
+      take_event: () => (pendingEv-- > 0 ? { kind: 'teleport' } : null),
+    };
+    const pp = createPlayerPresentation({
+      phys: () => phys,
+      gameplay: () => null,
+      input: () => ({ keys: 0, dx: 0, dy: 0 }),
+      clearInputDeltas: () => {},
+      hooks: {
+        beginFrame: () => {
+          beginCalls++;
+          if (quota <= 0) return { run: false };
+          quota--;
+          return { run: true, dtOverride: 1 / 66 };
+        },
+        afterTick: () => mutatesAfterTick,
+        onPhysEvent: () => {},
+      },
+    });
+    const prevQuota = quota;
+    const ran = pp.update(1000 + i * 16);
+    assert.equal(beginCalls, 1, `iter=${i} beginFrame 必须严格只调用 1 次`);
+    assert.equal(ran, prevQuota > 0, `iter=${i} quota=${prevQuota} 不得被吞步`);
+    if (ran) {
+      const expectStateCall = mutatesAfterTick || eventsToEmit > 0 || !returnsTickState;
+      assert.equal(stateCalls, expectStateCall ? 1 : 0, `iter=${i} state() 调用次数`);
+    }
+  }
+});
+
+test('prop: EntitySystem.events 高频 emit 内存上界与尾部保序', () => {
+  const sys = new EntitySystem();
+  const rng = makePrng(0x9933ee11);
+  const oracle = [];
+  for (let i = 0; i < 6000; i++) {
+    const kind = 'ev_' + Math.floor(rng() * 10);
+    sys.emit({ kind, detail: String(i) });
+    oracle.push(String(i));
+    assert.ok(sys.events.length < 2048, `i=${i} len=${sys.events.length}`);
+    const last = sys.events[sys.events.length - 1];
+    assert.equal(last.detail, oracle[oracle.length - 1]);
+  }
+  const n = sys.events.length;
+  for (let k = 0; k < n; k++) {
+    assert.equal(sys.events[k].detail, oracle[oracle.length - n + k]);
+  }
+});
+
+test('prop: mirrorFrameContext 瞬态字段隔离与对象原地复用', () => {
+  const savedDebug = globalThis.__vbspDebug;
+  const savedLevel = globalThis.__vbspBudgetLevel;
+  const savedDt = globalThis.__vbspLastFrameDtMs;
+  const savedForce = globalThis.__vbspWaterForcePass;
+  try {
+    delete globalThis.__vbspDebug;
+    const rng = makePrng(0x11223344);
+    const ctx = createRenderFrameContext();
+    let firstRef = null;
+    for (let i = 0; i < 300; i++) {
+      ctx.budgetLevel = Math.floor(rng() * 3);
+      ctx.lastFrameDtMs = +(rng() * 20).toFixed(2);
+      ctx.lowRefresh = rng() < 0.5;
+      ctx.predictiveActive = rng() < 0.5;
+      ctx.predSkipWaterRt = rng() < 0.5;
+      ctx.waterForcePass = rng() < 0.3;
+      mirrorFrameContext(ctx);
+      if (firstRef === null) firstRef = globalThis.__vbspDebug;
+      assert.equal(globalThis.__vbspDebug, firstRef, '连续帧应原地复用同一 __vbspDebug 对象');
+      assert.deepEqual(Object.keys(globalThis.__vbspDebug).sort(), ['budgetLevel', 'lastFrameDtMs']);
+      assert.equal(globalThis.__vbspWaterForcePass === true, ctx.waterForcePass);
+    }
+  } finally {
+    if (savedDebug === undefined) delete globalThis.__vbspDebug; else globalThis.__vbspDebug = savedDebug;
+    if (savedLevel === undefined) delete globalThis.__vbspBudgetLevel; else globalThis.__vbspBudgetLevel = savedLevel;
+    if (savedDt === undefined) delete globalThis.__vbspLastFrameDtMs; else globalThis.__vbspLastFrameDtMs = savedDt;
+    if (savedForce === undefined) delete globalThis.__vbspWaterForcePass; else globalThis.__vbspWaterForcePass = savedForce;
+  }
+});
+
+test('prop: MouseBuffer + layerMouseDelta + bindAdaptiveMouseDelta Edge 防跳变与单源锁存', () => {
+  const rng = makePrng(0xdeadbeef);
+  const buf = new MouseBuffer();
+  const listeners = new Map();
+  const target = {
+    isSecureContext: true,
+    addEventListener(type, fn) {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  let locked = false;
+  let discardExpected = false;
+  let rawActiveExpected = false;
+  const outputs = [];
+  const binding = bindAdaptiveMouseDelta({
+    target,
+    isActive: () => locked,
+    onDelta: (mx, my) => {
+      const r = buf.process(mx, my);
+      if (!r) return;
+      outputs.push(layerMouseDelta(r.dx, r.dy, 1.5));
+    },
+  });
+  const emit = (type, ev) => {
+    for (const fn of listeners.get(type) ?? []) fn(ev);
+  };
+
+  for (let i = 0; i < 1000; i++) {
+    const op = rng();
+    if (op < 0.05) {
+      locked = !locked;
+      buf.onLockChange(locked);
+      binding.resetRawLatch();
+      discardExpected = true;
+      rawActiveExpected = false;
+      continue;
+    }
+    const dx = rng() < 0.05 ? (rng() < 0.5 ? 1e6 : -1e6) : (rng() - 0.5) * 400;
+    const dy = rng() < 0.05 ? (rng() < 0.5 ? 1e6 : -1e6) : (rng() - 0.5) * 400;
+    const beforeLen = outputs.length;
+    if (op < 0.55) {
+      emit('pointerrawupdate', { movementX: dx, movementY: dy });
+      if (locked && (dx !== 0 || dy !== 0)) {
+        rawActiveExpected = true;
+        if (discardExpected) {
+          assert.equal(outputs.length, beforeLen, '锁定首事件必须被丢弃');
+          discardExpected = false;
+        } else {
+          assert.equal(outputs.length, beforeLen + 1);
+          const out = outputs[outputs.length - 1];
+          assert.ok(Math.abs(out.dx) <= INPUT_CLAMP && Math.abs(out.dy) <= INPUT_CLAMP);
+        }
+      }
+    } else {
+      emit('mousemove', { movementX: dx, movementY: dy });
+      if (locked && !rawActiveExpected) {
+        if (discardExpected) {
+          assert.equal(outputs.length, beforeLen, '锁定首事件必须被丢弃');
+          discardExpected = false;
+        } else {
+          assert.equal(outputs.length, beforeLen + 1);
+          const out = outputs[outputs.length - 1];
+          assert.ok(Math.abs(out.dx) <= INPUT_CLAMP && Math.abs(out.dy) <= INPUT_CLAMP);
+        }
+      } else {
+        assert.equal(outputs.length, beforeLen, '未锁定或 raw 已激活时 mousemove 不得双计');
+      }
+    }
+  }
+  binding.dispose();
+});
+
+test('prop: SimClock 欠账守恒与超时空闲 actualHz 归零', () => {
+  const rng = makePrng(0x44556677);
+  let stepped = 0;
+  const clock = createSimClock({
+    step: () => { stepped++; },
+    getTargetHz: () => 1000,
+    getCapHz: () => 1000,
+  });
+  let t = 1000;
+  clock.pump(t);
+  for (let i = 0; i < 300; i++) {
+    t += 0.5 + rng() * 8;
+    const prevSteps = clock.stats.steps;
+    clock.pump(t);
+    assert.ok(clock.stats.steps >= prevSteps);
+    assert.equal(clock.stats.steps, stepped);
+  }
+  // 模拟空闲 > 1.2s 无步进：actualHz 必须衰减归零
+  clock.pump(t);
+  clock.pump(t + 1200);
+  // 若最后一次有补步，再连续推进 0ms/0.1ms 不足一步的空转跨过 1s
+  const tIdle = t + 1200;
+  clock.pump(tIdle + 0.1);
+  clock.pump(tIdle + 1100);
+  assert.equal(clock.stats.actualHz, 0, '超时空闲无步进时 actualHz 应归零');
+});
