@@ -715,7 +715,14 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
             let _ = original_vel; // 语义保留：original_vel 为碰撞前速度，剪裁用
             planes.clear();
         }
-        if tr.fraction == 1.0 {
+        // 起点实心时 fraction 恒为 1.0（end_pos == start，追踪没走），不能在此 break：
+        // 那会跳过下面的推出（push_out_only_when_solid 的 start_solid 分支）与 clip_velocity，
+        // 单刷体嵌住玩家时每 tick 原地空转 —— detect_blocked_move 要 6 tick 才清速度，
+        // 表现为「嵌入后冻结」。改为继续走推出路径（法线由 clip_planes 的 escape normal 给出）。
+        //
+        // 但「恰好相切」的起点实心（贴地站立、盒底压地面，escape normal 因 `ESCAPE_TOUCH_EPS`
+        // 未给出 = None）必须维持旧行为：break，否则会用 [0,0,1] 兜底法线把贴地玩家朝 +z 推。
+        if tr.fraction == 1.0 && (!tr.start_solid || tr.normal.is_none()) {
             break;
         }
 
@@ -1436,7 +1443,13 @@ fn categorize_position(world: &mut World, p: &mut Player) {
             .or(tr.normal)
             .unwrap_or([0.0, 1.0, 0.0]);
         p.ground_normal = n;
-        p.origin = tr.end_pos;
+        // 只在**真实向下命中**时把 origin 贴到命中点：full-box trace 的 end_pos 是
+        // `origin - GROUND_TRACE_DIST`，fraction == 1.0（没命中）或 start_solid（起点已在
+        // 实体内、追踪没走）时 end_pos 仍是下探终点 —— 无条件采用等于每 tick 把玩家往下
+        // 吸 2 HU（W2-1 缺陷：站立/贴墙时被地面追踪把 origin 拽进地面）。
+        if tr.fraction < 1.0 && !tr.start_solid {
+            p.origin = tr.end_pos;
+        }
         // **起源的 `CategorizePosition` 不剪地面速度**：落到地面时只把**向下**的竖直分量清零
         // （`if (mv->m_vecVelocity[2] < 0) mv->m_vecVelocity[2] = 0;`），水平分量一个数都不动。
         // 这正是"斜坡上任何方向的水平速度都保持 `maxspeed`"的来源：`slope_speed_tests` 的 40.5°

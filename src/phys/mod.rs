@@ -125,6 +125,11 @@ mod world_bin_tests;
 #[cfg(test)]
 mod css_trace_tests;
 
+/// 深度优化冲刺 W2-1 不变量回归：TriMesh 实心语义 / start_solid 推出与 escape 法线 /
+/// all_solid 跨路径保留 / trigger_teleport 空 Y 区间 / 网格与 WSBW 溢出 / NaN 与实体上限。
+#[cfg(test)]
+mod w2_invariants_tests;
+
 use player::{create_player, player_tick, PhysParams, Player};
 use teleport::{check_death, TeleportManager};
 use world::{Brush, LadderVolume, TriMesh, World};
@@ -212,6 +217,102 @@ pub struct PhysWorld {
 impl Default for PhysWorld {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// `entity_solid` 表允许分配的最大长度。
+///
+/// `build_world_from_parts` 按最大实体下标开 `entity_solid: Vec<bool>`。实体下标来自
+/// 世界 bundle（地图数据），正常地图是几百到几千；伪造的 `entity = i32::MAX` 会让
+/// `vec![true; 2^31]` 在 wasm32 上直接 OOM/abort。超过该上限视为非法输入，拒绝建世界。
+pub(crate) const MAX_ENTITY_SOLID_LEN: usize = 1_000_000;
+
+/// 一组 f64 是否全部有限（非 NaN / 非 ±Inf）。
+///
+/// NaN 进 `Player` 后会经积分与 trace 扩散：NaN 的比较恒 false ⇒ 所有平面/区间判定失效，
+/// 位置变 NaN 后玩家永久失联，只能重建实例。入口处整组拒绝，不做逐字段修正。
+pub(crate) fn all_finite(values: &[f64]) -> bool {
+    values.iter().all(|v| v.is_finite())
+}
+
+/// 建世界入参校验：spawn 4 个标量必须有限，实体下标不得超过 `MAX_ENTITY_SOLID_LEN`。
+///
+/// 返回人类可读错误串，**不构造 `JsValue`**：宿主机上 `JsValue::from_str` 会 panic，
+/// 而 `build_world_binary_checked` 是宿主可测入口；错误在 wasm 边界那一层才转 `JsValue`。
+pub(crate) fn validate_world_inputs(brushes: &[PhysBrush], spawn: [f64; 4]) -> Result<(), String> {
+    if !all_finite(&spawn) {
+        return Err(format!("spawn 必须是有限数（x/y/z/yaw），收到 {spawn:?}"));
+    }
+    let max_entity = brushes
+        .iter()
+        .filter(|b| b.entity >= 0)
+        .map(|b| b.entity as usize + 1)
+        .max()
+        .unwrap_or(0);
+    if max_entity > MAX_ENTITY_SOLID_LEN {
+        return Err(format!(
+            "实体下标越界：entity_solid 需要 {max_entity} 项，上限 {MAX_ENTITY_SOLID_LEN}"
+        ));
+    }
+    Ok(())
+}
+
+/// `set_params` 的 JSON patch：16 个键与 `PhysParams` 字段一一对应，未出现的键保持原值。
+#[derive(serde::Deserialize)]
+pub(crate) struct ParamPatch {
+    gravity: Option<f64>,
+    accelerate: Option<f64>,
+    friction: Option<f64>,
+    stop_speed: Option<f64>,
+    jump_height: Option<f64>,
+    air_accelerate: Option<f64>,
+    run_speed: Option<f64>,
+    walk_speed: Option<f64>,
+    crouch_speed: Option<f64>,
+    autobhop: Option<bool>,
+    bhop_speed_clamp: Option<bool>,
+    sensitivity: Option<f64>,
+    yaw_bind_speed: Option<f64>,
+    noclip_speed: Option<f64>,
+    push_out: Option<f64>,
+    push_out_only_when_solid: Option<bool>,
+}
+
+impl ParamPatch {
+    /// patch 里第一个非有限 f64 的键名；未出现的键与有限值都跳过。
+    fn non_finite_key(&self) -> Option<&'static str> {
+        [
+            ("gravity", self.gravity),
+            ("accelerate", self.accelerate),
+            ("friction", self.friction),
+            ("stop_speed", self.stop_speed),
+            ("jump_height", self.jump_height),
+            ("air_accelerate", self.air_accelerate),
+            ("run_speed", self.run_speed),
+            ("walk_speed", self.walk_speed),
+            ("crouch_speed", self.crouch_speed),
+            ("sensitivity", self.sensitivity),
+            ("yaw_bind_speed", self.yaw_bind_speed),
+            ("noclip_speed", self.noclip_speed),
+            ("push_out", self.push_out),
+        ]
+        .into_iter()
+        .find_map(|(key, v)| match v {
+            Some(v) if !v.is_finite() => Some(key),
+            _ => None,
+        })
+    }
+}
+
+/// 解析并校验 `set_params` 的 JSON patch（宿主可测：不构造 `JsValue`）。
+///
+/// 数值项必须是有限数：`1e999` 经 serde_json 解析成 `inf`，NaN/Inf 参数会毒化每一 tick
+/// 的积分（速度 NaN ⇒ 位置 NaN ⇒ trace 全 false，玩家永久失联）。解析失败同样返回 `Err`。
+pub(crate) fn validate_params_json(json: &str) -> Result<(), String> {
+    let p: ParamPatch = serde_json::from_str(json).map_err(|e| format!("set_params: {e:?}"))?;
+    match p.non_finite_key() {
+        Some(key) => Err(format!("set_params: {key} 必须是有限数")),
+        None => Ok(()),
     }
 }
 
@@ -315,6 +416,10 @@ impl PhysWorld {
             .map_err(|e| format!("brush binary: {e}"))?;
         let tri_meshes = world_bin::decode_tri_meshes(tri_bin)
             .map_err(|e| format!("tri binary: {e}"))?;
+        // 入参防御（W2-1）：先校验再装配。这里返回 String（宿主可测、不构造 JsValue）；
+        // build_world_from_parts 内部会再校验一次，那边负责在 wasm 边界构造 JsValue。
+        validate_world_inputs(&brushes, [spawn_x, spawn_y, spawn_z, spawn_yaw])
+            .map_err(|e| format!("build_world_binary: {e}"))?;
         self.build_world_from_parts(
             brushes, tri_meshes, teleport_json, spawn_x, spawn_y, spawn_z, spawn_yaw,
         )
@@ -337,9 +442,16 @@ impl PhysWorld {
         spawn_z: f64,
         spawn_yaw: f64,
     ) -> Result<(), JsValue> {
+        // 入参防御（W2-1）：spawn 非有限 / 实体下标超上限时拒绝建世界 —— 前者会让 NaN
+        // 毒化玩家状态（trace 的区间比较对 NaN 恒 false），后者会让 `vec![true; 2^31]`
+        // 在 wasm32 上 OOM。错误只在确实非法时构造 JsValue（宿主单测走
+        // build_world_binary_checked 的前置校验，不触发本 Err 分支）。
+        validate_world_inputs(&brushes, [spawn_x, spawn_y, spawn_z, spawn_yaw])
+            .map_err(|e| JsValue::from_str(&e))?;
         // 1. brush → World.solids/ladders
         // 实体 brush 的初始碰撞状态（下标 = 实体枚举下标）：先按最大实体下标开表，
         // 再让 start_solid=false 的 brush 所属实体置 false。世界几何没有该项。
+        // 上限由 validate_world_inputs 保证，这里的分配不会超过 MAX_ENTITY_SOLID_LEN。
         let max_entity = brushes
             .iter()
             .filter(|b| b.entity >= 0)
@@ -623,6 +735,10 @@ impl PhysWorld {
     ///
     /// 用途是把状态写回实例、再从该点继续推进（重锚 / 回放对齐）。只改这 9 项：
     /// 不改蹲伏态、不改计时器、不改传送冷却、不产生事件。
+    ///
+    /// 9 个标量里任一 f64 非有限（NaN / ±Inf）时**整体忽略**（W2-1）：重锚数据来自
+    /// 回放/调试面板，坏一帧不该把实例的 origin / yaw / velocity 永久毒化 —— NaN 的
+    /// 区间比较恒 false，进去之后所有 trace 失效、玩家永久失联。
     // 9 个标量是跨端重锚契约（TS 侧按位置传方位/朝向/速度/着地），改签名会跨端漂移；
     // 函数体只有逐项赋值。
     #[allow(clippy::too_many_arguments)]
@@ -638,6 +754,10 @@ impl PhysWorld {
         vel_z: f64,
         on_ground: bool,
     ) {
+        // NaN/Inf 防御（W2-1）：整体 no-op，不写任何字段（pitch 另有 clamp_pitch 收敛 NaN）。
+        if !all_finite(&[pos_x, pos_y, pos_z, yaw, pitch, vel_x, vel_y, vel_z]) {
+            return;
+        }
         self.player.origin = [pos_x, pos_y, pos_z];
         self.player.yaw = yaw;
         self.player.pitch = pitch;
@@ -921,27 +1041,12 @@ impl PhysWorld {
     ///
     /// 三项碰撞箱尺寸不在这里，走 `set_hull`。
     /// JSON 解析失败返回 `Err`；逐字段赋值在解析之后，故失败时参数保持原值。
+    /// 数值项必须是**有限数**（W2-1）：NaN / ±Inf（如 JSON 的 `1e999`）会毒化积分与
+    /// trace，其错误同样在赋值前返回 `Err`，参数保持原值。
     pub fn set_params(&mut self, json: &str) -> Result<(), JsValue> {
-        #[derive(serde::Deserialize)]
-        struct Patch {
-            gravity: Option<f64>,
-            accelerate: Option<f64>,
-            friction: Option<f64>,
-            stop_speed: Option<f64>,
-            jump_height: Option<f64>,
-            air_accelerate: Option<f64>,
-            run_speed: Option<f64>,
-            walk_speed: Option<f64>,
-            crouch_speed: Option<f64>,
-            autobhop: Option<bool>,
-            bhop_speed_clamp: Option<bool>,
-            sensitivity: Option<f64>,
-            yaw_bind_speed: Option<f64>,
-            noclip_speed: Option<f64>,
-            push_out: Option<f64>,
-            push_out_only_when_solid: Option<bool>,
-        }
-        let p: Patch = serde_json::from_str(json).map_err(|e| to_js_err(e, "set_params"))?;
+        // 校验是纯函数（宿主可测）；只有确实非法时才在 wasm 边界构造 JsValue。
+        validate_params_json(json).map_err(|e| JsValue::from_str(&e))?;
+        let p: ParamPatch = serde_json::from_str(json).map_err(|e| to_js_err(e, "set_params"))?;
         if let Some(v) = p.gravity {
             self.params.gravity = v;
         }

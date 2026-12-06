@@ -523,6 +523,12 @@ fn probe_below_foot(pos: &V3, t: &TeleportTrigger) -> bool {
             && pos[1] - FOOT_PROBE_DEPTH <= max[1]
             && pos[1] >= min[1];
     }
+    // 凸包 Y 区间为空（lo > hi）= 该竖直线上没有任何点在所有半空间内 ⇒ 不相交。
+    // 缺这一判会把"lo 高于 hi"的退化/楔形凸包当成无限区间，与上方平面无交集的位置也判命中
+    //（凸多面体外侧假阳性传送；W2-1 的楔形 trigger 误传即此）。
+    if lo > hi {
+        return false;
+    }
     // 下探区间 [pos.y - FOOT_PROBE_DEPTH, pos.y] 与凸包 Y 区间 [lo, hi] 是否相交
     pos[1] - FOOT_PROBE_DEPTH <= hi && pos[1] >= lo
 }
@@ -600,6 +606,12 @@ fn in_trigger_zone(pos: &V3, body_top: f64, t: &TeleportTrigger, grounded: bool)
             && pos[2] <= max[2]
             && pos[1] <= max[1] + gap
             && pos[1] + body_top >= min[1];
+    }
+    // 同 probe_below_foot：空区间（lo > hi）即不相交，先判空再套 gap。
+    // gap 只放宽上界；空区间若不先拦，lo 永远满足不了 lower bound 之外的位置会被
+    // gap 掩盖成命中（楔形/退化凸包外侧假阳性）。
+    if lo > hi {
+        return false;
     }
     // 身体线段与凸包 Y 区间相交：gap 只放宽上界（脚底可高于凸包顶），下界不放松
     pos[1] <= hi + gap && pos[1] + body_top >= lo

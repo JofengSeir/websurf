@@ -164,7 +164,10 @@ pub fn decode_brushes(bytes: &[u8]) -> Result<Vec<PhysBrush>, WorldBinError> {
     if brush_count as usize > r.remaining() / BRUSH_FIXED {
         return Err(WorldBinError::Truncated {
             at: r.pos,
-            need: brush_count as usize * BRUSH_FIXED,
+            // saturating：wasm32 的 usize 是 32 位，伪造 count = u32::MAX 时
+            // `count as usize * LEN` 会溢出（debug 直接 panic、release 回绕成小值误导诊断）。
+            // 只是错误报告里的 need 字段，饱和即可，不参与内存分配。
+            need: (brush_count as usize).saturating_mul(BRUSH_FIXED),
             len: bytes.len(),
         });
     }
@@ -182,7 +185,7 @@ pub fn decode_brushes(bytes: &[u8]) -> Result<Vec<PhysBrush>, WorldBinError> {
         if plane_count as usize > r.remaining() / PLANE_LEN {
             return Err(WorldBinError::Truncated {
                 at: r.pos,
-                need: plane_count as usize * PLANE_LEN,
+                need: (plane_count as usize).saturating_mul(PLANE_LEN),
                 len: bytes.len(),
             });
         }
@@ -260,7 +263,8 @@ pub fn decode_tri_meshes(bytes: &[u8]) -> Result<Vec<TriMesh>, WorldBinError> {
     if tri_count as usize > r.remaining() / 36 {
         return Err(WorldBinError::Truncated {
             at: r.pos,
-            need: tri_count as usize * 36,
+            // 同 decode_brushes：32 位 usize 下乘法可能溢出，错误报告的 need 用饱和乘。
+            need: (tri_count as usize).saturating_mul(36),
             len: bytes.len(),
         });
     }
@@ -278,7 +282,7 @@ pub fn decode_tri_meshes(bytes: &[u8]) -> Result<Vec<TriMesh>, WorldBinError> {
         if vertex_count as usize > r.remaining() / VERTEX_LEN {
             return Err(WorldBinError::Truncated {
                 at: r.pos,
-                need: vertex_count as usize * VERTEX_LEN,
+                need: (vertex_count as usize).saturating_mul(VERTEX_LEN),
                 len: bytes.len(),
             });
         }
@@ -290,7 +294,7 @@ pub fn decode_tri_meshes(bytes: &[u8]) -> Result<Vec<TriMesh>, WorldBinError> {
         if index_count as usize > r.remaining() / INDEX_LEN {
             return Err(WorldBinError::Truncated {
                 at: r.pos,
-                need: index_count as usize * INDEX_LEN,
+                need: (index_count as usize).saturating_mul(INDEX_LEN),
                 len: bytes.len(),
             });
         }

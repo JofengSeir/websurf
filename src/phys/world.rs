@@ -332,6 +332,14 @@ fn plane_offset(n: &V3, mins: &V3, maxs: &V3) -> f64 {
 /// ③ `aabb_overlaps_at` 内局部常量 `EPS`（= `DIST_EPSILON / 8.0`）的除数。
 const DIST_EPSILON: f64 = 0.03125;
 
+/// 起点实心（`start_solid`）分支里区分「真正压入实体」与「恰好相切」的容差。
+///
+/// 盒与某张面**恰好相切**时该面 `d1 == 0`（且所有 `d1 <= 0`），`clip_planes` 会按既有语义
+/// 置 `start_solid = true`（贴地站立、盒底压地就是这种状态）。此时若把 `d1` 最大（= 0）的
+/// 那张面当作「最短推出方向」交给 `try_player_move`，玩家每 tick 会被 push_out 抬起 0.1 HU。
+/// 只在最大 `d1` 明显为负（盒的每个角都在面内侧，即真压入）时才给 escape 方向。
+const ESCAPE_TOUCH_EPS: f64 = 1e-6;
+
 /// 进入分数的"同处一地"容差：两次进入分数之差小于它即视为**同时接触**，法线一并计入
 /// 平均（见 `clip_planes`）。
 ///
@@ -444,12 +452,27 @@ fn clip_planes(
     let mut steepest: Option<V3> = None;
     let mut start_out = false;
     let mut get_out = false;
+    // 起点实心分支用的"最短推出方向"：起点在每条平面内侧的深度 d1 <= 0，
+    // d1 最大（最接近 0）的那条平面就是盒离自由空间最近的一侧 —— 沿它的法线
+    // 推出最短距离。移动方（try_player_move）靠这个法线决定 push 方向；
+    // 不给它方向就只能拿 [0,0,1] 兜底，会朝墙里推。
+    //
+    // 只有"真正压入"（max d1 < -ESCAPE_TOUCH_EPS）才给方向：盒与面**恰好相切**时
+    // 最大 d1 == 0（如站立时盒底贴在水平 ground 面上），这时 start_solid 为真只是
+    // 接触语义，推 0.1 HU 会把贴地的玩家每 tick 抬起来（旧代码在 fraction==1.0 直接
+    // break，不会走到 push）。因此相切 ⇒ 不写 escape normal，由移动方保持旧行为。
+    let mut escape_n: Option<V3> = None;
+    let mut escape_d = f64::NEG_INFINITY;
 
     for p in planes {
         let dist = p.dist - plane_offset(&p.normal, bounds.mins, bounds.maxs);
         let d1 = dot(&p.normal, start) - dist;
         let d2 = dot(&p.normal, end) - dist;
 
+        if d1 > escape_d {
+            escape_d = d1;
+            escape_n = Some(p.normal);
+        }
         if d2 > 0.0 {
             get_out = true;
         }
@@ -543,6 +566,13 @@ fn clip_planes(
         if !get_out {
             result.all_solid = true;
         }
+        // 给移动方一个推出方向（缺陷：本分支原先不写 normal，try_player_move 只能
+        // 用 [0,0,1] 兜底，单刷体嵌住时把玩家朝 +z 推）。已有真实命中法线时不覆盖；
+        // 恰好相切（escape_d 约等于 0）不给方向，保持「接触不推」的旧语义。
+        if result.normal.is_none() && escape_d < -ESCAPE_TOUCH_EPS {
+            result.normal = escape_n;
+            result.steepest_normal = escape_n;
+        }
         return;
     }
 
@@ -627,8 +657,20 @@ fn clip_box_to_brush(
 /// 补上 `-u` 后该点命中 12597.52（沿线 9 个采样点全部收敛到 SAT 值）。物理上这就是玩家
 /// 报的「慢速跨接缝时莫名抬升/下降几个单位，像走台阶」。
 ///
-/// 三角形不写 `start_solid` / `all_solid`：盒跨在面两侧是站/贴面的常态，不是嵌入实体；
-/// 写成实心会让贴面行走每 tick 命中一次「起点实心」把速度清零。
+/// **实心标记按面朝向 + 盒中心位置有条件传播**（T-444 面语义与 W2-1 穿顶修复的交界）：
+///
+/// - 朝上的三角面（`n[1] > 0`：地面/坡面/置换面这类**支撑面**）**不写** `start_solid` /
+///   `all_solid` —— 盒跨在支撑面两侧是站/贴坡的常态，判实心会让贴面行走每 tick 命中
+///   「起点实心」、check_stuck 冻结。
+/// - 朝下/侧向三角面（`n[1] <= 0`：模型天花板、底面、竖直侧壁）且**盒中心越到面法线外侧**
+///   （`dot(n, 盒中心) > d`，朝下即「盒大部分已钻到面以下」）时传播实心标记。没有这道中心闸门，
+///   盒只是**跨面 1 HU 的擦边**（水平地面三角面、盒底压面）也会被判实心 —— 那正是 T-444 的
+///   回归形态；而蹲伏玩家站起来时头把盒顶推过天花板，盒中心仍在面下方（dot > d 成立），
+///   故穿顶能被 `is_position_free` / `collide_attrib` 检出。
+/// - 没有实心标记时，`is_position_free` / `collide_attrib` 对 TriMesh 完全免疫（旧行为），
+///   蹲伏者可在模型天花板下站起穿顶 —— 这是 W2-1 修掉的缺陷。
+///
+/// 位移面是高度场、法线恒朝上，贴坡滑行语义不受影响。
 ///
 /// 退化情形直接返回：三角形面积近似 0（`|cross| < 1e-8`）；法线平行的边不产面（`continue`）。
 ///
@@ -654,8 +696,10 @@ fn clip_box_to_triangle(
     let e2 = sub(&vc, &va);
     let raw_n = cross(&e1, &e2);
     let n_len = (dot(&raw_n, &raw_n)).sqrt();
-    if n_len < 1e-8 {
-        return; // 退化三角形
+    // 退化三角形 + 非有限顶点（WSBW 解码出的 f32 NaN/Inf 会顺着 raw_n 毒化整套平面与
+    // 法线；NaN 参与比较恒 false，clip_planes 会误判 start_solid）。两种都直接不参与碰撞。
+    if !n_len.is_finite() || n_len < 1e-8 {
+        return;
     }
     let n = [raw_n[0] / n_len, raw_n[1] / n_len, raw_n[2] / n_len];
     let d = dot(&n, &va);
@@ -721,7 +765,19 @@ fn clip_box_to_triangle(
         va[2].max(vb[2]).max(vc[2]),
     ];
 
-    // 走 `cand` 再挑字段：三角形**不传播** `start_solid` / `all_solid`（见上）
+    // 支撑面（朝上三角面）保持「面」语义：不传播 start_solid / all_solid（见函数注释）。
+    // 朝下 / 侧向三角面是真的实体边，传播实心标记。再加一道盒中心位置闸门：
+    // `start` 是盒的参考点（脚底），Minkowski 面集里它的含义是盒的角点；判断「盒身主要
+    // 在哪一侧」要拿几何中心（start + (mins+maxs)/2）。只有中心越到面法线外侧
+    // （dot(n,center) > d，朝下即「盒大部分已钻到面以下」）才算穿入实体 —— 这正是蹲起/
+    // 跳跃时头顶穿模的形态；盒大部分仍在面外侧、只跨面 1 HU 的贴面/擦边（水平地面三角面
+    // 盒底压面 1 HU 的 T-444 回归夹具）继续按「面」处理，保持既有契约。
+    let box_center = [
+        start[0] + (mins[0] + maxs[0]) * 0.5,
+        start[1] + (mins[1] + maxs[1]) * 0.5,
+        start[2] + (mins[2] + maxs[2]) * 0.5,
+    ];
+    let solid_capable = n[1] <= 0.0 && dot(&n, &box_center) > d;
     let mut cand = TraceResult::new(*end);
     clip_planes(
         &planes,
@@ -735,6 +791,16 @@ fn clip_box_to_triangle(
         },
         &mut cand,
     );
+    if solid_capable && cand.start_solid {
+        result.start_solid = true;
+        if cand.all_solid {
+            result.all_solid = true;
+        }
+        if result.normal.is_none() {
+            result.normal = cand.normal;
+            result.steepest_normal = cand.steepest_normal;
+        }
+    }
     if cand.fraction >= 1.0 || cand.fraction >= result.fraction {
         return;
     }
@@ -1074,8 +1140,13 @@ impl BrushGrid {
             let cy1 = (b.max[1] * inv).floor() as i32;
             let cz0 = (b.min[2] * inv).floor() as i32;
             let cz1 = (b.max[2] * inv).floor() as i32;
-            let span = ((cx1 - cx0 + 1) as i64) * ((cy1 - cy0 + 1) as i64) * ((cz1 - cz0 + 1) as i64);
-            if span > BIG_CELL_LIMIT {
+            // 先升到 i64 再相减：i32 相减（cx1 - cx0）在极端坐标（f32::MAX 级的
+            // min/max，或 NaN 饱和成 i32::MIN/MAX）会溢出 panic；三因子用 saturating_mul
+            // 防 i64 乘积溢出。溢出的 span 只会保守地走 push_big（全量候选），语义安全。
+            let span = (i64::from(cx1) - i64::from(cx0) + 1)
+                .saturating_mul(i64::from(cy1) - i64::from(cy0) + 1)
+                .saturating_mul(i64::from(cz1) - i64::from(cz0) + 1);
+            if span > BIG_CELL_LIMIT as i64 {
                 self.cells.push_big(i);
                 continue;
             }
@@ -1233,8 +1304,12 @@ impl TriangleGrid {
                 let cy1 = (max_y * inv).floor() as i32;
                 let cz0 = (min_z * inv).floor() as i32;
                 let cz1 = (max_z * inv).floor() as i32;
-                let span = ((cx1 - cx0 + 1) as i64) * ((cy1 - cy0 + 1) as i64) * ((cz1 - cz0 + 1) as i64);
-                if span > BIG_CELL_LIMIT {
+                // 同 BrushGrid::build：i64 升位 + saturating_mul，防极端坐标下
+                // i32 相减溢出 panic（NaN / f32::MAX 顶点经 saturating cast 落到 i32 边界）。
+                let span = (i64::from(cx1) - i64::from(cx0) + 1)
+                    .saturating_mul(i64::from(cy1) - i64::from(cy0) + 1)
+                    .saturating_mul(i64::from(cz1) - i64::from(cz0) + 1);
+                if span > BIG_CELL_LIMIT as i64 {
                     self.cells.push_big(idx);
                     continue;
                 }
@@ -1615,9 +1690,13 @@ impl World {
         let (s_min, s_max) = sweep_bounds(start, end, mins, maxs);
         self.collect_brush_candidates(&s_min, &s_max);
         let brush_ids = std::mem::take(&mut self.scratch_brush_ids);
-        let brush_result = trace_box_indices(start, end, mins, maxs, &self.solids, &brush_ids);
+        let mut brush_result =
+            trace_box_indices(start, end, mins, maxs, &self.solids, &brush_ids);
 
-        // 三角网格同理；只有更早（严格小于）才覆盖 brush 结果
+        // 三角网格同理；只有更早（严格小于）才覆盖 brush 结果。
+        // 实心标记跨两条路径 **按位或合并**：更早的三角命中不能丢掉 brush 已经给出的
+        // `all_solid`（brush 起点完全封闭时 fraction 恒 1.0，任何 fraction < 1 的三角命中
+        // 都会走到这里；不合并则 all_solid 被静默清零，移动方不再整速清零而是穿墙）。
         if !self.tri_meshes.is_empty() {
             self.collect_tri_candidates(&s_min, &s_max);
             let tri_ids = std::mem::take(&mut self.scratch_tri_ids);
@@ -1625,8 +1704,21 @@ impl World {
                 trace_box_tri_indices(start, end, mins, maxs, &self.tri_grid.entries, &tri_ids);
             self.scratch_tri_ids = tri_ids;
             if tri_result.fraction < brush_result.fraction {
+                let mut merged = tri_result;
+                merged.start_solid |= brush_result.start_solid;
+                merged.all_solid |= brush_result.all_solid;
+                if merged.normal.is_none() && brush_result.normal.is_some() {
+                    merged.normal = brush_result.normal;
+                    merged.steepest_normal = brush_result.steepest_normal;
+                }
                 self.scratch_brush_ids = brush_ids;
-                return tri_result;
+                return merged;
+            }
+            brush_result.start_solid |= tri_result.start_solid;
+            brush_result.all_solid |= tri_result.all_solid;
+            if brush_result.normal.is_none() && tri_result.normal.is_some() {
+                brush_result.normal = tri_result.normal;
+                brush_result.steepest_normal = tri_result.steepest_normal;
             }
         }
         self.scratch_brush_ids = brush_ids;
