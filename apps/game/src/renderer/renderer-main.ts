@@ -743,7 +743,12 @@ export class RendererMain {
     this.brushVisibility = null;
     this.session?.disposeScene();
     if (this.renderWorker) this.renderWorker.postMessage({ type: 'dispose-scene' } satisfies RenderWorkerInMessage);
+    // W1-4：wasm 句柄显式释放。PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆，
+    // 反复换图会持续增长 wasm 内存；free() 后该实例不能再被使用（下方同步清空引用）。
+    this.predPhys?.free();
     this.predPhys = null;
+    // 换图清掉按 C 冻结的位姿：holdPoint 是旧地图坐标，残留会让新图首帧被拉回旧图位置。
+    this.holdPoint = null;
     this.predReady = false;
     this.physicsAccumulator = 0;
     this.snapCamera();

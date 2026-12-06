@@ -2365,19 +2365,24 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		bundle = workerRes.bundle;
 	} else {
 		const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike;
-		skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
-		entitiesJson = proc.parse_entities();
-		bundle = await buildWorldBundle(proc, {
-			colliderSource: config.physics.colliderSource ?? 'auto',
-			// T-D135：物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
-			colliderEncoding: 'both',
-			collectMissingTextures: true,
-			decompressMtz: decompress_mtz,
-			onProgress: (s) => {
-				setStatus(s, '');
-				loadingOverlay.advance(s);
-			},
-		});
+		try {
+			skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
+			entitiesJson = proc.parse_entities();
+			bundle = await buildWorldBundle(proc, {
+				colliderSource: config.physics.colliderSource ?? 'auto',
+				// T-D135：物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
+				colliderEncoding: 'both',
+				collectMissingTextures: true,
+				decompressMtz: decompress_mtz,
+				onProgress: (s) => {
+					setStatus(s, '');
+					loadingOverlay.advance(s);
+				},
+			});
+		} finally {
+			// W1-4：借用结束（含异常）后显式释放 wasm 句柄；bundle 里的字节/JSON 都已拷贝出来。
+			proc.free();
+		}
 	}
 	const fogParams = fogParamsFromEntities(entitiesJson);
 	const skyCamera = skyCameraFromEntities(entitiesJson);

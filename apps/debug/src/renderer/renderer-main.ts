@@ -955,8 +955,16 @@ export class RendererMain {
     this.colliderDebug.clearAll();
 
     // 渲染物理线状态清零（待喂输入一并清掉）
+    // W1-4：wasm 句柄显式释放（PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆）。
+    this.predPhys?.free();
     this.predPhys = null;
     this.predReady = false;
+    // 换图残留的固定步累加器 / 单步闸门 / 位姿冻结：不清会让新图首帧继承旧图余量，
+    // 或继续按旧图姿态冻结相机。
+    this.physicsAccumulator = 0;
+    this.stepGated = false;
+    this.stepQuota = 0;
+    this.poseHold = null;
     this.pendingDx = 0;
     this.pendingDy = 0;
     this.pendingKeys = 0;

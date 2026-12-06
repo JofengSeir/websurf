@@ -275,8 +275,10 @@ export class ReplayPlayer {
     this.notify();
   }
 
-  /** 绝对定位（主时钟秒），夹到 [rangeStart, rangeStop]。 */
+  /** 绝对定位（主时钟秒），夹到 [rangeStart, rangeStop]；NaN 直接忽略（否则主时钟被污染，
+   *  后续所有比较/推进都失效，播放器再也回不到有效时间轴）。 */
   seek(t: number): void {
+    if (Number.isNaN(t)) return;
     const lo = this.rangeStart;
     const hi = this.rangeStop;
     this.time = Math.max(lo, Math.min(hi, t));

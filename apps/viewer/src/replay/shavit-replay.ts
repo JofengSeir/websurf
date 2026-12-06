@@ -324,7 +324,7 @@ export function parseShavitReplay(
   let frameCount = r.i32('frameCount');
   const time = r.f32('time');
   const steamId = has(4) ? r.i32('steamID') : null;
-  const postFrames = has(5) ? r.i32('postFrames') : 0;
+  let postFrames = has(5) ? r.i32('postFrames') : 0;
   const tickrateRaw = has(5) ? r.f32('tickrate') : null;
   const zoneOffset: [number, number] = has(8)
     ? [r.f32('zoneOffset[0]'), r.f32('zoneOffset[1]')]
@@ -333,8 +333,13 @@ export function parseShavitReplay(
   const timestampRaw = has(12) ? r.i32('timestamp') : null;
   const offsetsLength = has(11) ? r.u8('offsetsLength') : 0;
 
-  // 读侧兼容修正：负 prerun 归零；版本 < 7 时 frameCount 已把 pre 计入（版本 ≥ 5 时连 post 一并计入），需减去
+  // 读侧兼容修正：负 prerun / 负 post 归零（负值会让帧区起点或计数把文件读穿）；
+  // 版本 < 7 时 frameCount 已把 pre 计入（版本 ≥ 5 时连 post 一并计入），需减去
   if (preFrames < 0) preFrames = 0;
+  if (postFrames < 0) {
+    warnings.push(`Shavit .replay post 帧数为负（${postFrames}），按 0 处理`);
+    postFrames = 0;
+  }
   if (version < 7) {
     frameCount -= preFrames;
     if (version >= 5) frameCount -= postFrames;

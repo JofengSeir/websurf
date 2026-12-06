@@ -809,6 +809,11 @@ function scanMessages(bytes: Uint8Array, dv: DataView, stats: DemoParseStats): D
       }
       p += len;
     } else if (cmd === 6 || cmd === 8) {
+      // 长度字段本身要先确认在文件内：while 条件只保证 cmd+tick 读得到，载荷头可能已越过末尾
+      if (p + 4 > bytes.length) {
+        stats.warnings.push(`消息链 @${offset}：${cmd === 6 ? 'datatables' : 'stringtables'} 长度字段越界（文件被截断），停止扫描`);
+        break;
+      }
       const len = dv.getInt32(p, true);
       p += 4;
       payloadBit = p * 8;
@@ -822,6 +827,11 @@ function scanMessages(bytes: Uint8Array, dv: DataView, stats: DemoParseStats): D
     } else if (cmd === 4) {
       p = readCString(p);
     } else if (cmd === 5) {
+      // dem_usercmd 载荷 = 4 B 序号对 + i32 载荷长度 + 载荷；两处读取都要先确认在文件内
+      if (p + 8 > bytes.length) {
+        stats.warnings.push(`消息链 @${offset}：dem_usercmd 头部 @${p} 越界（文件被截断），停止扫描`);
+        break;
+      }
       p += 4;
       const len = dv.getInt32(p, true);
       p += 4;
@@ -829,7 +839,11 @@ function scanMessages(bytes: Uint8Array, dv: DataView, stats: DemoParseStats): D
       usercmdDiag.count++;
       if (len > usercmdDiag.maxLen) usercmdDiag.maxLen = len;
       if (usercmdDiag.samples.length < 12) usercmdDiag.samples.push(len);
-      p += Math.max(0, len);
+      if (len < 0 || len > bytes.length - p) {
+        stats.warnings.push(`消息链 @${offset}：dem_usercmd 载荷长度 ${len} 超出文件剩余 ${bytes.length - p} 字节（文件被截断），停止扫描`);
+        break;
+      }
+      p += len;
     }
     out.push({ cmd, tick, offset, payloadBit, payloadBits, payloadBytes });
     if (cmd === 7) break; // dem_stop

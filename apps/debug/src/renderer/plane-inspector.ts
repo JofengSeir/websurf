@@ -254,8 +254,9 @@ export class PlaneInspector {
 	 *   立即返回 `null`（不是跳过该平面）。
 	 *
 	 * 拒绝条件：`tEnter > tExit`（未穿过），或 `tExit < 0`（brush 在相机背后）。
-	 * 距离取 `tEnter > 0 ? tEnter : tExit`；后者对应相机已在 brush 内，给出出口。
-	 * 相机在 brush 内时返回值里的法线是**进入面法线取反**（`normalSign = -1`）。
+	 * 命中面分两种：`tEnter > 0` 取入口面（法线/`plane.dist` 直接来自该平面）；
+	 * `tEnter <= 0` 表示起点已在 brush 内，取出口面——法线与 `plane.dist` 都取自出口平面并整体
+	 * 取反，使返回的平面仍满足 `n · point = planeDist` 且法线朝向射线来向（与从外部命中时一致）。
 	 */
 	private castBrush(
 		brush: Brush,
@@ -275,6 +276,10 @@ export class PlaneInspector {
 		let enterNormalY = 0;
 		let enterNormalZ = 0;
 		let enterDist = 0;
+		let exitNormalX = 0;
+		let exitNormalY = 0;
+		let exitNormalZ = 0;
+		let exitDist = 0;
 
 		for (const plane of brush.planes) {
 			const n = plane.normal;
@@ -293,9 +298,13 @@ export class PlaneInspector {
 					enterDist = plane.dist;
 				}
 			} else if (denom > EPS) {
-				// 朝平面外侧：候选离开面（取最小 t）
+				// 朝平面外侧：候选离开面（取最小 t，同时记下该平面数据供"起点在内"时返回）
 				if (t < tExit) {
 					tExit = t;
+					exitNormalX = n.x;
+					exitNormalY = n.y;
+					exitNormalZ = n.z;
+					exitDist = plane.dist;
 				}
 			} else {
 				// 与该平面平行：origin 在外侧 ⇒ 整条射线都在 brush 外
@@ -308,13 +317,27 @@ export class PlaneInspector {
 		// 拒绝：进入晚于离开（未穿过），或出口在相机背后（tExit 为负）
 		if (tEnter > tExit || tExit < 0) return null;
 
-		// 取进入 t；tEnter 非正说明起点已在 brush 内，此时取出口 t
-		const t = tEnter > 0 ? tEnter : tExit;
+		// 命中面：入口面（起点在 brush 外）或出口面（起点在 brush 内）
+		let t: number;
+		let hitNormalX: number;
+		let hitNormalY: number;
+		let hitNormalZ: number;
+		let planeDist: number;
+		if (tEnter > 0) {
+			t = tEnter;
+			hitNormalX = enterNormalX;
+			hitNormalY = enterNormalY;
+			hitNormalZ = enterNormalZ;
+			planeDist = enterDist;
+		} else {
+			t = tExit;
+			// 出口面：法线与 plane.dist 一起取反，保持 n·point = planeDist 且朝向射线来向
+			hitNormalX = -exitNormalX;
+			hitNormalY = -exitNormalY;
+			hitNormalZ = -exitNormalZ;
+			planeDist = -exitDist;
+		}
 		if (t > maxDist) return null;
-
-		// 取到出口 t 时把进入面法线取反，使其朝向射线来向
-		const isEntry = t === tEnter;
-		const normalSign = isEntry ? 1 : -1;
 
 		this._hitPoint.set(
 			origin.x + dir.x * t,
@@ -324,12 +347,8 @@ export class PlaneInspector {
 
 		return {
 			type: brushType,
-			normal: [
-				enterNormalX * normalSign,
-				enterNormalY * normalSign,
-				enterNormalZ * normalSign,
-			],
-			planeDist: enterDist,
+			normal: [hitNormalX, hitNormalY, hitNormalZ],
+			planeDist,
 			distance: t,
 			point: [this._hitPoint.x, this._hitPoint.y, this._hitPoint.z],
 			brushIndex,

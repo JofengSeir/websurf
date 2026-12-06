@@ -133,6 +133,28 @@ function distStats(values: number[]): DistStats {
   };
 }
 
+/** 折线形状自检统计（面板显示，见 `PathRecorder.shapeStats`）。 */
+export interface PathShapeStats {
+  total: number;
+  axis: number;
+  hard45: number;
+  drawnLen: number;
+  directLen: number;
+  lenRatio: number;
+}
+
+/** 三组路径距离统计（HU），口径不同、不可互相替代（见 `PathRecorder.deviStats`）。 */
+export interface PathDeviStats {
+  n: number;
+  mean: number;
+  max: number;
+  green: number;
+  yellow: number;
+  red: number;
+  perp: DistStats;
+  residual: DistStats;
+}
+
 /** 渲染物理线颜色（青）。 */
 const RENDER_COLOR = 0x22d3ee;
 /** tick 物理线的线与节点方点颜色（琥珀）。 */
@@ -301,8 +323,14 @@ class LineBuffer {
     }
     this.count++;
     this.geo.setDrawRange(0, this.count);
+    // 只回传本次写入的 3 个分量（addUpdateRange）：只置 needsUpdate 会让整块属性（容量按需翻倍，
+    // 可达上万顶点）每个 tick 全量重传。three r165 的 WebGLAttributes 会按 updateRanges 分块上传。
+    this.attr.addUpdateRange(o, 3);
     this.attr.needsUpdate = true;
-    if (this.colAttr) this.colAttr.needsUpdate = true;
+    if (this.colAttr) {
+      this.colAttr.addUpdateRange(o, 3);
+      this.colAttr.needsUpdate = true;
+    }
   }
 
   /** 压入一段（成对顶点，同色）——`'segments'` 模式用；两顶点各走一次 `push`，
@@ -384,6 +412,12 @@ export class PathRecorder {
   private prevTick2: PathPoint | null = null;
   /** 记录开关：`start`/`stop` 写，`addTick`/`addRender`/导出/计数读。 */
   private recording = false;
+  /** 统计缓存版本号：`addTick`/`clear` 改动数据时自增；面板 10Hz 轮询据此复用上次结果。 */
+  private statsVersion = 0;
+  /** `deviStats` 缓存（版本未变时直接复用，跳过两个 O(n log n) 排序）。 */
+  private deviCache: { version: number; value: PathDeviStats } | null = null;
+  /** `shapeStats` 缓存（版本未变时直接复用，跳过绘制缓冲全量扫描）。 */
+  private shapeCache: { version: number; value: PathShapeStats } | null = null;
   /** 上一个已记录的固定步号（本地单调 `tickSeq`，自 0 起；-1 为哨兵，与任何真实步号都不等）。 */
   private lastTickVa = -1;
   /**
@@ -585,6 +619,8 @@ export class PathRecorder {
         else this.deviRed++;
       }
     }
+    // 数据变了：统计缓存失效（面板下次轮询重算）
+    this.statsVersion++;
   }
 
   /** 在渲染节点链上按 `t` 线性插值出位置（偏差梳用）。读 `renderNodes`（含未记录期的节点），
@@ -663,15 +699,11 @@ export class PathRecorder {
    * 总长：节点直连恒为 1；被展开成轴对齐阶梯时显著大于 1。`axis`（单轴占比 > 0.99 的段数）
    * 单独看不可靠——竖直下落时相邻节点本就只差一轴。
    * `drawnLen` 按 `tickBuf` 的顶点对累加，只含非跳变段；`directLen` 用同批段的节点间距。
+   * 结果按 `statsVersion` 缓存：数据没变时面板 10Hz 轮询直接复用，不重复扫描绘制缓冲。
    */
-  shapeStats(): {
-    total: number;
-    axis: number;
-    hard45: number;
-    drawnLen: number;
-    directLen: number;
-    lenRatio: number;
-  } {
+  shapeStats(): PathShapeStats {
+    const cached = this.shapeCache;
+    if (cached && cached.version === this.statsVersion) return cached.value;
     const p = this.tickBuf.positions();
     let drawnLen = 0;
     for (let i = 0; i + 1 < this.tickBuf.length; i += 2) {
@@ -679,7 +711,7 @@ export class PathRecorder {
       const q = (i + 1) * 3;
       drawnLen += Math.hypot(p[q] - p[o], p[q + 1] - p[o + 1], p[q + 2] - p[o + 2]);
     }
-    return {
+    const value: PathShapeStats = {
       total: this.segTotal,
       axis: this.segAxis,
       hard45: this.segHard45,
@@ -687,6 +719,8 @@ export class PathRecorder {
       directLen: this.segDirectLen,
       lenRatio: this.segDirectLen > 1e-6 ? drawnLen / this.segDirectLen : 1,
     };
+    this.shapeCache = { version: this.statsVersion, value };
+    return value;
   }
 
   /**
@@ -694,19 +728,13 @@ export class PathRecorder {
    * - `perp`：垂距（面板 ±`PERP_WINDOW_MS` 近似窗，见 `perpDistAt`）
    * - `n/mean/max/green/yellow/red`：偏差梳（**时间对齐**，tick 点对同时刻渲染位置）
    * - `residual`：残差（见 `residualStats`）
-   * 每次调用 O(n log n)（分位数要排序）；`n` 是已计入偏差统计的 tick 点数。
+   * 结果按 `statsVersion` 缓存：数据没变（未录制时空闲轮询）直接复用，不再每次 O(n log n) 排序；
+   * 录制中每次 `addTick` 后版本自增，面板 10Hz 轮询拿到的是最新一批数据。`n` 是已计入偏差统计的 tick 点数。
    */
-  deviStats(): {
-    n: number;
-    mean: number;
-    max: number;
-    green: number;
-    yellow: number;
-    red: number;
-    perp: DistStats;
-    residual: DistStats;
-  } {
-    return {
+  deviStats(): PathDeviStats {
+    const cached = this.deviCache;
+    if (cached && cached.version === this.statsVersion) return cached.value;
+    const value: PathDeviStats = {
       n: this.deviCount,
       mean: this.deviCount ? this.deviSum / this.deviCount : 0,
       max: this.deviMax,
@@ -716,6 +744,8 @@ export class PathRecorder {
       perp: this.perpStats(),
       residual: this.residualStats(),
     };
+    this.deviCache = { version: this.statsVersion, value };
+    return value;
   }
 
   /** 垂距分布（HU）：只取已写入 `perp` 的 tick 节点，故 `n` 可小于 tick 点数；近似窗见 `perpDistAt`。 */
@@ -758,6 +788,10 @@ export class PathRecorder {
     this.segAxis = 0;
     this.segHard45 = 0;
     this.segDirectLen = 0;
+    // 统计缓存作废（版本自增 + 清空缓存对象）
+    this.statsVersion++;
+    this.deviCache = null;
+    this.shapeCache = null;
     this.renderGhost.root.visible = false;
     this.tickGhost.root.visible = false;
   }

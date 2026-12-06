@@ -146,6 +146,9 @@ export async function loadBspFile(file: File, onProgress?: (stage: string) => vo
   const t0 = performance.now();
   await stage('WASM 解析中');
   const proc = new BspProcessor(new Uint8Array(await file.arrayBuffer()));
+  // W1-4：解析/导出全程借用同一个 wasm 句柄，结束（含异常）后必须显式 free()，
+  // 否则 WASM 线性内存不会回收、反复换图会持续增长。
+  try {
   const meta = JSON.parse(proc.metadata()) as BspMeta;
   await stage('解析出生点/传送点/PVS');
   // parse_spawn_points 是借用方法，必须在取走 Bsp 实例的 GLB 导出之前调用
@@ -194,6 +197,9 @@ export async function loadBspFile(file: File, onProgress?: (stage: string) => vo
   const primary = spawnData.primary ?? 0;
 
   return { fileName: file.name, meta, spawnPoints, primary, glbBytes, skyboxTexture, fogParams, skyCamera, pvsJson, entityIoJson, elapsedMs, mosaicManifest: JSON.parse(mosaicManifestJson) as Record<string, string> };
+  } finally {
+    proc.free();
+  }
 }
 
 /**

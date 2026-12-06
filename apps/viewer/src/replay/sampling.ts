@@ -9,12 +9,12 @@
 import { DEFAULT_DUCK_PROFILE } from './duck.js';
 import type { Clip, Sample } from './types.js';
 
-/** 角度插值：按 360 取模走最短弧（`(b − a + 540) % 360 − 180`），再按 t 取份额；yaw 与 roll 用
- *  （359° → 1° 得 +2°）。注意 JS 的 `%` 保留被除数符号：`b − a < −540` 时结果 < −180 即越出
- *  [−180, 180)，本函数不钳制。 */
+/** 角度插值：按 360 取模走最短弧，再按 t 取份额；yaw 与 roll 用（359° → 1° 得 +2°，10° → 350° 得 −20°）。
+ * 差角先归一化到 (−180, 180]：JS 的 `%` 保留被除数符号，直接写 `(b − a + 540) % 360 − 180` 在
+ * `b − a < −540` 时会越出该区间（插出走反方向的大角度）。本函数不钳制 t。 */
 export function lerpAngle(a: number, b: number, t: number): number {
-  const diff = (((b - a + 540) % 360) - 180) * t;
-  return a + diff;
+  const delta = (((b - a) % 360) + 540) % 360 - 180;
+  return a + delta * t;
 }
 
 /** 线性插值：t = 0 得 a、t = 1 得 b；不钳制 t。 */

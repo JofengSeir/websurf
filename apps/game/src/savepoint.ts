@@ -42,11 +42,20 @@ const STORAGE_PREFIX = 'websurf-game.savepoints.';
 export class SavePointStore {
   private list: SavePoint[] = [];
   private map = ''; private writeQueued = false;
+  /** 换图代际（`load` 自增）：已排队的微任务发现代际变了就作废，避免拿新图的列表写旧图的键。 */
+  private mapGen = 0;
 
   /** 切换地图：清空内存列表并从 localStorage 载入该地图存点，返回列表的浅拷贝。
    *  `mapName` 为空串时直接返回空列表（不读存储）；JSON 解析抛异常时打 `console.error`
    *  并清空列表；解析结果不是数组时同样打 `console.error` 并保持空列表（T-215）。 */
   load(mapName: string): SavePoint[] {
+    // 换图前先把上一张图还没落盘的合并写同步补上：那个 queueMicrotask 是在旧图的 map/list 上
+    // 排队的，若先切图它会用新地图的键和列表写盘，旧图刚加的存点就丢了（换图丢存点）。
+    if (this.writeQueued) {
+      this.writeQueued = false;
+      this.persist();
+    }
+    this.mapGen++; // 换图：此前排队的微任务作废
     this.map = mapName || '';
     this.list = [];
     if (!this.map) return this.list;
@@ -106,7 +115,8 @@ export class SavePointStore {
     return this.list.length > 0 ? this.list[this.list.length - 1] : null;
   }
 
-  /** 整表序列化写回 localStorage（键由当前地图名决定）；地图名为空时不写。**只由 `persistSoon` 的合并写路径调用**（T-216）。 */
+  /** 整表序列化写回 localStorage（键由当前地图名决定）；地图名为空时不写。只由 `persistSoon`
+   *  的合并写路径与 `load()` 换图前的补写调用（T-216）。 */
   private persist(): void {
     try {
       if (!this.map) return;
@@ -121,6 +131,12 @@ export class SavePointStore {
     if (!this.map) return;
     if (this.writeQueued) return;
     this.writeQueued = true;
-    queueMicrotask(() => { this.writeQueued = false; this.persist(); });
+    const gen = this.mapGen;
+    queueMicrotask(() => {
+      // 期间换过图：这个微任务属于旧图（数据已被 load() 同步补写或本就该丢弃），直接作废
+      if (gen !== this.mapGen) return;
+      this.writeQueued = false;
+      this.persist();
+    });
   }
 }

@@ -179,7 +179,8 @@ export function trackToClip(
     vel[i * 3] = vx;
     vel[i * 3 + 1] = vy;
     vel[i * 3 + 2] = vz;
-    const h = Math.hypot(vx, vy);
+    // 水平速度：viewer 是 Y 轴朝上，水平面是 XZ —— vx/vy 里 vy 是竖直分量，必须用 (vx, vz)。
+    const h = Math.hypot(vx, vz);
     if (h > maxSpeed) maxSpeed = h;
   }
   // 首帧没有前一帧可差，沿用第二帧的值（否则起点那一帧显示 0 速度，看着像"站着不动"）。

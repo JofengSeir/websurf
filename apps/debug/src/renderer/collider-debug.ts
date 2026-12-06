@@ -64,6 +64,11 @@ const MAX_DEBUG_COLLIDERS = 800;
 const REBUILD_INTERVAL = 6;
 /** 模型三角形线框（.phy / 可视网格）共用的重建限流周期（帧），比 brush 更长。 */
 const TRI_REBUILD_INTERVAL = 30;
+/**
+ * 触发器线框的相机移动阈值平方（HU²）：`triggerViewDistance > 0` 时内容随相机 XZ 变化，
+ * 移动超过该距离才重建；`<= 0`（全量）时内容与相机无关，只在数据/开关变化时重建。
+ */
+const TRIGGER_CAM_MOVE_SQ = 0.25;
 /** 可视网格线框的线段数上限（每个三角形 3 条边，达到即停止收集）。 */
 const MAX_TRI_LINES = 12_000;
 /** 实体碰撞箱半透明填充的不透明度（0-1）。只在相机落入某个 brush 内部时生成。 */
@@ -571,7 +576,9 @@ function pushSection(
 /**
  * 碰撞体可视化：六个 Group 与六个开关，由 `renderer-main` 的每帧循环驱动。
  * `update` 内部按各自的限流计数重建：实体碰撞箱每 `REBUILD_INTERVAL` 帧、模型三角形
- * 每 `TRI_REBUILD_INTERVAL` 帧（开关或距离变更时 `phyDirty` 立即触发）、触发器每帧重建。
+ * 每 `TRI_REBUILD_INTERVAL` 帧（开关或距离变更时 `phyDirty` 立即触发）。触发器线框不再每帧
+ * 重建：数据注入或开关/可视距离变化（`triggerDirty`）才重建，另有可视距离时相机移动超过
+ * `TRIGGER_CAM_MOVE_SQ` 也重建一次 —— 避免每 rAF 销毁重建 GPU 缓冲。
  * `update` 的返回值表示本帧是否装配过对象，调用方据此置 `needsRender`。
  */
 export class ColliderDebug {
@@ -620,6 +627,10 @@ export class ColliderDebug {
 	private frameCounter = 0;
 	/** 模型三角形重建限流计数（.phy 与可视网格共用）。 */
 	private triFrameCounter = 0;
+	/** 触发器线框需立即重建标记：注入数据或触发器开关/可视距离变化时置位。 */
+	private triggerDirty = true;
+	/** 上次重建触发器线框时的相机位置；为 null 表示还未建过（本次必重建）。 */
+	private lastTriggerCam: THREE.Vector3 | null = null;
 	/** 触发器列表（`renderer-main` 由 `TeleportManager.getTriggers` 注入，非 Worker 来源）。 */
 	private triggers: readonly TeleportTrigger[] = [];
 	/** 实体层 trigger 体积（`trigger_push` 等；传送触发器不走这里）。 */
@@ -632,6 +643,9 @@ export class ColliderDebug {
 	/** 建 5 个 Group（visible 全为 false）并挂到 scene；不清旧 Group，重复调用会再挂一组。 */
 	init(scene: THREE.Scene): void {
 		this.scene = scene;
+		// 新场景首帧必须重建一次触发器线框（Group 刚刚创建，内容为空）
+		this.triggerDirty = true;
+		this.lastTriggerCam = null;
 		this.solidGroup = new THREE.Group();
 		this.solidGroup.name = '__vbsp_collider_debug__';
 		this.solidGroup.visible = false;
@@ -675,6 +689,8 @@ export class ColliderDebug {
 		this.triggers = triggers;
 		// 把限流计数推到上限：下一次 update 立即重建实体碰撞箱
 		this.frameCounter = REBUILD_INTERVAL;
+		// 触发器线框默认不逐帧重建，数据变化必须显式置脏
+		this.triggerDirty = true;
 	}
 
 	/**
@@ -686,6 +702,7 @@ export class ColliderDebug {
 	 */
 	setEntityTriggerBoxes(boxes: readonly EntityTriggerBoxView[]): void {
 		this.entityTriggerBoxes = boxes;
+		this.triggerDirty = true;
 	}
 
 	/**
@@ -699,6 +716,7 @@ export class ColliderDebug {
 		this.showOtherTriggers = showOther;
 		this.refreshTriggerGroupVisibility();
 		this.frameCounter = REBUILD_INTERVAL;
+		this.triggerDirty = true;
 	}
 
 	/** 按三组开关的并集决定 triggerGroup 的可见性；全关时清空内容。 */
@@ -717,6 +735,13 @@ export class ColliderDebug {
 		triggerViewDistance?: number,
 		brushViewDistance?: number,
 	): void {
+		// 触发器开关/可视距离变化必须置脏（触发器重建已改为脏检查 + 相机移动阈值，不再逐帧）
+		if (
+			this.showTriggers !== showTriggers ||
+			(triggerViewDistance !== undefined && this.triggerViewDistance !== triggerViewDistance)
+		) {
+			this.triggerDirty = true;
+		}
 		this.showSolids = showSolids;
 		this.showTriggers = showTriggers;
 		if (triggerViewDistance !== undefined) {
@@ -807,8 +832,8 @@ export class ColliderDebug {
 	 * @param cameraPos 相机世界坐标，用作距离筛选中心与"相机是否在 brush 内部"的判据。
 	 * @param colliders 实体碰撞体（`renderer-main` 传 solids 与 ladders 的合并数组）。
 	 * @param config 运行时配置（取玩家体高/眼偏移与地面、斜坡两个角度阈值）。
-	 * @returns 本帧是否装配过对象。`init` 之前或 `dispose` 之后 scene 为 null，直接返回 false；
-	 *          触发器只要开关打开就无条件返回 true（与是否真的收集到线段无关）。
+	 * @returns 本帧是否重建过对象。`init` 之前或 `dispose` 之后 scene 为 null，直接返回 false；
+	 *          触发器只在置脏或相机移动超过阈值时重建，其余帧返回 false（不产生 GPU 缓冲重建）。
 	 */
 	update(
 		cameraPos: THREE.Vector3,
@@ -851,10 +876,12 @@ export class ColliderDebug {
 			}
 		}
 
-		// 2. 触发区线框：传送触发器 / 加速板 / 其它实体 trigger 三组开关任一打开即重建（数量少，不限流）
+		// 2. 触发区线框：三组开关任一打开时按需重建（脏标记 / 可视距离下的相机移动），
+		//    不再每帧重建 —— 触发区内容与相机的耦合只在 triggerViewDistance > 0 的 XZ 粗筛。
 		if (
 			(this.showTriggers || this.showPushTriggers || this.showOtherTriggers) &&
-			this.triggerGroup
+			this.triggerGroup &&
+			this.needsTriggerRebuild(cameraPos)
 		) {
 			this.rebuildTriggers(cameraPos);
 			rebuilt = true;
@@ -1317,12 +1344,30 @@ export class ColliderDebug {
 	}
 
 	/**
+	 * 触发器线框是否需要重建：数据/开关变化（`triggerDirty`）立即重建；`triggerViewDistance > 0`
+	 * 时内容随相机 XZ 变化，相机移动超过 `TRIGGER_CAM_MOVE_SQ` 也重建一次；全量模式与相机无关。
+	 */
+	private needsTriggerRebuild(cameraPos: THREE.Vector3): boolean {
+		if (this.triggerDirty) return true;
+		if (this.triggerViewDistance <= 0) return false;
+		const last = this.lastTriggerCam;
+		if (!last) return true;
+		const dx = cameraPos.x - last.x;
+		const dz = cameraPos.z - last.z;
+		return dx * dx + dz * dz >= TRIGGER_CAM_MOVE_SQ;
+	}
+
+	/**
 	 * 重建触发器线框：清空 Group → 按 `triggerViewDistance` 做 AABB 的 XZ 粗筛（<= 0 = 全量）
 	 * → 按触发类型定色 → 有 >= 4 个凸包平面且能解出 >= 4 个顶点时画凸包线框，否则画 AABB 棱。
 	 * `mins` 或 `maxs` 为 null 的触发器整条跳过。
 	 */
 	private rebuildTriggers(cameraPos: THREE.Vector3): void {
 		this.clearGroup(this.triggerGroup!);
+		// 本次重建已覆盖最新数据与相机位置：清脏、记下相机位置供下次移动阈值比较
+		this.triggerDirty = false;
+		if (!this.lastTriggerCam) this.lastTriggerCam = new THREE.Vector3();
+		this.lastTriggerCam.copy(cameraPos);
 		const anyEnabled = this.showTriggers || this.showPushTriggers || this.showOtherTriggers;
 		if (!anyEnabled) return;
 		if (this.triggers.length === 0 && this.entityTriggerBoxes.length === 0) return;
@@ -1461,5 +1506,8 @@ export class ColliderDebug {
 		this.phyGroup = null;
 		this.visGroup = null;
 		this.triggerGroup = null;
+		// 松开大体量模型数据引用（GPU 缓冲已由 clearAll 释放；这里是 CPU 侧数组残留）。
+		this.triMeshes = [];
+		this.phyBevels = [];
 	}
 }

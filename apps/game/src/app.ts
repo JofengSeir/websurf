@@ -793,14 +793,19 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       bundle = workerRes.bundle;
     } else {
       const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike;
-      skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
-      entitiesJson = proc.parse_entities();
-      bundle = await buildWorldBundle(proc, {
-        // T-D135：主线程物理与 BSP Loader Worker 只吃 WSBW 二进制，不再序列化两份大 JSON。
-        colliderEncoding: 'bin',
-        decompressMtz: decompress_mtz,
-        onProgress: (stage) => advanceLoading(stage),
-      });
+      try {
+        skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
+        entitiesJson = proc.parse_entities();
+        bundle = await buildWorldBundle(proc, {
+          // T-D135：主线程物理与 BSP Loader Worker 只吃 WSBW 二进制，不再序列化两份大 JSON。
+          colliderEncoding: 'bin',
+          decompressMtz: decompress_mtz,
+          onProgress: (stage) => advanceLoading(stage),
+        });
+      } finally {
+        // W1-4：借用结束（含异常）后显式释放 wasm 句柄；bundle 里的字节/JSON 都已拷贝出来。
+        proc.free();
+      }
     }
     const fogParams = fogParamsFromEntities(entitiesJson);
     const skyCamera: SkyCameraParams | null = skyCameraFromEntities(entitiesJson);

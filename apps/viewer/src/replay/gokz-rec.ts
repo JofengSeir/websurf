@@ -155,7 +155,10 @@ export function parseGokzRec(
     warnings.push(`.rec 头部没有 tickrate 字段，时间轴按 ${GOKZ_FALLBACK_TICKRATE.toFixed(2)} tick/s 估算（KSF CSS）`);
   }
 
-  const firstTickOffset = 24 + extCells * 4 + bookMarkCount * BOOKMARK_BYTES;
+  // 头部长度：V2 = magic(4) + reserved(4) + tickCount(4) + bookmarkCount(4) = 16 B；
+  // V3 再追加 tickCells / extCells 两个 i32 → 24 B。V2 按 24 起算会把帧区起点前移 8 B（整段错读）。
+  const headerBytes = magic === GOKZ_REC_MAGIC_V3 ? 24 : 16;
+  const firstTickOffset = headerBytes + extCells * 4 + bookMarkCount * BOOKMARK_BYTES;
   const tickBytes = tickCells * 4;
   // 官方 reader 的口径：帧区实有帧数与头部声明不一致时以实有为准（容忍 lead-in 帧）
   const framesOnDisk = Math.floor((dv.byteLength - firstTickOffset) / tickBytes);

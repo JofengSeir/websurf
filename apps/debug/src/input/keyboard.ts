@@ -6,6 +6,10 @@
  * Q / E → yawLeft / yawRight。命中映射表的按键会 `preventDefault()`（拦掉页面滚动等默认行为）；
  * 未命中的按键不改状态、不拦默认行为。
  *
+ * 焦点在可编辑控件（`<input>` / `<textarea>` / `[contenteditable]`）时**放行**：keydown 不置键态、
+ * 不拦默认行为，keyup 只清态不拦默认行为——否则在调试面板输入框里打字（含空格/字母键）会被
+ * 当作家操作，输入框也收不到字符。
+ *
  * `KeyState.wheelJump` 不在映射表里：它由 `apps/debug/src/app.ts` 的滚轮监听器置位。
  *
  * 装配点：`apps/debug/src/app.ts` 的 `keyboard`。主线程每渲染帧取 `getMask()` 写共享内存输入槽；
@@ -34,6 +38,18 @@ const KEY_MAP: Record<string, keyof KeyState> = {
   KeyQ: 'yawLeft',
   KeyE: 'yawRight',
 };
+
+/**
+ * 焦点是否在可编辑控件上（输入框 / 文本域 / contenteditable 及其子孙）。
+ *
+ * 只用于键盘映射的放行判断：命中时既不记键态也不拦默认行为，把按键交还给控件。
+ */
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+  return target.isContentEditable;
+}
 
 /** 全 false 的初始按键状态（`wheelJump` 一并列入，等待滚轮监听器置位）。 */
 function createEmptyKeyState(): KeyState {
@@ -64,8 +80,10 @@ export class KeyboardInput {
     this.stateChangeListener = fn;
   }
 
-  /** keydown 处理器：命中映射表则置位并阻止默认行为。 */
+  /** keydown 处理器：命中映射表则置位并阻止默认行为；可编辑控件内直接放行。 */
   private handleKeyDown = (e: KeyboardEvent): void => {
+    // 面板输入框有焦点时不占键（否则空格/字母既驱动玩家又吞掉输入）
+    if (isEditableTarget(e.target)) return;
     const key = KEY_MAP[e.code];
     if (key) {
       const changed = !this.state[key];
@@ -76,13 +94,15 @@ export class KeyboardInput {
     }
   };
 
-  /** keyup 处理器：命中映射表则清零并阻止默认行为。 */
+  /** keyup 处理器：命中映射表则清零并阻止默认行为；可编辑控件内只清态、不拦默认行为。 */
   private handleKeyUp = (e: KeyboardEvent): void => {
     const key = KEY_MAP[e.code];
     if (key) {
       const changed = this.state[key];
       this.state[key] = false;
-      e.preventDefault();
+      // 放行输入控件的默认行为，但仍要清态：按键可能在 canvas 上按下、焦点随后移进输入框，
+      // 此时直接早退会把键留在"按住"状态（粘键）。
+      if (!isEditableTarget(e.target)) e.preventDefault();
       if (changed) this.stateChangeListener?.(this.getMask());
     }
   };
