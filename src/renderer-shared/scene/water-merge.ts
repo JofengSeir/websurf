@@ -22,7 +22,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SKY_LAYER } from '../environment/miniature-sky.js';
-import { normalizeMergeGroup } from './scene-optimizer.js';
+import { compactIndexedSlotGeometry, normalizeMergeGroup } from './scene-optimizer.js';
 
 /** 高度层厚度（世界单位）：水面全部落在同一个 8 HU 桶里时归并成 1 个 mesh。 */
 const HEIGHT_BUCKET_HU = 8;
@@ -117,8 +117,8 @@ function worldHeightOf(mesh: THREE.Mesh): number {
 
 /**
  * 从烘到世界坐标的几何里拆出「某个材质槽」的三角形：
- * - 有索引几何：把该槽全部 group 的索引按顺序拼成新的 Uint32 索引，属性表整体沿用
- *   （未被引用的顶点留在 attribute 里不参与 draw，`mergeGeometries` 会保留它们，顶点数多几百个可忽略）；
+ * - 有索引几何：把该槽全部 group 的索引按顺序拼成新索引，再交给
+ *   `compactIndexedSlotGeometry()` 重映射成紧凑几何（只保留被引用的顶点）；
  * - **无索引几何**（水面 chunk 就是这种：`groups` 的 start/count 直接是顶点区间）：
  *   逐属性按顶点区间切出并重建为无索引几何。
  */
@@ -126,33 +126,38 @@ function extractSlotGeometry(baked: THREE.BufferGeometry, slot: number): THREE.B
   if (slot === 0 && baked.groups.length === 0) return baked.clone();
   const groups = baked.groups.filter((g) => g.materialIndex === slot);
   if (!groups.length) return null;
-  const sub = new THREE.BufferGeometry();
   if (baked.index) {
     let total = 0;
     for (const g of groups) total += g.count;
     const indices = new Uint32Array(total);
     let at = 0;
-    const src = baked.index.array;
+    const src = baked.index.array as ArrayLike<number>;
     for (const g of groups) {
       for (let i = g.start; i < g.start + g.count; i++) indices[at++] = src[i];
     }
-    for (const [name, attr] of Object.entries(baked.attributes)) sub.setAttribute(name, attr);
-    sub.setIndex(new THREE.BufferAttribute(indices, 1));
-    return sub;
+    // 共享整份属性表会让 mergeGeometries 按槽重复复制整份顶点缓冲（同 scene-optimizer）。
+    return compactIndexedSlotGeometry(baked, indices);
   }
   // 无索引：每个 group 的 start/count 是顶点区间，按属性切片重建。
+  const sub = new THREE.BufferGeometry();
   let verts = 0;
   for (const g of groups) verts += g.count;
   for (const [name, attr] of Object.entries(baked.attributes)) {
     const itemSize = attr.itemSize;
     const Ctor = (attr.array as unknown as { constructor: new (n: number) => ArrayLike<number> }).constructor;
     const dst = new Ctor(verts * itemSize) as unknown as Float32Array;
-    const src = attr.array as unknown as ArrayLike<number>;
-    let off = 0;
-    for (const g of groups) {
-      const from = g.start * itemSize;
-      const to = (g.start + g.count) * itemSize;
-      for (let i = from; i < to; i++) dst[off++] = src[i];
+    const src = attr.array as unknown as ArrayLike<number> & { subarray?: (begin: number, end: number) => ArrayLike<number> };
+    const dstSet = dst as unknown as { set?: (v: ArrayLike<number>) => void };
+    if (groups.length === 1 && typeof src.subarray === 'function' && typeof dstSet.set === 'function') {
+      const g = groups[0];
+      dstSet.set(src.subarray(g.start * itemSize, (g.start + g.count) * itemSize));
+    } else {
+      let off = 0;
+      for (const g of groups) {
+        const from = g.start * itemSize;
+        const to = (g.start + g.count) * itemSize;
+        for (let i = from; i < to; i++) dst[off++] = src[i];
+      }
     }
     sub.setAttribute(name, new THREE.BufferAttribute(dst, itemSize, attr.normalized));
   }

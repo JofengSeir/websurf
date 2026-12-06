@@ -254,10 +254,16 @@ export class LaserBeams {
   private readonly _cullFrustum = new THREE.Frustum();
   private readonly _cullSphere = new THREE.Sphere();
   private elapsed = 0;
+  /** 上一帧写光束缓冲时的相机/换帧状态：完全相同时跳过逐束重写与 3 次 VBO 全量上传。 */
+  private readonly _lastKey = new Float64Array(20);
+  private _lastKeyValid = false;
+  /** 有任意一束 `TextureScroll ≠ 0` 时 UV 随 `elapsed` 每帧变化，脏检查必须纳入时间。 */
+  private readonly hasScroll: boolean;
 
   constructor(beams: LaserBeam[]) {
     this.root.name = 'env-lasers';
     this.beams = beams;
+    this.hasScroll = beams.some((beam) => beam.scrollRate !== 0);
     this.texture = makeLaserTexture();
     const vertsPerBeam = 4;
     this.positions = new Float32Array(beams.length * vertsPerBeam * 3);
@@ -311,6 +317,8 @@ export class LaserBeams {
     worldRoot: THREE.Object3D | null,
     physTrace?: (start: THREE.Vector3, end: THREE.Vector3) => number,
   ): void {
+    // 截断变了 ⇒ 下一帧必须重算光束顶点，作废静态帧脏检查。
+    this._lastKeyValid = false;
     const dir = new THREE.Vector3();
     const hitNormal = new THREE.Vector3();
     const normalMat = new THREE.Matrix3();
@@ -362,6 +370,8 @@ export class LaserBeams {
 
   /** 直接应用外部（如主线程物理世界）预计算好的截断比例数组，保证 Render Worker 与主线程 100% 等价。 */
   applyClipFractions(fractions: readonly number[]): void {
+    // 截断变了 ⇒ 下一帧必须重算光束顶点，作废静态帧脏检查。
+    this._lastKeyValid = false;
     const dir = new THREE.Vector3();
     const count = Math.min(this.beams.length, fractions.length);
     for (let i = 0; i < count; i++) {
@@ -405,6 +415,25 @@ export class LaserBeams {
     const focalPx = viewH / 2 / Math.tan(fovRad / 2);
     const camPos = camera.position;
     const dbg = globalThis as { __vbspLaserCullOff?: boolean };
+    const cullOff = dbg.__vbspLaserCullOff === true;
+    // 静态帧脏检查：相机矩阵/投影/视口/滚动 UV/剔除开关都没变、且截断没有重新 trace 过时，
+    // 逐束重算出的 position/color/uv 与上一帧逐字节相同 ⇒ 跳过重写与 3 次 VBO 全量上传。
+    if (this._lastKeyValid) {
+      const key = this._lastKey;
+      const mw = camera.matrixWorld.elements;
+      let same = cullOff === key[19] > 0.5 && viewH === key[17];
+      if (same && (this.hasScroll ? this.elapsed : 0) !== key[18]) same = false;
+      if (same && camera.projectionMatrix.elements[5] !== key[16]) same = false;
+      if (same) {
+        for (let i = 0; i < 16; i++) {
+          if (mw[i] !== key[i]) {
+            same = false;
+            break;
+          }
+        }
+      }
+      if (same) return;
+    }
     // 激光是实体挂件（不在合并块里），块级 PVS/距离剔除管不到 ⇒ 这里按「束的包围球」做
     // 视锥 + 距离粗剔除：看不见的束直接退化成零面积，不产生可见像素也不额外占 draw。
     // `__vbspLaserCullOff` 是诊断口，关掉剔除做 A/B 用。
@@ -433,13 +462,13 @@ export class LaserBeams {
       mid.addVectors(beam.start, beam.clippedEnd).multiplyScalar(0.5);
       const midDist = Math.max(1, mid.distanceTo(camPos));
       const beamRadius = length * 0.5 + Math.max(4, beam.width * 2);
-      if (!dbg.__vbspLaserCullOff && midDist - beamRadius > LASER_CULL_DISTANCE) {
+      if (!cullOff && midDist - beamRadius > LASER_CULL_DISTANCE) {
         collapse(base, beam.start);
         continue;
       }
       this._cullSphere.center.copy(mid);
       this._cullSphere.radius = beamRadius;
-      if (!dbg.__vbspLaserCullOff && !this._cullFrustum.intersectsSphere(this._cullSphere)) {
+      if (!cullOff && !this._cullFrustum.intersectsSphere(this._cullSphere)) {
         collapse(base, beam.start);
         continue;
       }
@@ -492,6 +521,15 @@ export class LaserBeams {
       uvAttr.setXY(base + 2, 1, v1);
       uvAttr.setXY(base + 3, 0, v1);
     }
+    // 记下本帧的写入条件：下一帧若完全相同就直接复用缓冲（跳过重写与 3 次上传）。
+    const key = this._lastKey;
+    const mw = camera.matrixWorld.elements;
+    for (let i = 0; i < 16; i++) key[i] = mw[i];
+    key[16] = camera.projectionMatrix.elements[5];
+    key[17] = viewH;
+    key[18] = this.hasScroll ? this.elapsed : 0;
+    key[19] = cullOff ? 1 : 0;
+    this._lastKeyValid = true;
     if (visibleCount === 0) {
       this.mesh.visible = false;
       return;

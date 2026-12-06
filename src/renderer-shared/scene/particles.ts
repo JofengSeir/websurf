@@ -1258,16 +1258,17 @@ class AlchParticleField {
   }
 
   update(dt: number, camera: THREE.Camera, basis: BillboardBasis): void {
-    this.step(dt);
     const spriteLayer = this.profile.sprite;
     const trailLayer = this.profile.trail;
     // 距离粗剔除：原来按 group 包围球做，合批后没有独立顶层对象可挂 visible，改在这里整体塌掉。
+    // 先判距离再推进模拟：远场整批塌掉时这一步的粒子推进纯属浪费。
     const far = camera.position.distanceTo(this.origin) - this.cullRadius > PARTICLE_CULL_DISTANCE;
     if (far) {
       for (let i = 0; i < spriteLayer.maxParticles; i++) this.spriteBatch.collapseAt(this.spriteSlot + i);
       for (let i = 0; i < trailLayer.maxParticles; i++) this.trailBatch.collapseAt(this.trailSlot + i);
       return;
     }
+    this.step(dt);
     for (let i = 0; i < spriteLayer.maxParticles; i++) {
       const slot = this.spriteSlot + i;
       const particle = this.spriteParticles[i];
@@ -1396,15 +1397,20 @@ function cullBoundOf(
       any = true;
       return;
     }
+    // Mesh（rope 尾迹）与 Points（BeamMotes 点云）都要能参与剔除：两者顶点都在局部空间，
+    // 世界变换在 node.matrixWorld 上，统一按 geometry.boundingBox 变换即可。
     const mesh = node as THREE.Mesh;
-    if (!mesh.isMesh || !mesh.geometry) return;
-    const geom = (node as THREE.Mesh).geometry as THREE.BufferGeometry;
-    const pos = geom.getAttribute('position');
+    const points = node as THREE.Points;
+    const geometry = (mesh.isMesh ? mesh.geometry : points.isPoints ? points.geometry : null) as
+      | THREE.BufferGeometry
+      | null;
+    if (!geometry) return;
+    const pos = geometry.getAttribute('position');
     // 顶点每帧都在动（rope 尾迹/飘移粒子），旧包围盒不可复用，重算。
     if (!pos || pos.count === 0) return;
-    geom.computeBoundingBox();
-    if (!geom.boundingBox) return;
-    tmp.copy(geom.boundingBox).applyMatrix4(mesh.matrixWorld);
+    geometry.computeBoundingBox();
+    if (!geometry.boundingBox) return;
+    tmp.copy(geometry.boundingBox).applyMatrix4(node.matrixWorld);
     box.union(tmp);
     any = true;
   });
@@ -1704,12 +1710,18 @@ export class ParticleSystems {
   /** 每帧推进：`dt` 秒；`camera` 用于 billboard 与朝向。 */
   update(dt: number, camera: THREE.Camera): void {
     this.elapsed += dt;
+    // 先剔除后模拟：包围球已打过标（cullTagged）就先用上一帧的包围球做视锥/距离剔除，
+    // 被剔掉的 rope/motes 这一帧不推进模拟（离屏粒子的尾迹/点云不值得每帧 CPU 重算）。
+    // 不能放在首帧：此时 rope/点云顶点缓冲还是空的，算出的包围球贴在原点，必须跑完模拟再打标。
+    if (this.cullTagged) this.cullByCamera(camera);
     for (const rope of this.ropes) {
       if (this.suppressed.has(rope.entityIndex)) continue;
+      if (this.cullTagged && !rope.meshes.some((mesh) => mesh.visible)) continue;
       rope.update(dt, camera);
     }
     for (const motes of this.motes) {
       if (this.suppressed.has(motes.entityIndex)) continue;
+      if (this.cullTagged && !motes.points.visible) continue;
       motes.update(dt);
     }
     for (const haze of this.hazes) {
@@ -1725,6 +1737,8 @@ export class ParticleSystems {
       this.tagCullBounds();
       this.cullTagged = true;
     }
+    // 打标后按新包围球再剔除一次：前置剔除只负责省模拟（rope.update() 会把 mesh.visible
+    // 重新置 true，motes/雾团每帧也在动），最终可见性以这里为准。
     this.cullByCamera(camera);
     // 门控必须压在剔除之后：剔除会按包围球把 rope/haze/motes 重新置 visible。
     this.applyEntityGate();

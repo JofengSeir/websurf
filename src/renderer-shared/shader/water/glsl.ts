@@ -85,6 +85,8 @@ export const WATER_VERTEX_HEADER =
       'uniform float vbspWaterFrameB;',
       'uniform float vbspWaterFrameInv;',
       'uniform float vbspWaterFrameMix;',
+      // 0 = 帧动画关闭（`__vbspWaterFrameRate` 缺省 0）：GLSL 只采 A 帧，跳过 3 次 B 帧采样。
+      'uniform float vbspWaterFrameOn;',
       'uniform float vbspWaterDudvOn;',
       // 屏幕空间折射（源 `_rt_WaterRefraction` 的对应实现）
       'uniform sampler2D vbspWaterRefr;',
@@ -157,9 +159,15 @@ export const WATER_VERTEX_HEADER =
       'vec2 vbspF45 = vec2( vbspBase.x + vbspBase.y, vbspBase.y - vbspBase.x );',
       'vec2 vbspUv1 = vbspF45 * 0.1 + vbspWaterScroll1 * vbspWaterTime;',
       'vec2 vbspUv2 = vec2( vbspBase.y, vbspBase.x ) * 0.45 + vbspWaterScroll2 * vbspWaterTime;',
-      'vec2 vbspN0 = mix( texture2D( vbspWaterDudv, vbspFrameUv( vbspBase, vbspWaterFrameA ) ).rg, texture2D( vbspWaterDudv, vbspFrameUv( vbspBase, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
-      'vec2 vbspN1 = mix( texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameA ) ).rg, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
-      'vec2 vbspN2 = mix( texture2D( vbspWaterDudv, vbspFrameUv( vbspUv2, vbspWaterFrameA ) ).rg, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv2, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
+      // 帧动画关闭时（默认）：只采 A 帧 3 次；开启时才采 B 帧并插值（6 次采样）。
+      'vec2 vbspN0 = texture2D( vbspWaterDudv, vbspFrameUv( vbspBase, vbspWaterFrameA ) ).rg;',
+      'vec2 vbspN1 = texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameA ) ).rg;',
+      'vec2 vbspN2 = texture2D( vbspWaterDudv, vbspFrameUv( vbspUv2, vbspWaterFrameA ) ).rg;',
+      'if ( vbspWaterFrameOn > 0.5 ) {',
+      '	vbspN0 = mix( vbspN0, texture2D( vbspWaterDudv, vbspFrameUv( vbspBase, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
+      '	vbspN1 = mix( vbspN1, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
+      '	vbspN2 = mix( vbspN2, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv2, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
+      '}',
       'vec2 vbspSlope = ( ( vbspN0 + vbspN1 + vbspN2 ) * 0.3333 - 0.5 ) * 2.0 * vbspWaterDudvOn;',
       // 波纹的**法线着色**：把失真场当高度场求的坡度当法线，打一盏固定方向光（漫射+高光）。
       // 强度由 `vbspWaterShadeStrength` 控制：正常 0.35（压小），

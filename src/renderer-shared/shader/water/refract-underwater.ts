@@ -267,6 +267,8 @@ const dudvFrameA = { value: 0 };
 const dudvFrameB = { value: 0 };
 const dudvFrameInv = { value: 1 };
 const dudvFrameMix = { value: 0 };
+/** 0 = 静态单帧：GLSL 只采 A 帧（`__vbspWaterFrameRate` 缺省 0），跳过 3 次 B 帧采样。 */
+const dudvFrameOn = { value: 0 };
 
 /** 把内嵌的 RG8 条带解码成一维数组（避免 atob 逐字符拼接）。 */
 function base64ToBytes(b64: string): Uint8Array {
@@ -871,10 +873,12 @@ export function advanceWaterAnimation(): void {
     dudvFrameA.value = i / n;
     dudvFrameB.value = ((i + 1) % n) / n;
     dudvFrameMix.value = Math.min(1, Math.max(0, phase - Math.floor(phase)));
+    dudvFrameOn.value = 1;
   } else {
     dudvFrameA.value = 0;
     dudvFrameB.value = 0;
     dudvFrameMix.value = 0;
+    dudvFrameOn.value = 0;
   }
   dbg.time = t;
   dbg.frames = n;
@@ -1085,6 +1089,7 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     shader.uniforms.vbspWaterFrameB = dudvFrameB;
     shader.uniforms.vbspWaterFrameInv = dudvFrameInv;
     shader.uniforms.vbspWaterFrameMix = dudvFrameMix;
+    shader.uniforms.vbspWaterFrameOn = dudvFrameOn;
     // `__vbspWaterDudvOff`：诊断用 —— 关掉 DU/DV 失真场（slope 归零），
     // 用来把"网格/斜纹是失真场带来的还是别处"分离出来。
     const dudvOff = (g as { __vbspWaterDudvOff?: unknown }).__vbspWaterDudvOff === true;

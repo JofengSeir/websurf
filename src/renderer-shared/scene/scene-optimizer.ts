@@ -1233,9 +1233,96 @@ function isIdentityMatrix(m: THREE.Matrix4): boolean {
 const IDENTITY_ELEMENTS = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
 
 /**
- * 从几何里切出一个 group 区间的子几何。索引几何只复制 index 缓冲（属性数组共享，最终
- * mergeGeometries 会把数据复制走，因此不会把源几何的缓冲区搞坏）；非索引几何按顶点区间
- * 逐属性切片。返回 null 表示该形态（交错属性/异常区间）不支持，调用方保守跳过。
+ * 把「索引区间」重映射成紧凑顶点缓冲的新几何：只保留被索引真正引用的顶点，属性按唯一
+ * 顶点重建（保留 itemSize / normalized / 数组构造器 / gpuType）。
+ *
+ * 为什么必须重映射：`mergeGeometries()` 合并属性时按 `attribute.count` 整段拷贝、**不看索引**，
+ * 直接共享源几何的整份属性数组会让每个材质槽都把整份顶点缓冲复制进合并结果 —— 多材质块
+ * 因此按槽数线性膨胀（显存与加载时长的数倍开销）。重映射后 count = 本槽唯一顶点数。
+ *
+ * 索引越界 / 属性为空 / 无属性 ⇒ 返回 null，调用方保守跳过这次拆分（几何保持原样）。
+ * 导出给水面归并（water-merge.ts）复用同一套语义。
+ */
+export function compactIndexedSlotGeometry(
+  geom: THREE.BufferGeometry,
+  indices: ArrayLike<number>,
+): THREE.BufferGeometry | null {
+  const count = indices.length;
+  if (count <= 0) return null;
+  const names = Object.keys(geom.attributes);
+  if (names.length === 0) return null;
+  let minCount = Infinity;
+  for (const name of names) minCount = Math.min(minCount, geom.attributes[name].count);
+  if (!(minCount > 0)) return null;
+  // 旧顶点 → 新顶点（-1 = 还没映射到）；oldVerts 记录新顶点对应的旧顶点号。
+  const remap = new Int32Array(minCount).fill(-1);
+  const oldVerts = new Int32Array(count);
+  const newIndex = new Uint32Array(count);
+  let unique = 0;
+  for (let i = 0; i < count; i++) {
+    const oldV = indices[i];
+    if (!(oldV >= 0 && oldV < minCount)) return null;
+    let nv = remap[oldV];
+    if (nv < 0) {
+      nv = unique++;
+      remap[oldV] = nv;
+      oldVerts[nv] = oldV;
+    }
+    newIndex[i] = nv;
+  }
+  const out = new THREE.BufferGeometry();
+  for (const name of names) {
+    out.setAttribute(name, compactAttributeVertices(geom.attributes[name], oldVerts, unique));
+  }
+  out.setIndex(new THREE.BufferAttribute(newIndex, 1));
+  return out;
+}
+
+/** 按 `oldVerts[0..unique)` 的顺序重建一个属性（交错缓冲按 stride/offset 逐分量取）。 */
+function compactAttributeVertices(
+  attr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  oldVerts: Int32Array,
+  unique: number,
+): THREE.BufferAttribute {
+  const inter = attr as unknown as {
+    isInterleavedBufferAttribute?: boolean;
+    data?: { array: ArrayLike<number>; stride: number };
+    offset?: number;
+  };
+  const isInterleaved = inter.isInterleavedBufferAttribute === true;
+  const src = (isInterleaved ? inter.data!.array : (attr as THREE.BufferAttribute).array) as ArrayLike<number>;
+  const itemSize = attr.itemSize;
+  const Ctor = (src as unknown as { constructor: new (n: number) => Float32Array }).constructor;
+  const dst = new Ctor(unique * itemSize);
+  if (isInterleaved) {
+    const stride = inter.data!.stride;
+    const base = inter.offset ?? 0;
+    for (let u = 0; u < unique; u++) {
+      const from = oldVerts[u] * stride + base;
+      const to = u * itemSize;
+      for (let c = 0; c < itemSize; c++) dst[to + c] = src[from + c];
+    }
+  } else {
+    for (let u = 0; u < unique; u++) {
+      const from = oldVerts[u] * itemSize;
+      const to = u * itemSize;
+      for (let c = 0; c < itemSize; c++) dst[to + c] = src[from + c];
+    }
+  }
+  const out = new THREE.BufferAttribute(dst as unknown as Float32Array, itemSize, attr.normalized);
+  const gpuType = (attr as unknown as { gpuType?: number }).gpuType;
+  if (gpuType !== undefined) (out as unknown as { gpuType?: number }).gpuType = gpuType;
+  return out;
+}
+
+/**
+ * 从几何里切出一个 group 区间的子几何。
+ *
+ * - 索引几何：先把索引区间重映射成紧凑索引、只保留被引用的顶点（见
+ *   `compactIndexedSlotGeometry()`），属性按唯一顶点重建；
+ * - 非索引几何：按顶点区间逐属性切片（本就紧凑，走 subarray + set 快路径）。
+ *
+ * 返回 null 表示该形态（交错属性 / 异常区间 / 越界索引）不支持，调用方保守跳过。
  */
 function extractSlotGeometry(
   geom: THREE.BufferGeometry,
@@ -1249,26 +1336,32 @@ function extractSlotGeometry(
   const from = Math.max(0, Math.floor(start));
   const to = Math.min(maxLen, from + Math.floor(count));
   if (to <= from) return null;
-  const out = new THREE.BufferGeometry();
   if (index) {
     const src = index.array as ArrayLike<number>;
     const idx = new Uint32Array(to - from);
     for (let i = from; i < to; i++) idx[i - from] = src[i];
-    for (const name of Object.keys(geom.attributes)) out.setAttribute(name, geom.attributes[name]);
-    out.setIndex(new THREE.BufferAttribute(idx, 1));
-  } else {
-    for (const name of Object.keys(geom.attributes)) {
-      const attr = geom.attributes[name];
-      if ((attr as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute) return null;
-      const a = attr as THREE.BufferAttribute;
-      const itemSize = a.itemSize;
-      const arr = a.array as ArrayLike<number>;
-      const begin = from * itemSize;
-      const end = to * itemSize;
-      const slice = new (a.array.constructor as new (n: number) => Float32Array)(end - begin);
+    return compactIndexedSlotGeometry(geom, idx);
+  }
+  const out = new THREE.BufferGeometry();
+  for (const name of Object.keys(geom.attributes)) {
+    const attr = geom.attributes[name];
+    if ((attr as unknown as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute) return null;
+    const a = attr as THREE.BufferAttribute;
+    const itemSize = a.itemSize;
+    const arr = a.array as ArrayLike<number> & { subarray?: (begin: number, end: number) => ArrayLike<number> };
+    const begin = from * itemSize;
+    const end = to * itemSize;
+    const slice = new (a.array.constructor as new (n: number) => Float32Array)(end - begin);
+    const dst = slice as unknown as { set?: (v: ArrayLike<number>) => void };
+    if (typeof arr.subarray === 'function' && typeof dst.set === 'function') {
+      dst.set(arr.subarray(begin, end));
+    } else {
       for (let i = begin; i < end; i++) slice[i - begin] = arr[i];
-      out.setAttribute(name, new THREE.BufferAttribute(slice, itemSize, a.normalized));
     }
+    const outAttr = new THREE.BufferAttribute(slice, itemSize, a.normalized);
+    const gpuType = (a as unknown as { gpuType?: number }).gpuType;
+    if (gpuType !== undefined) (outAttr as unknown as { gpuType?: number }).gpuType = gpuType;
+    out.setAttribute(name, outAttr);
   }
   return out;
 }
