@@ -70,9 +70,12 @@ function deepCopy<T>(value: T): T {
 	return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/** 值等价：原始值 `===`；对象/数组按 JSON 文本比较（config 段都可 JSON 化）。 */
+/**
+ * 值等价：原始值按 `Object.is`（NaN 视为相等，避免 NaN 配置项永远假 diff）；
+ * 对象/数组按 JSON 文本比较（config 段都可 JSON 化）。
+ */
 function valueEqual(a: unknown, b: unknown): boolean {
-	if (a === b) return true;
+	if (Object.is(a, b)) return true;
 	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
 	try {
 		return JSON.stringify(a) === JSON.stringify(b);
@@ -103,6 +106,12 @@ export function createConfigSync<C extends object, R = unknown, B = unknown>(
 	const markSynced = (section: keyof C): void => {
 		synced.set(section, deepCopy(sectionOf(config, section)));
 	};
+	// 构造即建立基线：两端 AppRuntime 在 `createConfigSync()` 之后、首次 `syncConfig()` 之前
+	// 会直接写 config 段（面板偏好回填 / PAN 参数），`applyPatch()` 若此时还没有参照物，
+	// 会退化成「合并前的 config 段」——这些字段就被当成「已同步」而漏发。以构造时的 config
+	// 为基线后，首次同步前的改动在第一次 `applyPatch()` 里就是真实 delta；`syncConfig()` 仍是
+	// 全量发送，不依赖这份基线。
+	for (const section of sections) markSynced(section);
 
 	const emit = (section: keyof C, patch: ConfigSection, withRender: boolean): boolean => {
 		// transform 返回 null 表示「该段不发」——必须先判 null 再兜底，不能用 `?? patch`

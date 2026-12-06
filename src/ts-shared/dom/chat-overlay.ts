@@ -139,8 +139,12 @@ export class ChatOverlay {
 
   /** 清空全部行（换图时调用，避免上一张图的提示留在屏上）。 */
   clear(): void {
-    for (const line of this.lines) this.dropLine(line, false);
-    this.lines.length = 0;
+    // 逆序逐个摘除：`dropLine()` 会 `splice` 同一数组，`for...of` 边遍历边删会跳过
+    // 一半元素——漏删的行既留在 DOM 上，其 20s 定时器也会继续持有已卸载的节点。
+    while (this.lines.length > 0) {
+      const line = this.lines.pop();
+      if (line) this.dropLine(line, false);
+    }
     this.lastText = '';
     this.lastAt = 0;
   }

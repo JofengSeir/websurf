@@ -33,8 +33,15 @@ export async function installVmtFallback(
       console.warn('[vmt-fallback] 本构建未导出 setVmtFallback ⇒ 回退表未生效');
       return 0;
     }
+    // 先校验、再送 WASM：畸形 JSON / 非对象（数组、null、标量）在 Rust 侧要么解析失败，
+    // 要么写进一张形状不对的回退表；这类载荷按「数据缺失」处理，不调用 setVmtFallback。
+    const parsed = JSON.parse(text) as unknown;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+      console.warn(`[vmt-fallback] ${url} 的 JSON 顶层不是 VMT 表对象 ⇒ 缺 VMT 的材质按数据缺失处理`);
+      return 0;
+    }
     setter.call(proc, text);
-    const count = Object.keys(JSON.parse(text) as Record<string, unknown>).length;
+    const count = Object.keys(parsed).length;
     console.info(`[vmt-fallback] 已装入 ${count} 条（${url}）`);
     return count;
   } catch (e) {

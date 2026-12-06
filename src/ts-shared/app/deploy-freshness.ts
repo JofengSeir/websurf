@@ -187,7 +187,13 @@ async function checkForUpdate(): Promise<void> {
     if (!remoteId) return;
     if (remoteId === currentDeployId) {
       // 本页已经是最新：清掉上一轮的刷新守卫，避免下次部署被误判成「刷新过」。
+      // `bootHadRefreshQuery` 也要复位：自动刷新后的这次加载本来就带 `_ws_refresh`
+      // （安装时被 `takeRefreshQuery()` 取走并记成 true）；不复位的话，同一标签页的
+      // 下一次部署会直接命中 `alreadyTried`，跳过倒计时并误报「刷新后仍旧页」。
+      // 真正的「刷新后仍旧页」兜底不受影响：那条路径是 `remoteId !== currentDeployId`，
+      // 仍由 sessionStorage 的 attempt id 与本次复位前的 boot 标记共同守。
       clearAttempt();
+      bootHadRefreshQuery = false;
       dismissedRemoteId = null;
       return;
     }

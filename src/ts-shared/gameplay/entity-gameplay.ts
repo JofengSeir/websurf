@@ -150,6 +150,17 @@ export interface EntityGameplayOptions {
 const JUMP_HEIGHT_EPS = 1e-6;
 /** CS:S 默认 `sv_maxvelocity`（HU/s，三轴独立钳制）。 */
 const DEFAULT_SV_MAXVELOCITY = 3500;
+/** 蹲姿碰撞箱高度（HU，与 `src/phys/player.rs` 的 `DEFAULT_HULL_DUCK_HEIGHT` 同值）。 */
+const DUCK_HULL_HEIGHT = 55;
+
+/**
+ * 玩家是否处于蹲姿。`RawPlayerState`（`entity/host.ts`）的类型面只有站姿字段，但接口约定
+ * 是「直接透传 `PhysWorld.state()`」：运行期它带 `ducked`（`src/phys/mod.rs` 的状态 JSON），
+ * 所以这里按可选字段读取；手写的最小对象（单测）自然取 false。
+ */
+function isDucked(st: RawPlayerState): boolean {
+  return (st as RawPlayerState & { ducked?: boolean }).ducked === true;
+}
 
 /** 解析实体层 `entity:addVelocity` / `entity:baseVelocity` 的 JSON 载荷（`[x,y,z]`）。 */
 function parseVelocityDetail(detail: string | undefined): [number, number, number] | null {
@@ -259,8 +270,16 @@ export class EntityGameplay {
   private defaultJumpHeight: number;
   /** 上次看到的物理实例；换图后主线程会建全新 `PhysWorld`，按实例镜像的状态需要重放。 */
   private physRef: GameplayPhysLike | null = null;
-  /** `autohop_zone` 体积（玩家碰撞箱与之求交决定跳高）。 */
-  private autohopZones: { min: [number, number, number]; max: [number, number, number] }[] = [];
+  /**
+   * `autohop_zone` 体积 + 实体引用（玩家碰撞箱与之求交决定跳高）。
+   * 存实体引用而不是纯 AABB：体积启停由实体层 `StartDisabled` / `Enable` / `Disable` /
+   * `Kill` 驱动，判定必须读实体实时状态，不能只看载入时的快照。
+   */
+  private autohopZones: {
+    entity: Entity;
+    min: [number, number, number];
+    max: [number, number, number];
+  }[] = [];
   /** 带体积的 trigger 列表（debug 碰撞可视化用；game 端可忽略）。 */
   private triggerBoxes: EntityTriggerVolumeView[] = [];
   /** 最近一次下发的水平速度上限 / 跳高（null = 还没下发过）。 */
@@ -332,6 +351,9 @@ export class EntityGameplay {
     b.angles[2] = 0;
     b.onGround = raw.onGround ?? false;
     b.alive = raw.alive ?? true;
+    // 碰撞箱与实体 touch / `autohop_zone` 判定同口径：蹲姿上界取蹲箱高（碰撞箱瞬时切换），
+    // 站立保持默认 72 HU。布局与 Rust `Player::maxs()` 一致（origin 在脚底，高度 72 / 55）。
+    b.hullMaxs[1] = isDucked(raw) ? DUCK_HULL_HEIGHT : DEFAULT_HULL_MAXS[1];
     return b;
   }
 
@@ -806,7 +828,11 @@ export class EntityGameplay {
         const cap = Number(m[1]);
         if (!Number.isFinite(cap)) continue;
         // 地图值先记下，再与用户设置项取小（见 `setUserSpeedCap`）——用户只能收紧。
-        this.mapSpeedCap = cap;
+        // 非正值（`sv_maxvelocity 0` 等）在 Rust 侧语义是「关闭限速」（`clamp_horizontal_speed`
+        // 对 cap <= 0 直接返回），不能记成有效上限：否则下面 `applyEffectiveSpeedCap()` 的
+        // `effective <= 0` 早退会让 `speedCap` 永远停在旧值，之后 `setUserSpeedCap()` 也恢复
+        // 不了（本条卡的锁死缺陷）。按「清掉地图覆盖」处理，用户限速/引擎兜底继续独立生效。
+        this.mapSpeedCap = cap > 0 ? cap : null;
         this.applyEffectiveSpeedCap();
         continue;
       }
@@ -831,15 +857,21 @@ export class EntityGameplay {
     if (!phys) return;
     // 用玩家碰撞箱（与实体 touch 同一口径）与区域 AABB 求交，而不是只测脚底点：
     // 格栅坑的地板比区域底沿还低 32 HU，站坑底时脚底在区域外但身体在区内——
-    // 实体层 `serviceTouch` 也是用 `state.origin + hullMins/Maxs` 建盒，口径必须一致。
+    // 实体层 `serviceTouch` 也是用 `state.origin + hullMins/Maxs` 建盒，口径必须一致；
+    // 蹲姿上界同样取蹲箱（`readPlayerStateIntoBuf` 的 hullMaxs 与之同源）。
+    const hullMaxY = isDucked(st) ? DUCK_HULL_HEIGHT : DEFAULT_HULL_MAXS[1];
     const px0 = st.posX + DEFAULT_HULL_MINS[0];
     const px1 = st.posX + DEFAULT_HULL_MAXS[0];
     const py0 = st.posY + DEFAULT_HULL_MINS[1];
-    const py1 = st.posY + DEFAULT_HULL_MAXS[1];
+    const py1 = st.posY + hullMaxY;
     const pz0 = st.posZ + DEFAULT_HULL_MINS[2];
     const pz1 = st.posZ + DEFAULT_HULL_MAXS[2];
     let inside = false;
     for (const z of this.autohopZones) {
+      // 启停/Kill 取实体实时状态：`StartDisabled` 在 spawn 期写成 `disabled=true`，
+      // 运行期 `Enable`/`Disable` 走 `setTriggerEnabled`，`Kill` 置 `markedForDeletion`；
+      // 载入时的纯 AABB 快照感知不到这些变化，会把已关闭的增幅区一直当生效（本卡缺陷）。
+      if (z.entity.disabled || z.entity.markedForDeletion) continue;
       if (
         px1 >= z.min[0] && px0 <= z.max[0] &&
         py1 >= z.min[1] && py0 <= z.max[1] &&
@@ -883,7 +915,11 @@ export class EntityGameplay {
    */
   private collectTriggerVolumes(): void {
     const boxes: EntityTriggerVolumeView[] = [];
-    const zones: { min: [number, number, number]; max: [number, number, number] }[] = [];
+    const zones: {
+      entity: Entity;
+      min: [number, number, number];
+      max: [number, number, number];
+    }[] = [];
     const entities = this.entitySystem?.entList.entities ?? [];
     for (const entity of entities) {
       if (!entity.classname.startsWith('trigger')) continue;
@@ -900,6 +936,7 @@ export class EntityGameplay {
         // 所以在这里把体积收下来，由 `updateAutohopZoneJump()` 按玩家位置切换跳高。
         if (entity.targetname === 'autohop_zone') {
           zones.push({
+            entity,
             min: [volume.mins[0], volume.mins[1], volume.mins[2]],
             max: [volume.maxs[0], volume.maxs[1], volume.maxs[2]],
           });
