@@ -393,6 +393,7 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 /* 行内按钮：落读数列右对齐（出生点行：select 在中列、重生按钮在读数列） */
 #panel .row > button.small { grid-column: -2; justify-self: end; }
 #panel .row > select:last-child { grid-column: 2 / -1; }
+#panel .row.rp-row > select { grid-column: 2 / -1; }
 #panel .row > select + button.small { grid-column: 3; justify-self: stretch; }
 /* checkbox / color 是「值」：落到右缘读数位 */
 #panel .row > input[type="checkbox"] { grid-column: -2; justify-self: end; }

@@ -26,7 +26,7 @@ export type RenderPanelApply = 'live' | 'reload' | 'rebuild';
 export type RenderPanelKind = 'slider' | 'toggle' | 'select' | 'text' | 'tags';
 
 /** 面板分组（顺序即渲染顺序）。 */
-export const RENDER_PANEL_GROUPS = ['光照', '材质与法线', '剔除与相机', '雾', '排查·光照', '排查·材质'] as const;
+export const RENDER_PANEL_GROUPS = ['光照', '材质与法线', '剔除与相机', '雾', '低延迟与呈递', '排查·光照', '排查·材质'] as const;
 export type RenderPanelGroup = (typeof RENDER_PANEL_GROUPS)[number];
 
 export interface RenderPanelItem {
@@ -286,6 +286,63 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     max: 4,
     step: 0.05,
     pref: 'extras.fogScale',
+    apply: 'live',
+    apps: ALL,
+  },
+  // ── 低延迟与呈递（三端全局默认：desync=1, aa=0, sync=finish, present=auto）──
+  {
+    id: 'presentDesync',
+    label: '低延迟直出 (desync)',
+    title: '允许 WebGL 上下文绕过浏览器合成队列（desynchronized），显著降低高刷跟手延迟；?desync=0|1 可临时覆盖',
+    group: '低延迟与呈递',
+    kind: 'toggle',
+    pref: 'present.desync',
+    defaultOn: true,
+    apply: 'reload',
+    apps: ALL,
+    note: '需刷新页面生效（?desync=0|1 可临时覆盖）',
+  },
+  {
+    id: 'presentAntialias',
+    label: '硬件抗锯齿 (AA)',
+    title: 'WebGL 默认帧缓冲 MSAA（关闭可换取最低延迟与 blit 呈递）；?aa=0|1 可临时覆盖',
+    group: '低延迟与呈递',
+    kind: 'toggle',
+    pref: 'present.antialias',
+    defaultOn: false,
+    apply: 'reload',
+    apps: ALL,
+    note: '需刷新页面生效（?aa=0|1 可临时覆盖）',
+  },
+  {
+    id: 'presentSync',
+    label: '帧尾同步 (sync)',
+    title: 'finish = 帧尾同步等待 GPU（最低鼠标延迟）；flush = 轻量提交；none = 走高刷异步 fence / 自动调度',
+    group: '低延迟与呈递',
+    kind: 'select',
+    options: [
+      { value: 'finish', label: 'finish（最低延迟）' },
+      { value: 'flush', label: 'flush（轻量提交）' },
+      { value: 'none', label: '自动 / 关闭' },
+    ],
+    pref: 'present.sync',
+    apply: 'live',
+    apps: ALL,
+  },
+  {
+    id: 'presentMode',
+    label: '呈递路径 (present)',
+    title: 'auto = desync 且无 AA 时走 blit；blit = Bloom 前硬件拷贝防闪屏；direct = 直画（极速但偶发未画完闪屏）；rt/rt4 = 着色器离屏拷贝',
+    group: '低延迟与呈递',
+    kind: 'select',
+    options: [
+      { value: 'auto', label: 'auto（低延迟走 blit）' },
+      { value: 'blit', label: 'blit（硬件拷贝防闪屏）' },
+      { value: 'direct', label: 'direct（直画·极速可能闪屏）' },
+      { value: 'rt', label: 'rt（着色器离屏拷贝）' },
+      { value: 'rt4', label: 'rt4（4×MSAA 离屏）' },
+    ],
+    pref: 'present.mode',
     apply: 'live',
     apps: ALL,
   },

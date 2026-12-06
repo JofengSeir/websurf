@@ -1559,7 +1559,7 @@ function setupRenderPanel(): void {
 	const mainHandle = buildRenderPanel(host, {
 		...baseApi,
 		hasMap: () => teleportMapName !== '',
-		groups: ['光照', '材质与法线', '剔除与相机', '雾'],
+		groups: ['光照', '材质与法线', '剔除与相机', '雾', '低延迟与呈递'],
 	});
 	const debugHandle = debugHost
 		? buildRenderPanel(debugHost, {

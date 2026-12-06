@@ -461,9 +461,18 @@ function itemsFor(api: RenderPanelApi): readonly RenderPanelItem[] {
 }
 
 function buildItem(item: RenderPanelItem, skin: RenderPanelSkin, api: RenderPanelApi, onChange: () => void): HTMLElement[] {
-  if (item.kind === 'toggle') return [buildToggleRow(item, skin, api, onChange)];
-
   const showNote = !api.hideItemNotes && needsNote(item);
+  if (item.kind === 'toggle') {
+    const row = buildToggleRow(item, skin, api, onChange);
+    if (!showNote) return [row];
+    const note = makeNote(item, skin);
+    if (skin.noteInRow) {
+      row.append(note);
+      return [row];
+    }
+    return [row, note];
+  }
+
   const control = makeControl(item, skin, api, onChange);
   const hasValue = item.kind === 'slider';
   if (skin.variant === 'grid') {

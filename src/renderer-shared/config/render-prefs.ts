@@ -137,6 +137,23 @@ export const RENDER_EXTRAS_DEFAULTS: RenderExtrasPrefs = {
   nearPlaneScale: 1,
 };
 
+export type PresentModePref = 'auto' | 'blit' | 'direct' | 'rt' | 'rt4';
+export type FrameSyncPref = 'finish' | 'flush' | 'none';
+
+export interface RenderPresentPrefs {
+  desync: boolean;
+  antialias: boolean;
+  sync: FrameSyncPref;
+  mode: PresentModePref;
+}
+
+export const RENDER_PRESENT_DEFAULTS: RenderPresentPrefs = {
+  desync: true,
+  antialias: false,
+  sync: 'finish',
+  mode: 'auto',
+};
+
 /**
  * debug 端「排查开关」档（T-692）。
  *
@@ -186,6 +203,7 @@ export interface RenderPrefs {
   culling: { distance: number; pvs: boolean };
   camera: { fov: number };
   extras: RenderExtrasPrefs;
+  present: RenderPresentPrefs;
   debug: RenderDebugPrefs;
 }
 
@@ -196,6 +214,7 @@ export interface RenderPrefsPatch {
   culling?: Partial<RenderPrefs['culling']>;
   camera?: Partial<RenderPrefs['camera']>;
   extras?: Partial<RenderExtrasPrefs>;
+  present?: Partial<RenderPresentPrefs>;
   debug?: Partial<RenderDebugPrefs>;
 }
 
@@ -219,6 +238,7 @@ export function defaultRenderPrefs(): RenderPrefs {
     culling: { distance: RENDER_DEFAULT_CULL_DISTANCE, pvs: RENDER_DEFAULT_PVS },
     camera: { fov: RENDER_DEFAULT_FOV },
     extras: { ...RENDER_EXTRAS_DEFAULTS },
+    present: { ...RENDER_PRESENT_DEFAULTS },
     debug: { ...RENDER_DEBUG_DEFAULTS },
   };
 }
@@ -234,6 +254,12 @@ const stage = (v: unknown, fallback: LightmapStage): LightmapStage =>
 const quality = (v: unknown, fallback: TextureQualityPref): TextureQualityPref =>
   v === 'original' || v === 'mini' ? v : fallback;
 
+const syncPref = (v: unknown, fallback: FrameSyncPref): FrameSyncPref =>
+  v === 'finish' || v === 'flush' || v === 'none' ? v : fallback;
+
+const presentModePref = (v: unknown, fallback: PresentModePref): PresentModePref =>
+  v === 'auto' || v === 'blit' || v === 'direct' || v === 'rt' || v === 'rt4' ? v : fallback;
+
 /** 把任意来源（localStorage 存档 / 旧键）归一到合法结构：缺项与类型不符一律回落默认值。 */
 function normalize(raw: unknown): RenderPrefs {
   const d = defaultRenderPrefs();
@@ -242,6 +268,7 @@ function normalize(raw: unknown): RenderPrefs {
   const c = (o.culling ?? {}) as Record<string, unknown>;
   const cam = (o.camera ?? {}) as Record<string, unknown>;
   const ex = (o.extras ?? {}) as Record<string, unknown>;
+  const pr = (o.present ?? {}) as Record<string, unknown>;
   const db = (o.debug ?? {}) as Record<string, unknown>;
   return {
     version: RENDER_PREFS_VERSION,
@@ -263,6 +290,12 @@ function normalize(raw: unknown): RenderPrefs {
       fogScale: num(ex.fogScale, d.extras.fogScale) > 0 ? num(ex.fogScale, d.extras.fogScale) : d.extras.fogScale,
       // 缩放系数必须为正，否则 near 会退化成 0/负值把整个场景裁掉
       nearPlaneScale: num(ex.nearPlaneScale, d.extras.nearPlaneScale) > 0 ? num(ex.nearPlaneScale, d.extras.nearPlaneScale) : d.extras.nearPlaneScale,
+    },
+    present: {
+      desync: bool(pr.desync, d.present.desync),
+      antialias: bool(pr.antialias, d.present.antialias),
+      sync: syncPref(pr.sync, d.present.sync),
+      mode: presentModePref(pr.mode, d.present.mode),
     },
     debug: {
       lightmapStage: stage(db.lightmapStage, d.debug.lightmapStage),
@@ -524,6 +557,7 @@ export function renderPrefsFingerprint(p: RenderPrefs): string {
     p.camera.fov,
     p.extras.lightFloor, p.extras.propCubeGain, p.extras.bumpStrength,
     p.extras.bumpDetail, p.extras.fogMaxDensity, p.extras.fogScale, p.extras.nearPlaneScale,
+    p.present.desync, p.present.antialias, p.present.sync, p.present.mode,
     p.debug.lightmapStage, p.debug.outputGamma22, p.debug.vertexLightingOff, p.debug.bumpOff,
     p.debug.worldTransitionOff, p.debug.envMapAll, p.debug.albedoOnly, p.debug.lightmapOnly,
     p.debug.texLinear, p.debug.fullbrightNames,
@@ -568,9 +602,11 @@ export function writeRenderPrefs(patch: RenderPrefsPatch): RenderPrefs {
     culling: { ...cur.culling, ...(patch.culling ?? {}) },
     camera: { ...cur.camera, ...(patch.camera ?? {}) },
     extras: { ...cur.extras, ...(patch.extras ?? {}) },
+    present: { ...cur.present, ...(patch.present ?? {}) },
     debug: { ...cur.debug, ...(patch.debug ?? {}) },
   });
-  writeRaw(next);
+  if (patch.present !== undefined) writeRawNow(next);
+  else writeRaw(next);
   return next;
 }
 
@@ -627,6 +663,7 @@ export function prefsPathPatch(path: string, value: number | boolean | string): 
   if (key === 'lighting') return { lighting: { [leaf]: value } as never };
   if (key === 'culling') return { culling: { [leaf]: value } as never };
   if (key === 'camera') return { camera: { [leaf]: value } as never };
+  if (key === 'present') return { present: { [leaf]: value } as never };
   if (key === 'debug') return { debug: { [leaf]: value } as never };
   return { extras: { [leaf]: value } as never };
 }
@@ -683,6 +720,14 @@ export function describeRenderPrefs(p: RenderPrefs): string {
     p.extras.fogScale +
     ' nearScale=' +
     p.extras.nearPlaneScale +
+    ' present=' +
+    (p.present.desync ? 'desync' : 'sync') +
+    '/' +
+    (p.present.antialias ? 'aa' : 'noaa') +
+    '/' +
+    p.present.sync +
+    '/' +
+    p.present.mode +
     ' source=' +
     (deepLinkActive ? 'deep-link' : 'storage') +
     // debug 排查开关只列「非默认」项，便于真机核对「改了之后刷新还在不在」

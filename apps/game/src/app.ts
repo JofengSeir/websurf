@@ -1013,9 +1013,9 @@ let renderPanelHandle: { sync: () => void } | null = null;
 function setupRenderPanel(): void {
   const host = document.getElementById('renderPanel');
   if (!host) return;
-  const api: RenderPanelApi = {
+  const presentHost = document.getElementById('presentPanel');
+  const baseApi: Omit<RenderPanelApi, 'groups' | 'hasMap'> = {
     app: 'game',
-    hasMap: () => currentMapName !== '',
     read(item) {
       return item.pref ? readPrefsPath(readRenderPrefs(), item.pref) : 0;
     },
@@ -1044,7 +1044,23 @@ function setupRenderPanel(): void {
       if (item.apply === 'rebuild') scheduleMapReload();
     },
   };
-  renderPanelHandle = buildRenderPanel(host, api);
+  const mainHandle = buildRenderPanel(host, {
+    ...baseApi,
+    hasMap: () => currentMapName !== '',
+    groups: ['光照', '材质与法线', '剔除与相机', '雾'],
+  });
+  const presentHandle = presentHost
+    ? buildRenderPanel(presentHost, {
+        ...baseApi,
+        groups: ['低延迟与呈递'],
+      })
+    : null;
+  renderPanelHandle = {
+    sync: () => {
+      mainHandle.sync();
+      presentHandle?.sync();
+    },
+  };
 }
 
 let revCopyTimer: number | null = null;

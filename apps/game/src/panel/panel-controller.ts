@@ -1130,6 +1130,9 @@ export class PanelController {
       }
       this.root.querySelector<HTMLButtonElement>('#renderPanel .rp-reset-all')?.click();
     }
+    if (pane === 'optimize') {
+      this.root.querySelector<HTMLButtonElement>('#presentPanel .rp-reset-all')?.click();
+    }
   }
 }
 

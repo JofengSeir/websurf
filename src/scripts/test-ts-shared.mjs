@@ -3948,6 +3948,7 @@ const {
   RENDER_PREFS_KEY_PREFIX,
   RENDER_PREFS_VERSION,
   RENDER_EXTRAS_DEFAULTS,
+  RENDER_PRESENT_DEFAULTS,
   RENDER_DEBUG_DEFAULTS,
   RENDER_DEFAULT_FOV,
   RENDER_DEFAULT_CULL_DISTANCE,
@@ -4003,6 +4004,12 @@ test('render-prefs: 默认档版本/结构与常量一致，且每次返回独�
       fogScale: 1,
       nearPlaneScale: 1,
     },
+    present: {
+      desync: true,
+      antialias: false,
+      sync: 'finish',
+      mode: 'auto',
+    },
     debug: {
       lightmapStage: 'auto',
       outputGamma22: true,
@@ -4018,6 +4025,7 @@ test('render-prefs: 默认档版本/结构与常量一致，且每次返回独�
     },
   });
   assert.deepEqual(d.extras, RENDER_EXTRAS_DEFAULTS);
+  assert.deepEqual(d.present, RENDER_PRESENT_DEFAULTS);
   assert.deepEqual(d.debug, RENDER_DEBUG_DEFAULTS);
   assert.equal(RENDER_DEFAULT_FOV, 73.74);
   assert.equal(RENDER_DEFAULT_CULL_DISTANCE, 0);
@@ -4048,6 +4056,10 @@ test('render-prefs: readPrefsPath/prefsPathPatch 各段往返一致', () => {
     ['extras.fogMaxDensity', 0.5],
     ['extras.fogScale', 2],
     ['extras.nearPlaneScale', 1.5],
+    ['present.desync', false],
+    ['present.antialias', true],
+    ['present.sync', 'flush'],
+    ['present.mode', 'direct'],
     ['debug.lightmapStage', 'native'],
     ['debug.outputGamma22', false],
     ['debug.transChunking', false],
@@ -4093,7 +4105,7 @@ test('render-prefs: readRenderPrefs 在 Node 下走默认档并暴露指纹/来�
   }
 });
 
-test('render-prefs: 指纹确定性且对 25 个生效字段逐一敏感', () => {
+test('render-prefs: 指纹确定性且对 29 个生效字段逐一敏感', () => {
   const base = defaultRenderPrefs();
   const fp = renderPrefsFingerprint(base);
   assert.match(fp, /^[0-9a-f]{8}$/, 'FNV-1a 32 位 → 8 位十六进制');
@@ -4115,6 +4127,10 @@ test('render-prefs: 指纹确定性且对 25 个生效字段逐一敏感', () =>
     ['extras.fogMaxDensity', 0.5],
     ['extras.fogScale', 2],
     ['extras.nearPlaneScale', 1.5],
+    ['present.desync', false],
+    ['present.antialias', true],
+    ['present.sync', 'flush'],
+    ['present.mode', 'direct'],
     ['debug.lightmapStage', 'native'],
     ['debug.outputGamma22', false],
     ['debug.vertexLightingOff', true],
@@ -4144,6 +4160,7 @@ test('render-prefs: describeRenderPrefs 生效行格式与 debug 摘要', () => 
     '[render-prefs] 生效：exposure=2 lightGamma=1 ambientScale=1 mode=baked quality=original'
       + ' fov=73.74 cull=0（0=自动） pvs=on fp=' + fp
       + ' lightFloor=0 cubeGain=2.44 bump=0.35/0.6 fogMax=0 fogScale=1 nearScale=1'
+      + ' present=desync/noaa/finish/auto'
       + ' source=storage dbg=- scope=shared',
   );
   const tweaked = applyPrefPatch(d, {
@@ -4223,6 +4240,7 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
       culling: { distance: Number.NaN, pvs: 'yes' },
       camera: { fov: Number.NaN },
       extras: { lightFloor: Number.NaN, propCubeGain: 3.5, fogScale: 0, nearPlaneScale: -2 },
+      present: { desync: 'no', antialias: true, sync: 'bogus', mode: 'direct' },
       debug: { lightmapStage: 'bogus', outputGamma22: false, texLinear: true, fullbrightNames: 42 },
     });
     assert.equal(first.version, 4);
@@ -4238,6 +4256,10 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
     assert.equal(first.extras.propCubeGain, 3.5);
     assert.equal(first.extras.fogScale, 1, '非正雾倍率回落默认');
     assert.equal(first.extras.nearPlaneScale, 1, '非正近裁面缩放回落默认');
+    assert.equal(first.present.desync, true, '非布尔 desync 回落默认');
+    assert.equal(first.present.antialias, true);
+    assert.equal(first.present.sync, 'finish', '非法 sync 回落默认');
+    assert.equal(first.present.mode, 'direct');
     assert.equal(first.debug.lightmapStage, 'auto', '非法光照阶段回落 auto');
     assert.equal(first.debug.outputGamma22, false);
     assert.equal(first.debug.texLinear, true);

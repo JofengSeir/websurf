@@ -1452,9 +1452,11 @@ export class RenderSession {
     this.frameCtx.predSkipBloom = false;
     this.frameCtx.lastWaterPassMs = 0;
     this.frameCtx.lastBloomPassMs = 0;
+    const syncMode = this.inPrewarm ? 'none' : this.resolveSyncMode();
     const gpuFenceActive =
       !this.inPrewarm &&
       !lowRefresh &&
+      syncMode !== 'finish' &&
       (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
     const gl = gpuFenceActive ? (this.renderer.getContext() as WebGL2RenderingContext | null) : null;
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function') {
@@ -1758,22 +1760,15 @@ export class RenderSession {
         this.gpuFenceCount++;
       }
       gl.flush();
-    } else if (!this.inPrewarm) {
-      const ovSync = (globalThis as { __vbspLowRefreshSync?: unknown }).__vbspLowRefreshSync;
-      let syncMode = typeof ovSync === 'string' ? ovSync : '';
-      if (!syncMode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
-        syncMode = new URLSearchParams(location.search).get('sync') ?? '';
-      }
-      if (syncMode === 'finish' || syncMode === 'flush') {
-        const syncGl = this.renderer.getContext() as WebGL2RenderingContext | null;
-        if (syncGl) {
-          const tSync = performance.now();
-          if (syncMode === 'finish' && typeof syncGl.finish === 'function') syncGl.finish();
-          else if (typeof syncGl.flush === 'function') syncGl.flush();
-          syncMs = performance.now() - tSync;
-          const diag = this.gpuQueueDiag as { syncMs?: number };
-          diag.syncMs = Math.round(syncMs * 100) / 100;
-        }
+    } else if (!this.inPrewarm && (syncMode === 'finish' || syncMode === 'flush')) {
+      const syncGl = this.renderer.getContext() as WebGL2RenderingContext | null;
+      if (syncGl) {
+        const tSync = performance.now();
+        if (syncMode === 'finish' && typeof syncGl.finish === 'function') syncGl.finish();
+        else if (typeof syncGl.flush === 'function') syncGl.flush();
+        syncMs = performance.now() - tSync;
+        const diag = this.gpuQueueDiag as { syncMs?: number };
+        diag.syncMs = Math.round(syncMs * 100) / 100;
       }
     }
     if (!this.inPrewarm && budgetDt > 0 && budgetDt < 500 && (budgetDt > (lowRefresh ? 22 : 5.5) || frameCpuMs > 8 || syncMs > 8)) {
@@ -2066,12 +2061,25 @@ export class RenderSession {
     };
   }
 
+  private resolveSyncMode(): 'finish' | 'flush' | 'none' {
+    const ovSync = (globalThis as { __vbspLowRefreshSync?: unknown }).__vbspLowRefreshSync;
+    let mode = typeof ovSync === 'string' ? ovSync : '';
+    if (!mode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
+      mode = new URLSearchParams(location.search).get('sync') ?? '';
+    }
+    if (!mode) mode = readRenderPrefs().present.sync;
+    if (mode === 'off' || mode === '0') return 'none';
+    if (mode === 'finish' || mode === 'flush' || mode === 'none') return mode;
+    return readRenderPrefs().present.sync;
+  }
+
   private resolvePresentMode(): 'direct' | 'blit' | 'rt' | 'rt4' {
     const ov = (globalThis as { __vbspPresentMode?: unknown }).__vbspPresentMode;
     let mode = typeof ov === 'string' ? ov : '';
     if (!mode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
       mode = new URLSearchParams(location.search).get('present') ?? '';
     }
+    if (!mode) mode = readRenderPrefs().present.mode;
     if (mode === 'direct' || mode === 'blit' || mode === 'rt' || mode === 'rt4') return mode;
     const attrs = this.getContextAttributes();
     return attrs.desynchronized && !attrs.antialias ? 'blit' : 'direct';

@@ -1498,7 +1498,7 @@ function setupDisplayPanel(): void {
     1,
   );
 
-  // 4. 共享渲染面板（光照 / 材质与法线 / 剔除与相机 / 雾）
+  // 4. 共享渲染面板（光照 / 材质与法线 / 剔除与相机 / 雾 / 低延迟与呈递）
   const rpHost = el('div');
   rpHost.id = 'viewerRenderPanel';
   host.appendChild(rpHost);

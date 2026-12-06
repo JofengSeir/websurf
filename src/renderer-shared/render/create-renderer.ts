@@ -7,14 +7,16 @@
  * try/catch 与耗时日志也是三份同构副本。本模块把参数与日志口径定死在一处。
  *
  * 口径（三端逐项一致，改这里即改三端）：
- *   - WebGL 上下文：`alpha: false` + `antialias: true` + `powerPreference: 'high-performance'` +
- *     `desynchronized: true`（允许绕过浏览器 Viz/DWM 合成队列；不支持时自动回退，`globalThis.__vbspDesync = false` 可关闭）；
+ *   - WebGL 上下文：`alpha: false` + `antialias: false` + `powerPreference: 'high-performance'` +
+ *     `desynchronized: true`（全局默认低延迟呈递，可由各端面板 / `RenderPrefs.present` / `?desync=0|1&aa=0|1` /
+ *     `globalThis.__vbspDesync` / `__vbspAA` 覆盖）；
  *   - `setPixelRatio(min(dpr, 2))`：高 DPI 下不再翻倍像素量；`setSize(w, h, false)` 不写画布样式；
  *   - `outputColorSpace = SRGBColorSpace`：输出端唯一一次 sRGB 编码（= 引擎 `MathLib_Init(gamma 2.2)` 的那次屏幕
  *     gamma 出口；光照项因此在共享着色器里保持线性，详见 `../shader/lightmap-shader.ts` 的输出编码说明）；
  *   - `toneMapping = NoToneMapping`：呈现档（曝光 / γ）由共享光照层负责，不走 tone mapping。
  */
 import * as THREE from 'three';
+import { readRenderPrefs } from '../config/render-prefs.js';
 import type { RenderCanvas } from './canvas-compat.js';
 
 export interface RendererContextAttrs {
@@ -48,8 +50,9 @@ export interface CreateRendererOptions {
 /** 三端唯一的 `WebGLRenderer` 构造点：上下文参数与输出链参数一起定死。 */
 export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer {
   const canvasEl = opts.canvas as unknown as HTMLCanvasElement;
-  let wantDesync = (globalThis as { __vbspDesync?: boolean }).__vbspDesync !== false;
-  let wantAA = (globalThis as { __vbspAA?: boolean }).__vbspAA !== false;
+  const presentPrefs = readRenderPrefs().present;
+  let wantDesync = presentPrefs.desync;
+  let wantAA = presentPrefs.antialias;
   if (typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
     const params = new URLSearchParams(location.search);
     const q = params.get('desync');
@@ -59,6 +62,9 @@ export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer
     if (qa === '0' || qa === 'false') wantAA = false;
     else if (qa === '1' || qa === 'true') wantAA = true;
   }
+  const g = globalThis as { __vbspDesync?: unknown; __vbspAA?: unknown };
+  if (typeof g.__vbspDesync === 'boolean') wantDesync = g.__vbspDesync;
+  if (typeof g.__vbspAA === 'boolean') wantAA = g.__vbspAA;
   const baseAttrs: WebGLContextAttributes = {
     alpha: false,
     depth: true,

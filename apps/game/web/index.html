@@ -336,7 +336,7 @@
         <!-- 性能优化：一键预设 + 8 项开关。键名与共享层 optimize-flags.ts 一致 -->
         <div class="mod-pane" data-pane="optimize">
           <div class="pane-head">
-            <div class="pane-head-main"><div class="pane-title">性能优化</div><div class="pane-desc">一键切换性能预设，或按需微调单项开关 · 即时生效</div></div>
+            <div class="pane-head-main"><div class="pane-title">性能优化</div><div class="pane-desc">一键切换性能预设，或按需微调性能与低延迟呈递项</div></div>
             <div class="pane-acts"></div>
           </div>
           <div class="opt-presets" id="optimizePresets">
@@ -372,6 +372,7 @@
             <input type="checkbox" id="bloomDirect" /></div>
           <div class="row row-wide"><label title="水面镜面反射 RT 降为一半分辨率（1024² → 512²；倒影变糊，省显存与采样开销）">水面镜面反射半分辨率<small>倒影变糊</small></label>
             <input type="checkbox" id="mirrorLowRes" /></div>
+          <div id="presentPanel"></div>
         </div>
 
         <!-- 视角 -->
