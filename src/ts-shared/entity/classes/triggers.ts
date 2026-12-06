@@ -16,6 +16,7 @@ import { fire, findByName, fireValue, input, scheduleRemove } from './common.js'
 import {
   SF_TRIGGER,
   baseTriggerEndTouch,
+  baseTriggerStartTouch,
   defaultWait,
   passesTriggerFilters,
   removeSoon,
@@ -231,8 +232,12 @@ export const TriggerPushClass: EntityClass = {
     const dir = e.get<Vec3>('pushdir') ?? [0, 0, 0];
     e.set('__pushDir', pushDirToYup(dir));
   },
-  // 接触「回合」开始：清掉上一次接触留下的已施加标记（离开后再进板会重新给一次）。
-  startTouch: (e) => {
+  // 接触「回合」开始：先走基类登记 touchingEntities 并 fire OnStartTouch/OnStartTouchAll，
+  // 再清掉上一次接触留下的已施加标记（离开后再进板会重新给一次）。
+  // 只清标记而不调基类会让 OnStartTouch / OnStartTouchAll 永不触发，EndTouch 也因为
+  // touchingEntities 里没有玩家而 fire 不了 OnEndTouch（ROADMAP #17）。
+  startTouch: (e, other) => {
+    baseTriggerStartTouch(e, other);
     e.set('__pushApplied', false);
   },
   touch: (e, other) => {

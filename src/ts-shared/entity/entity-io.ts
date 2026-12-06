@@ -172,7 +172,9 @@ export class EntityOutput {
       }
 
       let remove = false;
-      if (ev.timesToFire !== EVENT_FIRE_ALWAYS) {
+      // 只有正次数才递减：-1（EVENT_FIRE_ALWAYS）本来就永不耗尽；<= -2 是损坏 VMF 的
+      // 负值（atoi 原样保留），继续递减会无限下溢、连接永远删不掉（ROADMAP #24）。
+      if (ev.timesToFire > 0) {
         ev.timesToFire--;
         if (ev.timesToFire === 0) remove = true;
       }

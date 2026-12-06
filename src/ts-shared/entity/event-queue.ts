@@ -36,6 +36,24 @@ export interface QueuedEvent {
 /** 0 延迟自环的保险丝；引擎没有它，仅用于宿主不被恶意/损坏地图挂死。设为 0 关闭。 */
 export const DEFAULT_MAX_EVENTS_PER_SERVICE = 100_000;
 
+/**
+ * `m_flFireTime = curtime + fireDelay`（cbase.cpp:895-943 的四个 AddEvent 重载）。
+ *
+ * 引擎侧 delay 最终来自 `atof`：损坏 VMF / 脚本可能给出 `NaN` / `±Inf`。fireTime
+ * 一旦是 `NaN`，插入排序与 `fireTime <= now` 的比较全部为 false，事件既排不到该在的
+ * 位置也永远不会被派发，等于冻住整条队列（ROADMAP #20）。入队口把非有限 delay 归一为 0，
+ * 语义等价于「立即派发」，与 `atof` 对垃圾输入返回 0 的兜底一致。
+ */
+function normalizeFireDelay(fireDelay: number): number {
+  return Number.isFinite(fireDelay) ? fireDelay : 0;
+}
+
+/** `now` 非有限时退回当前引擎时间；再不行用 0，保证熔断过滤有确定的比较基准。 */
+function normalizeServiceTime(now: number): number {
+  if (Number.isFinite(now)) return now;
+  return Number.isFinite(g_Runtime.time) ? g_Runtime.time : 0;
+}
+
 export class EventQueue {
   private events: QueuedEvent[] = [];
 
@@ -59,7 +77,7 @@ export class EventQueue {
     outputID = 0,
   ): void {
     this.insert({
-      fireTime: g_Runtime.time + fireDelay,
+      fireTime: g_Runtime.time + normalizeFireDelay(fireDelay),
       targetName: target,
       targetInput: input,
       activator,
@@ -81,7 +99,7 @@ export class EventQueue {
     outputID = 0,
   ): void {
     this.insert({
-      fireTime: g_Runtime.time + fireDelay,
+      fireTime: g_Runtime.time + normalizeFireDelay(fireDelay),
       targetName: null,
       targetInput: input,
       activator,
@@ -116,6 +134,7 @@ export class EventQueue {
    * 每次循环都从链头重新找（ thereby 同 tick 新事件本 tick 执行）。
    */
   serviceEvents(now: number = g_Runtime.time, maxEvents = DEFAULT_MAX_EVENTS_PER_SERVICE): number {
+    now = normalizeServiceTime(now);
     let processed = 0;
     while (true) {
       let idx = -1;
@@ -127,8 +146,10 @@ export class EventQueue {
       }
       if (idx < 0) break;
       if (maxEvents > 0 && processed >= maxEvents) {
-        // 保险丝：丢弃剩余到期事件，避免 0 延迟自环把宿主挂死。
-        this.events.length = 0;
+        // 保险丝：只丢弃**本次本会派发**的到期事件（fireTime <= now），未来事件全部保留。
+        // 原实现 `events.length = 0` 把同一帧 / 后续 tick 的无关延迟输出一起吞掉，一次
+        // 0 延迟自环会让整张地图的 I/O 静默失效（ROADMAP #20）。
+        this.events = this.events.filter((ev) => Number.isFinite(ev.fireTime) && ev.fireTime > now);
         break;
       }
       const [pe] = this.events.splice(idx, 1);

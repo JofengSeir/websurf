@@ -57,13 +57,17 @@ export const LogicRelayClass: EntityClass = {
     }),
     input('Trigger', FIELD_VOID, (e, d) => {
       if (e.getBool('disabled', false) || e.getBool('waitForRefire', false)) return;
+      // FireOutput 会当场删掉 timesToFire 用尽的连接（cbase.cpp:306-418），所以重触发
+      // 锁的延迟必须**在 fire 之前**从 OnTrigger 现有连接里取最大 delay；否则 one-shot
+      // 连接被删后 getMaxDelay() 变 0，EnableRefire 提前触发，relay 连锁被跳过
+      // （ROADMAP #24）。+0.001 保持 SDK 的「略晚于最后一条输出」语义。
+      const refireDelay = (e.output('OnTrigger')?.getMaxDelay() ?? 0) + 0.001;
       e.fire('OnTrigger', d.activator, e);
       if (e.hasSpawnFlags(SF_REMOVE_ON_FIRE)) {
         e.remove();
       } else if (!e.hasSpawnFlags(SF_ALLOW_FAST_RETRIGGER)) {
         e.set('waitForRefire', true);
-        const delay = (e.output('OnTrigger')?.getMaxDelay() ?? 0) + 0.001;
-        g_Runtime.eventQueue?.addEventForEntityVoid(e, 'EnableRefire', delay, e, e);
+        g_Runtime.eventQueue?.addEventForEntityVoid(e, 'EnableRefire', refireDelay, e, e);
       }
     }),
   ],

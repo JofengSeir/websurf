@@ -15,6 +15,7 @@
  */
 import { Entity, TICK_NEVER_THINK, type EntityRuntime } from './base-entity.js';
 import { EventQueue, DEFAULT_MAX_EVENTS_PER_SERVICE } from './event-queue.js';
+import { makeOutput } from './entity-io.js';
 import { EntityList } from './entity-list.js';
 import { g_Runtime, resetRuntime } from './runtime.js';
 import { firstProp, parseEntityBlocks } from './map-data.js';
@@ -309,7 +310,7 @@ export class EntitySystem implements EntityRuntime {
     this.entList.add(this.playerEntity);
     this.entityByIndex.clear();
     this.entityByIndex.set(this.playerEntity.index, this.playerEntity);
-    this.playerEntity.touchLinks.clear();
+    this.resetPlayerEntity();
     this.deletion.clear();
     this.eventQueue.clear();
     this.activeThinkers.clear();
@@ -322,6 +323,52 @@ export class EntitySystem implements EntityRuntime {
     this.statsStructDirty = true;
     globalStates.clear();
     g_Runtime.time = 0;
+  }
+
+  /**
+   * 把玩家伪实体复位到构造后的空白状态。
+   *
+   * 玩家不在任何地图实体块里，但地图输入（`AddOutput` 的 `targetname` / `parentname`、
+   * `SetParent`、动态 `OnUserN` 连接等）仍能写它的字段与输出；若 `unload()` 只清实体表，
+   * 这些值会跨图存活（ROADMAP #22：上一张图给 `player` / `!player` 设的名字、父级或
+   * 动态输出在下一张图继续生效）。
+   *
+   * 就地复位而不换新对象：`g_Runtime.player`、`entList` 与宿主侧可能仍持有同一引用。
+   */
+  private resetPlayerEntity(): void {
+    const player = this.playerEntity;
+    player.targetname = '';
+    player.hammerid = '';
+    player.spawnflags = 0;
+    player.origin = [0, 0, 0];
+    player.angles = [0, 0, 0];
+    player.model = '';
+    player.props.length = 0;
+    player.volumes = [];
+    player.disabled = false;
+    player.markedForDeletion = false;
+    player.triggerSolidFlag = true;
+    player.nextThink = TICK_NEVER_THINK;
+    player.thinkFn = null;
+    player.touchingEntities.length = 0;
+    player.touchLinks.clear();
+    player.touchStamp = 0;
+    player.checkUntouch = false;
+    // fields/outputs 在构造时按 classChain 的 keyfields/outputs 预建：清空后按同一规则
+    // 重建，既恢复默认值，也丢掉地图动态写入的键与输出连接。
+    player.fields.clear();
+    player.outputs.clear();
+    for (const cls of player.classChain) {
+      for (const def of cls.outputs ?? []) {
+        const name = def.name.toLowerCase();
+        if (!player.outputs.has(name)) player.outputs.set(name, makeOutput(def.kind));
+      }
+      for (const def of cls.keyfields ?? []) {
+        if (def.defaultValue !== undefined && !player.fields.has(def.name.toLowerCase())) {
+          player.fields.set(def.name.toLowerCase(), def.defaultValue);
+        }
+      }
+    }
   }
 
   /** 释放全局量（测试 / 热重载）。 */

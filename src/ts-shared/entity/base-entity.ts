@@ -559,7 +559,9 @@ export const BaseEntityClass: EntityClass = {
     { name: 'Color', type: FIELD_COLOR32, key: 'rendercolor' },
     { name: 'SetParent', type: FIELD_STRING, key: 'parentname' },
     { name: 'SetParentAttachment', type: FIELD_STRING, key: 'parentattachment' },
-    { name: 'ClearParent', type: FIELD_VOID, key: 'parentattachment' },
+    // ClearParent 清的是父级名字段：早期误写成 'parentattachment'，父级永远断不掉，
+    // 还凭空多出一个只写不读的键（ROADMAP #23）。
+    { name: 'ClearParent', type: FIELD_VOID, key: 'parentname' },
     { name: 'SetDamageFilter', type: FIELD_STRING, key: 'damagefilter' },
     { name: 'AddContext', type: FIELD_STRING, key: 'context' },
     { name: 'RemoveContext', type: FIELD_STRING, key: 'context' },

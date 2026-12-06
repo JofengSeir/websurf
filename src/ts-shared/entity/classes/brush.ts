@@ -656,7 +656,9 @@ export const FuncMovelinearClass: EntityClass = {
       type: FIELD_FLOAT,
       handler: (e, data) => {
         const value = Math.min(1, Math.max(0, data.value.float()));
-        e.set('startposition', value);
+        // 只更新当前位移比例：`startposition` 是出生时的参考位置，覆写它会让
+        // offset = movedistance * (value - startposition) 归零（几何弹回 BSP 原点），
+        // 且随后 Close 从 1→0 会反向多走一程（ROADMAP #18）。
         moveLinearApplyOffset(e, value);
         e.set('toggleState', value >= 1 ? TS_AT_TOP : TS_AT_BOTTOM);
       },
