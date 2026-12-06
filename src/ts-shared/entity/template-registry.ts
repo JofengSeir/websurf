@@ -111,7 +111,11 @@ export class TemplateRegistry {
   /** 装载期扫描（在全部实体 Spawn + Activate 之后调用，才能拿到正确的出生状态）。 */
   scan(entities: readonly Entity[]): void {
     this.reset();
-    const sites = collectForceSpawnSites(entities);
+    // 装载期一次性建名字索引：collectForceSpawnSites 对每个 ForceSpawn 输出都要解析
+    // targetname，resolveMembers 每个模板还要解析 16 个 TemplateNN。原实现每次都在全表
+    // 上线性扫 NamesMatch（大图 O(N²)）；等值名（绝大多数）查哈希桶，通配名才线性回退。
+    const names = buildNameIndex(entities);
+    const sites = collectForceSpawnSites(entities, names);
     const managed: string[] = [];
     const skippedMultiSite: string[] = [];
     const skippedKeepMembers: string[] = [];
@@ -132,7 +136,7 @@ export class TemplateRegistry {
         skippedMultiSite.push(name);
         continue;
       }
-      const members = resolveMembers(template, entities);
+      const members = resolveMembers(template, names);
       if (members.length === 0) continue;
 
       const states: MemberState[] = members.map((entity) => ({
@@ -190,7 +194,7 @@ export class TemplateRegistry {
  * !self 一类过程名不参与（模板不存在以过程名为 target 的写法）。
  * 目标为 env_entity_maker 时按其 EntityTemplate 归属到模板。
  */
-function collectForceSpawnSites(entities: readonly Entity[]): Map<string, Set<EventAction>> {
+function collectForceSpawnSites(entities: readonly Entity[], names: NameIndex): Map<string, Set<EventAction>> {
   const sites = new Map<string, Set<EventAction>>();
   for (const source of entities) {
     for (const output of source.outputs.values()) {
@@ -201,7 +205,7 @@ function collectForceSpawnSites(entities: readonly Entity[]): Map<string, Set<Ev
         if (input !== 'forcespawn' && input !== 'forcespawnatentityorigin') continue;
         const target = (action.target ?? '').trim();
         if (!target || target.startsWith('!')) continue;
-        for (const hit of entitiesNamed(entities, target)) {
+        for (const hit of entitiesNamed(names, target)) {
           if (isClassname(hit, 'point_template')) {
             addSite(sites, hit.targetname, action);
           } else if (isClassname(hit, 'env_entity_maker')) {
@@ -222,24 +226,54 @@ function addSite(sites: Map<string, Set<EventAction>>, templateName: string, act
   else sites.set(key, new Set([action]));
 }
 
-/** 按 NamesMatch 解析名字（含末尾 *）：对应 SDK 的 FindEntityByName 遍历。 */
-function entitiesNamed(entities: readonly Entity[], query: string): Entity[] {
-  const out: Entity[] = [];
+/** 名字索引：等值名 → 实体列表（实体顺序 = `entities` 数组顺序）；通配查询回退线性扫描。 */
+interface NameIndex {
+  readonly entities: readonly Entity[];
+  readonly exact: Map<string, Entity[]>;
+}
+
+/** 折 key：只把 A-Z 折成 a-z，与 `namesMatch` 的 ASCII 大小写折叠一致。 */
+function foldName(name: string): string {
+  return name.replace(/[A-Z]/g, (c) => String.fromCharCode(c.charCodeAt(0) + 32));
+}
+
+function buildNameIndex(entities: readonly Entity[]): NameIndex {
+  const exact = new Map<string, Entity[]>();
   for (const entity of entities) {
+    const targetname = entity.targetname;
+    if (!targetname) continue;
+    const key = foldName(targetname);
+    const bucket = exact.get(key);
+    if (bucket) bucket.push(entity);
+    else exact.set(key, [entity]);
+  }
+  return { entities, exact };
+}
+
+/** 按 NamesMatch 解析名字（含末尾 *）：对应 SDK 的 FindEntityByName 遍历。 */
+function entitiesNamed(names: NameIndex, query: string): Entity[] {
+  if (query.indexOf('*') < 0) {
+    const bucket = names.exact.get(foldName(query));
+    return bucket ? bucket.slice() : [];
+  }
+  // 通配名（`*` / `prefix*`）：NamesMatch 对任意位置的 `*` 都等价于「名字以 * 之前的前缀
+  // 开头（或名字恰为该前缀）」，但输出必须保持实体数组顺序 ⇒ 线性扫描（通配名极少）。
+  const out: Entity[] = [];
+  for (const entity of names.entities) {
     if (entity.targetname && namesMatch(query, entity.targetname)) out.push(entity);
   }
   return out;
 }
 
 /** 汇总 Template01..16 的成员实体（同名多实体全部登记，与 SDK 的循环查找一致）。 */
-function resolveMembers(template: Entity, entities: readonly Entity[]): Entity[] {
+function resolveMembers(template: Entity, names: NameIndex): Entity[] {
   const members: Entity[] = [];
   const seen = new Set<Entity>();
   for (let i = 1; i <= 16; i++) {
     const key = 'Template' + String(i).padStart(2, '0');
     const name = template.getString(key, '').trim();
     if (!name) continue;
-    for (const hit of entitiesNamed(entities, name)) {
+    for (const hit of entitiesNamed(names, name)) {
       if (seen.has(hit)) continue;
       seen.add(hit);
       members.push(hit);

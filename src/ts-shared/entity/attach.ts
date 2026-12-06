@@ -8,7 +8,7 @@
  */
 import { EntitySystem } from './entity-system.js';
 import { createObservingHost } from './host.js';
-import type { EntityEvent, PlayerState } from './types.js';
+import type { EntityEvent, EntityEventData, PlayerState } from './types.js';
 
 export interface AttachEntityOptions {
   /** `buildWorldBundle().entityIoJson`；缺省 / 空串 ⇒ 不装配。 */
@@ -52,15 +52,17 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     options.onEvent?.(event);
     consoleSink(event);
   };
-  const effect = (kind: string, detail: string): void => {
-    emit({ kind, detail, entityIndex: -1, classname: '', targetname: '', time: system?.time ?? 0 });
+  // `data` 是 detail 字符串的结构化镜像：热路径（brush / sprite / particle / prop / velocity）
+  // 顺带给出数值，消费方据此跳过字符串 + 正则解析；detail 仍照旧生成（debug / 插件兼容）。
+  const effect = (kind: string, detail: string, data?: EntityEventData): void => {
+    emit({ kind, detail, data, entityIndex: -1, classname: '', targetname: '', time: system?.time ?? 0 });
   };
   const host = createObservingHost(options.getPlayerState, {
     // 载荷带上 angles/velocity：增强插件（`entity:teleport` 消费方）需要朝向才能按
     // Source 语义落点；旧格式（裸 origin）不再产生，但插件仍兼容解析。
     teleport: (origin, angles, velocity) => effect('entity:teleport', JSON.stringify({ origin, angles, velocity })),
-    addVelocity: (v) => effect('entity:addVelocity', JSON.stringify(v)),
-    baseVelocity: (v) => effect('entity:baseVelocity', JSON.stringify(v)),
+    addVelocity: (v) => effect('entity:addVelocity', JSON.stringify(v), { x: v[0], y: v[1], z: v[2] }),
+    baseVelocity: (v) => effect('entity:baseVelocity', JSON.stringify(v), v ? { x: v[0], y: v[1], z: v[2] } : undefined),
     gravity: (v) => effect('entity:gravity', String(v)),
     damage: (amount, type) => effect('entity:damage', `${amount}/${type}`),
     removePlayer: () => effect('entity:removePlayer', ''),
@@ -72,16 +74,16 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     clientCommand: (c) => effect('clientcommand', c),
     playSound: (s, i) => effect('sound:play', `${i}:${s}`),
     stopSound: (s, i) => effect('sound:stop', `${i}:${s}`),
-    brushEnabled: (i, on) => effect('brush', `${i}:${on}`),
+    brushEnabled: (i, on) => effect('brush', `${i}:${on}`, { entity: i, on }),
     // 移动 brush 的绝对位移（相对 BSP 出生位置，Y-up）。载荷用逗号分隔的定点小数，
     // 与 brush 开关同一「`<实体下标>:<值>`」约定，消费方在 EntityGameplay 解析。
-    brushOffset: (i, o) => effect('brush:offset', `${i}:${o[0]},${o[1]},${o[2]}`),
+    brushOffset: (i, o) => effect('brush:offset', `${i}:${o[0]},${o[1]},${o[2]}`, { entity: i, x: o[0], y: o[1], z: o[2] }),
     // 旋转 brush 的 three 欧拉角（弧度，绕实体 origin）；与位移同一「`<下标>:<x>,<y>,<z>`」载荷。
-    brushRotation: (i, a) => effect('brush:rotation', `${i}:${a[0]},${a[1]},${a[2]}`),
+    brushRotation: (i, a) => effect('brush:rotation', `${i}:${a[0]},${a[1]},${a[2]}`, { entity: i, x: a[0], y: a[1], z: a[2] }),
     // sprite / 粒子的可见性与发射开关，沿用同一「`<实体下标>:<bool>`」载荷约定。
-    spriteVisible: (i, on) => effect('sprite', `${i}:${on}`),
-    particleActive: (i, on) => effect('particle', `${i}:${on}`),
-    propVisible: (i, on) => effect('prop', `${i}:${on}`),
+    spriteVisible: (i, on) => effect('sprite', `${i}:${on}`, { entity: i, on }),
+    particleActive: (i, on) => effect('particle', `${i}:${on}`, { entity: i, on }),
+    propVisible: (i, on) => effect('prop', `${i}:${on}`, { entity: i, on }),
     script: (code, ctx) => effect('vscript', `${ctx.kind}:${code}`),
     terminateScriptScope: (i) => effect('vscript:terminate', String(i)),
   });

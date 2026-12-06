@@ -42,6 +42,28 @@ interface PvsVec3 {
   z: number;
 }
 
+/**
+ * `getClusterNear` 的探测方向（按半径缩放前的单位向量）。顺序与历史实现逐字一致
+ * （先 6 轴、再 6 个对角），因为调用方依赖「命中即返回最近的那个非固体 cluster」。
+ */
+const NEAR_DIRECTIONS: readonly (readonly [number, number, number])[] = [
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 1, 0],
+  [0, -1, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+  [1, 1, 0],
+  [-1, 1, 0],
+  [0, 1, 1],
+  [0, 1, -1],
+  [1, 0, 1],
+  [-1, 0, -1],
+];
+
+/** `radius` 的放大序列（由近到远）；每次探测半径 = radius × scale。 */
+const NEAR_RADIUS_SCALES: readonly number[] = [1, 3, 6, 10, 16, 24, 32];
+
 // ---------------------------------------------------------------------------
 // PvsManager
 // ---------------------------------------------------------------------------
@@ -107,6 +129,8 @@ export class PvsManager {
   private rowBuiltCullAll = false;
   /** 最近一次 `update` 的入参副本（无论该次更新是否生效）。 */
   private lastCheckPos: PvsVec3 = { x: 0, y: 0, z: 0 };
+  /** `getClusterNear` 的复用探测点：每帧只调一次，复用它避免每次探测分配 12×7 个对象。 */
+  private readonly nearProbe: PvsVec3 = { x: 0, y: 0, z: 0 };
 
   /**
    * 解析 JSON 并预解码位图。
@@ -376,23 +400,16 @@ export class PvsManager {
     // 由近到远扫：半径只到 72 时，站在窗框/门套/装饰 brush 里的相机（眼睛落在固体 leaf）
     // 就找不到房间 ⇒ 调用方只能整帧关掉 PVS，于是 18k 内的其他关卡区域全画出来。
     // surf_666 的室内就是这个距离量级（实测最近的有效 cluster 在 +Z 192 HU）。
-    // 先试 6 轴，再试 8 个对角方向，取最近命中；仍找不到才放弃。
-    for (const r of [radius, radius * 3, radius * 6, radius * 10, radius * 16, radius * 24, radius * 32]) {
-      for (const [dx, dy, dz] of [
-        [r, 0, 0],
-        [-r, 0, 0],
-        [0, r, 0],
-        [0, -r, 0],
-        [0, 0, r],
-        [0, 0, -r],
-        [r, r, 0],
-        [-r, r, 0],
-        [0, r, r],
-        [0, r, -r],
-        [r, 0, r],
-        [-r, 0, -r],
-      ]) {
-        const c = this.getClusterAt({ x: pos.x + dx, y: pos.y + dy, z: pos.z + dz });
+    // 先试 6 轴，再试 6 个对角方向，取最近命中；仍找不到才放弃。
+    // 探测点复用 `nearProbe`（本方法每帧 1 次，方向表是模块常量），不再按探测分配对象。
+    const probe = this.nearProbe;
+    for (const scale of NEAR_RADIUS_SCALES) {
+      const r = radius * scale;
+      for (const dir of NEAR_DIRECTIONS) {
+        probe.x = pos.x + dir[0] * r;
+        probe.y = pos.y + dir[1] * r;
+        probe.z = pos.z + dir[2] * r;
+        const c = this.getClusterAt(probe);
         if (c >= 0) return c;
       }
     }

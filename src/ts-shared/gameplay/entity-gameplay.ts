@@ -175,16 +175,6 @@ function parseVelocityDetail(detail: string | undefined): [number, number, numbe
   }
 }
 
-/** 解析实体层 `brush` 事件载荷 `<entityIndex>:<true|false>`（true = 实心）。 */
-function parseBrushSolidDetail(detail: string | undefined): { entity: number; solid: boolean } | null {
-  if (!detail) return null;
-  const m = /^(-?\d+):(true|false)$/.exec(detail);
-  if (!m) return null;
-  const entity = Number.parseInt(m[1], 10);
-  if (!Number.isInteger(entity) || entity < 0) return null;
-  return { entity, solid: m[2] === 'true' };
-}
-
 /** 解析实体层 `sprite` / `particle` / `prop` 事件载荷 `<entityIndex>:<true|false>`。 */
 function parseToggleDetail(detail: string | undefined): { entity: number; on: boolean } | null {
   if (!detail) return null;
@@ -195,15 +185,71 @@ function parseToggleDetail(detail: string | undefined): { entity: number; on: bo
   return { entity, on: m[2] === 'true' };
 }
 
-/** 解析实体层 `brush:offset` 事件载荷 `<entityIndex>:<x>,<y>,<z>`（Y-up 绝对位移）。 */
-function parseBrushOffsetDetail(detail: string | undefined): { entity: number; offset: [number, number, number] } | null {
-  const parsed = parseBrushVec3Detail(detail);
+/**
+ * 热路径事件（brush / brush:offset / brush:rotation / sprite / particle / prop / velocity）的
+ * 「结构化数据优先」读取：生产方（`attach.ts` + `EntitySystem.emit`）在 `event.data` 里给出
+ * 已知数值，消费方据此跳过 50Hz 的字符串 + 正则 + `Number()` 解析；`data` 缺失或字段不完整
+ * （旧事件源 / 第三方宿主 / 单测手写事件）时退回原来的 `detail` 解析，行为不变。
+ */
+function toggleFromEvent(event: EntityEvent): { entity: number; on: boolean } | null {
+  const data = event.data;
+  if (data) {
+    const { entity, on } = data;
+    if (typeof entity === 'number' && Number.isInteger(entity) && entity >= 0 && typeof on === 'boolean') {
+      return { entity, on };
+    }
+  }
+  return parseToggleDetail(event.detail);
+}
+
+/** `brush:offset` / `brush:rotation` 的结构化数据优先读取（三值必须是有限数）。 */
+function vec3FromEvent(event: EntityEvent): { entity: number; values: [number, number, number] } | null {
+  const data = event.data;
+  if (data) {
+    const { entity, x, y, z } = data;
+    if (
+      typeof entity === 'number' && Number.isInteger(entity) && entity >= 0 &&
+      typeof x === 'number' && Number.isFinite(x) &&
+      typeof y === 'number' && Number.isFinite(y) &&
+      typeof z === 'number' && Number.isFinite(z)
+    ) {
+      return { entity, values: [x, y, z] };
+    }
+  }
+  return parseBrushVec3Detail(event.detail);
+}
+
+/** `entity:addVelocity` / `entity:baseVelocity` 的结构化数据优先读取。 */
+function velocityFromEvent(event: EntityEvent): [number, number, number] | null {
+  const data = event.data;
+  if (data) {
+    const { x, y, z } = data;
+    if (
+      typeof x === 'number' && Number.isFinite(x) &&
+      typeof y === 'number' && Number.isFinite(y) &&
+      typeof z === 'number' && Number.isFinite(z)
+    ) {
+      return [x, y, z];
+    }
+  }
+  return parseVelocityDetail(event.detail);
+}
+
+/** `brush` 开关（实心 = data.on）。 */
+function solidFromEvent(event: EntityEvent): { entity: number; solid: boolean } | null {
+  const toggle = toggleFromEvent(event);
+  return toggle ? { entity: toggle.entity, solid: toggle.on } : null;
+}
+
+/** `brush:offset` 的结构化数据优先读取。 */
+function offsetFromEvent(event: EntityEvent): { entity: number; offset: [number, number, number] } | null {
+  const parsed = vec3FromEvent(event);
   return parsed ? { entity: parsed.entity, offset: parsed.values } : null;
 }
 
-/** 解析实体层 `brush:rotation` 事件载荷 `<entityIndex>:<x>,<y>,<z>`（three 欧拉角，弧度）。 */
-function parseBrushRotationDetail(detail: string | undefined): { entity: number; angles: [number, number, number] } | null {
-  const parsed = parseBrushVec3Detail(detail);
+/** `brush:rotation` 的结构化数据优先读取。 */
+function rotationFromEvent(event: EntityEvent): { entity: number; angles: [number, number, number] } | null {
+  const parsed = vec3FromEvent(event);
   return parsed ? { entity: parsed.entity, angles: parsed.values } : null;
 }
 
@@ -688,10 +734,10 @@ export class EntityGameplay {
     //   保留处理只为兼容 `trigger_gravity` 的 `setPlayerBaseVelocity(null)` 清理；
     //   `set` 分支不再被常规实体路径触发。
     if (event.kind === 'entity:addVelocity') {
-      const v = parseVelocityDetail(event.detail);
+      const v = velocityFromEvent(event);
       if (v) this.applyPlayerVelocity(v, 'add');
     } else if (event.kind === 'entity:baseVelocity') {
-      const v = parseVelocityDetail(event.detail);
+      const v = velocityFromEvent(event);
       if (v) this.applyPlayerVelocity(v, 'set');
     } else if (event.kind === 'servercommand') {
       // 地图脚本的 `servercommand`（logic_auto OnMapSpawn 等）：目前只认速度上限
@@ -711,7 +757,7 @@ export class EntityGameplay {
       // 实体层 brush 开关（`func_wall_toggle` Toggle、`func_door` 开门/关门）：
       // 落到物理线对应实体 brush 的碰撞开关；物理实例未就绪时先记镜像，建立后重放。
       // 渲染几何不在这一步处理（可见性/动画由宿主另接，见 `onBrushSolidChange`）。
-      const brush = parseBrushSolidDetail(event.detail);
+      const brush = solidFromEvent(event);
       if (brush) {
         this.brushSolid.set(brush.entity, brush.solid);
         this.options.getPhys()?.set_brush_solid?.(brush.entity, brush.solid);
@@ -722,7 +768,7 @@ export class EntityGameplay {
       // 物理线缺失时只记镜像，`update()` 建立物理实例后重放。
       // 同时把位移传播给 `parentname` 后代（矿车/车轮/灯光等挂在移动平台下的道具，
       // 见 `childrenByParent`）：渲染侧合并几何里这些后代是独立区间，必须一起平移才跟得上。
-      const moved = parseBrushOffsetDetail(event.detail);
+      const moved = offsetFromEvent(event);
       if (moved) {
         this.applyBrushOffset(moved.entity, moved.offset);
         this.propagateBrushOffsetToDescendants(moved.entity, moved.offset);
@@ -730,19 +776,19 @@ export class EntityGameplay {
     } else if (event.kind === 'brush:rotation') {
       // 旋转 brush（`func_rotating` / 旋转门）：只写渲染组，物理碰撞保持出生姿态
       // （World::trace 的凸体旋转是 T-N5 的 OUT，见任务书）。
-      const rotated = parseBrushRotationDetail(event.detail);
+      const rotated = rotationFromEvent(event);
       if (rotated) this.applyBrushRotation(rotated.entity, rotated.angles);
     } else if (event.kind === 'sprite') {
       // `env_sprite` 的 ShowSprite / HideSprite / ToggleSprite（Sprite.cpp:590-602）。
-      const v = parseToggleDetail(event.detail);
+      const v = toggleFromEvent(event);
       if (v) this.options.onSpriteVisibleChange?.(v.entity, v.on);
     } else if (event.kind === 'particle') {
       // `info_particle_system` 的 Start / Stop（particle_system.cpp:117-118）。
-      const v = parseToggleDetail(event.detail);
+      const v = toggleFromEvent(event);
       if (v) this.options.onParticleActiveChange?.(v.entity, v.on);
     } else if (event.kind === 'prop') {
       // `prop_dynamic` 的 TurnOn / TurnOff；与 brush 分开，避免误关碰撞。
-      const v = parseToggleDetail(event.detail);
+      const v = toggleFromEvent(event);
       if (v) this.options.onPropVisibleChange?.(v.entity, v.on);
     }
     this.options.onEntityEvent?.(event);

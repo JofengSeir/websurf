@@ -153,6 +153,27 @@ export interface EntityIoPayload {
   volumes: EntityVolume[];
 }
 
+/**
+ * `EntityEvent.detail` 的结构化镜像（可选）。
+ *
+ * 热路径事件（brush / brush:offset / brush:rotation / sprite / particle / prop）每个
+ * 服务器帧都会产生；消费方 `EntityGameplay.onEntityEvent` 若只能靠 `detail` 字符串 + 正则
+ * 解析，等于 50Hz 做正则 + `split` + 多次 `Number()`。这里让生产方在已知数值的场合顺带
+ * 给出结构化字段，消费方优先读它、读不到再退回旧的 `detail` 解析。
+ *
+ * **detail 字符串必须照旧生成**：debug HUD / 增强插件 / 日志仍按旧格式消费。
+ */
+export interface EntityEventData {
+  /** 实体下标（`entityIndex` 数组下标语义）。 */
+  entity?: number;
+  /** 开关类事件的目标状态。 */
+  on?: boolean;
+  /** 向量类事件（位移 / 旋转 / 速度）的三个分量。 */
+  x?: number;
+  y?: number;
+  z?: number;
+}
+
 /** 一个实体被宿主观测到的事件，用于 debug HUD / 回放 / 计时状态机。 */
 export interface EntityEvent {
   kind: string;
@@ -162,4 +183,6 @@ export interface EntityEvent {
   activatorName?: string;
   detail?: string;
   time: number;
+  /** `detail` 的结构化镜像：消费方优先用它，避免解析字符串。 */
+  data?: EntityEventData;
 }

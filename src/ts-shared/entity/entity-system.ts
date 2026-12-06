@@ -23,6 +23,7 @@ import { Variant } from './variant.js';
 import type {
   EntityBrushVolume,
   EntityEvent,
+  EntityEventData,
   EntityHost,
   EntityIoPayload,
   EntityVolume,
@@ -34,6 +35,19 @@ import { globalStates, mapLoad, type MapLoadType } from './classes/logic.js';
 import { ENV_ENTITY_MAKER_AUTOSPAWN, registryFor, type TemplateSummary } from './template-registry.js';
 
 const TOUCH_EPS = 1e-4;
+
+/**
+ * touch broadphase 的均匀网格 cell 边长（HU）。
+ *
+ * 原实现每个服务器帧对全部 touchCandidates 逐个跑 `brushIntersectsAabb`（AABB + 凸包逐面）。
+ * 这里把每个候选所有 brush 的 AABB 并集落进静态均匀网格，每帧只查玩家 AABB 覆盖到的
+ * 少量 cell，再对命中集合按链表顺序做精确测试。128 HU 约为玩家碰撞盒半宽的 8 倍，
+ * 对 surf 图里大体积 trigger 与密集的门 / 按钮都有明显的候选裁剪。
+ */
+const TOUCH_GRID_CELL = 128;
+
+/** 单个实体横跨 cell 数超过该值（超大 trigger）时不入网格，每帧直接视为可能接触。 */
+const TOUCH_GRID_MAX_CELLS_PER_ENTITY = 4096;
 
 /**
  * 归一化射线与 AABB 的最近正向交点距离（slab 法）；未命中或超出 `maxDist` 返回 null。
@@ -163,6 +177,19 @@ export class EntitySystem implements EntityRuntime {
   private readonly _touchMins: Vec3 = [0, 0, 0];
   private readonly _touchMaxs: Vec3 = [0, 0, 0];
   private touchStamp = 0;
+  // ── touch broadphase（静态均匀网格；候选顺序 = touchCandidates 下标 = 事件顺序） ──
+  /** cell key → touchCandidates 下标列表。 */
+  private touchGrid: Map<number, number[]> | null = null;
+  private touchGridMinX = 0;
+  private touchGridMinY = 0;
+  private touchGridMinZ = 0;
+  private touchGridNx = 0;
+  private touchGridNy = 0;
+  private touchGridNz = 0;
+  /** 本帧「可能接触」的候选标记（值 = touchStamp），避免每帧清零。 */
+  private touchMarks: Uint32Array | null = null;
+  /** 横跨 cell 过多而退出网格的候选下标。 */
+  private touchUnindexed: number[] = [];
   private dynamicOutputCount = 0;
   private readonly boundResolveByName = (name: string): Entity | null => this.entList.findFirstByName(name);
   private statsStructDirty = true;
@@ -207,6 +234,8 @@ export class EntitySystem implements EntityRuntime {
   emit(event: {
     kind: string;
     detail?: string;
+    /** `detail` 的结构化镜像（热路径消费方优先读它，避免 50Hz 字符串解析）。 */
+    data?: EntityEventData;
     activatorName?: string;
     entityIndex?: number;
     classname?: string;
@@ -220,6 +249,7 @@ export class EntitySystem implements EntityRuntime {
       activatorName: event.activatorName,
       detail: event.detail,
       time: g_Runtime.time,
+      data: event.data,
     };
     this.events.push(full);
     // 摊还截断：原实现每条超限都 `splice(0, 1)`，在地图连锁输出 / 长会话高频 emit 下
@@ -297,6 +327,7 @@ export class EntitySystem implements EntityRuntime {
     this.touchCandidates = all.filter((e) => e.volumes.length > 0 && hasTouchBehaviour(e));
     this.useCandidates = all.filter((e) => hasUseBehaviour(e));
     this.touchStamp = 0;
+    this.buildTouchIndex();
     this.statsStructDirty = true;
   }
 
@@ -318,6 +349,9 @@ export class EntitySystem implements EntityRuntime {
     this.touchCandidates = [];
     this.useCandidates = [];
     this.touchStamp = 0;
+    this.touchGrid = null;
+    this.touchMarks = null;
+    this.touchUnindexed = [];
     this.events.length = 0;
     this.dynamicOutputCount = 0;
     this.statsStructDirty = true;
@@ -369,6 +403,9 @@ export class EntitySystem implements EntityRuntime {
         }
       }
     }
+    // targetname 在这里被写回 ''：实体名字索引（entity-list.ts）要同步摘掉旧名字，
+    // 否则下一张图 `findFirstByName` 还能命中这个跨图残留的玩家伪实体。
+    this.entList.refresh(player);
   }
 
   /** 释放全局量（测试 / 热重载）。 */
@@ -420,30 +457,183 @@ export class EntitySystem implements EntityRuntime {
     return this.eventQueue.serviceEvents(g_Runtime.time, this.options.maxEventsPerService ?? DEFAULT_MAX_EVENTS_PER_SERVICE);
   }
 
+  /**
+   * 重建 touch broadphase 网格：把每个候选所有 brush 的 AABB 并集（外扩 `TOUCH_EPS`，
+   * 与 `aabbOverlap` 容差对齐）落进静态均匀网格。记录的是 touchCandidates 下标，
+   * 因此只改变「哪些候选值得做精确测试」，不改变处理顺序 / 事件顺序。
+   *
+   * 在 `load()` 与删除列表清理后重建；候选只有百级、建网成本一次性。
+   */
+  private buildTouchIndex(): void {
+    this.touchGrid = null;
+    this.touchMarks = null;
+    this.touchUnindexed = [];
+    const candidates = this.touchCandidates;
+    const count = candidates.length;
+    if (count === 0) return;
+    const boxes = new Float64Array(count * 6);
+    let minX = Infinity;
+    let minY = Infinity;
+    let minZ = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let maxZ = -Infinity;
+    let indexed = 0;
+    for (let order = 0; order < count; order++) {
+      const volumes = candidates[order].volumes;
+      if (volumes.length === 0) continue;
+      let bx0 = Infinity;
+      let by0 = Infinity;
+      let bz0 = Infinity;
+      let bx1 = -Infinity;
+      let by1 = -Infinity;
+      let bz1 = -Infinity;
+      for (const brush of volumes) {
+        if (brush.mins[0] < bx0) bx0 = brush.mins[0];
+        if (brush.mins[1] < by0) by0 = brush.mins[1];
+        if (brush.mins[2] < bz0) bz0 = brush.mins[2];
+        if (brush.maxs[0] > bx1) bx1 = brush.maxs[0];
+        if (brush.maxs[1] > by1) by1 = brush.maxs[1];
+        if (brush.maxs[2] > bz1) bz1 = brush.maxs[2];
+      }
+      if (!(bx0 <= bx1)) continue;
+      const base = order * 6;
+      // AABB 外扩 TOUCH_EPS：aabbOverlap 允许 1e-4 的贴边穿透，索引盒必须覆盖这一点。
+      boxes[base] = bx0 - TOUCH_EPS;
+      boxes[base + 1] = by0 - TOUCH_EPS;
+      boxes[base + 2] = bz0 - TOUCH_EPS;
+      boxes[base + 3] = bx1 + TOUCH_EPS;
+      boxes[base + 4] = by1 + TOUCH_EPS;
+      boxes[base + 5] = bz1 + TOUCH_EPS;
+      if (boxes[base] < minX) minX = boxes[base];
+      if (boxes[base + 1] < minY) minY = boxes[base + 1];
+      if (boxes[base + 2] < minZ) minZ = boxes[base + 2];
+      if (boxes[base + 3] > maxX) maxX = boxes[base + 3];
+      if (boxes[base + 4] > maxY) maxY = boxes[base + 4];
+      if (boxes[base + 5] > maxZ) maxZ = boxes[base + 5];
+      indexed++;
+    }
+    if (indexed === 0) return;
+    const cell = TOUCH_GRID_CELL;
+    const nx = Math.floor((maxX - minX) / cell) + 1;
+    const ny = Math.floor((maxY - minY) / cell) + 1;
+    const nz = Math.floor((maxZ - minZ) / cell) + 1;
+    this.touchGridMinX = minX;
+    this.touchGridMinY = minY;
+    this.touchGridMinZ = minZ;
+    this.touchGridNx = nx;
+    this.touchGridNy = ny;
+    this.touchGridNz = nz;
+    const grid = new Map<number, number[]>();
+    for (let order = 0; order < count; order++) {
+      if (candidates[order].volumes.length === 0) continue;
+      const base = order * 6;
+      if (boxes[base] === Infinity) continue;
+      const cx0 = Math.floor((boxes[base] - minX) / cell);
+      const cy0 = Math.floor((boxes[base + 1] - minY) / cell);
+      const cz0 = Math.floor((boxes[base + 2] - minZ) / cell);
+      const cx1 = Math.floor((boxes[base + 3] - minX) / cell);
+      const cy1 = Math.floor((boxes[base + 4] - minY) / cell);
+      const cz1 = Math.floor((boxes[base + 5] - minZ) / cell);
+      const cellCount = (cx1 - cx0 + 1) * (cy1 - cy0 + 1) * (cz1 - cz0 + 1);
+      if (cellCount > TOUCH_GRID_MAX_CELLS_PER_ENTITY) {
+        this.touchUnindexed.push(order);
+        continue;
+      }
+      for (let cx = cx0; cx <= cx1; cx++) {
+        for (let cy = cy0; cy <= cy1; cy++) {
+          for (let cz = cz0; cz <= cz1; cz++) {
+            const key = (cx * ny + cy) * nz + cz;
+            let bucket = grid.get(key);
+            if (!bucket) {
+              bucket = [];
+              grid.set(key, bucket);
+            }
+            bucket.push(order);
+          }
+        }
+      }
+    }
+    this.touchGrid = grid;
+    this.touchMarks = new Uint32Array(count);
+  }
+
+  /** 把本帧玩家 AABB 覆盖到的候选（保守超集）打上 touchStamp 标记。 */
+  private markTouchCandidates(mins: Vec3, maxs: Vec3): void {
+    const marks = this.touchMarks;
+    if (!marks) return;
+    const stamp = this.touchStamp;
+    for (const order of this.touchUnindexed) marks[order] = stamp;
+    const grid = this.touchGrid;
+    if (!grid) return;
+    const cell = TOUCH_GRID_CELL;
+    const nx = this.touchGridNx;
+    const ny = this.touchGridNy;
+    const nz = this.touchGridNz;
+    let x0 = Math.floor((mins[0] - this.touchGridMinX) / cell);
+    let y0 = Math.floor((mins[1] - this.touchGridMinY) / cell);
+    let z0 = Math.floor((mins[2] - this.touchGridMinZ) / cell);
+    let x1 = Math.floor((maxs[0] - this.touchGridMinX) / cell);
+    let y1 = Math.floor((maxs[1] - this.touchGridMinY) / cell);
+    let z1 = Math.floor((maxs[2] - this.touchGridMinZ) / cell);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (z0 < 0) z0 = 0;
+    if (x1 > nx - 1) x1 = nx - 1;
+    if (y1 > ny - 1) y1 = ny - 1;
+    if (z1 > nz - 1) z1 = nz - 1;
+    if (x0 > x1 || y0 > y1 || z0 > z1) return;
+    for (let cx = x0; cx <= x1; cx++) {
+      for (let cy = y0; cy <= y1; cy++) {
+        for (let cz = z0; cz <= z1; cz++) {
+          const bucket = grid.get((cx * ny + cy) * nz + cz);
+          if (!bucket) continue;
+          for (const order of bucket) marks[order] = stamp;
+        }
+      }
+    }
+  }
+
   private cleanupDeleteList(): void {
     if (this.deletion.size === 0) return;
-    for (const entity of this.deletion) {
-      // 删除前补发 EndTouch（SDK 在 UTIL_Remove 的 touchlink 清理里做）。
+    const doomed = this.deletion;
+    // 删除前补发 EndTouch（SDK 在 UTIL_Remove 的 touchlink 清理里做）。
+    for (const entity of doomed) {
       for (const other of [...entity.touchLinks.keys()]) {
         invokeEndTouch(entity, other);
         entity.touchLinks.delete(other);
       }
-      for (const alive of this.entList.entities) alive.touchLinks.delete(entity);
+    }
+    // 单次遍历摘 link：原实现每个被删实体都把 `entList.entities` 全扫一遍（O(N×D)）。
+    for (const alive of this.entList.entities) {
+      if (alive.touchLinks.size === 0) continue;
+      for (const entity of doomed) alive.touchLinks.delete(entity);
+    }
+    for (const entity of doomed) {
       this.activeThinkers.delete(entity);
       this.entityByIndex.delete(entity.index);
-      this.entList.remove(entity);
-      this.touchCandidates = this.touchCandidates.filter((e) => e !== entity);
-      if (this.useCandidates.length > 0) {
-        this.useCandidates = this.useCandidates.filter((e) => e !== entity);
-      }
+    }
+    // 批量删链表：一次重建代替 D 次 `splice` 搬移；名字索引同步摘除。
+    this.entList.removeMany(doomed);
+    if (this.touchCandidates.length > 0) {
+      this.touchCandidates = this.touchCandidates.filter((e) => !doomed.has(e));
+    }
+    if (this.useCandidates.length > 0) {
+      this.useCandidates = this.useCandidates.filter((e) => !doomed.has(e));
     }
     this.deletion.clear();
     this.statsStructDirty = true;
+    // 候选集变了：网格里的下标失效，重建（含 marks 数组）。
+    this.buildTouchIndex();
   }
 
   /**
    * `PhysicsTouchTriggers` 的宿主等价物：用 touchStamp 帧心跳维护 touchlink。
    * 新接触 ⇒ StartTouch + Touch；持续接触 ⇒ Touch；失去接触 ⇒ EndTouch。
+   *
+   * 几何判定分两级：先用 broadphase 网格求出「本帧玩家 AABB 可能压到」的候选集合，
+   * 只有集合内或仍持有旧 link 的候选才逐个 brush 做 `brushIntersectsAabb`（凸包逐面）。
+   * 判定条件与事件顺序与原实现逐字一致（按 touchCandidates 链表顺序处理）。
    */
   private serviceTouch(): void {
     const state = this.host.getPlayerState();
@@ -459,10 +649,17 @@ export class EntitySystem implements EntityRuntime {
     maxs[1] = state.origin[1] + state.hullMaxs[1];
     maxs[2] = state.origin[2] + state.hullMaxs[2];
     this.touchStamp++;
+    this.markTouchCandidates(mins, maxs);
+    const marks = this.touchMarks;
+    const stamp = this.touchStamp;
 
-    for (const entity of this.touchCandidates) {
+    for (let order = 0; order < this.touchCandidates.length; order++) {
+      const entity = this.touchCandidates[order];
       if (entity.markedForDeletion) continue;
       const link = entity.touchLinks.get(this.playerEntity);
+      // broadphase 早退：AABB 网格没扫到、也没有遗留 link ⇒ 不可能接触（link 存在时必须
+      // 走完整判定，才能按下面的规则补 EndTouch）。
+      if (marks !== null && marks[order] !== stamp && !link) continue;
       // FSOLID_TRIGGER 被摘掉（StartDisabled / Toggle / Impact 关闭）⇒ 不参与几何扫描，
       // 但已建立的 link 必须补 EndTouch，与 SDK 的 PhysicsTouchTriggers 一致。
       const solid = entity.triggerSolidFlag && !entity.disabled;
