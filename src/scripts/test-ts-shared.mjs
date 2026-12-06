@@ -6223,3 +6223,753 @@ test('prop: SimClock 欠账守恒与单调步数不变量', () => {
     assert.equal(clock.stats.steps, stepped);
   }
 });
+
+// ── Wave 1 确定性修复属性测试（Card W1-5）──────────────────────────────────────
+// 目的：给 Wave 1 四张修复卡补确定性 PRNG 驱动的属性测试，锁住「非有限值 / 缓存键 /
+// 差角 / 重触发延迟」这类边界不变量。全部只用 node:test + 纯函数或最小宿主（鸭子类型），
+// 不依赖浏览器、wasm 与 DOM。
+const { EventQueue } = await loadTsBundle('src/ts-shared/entity/event-queue.ts', 'entity-event-queue-prop');
+const { ChatOverlay } = await loadTs('src/ts-shared/dom/chat-overlay.ts', 'chat-overlay-prop');
+const { ReplayPlayer } = await loadTsBundle('apps/viewer/src/replay/player.ts', 'replay-player-prop');
+
+/** 确定性 PRNG 均匀取数。 */
+function w15Range(rng, lo, hi) {
+  return lo + (hi - lo) * rng();
+}
+
+/** 加载一个 EntitySystem：VMF 块文本 + 实体体积，可选在 load 前给 host 打补丁。 */
+function w15LoadSystem(blocks, volumes, setupHost) {
+  const rec = createRecordingHost();
+  if (setupHost) setupHost(rec.host, rec);
+  const sys = new EntitySystem({ host: rec.host });
+  sys.load({ entities_text: blocks.map(s6Block).join('\n'), volumes: volumes || [] });
+  return { sys, host: rec.host, player: rec.player, calls: rec.calls };
+}
+
+/** 供触发的体积形状（EntityVolume 的最小 JSON 镜像）。 */
+function w15BoxVolume(index, half) {
+  return [{
+    index,
+    model: '*1',
+    origin: [0, 0, 0],
+    brushes: [{ mins: [-half, -half, -half], maxs: [half, half, half], planes: [] }],
+  }];
+}
+
+test('prop: EventQueue 非有限 delay 归一，熔断只丢已到期事件、未来事件保留', () => {
+  const rng = makePrng(0x51a7e001);
+
+  // 熔断回归点（W1-1）：3 个已到期 + 2 个未来，maxEvents=1 时只能丢已到期的那 2 个。
+  {
+    const q = new EventQueue();
+    const target = { fired: [], acceptInput(input) { this.fired.push(input); } };
+    q.addEventForEntityVoid(target, 'due1', 0, null, null);
+    q.addEventForEntityVoid(target, 'due2', -1, null, null);
+    q.addEventForEntityVoid(target, 'due3', 0, null, null);
+    q.addEventForEntityVoid(target, 'future1', 5, null, null);
+    q.addEventForEntityVoid(target, 'future2', 6, null, null);
+    assert.equal(q.serviceEvents(0, 1), 1);
+    assert.equal(q.pendingCount, 2, '熔断只能丢已到期事件（旧实现 length=0 会把未来事件一起清掉）');
+    assert.deepEqual(q.snapshot().map((ev) => ev.fireTime), [5, 6]);
+    assert.equal(q.serviceEvents(Number.NaN, 10), 0, 'NaN now 归一为引擎时间 0，未来事件仍不派发');
+    assert.equal(q.pendingCount, 2);
+    assert.equal(q.serviceEvents(Number.POSITIVE_INFINITY, 10), 0, 'Inf 同样被 Number.isFinite 归一为引擎时间 0，未来事件不派发');
+    assert.equal(q.pendingCount, 2);
+    assert.equal(q.serviceEvents(1e6, 10), 2, '有限的超大 now 才派发全部到期事件');
+    assert.equal(q.pendingCount, 0);
+  }
+
+  // 随机属性：非有限 delay 归一为 0（立即到期），插入稳定 FIFO，派发顺序 = fireTime 升序。
+  for (let iter = 0; iter < 12; iter += 1) {
+    const q = new EventQueue();
+    const target = { fired: [], acceptInput(input) { this.fired.push(input); } };
+    const total = 1 + Math.floor(rng() * 9);
+    const labels = [];
+    const fireTimes = [];
+    for (let i = 0; i < total; i += 1) {
+      const r = rng();
+      let delay;
+      if (r < 0.2) delay = Number.NaN;
+      else if (r < 0.3) delay = Number.POSITIVE_INFINITY;
+      else if (r < 0.4) delay = Number.NEGATIVE_INFINITY;
+      else if (r < 0.55) delay = 0;
+      else delay = w15Range(rng, -2, 20);
+      const label = 'e' + i;
+      labels.push(label);
+      fireTimes.push(Number.isFinite(delay) ? delay : 0);
+      q.addEventForEntityVoid(target, label, delay, null, null);
+    }
+    const entries = labels.map((label, i) => ({ label, t: fireTimes[i], i }));
+    entries.sort((a, b) => (a.t - b.t) || (a.i - b.i));
+    assert.deepEqual(
+      q.snapshot().map((ev) => ev.targetInput),
+      entries.map((entry) => entry.label),
+      'fireTime 排序稳定且非有限 delay 归一为 0',
+    );
+    for (const ev of q.snapshot()) assert.ok(Number.isFinite(ev.fireTime));
+
+    const now = w15Range(rng, -1, 15);
+    const maxEvents = 1 + Math.floor(rng() * total);
+    const dueCount = entries.filter((entry) => entry.t <= now).length;
+    const expectCount = Math.min(maxEvents, dueCount);
+    assert.equal(q.serviceEvents(now, maxEvents), expectCount);
+    assert.deepEqual(target.fired, entries.slice(0, expectCount).map((entry) => entry.label));
+    assert.equal(q.pendingCount, total - dueCount, '派发/熔断后剩余数 = 未到期事件数');
+    for (const ev of q.snapshot()) {
+      assert.ok(Number.isFinite(ev.fireTime) && ev.fireTime > now, '队列里只允许有限且未到期的事件');
+    }
+    assert.equal(q.serviceEvents(now + 1000, total + 1), total - dueCount, '熔断只丢已到期事件，未来事件必须全部派发');
+    const expectedFired = entries.slice(0, expectCount).map((entry) => entry.label)
+      .concat(entries.slice(dueCount).map((entry) => entry.label));
+    assert.deepEqual(target.fired, expectedFired, '派发顺序 = fireTime 升序；熔断只丢 maxEvents 之外的已到期事件');
+    assert.equal(q.pendingCount, 0);
+  }
+});
+
+test('prop: trigger_push 接触回合登记 touchingEntities 并 fire OnStartTouch', () => {
+  const baseVolume = w15BoxVolume(0, 40);
+  const triggerFlat = (extra) => [
+    'classname', 'trigger_push',
+    'targetname', 'push1',
+    'pushdir', '0 0 0',
+    'speed', '100',
+    'OnStartTouch#1', 'dst,Kill,,5,-1',
+  ].concat(extra || []);
+
+  // 非 PUSH_ONCE：进入当帧登记 + fire OnStartTouch（W1-1 回归点），持续接触不重复施力；
+  // 离开走 EndTouch 清空登记，重进再给一次。
+  {
+    const { sys, player: hostPlayer } = w15LoadSystem(
+      [triggerFlat(), ['classname', 'info_target', 'targetname', 'dst']],
+      baseVolume,
+    );
+    try {
+      const trigger = sys.getEntity(0);
+      const player = sys.getPlayer();
+      assert.equal(trigger.classname, 'trigger_push');
+      assert.equal(trigger.touchingEntities.length, 0);
+      sys.frame(0.01);
+      assert.equal(trigger.touchingEntities.length, 1, 'startTouch 必须调用基类登记 touchingEntities（ROADMAP #17）');
+      assert.equal(trigger.touchingEntities[0], player);
+      assert.deepEqual(hostPlayer.velocity, [0, 0, 100], 'pushdir 0 0 0 -> pushDirToYup -> +Z * speed');
+      assert.equal(trigger.getBool('__pushApplied'), true);
+      assert.equal(sys.eventQueue.pendingCount, 1, 'OnStartTouch 延迟 5s 入队（旧实现 startTouch 根本没有 fire）');
+      assert.equal(sys.eventQueue.snapshot()[0].targetName, 'dst');
+
+      sys.frame(0.01);
+      assert.deepEqual(hostPlayer.velocity, [0, 0, 100], '同一次接触只施加一次冲量');
+      assert.equal(sys.eventQueue.pendingCount, 1);
+
+      hostPlayer.origin = [1000, 0, 0];
+      sys.frame(0.01);
+      assert.equal(trigger.touchingEntities.length, 0, '离开触发区必须走 EndTouch 清空登记（旧实现永远为空）');
+      assert.deepEqual(hostPlayer.velocity, [0, 0, 100]);
+
+      hostPlayer.origin = [0, 0, 0];
+      sys.frame(0.01);
+      assert.deepEqual(hostPlayer.velocity, [0, 0, 200], '再次进入必须重新施加一次冲量');
+      assert.equal(sys.eventQueue.pendingCount, 2);
+    } finally {
+      sys.dispose();
+    }
+  }
+
+  // PUSH_ONCE：施力后立即断 touch，避免每帧重复叠加。spawnflags = ALLOW_CLIENTS(1) | PUSH_ONCE(128)。
+  {
+    const { sys, player: hostPlayer } = w15LoadSystem(
+      [triggerFlat(['spawnflags', '129']), ['classname', 'info_target', 'targetname', 'dst']],
+      baseVolume,
+    );
+    try {
+      const trigger = sys.getEntity(0);
+      sys.frame(0.01);
+      assert.deepEqual(hostPlayer.velocity, [0, 0, 100]);
+      assert.equal(trigger.getBool('touchDisabled'), true, 'PUSH_ONCE 施力后必须断 touch');
+      assert.equal(trigger.touchingEntities.length, 1);
+    } finally {
+      sys.dispose();
+    }
+  }
+
+  // 属性：pushdir 经 pushDirToYup（Y-up，pitch/yaw 度）后的冲量与速度成正比。
+  const rng = makePrng(0x9e3779b9);
+  const pushDirToYup = (flat) => {
+    const angles = flat.split(' ').map(Number);
+    const pitch = angles[0] * Math.PI / 180;
+    const yaw = angles[1] * Math.PI / 180;
+    const cp = Math.cos(pitch);
+    return [cp * Math.sin(yaw), -Math.sin(pitch), cp * Math.cos(yaw)];
+  };
+  const dirs = ['0 0 0', '-90 0 0', '0 90 0', '45 30 0'];
+  for (let iter = 0; iter < 4; iter += 1) {
+    const dir = dirs[Math.floor(rng() * dirs.length)];
+    const speed = Math.round(w15Range(rng, 50, 400));
+    const { sys, player: hostPlayer } = w15LoadSystem(
+      [[
+        'classname', 'trigger_push',
+        'targetname', 'push1',
+        'pushdir', dir,
+        'speed', String(speed),
+      ], ['classname', 'info_target', 'targetname', 'dst']],
+      baseVolume,
+    );
+    try {
+      sys.frame(0.01);
+      const expected = pushDirToYup(dir).map((component) => component * speed);
+      for (let k = 0; k < 3; k += 1) {
+        assert.ok(Math.abs(hostPlayer.velocity[k] - expected[k]) < 1e-6, 'dir=' + dir + ' speed=' + speed);
+      }
+    } finally {
+      sys.dispose();
+    }
+  }
+});
+
+test('prop: func_movelinear SetPosition 不再覆写 startposition（ROADMAP #18）', () => {
+  const approxOffset = (actual, expected, message) => {
+    assert.equal(actual.length, expected.length, message + ' 维度');
+    for (let k = 0; k < expected.length; k += 1) {
+      assert.ok(Math.abs(actual[k] - expected[k]) < 1e-9, message + ' [' + k + '] actual=' + actual[k] + ' expected=' + expected[k]);
+    }
+  };
+  const makeLinear = (movedir, distance, startPosition) => {
+    const offsets = [];
+    const rec = createRecordingHost();
+    rec.host.setBrushOffset = (index, offset) => offsets.push([index, Array.from(offset)]);
+    const sys = new EntitySystem({ host: rec.host });
+    sys.load({
+      entities_text: s6Block([
+        'classname', 'func_movelinear',
+        'targetname', 'ml',
+        'movedir', movedir,
+        'movedistance', String(distance),
+        'speed', '100',
+        'StartPosition', String(startPosition),
+      ]),
+      volumes: w15BoxVolume(0, 10),
+    });
+    return { sys, offsets };
+  };
+
+  // 回归点：spawn 后 SetPosition 只按 (progress - startposition) 施加偏移，绝不回写 startposition。
+  {
+    const { sys, offsets } = makeLinear('0 0 0', 100, 0.25);
+    try {
+      const ml = sys.getEntity(0);
+      assert.equal(offsets.length, 1, 'spawn 只施加一次偏移');
+      assert.equal(offsets[0][0], 0);
+      approxOffset(offsets[0][1], [0, 0, 0], 'spawn: distance*(start-start)=0');
+      assert.equal(ml.getNumber('startposition'), 0.25);
+
+      sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(0.75));
+      assert.equal(offsets[offsets.length - 1][0], 0);
+      approxOffset(offsets[offsets.length - 1][1], [0, 0, 50], 'movedir 0 0 0 -> +Z，offset=100*(0.75-0.25)');
+      assert.equal(ml.getNumber('startposition'), 0.25, 'SetPosition 不得覆写 startposition（旧实现写成 0.75）');
+      assert.equal(ml.getNumber('moveLinearProgress'), 0.75);
+      assert.equal(ml.getNumber('toggleState'), 0);
+
+      sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(1));
+      assert.equal(offsets[offsets.length - 1][0], 0);
+      approxOffset(offsets[offsets.length - 1][1], [0, 0, 75], 'SetPosition(1) 满行程');
+      assert.equal(ml.getNumber('toggleState'), 2, 'value>=1 -> TS_AT_TOP=2');
+
+      sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(-5));
+      assert.equal(offsets[offsets.length - 1][0], 0);
+      approxOffset(offsets[offsets.length - 1][1], [0, 0, -25], 'SetPosition 必须 clamp 到 [0,1]');
+      assert.equal(ml.getNumber('toggleState'), 0);
+      assert.equal(ml.getNumber('startposition'), 0.25, '越界输入也不得改写 startposition');
+
+      sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(2));
+      assert.equal(offsets[offsets.length - 1][0], 0);
+      approxOffset(offsets[offsets.length - 1][1], [0, 0, 75], 'SetPosition(1) 满行程');
+    } finally {
+      sys.dispose();
+    }
+  }
+
+  // 属性：随机 StartPosition / SetPosition 序列，偏移恒为 distance*(clamp(v)-start)，startposition 不变。
+  const rng = makePrng(0x18f17e);
+  for (let iter = 0; iter < 4; iter += 1) {
+    const distance = Math.round(w15Range(rng, 10, 300));
+    const startPosition = Math.round(rng() * 100) / 100;
+    const { sys, offsets } = makeLinear('0 0 0', distance, startPosition);
+    try {
+      const ml = sys.getEntity(0);
+      for (let k = 0; k < 5; k += 1) {
+        const value = w15Range(rng, -0.5, 1.5);
+        sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(value));
+        const clamped = Math.max(0, Math.min(1, value));
+        const expectedOffset = distance * (clamped - startPosition);
+        assert.ok(Math.abs(offsets[offsets.length - 1][1][2] - expectedOffset) < 1e-9);
+        assert.equal(ml.getNumber('startposition'), startPosition, '任意 SetPosition 后 startposition 必须守恒');
+        assert.ok(Math.abs(ml.getNumber('moveLinearProgress') - clamped) < 1e-9);
+      }
+    } finally {
+      sys.dispose();
+    }
+  }
+
+  // movedir 度 → Y-up 方向映射：[-90,0,0] -> +Y，[0,90,0] -> +X，[45,30,0] 走同一公式。
+  const dirVector = (flat) => {
+    const angles = flat.split(' ').map(Number);
+    const pitch = angles[0] * Math.PI / 180;
+    const yaw = angles[1] * Math.PI / 180;
+    const cp = Math.cos(pitch);
+    const forward = [cp * Math.cos(yaw), cp * Math.sin(yaw), -Math.sin(pitch)];
+    return [forward[1], forward[2], forward[0]];
+  };
+  for (const movedir of ['-90 0 0', '0 90 0', '45 30 0']) {
+    const { sys, offsets } = makeLinear(movedir, 100, 0.25);
+    try {
+      sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(0.75));
+      const expected = dirVector(movedir).map((component) => component * 50);
+      const actual = offsets[offsets.length - 1][1];
+      for (let k = 0; k < 3; k += 1) {
+        assert.ok(Math.abs(actual[k] - expected[k]) < 1e-9, 'movedir=' + movedir);
+      }
+    } finally {
+      sys.dispose();
+    }
+  }
+});
+
+test('prop: logic_relay 重触发锁在 fire 前取 max delay（one-shot 连接不丢失，ROADMAP #24）', () => {
+  const buildRelay = (delay, times) => w15LoadSystem(
+    [[
+      'classname', 'logic_relay',
+      'targetname', 'src',
+      'OnTrigger#1', 'dst,Kill,,' + delay + ',' + times,
+    ], ['classname', 'info_target', 'targetname', 'dst']],
+    [],
+  );
+
+  for (const [delay, times] of [[0.5, 1], [1.5, 1], [0.75, 2], [0.25, -1]]) {
+    const { sys } = buildRelay(delay, times);
+    try {
+      const relay = sys.getEntity(0);
+      assert.equal(sys.acceptInputOn('src', 'Trigger'), 1);
+      assert.equal(relay.getBool('waitForRefire'), true);
+      assert.equal(sys.eventQueue.pendingCount, 2, 'Kill + EnableRefire 各一条');
+      const snap = sys.eventQueue.snapshot();
+      assert.equal(snap[0].targetName, 'dst');
+      assert.equal(snap[1].targetInput, 'EnableRefire');
+      assert.ok(Math.abs(snap[1].fireTime - snap[0].fireTime - 0.001) < 1e-9, '+0.001 晚于最后一条输出');
+
+      sys.frame(0.01);
+      assert.equal(
+        relay.getBool('waitForRefire'),
+        true,
+        '重触发锁必须覆盖连接的最大 delay（旧实现 fire 后 one-shot 连接被删，getMaxDelay()=0 提前解锁）',
+      );
+      sys.acceptInputOn('src', 'Trigger');
+      assert.equal(sys.eventQueue.pendingCount, 2, '重触发锁内 Trigger 必须被忽略');
+
+      sys.frame(delay - 0.01);
+      assert.equal(relay.getBool('waitForRefire'), true, 'EnableRefire 在最后一条输出 +0.001 才解锁');
+      assert.equal(sys.eventQueue.pendingCount, 1);
+      sys.frame(0.01);
+      assert.equal(relay.getBool('waitForRefire'), false);
+      assert.equal(sys.eventQueue.pendingCount, 0);
+
+      // 解锁后再触发：若 times=-1/2 连接仍存在，还会再排 Kill；one-shot 则只剩 EnableRefire。
+      sys.acceptInputOn('src', 'Trigger');
+      assert.equal(relay.getBool('waitForRefire'), true);
+      const after = sys.eventQueue.snapshot();
+      if (times === 1) {
+        assert.equal(after.length, 1);
+        assert.equal(after[0].targetInput, 'EnableRefire');
+      } else {
+        assert.equal(after.length, 2);
+        assert.equal(after[0].targetName, 'dst', 'Kill 的 delay 小于 EnableRefire(+0.001)，先入队');
+        assert.equal(after[1].targetInput, 'EnableRefire');
+      }
+    } finally {
+      sys.dispose();
+    }
+  }
+});
+
+test('prop: ChatOverlay.clear 逆序 pop 清空全部行与 DOM（W1-2）', () => {
+  const rng = makePrng(0xc0ffee15);
+  const mkEl = () => {
+    const el = {
+      children: [],
+      className: '',
+      style: {},
+      textContent: '',
+      removed: false,
+      parent: null,
+      setAttribute() {},
+      appendChild(child) {
+        child.parent = el;
+        el.children.push(child);
+      },
+      remove() {
+        el.removed = true;
+        if (el.parent) {
+          const index = el.parent.children.indexOf(el);
+          if (index >= 0) el.parent.children.splice(index, 1);
+          el.parent = null;
+        }
+      },
+    };
+    return el;
+  };
+
+  for (let iter = 0; iter < 10; iter += 1) {
+    const created = [];
+    const doc = {
+      createElement: () => {
+        const el = mkEl();
+        created.push(el);
+        return el;
+      },
+      body: mkEl(),
+    };
+    const maxLines = 1 + Math.floor(rng() * 6);
+    const ov = new ChatOverlay({ document: doc, parent: doc.body, maxLines, lifetimeMs: 0 });
+    const pushes = Math.floor(rng() * 24);
+    for (let i = 0; i < pushes; i += 1) ov.push('w15-' + iter + '-' + i);
+    const root = doc.body.children[0];
+    assert.ok(root, 'root 节点应挂在 parent 上');
+    assert.equal(ov.lineCount, root.children.length);
+    assert.ok(ov.lineCount <= maxLines);
+
+    ov.clear();
+    assert.equal(ov.lineCount, 0, 'clear 后行对象必须全部移除（旧 for..of+splice 会漏一半）');
+    assert.equal(root.children.length, 0, 'clear 后 DOM 子节点必须全部移除');
+    for (const el of created.slice(1)) assert.equal(el.removed, true, '每一行 DOM 都必须 remove()');
+
+    // clear 也要重置重复窗口，否则紧接着的同样文本会被 2.5s 去重吞掉。
+    ov.push('w15-repeat-me');
+    ov.clear();
+    ov.push('w15-repeat-me');
+    assert.equal(ov.lineCount, 1, 'clear 后重复窗口必须重置');
+  }
+});
+
+test('prop: ConfigSync 构造即深拷贝基线 + Object.is 增量（W1-2）', () => {
+  // 回归点 1：构造后、首次 syncConfig 前面板直接写 config；applyPatch 仍须把该字段当变化下发。
+  {
+    const config = { render: { fov: 90, vsync: true }, audio: { volume: 0.8 } };
+    const calls = [];
+    const sync = createConfigSync({
+      config,
+      sections: ['render', 'audio'],
+      send: (section, patch) => calls.push(['send', section, patch]),
+      render: { render: (patch) => calls.push(['render', patch]) },
+      afterSection: (section, patch) => calls.push(['after', section, patch]),
+    });
+    config.render.fov = 100;
+    sync.applyPatch('render', { fov: 100 });
+    assert.deepEqual(calls, [
+      ['render', { fov: 100 }],
+      ['send', 'render', { fov: 100 }],
+      ['after', 'render', { fov: 100 }],
+    ], '构造基线必须是构造时的深拷贝；旧实现基线缺失，会把面板预写当成已同步而漏发');
+    const callCount = calls.length;
+    sync.applyPatch('render', { fov: 100 });
+    assert.equal(calls.length, callCount, '无变化不再下发');
+  }
+
+  // 回归点 2：Object.is 区分 -0 与 0（旧的 === 会吞掉 -0 变更）。
+  {
+    const config = { render: { level: 0 } };
+    const sends = [];
+    const sync = createConfigSync({ config, sections: ['render'], send: (section, patch) => sends.push(patch) });
+    sync.syncConfig();
+    sends.length = 0;
+    sync.applyPatch('render', { level: -0 });
+    assert.equal(sends.length, 1);
+    assert.ok(Object.is(sends[0].level, -0), 'Object.is(-0, 0) === false，-0 变更必须下发');
+  }
+
+  // 属性：随机 applyPatch 序列的增量 = 当前 config 段相对最近一次成功下发快照的变化字段。
+  const rng = makePrng(0x0ddba11);
+  const deepCopy = (value) => JSON.parse(JSON.stringify(value));
+  const valueEqual = (a, b) => {
+    if (Object.is(a, b)) return true;
+    if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
+    try {
+      return JSON.stringify(a) === JSON.stringify(b);
+    } catch {
+      return false;
+    }
+  };
+  const changedFields = (next, reference) => {
+    const delta = {};
+    for (const key of Object.keys(next)) {
+      if (!valueEqual(next[key], reference[key])) delta[key] = next[key];
+    }
+    return delta;
+  };
+
+  const baseConfig = { render: { a: 1, b: 'x', c: [1, 2] }, audio: { d: true, e: 0.5 } };
+  const config = deepCopy(baseConfig);
+  const sent = [];
+  const afterSections = [];
+  const sync = createConfigSync({
+    config,
+    sections: ['render', 'audio'],
+    send: (section, patch) => sent.push([section, deepCopy(patch)]),
+    afterSection: (section) => afterSections.push(section),
+  });
+  const reference = deepCopy(baseConfig);
+  const values = {
+    render: { a: [1, 2, 3, 7], b: ['x', 'y', 'z'], c: [[1, 2], [2, 1], [], [1, 2, 3]] },
+    audio: { d: [true, false], e: [0.5, 0.25, 0.8] },
+  };
+  const sections = ['render', 'audio'];
+  for (let iter = 0; iter < 40; iter += 1) {
+    const section = sections[Math.floor(rng() * sections.length)];
+    const keys = Object.keys(values[section]);
+    const patch = {};
+    const keyCount = 1 + Math.floor(rng() * keys.length);
+    for (let k = 0; k < keyCount; k += 1) {
+      const key = keys[Math.floor(rng() * keys.length)];
+      const pool = values[section][key];
+      patch[key] = typeof pool[0] === 'object' ? deepCopy(pool[Math.floor(rng() * pool.length)]) : pool[Math.floor(rng() * pool.length)];
+    }
+    const next = Object.assign({}, config[section], patch);
+    const delta = changedFields(next, reference[section]);
+    const sentBefore = sent.length;
+    const afterBefore = afterSections.length;
+    sync.applyPatch(section, patch);
+    assert.deepEqual(config[section], next, 'patch 必须合并进 config');
+    if (Object.keys(delta).length > 0) {
+      assert.equal(sent.length, sentBefore + 1, '有变化必须恰好下发一次');
+      assert.deepEqual(sent[sent.length - 1], [section, delta], '下发内容必须等于相对快照的变化字段');
+      assert.equal(afterSections.length, afterBefore + 1);
+      reference[section] = deepCopy(next);
+    } else {
+      assert.equal(sent.length, sentBefore, '无变化不下发');
+      assert.equal(afterSections.length, afterBefore);
+    }
+  }
+  assert.deepEqual(sync.snapshot(), reference, 'snapshot 必须等于最近一次成功下发的深拷贝');
+});
+
+test('prop: water resetWaterShaders 复位 RT 位姿缓存，同机位强制首帧重渲（W1-3）', () => {
+  resetWaterShaders();
+  const scene = new THREE.Scene();
+  const mat = new THREE.MeshBasicMaterial({ name: 'water_reset_prop' });
+  mat.userData.vbsp_water = { fog: [0.1, 0.2, 0.3], aboveWater: true };
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(400, 2, 400), mat);
+  mesh.position.set(0, 0, -200);
+  mesh.updateMatrixWorld(true);
+  scene.add(mesh);
+  assert.equal(applyWaterShaders(scene), 1);
+
+  const camera = new THREE.PerspectiveCamera(75, 16 / 9, 1, 8000);
+  camera.position.set(0, 120, 100);
+  camera.lookAt(0, 0, -200);
+  camera.updateMatrixWorld(true);
+
+  let renders = 0;
+  const mockRenderer = {
+    capabilities: { isWebGL2: true },
+    autoClear: true,
+    getDrawingBufferSize: (v) => v.set(640, 360),
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    getClearColor: (c) => c.set(0),
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
+    render: () => { renders += 1; },
+  };
+
+  try {
+    renders = 0;
+    renderWaterFramePasses(mockRenderer, scene, camera);
+    assert.ok(renders > 0, '冷启动首帧必须整场景渲染 RT');
+    renders = 0;
+    renderWaterFramePasses(mockRenderer, scene, camera);
+    assert.equal(renders, 0, '同机位连续帧不应重渲 RT（位姿缓存生效）');
+
+    // 换图/卸载：resetWaterShaders 必须让位姿缓存作废（NaN 位置 + 方向归零）。
+    // 旧实现只把位置置 NaN、lastDir 保留旧图前向；若只比较方向会误判「没动」。
+    resetWaterShaders();
+    applyWaterShaders(scene);
+    renders = 0;
+    renderWaterFramePasses(mockRenderer, scene, camera);
+    assert.ok(renders > 0, 'resetShaders 后即使机位/朝向不变也必须强制首帧重渲');
+  } finally {
+    resetWaterShaders();
+  }
+});
+
+test('prop: NearPlane TriGrid 按 uuid + index 身份 + index.version 失效（W1-3）', () => {
+  const rng = makePrng(0x7ea5e1);
+  const ctrl = new NearPlaneController();
+  const root = new THREE.Group();
+  root.userData.isBspModel = true;
+  const geom = new THREE.PlaneGeometry(100, 100, 30, 30);
+  assert.equal(geom.index.count / 3, 1800);
+  const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+  mesh.updateMatrixWorld(true);
+  root.add(mesh);
+
+  assert.equal(ctrl.prewarmGrids(root), 1, '>=512 三角形的块必须建三角形网格');
+  const grid = mesh.userData.__nearGrid;
+  assert.ok(grid);
+  assert.equal(grid.id, geom.uuid);
+  assert.equal(grid.ix, geom.index);
+  assert.equal(grid.v, geom.index.version);
+  assert.equal(ctrl.prewarmGrids(root), 0, '缓存命中不重建');
+  assert.equal(mesh.userData.__nearGrid, grid);
+
+  geom.index.needsUpdate = true;
+  assert.equal(geom.index.version, grid.v + 1);
+  assert.equal(ctrl.prewarmGrids(root), 1, 'index.version 变化必须重建网格');
+  const bumped = mesh.userData.__nearGrid;
+  assert.notEqual(bumped, grid);
+  assert.equal(bumped.v, geom.index.version);
+  assert.equal(bumped.ix, geom.index);
+
+  const replaced = geom.index.clone();
+  geom.setIndex(replaced);
+  assert.equal(ctrl.prewarmGrids(root), 1, '索引缓冲身份变化必须重建网格');
+  assert.equal(mesh.userData.__nearGrid.ix, replaced);
+  assert.equal(mesh.userData.__nearGrid.v, replaced.version);
+
+  // 属性：随机「无变化 / 版本 bump / 换索引」序列，重建计数与缓存键必须严格对应。
+  let gridAt = mesh.userData.__nearGrid;
+  let rebuilt = 0;
+  for (let iter = 0; iter < 20; iter += 1) {
+    const action = rng();
+    let expectBuild = 0;
+    if (action < 0.5) {
+      expectBuild = 0;
+    } else if (action < 0.75) {
+      geom.index.needsUpdate = true;
+      expectBuild = 1;
+    } else {
+      geom.setIndex(geom.index.clone());
+      expectBuild = 1;
+    }
+    assert.equal(ctrl.prewarmGrids(root), expectBuild);
+    const current = mesh.userData.__nearGrid;
+    if (expectBuild === 1) {
+      rebuilt += 1;
+      assert.notEqual(current, gridAt);
+    } else {
+      assert.equal(current, gridAt);
+    }
+    assert.equal(current.id, geom.uuid);
+    assert.equal(current.ix, geom.index, '缓存键必须持有当前索引缓冲身份');
+    assert.equal(current.v, geom.index.version, '缓存键必须持有当前索引版本');
+    gridAt = current;
+  }
+  assert.ok(rebuilt > 0);
+
+  // 小网格（< NEAR_GRID_MIN_TRIS 个三角形）不建网格。
+  const smallRoot = new THREE.Group();
+  const smallMesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  smallMesh.updateMatrixWorld(true);
+  smallRoot.add(smallMesh);
+  assert.equal(ctrl.prewarmGrids(smallRoot), 0);
+  assert.equal(smallMesh.userData.__nearGrid, undefined);
+  assert.equal(ctrl.prewarmGrids(null), 0);
+});
+
+test('prop: lerpAngle 差角先归一化到 [-180,180)（W1-4）', () => {
+  const rng = makePrng(0x1e4a5);
+  const lerpAngle = samplingMod.lerpAngle;
+  assert.equal(typeof lerpAngle, 'function');
+  const shortDelta = (diff) => {
+    const normalized = ((diff % 360) + 360) % 360;
+    return normalized >= 180 ? normalized - 360 : normalized;
+  };
+
+  // 回归点：b-a=-700，旧公式 ((b-a+540)%360-180) = -340，新公式差角 = +20。
+  assert.ok(Math.abs(lerpAngle(0, -700, 0.5) - 10) < 1e-9, 'b-a=-700 时 t=0.5 应走 +20 短弧');
+  assert.ok(Math.abs(lerpAngle(0, -700, 1) - 20) < 1e-9);
+  assert.ok(Math.abs(lerpAngle(0, -700, 2) - 40) < 1e-9, 't 不夹紧，按差角线性外推');
+
+  for (let iter = 0; iter < 400; iter += 1) {
+    const a = w15Range(rng, -2000, 2000);
+    const b = w15Range(rng, -3000, 3000);
+    const t = w15Range(rng, -1, 2);
+    const expected = a + shortDelta(b - a) * t;
+    assert.ok(Math.abs(lerpAngle(a, b, t) - expected) < 1e-9, 'a=' + a + ' b=' + b + ' t=' + t);
+    // 周期不变：两端各加 360 的整数倍，差角不变，插值结果同步平移 360*ka。
+    const ka = Math.round(w15Range(rng, -3, 3));
+    const kb = Math.round(w15Range(rng, -3, 3));
+    const base = lerpAngle(a, b, t);
+    assert.ok(
+      Math.abs(lerpAngle(a + 360 * ka, b + 360 * kb, t) - (base + 360 * ka)) < 1e-9,
+      'a=' + a + ' b=' + b + ' t=' + t + ' ka=' + ka + ' kb=' + kb,
+    );
+  }
+});
+
+test('prop: ReplayPlayer.seek(NaN) 拦截且区间夹取不变（W1-4）', () => {
+  const rng = makePrng(0x5eec);
+  const player = new ReplayPlayer();
+  player.sessionLength = 10;
+  player.rangeStart = 2;
+  player.rangeEnd = 8;
+  assert.equal(player.rangeStop, 8);
+  let notified = 0;
+  player.onChange = () => { notified += 1; };
+
+  const time0 = player.time;
+  player.seek(Number.NaN);
+  assert.ok(Object.is(player.time, time0), 'seek(NaN) 必须原样返回（旧实现把 time 写成 NaN）');
+  assert.equal(notified, 0, 'seek(NaN) 不应触发 onChange');
+  player.seekRatio(Number.NaN);
+  assert.ok(Object.is(player.time, time0));
+  assert.equal(notified, 0, 'seekRatio(NaN) 最终也走 seek(NaN) 拦截');
+
+  for (let iter = 0; iter < 200; iter += 1) {
+    const t = w15Range(rng, -20, 30);
+    const beforeSeek = notified;
+    player.seek(t);
+    assert.ok(Object.is(player.time, Math.max(2, Math.min(8, t))), 'seek 必须夹到 [rangeStart, rangeStop]');
+    assert.equal(notified, beforeSeek + 1);
+
+    const ratio = w15Range(rng, -0.5, 1.5);
+    const beforeRatio = notified;
+    player.seekRatio(ratio);
+    const clamped = Math.max(0, Math.min(1, ratio));
+    assert.ok(Math.abs(player.time - (2 + 6 * clamped)) < 1e-12);
+    assert.equal(notified, beforeRatio + 1);
+  }
+
+  player.seek(Number.POSITIVE_INFINITY);
+  assert.equal(player.time, 8, 'Inf 不是 NaN，仍按区间夹取到末端');
+  player.seek(Number.NEGATIVE_INFINITY);
+  assert.equal(player.time, 2);
+});
+
+test('prop: entity-io timesToFire 非正值永不下溢，正值按次删除（W1-1）', () => {
+  const rng = makePrng(0x7c057);
+  for (let iter = 0; iter < 60; iter += 1) {
+    const n = Math.floor(w15Range(rng, -5, 9));
+    const fires = Math.floor(w15Range(rng, 0, 13));
+    const out = new EntityOutput();
+    out.parseEventAction('dst,Use,,0,' + n);
+    const action = out.getFirstAction();
+    const expectedTimes = n === 0 ? EVENT_FIRE_ALWAYS : n;
+    assert.equal(action.timesToFire, expectedTimes);
+    for (let k = 0; k < fires; k += 1) out.fireOutput(Variant.void(), null, null);
+    if (n > 0 && fires >= n) {
+      assert.equal(out.numberOfElements(), 0, '次数用尽的 action 必须当场删除');
+    } else {
+      assert.equal(out.numberOfElements(), 1);
+      const left = out.getFirstAction().timesToFire;
+      if (n > 0) assert.equal(left, n - fires);
+      else assert.equal(left, expectedTimes, '非正 timesToFire 不得递减/下溢');
+    }
+  }
+
+  // 损坏负值回归（ROADMAP #24）：-2/-3 多次 fire 后仍保持原值（旧实现会无限下溢且永不删除）。
+  for (const n of [-2, -3, -7]) {
+    const out = new EntityOutput();
+    out.parseEventAction('dst,Use,,' + 0 + ',' + n);
+    for (let k = 0; k < 10; k += 1) out.fireOutput(Variant.void(), null, null);
+    assert.equal(out.numberOfElements(), 1);
+    assert.equal(out.getFirstAction().timesToFire, n);
+  }
+});
