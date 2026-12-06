@@ -370,6 +370,24 @@ export class RenderSession {
   private gpuFenceCount = 0;
   /** `__vbspGpuQueue` 诊断快照（P4）：预分配后原地更新，供 debug/game 的 `__vbspPacing()` 读取。 */
   private readonly gpuQueueDiag = { inFlight: 0, maxInFlight: 0, skipped: 0, intervalMs: 0 };
+  /** 自动尖峰环形缓冲（32 槽预分配，热路径零分配）：专抓 4000 速等突发掉帧现场。 */
+  private readonly spikeRing = Array.from({ length: 32 }, () => ({
+    at: 0,
+    dt: 0,
+    cpu: 0,
+    syncMs: 0,
+    mat: 0,
+    vis: 0,
+    near: 0,
+    sort: 0,
+    water: 0,
+    sky: 0,
+    calls: 0,
+    tris: 0,
+    lowRefresh: false,
+  }));
+  private spikeHead = 0;
+  private spikeCount = 0;
   private gpuSkippedFrames = 0;
   private inPrewarm = false;
   private emaFrameIntervalMs = 16.67;
@@ -442,6 +460,21 @@ export class RenderSession {
     this.camera.position.set(0, 0, 0);
     // 天空层只由第二相机渲染：主相机显式关掉 SKY_LAYER（三端同一个口径）
     this.camera.layers.disable(SKY_LAYER);
+
+    const gSpikes = globalThis as { __vbspSpikes?: () => unknown[]; __vbspSpikesReset?: () => void };
+    gSpikes.__vbspSpikes = () => {
+      const out = [];
+      const cap = this.spikeRing.length;
+      const start = (this.spikeHead - this.spikeCount + cap) % cap;
+      for (let i = 0; i < this.spikeCount; i++) {
+        out.push({ ...this.spikeRing[(start + i) % cap] });
+      }
+      return out;
+    };
+    gSpikes.__vbspSpikesReset = () => {
+      this.spikeHead = 0;
+      this.spikeCount = 0;
+    };
 
     if (opts.probe !== false) {
       installRenderProbe({
@@ -1437,7 +1470,13 @@ export class RenderSession {
       }
     } else {
       if (this.gpuFenceCount > 0) this.clearGpuFences();
-      const gpuQueueDiag = this.gpuQueueDiag;
+      const gpuQueueDiag = this.gpuQueueDiag as {
+        inFlight: number;
+        maxInFlight: number;
+        skipped: number;
+        intervalMs: number;
+        syncMs?: number;
+      };
       gpuQueueDiag.inFlight = 0;
       gpuQueueDiag.maxInFlight = 0;
       gpuQueueDiag.skipped = this.gpuSkippedFrames;
@@ -1511,6 +1550,7 @@ export class RenderSession {
     // 动态对象（旋钮 pivot 等）刚改过变换：本帧在这里刷新一次世界矩阵，后面 6~9 趟
     // `renderer.render` 直接复用（`scene.matrixWorldAutoUpdate` 在构造函数里关掉了）。
     this.scene.updateMatrixWorld();
+    const tMatEnd = performance.now();
     mark('mat');
     if (opts.updateVisibility !== false) {
       this.updateVisibility();
@@ -1524,6 +1564,7 @@ export class RenderSession {
       this.lastVisMs = 0;
       tLast = performance.now();
     }
+    const tVisEnd = performance.now();
     if (this.pvsOverlay.enabled) this.pvsOverlay.update(this.root, this.pvs, this.camera.position);
     if (opts.updateNearPlane !== false && this.root) {
       shrinkNearPlane(
@@ -1536,12 +1577,14 @@ export class RenderSession {
         this.nearRoots,
       );
     }
+    const tNearEnd = performance.now();
     mark('near');
     const sorterPvs =
       this.visibility.enablePvs && this.pvs && this.pvs.enabled && (cullAll || this.lastVisibility?.pvsClusterValid !== false)
         ? this.pvs
         : null;
     this.sorter.update(this.camera, sorterPvs, cullAll ? -999 : (this.lastVisibility?.clusterAtCamera ?? -1));
+    const tSortEnd = performance.now();
     mark('sort');
     // 预测预算（PB-2/3）：开画前先算水面这笔账 —— 已花时间（tBudget 到此处）+ 主通道 EMA ×
     // 前瞻负载比 + 天空 EMA，预计超槽 / 高速弯中让路时就复用上一帧 RT。
@@ -1563,6 +1606,7 @@ export class RenderSession {
     // 水面 onBeforeRender 里，嵌套 render 状态被外层半途状态污染且随视角变化，§12.9）。
     advanceRefractAnimation();
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
+    const tWaterEnd = performance.now();
     mark('water');
     // 泛光：场景先画进半浮点缓冲（天空两遍法也画进去），再统一合成到画布。
     // 没有 bloomFx（强度 0 / 上下文不支持）时走原来的直画路径。
@@ -1638,6 +1682,7 @@ export class RenderSession {
     this.frameCtx.lastFrameDtMs = lowRefresh ? 0 : budgetDt;
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx, lowRefresh);
     mirrorFrameContext(this.frameCtx);
+    let syncMs = 0;
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function') {
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
       if (sync) {
@@ -1656,6 +1701,41 @@ export class RenderSession {
         this.gpuFenceCount++;
       }
       gl.flush();
+    } else if (!this.inPrewarm) {
+      const ovSync = (globalThis as { __vbspLowRefreshSync?: unknown }).__vbspLowRefreshSync;
+      let syncMode = typeof ovSync === 'string' ? ovSync : '';
+      if (!syncMode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
+        syncMode = new URLSearchParams(location.search).get('sync') ?? '';
+      }
+      if (syncMode === 'finish' || syncMode === 'flush') {
+        const syncGl = this.renderer.getContext() as WebGL2RenderingContext | null;
+        if (syncGl) {
+          const tSync = performance.now();
+          if (syncMode === 'finish' && typeof syncGl.finish === 'function') syncGl.finish();
+          else if (typeof syncGl.flush === 'function') syncGl.flush();
+          syncMs = performance.now() - tSync;
+          const diag = this.gpuQueueDiag as { syncMs?: number };
+          diag.syncMs = Math.round(syncMs * 100) / 100;
+        }
+      }
+    }
+    if (!this.inPrewarm && budgetDt > 0 && budgetDt < 500 && (budgetDt > (lowRefresh ? 22 : 5.5) || frameCpuMs > 8 || syncMs > 8)) {
+      const s = this.spikeRing[this.spikeHead];
+      s.at = Math.round(tBudget);
+      s.dt = +budgetDt.toFixed(2);
+      s.cpu = +frameCpuMs.toFixed(2);
+      s.syncMs = +syncMs.toFixed(2);
+      s.mat = +(tMatEnd - tBudget).toFixed(2);
+      s.vis = +(tVisEnd - tMatEnd).toFixed(2);
+      s.near = +(tNearEnd - tVisEnd).toFixed(2);
+      s.sort = +(tSortEnd - tNearEnd).toFixed(2);
+      s.water = +(tWaterEnd - tSortEnd).toFixed(2);
+      s.sky = +(performance.now() - tWaterEnd - syncMs).toFixed(2);
+      s.calls = this.renderer.info.render.calls;
+      s.tris = this.renderer.info.render.triangles;
+      s.lowRefresh = lowRefresh;
+      this.spikeHead = (this.spikeHead + 1) % this.spikeRing.length;
+      if (this.spikeCount < this.spikeRing.length) this.spikeCount++;
     }
     return this.lastVisibility;
   }
