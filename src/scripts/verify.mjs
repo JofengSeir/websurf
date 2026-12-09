@@ -175,11 +175,17 @@ function spawnStepAsync(step) {
       cmd = 'cargo';
       args = step.args;
     } else if (step.kind === 'tsc') {
-      const tscName = process.platform === 'win32' ? 'tsc.cmd' : 'tsc';
-      const rootBin = join(REPO, 'node_modules', '.bin', tscName);
-      const bin = existsSync(rootBin) ? rootBin : join(REPO, 'apps', step.app, 'node_modules', '.bin', tscName);
-      cmd = bin;
-      args = ['-p', join('apps', step.app, 'tsconfig.json'), '--noEmit'];
+      // 直接跑 typescript 包里的 JS 入口，避免 Windows 上 spawn tsc.cmd 需要 shell（Node 会抛 EINVAL）。
+      const tscJs = join(REPO, 'node_modules', 'typescript', 'bin', 'tsc');
+      const rootBin = join(REPO, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+      const bin = existsSync(rootBin) ? rootBin : join(REPO, 'apps', step.app, 'node_modules', '.bin', process.platform === 'win32' ? 'tsc.cmd' : 'tsc');
+      if (existsSync(tscJs)) {
+        cmd = process.execPath;
+        args = [tscJs, '-p', join('apps', step.app, 'tsconfig.json'), '--noEmit'];
+      } else {
+        cmd = bin;
+        args = ['-p', join('apps', step.app, 'tsconfig.json'), '--noEmit'];
+      }
     } else if (process.platform === 'win32') {
       cmd = 'cmd.exe';
       args = ['/d', '/s', '/c', 'npm', ...step.args];
