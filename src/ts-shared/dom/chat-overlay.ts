@@ -1,18 +1,4 @@
-/**
- * 地图聊天框（Source `point_servercommand` / `point_clientcommand` 的 `say` 文本 HUD 出口）。
- *
- * 为什么需要：ze 类地图的倒计时 / 关卡提示 / "门 20 秒后开" 都是
- * `point_servercommand.Command "say ***...***"` 打出来的，实体层已经把它作为
- * `kind: 'servercommand'` 事件上报（见 `entity/attach.ts`），但三端都没有 UI 消费，
- * 玩家就完全看不到这些提示。本模块只负责「文本 → 左下角聊天行」，不做命令解析
- * （解析在 `gameplay/entity-gameplay.ts` 的 `parseSayCommand`，便于 Node 侧单测）。
- *
- * 为什么放 `ts-shared/dom`：三端共用同一份 DOM 实现；不 import three、不碰渲染，
- * 无 document 时退化为 no-op（Node / 无头装配路径可以无条件构造）。
- *
- * 行内样式而非新增 CSS 文件：三端 HTML 结构不同、静态资源同步只覆盖固定清单，内联样式
- * 保证「有 app.js 就有聊天框」，不会出现样式文件漏拷导致只显示裸文本。
- */
+/** 地图聊天框（Source `point_servercommand` / `point_clientcommand` 的 `say` 文本 HUD 出口）。 */
 export interface ChatOverlayOptions {
   /** 目标文档；缺省 `globalThis.document`。显式传 null 可强制 no-op（单测/无 DOM）。 */
   document?: Document | null;
@@ -139,7 +125,7 @@ export class ChatOverlay {
 
   /** 清空全部行（换图时调用，避免上一张图的提示留在屏上）。 */
   clear(): void {
-    // 逆序逐个摘除：`dropLine()` 会 `splice` 同一数组，`for...of` 边遍历边删会跳过
+    // 逆序逐个摘除：`dropLine` 会 `splice` 同一数组，`for...of` 边遍历边删会跳过
     // 一半元素——漏删的行既留在 DOM 上，其 20s 定时器也会继续持有已卸载的节点。
     while (this.lines.length > 0) {
       const line = this.lines.pop();

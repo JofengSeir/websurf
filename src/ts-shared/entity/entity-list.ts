@@ -1,29 +1,4 @@
-/**
- * `CGlobalEntityList` 的 1:1 复刻（引擎侧全局实体链表 + 名字查找）。
- *
- * 对照 Source SDK 2013：
- * - `game/server/entitylist.cpp:482-505`（`FindEntityByClassname`）
- * - `game/server/entitylist.cpp:515-573`（`FindEntityProcedural`，`!xxx` 特殊名）
- * - `game/server/entitylist.cpp:583-623`（`FindEntityByName`）
- * - `game/server/baseentity.cpp:3450-3499`（`NamesMatch` / `NameMatchesComplex`）
- *
- * 必须保留：
- * - **链表顺序是唯一权威**：`pStartEntity` 从它的 `m_pNext` 开始 ⇒
- *   `while(target = FindEntityByName(target, ...))` 能遍历全部同名匹配而不重复。
- * - `!` 特殊名**只有 `pStartEntity === null` 才返回一次**，防止无限循环。
- * - `NamesMatch` 大小写不敏感，且**只支持末尾 `*`**（无中间通配、无 `?`）。
- *
- * 性能改造（行为不变）：
- * - 原版每次按名 / 按 classname 查找都线性扫全链表；这里额外维护两个哈希索引
- *   （targetname / classname，key 只做 A-Z → a-z 的 ASCII 折叠，与 `NamesMatch` 的
- *   大小写折叠一致）。等值查询 O(log B)（B = 同名桶长度）；`*` 通配查询在有序 key 表上
- *   取前缀区间，再比较各桶的最小链表序号，仍然返回**链表顺序最靠前的命中**。
- * - 索引由 `add` / `remove` / `removeMany` / `clear` 维护；实体的
- *   `targetname` / `classname` 在 `Entity.parseMapData` 里只会在 `add` 之前写一次，
- *   玩家伪实体复位掉名字后由 `EntitySystem.resetPlayerEntity` 调 `refresh` 同步。
- * - 索引语义与 `NamesMatch` 只在「名字里含字面 *」这类病态输入上可能分叉；索引查不到 /
- *   校验失败时退回一次线性扫描兜底，保证结果仍与引擎实现完全一致。
- */
+/** `CGlobalEntityList` 的 1:1 复刻（引擎侧全局实体链表 + 名字查找）。 */
 import { g_Runtime } from './runtime.js';
 import type { Entity } from './base-entity.js';
 import type { EntityLike } from './types.js';
@@ -35,10 +10,7 @@ function asciiFoldDown(c: number): number {
   return c >= 65 && c <= 90 ? c + 32 : -1;
 }
 
-/**
- * `NamesMatch(pszQuery, string_t nameToMatch)`（baseentity.cpp:3450-3486）。
- * `name === null` 表示 `NULL_STRING`：只匹配空 query 或 `*`。
- */
+/** `NamesMatch(pszQuery, string_t nameToMatch)`（baseentity.cpp:3450-3486）。 */
 export function namesMatch(query: string, name: string | null): boolean {
   if (name === null) return query === '' || query === '*';
   let i = 0;
@@ -117,7 +89,7 @@ export class EntityList {
   /** `CEntInfo` 链表：实体按地图加载顺序排列，不可随意排序。 */
   readonly entities: Entity[] = [];
 
-  // ── 名字索引（内部实现细节；对外语义与线性扫描完全一致） ──
+  // 名字索引（内部实现细节；对外语义与线性扫描完全一致）
   /** targetname（非空才建索引）→ 同名字体（按链表序号升序）。 */
   private readonly targetIndex = new Map<string, Entity[]>();
   /** classname → 同类实体（含空 classname，供 `*` 通配匹配）。 */
@@ -148,10 +120,7 @@ export class EntityList {
     this.unindex(entity);
   }
 
-  /**
-   * 批量删除（实体系统删除列表用）：单次遍历重建链表并摘除索引，避免逐个
-   * `remove` 的 O(N×D) 搬移。链表的相对顺序保持不变。
-   */
+  /** 批量删除（实体系统删除列表用）：单次遍历重建链表并摘除索引，避免逐个 `remove` 的 O(N×D) 搬移。链表的相对顺序保持不变。 */
   removeMany(entities: Iterable<Entity>): void {
     const doomed = new Set(entities);
     if (doomed.size === 0) return;
@@ -179,10 +148,7 @@ export class EntityList {
     return this.entities.length;
   }
 
-  /**
-   * 实体名字 / classname 被就地改写后同步索引（保持原链表序号）。
-   * 目前唯一调用点是 `EntitySystem.resetPlayerEntity`（玩家伪实体不在任何地图块里）。
-   */
+  /** 实体名字 / classname 被就地改写后同步索引（保持原链表序号）。目前唯一调用点是 `EntitySystem.resetPlayerEntity`（玩家伪实体不在任何地图块里）。 */
   refresh(entity: Entity): void {
     const seq = this.seqs.get(entity);
     if (seq === undefined) return;
@@ -250,11 +216,7 @@ export class EntityList {
     );
   }
 
-  /**
-   * `FindEntityProcedural`（entitylist.cpp:515-573）。
-   * `FStrEq` 是 `V_stricmp`，大小写不敏感；`!self` 解析为 `pSearchingEntity`
-   * （在 ServiceEvents 里被设成 caller）。
-   */
+  /** `FindEntityProcedural`（entitylist.cpp:515-573）。 */
   findEntityProcedural(
     name: string,
     searchingEntity: EntityLike | null,
@@ -280,7 +242,7 @@ export class EntityList {
     }
   }
 
-  // ── 索引维护 ──────────────────────────────────────────────────
+  // 索引维护
 
   private insertIndexed(entity: Entity, targetname: string, classname: string, seq: number): void {
     if (targetname) this.insertName(this.targetIndex, this.targetKeys, targetname, entity, seq);

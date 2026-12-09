@@ -1,9 +1,4 @@
-/**
- * 天空盒（2D cubemap）纯数据提取：从 BSP entities + pakfile 提取 6 面 PNG 字节。
- *
- * 与 Three.js 解耦，供主线程与 BSP Loader Worker 共用；`buildSkyboxCubeTexture` 留在
- * `src/renderer-shared/environment/skybox.ts`。
- */
+/** 天空盒（2D cubemap）纯数据提取：从 BSP entities + pakfile 提取 6 面 PNG 字节。 */
 
 /** 能提供天空盒素材的 BspProcessor 结构面。 */
 export interface SkyboxProcessorLike {
@@ -28,7 +23,7 @@ export interface SkyboxFacePng {
   png: Uint8Array;
 }
 
-/** 从 parse_entities() 的 JSON 取 worldspawn.skyname；缺键或空串返回 null。 */
+/** 从 parse_entities 的 JSON 取 worldspawn.skyname；缺键或空串返回 null。 */
 export function skynameFromEntities(entitiesJson: string): string | null {
   try {
     const parsed: unknown = JSON.parse(entitiesJson);
@@ -54,10 +49,7 @@ function vmtValue(text: string, key: string): string | null {
   return m ? m[1].replace(/\\/g, '/').trim() : null;
 }
 
-/**
- * 逐面解析天空盒；任一面（VMT / VTF / 解码）缺失即返回 null —— 不产出半张天空盒。
- * 面后缀与槽位映射见 `skybox.ts` 文件头；read_pakfile_file 找不到文件时返回空数组。
- */
+/** 逐面解析天空盒；任一面（VMT / VTF / 解码）缺失即返回 null —— 不产出半张天空盒。面后缀与槽位映射见 `skybox.ts` 文件头；read_pakfile_file 找不到文件时返回空数组。 */
 export function collectSkyboxFaces(
   proc: SkyboxProcessorLike,
   decodeVtf: (vtf: Uint8Array) => Uint8Array | null,

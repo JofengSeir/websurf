@@ -1,12 +1,4 @@
-/**
- * 三端 app 入口的通用 bootstrap 装配（单权威主线程，D-136 收口）。
- *
- * 固定装配序：
- * 1. 创建 Renderer + 通用回调骨架（`onCullStats` / `onSceneLoaded` / `onMapPhysicsParam` / `onPhysEvent`）
- * 2. `beforeRendererInit` → `renderer.init` → `renderer.start`
- * 3. 创建 `InputBridge` + `afterRendererStart`
- * 4. 预热主线程 WASM（`ensureMainWasm`）
- */
+/** 三端 app 入口的通用 bootstrap 装配（单权威主线程，收口）。 */
 
 function errorText(value: unknown, fallback = '未知错误'): string {
 	if (value === null || value === undefined) return fallback;
@@ -82,7 +74,7 @@ export interface AppHooks<
 	R extends AppRendererLike,
 	B extends AppBridgeLike,
 > {
-	/** 必选：主线程 wasm 预热（debug=`ensureMainWasm()`；game=`renderer.initPrediction()`）。 */
+	/** 必选：主线程 wasm 预热（debug=`ensureMainWasm`；game=`renderer.initPrediction`）。 */
 	ensureMainWasm(ctx: AppBootstrapContext<C, R, B>): Promise<void>;
 	/** 必选：死亡阈值下发时机（debug='immediate'；game='after-scene'）。 */
 	readonly deathThresholdPolicy: 'immediate' | 'after-scene';
@@ -103,7 +95,7 @@ export interface AppHooks<
 	onPhysEvent?(event: unknown): void;
 }
 
-/** createAppRuntime() 的返回：装配好的主线程运行时。 */
+/** createAppRuntime 的返回：装配好的主线程运行时。 */
 export interface AppRuntime<
 	C,
 	R extends AppRendererLike,

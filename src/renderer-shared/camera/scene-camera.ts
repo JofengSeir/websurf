@@ -1,17 +1,4 @@
-/**
- * 三端唯一的**场景相机装配**与**近平面收缩口径**（T-454 P3b）。
- *
- * 为什么有这一层：`near` / `far` / `fov` 此前三端各写一遍（debug `renderer-main.ts`、game 同文件、viewer
- * `core/scene.ts` 的 `fitCamera`），三处口径已有实测分叉——viewer 的 `far` 多一档 `CAMERA_INIT_FAR`
- * 下限、且它的近平面收缩带 `vertical: true`（自由飞行要贴地/贴顶），debug/game 不带 ⇒ **同一相机位姿下
- * 三端 `camera.near` 读数不同**（实测 viewer 19.1207 vs debug/game 32.6502）。本模块把两件事定死：
- *
- *   1. `applySceneCamera()`：`near = NearPlaneController.defaultNearForScene(maxDim)`、
- *      `far = maxDim × CAMERA_FAR_SCALE`（原 viewer 的 `CAMERA_INIT_FAR` 下限取消，§12.2）、
- *      `fov` 由呈现档提供，并落账 `nearPlane.setDefaultNear()`；
- *   2. `shrinkNearPlane()`：近平面贴墙收缩的**唯一调用口径**（`roots` 由调用方给本端的模型根，
- *      `vertical` 三端统一为开——贴地/贴顶同样需要收缩，这是共享核里更完整的探测口径）。
- */
+/** 三端唯一的场景相机装配与近平面收缩口径。 */
 import type * as THREE from 'three';
 import { NearPlaneController } from './near-plane.js';
 import { readRenderPrefs } from '../config/render-prefs.js';
@@ -29,12 +16,7 @@ export interface SceneCameraApplied {
   fov: number;
 }
 
-/**
- * 近裁面缩放（\`extras.nearPlaneScale\`，默认 1 = 不变）。
- *
- * 读本端渲染档：debug 与 game 各有「探测距离 + 收缩系数」两项，只有 viewer 用这个缩放系数，
- * 所以另外两端的值恒为默认 1 ⇒ 装配行为与加这个系数之前逐位一致。
- */
+/** 近裁面缩放（\`extras.nearPlaneScale\`，默认 1 = 不变）。 */
 function nearScale(): number {
   const v = readRenderPrefs().extras.nearPlaneScale;
   return Number.isFinite(v) && v > 0 ? v : 1;

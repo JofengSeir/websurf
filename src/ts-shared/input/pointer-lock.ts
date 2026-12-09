@@ -1,35 +1,9 @@
-/**
- * Pointer Lock 管理：请求锁定、查询状态、派发锁定变化与错误。
- *
- * ## 定位与消费点
- * 构造点：`apps/debug/src/app.ts` 与 `apps/game/src/app.ts` 各一个实例。
- * 两个工程的 `mousemove` 监听器先用 `isLocked()` 判门，锁定状态变化经 `onLockChange`
- * 同时驱动 `MouseBuffer.onLockChange` 与键盘状态复位。
- * 两个工程对 `requestLock` 返回值的用法不同：game 取 `Promise<boolean>` 做失败提示，
- * debug 只看副作用（`void`）。`apps/viewer` 不用本类（其 `fly.ts` 自带锁定状态）。
- *
- * ## 请求协议（`requestLock`）
- * 已锁定时直接返回 `Promise.resolve(true)`，不发新请求。否则记下目标元素并注册一次性
- * 结果监听，按三条路径竞争，**先到者胜**（`settled` 标志保证 `done` 只生效一次）：
- * 1. 带 `{ unadjustedMovement: true }` 调用（现代实现返回 Promise）→ 成功即 `true`；
- * 2. 上一步被拒 → 打印告警并以**无选项**重调一次（旧实现路径）；
- * 3. 两条 Promise 路径都拿不到 Promise（旧式 `void` 返回）→ 等
- *    `pointerlockchange` / `pointerlockerror` 事件判定。
- * 另有 3000ms 兜底超时，到点按失败结束，避免 Promise 永久挂起。
- *
- * ## 状态判定
- * `locked` 不来自 `requestLock` 的返回值，而是 `handleLockChange` 每次按
- * `document.pointerLockElement === currentTarget` 重算，因此外部触发的解锁（如 ESC）
- * 也能被正确识别。
- */
+/** Pointer Lock 管理：请求锁定、查询状态、派发锁定变化与错误。 */
 
 type LockChangeCallback = (locked: boolean) => void;
 type LockErrorCallback = () => void;
 
-/**
- * `requestPointerLock` 的运行时签名：支持选项的实现返回 `Promise<void>`，
- * 旧实现忽略参数并返回 `void`。两者都要在运行时分辨，故统一按可选 Promise 处理。
- */
+/** `requestPointerLock` 的运行时签名：支持选项的实现返回 `Promise<void>`，旧实现忽略参数并返回 `void`。两者都要在运行时分辨，故统一按可选 Promise 处理。 */
 type RequestPointerLockFn = (
   options?: { unadjustedMovement?: boolean },
 ) => Promise<void> | void;
@@ -51,15 +25,7 @@ export class PointerLockController {
     document.addEventListener('pointerlockerror', this.handleLockError);
   }
 
-  /**
-   * 请求把 Pointer Lock 锁到 `target`。
-   *
-   * 先尝试带 `{ unadjustedMovement: true }`（请求不做 OS 级指针加速的原始位移）；
-   * 该类实现不可用时降级为无选项的普通锁定。三条竞争路径与 3000ms 超时的细节见文件头。
-   *
-   * @param target 要锁定的元素；同时被记为 `currentTarget`，供后续状态比对。
-   * @returns 是否锁定成功；已处于锁定状态时立即解析为 `true`。
-   */
+  /** 请求把 Pointer Lock 锁到 `target`。 */
   requestLock(target: HTMLElement): Promise<boolean> {
     if (this.locked) {
       return Promise.resolve(true);
@@ -143,10 +109,7 @@ export class PointerLockController {
     this.lockErrorCallbacks.add(callback);
   }
 
-  /**
-   * `pointerlockchange` 处理：按「锁定元素是否就是 `currentTarget`」重算 `locked`，
-   * 再以新状态逐个通知回调。外部触发的解锁因此也能落进同一状态机。
-   */
+  /** `pointerlockchange` 处理：按「锁定元素是否就是 `currentTarget`」重算 `locked`，再以新状态逐个通知回调。外部触发的解锁因此也能落进同一状态机。 */
   private handleLockChange = (): void => {
     this.locked =
       this.currentTarget !== null &&
@@ -164,16 +127,7 @@ export class PointerLockController {
   };
 }
 
-/**
- * 调用 `element.requestPointerLock` 并归一返回类型。
- *
- * 用 `unknown` 中转以绕过不同 TS lib 版本对该方法签名的差异：返回可 then 的对象时原样给出，
- * 否则（旧式 `void` 返回）返回 `undefined`，由调用方改走事件判定路径。
- *
- * @param target 目标元素。
- * @param options 透传的选项；为 `undefined` 时即以无参形式调用。
- * @returns Promise（可 then 时）或 `undefined`。
- */
+/** 调用 `element.requestPointerLock` 并归一返回类型。 */
 function callRequestPointerLock(
   target: HTMLElement,
   options?: { unadjustedMovement?: boolean },

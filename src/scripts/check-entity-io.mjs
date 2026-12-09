@@ -15,9 +15,8 @@ const root = path.resolve(here, '..', '..');
 const selftest = path.join(root, 'test', 'entity-io', 'selftest.ts');
 const outFile = path.join(root, '.tmp', 'entity-io-selftest.mjs');
 
-// esbuild 只装在 apps/game 下；从那里取，避免在仓库根重复安装依赖。
-const gameRequire = createRequire(path.join(root, 'apps', 'game', 'package.json'));
-const esbuild = gameRequire('esbuild');
+const rootRequire = createRequire(path.join(root, 'package.json'));
+const esbuild = rootRequire('esbuild');
 
 const built = await esbuild.build({
   entryPoints: [selftest],

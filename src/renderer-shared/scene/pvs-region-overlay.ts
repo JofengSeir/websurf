@@ -1,15 +1,4 @@
-/**
- * PVS 区域着色（debug 专用诊断层）。
- *
- * 为什么按**面**着色而不是按块：起源的 PVS 单位是 **visleaf**（BSP 切出来的凸体），
- * 编译时 VVIS 把 leaf 归成 **cluster**，PVS 是「cluster → cluster」的位图；运行时只问
- * 「玩家所在 cluster 能看到哪些 cluster」。渲染块（`scene-optimizer` 的合并块）只是我们
- * 自己的合批单位，比 leaf 粗得多，按块着色会得到「合并网格」的轮廓而不是真实区域轮廓。
- *
- * 所以这里走几何里已有的 `_vbsp_face` 顶点属性：face → BSP face → `getFaceCluster(face)`
- * → cluster，逐顶点缓存 cluster，颜色按 cluster 逐顶点写 `color` 属性，材质换成
- * `MeshBasicMaterial({ vertexColors: true })`。切换 cluster 时才重算颜色。
- */
+/** PVS 区域着色（debug 专用诊断层）。 */
 import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 

@@ -1,31 +1,4 @@
-/**
- * point_template 成员登记与「单实例」生命周期（T-N2a）。
- *
- * 背景：point_template 在 SDK 里是「模板集合 + 实例工厂」——地图解析阶段
- * StartBuildingTemplates 把 Template01..16 指向的实体从世界移除并登记成模板；
- * ForceSpawn（直接调用或经 env_entity_maker）用这些登记项重新 CreateInstance，
- * 生成真正可用的副本并 fire OnEntitySpawned。本仓此前只 emit 了诊断事件，
- * 成员实体照常留在场景里，于是 ze_cursed 出现「Boss 开局就在、触发后反而不出现」。
- *
- * 本卡只做**单实例闭环**（T-N2b 再做多份动态克隆）：
- * - 装载期扫描全图 point_template 的 Template01..16，登记成员（含同名多实体）；
- * - 只接管「全图恰好 1 处 ForceSpawn 站点」的模板。站点数从实体 I/O 连接图推导：
- *   统计 ForceSpawn / ForceSpawnAtEntityOrigin 输入、且目标解析到该模板
- *   （直接指向模板，或指向 EntityTemplate 等于它的 env_entity_maker）的连接条数。
- *   多站点模板（ze_cursed 的 4 个）保持现状，原样留给 T-N2b；
- * - 出生时把成员摘除：brush/prop 隐藏 + 非实心，trigger/logic 置 disabled；
- * - ForceSpawn 时按**出生快照**恢复（不是无条件打开：StartDisabled 的成员
- *   恢复后仍应保持关闭），随后由调用方 fire OnEntitySpawned。
- *
- * spawnflags（CPointTemplate）：
- * - bit0 0x0001 = DONTREMOVE_TEMPLATE_ENTITIES：置位时成员不摘除，本层不接管；
- * - bit1 0x0002 = PRESERVE_NAMES：抑制 CreateInstance 后的名字去重。单实例闭环
- *   不产生副本，没有可去重的名字，因此按语义 no-op（T-N2b 做克隆时必须实现）。
- *
- * 依赖方向：本模块只依赖 base-entity / entity-list（+ 类型），
- * 由 entity-system 与 classes/logic 单向引用，不反向 import 系统层或类注册表，
- * 保持 src/ts-shared/entity/ 无环。
- */
+/** point_template 成员登记与「单实例」生命周期。 */
 import type { Entity, EntityRuntime } from './base-entity.js';
 import { namesMatch } from './entity-list.js';
 import type { EventAction } from './entity-io.js';
@@ -57,7 +30,7 @@ interface ManagedTemplate {
 export interface TemplateSummary {
   /** 被接管的模板 targetname（全图仅 1 处 ForceSpawn 站点）。 */
   managed: string[];
-  /** 有 >1 处站点、按卡留给 T-N2b 的模板。 */
+  /** 有 >1 处站点、按卡留给 b 的模板。 */
   skippedMultiSite: string[];
   /** spawnflags bit0 置位、按 SDK 保留成员的模板。 */
   skippedKeepMembers: string[];
@@ -83,10 +56,7 @@ export function registryFor(runtime: EntityRuntime): TemplateRegistry {
   return registry;
 }
 
-/**
- * point_template::InputForceSpawn 的生命周期部分：恢复已登记成员。
- * 返回 false 表示该模板未被接管（多站点 / bit0 / 无成员），调用方保持既有输出行为。
- */
+/** point_template::InputForceSpawn 的生命周期部分：恢复已登记成员。返回 false 表示该模板未被接管（多站点 / bit0 / 无成员），调用方保持既有输出行为。 */
 export function forceSpawnTemplate(template: Entity): boolean {
   return registryFor(template.runtime).forceSpawn(template);
 }
@@ -125,7 +95,7 @@ export class TemplateRegistry {
       if (!isClassname(template, 'point_template')) continue;
       const name = template.targetname.trim();
       if (!name) continue;
-      // SDK CPointTemplate::ShouldRemoveTemplateEntities()：bit0 置位 ⇒ 成员保留。
+      // SDK CPointTemplate::ShouldRemoveTemplateEntities：bit0 置位 ⇒ 成员保留。
       if (template.hasSpawnFlags(SPAWNFLAG_DONTREMOVE_TEMPLATE_ENTITIES)) {
         skippedKeepMembers.push(name);
         continue;
@@ -185,15 +155,9 @@ export class TemplateRegistry {
   }
 }
 
-// ── 站点统计 ────────────────────────────────────────────────────────────────
+// 站点统计
 
-/**
- * 统计每个模板的 ForceSpawn 站点（输出连接条数），key 是模板名的小写。
- *
- * 解析口径与 FindEntityByName 一致：NamesMatch（大小写不敏感、支持末尾 *），
- * !self 一类过程名不参与（模板不存在以过程名为 target 的写法）。
- * 目标为 env_entity_maker 时按其 EntityTemplate 归属到模板。
- */
+/** 统计每个模板的 ForceSpawn 站点（输出连接条数），key 是模板名的小写。 */
 function collectForceSpawnSites(entities: readonly Entity[], names: NameIndex): Map<string, Set<EventAction>> {
   const sites = new Map<string, Set<EventAction>>();
   for (const source of entities) {
@@ -282,18 +246,13 @@ function resolveMembers(template: Entity, names: NameIndex): Entity[] {
   return members;
 }
 
-// ── 成员分类与状态切换 ──────────────────────────────────────────────────────
+// 成员分类与状态切换
 
 function isClassname(entity: Entity, classname: string): boolean {
   return entity.classname.toLowerCase() === classname;
 }
 
-/**
- * 成员类型判定（决定摘除/恢复用哪条通道）：
- * - trigger：classChain 含 trigger 基类 —— disabled + FSOLID_TRIGGER 双状态；
- * - brush/prop：有 brush 体积、非 *N 的 model（贴图/精灵/道具），或 func_/prop_/weapon_ 前缀；
- * - 其余按逻辑实体：只置 disabled（acceptInput 不检查它，见各触发器的既有语义）。
- */
+/** 成员类型判定（决定摘除/恢复用哪条通道）： */
 function memberKind(entity: Entity): TemplateMemberKind {
   if (entity.classChain.some((cls) => cls.name === 'trigger')) return 'trigger';
   if (entity.volumes.length > 0) return 'brush';

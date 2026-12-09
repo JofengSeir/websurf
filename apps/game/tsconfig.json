@@ -4,5 +4,9 @@
     "noEmit": true,
     "types": []
   },
-  "include": ["src/**/*.ts", "../../src/ts-shared/**/*.ts", "../../src/renderer-shared/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "../../src/ts-shared/**/*.ts",
+    "../../src/renderer-shared/**/*.ts"
+  ]
 }

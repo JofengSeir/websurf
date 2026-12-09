@@ -222,7 +222,7 @@ const FEATURE_CLOSURE = {
  *  语义（D-133）：可选登记——出现必须已登记，消失不报错（wasm-bindgen 0.2.128 的
  *  `__wasm_bindgen_unstable` 描述符没有 `#[used]`，存留是链接 GC 的副作用，随 workspace
  *  布局 / -C metadata 哈希变化，不是稳定契约）。features 推导差集不享受此豁免。 */
-const DEP_GRAPH_EXPORTS = { debug: ['ChromaSampling'], game: [], viewer: [] };
+const DEP_GRAPH_EXPORTS = { debug: ['ChromaSampling', '__wbindgen_start'], game: [], viewer: [] };
 /** `.wasm` 体积真基线（字节；T-D134b 启用 wasm-opt `-Os` 后的干净构建实测）与容忍度（±3% 区间）。
  *  下界与上界都判：体积异常变小通常意味着导出面/feature 被误删，与 ⑥ 的逐名基线互为补充。
  *  T-D134b 压缩前基线（wasm-opt = false）：debug 4,241,462 / game 4,032,115 / viewer 3,669,980 B；

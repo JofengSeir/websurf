@@ -310,10 +310,12 @@ server.on('error', (e) => {
   process.exit(1);
 });
 
-server.listen(PORT, '0.0.0.0', () => {
+const HOST = process.env.WEBSURF_HOST ?? process.argv[3] ?? '127.0.0.1';
+server.listen(PORT, HOST, () => {
   writeFileSync(PID_FILE, String(process.pid));
-  console.log('Serving ' + ROOT + ' at http://localhost:' + PORT + '/');
-  console.log('  App:  http://localhost:' + PORT + '/index.html');
+  const displayHost = HOST === '0.0.0.0' ? 'localhost' : HOST;
+  console.log('Serving ' + ROOT + ' at http://' + displayHost + ':' + PORT + '/');
+  console.log('  App:  http://' + displayHost + ':' + PORT + '/index.html');
 ${demoNode}  console.log('  Quit: Ctrl+C');
 });
 `;

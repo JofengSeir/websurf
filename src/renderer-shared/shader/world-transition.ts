@@ -1,12 +1,4 @@
-/**
- * `WorldVertexTransition`（双贴图地形混合，起源引擎的岩石/雪混合）渲染端注入。
- *
- * 支持：
- * - `$basetexture2` + 顶点权重 `_VBSP_BLEND`
- * - `$blendmodulatetexture`（锐利裂隙/大理石纹理过渡）
- * - `$seamless_scale`（世界空间三平面无拉伸投影）
- * - `$ssbump`（自阴影凹凸微起伏调制，无镜面/假太阳噪点）
- */
+/** `WorldVertexTransition`（双贴图地形混合，起源引擎的岩石/雪混合）渲染端注入。 */
 import * as THREE from 'three';
 import { getCollectedBumpTexture } from './bumpmap.js';
 import { registerInjection } from './injection-registry.js';

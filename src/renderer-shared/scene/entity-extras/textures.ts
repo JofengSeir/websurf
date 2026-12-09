@@ -1,23 +1,8 @@
-/**
- * `entity-extras` 的程序化贴图（不依赖 PAK / mtz：实体 lump 里只有贴图**路径**，
- * 实际 `.spr`/`.vmt`/`.vtf` 不在本工程的资产管线里）。
- *
- * 两张贴图：
- * - `makeGlowTexture()`：径向光晕，给 `env_sprite` / `env_sprite_clientside` 用；
- * - `makeBeamTexture()`：横向亮度剖面恒定的光束带，给 `env_beam` 用。
- *
- * 两张都是 POT 画布 + `CanvasTexture`，默认开 mipmap（远处不闪）。
- */
+/** `entity-extras` 的程序化贴图（不依赖 PAK / mtz：实体 lump 里只有贴图路径，实际 `.spr`/`.vmt`/`.vtf` 不在本工程的资产管线里）。 */
 
 import * as THREE from 'three';
 
-/**
- * 径向光晕：白核 + 软尾。
- *
- * Source `sprites/glow*.vmt` / `halo.vmt` 的亮度剖面不在资产里，这里按「中心饱和、
- * 半径 45% 后快速衰减、边缘归零」的通用辉光近似；sprite 的最终颜色/尺寸由实体键
- * （`rendercolor` / `renderamt` / `scale`）决定，贴图只贡献形状。
- */
+/** 径向光晕：白核 + 软尾。 */
 export function makeGlowTexture(size = 128): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -47,13 +32,7 @@ export function makeGlowTexture(size = 128): THREE.Texture {
   return texture;
 }
 
-/**
- * 光束横截面：U 向双层高斯+幂次柔边剖面、V 向恒定。
- *
- * `env_beam` 的 `sprites/physbeam.vmt` 同样不在资产里。加法混合下形状完全由
- * 「RGB × alpha」决定，所以这里给白色 RGB + 柔和光晕剖面（中心明亮、边缘柔和散开），
- * 颜色交给实体 `rendercolor × renderamt` 的顶点色。
- */
+/** 光束横截面：U 向双层高斯+幂次柔边剖面、V 向恒定。 */
 export function makeBeamTexture(width = 64, height = 8): THREE.Texture {
   const canvas = document.createElement('canvas');
   canvas.width = width;

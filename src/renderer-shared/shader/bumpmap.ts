@@ -1,14 +1,4 @@
-/**
- * `$bumpmap`（法线贴图）渲染端注入 —— 冰面/岩石/金属的凹凸高光与 Fresnel 质感（T-627 / T-454 P8）。
- *
- * 1. 修复了此前链在 `ENVMAP_MODULATED` 之后时 `.replace('#include <envmap_fragment>', ...)` 静默命不中的问题：
- *    同时兼容原始 `#include <envmap_fragment>` 与已展开的 `vec3 reflectVec = vReflect;`。
- * 2. 使用片元屏幕空间导数（`dFdx`/`dFdy`）构造安全切线空间（TBN），无需额外顶点 TANGENT 属性即可
- *    将法线图转入世界空间并做 3D `reflect(-V, Nw)` 扰动 + Fresnel 边缘高光 + 方向性微高光。
- * 3. 对半透明反射材质（如 `ice_transparent`、玻璃）应用视角相关的 Fresnel 透射/边缘厚度调制：
- *    正视更通透、掠射更有冰晶/玻璃光泽与边缘实体感。
- * 4. 支持 `$normalmapalphaenvmapmask` / `$basealphaenvmapmask` 环境反射遮罩。
- */
+/** `$bumpmap`（法线贴图）渲染端注入 —— 冰面/岩石/金属的凹凸高光与 Fresnel 质感。 */
 import * as THREE from 'three';
 import { registerInjection } from './injection-registry.js';
 
@@ -122,15 +112,7 @@ export function applyBumpToMaterial(
 		const uv = /texture2D\(\s*map\s*,\s*([A-Za-z_]\w*)\s*\)/.exec(mapChunk)?.[1] ?? 'vMapUv';
 		const envChunk = (THREE.ShaderChunk as unknown as Record<string, string>).envmap_fragment ?? '';
 
-		// 细节注入的定位不能只认 '#include <map_fragment>'：世界过渡（WVT）seamless 模式会把标准 UV
-		// 采样整块换掉，最终 shader 里没有这个锚点（bumpmap 在 WVT 之后注册，onBeforeCompile 先跑 WVT）。
-		// 旧实现此时 replace 静默失败，而下面的 envPrep 仍引用 vbspBumpSample / vbspBumpFres /
-		// vbspBumpWvt ⇒ GLSL 编译失败、材质变黑。这里按锚点可用性分级定位：
-		//   1) 标准管线：#include <map_fragment>（原位置不变）；
-		//   2) WVT seamless：世界过渡恒会插入的 mix 行 —— 此时 diffuseColor 已是最终基础色，
-		//      只在它之后做法线扰动/Fresnel，绝不能再采样 map；
-		//   3) 兜底：#include <opaque_fragment> 之前（basic 管线 map 之后，uv 变量可用）。
-		// 三个锚点都找不到就直接放弃注入，宁可不加细节，也不产出编译不过的 shader。
+		// 细节注入的定位不能只认 '#include <map_fragment>'：世界过渡（WVT）seamless 模式会把标准 UV 采样整块换掉，最终 shader 里没有这个锚点（bumpmap 在 WVT 之后注册，onBeforeCompile 先跑 WVT）。
 		const mapAnchor = '#include <map_fragment>';
 		const wvtMixAnchor = 'diffuseColor.rgb = mix(diffuseColor.rgb, vbspSecondColor, vbspFinalBlend);';
 		const envAnchor = '#include <envmap_fragment>';

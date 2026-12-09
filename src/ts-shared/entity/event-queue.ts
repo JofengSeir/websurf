@@ -1,24 +1,4 @@
-/**
- * `CEventQueue` 的 1:1 复刻（二叉最小堆实现）。
- *
- * 对照 Source SDK 2013：
- * - `game/server/eventqueue.h:19-79`（`EventQueuePrioritizedEvent_t` / `CEventQueue`）
- * - `game/server/cbase.cpp:895-1086`（`AddEvent` 四个重载、`ServiceEvents`）
- * - `game/server/gameinterface.cpp:1251-1259`（每服务器帧一次，位于 think 之后）
- *
- * 三个必须保留的引擎硬语义：
- * 1. `m_flFireTime = curtime + fireDelay`；按 fireTime 升序派发，**同 fireTime 按入队
- *    顺序 FIFO**（原实现「严格 > 才 break」的稳定插入即此语义；这里用入队序号做主键
- *    tie-break）。队列内部改用二叉最小堆：入队 O(log Q)、取到期事件 O(log Q)，而原实现
- *    每次插入/派发都要 `splice` 搬移整个数组（O(Q)）。
- * 2. `ServiceEvents` 的目标解析顺序：按名字**遍历全部同名匹配** → 直接指针目标 →
- *    （都没找到时）按 classname **遍历全部匹配** → 全失败只记诊断，不抛错。
- * 3. 每处理完一个事件就**重扫链头**（cbase.cpp:1083-1084）⇒ 同 tick 内由输入处理
- *    函数新产生、`delay=0` 的事件会在**同一次 ServiceEvents 调用**里执行。
- *    副作用：0 延迟自环输出会死循环，这里保留该行为并加一个可配置的防爆上限。
- *
- * `snapshot()` 是调试/测试用的有序副本（按 fireTime、再按入队顺序），不暴露堆内部数组。
- */
+/** `CEventQueue` 的 1:1 复刻（二叉最小堆实现）。 */
 import { g_Runtime } from './runtime.js';
 import type { EntityLike } from './types.js';
 import type { IEntityList } from './interfaces.js';
@@ -40,14 +20,7 @@ export interface QueuedEvent {
 /** 0 延迟自环的保险丝；引擎没有它，仅用于宿主不被恶意/损坏地图挂死。设为 0 关闭。 */
 export const DEFAULT_MAX_EVENTS_PER_SERVICE = 100_000;
 
-/**
- * `m_flFireTime = curtime + fireDelay`（cbase.cpp:895-943 的四个 AddEvent 重载）。
- *
- * 引擎侧 delay 最终来自 `atof`：损坏 VMF / 脚本可能给出 `NaN` / ±Inf。fireTime
- * 一旦是 `NaN`，插入排序与 `fireTime <= now` 的比较全部为 false，事件既排不到该在的
- * 位置也永远不会被派发，等于冻住整条队列（ROADMAP #20）。入队口把非有限 delay 归一为 0，
- * 语义等价于「立即派发」，与 `atof` 对垃圾输入返回 0 的兜底一致。
- */
+/** `m_flFireTime = curtime + fireDelay`（cbase.cpp:895-943 的四个 AddEvent 重载）。 */
 function normalizeFireDelay(fireDelay: number): number {
   return Number.isFinite(fireDelay) ? fireDelay : 0;
 }
@@ -201,10 +174,7 @@ export class EventQueue {
     return root;
   }
 
-  /**
-   * `ServiceEvents`：处理所有 `fireTime <= now` 的事件。
-   * 每轮从堆顶取（从而同 tick 新事件本 tick 执行）。
-   */
+  /** `ServiceEvents`：处理所有 `fireTime <= now` 的事件。每轮从堆顶取（从而同 tick 新事件本 tick 执行）。 */
   serviceEvents(now: number = g_Runtime.time, maxEvents = DEFAULT_MAX_EVENTS_PER_SERVICE): number {
     now = normalizeServiceTime(now);
     let processed = 0;
@@ -212,9 +182,9 @@ export class EventQueue {
       const top = this.heap[0];
       if (!(top.fireTime <= now)) break;
       if (maxEvents > 0 && processed >= maxEvents) {
-        // 保险丝：只丢弃**本次本会派发**的到期事件（fireTime <= now），未来事件全部保留。
+        // 保险丝：只丢弃本次本会派发的到期事件（fireTime <= now），未来事件全部保留。
         // 原实现 `events.length = 0` 把同一帧 / 后续 tick 的无关延迟输出一起吞掉，一次
-        // 0 延迟自环会让整张地图的 I/O 静默失效（ROADMAP #20）。
+        // 0 延迟自环会让整张地图的 I/O 静默失效。
         this.heap = this.heap.filter((node) => Number.isFinite(node.fireTime) && node.fireTime > now);
         this.heapify();
         break;

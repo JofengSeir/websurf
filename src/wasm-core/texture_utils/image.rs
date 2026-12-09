@@ -13,7 +13,6 @@ use crate::texture_utils::vtf::get_offset;
 use crate::texture_utils::Error;
 pub use image::{DynamicImage, ImageBuffer, Pixel};
 use num_enum::TryFromPrimitive;
-use parse_display::Display;
 use std::ops::Deref;
 use std::vec::Vec;
 use texpresso::Format;
@@ -256,7 +255,7 @@ fn convert_bgra(bgra: &mut [u8]) {
 ///
 /// `TryFromPrimitive`：判别值不在表内时给出 `TryFromPrimitiveError`，由
 /// `texture_utils::Error` 转成 `InvalidImageFormat`；`Display` 输出变体名。
-#[derive(Debug, Display, Clone, Copy, PartialEq, TryFromPrimitive)]
+#[derive(Debug, Clone, Copy, PartialEq, TryFromPrimitive)]
 #[repr(i16)]
 pub enum ImageFormat {
     None = -1,
@@ -287,6 +286,12 @@ pub enum ImageFormat {
     Rgba16161616f,
     Rgba16161616,
     Uvlx8888,
+}
+
+impl std::fmt::Display for ImageFormat {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
 }
 
 impl ImageFormat {

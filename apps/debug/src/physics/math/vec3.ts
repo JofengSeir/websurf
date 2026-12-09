@@ -1,17 +1,7 @@
-/**
- * @license
- * @unsurf/cs-movement — Counter-Strike style movement physics
- * Copyright 2026 unsurf
- * SPDX-License-Identifier: Apache-2.0
- */
+/** @license @unsurf/cs-movement — Counter-Strike style movement physics Copyright 2026 unsurf SPDX-License-Identifier */
 // Modified by WebSurf — see src/phys/NOTICE for modification details.
 
 // 轻量可变向量工具：`{x, y, z}` 普通对象，写入型函数把结果写进第一个参数 `out` 并返回它。
-// 坐标约定 Y 轴朝上（Source 的 z 轴映射到 y）。
-// 本文件 13 个函数在本仓无调用点；被引用的是 `Vec3` 接口，4 个文件以 `import type` 取用：
-// `apps/debug/src/game-state.ts`、`apps/debug/src/world/collider-adapter.ts`、
-// `apps/debug/src/world/teleport-manager.ts`、
-// `apps/debug/src/physics/physics/Collision/Collision.types.ts`。
 
 /** 三维向量（可变、无方法）。 */
 export interface Vec3 {

@@ -1,16 +1,4 @@
-/**
- * `CBaseEntity` 的 1:1 复刻：datamap 分派、`KeyValue`、`AcceptInput`、think。
- *
- * 对照 Source SDK 2013：
- * - `game/server/baseentity.cpp:4348-4475`（`AcceptInput`）
- * - `game/server/baseentity.cpp:2162-2205`（基类输入/输出 DATADESC）
- * - `game/server/baseentity.cpp:4481-4726 / 7181-7202 / 7633-7655`（内置输入实现）
- * - `game/shared/baseentity_shared.cpp:295-315 / 320-496`（`ParseMapData` / `KeyValue`）
- * - `game/server/saverestore_gamedll.cpp:24-118`（`ParseKeyvalue` 的 FIELD_CUSTOM → output）
- *
- * 分派**不是 if/else 链**：外层遍历 `classChain`（派生 → 基类），内层按声明数组顺序，
- * 第一个名字匹配（`Q_stricmp` 大小写不敏感）就立即命中并 return。派生类同名输入遮蔽基类。
- */
+/** `CBaseEntity` 的 1:1 复刻：datamap 分派、`KeyValue`、`AcceptInput`、think。 */
 import type { EntityBrushVolume, EntityHost, EntityLike, InputData, Vec3 } from './types.js';
 import type { KeyValuePair } from './map-data.js';
 import { bspVec3ToYup, parseVec3, stripHammerDuplicateSuffix } from './map-data.js';
@@ -186,7 +174,7 @@ export class Entity implements EntityLike {
     }
   }
 
-  // ── 字段便捷访问 ──
+  // 字段便捷访问
   get<T = unknown>(name: string): T | undefined {
     return this.fields.get(name.toLowerCase()) as T | undefined;
   }
@@ -253,15 +241,12 @@ export class Entity implements EntityLike {
     return !this.markedForDeletion;
   }
 
-  // ── ParseMapData / KeyValue ──
+  // ParseMapData / KeyValue
   parseMapData(pairs: readonly KeyValuePair[]): void {
     for (const p of pairs) this.keyValue(p.key, p.value);
   }
 
-  /**
-   * `CBaseEntity::KeyValue`（baseentity_shared.cpp:320-496）。
-   * 返回 false 表示「这个键没人认」——SDK 会静默丢弃（仅 `ent_debugkeys` 时打印）。
-   */
+  /** `CBaseEntity::KeyValue`（baseentity_shared.cpp:320-496）。返回 false 表示「这个键没人认」——SDK 会静默丢弃（仅 `ent_debugkeys` 时打印）。 */
   keyValue(rawKey: string, rawValue: string): boolean {
     const key = stripHammerDuplicateSuffix(rawKey);
     const lower = key.toLowerCase();
@@ -332,11 +317,8 @@ export class Entity implements EntityLike {
     return false;
   }
 
-  // ── AcceptInput ──
-  /**
-   * `CBaseEntity::AcceptInput`（baseentity.cpp:4348-4475）。
-   * 大小写不敏感；datamap 派生→基类首匹配即返回；类型转换失败 return false。
-   */
+  // AcceptInput
+  /** `CBaseEntity::AcceptInput`（baseentity.cpp:4348-4475）。大小写不敏感；datamap 派生→基类首匹配即返回；类型转换失败 return false。 */
   acceptInput(
     name: string,
     activator: EntityLike | null,
@@ -358,7 +340,7 @@ export class Entity implements EntityLike {
               return false;
             }
           } else {
-            // 引擎不改 fieldType，只让 String() 拿到 ""；这里显式转成空串以稳定下游读取。
+            // 引擎不改 fieldType，只让 String 拿到 ""；这里显式转成空串以稳定下游读取。
             value.setString('');
           }
         }
@@ -380,7 +362,7 @@ export class Entity implements EntityLike {
     return false;
   }
 
-  // ── 输出触发 ──
+  // 输出触发
   output(name: string): EntityOutput | null {
     return this.outputs.get(name.toLowerCase()) ?? null;
   }
@@ -388,7 +370,7 @@ export class Entity implements EntityLike {
   fire(name: string, activator: EntityLike | null, caller: EntityLike | null, delay = 0): void {
     const out = this.output(name);
     if (!out) return;
-    // COutputEvent 走 fire()；带类型参数的输出用 VOID 触发（保持「无覆盖」语义）。
+    // COutputEvent 走 fire；带类型参数的输出用 VOID 触发（保持「无覆盖」语义）。
     if ('fire' in out && typeof (out as { fire?: unknown }).fire === 'function') {
       (out as unknown as { fire: (a: EntityLike | null, c: EntityLike | null, d?: number) => void }).fire(
         activator,
@@ -414,7 +396,7 @@ export class Entity implements EntityLike {
     }
   }
 
-  // ── think ──
+  // think
   setThink(fn: (entity: Entity) => void, delay = 0): void {
     this.thinkFn = fn;
     this.nextThink = this.runtime.now() + delay;
@@ -426,7 +408,7 @@ export class Entity implements EntityLike {
     this.nextThink = TICK_NEVER_THINK;
     if (had) this.runtime.onThinkChanged?.(this, false);
   }
-  /** `GetNextThink() > curtime` —— trigger_multiple 的冷却判据。 */
+  /** `GetNextThink > curtime` —— trigger_multiple 的冷却判据。 */
   hasPendingThink(): boolean {
     return this.nextThink > this.runtime.now();
   }
@@ -437,7 +419,7 @@ export class Entity implements EntityLike {
     fn(this);
   }
 
-  // ── 生命周期 ──
+  // 生命周期
   spawn(): void {
     for (const cls of this.classChain) cls.spawn?.(this);
   }
@@ -466,12 +448,7 @@ export class Entity implements EntityLike {
   }
 }
 
-/**
- * `CBaseEntity::RunScriptCodeInput` / `InputRunScriptFile` / `InputCallScriptFunction`
- * 的公共部分（baseentity.cpp:7208-7300）：把 activator / caller 注入脚本作用域后执行，
- * 结束再清空。SDK 里作用域由 `ValidateScriptScope()` 建；宿主没有 VM 时等价于
- * ValidateScriptScope 失败 ⇒ 静默丢弃，但仍发一条事件供调试面板观测。
- */
+/** `CBaseEntity::RunScriptCodeInput` / `InputRunScriptFile` / `InputCallScriptFunction` 的公共部分（baseentity.cpp:7208-7300）：把 activator / caller 注入脚本作用域后执行，结束再清空。 */
 function scriptInput(
   entity: Entity,
   data: InputData,
@@ -515,7 +492,7 @@ export function setNameMatcher(fn: (query: string, name: string | null) => boole
   nameMatchesImpl = fn;
 }
 
-// ── CBaseEntity 的 datamap（baseentity.cpp:2162-2205） ──
+// CBaseEntity 的 datamap（baseentity.cpp:2162-2205）
 export const BaseEntityClass: EntityClass = {
   name: 'base',
   outputs: [
@@ -534,16 +511,7 @@ export const BaseEntityClass: EntityClass = {
     { name: 'health', type: 'int', defaultValue: 0 },
     { name: 'StartDisabled', type: 'bool', defaultValue: false },
     {
-      // `CBaseEntity` datamap：`DEFINE_KEYFIELD( m_vecBaseVelocity, FIELD_VECTOR, "basevelocity" )`
-      // （baseentity.cpp:2107）。地图脚本用 `AddOutput basevelocity 0 0 750` 给玩家一次
-      // 竖直冲量——surf_hades2 的三个 `trigger_multiple` 就在 `OnEndTouch` 里这么做，
-      // 用来抬高起跳高度。
-      //
-      // SDK 语义（player_command.cpp:115-120）：`m_vecBaseVelocity` 若没有
-      // `FL_BASEVELOCITY` 标记，会在下一帧 `CheckMovingGround()` 里经
-      // `ApplyAbsVelocityImpulse((1 + frametime/2) * base)` 一次性转成真实速度后清零，
-      // 即「一次性冲量」。trigger_push 常规路径才会打 FL_BASEVELOCITY 做持续基准速度，
-      // 那条路已由 `classes/triggers.ts` 的 `SetBaseVelocity` 单独实现。
+      // `CBaseEntity` datamap：`DEFINE_KEYFIELD( m_vecBaseVelocity, FIELD_VECTOR, "basevelocity" )` （baseentity.cpp:2107）。
       name: 'basevelocity',
       type: 'vec3',
       apply: (entity, raw) => {
@@ -564,7 +532,7 @@ export const BaseEntityClass: EntityClass = {
     { name: 'SetParent', type: FIELD_STRING, key: 'parentname' },
     { name: 'SetParentAttachment', type: FIELD_STRING, key: 'parentattachment' },
     // ClearParent 清的是父级名字段：早期误写成 'parentattachment'，父级永远断不掉，
-    // 还凭空多出一个只写不读的键（ROADMAP #23）。
+    // 还凭空多出一个只写不读的键。
     { name: 'ClearParent', type: FIELD_VOID, key: 'parentname' },
     { name: 'SetDamageFilter', type: FIELD_STRING, key: 'damagefilter' },
     { name: 'AddContext', type: FIELD_STRING, key: 'context' },

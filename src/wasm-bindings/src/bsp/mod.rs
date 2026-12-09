@@ -61,7 +61,7 @@ pub struct BspProcessor {
     mosaic_cache: std::collections::HashMap<String, String>,
     pak_models: std::cell::RefCell<Option<(VhvLog, std::rc::Rc<PakfileModels>)>>,
     vmt_fallback: std::collections::HashMap<String, String>,
-    #[cfg(feature = "viewer-export")]
+    #[cfg(all(feature = "viewer-export", not(feature = "debug-tools"), not(feature = "glb-lite")))]
     cached_static_props: usize,
 }
 

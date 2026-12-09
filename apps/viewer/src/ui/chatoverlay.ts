@@ -1,21 +1,8 @@
-/**
- * **画面左下角的对话浮层**：把「此刻正在发生的对话」贴到视口上（owner 定稿）。
- *
- * 与侧栏「对话」区分工：侧栏那份是**完整留档**（按播放头只做明暗，不滚动、不追当前），
- * 这一份只服务「看录像的当下」——只显示**当前时间点附近**的几条，说完就淡出。
- *
- * 规则（owner 原话）：每条**出现 15 秒后渐渐消失**；**同屏最多 5 条**；短时间内超过 5 条时
- * **最早出现的那条被快速丢出去**；**顺序自早到晚、最底下是最晚的**，新的一条从底部顶上来
- * （容器贴着左下角、按底边定位 ⇒ 内容自然向上长）。
- *
- * 「该显示哪几条」是**纯函数** `visibleChat`（见下），好让 Node 侧的 `test:replay` 用
- * 合成数据把「15 秒」「最多 5 条」「丢最早的」这三条规则钉住 —— 真实夹具 15 秒窗口内最多 4 条，
- * 光靠它测不出「>5 条」那条分支。
- */
+/** 画面左下角的对话浮层：把「此刻正在发生的对话」贴到视口上（owner 定稿）。 */
 
-import { el } from '../core/dom.js';
+import { el } from '../../../../src/replay/support/dom.js';
 
-/** 浮层里的一条对话：`t` = **会话内秒**（与时间轴同一口径），`text` = 已解码文本。 */
+/** 浮层里的一条对话：`t` = 会话内秒（与时间轴同一口径），`text` = 已解码文本。 */
 export interface ChatLine {
   t: number;
   text: string;
@@ -29,12 +16,7 @@ export const CHAT_MAX_LINES = 5;
 const CHAT_FADE_MS = 420;
 const CHAT_EVICT_MS = 140;
 
-/**
- * **此刻该显示哪些对话**（纯函数，可单测）：
- * 取 `t <= now`（已发生）且 `now - t <= CHAT_LIFE_SEC`（还没到 15 秒）的条目，
- * 再取**最后 `CHAT_MAX_LINES` 条**（超出 ⇒ 最早的被丢），返回按时间升序 ——
- * 渲染时最早的在最上、最晚的在最下。
- */
+/** 此刻该显示哪些对话（纯函数，可单测）：取 `t <= now`（已发生）且 `now - t <= CHAT_LIFE_SEC`（还没到 15 秒）的条目，再取最后 `CHAT_MAX_LINES` 条（超出 ⇒ 最早的被丢），返回按时间升序 ——渲染时最早的在最上、最晚的在最下。 */
 export function visibleChat(lines: readonly ChatLine[], now: number): ChatLine[] {
   const alive = lines.filter((l) => l.t <= now && now - l.t <= CHAT_LIFE_SEC);
   return alive.slice(Math.max(0, alive.length - CHAT_MAX_LINES));
@@ -54,28 +36,19 @@ export class ChatOverlay {
     private readonly dock: HTMLElement | null,
   ) {}
 
-  /**
-   * 换一份录像（或清空）。**传入的秒数必须是会话内秒**（调用方负责 tick → 秒）。
-   * `null` / 空数组 = 本会话没有对话 ⇒ 清空浮层。
-   */
+  /** 换一份录像（或清空）。传入的秒数必须是会话内秒（调用方负责 tick → 秒）。 `null` / 空数组 = 本会话没有对话 ⇒ 清空浮层。 */
   set(lines: readonly ChatLine[] | null): void {
     this.lines = lines ? [...lines].sort((a, b) => a.t - b.t) : [];
     this.root.replaceChildren();
     this.now = 0;
   }
 
-  /**
-   * 显示 / 隐藏。**记录（`.replay`）会话上场时隐藏**（它没有对话数据），
-   * 数据留着 ⇒ 切回录像页立刻恢复（不必重新解析）。
-   */
+  /** 显示 / 隐藏。记录（`.replay`）会话上场时隐藏（它没有对话数据），数据留着 ⇒ 切回录像页立刻恢复（不必重新解析）。 */
   setShown(on: boolean): void {
     this.root.classList.toggle('hidden', !on);
   }
 
-  /**
-   * 按当前播放头刷新（帧循环每帧调用）。只在**该显示的那几条变了**的时候动 DOM：
-   * 新增的追加到末尾（底部）、过期的加淡出类后移除、被挤掉的用更快的淡出。
-   */
+  /** 按当前播放头刷新（帧循环每帧调用）。只在该显示的那几条变了的时候动 DOM：新增的追加到末尾（底部）、过期的加淡出类后移除、被挤掉的用更快的淡出。 */
   update(now: number): void {
     this.now = now;
     // 浮层踩着 dock 高度：dock 高度随会话内容变（信息条 / 按键簇），变了才写样式

@@ -1,24 +1,8 @@
-/**
- * 录像信息条（底部 dock 上层的**录像会话专属**展示位）：`.dem` 里那些**只有 Source 录像才有**的
- * 事实——服务器身份 / 天空盒 / 协议号 / 事件与自定义消息 / 实体流规模 / 字符串表 / 包走读。
- *
- * 与记录信息条（`apps/viewer/src/ui/replaymeta.ts`）的关系：**同一个位置、同一套类名契约**
- * （`info-strip` / `mi` / `mk` / `mv` / `headline`，见 `apps/viewer/web/styles.css`），但数据源、
- * 字段集合、甚至「什么时候有值」都完全不同 —— 记录条读的是跟随轨道的 `Clip.meta`（Shavit 文件头），
- * 录像条读的是 `DemoParseResult`（`.dem` 解析产物）。两条各挂在自己会话的 dock 容器里
- * （`#replayMeta` / `#demoInfo`），互不写对方。
- *
- * **只渲染一次**：这些量在一份录像里是常量（解析完成即定），故在载入完成时整条重建、不进每帧刷新；
- * 唯一按播放头变的是「在服」那类信息，它归录像看板 `apps/viewer/src/replay/demopanel.ts` 管。
- *
- * 取值原则：**条面上只放「一眼有用」的**，长的、逐项的、诊断性的（字符串表清单、用户消息直方图、
- * 包失败分类、实体流残差、每位玩家的 guid/userID）全部进悬停 `title` —— 条面是影院门口的海报，
- * title 是放映间的技术单。
- */
+/** 录像信息条（底部 dock 上层的录像会话专属展示位）：`.dem` 里那些只有 Source 录像才有的事实——服务器身份 / 天空盒 / 协议号 / 事件与自定义消息 / 实体流规模 / 字符串表 / 包走读。 */
 
-import { el } from '../core/dom.js';
-import type { DemoParseResult } from '../replay/demo/demo.js';
-import { NetMsgType } from '../replay/demo/net.js';
+import { el } from '../../../../src/replay/support/dom.js';
+import type { DemoParseResult } from '../../../../src/replay/demo/demo.js';
+import { NetMsgType } from '../../../../src/replay/demo/net.js';
 
 /** 一条录像信息条的输入（由录像看板在解析完成后推入）。 */
 export interface DemoMetaInfo {
@@ -33,10 +17,7 @@ export interface DemoMetaInfo {
 export class DemoMetaStrip {
   constructor(private readonly root: HTMLElement) {}
 
-  /**
-   * 载入完成后调用；传 `null`（或解析失败）时清空并加 `hidden` 类。
-   * 无解析产物就没有任何可展示的 `.dem` 事实，此时**整条隐藏**，不摆一排空标签。
-   */
+  /** 载入完成后调用；传 `null`（或解析失败）时清空并加 `hidden` 类。无解析产物就没有任何可展示的 `.dem` 事实，此时整条隐藏，不摆一排空标签。 */
   set(info: DemoMetaInfo | null): void {
     if (!info) {
       this.root.classList.add('hidden');
@@ -70,8 +51,8 @@ export class DemoMetaStrip {
     };
     const count = (type: NetMsgType): number => st.seenByType[String(type)] ?? 0;
 
-    // ① 服务器身份：**两个来源并不相同**，条面用文件头那个（它是给人看的服务器名），
-    //    内层 `svc_ServerInfo.hostName` 进 title —— 两者混为一谈会让读者以为是同一个字段。
+    // ① 服务器身份：两个来源并不相同，条面用文件头那个（它是给人看的服务器名），
+    // 内层 `svc_ServerInfo.hostName` 进 title —— 两者混为一谈会让读者以为是同一个字段。
     const si = result.serverInfo;
     add(
       '服务器',
@@ -85,7 +66,7 @@ export class DemoMetaStrip {
       h.mapName || '—',
       si && si.mapName !== h.mapName ? `文件头地图名；svc_ServerInfo 自报 ${si.mapName}` : '文件头地图名',
     );
-    // ② 天空盒：`.dem` 里**唯一**来源是 svc_ServerInfo，解析层早先把它连同整条消息一起丢掉了。
+    // ② 天空盒：`.dem` 里唯一来源是 svc_ServerInfo，解析层早先把它连同整条消息一起丢掉了。
     if (si) add('天空', si.skyName || '—', 'svc_ServerInfo 的 skyName —— .dem 里只有这一处记录天空盒');
     const tickHz = h.playbackTime > 0 ? Math.max(1, h.playbackTicks) / h.playbackTime : 1;
     add(
@@ -95,7 +76,7 @@ export class DemoMetaStrip {
         `；tick 率 ${tickHz.toFixed(2)} /s（间隔 ${(1000 / tickHz).toFixed(1)} ms）`,
     );
     add('时长', fmtClock(h.playbackTime), `头部 playbackTime；共 ${h.playbackTicks} tick / ${h.playbackFrames} 帧`);
-    // 录制者机位（`democmdinfo`）：**这是「有没有第一人称视角可用」的直接答案**。
+    // 录制者机位（`democmdinfo`）：这是「有没有第一人称视角可用」的直接答案。
     // 实测 SourceTV 观察者录像里每条都是 0 ⇒ 记录本身没记，而不是解析漏读（两者必须分清）。
     // 玩家视角与此无关，由实体流采出的轨迹给（看板点人 = 换看谁）。
     const cam = result.cameraSamples;
@@ -118,8 +99,8 @@ export class DemoMetaStrip {
         `；载荷恰好用尽 ${st.entityPayloadExact} / 不齐 ${st.entityPayloadMismatch}；类别未知 ${st.entityUnknownClass}；` +
         `多为 ${st.entityOverread} / 越界 ${st.entityOverflow} / 删除条目 ${st.entityDeletes}`,
     );
-    // ③ 玩家：**签名表条数**与**花名册人数**是两个口径（前者含同一台机器人的多次改名行），
-    //    如实并列，避免「玩家 14 位」与看板上 5 行对不上时被当成 bug。
+    // ③ 玩家：签名表条数与花名册人数是两个口径（前者含同一台机器人的多次改名行），
+    // 如实并列，避免「玩家 14 位」与看板上 5 行对不上时被当成 bug。
     add(
       '玩家',
       `${rosterCount} 位 / 签名表 ${result.playerInfos.length} 条`,

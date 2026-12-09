@@ -1,21 +1,4 @@
-/**
- * 逐三角形 PVS 过滤（不拆 mesh）。
- *
- * 背景：PVS 的可见单位是 cluster（≈ 房间），而渲染单位是合并块。合并块横跨几十个房间时，
- * 「块内任一 cluster 可见就整块画」会把别的房间/别的关卡区域带进画面 —— 用户看到的
- * 「窗外悬空结构」就是这个。拆 mesh 能做到精确，但 2000+ mesh 的每帧开销会把帧率打死。
- *
- * 做法：对跨房间的块，装载期把每个三角形归属的 cluster 记下来；相机所在 cluster 变化时
- * （PVS 与视角无关，只在换房间时变），按当前可见集重建该块的 index，只留可见三角形。
- * 一个 mesh 一个 draw，三角形级精度。
- *
- * 两个必须守住的边界（都踩过）：
- * - 合并块是「一个 mesh + 材质数组 + groups 区间」。重排 index 却不重建 groups，group 的
- *   start/count 仍指向旧区间 ⇒ 三角形按错误的 materialIndex 画 = 材质乱飞/自己切换。
- *   所以输出必须按 group 顺序成组产出，并 `clearGroups()` 后按新的区间重建。
- * - 半透明块（玻璃/冰面/水面）由 `sortTransparentFaces` 每帧重写自己的 index 做逐面排序，
- *   和这里的重建互相覆盖 ⇒ 直接跳过，让它们走原来的块级判定。
- */
+/** 逐三角形 PVS 过滤（不拆 mesh）。 */
 import * as THREE from 'three';
 import { MERGE_SOURCE_TABLE_KEY, type MergeSourceTable } from './scene-optimizer.js';
 
@@ -29,33 +12,17 @@ export interface PvsFilterQuery {
   isVisible(clusterId: number): boolean;
   /** 没有 `_vbsp_face` 的块退回「三角形重心 + 法线偏移」采样。 */
   getClusterAt?(pos: { x: number; y: number; z: number }): number;
-  /**
-   * 当前可见集的稠密位图（下标 = cluster，1 = 可见；`PvsManager.visibleRow()`）。
-   *
-   * 重建一次要判 120 万三角形 × 3 个来源，逐次 `isVisible()`（Set.has + 虚调用）实测
-   * 单次 15–25 ms；摊平成 `Uint8Array` 后按下标读，配合下面的「块可见签名」跳过可省到 1/3 以下。
-   */
+  /** 当前可见集的稠密位图（下标 = cluster，1 = 可见；`PvsManager.visibleRow`）。 */
   visibleRow?(): Uint8Array | null;
   readonly visibleRowVersion?: number;
 }
 
-/**
- * 每块记：三角形 → cluster（两个来源）、原始 index 备份、输出 index、分组归属。
- *
- * 为什么要两个来源：`faceClusters[]` 是 BSP 导出时「按 leaf 顺序填第一个引用该面的非固体
- * leaf」——它只是**引用**了这张面，不代表面朝着那个房间。一块地板常常先被楼下/隔壁的 leaf
- * 引用，于是拿到别的房间的 cluster：站在地板上、人贴着脸，PVS 照样把它判成不可见 ⇒ 地面开洞、
- * 直接看穿到下层区域。用户看到的「人都贴跟前了还看不到」就是这个。
- *
- * 所以再沿**面法线**取一次「面朝向的那个房间」：`triClustersN`；以及沿**反法线**取一次
- * 背面房间：`triClustersN2`（厚墙/大面板两侧各属一间，只记一侧会在另一侧看穿）。
- * 三个来源任一可见就画；全都定不到位（都在墙外/虚空）才剔——这才是「悬空尖刺」该被剔的情形。
- */
+/** 每块记：三角形 → cluster（两个来源）、原始 index 备份、输出 index、分组归属。 */
 interface ClusterIndexState {
   triClusters: Uint16Array;
   /** 沿面法线采样得到的 cluster（面真正朝向的房间），0xffff = 采不到。 */
   triClustersN: Uint16Array;
-  /** 沿**反**法线采样得到的 cluster（面的背面房间），0xffff = 采不到。 */
+  /** 沿反法线采样得到的 cluster（面的背面房间），0xffff = 采不到。 */
   triClustersN2: Uint16Array;
   origIndex: Uint32Array;
   outIndex: Uint32Array;
@@ -66,19 +33,11 @@ interface ClusterIndexState {
   lastCluster: number;
   /** 上次重建后可见三角形数。 */
   visTris: number;
-  /**
-   * 该块用到的 cluster 去重表（装载期生成）。运行期用「可见签名」判断要不要重建：
-   * 签名只由这些 cluster 的可见位决定，签名不变 ⇒ 选中的三角形不变 ⇒ 跳过重建。
-   */
+  /** 该块用到的 cluster 去重表（装载期生成）。运行期用「可见签名」判断要不要重建：签名只由这些 cluster 的可见位决定，签名不变 ⇒ 选中的三角形不变 ⇒ 跳过重建。 */
   clusters: Uint16Array;
   /** 上次重建时的可见签名（FNV-1a）；0 = 还没算过。 */
   sig: number;
-  /**
-   * 单 group（整块单材质槽）块的增量重建状态。全量重排 123 万三角实测 15–25ms，而换房间时
-   * 一行 PVS 通常只翻几十个 cluster 的可见位；增量路径只处理「翻位 cluster → 三角形」的
-   * 那一小撮，可见→隐藏用 swap-remove（O(1)/三角形），隐藏→可见 append。
-   * 多 group 块仍走全量路径（group 顺序语义复杂，收益也小）。
-   */
+  /** 单 group（整块单材质槽）块的增量重建状态。 */
   incremental?: IncrementalState;
   /** 上次更新时对应的全局可见行版本（`rowVersion`）；-1 表示还没按行更新过。 */
   rowVersion: number;
@@ -110,7 +69,7 @@ export interface ClusterIndexStats {
   preparedMs: number;
 }
 
-// ── 可见行差分缓存（每个 renderer 进程一份）─────────────────────────────────────────────
+// 可见行差分缓存（每个 renderer 进程一份）
 // PVS 可见行只在相机换 cluster 时变。这里保存上一帧的可见行快照，把「本帧翻位的 cluster」
 // 摊成一个小数组；增量块只处理这些 cluster 对应的三角形，而不是全块重排。
 let lastRow: Uint8Array | null = null;
@@ -361,7 +320,7 @@ function flipChangedClusters(
     const slot = locateCluster(inc.clusterKeys, changed[ci]);
     if (slot < 0) continue;
     const end = inc.offsets[slot + 1];
-    for (let k = inc.offsets[slot]; k < end; k++) {
+    for (let k: number = inc.offsets[slot]; k < end; k++) {
       const t = inc.triIds[k];
       if (inc.marks[t] === epoch) continue;
       inc.marks[t] = epoch;
@@ -391,12 +350,7 @@ function flipChangedClusters(
   return { dirty, minPos, maxPos, changedDrawRange: visTris !== prevVisTris };
 }
 
-/**
- * 沿面法线取「这张面朝向的那个房间」的 cluster。
- *
- * 先用重心、再沿 +法线 8/32 HU（面朝向的一侧是房间，背面是实体），最后退一步试 -法线
- * （双面材质/倒角朝外的情况）。全部落空返回 -1（= 在墙外/虚空，不参与 PVS）。
- */
+/** 沿面法线取「这张面朝向的那个房间」的 cluster。 */
 function normalSideCluster(
   index: THREE.BufferAttribute | null,
   pos: THREE.BufferAttribute,
@@ -456,10 +410,7 @@ function isSortedPerFace(mesh: THREE.Mesh): boolean {
   return list.some((m) => (m as THREE.Material | undefined)?.transparent === true);
 }
 
-/**
- * 装载期：给跨 cluster 的块建立逐三角形 cluster 表。
- * 只处理「索引几何 + `clusterIds.length >= 2` + 有 `_vbsp_face` + 三角形数 >= minTris + 不透明」的块。
- */
+/** 装载期：给跨 cluster 的块建立逐三角形 cluster 表。 */
 export function prepareClusterIndex(
   items: readonly { mesh: THREE.Mesh; clusterIds: number[] }[],
   pvs: PvsFilterQuery,
@@ -486,7 +437,7 @@ export function prepareClusterIndex(
     const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
     if (!pos) { why('pos'); continue; }
     if (isSortedPerFace(mesh)) { why('transparent'); continue; }
-    // 合并块大多是**非索引**几何（mergeGeometries 对无索引输入直接返回无索引结果）——
+    // 合并块大多是非索引几何（mergeGeometries 对无索引输入直接返回无索引结果）——
     // 这里统一按三角形序号处理：非索引时顶点顺序就是三角形顺序，`t*3` 即首顶点。
     const tris = Math.floor((index ? index.count : pos.count) / 3);
     if (tris < minTris) { why('small'); continue; }
@@ -523,7 +474,7 @@ export function prepareClusterIndex(
       }
     } else if (get) {
       // 没有 face 属性（合并时没带过来的那批块）：退回几何采样。
-      // 沿**面法线**双向偏移取样，才能跨过共面墙进到房间中心；只取重心会大面积落进实体。
+      // 沿面法线双向偏移取样，才能跨过共面墙进到房间中心；只取重心会大面积落进实体。
       for (let t = 0; t < tris; t++) {
         let cx = 0, cy = 0, cz = 0;
         for (let k = 0; k < 3; k++) {
@@ -697,11 +648,7 @@ function queueIndexUpload(attr: THREE.BufferAttribute, start: number, count: num
   attr.needsUpdate = true;
 }
 
-/**
- * 运行期：相机 cluster 变了才重建 index。全部块的可见集来自同一行 PVS，
- * 所以只在「相机 cluster 变化」时重建一次（PVS 与视角无关，这是关键前提）。
- * 输出按 group 顺序成组写入，并重建 groups 区间，保证 materialIndex 与原语义一致。
- */
+/** 运行期：相机 cluster 变了才重建 index。 */
 export function applyClusterIndex(
   items: readonly { mesh: THREE.Mesh }[],
   pvs: PvsFilterQuery,
@@ -830,13 +777,7 @@ export function applyClusterIndex(
   return rebuilt;
 }
 
-/**
- * 关掉 PVS 时把逐三角形 index 还原成原始全量。
- *
- * `applyClusterIndex` 写进去的 index 是「当前房间可见集」，关掉 PVS 后不会自己复原：
- * drawRange 与 groups 仍停在上一间房的结果上，用户看到的是「PVS 明明关了、墙还是缺一块」。
- * 这里按 `origIndex` 全量写回，并复位 `lastCluster`，下次开 PVS 会按当前房间重算。
- */
+/** 关掉 PVS 时把逐三角形 index 还原成原始全量。 */
 export function restoreClusterIndex(items: readonly { mesh: THREE.Mesh }[]): number {
   let restored = 0;
   for (const item of items) {

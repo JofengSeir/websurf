@@ -1,31 +1,4 @@
-/**
- * 同帧开画前预算预估与高速/甩弯运动态控制器（PB-2）。
- *
- * ## 为什么
- * 旧链路要等 `FrameBudgetController` 攒够 >= 2 个掉槽帧才降档，且水面 RT 每 12 帧强跑一次
- * 1.3ms 的整场景 pass：前者必然「先掉帧再降级」，后者在重载区定时制造尖峰。这里在**开画前**
- * 用「本帧已花时间 + 主通道/天空通道 EMA × 前瞻负载比 + 候选通道 EMA」实时算账，同时用
- * 相机位姿差分推出的速度/角速度做运动态门控，让水面/泛光在超预算或高速甩弯窗口内提前让路。
- *
- * ## 数据面
- * - `beginFrame`：每帧一次。位姿差分 → EMA 速度/角速度；有负载表时沿速度方向查前瞻负载
- *   （`sampleLookaheadLoad`）；维护高速滞回窗口。
- * - `evaluateBeforeWater` / `evaluateBeforeBloom`：开画前各判一次，返回本帧是否让路。
- *   水体让路带 300ms 最小驻留（滞回），避免 `spentMs` 在槽边界逐帧抖动导致调度器反复切档。
- * - `recordFrame`：帧末回填四个通道的实测耗时（EMA），并把只读快照镜像到
- *   `globalThis.__vbspPredBudget` 供 CDP/外部调参脚本读取。
- *
- * ## 约定
- * - 不依赖 three：位姿/朝向用最小结构形状 `{ x, y, z }`（`Vector3` 结构性满足）。
- * - 时间由调用方传入 `nowMs`（单调时钟，通常是 `performance.now()`），本类不读 `Date.now`，
- *   便于单测用假时钟精确推进。
- * - 热路径零分配：位姿/朝向/速度/前瞻样本/诊断快照全是成员对象，`beginFrame` 只做标量写回
- *   （`sampleLookaheadLoad` 自身每帧返回一个瞬时样本，这里按字段拷进成员，不保留其引用）。
- *   两个 `evaluate*` 的返回值是每帧新对象——调用方通常立刻解构，复用对象反而会让
- *   「上一帧决策」被下一帧改写，收益（两个两字段对象）不值得这个别名风险。
- * - 本文件相对导入 `./cluster-load-table.js`，因此 `test-ts-shared.mjs` 必须用
- *   `loadTsBundle` 加载（单文件 `loadTs` 会留下无法解析的说明符）。
- */
+/** 同帧开画前预算预估与高速/甩弯运动态控制器（PB-2）。 */
 
 import {
   sampleLookaheadLoad,
@@ -124,12 +97,7 @@ function isPassSample(value: number): boolean {
   return value > 0 && Number.isFinite(value);
 }
 
-/**
- * 同帧预算预估 + 高速运动态门控。每帧顺序：`beginFrame` → 各通道 `evaluateBefore*` → `recordFrame`。
- *
- * 无负载表/无 PVS 时（`beginFrame` 的 `table` 或 `pvs` 为 null）退化为纯时间账本：
- * `ratio = 1`、`pressure = 0`，仍能按实测 EMA 判断超预算。
- */
+/** 同帧预算预估 + 高速运动态门控。每帧顺序：`beginFrame` → 各通道 `evaluateBefore*` → `recordFrame`。 */
 export class PredictiveBudgetController {
   /** 上一帧相机位置（世界坐标）。 */
   private readonly prevPos: PredictiveVec3 = { x: 0, y: 0, z: 0 };
@@ -292,20 +260,7 @@ export class PredictiveBudgetController {
     delete (globalThis as PredictiveBudgetGlobals).__vbspPredBudget;
   }
 
-  /**
-   * 每帧开头：位姿差分求平滑速度/角速度 → 前瞻负载采样 → 维护高速滞回窗口。
-   *
-   * 首帧、`dtSec <= 0`（含时间回拨/NaN）、`dtSec > 0.1`（长卡顿/切标签页）或单帧位移
-   * `> TELEPORT_DIST_HU` 时只清速度与角速度（仍更新上一帧位姿/时间戳），避免把传送、
-   * 重生或掉帧后的正常移动误判成高速甩弯。
-   *
-   * @param pos 当帧相机位置（世界坐标，Y-up）。
-   * @param dir 当帧朝向单位向量（`lookAt` 方向，不含平移）。
-   * @param nowMs 当帧单调时间戳（ms，由调用方传入）。
-   * @param pvs PVS 查询面；与 `table` 同时为真才做前瞻采样。
-   * @param curCluster 当帧已解析的当前 cluster（-1 = 让采样器自行点定位）。
-   * @param table 装载期建好的负载表；null = 无前瞻。
-   */
+  /** 每帧开头：位姿差分求平滑速度/角速度 → 前瞻负载采样 → 维护高速滞回窗口。 */
   beginFrame(
     pos: PredictiveVec3,
     dir: PredictiveVec3,
@@ -393,29 +348,12 @@ export class PredictiveBudgetController {
     this.framesStarted++;
   }
 
-  /**
-   * 首帧之后的静止/慢速门：没有运动时不做预测让路，保证「静止满画质」。
-   *
-   * 首帧（framesStarted <= 1）不套用：PB-2 要求首帧账本超槽也能立即让路；从第二帧起，
-   * 速度低于 PREDICT_MIN_SPEED 且不在高速滞回窗口内时，水面/泛光都交给既有被动降档。
-   */
+  /** 首帧之后的静止/慢速门：没有运动时不做预测让路，保证「静止满画质」。 */
   private lowMotionWithoutPredict(): boolean {
     return this.framesStarted > 1 && this.speed < PREDICT_MIN_SPEED && this.highMotionHoldMs <= 0;
   }
 
-  /**
-   * 水面开画前算账（带 300ms 最小驻留）。
-   *
-   * `predCore = spentMs + emaMain * ratio + emaSky`；`spentMs` 是本帧主画面开画前已花的时间。
-   * 命中「预计超槽」或「高速 + 重载」时把墙钟截止时间刷新到 300ms 后；只要仍在驻留窗口内
-   * 就返回 `skipWaterRt: true`，让 water.ts 把折射降到低频、暂停镜面，
-   * 而不是逐帧在 `refrOn=0/1` 之间翻转。
-   *
-   * `suppressForce` 恒为 false：降载期水面调度仍保留「按最大年龄强制保鲜」的出口，避免折射 RT
-   * 被无限期饿死。首帧之后的静止/慢速不预测让路。
-   *
-   * @param spentMs 本帧开画到水面 pass 之前已花的时间（ms）。
-   */
+  /** 水面开画前算账（带 300ms 最小驻留）。 */
   evaluateBeforeWater(spentMs: number): WaterPassDecision {
     if (this.lowMotionWithoutPredict()) {
       this.waterThrottleUntilMs = 0;
@@ -439,15 +377,7 @@ export class PredictiveBudgetController {
     return { skipWaterRt, suppressForce: false };
   }
 
-  /**
-   * 泛光重画窗口前算账。
-   *
-   * 调用点在主画面/天空/水面 pass 之后，`spentMs` 已经是本帧到泛光窗口前的实际总耗时，
-   * 因此只再加泛光自身 EMA。旧公式在这里再乘一次 emaMain/emaSky 会重复计主画面和天空，
-   * 静止时把泛光永久压成跳过。首帧之后静止/慢速同样不预测让路。
-   *
-   * @param spentMs 本帧开画到泛光窗口之前已花的时间（ms）。
-   */
+  /** 泛光重画窗口前算账。 */
   evaluateBeforeBloom(spentMs: number): BloomPassDecision {
     if (this.lowMotionWithoutPredict()) {
       return { skipBloom: false };
@@ -461,10 +391,7 @@ export class PredictiveBudgetController {
     return { skipBloom };
   }
 
-  /**
-   * 帧末回填四个通道的实测耗时（ms）：只有有限正数才参与 EMA（0/NaN/Infinity = 本帧没跑）。
-   * 同时把最新只读快照镜像到 `globalThis.__vbspPredBudget`（稳定对象，字段就地更新）。
-   */
+  /** 帧末回填四个通道的实测耗时（ms）：只有有限正数才参与 EMA（0/NaN/Infinity = 本帧没跑）。 */
   recordFrame(mainMs: number, skyMs: number, waterMs: number, bloomMs: number): void {
     if (isPassSample(mainMs)) {
       this.emaMainMs += (mainMs - this.emaMainMs) * PASS_EMA_ALPHA;

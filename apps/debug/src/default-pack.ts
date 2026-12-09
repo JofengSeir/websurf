@@ -1,13 +1,4 @@
-/**
- * 默认配置纹理包（textures.mtz，MTZ 容器）的加载与解压。
- *
- * 消费点一处：`apps/debug/src/app.ts` 的 `showMissingTextures` —— 把 WASM 报出的缺失材质名与
- * 包内键比对，分成「可覆盖」与「缺失」两组展示。渲染侧的默认纹理回退不走本模块，那条路
- * 由 `src/ts-shared/phys/world-builder.ts` 的 `buildWorldBundle` 自己读内嵌的 mtz base64。
- *
- * 装载路径两条：内嵌 base64（全局键 `__VBSP_TEXTURES_MTZ_B64__`）或按 `DEFAULT_TEXTURE_PACK_URL`
- * fetch（dev 下由 `apps/debug/web/textures.mtz` 提供）。解压结果缓存进 `cachedPack`。
- */
+/** 默认配置纹理包（textures.mtz，MTZ 容器）的加载与解压。 */
 
 import { ensureMainWasm, decompress_mtz } from './main-wasm.js';
 import { base64ToBytes } from '../../../src/ts-shared/wasm/loader.js';

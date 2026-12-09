@@ -1,23 +1,4 @@
-/**
- * 三端唯一的**渲染会话**：GLB 字节 → 可渲染场景 → 每帧绘制（T-650 收口，2026-10-23）。
- *
- * 为什么有这一层：`assembleScene` 只统一了 GLB→终扫的 7 步；`loadScene` 之后的接线仍是三份
- * （viewer `core/scene.ts`、game/debug `renderer-main.ts`）——环境/天空/相机/可见性/画质/预编译/
- * 每帧 draw 的注册顺序与更新频率各写一遍。后果不是编译错误，而是「改一处只有某个端看起来有效果」：
- * 2026-10-22 回退 VMT 表只装在 viewer 的 `bsp.ts`，debug/game 没装 ⇒ debug 水层 alpha=0 不绘制。
- *
- * 本模块把**所有端共用的渲染接线**收成一份（顺序即契约）：
- *
- *   ① `init`：`createRenderer` + `applyRenderPrefs` + 场景/相机 + 只读探针；
- *   ② `loadScene`：`assembleScene`（含主模型合并）→ 挂根/天空层 → 预编译 → 相机 near/far
- *      → 可见性收集与剔除距离 → 环境（背景/反射/雾）→ 贴图画质；
- *   ③ `frame`：可见性判定 → 近平面贴墙（隔帧）→ 起源两遍法天空/主世界绘制；
- *   ④ `disposeScene`：根/天空/环境/渲染列表释放。
- *
- * 三端只保留自己的**数据源**（viewer 本地 BSP / game/debug worker 或主线程 wasm）与
- * **特有功能**（debug 可视网格/排查开关、viewer 回放/浏览、game 物理/面板/HUD）。这些特有
- * 功能只能往 `session.scene` 里加自己的对象，**不得**再重写本文件的步骤。
- */
+/** 三端唯一的渲染会话：GLB 字节 → 可渲染场景 → 每帧绘制。 */
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import {
@@ -58,11 +39,7 @@ import {
 import { applyRenderPrefs, readRenderPrefs } from '../config/render-prefs.js';
 import { optimizeFlag, optimizeFlags, setOptimizeFlags } from '../config/optimize-flags.js';
 
-/**
- * 渲染代码版本标记：`__vbspCulling.state().rev` 会带出来。
- * 构建期由 `build-app.mjs` / `dist-pack.mjs` 自动注入 `__WEBSURF_BUILD_REV__`
- * （基于 git 提交与工作树指纹），未注入时回退 `'dev'`。
- */
+/** 渲染代码版本标记（打包本地时间-短哈希，见 `src/scripts/lib/build-rev.mjs`）：`__vbspCulling.state.rev` 会带出来。 */
 declare const __WEBSURF_BUILD_REV__: string | undefined;
 export const RENDER_REV: string =
   typeof __WEBSURF_BUILD_REV__ === 'string' && __WEBSURF_BUILD_REV__.length > 0
@@ -165,11 +142,7 @@ export interface RenderSceneInput {
   translucentSplit?: boolean;
   /** 是否做空间分块合并（debug 的 `OPTIMIZE_SCENE_ENABLED`）；缺省 true。 */
   merge?: boolean;
-  /**
-   * 实体 lump 原文（`export_entity_io()` 的 `entities_text`）：`env_laser` 光束与 Source
-   * 粒子（PCF）等「实体副产物」图元的数据源，由本会话统一装配（三端同一份）。
-   * 缺省/空串 = 本图没有实体数据，跳过这两类图元（与旧行为一致）。
-   */
+  /** 实体 lump 原文（`export_entity_io` 的 `entities_text`）：`env_laser` 光束与 Source 粒子（PCF）等「实体副产物」图元的数据源，由本会话统一装配（三端同一份）。 */
   entityIoJson?: string | null;
   /** 装配核在 lightmap 之前回调（debug 的 `collectMetadata` 用它）。 */
   onRootReady?: (root: THREE.Scene, gltf: GLTF) => void;
@@ -196,7 +169,7 @@ export interface RenderSceneResult {
   merge: MergeStats | null;
 }
 
-/** `frame()` 的每帧开关（只在端特有路径上关，默认都开）。 */
+/** `frame` 的每帧开关（只在端特有路径上关，默认都开）。 */
 export interface RenderFrameOptions {
   /** 本帧是否做距离/PVS 判定（默认 true）。 */
   updateVisibility?: boolean;
@@ -224,17 +197,12 @@ export interface RenderSessionStats {
 
 /** GPU fence 环形缓冲容量（P4）：`maxInFlight` 实测 ≤3，留 1 格兜底；满容按 FIFO 淘汰最旧。 */
 const GPU_FENCE_CAPACITY = 4;
-/** `!dbgOn` 时共用的空 `mark()`（P4）：避免每帧新建闭包。 */
+/** `!dbgOn` 时共用的空 `mark`（P4）：避免每帧新建闭包。 */
 const NOOP_MARK = (): void => {};
 /** `!dbgOn` 时共用的空 times 表（P4）：只在 `dbgOn` 分支内被读写。 */
 const EMPTY_TIMES: Record<string, number> = {};
 
-/**
- * 三端唯一的渲染会话。
- *
- * 生命周期：`new`（建 renderer/scene/camera + 探针）→ `loadScene`（可多次换图）→
- * `frame`（每帧）→ `disposeScene`（换图/卸载）/ `dispose`（页面卸载）。
- */
+/** 三端唯一的渲染会话。 */
 export class RenderSession {
   readonly app: RenderSessionApp;
   readonly renderer: THREE.WebGLRenderer;
@@ -246,7 +214,7 @@ export class RenderSession {
   private readonly visibility = new VisibilityController();
   /** PVS 区域着色（debug 诊断）：按 cluster 给块上色。 */
   private readonly pvsOverlay = new PvsRegionOverlay();
-  /** 诊断覆盖：`__vbspCulling.pvs()` 设的值优先于 prefs（null = 跟随 prefs）。 */
+  /** 诊断覆盖：`__vbspCulling.pvs` 设的值优先于 prefs（null = 跟随 prefs）。 */
   private pvsOverride: boolean | null = null;
   /** 上一帧「PVS 是开还是关」，用来在开关变化时重算自动距离档（`null` = 还没算过）。 */
   private pvsAutoCull: boolean | null = null;
@@ -254,22 +222,22 @@ export class RenderSession {
   private lastVisibility: VisibilityUpdateResult | null = null;
   /** PVS 查询器（`loadScene` 按 `pvsJson` 建；无 PVS 时 null）。 */
   private pvs: PvsManager | null = null;
-  /** 装载期按 cluster 拆分合并块的统计（`state().split` 可读）。 */
+  /** 装载期按 cluster 拆分合并块的统计（`state.split` 可读）。 */
   private clusterIndex: ClusterIndexStats | null = null;
   private clusterIndexReady = false;
   /** 逐三角形 index 当前是否处于「按房间裁过」的状态（关 PVS 时要还原）。 */
   private pvsIndexActive = false;
   /** 高速擦过固体 leaf 接缝的去抖计数（≥2 帧才触发全量 restoreClusterIndex）。 */
   private solidSeamFrames = 0;
-  /** 本帧（含 frame() 外调用 updateVisibility()）是否刚做过耗时的 clusterIndex 重建。 */
+  /** 本帧（含 frame 外调用 updateVisibility）是否刚做过耗时的 clusterIndex 重建。 */
   private clusterRebuiltHeavy = false;
-  /** debug 在 frame() 外单独调用 updateVisibility() 时的耗时（ms），用于填充 __vbspFrameLog.vis。 */
+  /** debug 在 frame 外单独调用 updateVisibility 时的耗时（ms），用于填充 __vbspFrameLog.vis。 */
   private lastVisMs = 0;
   /** 主模型根（`mergeIntoNewRoot` 的产物；未合并时是 `assembleScene` 的 mapRoot）。 */
   private root: THREE.Object3D | null = null;
   /** `shrinkNearPlane` 的根列表（P4）：预分配后原地复用，避免每帧 `[this.root]` 分配。 */
   private readonly nearRoots: THREE.Object3D[] = [];
-  /** 声明了 Source `TextureScroll` 的共享贴图（装配后收集一次，见 `frame()`）。 */
+  /** 声明了 Source `TextureScroll` 的共享贴图（装配后收集一次，见 `frame`）。 */
   private textureScrolls: TextureScrollEntry[] = [];
   /** 上一帧时间戳（毫秒）：给 `TextureScroll` 算 `dt`。 */
   private lastFrameAt = 0;
@@ -292,28 +260,15 @@ export class RenderSession {
   private readonly spots = new SpotLightSelector();
   /** 动态实体实时光照：节流重采 BSP leaf ambientCube + 平滑插值。 */
   private readonly dynamicAmbient = new DynamicAmbientTracker();
-  /**
-   * 场景扩展图元：`env_laser` 光束、PCF 粒子系统，以及「有数据、零消费者」的地图资产实体
-   * （`env_sprite` / `env_sprite_clientside`、`point_worldtext`、`move_rope`+`keyframe_rope`、
-   * `env_beam`）。它们不是 GLB 的一部分，而是实体 lump 的副产物
-   * （`lasers.ts` / `particles.ts` / `entity-extras/`）。三端都在 `loadScene` 里装配这一份，
-   * 避免「只在 debug 装」再次造成端间画面不一致。
-   */
+  /** 场景扩展图元：`env_laser` 光束、PCF 粒子系统，以及「有数据、零消费者」的地图资产实体（`env_sprite` / `env_sprite_clientside`、`point_worldtext`、`move_rope`+`keyframe_rope`、 `env_beam`）。 */
   private laserBeams: LaserBeams | null = null;
   private particleSystems: ParticleSystems | null = null;
   private entityExtras: EntityExtras | null = null;
-  /**
-   * 物理线扫掠（`debug_line_trace` 包装）：物理世界就绪后由宿主调 `setLaserPhysicsTrace`
-   * 重截断光束——只认实体 brush，触发体/nodraw/水面被忽略（渲染网格 Raycaster 会误截）。
-   */
+  /** 物理线扫掠（`debug_line_trace` 包装）：物理世界就绪后由宿主调 `setLaserPhysicsTrace` 重截断光束——只认实体 brush，触发体/nodraw/水面被忽略（渲染网格 Raycaster 会误截）。 */
   private laserPhysTrace: ((start: THREE.Vector3, end: THREE.Vector3) => number) | null = null;
   private skyParams: SkyCameraParams | null = null;
   private skyFog: THREE.Fog | null = null;
-  /**
-   * 屏幕泛光（HDR 亮部软晕）。起源的「光效看起来更亮」大半来自 bloom：我们把场景画进
-   * 半浮点缓冲再提取亮部做两级模糊，最后合成回画布（见 `environment/post-fx.ts`）。
-   * 懒建于首帧（要等 renderer 尺寸确定）；`setBloom` 可运行期开关。
-   */
+  /** 屏幕泛光（HDR 亮部软晕）。 */
   private bloomFx: BloomPostFx | null = null;
   /** 上一次标记到 `GLOW_LAYER` 的加色光效 mesh 数（变化时打日志，便于核对）。 */
   private glowMarked = 0;
@@ -322,33 +277,15 @@ export class RenderSession {
   private glowSceneChildCount = -1;
   /** 上一帧标进泛光层的加色 mesh（供 `renderGlow` 的深度预渲跳过它们）。 */
   private readonly glowMeshes: THREE.Object3D[] = [];
-  /**
-   * bloom 光效层的**静态深度代理**：建图后把实体几何合并成一张网格（1 次 draw），
-   * 替代每帧「整场景只写深度」的 400+ 次 draw。null = 退回旧的整场景预渲。
-   */
+  /** bloom 光效层的静态深度代理：建图后把实体几何合并成一张网格（1 次 draw），替代每帧「整场景只写深度」的 400+ 次 draw。null = 退回旧的整场景预渲。 */
   private glowDepthProxy: THREE.Object3D | null = null;
-  /**
-   * 帧预算控制器（task-33 C1）：0=不降级，1=bloom 光晕降频，2=再叠加镜面降频。
-   * 采样窗口 / 恢复判据 / 档位决策全在 `frame-budget.ts`（T-P2-2c 搬出，逻辑零改动）；
-   * 等级经 `frameCtx` 显式下传（T-P2-1），末梢镜像到 `globalThis.__vbspBudgetLevel` /
-   * `__vbspDebug` 供外部诊断读取（只写）。
-   */
+  /** 帧预算控制器：0=不降级，1=bloom 光晕降频，2=再叠加镜面降频。 */
   private readonly budget = new FrameBudgetController();
-  /**
-   * 帧运行期上下文（T-P2-1）：预算等级 / 上一帧 dt / 水面强制 pass 的显式载体。
-   * 构造后传给 `renderWaterFramePasses(..., this.frameCtx)` 与 `BloomPostFx.setFrameContext`；
-   * 每帧末 `mirrorFrameContext` 只写镜像，生产逻辑不再从 globalThis 读回。
-   */
+  /** 帧运行期上下文：预算等级 / 上一帧 dt / 水面强制 pass 的显式载体。 */
   private readonly frameCtx: RenderFrameContext = createRenderFrameContext();
-  /**
-   * 预测预算（PB-1）：装载期按「PVS 行 × 可见块加权三角形数」建好的静态负载表。
-   * null = 无 PVS / 无块，控制器退化为纯时间账本（仍可用）。
-   */
+  /** 预测预算（PB-1）：装载期按「PVS 行 × 可见块加权三角形数」建好的静态负载表。 null = 无 PVS / 无块，控制器退化为纯时间账本（仍可用）。 */
   private clusterLoadTable: ClusterLoadTable | null = null;
-  /**
-   * 预测预算（PB-2）：同帧预算预估 + 高速运动态门控。`predictiveBudget` 关闭时不调用任何
-   * 方法，水面/泛光的既有执行路径完全不变。
-   */
+  /** 预测预算（PB-2）：同帧预算预估 + 高速运动态门控。`predictiveBudget` 关闭时不调用任何方法，水面/泛光的既有执行路径完全不变。 */
   private readonly predictive = new PredictiveBudgetController();
   /** 相机朝向复用向量（每帧 `getWorldDirection`；热路径不新建对象）。 */
   private readonly predCamDir = new THREE.Vector3();
@@ -358,17 +295,14 @@ export class RenderSession {
   private readonly spotHitNormal = new THREE.Vector3();
   private readonly fallbackSpotTrace = (s: THREE.Vector3, e: THREE.Vector3): number =>
     this.root ? raycastSolidFraction(this.root, s, e, this.spotRaycaster, this.spotRayDir, this.spotNormalMat, this.spotHitNormal) : 1;
-  /**
-   * GPU fence 环形缓冲（P4）：预分配固定槽位 + `gpuFenceHead/Count`，避免每帧新建
-   * `{ sync, createdAt }` 与数组 `push`/`shift` 带来的分配与搬移。
-   */
+  /** GPU fence 环形缓冲（P4）：预分配固定槽位 + `gpuFenceHead/Count`，避免每帧新建 `{ sync, createdAt }` 与数组 `push`/`shift` 带来的分配与搬移。 */
   private readonly gpuFenceSlots: Array<{ sync: WebGLSync | null; createdAt: number }> = Array.from(
     { length: GPU_FENCE_CAPACITY },
     () => ({ sync: null, createdAt: 0 }),
   );
   private gpuFenceHead = 0;
   private gpuFenceCount = 0;
-  /** `__vbspGpuQueue` 诊断快照（P4）：预分配后原地更新，供 debug/game 的 `__vbspPacing()` 读取。 */
+  /** `__vbspGpuQueue` 诊断快照（P4）：预分配后原地更新，供 debug/game 的 `__vbspPacing` 读取。 */
   private readonly gpuQueueDiag = { inFlight: 0, maxInFlight: 0, skipped: 0, intervalMs: 0 };
   private presentTarget: THREE.WebGLRenderTarget | null = null;
   private presentTargetSamples = 0;
@@ -398,11 +332,7 @@ export class RenderSession {
   private gpuSkippedFrames = 0;
   private inPrewarm = false;
   private emaFrameIntervalMs = 16.67;
-  /**
-   * 低刷屏判定（P3）：渲染段帧间隔的平滑值（EMA 0.9/0.1）与有效样本数。
-   * 60Hz 屏每帧 ≈16.7ms，旧逻辑把它当「持续掉槽」会把水体/泛光永久降到 30fps；
-   * 样本 ≥8 且 EMA >10ms 时置 frameCtx.lowRefresh，让可选 pass 跑满帧（预算等级仍为 0 时）。
-   */
+  /** 低刷屏判定（P3）：渲染段帧间隔的平滑值（EMA 0.9/0.1）与有效样本数。 */
   private emaFrameDtMs = 0;
   private emaFrameSamples = 0;
   /** 可见性切回的首帧间隔跨了整个不可见期，丢弃一次（与预算控制器的 skipSampleOnce 同口径）。 */
@@ -412,11 +342,7 @@ export class RenderSession {
   get lastFrameSkipped(): boolean {
     return this._lastFrameSkipped;
   }
-  /**
-   * 后台/前台切换的软重置（审查 P1-4）：只清采样窗口/稳定计数，**保留档位与粘滞**。
-   * 隐藏期间不采样由 `FrameBudgetController.update()` 的 `document.hidden` 守卫兜底；
-   * 切回后的第一帧间隔跨越整个隐藏期（可达秒级），必须丢弃，否则一次切页就能把控制器推到 L1/L2。
-   */
+  /** 后台/前台切换的软重置（审查 P1-4）：只清采样窗口/稳定计数，保留档位与粘滞。 */
   private readonly onVisibilityChange = (): void => {
     this.budget.softResetWindow();
     this.emaSkipNext = true;
@@ -454,10 +380,7 @@ export class RenderSession {
     applyRenderPrefs(readRenderPrefs());
 
     this.scene = new THREE.Scene();
-    // 一帧内会调 6~9 次 `renderer.render(scene, …)`（水面折射/深度/镜像、天空两遍、光效 glow
-    // 深预渲、合成），每次 render 都会 `scene.updateMatrixWorld()`。这里关掉自动更新，改由
-    // `frame()` 每帧刷新一次：动态对象（旋钮 pivot / 粒子 / 激光）在 frame 前已经摆好，
-    // 多次 pass 复用同一份矩阵，实测省掉重复遍历与矩阵乘（见 `frame()` 里的手动刷新）。
+    // 一帧内会调 6~9 次 `renderer.render(scene, …)`（水面折射/深度/镜像、天空两遍、光效 glow 深预渲、合成），每次 render 都会 `scene.updateMatrixWorld`。
     this.scene.matrixWorldAutoUpdate = false;
     setSceneBackgroundColor(this.scene, this.backgroundColor);
 
@@ -504,7 +427,7 @@ export class RenderSession {
     }
 
     // 切后台会暂停 rAF；切回后的首帧间隔不可信（可达秒级）。挂一个软重置，
-    // 只在浏览器环境注册，`dispose()` 里对称摘掉。
+    // 只在浏览器环境注册，`dispose` 里对称摘掉。
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
     }
@@ -520,10 +443,7 @@ export class RenderSession {
     return getRendererContextAttrs(this.renderer);
   }
 
-  /**
-   * 动态 brush 实体组（实体下标 → 独立 `THREE.Group`）。
-   * 默认开启；`globalThis.__vbspDynamicEntityGroups === false` 可关闭（A/B 逃生舱）。
-   */
+  /** 动态 brush 实体组（实体下标 → 独立 `THREE.Group`）。默认开启；`globalThis.__vbspDynamicEntityGroups === false` 可关闭（A/B 逃生舱）。 */
   get dynamicEntityGroups(): ReadonlyMap<number, THREE.Group> {
     return this.dynGroups;
   }
@@ -559,17 +479,13 @@ export class RenderSession {
     applySceneCamera(this.camera, this.nearPlane, maxDim, readRenderPrefs().camera.fov);
   }
 
-  /**
-   * 装载一张图：三端唯一顺序（见文件头）。重复调用会先释放上一张图。
-   *
-   * @returns 主根/天空组/包围盒与合并、可见性统计；各端只取自己需要的字段。
-   */
+  /** 装载一张图：三端唯一顺序（见文件头）。重复调用会先释放上一张图。 */
   async loadScene(input: RenderSceneInput): Promise<RenderSceneResult> {
     // 换图先把控制器打回干净状态（审查 P1-3）：旧图的 60 帧窗口/稳定计数只会误导新图，
     // 而载图前后的长帧也不该算进新图的预算；档位清零让新图从默认画质起评。
     this.budget.reset();
     this.disposeScene();
-    // T-P1-5b：动态 brush 实体脱静态合并默认开启（`__vbspDynamicEntityGroups === false` 可关闭做 A/B）。
+    // 动态 brush 实体脱静态合并默认开启（`__vbspDynamicEntityGroups === false` 可关闭做 A/B）。
     // 关闭时 pending 为 null：mark / exclude / collect / 矩阵冻结豁免全都不执行，行为与旧版一致。
     // 只在 loadScene 入口解析一次 entityIoJson，同时喂给动态实体筛查与 setupSceneExtras。
     const entityBlocks = input.entityIoJson ? parseEntityIoBlocks(input.entityIoJson) : null;
@@ -602,7 +518,7 @@ export class RenderSession {
     this.root = asm.root;
     this.nearRoots.length = 0;
     this.nearRoots.push(asm.root);
-    // T-N6（T-P1-5b 遗留）：`merge === false` 时装配阶段不走 `mergeMain`，动态实体因此既没打标
+    // `merge === false` 时装配阶段不走 `mergeMain`，动态实体因此既没打标
     // 也没收组，`dynGroups` 恒空 ⇒ 动态 brush 的矩阵冻结豁免与 docs 里的「动态组」全部失效。
     // 这里在装配后补同一份 mark/collect；A/B 关闭（pending 为 null）时整段不执行。
     if (input.merge === false && this.pendingDynamicEntityIndices && this.pendingDynamicEntityIndices.size > 0) {
@@ -613,7 +529,7 @@ export class RenderSession {
       }
     }
     // Source `TextureScroll` proxy（烟幕/水面流动）：装配后收集一次「共享贴图 + 每秒 UV 周期」，
-    // 之后每帧在 `frame()` 里推进（见 `shader/texture-scroll.ts`）。
+    // 之后每帧在 `frame` 里推进（见 `shader/texture-scroll.ts`）。
     this.textureScrolls = collectTextureScrolls(asm.root);
     this.lastFrameAt = 0;
     // Source `momentary_rot_button`（符文盘这类会转的 brush 实体）：装配时已在合并阶段被
@@ -689,7 +605,7 @@ export class RenderSession {
       return box ? { min: box.min.toArray(), max: box.max.toArray() } : null;
     };
     // 诊断：运行期切剔除档（0 = 自动 maxDim×0.5），用于 A/B「这面墙是被距离剔除吃掉的吗」。
-    // 注意：`pvs()` 必须写 override，`updateVisibility()` 每帧都会用 prefs 覆盖 `enablePvs`。
+    // 注意：`pvs` 必须写 override，`updateVisibility` 每帧都会用 prefs 覆盖 `enablePvs`。
     (globalThis as { __vbspCulling?: unknown }).__vbspCulling = {
       distance: (v: number) => this.setCullDistance(v),
       pvs: (on: boolean) => {
@@ -778,12 +694,7 @@ export class RenderSession {
     if (this.dynGroups.size > 0) {
       this.dynamicAmbient.collect(this.dynGroups);
     }
-    // 合并后的块把顶点烘焙成世界坐标、local 矩阵清成单位阵，但 `matrixWorld` 要等一次
-    // updateMatrixWorld 才会跟上（mergeIntoChunks 里只调了 `m.updateMatrix()`，从未刷新
-    // matrixWorld；`renderer.compile` 也不刷）。PVS 采样按 `mesh.matrixWorld` 把几何点变换到
-    // 世界空间，这里若拿到旧矩阵就是**二次变换**：cluster 非空但全错，且因为「非空」连
-    // 「空集合补算」都救不回来 —— 2026-11-13 owner 报的「冰坡透明材质消失 / 666 窗外又露出
-    // 别区结构」就是这一条（同一个错映射既可能误剔、也可能误留）。必须先刷矩阵再收集。
+    // 合并后的块把顶点烘焙成世界坐标、local 矩阵清成单位阵，但 `matrixWorld` 要等一次 updateMatrixWorld 才会跟上（mergeIntoChunks 里只调了 `m.updateMatrix`，从未刷新 matrixWorld；`renderer.compile` 也不刷）。
     this.root.updateMatrixWorld(true);
     this.sorter.collect(this.root);
 
@@ -799,16 +710,12 @@ export class RenderSession {
       console.info(`[${this.app}][skybox] 无可用 3D 天空盒（无 sky_camera 或天空区不可分离）⇒ 不加天空层`);
     }
 
-    // 静态矩阵冻结：到这一步场景里的对象（世界块、天空盒、光柱）已经全部挂好、矩阵已刷新，
-    // 之后只有「旋钮 pivot 每帧转」和运行期才挂的粒子/激光会动。逐帧 `scene.updateMatrixWorld()`
-    // 是 tick 的第二大 JS 开销（飞行回放 CPU 采样 9.6%）：把不再移动的对象置
-    // `matrixAutoUpdate=false`，每帧只遍历、不做矩阵乘；pivot 的 rotation 变化仍会以 force
-    // 传给子节点，位置照常生效。
+    // 静态矩阵冻结：到这一步场景里的对象（世界块、天空盒、光柱）已经全部挂好、矩阵已刷新，之后只有「旋钮 pivot 每帧转」和运行期才挂的粒子/激光会动。
     this.scene.updateMatrixWorld(true);
     this.freezeStaticMatrices();
 
     // 场景扩展（env_laser / PCF 粒子）：实体 lump 的副产物，三端统一在这里装配。
-    // 必须早于 `precompileScene`，且先推一拍 `update()`——粒子的网格/材质是在第一次
+    // 必须早于 `precompileScene`，且先推一拍 `update`——粒子的网格/材质是在第一次
     // update 里才建出来的；晚于预编译就会在首帧现编 program（debug 实测单帧 84ms）。
     this.setupSceneExtras(entityBlocks);
 
@@ -830,12 +737,7 @@ export class RenderSession {
     // 运行期只沿速度矢量查表。控制器同时复位（上一个图的位姿/EMA 不能带进新图）。
     this.clusterLoadTable = buildClusterLoadTable(this.pvs, this.visibility.items);
     this.predictive.reset();
-    // PVS 粒度下沉：合并块经常横跨多个房间，而运行期只能判「块里有没有一个 cluster 可见」，
-    // 于是「任一分区可见 ⇒ 整块画」会把别的房间的三角形一起画出来（666 隔着窗看到别处关卡结构）。
-    // PVS 粒度下沉（不拆 mesh）：合并块常横跨多个房间，运行期只能判「块里有没有一个 cluster
-    // 可见」，于是「任一分区可见 ⇒ 整块画」会把别的房间的三角形一起画出来（666 隔窗看到别处
-    // 关卡结构、boreas 冰坡时隐时现都源自此）。这里给跨房间的块建「逐三角形 → cluster」表，
-    // 相机换房间时按可见集重建 index，只留可见三角形：draw 数不变、精度到三角形。
+    // PVS 粒度下沉：合并块经常横跨多个房间，而运行期只能判「块里有没有一个 cluster 可见」，于是「任一分区可见 ⇒ 整块画」会把别的房间的三角形一起画出来（666 隔着窗看到别处关卡结构）。
     this.clusterIndex = this.visibility.enablePvs && this.pvs
       ? prepareClusterIndex(this.visibility.items, this.pvs, 2)
       : null;
@@ -847,11 +749,7 @@ export class RenderSession {
     const size = box ? box.getSize(new THREE.Vector3()) : new THREE.Vector3();
     this.diagonal = size.length();
     this.maxCull = Math.ceil((this.diagonal * 4) / 100) * 100;
-    // 默认剔除距离：**距离场 + PVS 两层同时生效**（用户 2026-11-12 定的运行模型）——
-    // 以玩家为球心、半径 `CULL_DISTANCE_PVS_DEFAULT`（18000 HU）的距离场先判一次：场外的块直接不画、
-    // **也不参与 PVS 判定**（省掉这部分的 `isVisible` 查询与提交）；场内的块再交给 PVS 决定画不画。
-    // PVS 关 = 纯距离档，退回最大边 × 0.25（旧默认全量绘制 2789 draw / 53fps，那一档靠距离兜底）。
-    // 面板显式设的「视距」照常覆盖默认值（两层都按 `setCullDistance` 的同一口径）。
+    // 默认剔除距离：距离场 + PVS 两层同时生效（用户 定的运行模型）——以玩家为球心、半径 `CULL_DISTANCE_PVS_DEFAULT`（18000 HU）的距离场先判一次：场外的块直接不画、也不参与 PVS 判定（省掉这部分的 `isVisible` 查询与提交）。
     const autoCull = rp.culling.pvs ? CULL_DISTANCE_PVS_DEFAULT : this.maxDim * 0.25;
     const defaultCull = this.visibility.setCullDistance(autoCull, this.cullConfigValue(rp.culling.distance));
 
@@ -867,11 +765,7 @@ export class RenderSession {
     this.quality = input.quality ?? rp.textureQuality;
     if (this.mosaicManifest && this.mosaic) void this.applyTextureQuality(this.quality);
 
-    // 走到这里相机/可见性/环境/贴图档都已就位，可以做「整帧预热」：
-    // 把场景全部对象临时置可见并关掉视锥剔除，跑一帧真实 frame()（主遍 + 水面折射/镜像 +
-    // 天空 + 泛光 pas 全部执行），让每个材质在**每种 pass 的 render target 形态**下都编译一次。
-    // 冷启动实测（`.tmp/flight-195645.json`）：不做这一步时首飞途中才编译 31 个 program，
-    // 单帧 159~200ms；做完后飞行途中应为 0 新增。
+    // 走到这里相机/可见性/环境/贴图档都已就位，可以做「整帧预热」：把场景全部对象临时置可见并关掉视锥剔除，跑一帧真实 frame（主遍 + 水面折射/镜像 + 天空 + 泛光 pas 全部执行），让每个材质在每种 pass 的 render target 形态下都编译一次。
     this.glowDirty = true;
     this.prewarmPasses();
 
@@ -890,16 +784,7 @@ export class RenderSession {
     };
   }
 
-  /**
-   * 冻结静态对象的本地矩阵（`matrixAutoUpdate = false`）。
-   *
-   * 只跳过自己每帧改变换的对象：旋钮 pivot（`userData.vbspRotPivot`，`updateRotButtons`
-   * 每帧写 `rotation`）、Sprite（billboard 走 shader，但飞行回放里 smoke sprite 不移动，
-   * 冻结同样安全）以外的全部对象。子节点在父节点矩阵变化时会收到 `force=true`，
-   * 所以 pivot 旋转后其下 mesh 的 `matrixWorld` 仍会正确刷新。
-   *
-   * @returns 冻结的对象数（诊断口 `__vbspStaticFrozen`）。
-   */
+  /** 冻结静态对象的本地矩阵（`matrixAutoUpdate = false`）。 */
   private freezeStaticMatrices(): number {
     let frozen = 0;
     // `__vbspDynamicEntityGroups=false` 时 dynGroups 恒为空：下面的组检查整段跳过，冻结循环与旧版一致。
@@ -915,7 +800,7 @@ export class RenderSession {
     this.scene.traverse((obj) => {
       if (obj.userData.vbspRotPivot === true) return;
       if (obj.userData.vbspDynamicSpot === true) return;
-      // T-P1-5a/5b：组节点运行期要改 `position`，祖先也要保持可更新；组内子节点照常冻结。
+      // 组节点运行期要改 `position`，祖先也要保持可更新；组内子节点照常冻结。
       if (groupNodes.has(obj) || groupAncestors.has(obj)) return;
       obj.matrixAutoUpdate = false;
       frozen++;
@@ -924,7 +809,7 @@ export class RenderSession {
     return frozen;
   }
 
-  /** 载图期整帧预热：实现见 `prewarm.ts`（T-P2-2c 搬出，逻辑零改动）。 */
+  /** 载图期整帧预热：实现见 `prewarm.ts`。 */
   prewarmPasses(): void {
     const savedOpt = { ...optimizeFlags() };
     this.inPrewarm = true;
@@ -973,7 +858,7 @@ export class RenderSession {
     this.textureScrolls = [];
     // pivot 是旧根的子树（mesh 已被 disposeObject 释放），清空引用即可。
     this.rotButtons = [];
-    // T-P1-5a：动态实体组属于旧根（mesh 随 root 一起 dispose），引用与待标记集合都要清，
+    // 动态实体组属于旧根（mesh 随 root 一起 dispose），引用与待标记集合都要清，
     // 否则下一张图会沿用旧图的下标集合。
     this.dynGroups = new Map();
     this.dynamicAmbient.clear();
@@ -1043,14 +928,7 @@ export class RenderSession {
     this.glowDirty = true;
   }
 
-  /**
-   * 装配 `env_laser` 光束、PCF 粒子与地图资产实体图元（实体 lump 的副产物），并先推一拍
-   * `update()`。
-   *
-   * 三端共用：数据同源（`entityIoJson`），装配顺序固定为「建 → 挂场景 → 先截断 → 推一拍」，
-   * 这样预编译与整帧预热都能覆盖它们的材质（旧实现只在 debug 装配，且晚于预热帧）。
-   * 装配失败只告警并清空，不影响主场景（这些图元是观感增强，不是必需）。
-   */
+  /** 装配 `env_laser` 光束、PCF 粒子与地图资产实体图元（实体 lump 的副产物），并先推一拍 `update`。 */
   private setupSceneExtras(entityBlocks?: EntityBlockRecords | null): void {
     this.disposeSceneExtras();
     if (!entityBlocks || entityBlocks.length === 0) return;
@@ -1124,10 +1002,7 @@ export class RenderSession {
     }
   }
 
-  // ── 实体图元的运行期显隐/启停（T-N6）────────────────────────────────────────
-  // 三端都能用：源实体 I/O 的 ShowSprite/HideSprite/ToggleSprite（CSprite，Sprite.cpp:77-79）
-  // 与 Start/Stop（CParticleSystem，particle_system.cpp:117-118）落到这里；装配期初态门控
-  // 也走同一条路径（见 `entity-state.ts` 的逐类口径）。点实体没有图元时返回 false。
+  // 实体图元的运行期显隐/启停三端都能用：源实体 I/O 的 ShowSprite/HideSprite/ToggleSprite（CSprite，Sprite.cpp:77-79）与 Start/Stop
 
   /** 运行期 `ShowSprite` / `HideSprite`；未知下标（不是 env_sprite）返回 false。 */
   setSpriteVisible(entityIndex: number, visible: boolean): boolean {
@@ -1149,12 +1024,7 @@ export class RenderSession {
     return this.particleSystems ? this.particleSystems.isEntityActive(entityIndex) : null;
   }
 
-  /**
-   * 把一条源实体输入事件（`EntityEvent.kind === 'input'` 的 `detail` = `classname.InputName`）
-   * 映射到图元显隐/启停。**只覆盖本层有图元的三类**：env_sprite、info_particle_system；
-   * prop_dynamic 的 TurnOn/TurnOff 走 brush 可见性链（brush_/prop_ 区间），point_worldtext 的
-   * SDK datadesc 里没有显隐输入（恒可见）。未覆盖的输入返回 false，调用方可继续自己的分派。
-   */
+  /** 把一条源实体输入事件（`EntityEvent.kind === 'input'` 的 `detail` = `classname.InputName`）映射到图元显隐/启停。 */
   applyEntityInput(event: { classname: string; entityIndex: number; detail?: string }): boolean {
     const detail = event.detail ?? '';
     const dot = detail.lastIndexOf('.');
@@ -1220,13 +1090,7 @@ export class RenderSession {
     this.glowDirty = true;
   }
 
-  /**
-   * 物理世界就绪后重截断 `env_laser`（三端在 buildPredictionWorld / 物理注入之后调一次）。
-   *
-   * 物理扫掠只认实体 brush：触发体 / nodraw / 水面天然被忽略，坡上该有的光线不会被误截
-   * （旧实现 debug 端在物理就绪后用同一口径重截过一次，这里收进会话，避免各端再写一遍）。
-   * 传 null = 回到渲染网格 Raycaster 口径。
-   */
+  /** 物理世界就绪后重截断 `env_laser`（三端在 buildPredictionWorld / 物理注入之后调一次）。 */
   setLaserPhysicsTrace(trace: ((start: THREE.Vector3, end: THREE.Vector3) => number) | null): void {
     this.laserPhysTrace = trace;
     this.laserBeams?.trace(null, trace ?? undefined);
@@ -1245,7 +1109,7 @@ export class RenderSession {
     // 区域着色开启时强制关掉 PVS 剔除——否则「不可见的区域」根本不会被画出来，就看不到对照。
     this.visibility.enablePvs = this.pvsOverride ?? (!this.pvsOverlay.enabled && (cullAll || readRenderPrefs().culling.pvs));
     // PVS 开关一变，自动距离档跟着换：PVS 开 ⇒ 距离场半径 `CULL_DISTANCE_PVS_DEFAULT`（18000）；
-    // PVS 关 ⇒ `maxDim × 0.25` 的纯距离档。两层同时生效时**距离场先判**（场外不画、也不进 PVS），
+    // PVS 关 ⇒ `maxDim × 0.25` 的纯距离档。两层同时生效时距离场先判（场外不画、也不进 PVS），
     // 面板显式「视距」始终覆盖默认值。
     if (this.pvsAutoCull !== this.visibility.enablePvs) {
       this.pvsAutoCull = this.visibility.enablePvs;
@@ -1255,12 +1119,9 @@ export class RenderSession {
         this.cullConfigValue(rp.culling.distance),
       );
     }
-    // PVS 是**装载之后**才被打开的（面板勾选、或存档里上次是关的）时补建逐三角形 cluster 表：
-    // 装载期那条快路径会跳过（`enablePvs` 当时还是 false），不补建就一直停在块级并集上。
-    // `prepared === 0` 也要重试：装载期那趟可能因为 clusterIds 还没算出来而整批跳过，
-    // 只记下一个 prepared=0 的统计对象；不重试就永远停在块级并集上（踩过）。
+    // PVS 是装载之后才被打开的（面板勾选、或存档里上次是关的）时补建逐三角形 cluster 表：装载期那条快路径会跳过（`enablePvs` 当时还是 false），不补建就一直停在块级并集上。
     if (this.visibility.enablePvs && !this.clusterIndexReady && this.pvs) {
-      // 先补算 cluster：PVS 打开前 `collect()` 没采样过，空 clusterIds 会让过滤没有候选。
+      // 先补算 cluster：PVS 打开前 `collect` 没采样过，空 clusterIds 会让过滤没有候选。
       this.visibility.ensureClusters(this.pvs);
       this.clusterIndex = prepareClusterIndex(this.visibility.items, this.pvs, 2);
       this.clusterIndexReady = true;
@@ -1271,9 +1132,6 @@ export class RenderSession {
     }
     this.lastVisibility = this.visibility.update(this.camera, this.pvs);
     // 相机换房间才重建 index（PVS 与视角无关）：可见三角形集合一次算好，逐帧零成本。
-    // ⚠ 必须用本帧**真正定位到**的 `clusterAtCamera`，不能用 `pvs.currentClusterId`：相机嵌进
-    // 实体（穿墙/贴脸）时后者保留的是上一个房间，拿它裁三角形会把眼前可见的面整片裁掉——
-    // 表现就是「相机穿透状态下坡面缺一块块三角形」。
     const camCluster = this.lastVisibility?.clusterAtCamera ?? -1;
     const camClusterValid = this.lastVisibility?.pvsClusterValid === true;
     const camInSolid = this.lastVisibility?.cameraInSolid === true;
@@ -1342,10 +1200,7 @@ export class RenderSession {
     return this.bloomFx?.currentParams ?? null;
   }
 
-  /**
-   * 运行期开关/调参泛光：`null` 关闭（回到直画），对象则按参数启用并更新。
-   * 关闭后再打开需要重建，故这里只改参数、不销毁实例（强度 0 = 关闭）。
-   */
+  /** 运行期开关/调参泛光：`null` 关闭（回到直画），对象则按参数启用并更新。关闭后再打开需要重建，故这里只改参数、不销毁实例（强度 0 = 关闭）。 */
   setBloom(params: Partial<BloomParams> | null): BloomParams | null {
     if (params === null) {
       this.bloomFx?.setParams({ strength: 0 });
@@ -1362,7 +1217,7 @@ export class RenderSession {
     try {
       this.bloomFx = new BloomPostFx(this.renderer, DEFAULT_BLOOM_PARAMS);
       this.bloomFx.setDepthProxy(this.glowDepthProxy);
-      // T-P2-1：泛光降级点从上下文读预算/dt，不再自己读 globalThis。
+      // 泛光降级点从上下文读预算/dt，不再自己读 globalThis。
       this.bloomFx.setFrameContext(this.frameCtx);
       return this.bloomFx;
     } catch (err) {
@@ -1372,10 +1227,7 @@ export class RenderSession {
     }
   }
 
-  /**
-   * 安装/替换 bloom 光效层的静态深度代理（建图后一次）。实例可能还没懒建，
-   * 所以先存到 session 上，等 `getOrCreateBloomFx` 时再挂过去。
-   */
+  /** 安装/替换 bloom 光效层的静态深度代理（建图后一次）。实例可能还没懒建，所以先存到 session 上，等 `getOrCreateBloomFx` 时再挂过去。 */
   private applyGlowDepthProxy(
     proxy: { mesh: THREE.Object3D; vertices: number; triangles: number; cells?: number } | null,
   ): void {
@@ -1417,17 +1269,9 @@ export class RenderSession {
     return fx.enabled ? fx : null;
   }
 
-  /**
-   * 每帧绘制：可见性 → 近平面贴墙（隔帧）→ 起源两遍法（天空相机 + 主相机）。
-   *
-   * 调用方负责先把相机位姿写好（game/debug 从物理状态、viewer 从自由飞行）。
-   */
+  /** 每帧绘制：可见性 → 近平面贴墙（隔帧）→ 起源两遍法（天空相机 + 主相机）。 */
   frame(opts: RenderFrameOptions = {}): VisibilityUpdateResult | null {
-    // 帧预算控制器（task-33 方案 C1）：rAF 只有 320Hz 一档（3.125ms/帧），一帧渲染提交
-    // 只要超过 3.125ms 就会被推到 6.25ms 槽 ⇒ 观感「320/160 交替」。这里用「渲染段实测
-    // 毫秒数」做滞回：连续 3 帧超预算升一级，连续 20 帧低于 T−0.2ms 降一级；等级通过
-    // `globalThis.__vbspBudgetLevel` 暴露给各降级点（bloom 光晕 cadence、水面镜面 cadence 等）。
-    // 采样用渲染段而不是整帧 tick：物理/粒子抖动不应触发画质降级。
+    // 帧预算控制器：rAF 只有 320Hz 一档（3.125ms/帧），一帧渲染提交只要超过 3.125ms 就会被推到 6.25ms 槽 ⇒ 观感「320/160 交替」。
     const tBudget = performance.now();
     this._lastFrameSkipped = false;
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
@@ -1495,7 +1339,7 @@ export class RenderSession {
     this.budget.lastStart = tBudget;
     this.frameCtx.heavyPassUsed = this.clusterRebuiltHeavy;
     this.clusterRebuiltHeavy = false;
-    // 分阶段耗时采样：默认关闭（只在每帧多几次 performance.now()），排查「某一帧突然变长」
+    // 分阶段耗时采样：默认关闭（只在每帧多几次 performance.now），排查「某一帧突然变长」
     // 时在控制台执行 `__vbspDrawDebug = { on: true }`，帧末可从 `__vbspDraws.times` 读到
     // vis/near/sort/water/sky 各段的毫秒数（2026-11 定位「人一动就掉帧」用的就是它）。
     const dbgOn = !!(globalThis as { __vbspDrawDebug?: { on?: boolean } }).__vbspDrawDebug?.on;
@@ -1517,10 +1361,6 @@ export class RenderSession {
         ? this.pvs
         : null;
     // Source `TextureScroll` / `momentary_rot_button` / 激光 UV / 粒子：按真实时间推进。
-    // 放在可见性之前：这些动画不影响剔除，但它们要吃到本帧的 dt，越早算越准；
-    // 后面 6~9 趟 `renderer.render` 复用同一份矩阵与顶点。
-    // 先刷新相机世界矩阵：保证后续 entityExtras、spotBeams、可见性与排序读到本帧最新位姿
-    // （`scene.matrixWorldAutoUpdate` 在构造函数里已关闭）。
     this.camera.updateMatrixWorld();
     const skipDecor = optimizeFlag('skipDecorEffects');
     if (skipDecor !== this.decorHiddenByOpt) {
@@ -1611,7 +1451,7 @@ export class RenderSession {
       this.frameCtx.predSkipWaterRt = waterDecision.skipWaterRt;
       this.frameCtx.predSuppressWaterForce = waterDecision.suppressForce;
     }
-    // 水面折射/深度 RT：必须在主渲染**之前**的干净上下文渲染（T-650 v4：原先嵌套在
+    // 水面折射/深度 RT：必须在主渲染之前的干净上下文渲染（v4：原先嵌套在
     // 水面 onBeforeRender 里，嵌套 render 状态被外层半途状态污染且随视角变化，§12.9）。
     advanceRefractAnimation();
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
@@ -1673,7 +1513,7 @@ export class RenderSession {
     }
     const bloom = this.ensureBloomFx();
     if (bloom) {
-      // 主画面已直画完；这里只把加色光效单独渲到黑底缓冲，模糊后**加法叠加**回去。
+      // 主画面已直画完；这里只把加色光效单独渲到黑底缓冲，模糊后加法叠加回去。
       // 粒子/激光由各端在装配之后挂进 scene（晚于载图），仅在场景结构变更时重扫。
       if (this.glowDirty || this.scene.children.length !== this.glowSceneChildCount) {
         this.glowDirty = false;
@@ -1731,12 +1571,9 @@ export class RenderSession {
     }
     const frameCpuMs = performance.now() - tBudget;
     // 供水面 RT 的「按预算跳过」判断用：上一帧的整帧 CPU 成本与 rAF 帧间隔（都含本帧之前的信息）。
-    // 每帧都写，不依赖调试开关。`__vbspLastFrameDtMs` = 上一帧起点到本帧起点的墙钟间隔，
-    // >4.8ms 说明上一帧漏了槽（单槽 3.125ms），这一帧适合把可选的整场景 pass 让出来。
-    // `__vbspLastFrameMs` 不在本卡收口范围（预算兜底的基准成本，只此一处写、只此一处读）。
     const gLast = globalThis as { __vbspLastFrameMs?: number };
     gLast.__vbspLastFrameMs = frameCpuMs;
-    // T-P2-1：dt 与等级走上下文（updateFrameBudget 的 write() 更新 `frameCtx.budgetLevel`），
+    // dt 与等级走上下文（updateFrameBudget 的 write 更新 `frameCtx.budgetLevel`），
     // 帧末再镜像旧的全局键 + `__vbspDebug` 供外部诊断（只写）。
     this.frameCtx.lastFrameDtMs = lowRefresh ? 0 : budgetDt;
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx, lowRefresh);
@@ -1841,22 +1678,12 @@ export class RenderSession {
     this.camera.updateProjectionMatrix();
   }
 
-  /**
-   * 存档/面板给的「视距」有效值：0、非有限值、或超过地图对角线（`maxDim`）都按「自动档」处理。
-   *
-   * 超过地图尺寸的距离物理上等价于「不按距离剔除」，但旧版本会把它当显式值直接采用；
-   * 早前 A/B 留下的 200000 / 8156 就会一直压着默认距离场（表现为默认档不是 18000）。
-   */
+  /** 存档/面板给的「视距」有效值：0、非有限值、或超过地图对角线（`maxDim`）都按「自动档」处理。 */
   cullConfigValue(dist: number): number {
     return Number.isFinite(dist) && dist > 0 && dist <= this.maxDim ? dist : 0;
   }
 
-  /**
-   * 面板/配置改剔除距离（0 = 自动：PVS 开时为 `CULL_DISTANCE_PVS_DEFAULT`（18000）的距离场，
-   * PVS 关时为 `maxDim×0.25`）；返回生效值。
-   *
-   * 距离场与 PVS **同时生效**：场外的块不画、也不进 PVS 判定；场内的块由 PVS 决定。
-   */
+  /** 面板/配置改剔除距离（0 = 自动：PVS 开时为 `CULL_DISTANCE_PVS_DEFAULT`（18000）的距离场， PVS 关时为 `maxDim×0.25`）；返回生效值。 */
   setCullDistance(dist: number): number {
     const auto = this.visibility.enablePvs ? CULL_DISTANCE_PVS_DEFAULT : this.maxDim * 0.25;
     this.visibility.autoCullDistance = auto;
@@ -1882,10 +1709,7 @@ export class RenderSession {
     return getLightingMode();
   }
 
-  /**
-   * 调试面板「vhv 线性（去伽马）」：决定 prop 逐顶点烘焙项是否先 `pow(2.2)`。
-   * 只改共享 uniform，下一次绘制即生效（不重编译材质）。
-   */
+  /** 调试面板「vhv 线性（去伽马）」：决定 prop 逐顶点烘焙项是否先 `pow(2.2)`。只改共享 uniform，下一次绘制即生效（不重编译材质）。 */
   setVhvLinear(on: boolean): void {
     if (getVhvLinear() === on) return;
     setVhvLinearInShader(on);
@@ -1926,16 +1750,12 @@ export class RenderSession {
     return { meshes: 0, maxDist: 0, sample: [] };
   }
 
-  /** 诊断集合的只读现场（T-P2-2c：诊断实现已搬到 `chunk-diagnostics.ts`）。 */
+  /** 诊断集合的只读现场。 */
   private diagHost(): ChunkDiagnosticsHost {
     return { camera: this.camera, root: this.root, pvs: this.pvs, visibility: this.visibility };
   }
 
-  /**
-   * 诊断：逐块审计（谁在画、离多远、有几个 cluster、PVS 怎么判的）。
-   * `clusters === 0` 的块**不参与 PVS 剔除**（`update` 里要求 `clusterIds.length > 0` 才剔），
-   * 只要落在距离档内就无条件画——「PVS 区域外还有东西」先查这一类。
-   */
+  /** 诊断：逐块审计（谁在画、离多远、有几个 cluster、PVS 怎么判的）。 */
   chunkAudit(limit = 40): {
     cull: number;
     total: number;
@@ -1948,14 +1768,7 @@ export class RenderSession {
     return auditChunks(this.diagHost(), limit);
   }
 
-  /**
-   * 诊断：块级并集到底放进来多少「来自不可见 cluster」的三角形。
-   *
-   * 语义背景：一个合并块可以横跨多个房间（`clusterIds` 有多个），运行期只要**任一个**
-   * cluster 在可见集里就整块画 ⇒ 别的房间的三角形跟着出来，这是「看得见才画」的粒度上限。
-   * 这里逐三角形质心 → BSP leaf → cluster，统计每块里 PVS 判不可见的占比，
-   * 给出「块级并集」实际泄漏量的直接证据（质心采样，不是精确面积）。
-   */
+  /** 诊断：块级并集到底放进来多少「来自不可见 cluster」的三角形。 */
   chunkLeak(limit = 20): {
     pvsActive: boolean;
     sampled: number;
@@ -1966,27 +1779,17 @@ export class RenderSession {
     return leakChunks(this.diagHost(), limit);
   }
 
-  /**
-   * 诊断：几何真值——从相机朝该块的最近顶点射一条线，看**第一个挡住它的是谁**。
-   * `sameChunk: true` 就说明「这块肉眼可见却被剔了」＝PVS 判错（先用它区分 PVS 误剔与单纯背对相机）。
-   */
+  /** 诊断：几何真值——从相机朝该块的最近顶点射一条线，看第一个挡住它的是谁。 `sameChunk: true` 就说明「这块肉眼可见却被剔了」＝PVS 判错（先用它区分 PVS 误剔与单纯背对相机）。 */
   rayCheck(idx: number): { name: string; chunkVisible: boolean; sameChunk: boolean; hitName: string; hitDist: number; targetDist: number } | null {
     return rayCheckChunk(this.diagHost(), idx);
   }
 
-  /**
-   * 诊断：视锥网格射线审计——「眼前这一片，第一眼看到的东西里有多少是被剔掉的块」。
-   * 这是 PVS 误剔的**像素级真值**：`culledFirst` 就是「本该画却没了」的采样点，
-   * 比看截图快，也不需要知道相机朝向。
-   */
+  /** 诊断：视锥网格射线审计——「眼前这一片，第一眼看到的东西里有多少是被剔掉的块」。这是 PVS 误剔的像素级真值：`culledFirst` 就是「本该画却没了」的采样点，比看截图快，也不需要知道相机朝向。 */
   frustumAudit(sx = 40, sy = 24): { rays: number; hits: number; culledFirst: number; samples: Array<{ name: string; d: number; clusters: number; pvsVisible: boolean | null }> } {
     return auditFrustum(this.diagHost(), sx, sy);
   }
 
-  /**
-   * 诊断：PVS 判定链路的现场快照——相机在哪个 leaf/cluster、可见集多大、
-   * 最近 N 个块的 cluster 集合里是否含相机 cluster（不含才是「看不见自己所在房间」的真因）。
-   */
+  /** 诊断：PVS 判定链路的现场快照——相机在哪个 leaf/cluster、可见集多大、最近 N 个块的 cluster 集合里是否含相机 cluster（不含才是「看不见自己所在房间」的真因）。 */
   pvsInfo(limit = 8): {
     camera: number[];
     clusterAtCamera: number;
@@ -2004,12 +1807,7 @@ export class RenderSession {
     return pickChunkAt(this.diagHost(), ndcX, ndcY);
   }
 
-  /**
-   * 诊断：某个块（按索引）的 cluster 采样明细——每个顶点落到哪个 cluster、多少落进固体、
-   * 以及**离相机最近的顶点们**分别落在哪个 cluster。
-   *
-   * 用途：缺墙时判断「块里靠相机那部分的顶点根本没采到房间 cluster」还是「采到了但 PVS 不认」。
-   */
+  /** 诊断：某个块（按索引）的 cluster 采样明细——每个顶点落到哪个 cluster、多少落进固体、以及离相机最近的顶点们分别落在哪个 cluster。 */
   chunkClusterDetail(idx: number, nearHU = 600): {
     name: string;
     tris: number;
@@ -2158,7 +1956,7 @@ export class RenderSession {
 
   /** 主模型分块合并：三端唯一包装（新根口径；旧的 game/debug 原地挂回已废弃）。 */
   private async mergeMain(root: THREE.Scene): Promise<THREE.Object3D> {
-    // T-P2-2c：合并流水线搬到 `merge-main.ts`（顺序即契约，详见该文件头）。
+    // 合并流水线搬到 `merge-main.ts`（顺序即契约，详见该文件头）。
     const res = await mergeMainRoots(root, {
       translucentSplit: this.translucentSplit,
       dynamicEntityIndices: this.pendingDynamicEntityIndices,

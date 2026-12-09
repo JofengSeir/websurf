@@ -1,7 +1,4 @@
-/**
- * 主线程侧 BSP Loader Worker 客户端：在独立短生命周期 Worker 中执行 BSP 解析与 GLB 导出，
- * 完成后立即 `terminate()` 释放临时 WASM 解析堆。
- */
+/** 主线程侧 BSP Loader Worker 客户端：在独立短生命周期 Worker 中执行 BSP 解析与 GLB 导出，完成后立即 `terminate` 释放临时 WASM 解析堆。 */
 
 import type { AppWasmSpec, AppWorkerSpec } from './app-runtime.js';
 import type { ColliderSource, WorldBundle } from '../phys/world-builder.js';

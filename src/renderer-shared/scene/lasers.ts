@@ -1,49 +1,15 @@
-/**
- * Source `env_laser` 光束的 three.js 实现。
- *
- * 语义来源（`test/project/source-sdk-2013-master/src/`）：
- * - `game/server/EnvLaser.cpp`：`spawnflags & SF_BEAM_STARTON(0x1)` 才点亮；每帧用
- *   `UTIL_TraceLine(GetAbsOrigin(), target->origin, MASK_SOLID)` 把梁截到墙面；
- *   `Spawn()` 里 `SetEndWidth(GetWidth())`（两端等宽），`TextureScroll` 是贴图周期/秒。
- * - `game/client/view_beams.cpp`：`DrawBeam` 里 `rendermode = kRenderTransAdd`（加法），
- *   颜色 = `rendercolor/255 × renderamt/255`；`freq = curtime × speed`。
- * - `game/client/beamdraw.cpp`：`DrawSegs` 的 `m_flWidth = width*2`（视觉全宽 = 2×width HU），
- *   贴图每 100 HU 一个 V 周期（`length *= 0.01` → `vStep`），加宽方向 =
- *   `normalize(Cross(viewForward, beamDir))`（面向相机的窄带）。
- *
- * 本图 12 对 `env_laser` 里只有 12 个 `spawnflags 1` 的 start 可见：width 0.5（→1 HU）、
- * rendercolor "203 249 254"、renderamt 100；另 12 个 `spawnflags 0` 的 endpoint 锚点不画。
- *
- * 观感口径（2026-11-16 用户明确要求）：**必须是硬边实线，不允许任何泛光/软晕**，且宽度要
- * 跟起源一致。起源的可见粗细由 `materials/sprites/laserbeam.vmt → sprites/laserbeam.vtf`
- * 的亮度剖面决定（scout task-19 实测：满亮 37.5%、半亮 62.5%、≥10% 到 90.6%、V 向恒定）：
- * 四边形全宽 = 2×width = 1 HU，可见半亮线 ≈0.625 HU（46 HU 处约 8 px）。所以这里直接按该
- * 剖面取样画一条忠实宽度的硬边带，不叠第二层辉光 quad、不加软晕。
- */
+/** Source `env_laser` 光束的 three.js 实现。 */
 
 import * as THREE from 'three';
 import { create2dCanvas } from '../render/canvas-compat.js';
 
 import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from './particles.js';
 
-/**
- * 屏幕空间最小**全宽**（px）：细梁在远处不足 1 px 时会随机闪烁甚至整条消失，
- * 这里按到梁中点的距离反算最小半宽保证 1 px。只保证可见，不加宽、不产生软边。
- */
+/** 屏幕空间最小全宽（px）：细梁在远处不足 1 px 时会随机闪烁甚至整条消失，这里按到梁中点的距离反算最小半宽保证 1 px。只保证可见，不加宽、不产生软边。 */
 const LASER_MIN_CORE_PX = 1;
-/**
- * 亮度补偿：Source 侧链是 `rendercolor/255 × renderamt/255` 的加法色（`view_beams.cpp` 的
- * `kRenderTransAdd`），本工程再经过一次 sRGB→线性→屏幕编码后实测峰值只有 L≈108（起源同机位
- * 约 L≈150，scout task-19 的反推值）。乘 2 把峰值补回 L≈144，可见宽度仍由贴图亮带决定
- * （0.625 HU），所以不会像此前 ×3 那样把肩部顶到过曝、把梁「变粗」。
- */
+/** 亮度补偿：Source 侧链是 `rendercolor/255 × renderamt/255` 的加法色（`view_beams.cpp` 的 `kRenderTransAdd`），本工程再经过一次 sRGB→线性→屏幕编码后实测峰值只有 L≈108（起源同机位约 L≈150，scout task-19 的反推值）。 */
 const LASER_CORE_BOOST = 2;
-/**
- * 中距亮度增益（task-14 / BRIGHTNESS_GAP §7 #9）：Auto42 实测 near/far 已对齐起源
- * （178.9/170.5 vs ref 174.4），只有 mid（≈600 HU）的 150.3 偏低 14%。这里只在中距
- * 窗口对顶点色乘 ×1.15（300–1500 HU，两端各留 150 HU 平滑过渡），
- * near(<300) 与 far(>1500) 的强度保持不变。
- */
+/** 中距亮度增益：Auto42 实测 near/far 已对齐起源（178.9/170.5 vs ref 174.4），只有 mid（≈600 HU）的 150.3 偏低 14%。 */
 const LASER_MID_GAIN = 1.15;
 const LASER_MID_GAIN_RAMP_IN_HU = 300;
 const LASER_MID_GAIN_FULL_HU = 450;
@@ -84,7 +50,7 @@ export interface LaserBeam {
   readonly start: THREE.Vector3;
   /** `LaserTarget` 指向的 endpoint origin（世界坐标，HU）。 */
   readonly end: THREE.Vector3;
-  /** 被墙面截断后的终点（`trace()` 更新）。 */
+  /** 被墙面截断后的终点（`trace` 更新）。 */
   readonly clippedEnd: THREE.Vector3;
   /** `width` key（HU）；视觉全宽 = 2×width（见文件头 DrawSegs）。 */
   readonly width: number;
@@ -92,41 +58,15 @@ export interface LaserBeam {
   readonly scrollRate: number;
   /** 加法色：rendercolor/255 × renderamt/255。 */
   readonly color: THREE.Color;
-  /** `trace()` 命中的材质名（诊断用；未命中为 undefined）。 */
+  /** `trace` 命中的材质名（诊断用；未命中为 undefined）。 */
   hitMaterial?: string;
 }
 
-/**
- * `sprites/laserbeam.spr` 在现代 Source 里其实是材质 `materials/sprites/laserbeam.vmt` →
- * `sprites/laserbeam.vtf`（32×64 DXT1，VTF v7.1）。scout task-19 解码出的 U 向亮度剖面
- * （32 列 colMeanL，见 `.tmp/pcf/LASER_WIDTH.md`）：
- *
- *   18,28,47,70,96,123,151,178,201,217,255×12,213,196,166,135,106,80,52,34,20,5
- *
- * ⇒ 满亮平台 12/32 = 37.5%、半亮带 20/32 = 62.5%、≥10% 到 90.6%；V 向恒定、全不透明。
- * 加色混合下形状完全由 RGB 决定，所以这里**直接按该剖面采样**，不再自造阶梯或高斯：
- * 四边形全宽仍是 SDK 的 2×width = 1 HU，可见半亮带 ≈0.625 HU（46 HU 处约 8 px）。
- */
-/**
- * 起源的可见宽度由 `materials/sprites/laserbeam.vmt → sprites/laserbeam.vtf`（32×64 DXT1）
- * 的 U 向亮度剖面决定（scout task-19 解码，见 `.tmp/pcf/LASER_WIDTH.md`）：
- * 满亮平台 37.5%、半亮带 62.5%、≥10% 到 90.6%。也就是说**可见线宽 = 0.625 × 四边形全宽
- * = 0.625 HU**（46 HU 处约 8 px），而不是整条 1 HU。
- *
- * 但该 VTF 的剖面本身是平滑渐变（18,28,47,70,…,255,…），在起源里靠 HDR/bloom 才呈现为
- * 「亮线」；本工程做 LDR 直画时，渐变剖面会读作一条发灰的软带（用户实测反馈「要非常实的」）。
- * 因此这里保留**宽度语义**（0.625 HU 半亮带），但把剖面做成平顶硬边：宽度内满亮、边界
- * 1 像素内收零 —— 既不像软晕，也不会比起源粗。
- */
+/** `sprites/laserbeam.spr` 在现代 Source 里其实是材质 `materials/sprites/laserbeam.vmt` → `sprites/laserbeam.vtf`（32×64 DXT1，VTF v7.1）。 */
+/** 起源的可见宽度由 `materials/sprites/laserbeam.vmt → sprites/laserbeam.vtf`（32×64 DXT1）的 U 向亮度剖面决定（scout task-19 解码，见 `.tmp/pcf/LASER_WIDTH.md`）：满亮平台 37.5%、半亮带 62.5%、≥10% 到 90.6%。 */
 const LASER_VISIBLE_HALF_FRACTION = 0.625; // 半亮带 / 四边形全宽
 
-/**
- * 激光的视锥/距离剔除上限（HU，地图剔除档的上限量级）。
- *
- * 激光是实体挂件：`mesh.frustumCulled = false` 且不参与块级 PVS/距离剔除，旧实现等于「永远画」。
- * 12 条梁里 10 条被物理截断后仍是全长的几个面片，在远处/身后照样提交；这里按每束的包围球做
- * 粗剔除，超限或不在视锥内就把四边形塌成零面积（不产生可见像素）。
- */
+/** 激光的视锥/距离剔除上限（HU，地图剔除档的上限量级）。 */
 const LASER_CULL_DISTANCE = 18000;
 function makeLaserTexture(): THREE.Texture {
   const size = 64;
@@ -156,12 +96,7 @@ function makeLaserTexture(): THREE.Texture {
   return tex;
 }
 
-/**
- * 从 `entityIoJson`（或已解析的实体块）里收集可见的 `env_laser`。
- *
- * `entityIoJsonOrBlocks` 为字符串时保持旧行为（内部解析一次）；调用方也可先
- * `parseEntityIoBlocks()` 解析一次再复用，避免 lasers / particles 各解析一遍（task-58）。
- */
+/** 从 `entityIoJson`（或已解析的实体块）里收集可见的 `env_laser`。 */
 export function collectLaserBeams(
   entityIoJsonOrBlocks?: string | EntityBlockRecords | null,
 ): LaserBeam[] {
@@ -212,7 +147,7 @@ export function collectLaserBeams(
   return beams;
 }
 
-/** 判断对象及其祖先是否都可见（射线只应命中可见几何，见 `trace()` 注释）。 */
+/** 判断对象及其祖先是否都可见（射线只应命中可见几何，见 `trace` 注释）。 */
 function isVisibleInHierarchy(object: THREE.Object3D): boolean {
   let cur: THREE.Object3D | null = object;
   while (cur) {
@@ -222,11 +157,7 @@ function isVisibleInHierarchy(object: THREE.Object3D): boolean {
   return true;
 }
 
-/**
- * 非实体表面：`env_laser` 的 trace 走 `MASK_SOLID`，水面、触发体、clip 刷、nodraw、天空盒
- * 都不参与命中；而 `Raycaster` 会命中它们的 mesh，导致梁被提前截断（用户报的「坡上该有的
- * 光线没画出来」多半就是这类误截）。BSP 里这些面都是具名材质，按材质名排除。
- */
+/** 非实体表面：`env_laser` 的 trace 走 `MASK_SOLID`，水面、触发体、clip 刷、nodraw、天空盒都不参与命中；而 `Raycaster` 会命中它们的 mesh，导致梁被提前截断（用户报的「坡上该有的光线没画出来」多半就是这类误截）。 */
 function isNonSolidSurface(hit: THREE.Intersection): boolean {
   const mesh = hit.object as THREE.Mesh;
   const material = mesh.material;
@@ -305,14 +236,7 @@ export class LaserBeams {
     this.root.add(this.mesh);
   }
 
-  /**
-   * 对场景几何做一次 `UTIL_TraceLine` 等价截断（12 条梁，静态地图只需一次）。
-   *
-   * 两种口径：
-   * - 传 `physTrace` 时用**物理世界**的线段扫掠（只认实体 brush，天然忽略触发体/nodraw/水面，
-   *   与 `MASK_SOLID` 同口径）——这是首选，`apps/debug` 有 `PhysWorld.debug_trace`；
-   * - 否则退回 `Raycaster` + 材质名过滤（`trace(worldRoot)`），用于没有物理线的端。
-   */
+  /** 对场景几何做一次 `UTIL_TraceLine` 等价截断（12 条梁，静态地图只需一次）。 */
   trace(
     worldRoot: THREE.Object3D | null,
     physTrace?: (start: THREE.Vector3, end: THREE.Vector3) => number,

@@ -1,21 +1,4 @@
-/**
- * 本工程的运行时配置：结构定义（`RuntimeConfig` 的八段）、默认值（`DEFAULT_CONFIG`）与三个工具函数。
- *
- * 数据流：
- * - 主线程在 `apps/game/src/app.ts` 建一份副本（`createConfig()`）；面板改动由
- *   `apps/game/src/panel/panel-controller.ts` 就地写回该副本，并经
- *   `apps/game/src/input/input-bridge.ts` 的 `sendConfig` 以 `config` 消息下发 Worker；
- * - Worker 侧另有一份副本（`apps/game/src/worker/main.ts` 的 `createConfig()`），由
- *   `src/ts-shared/auth/worker-dispatch.ts` 的 `config` 分支调 `applyConfigPatch` 部分更新；
- * - 物理参数不从 config 直接取：先经本文件的 `buildPhysicsParams` 映射成 Rust `set_params`
- *   的 snake_case 键（键名映射本体委托给 `src/ts-shared/phys/params.ts` 的同名函数）。
- *
- * 读点分布（各字段注释逐项标注）：面板控件初值与偏好持久化在
- * `apps/game/src/panel/panel-controller.ts`；双端下发在 `apps/game/src/input/input-bridge.ts`
- * 与 `apps/game/src/worker/main.ts` 的 `syncParamsToWasm`；渲染侧消费在
- * `apps/game/src/renderer/renderer-main.ts` 与 `src/renderer-shared/shader/lightmap-shader.ts`；
- * 输入与 HUD 在 `apps/game/src/app.ts`。
- */
+/** 本工程的运行时配置：结构定义（`RuntimeConfig` 的八段）、默认值（`DEFAULT_CONFIG`）与三个工具函数。 */
 
 import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../src/renderer-shared/shader/lightmap-shader.js';
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../src/ts-shared/phys/params.js';
@@ -24,34 +7,17 @@ import { COMPUTE_CAP_DEFAULT } from '../../../src/ts-shared/app/compute-cap.js';
 import { OPTIMIZE_DEFAULTS, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 
 export interface PhysicsConfig {
-  /** 物理模式：physics（权威物理）/ noclip（自由视角，禁物理/传送）。
-   *  **本字段零读取点**：写入者是 `InputBridge.sendConfig('physics', { mode })` 经
-   *  `applyConfigPatch` 落到副本；权威侧的模式判定读的是消息里的 `patch.mode`
-   *  （`src/ts-shared/auth/worker-dispatch.ts` 的 `config` 分支），不读本字段。 */
+  /** 物理模式：physics（权威物理）/ noclip（自由视角，禁物理/传送）。 */
   mode: 'physics' | 'noclip';
-  /** 物理模拟频率（Hz）。读点：`apps/game/src/worker/main.ts` 的 `getConfigTickRate`
-   *  （→ `src/ts-shared/auth/auth-loop.ts` 的 `setFixedDt`，固定步长 = 1 / max(tickRate, 1) 秒）、
-   *  `apps/game/src/input/input-bridge.ts` 的 `sendConfig`（显式附加进 physics 下发参数）、
-   *  面板「模拟频率」控件（量程 48..128）、`apps/game/src/app.ts` 的 `syncFullConfig`
-   *  （`lockTickRate` 为真时强制写 `LOCKED_TICK_RATE`）。
-   *  它控制物理步长与手感/难度；单权威主线程模式（T-D132）下，模拟时钟按 `computeRateCap`
-   *  泵计算步，但 PhysWorld 每累计 1/tickRate 才推进一步，所以物理手感仍由它决定。
-   *  **不是**「计算频率上限」（后者是 `computeRateCap`）。 */
+  /** 物理模拟频率（Hz）。 */
   tickRate: number;
-  /** 计算频率上限（Hz）：主线程固定步长模拟时钟的泵频率（HUD「计算」读数），两种权威
-   *  模式都读它；默认 1000Hz、最高 2000Hz（owner 2026-11-19 指定，见
-   *  `src/ts-shared/app/compute-cap.ts`）。单权威主线程模式下物理按 `tickRate` 固定步进，
-   *  与这个泵频率解耦。 */
+  /** 计算频率上限（Hz）：主线程固定步长模拟时钟的泵频率（HUD「计算」读数），两种权威模式都读它；默认 1000Hz、最高 2000Hz（指定，见 `src/ts-shared/app/compute-cap.ts`）。 */
   computeRateCap: number;
-  /** 横向（水平）速度模长上限（HU/s，0 = 关闭）：用户设置项，与地图 `sv_maxvelocity`
-   *  取更小者生效（只钳 `hypot(vx,vz)`，竖直不受限）。JS 驱动层参数，不进 Rust 参数表；
-   *  落地在共享 `EntityGameplay.setUserSpeedCap`。面板「横向限速」控件 0..20000。 */
+  /** 横向（水平）速度模长上限（HU/s，0 = 关闭）：用户设置项，与地图 `sv_maxvelocity` 取更小者生效（只钳 `hypot(vx,vz)`，竖直不受限）。 */
   maxHorizontalSpeed: number;
-  /** 重力加速度（HU/s²）→ Rust `gravity`。读点：`worker/main.ts` 的 `syncParamsToWasm`
-   *  与 `buildPhysicsParams`；面板重力控件（量程 200..2000）。 */
+  /** 重力加速度（HU/s²）→ Rust `gravity`。 */
   gravity: number;
-  /** 起跳速度（HU/s）→ Rust 侧按 `jump_height = v² / (2·gravity)` 反算成跳高
-   *  （见 `src/ts-shared/phys/params.ts`）。读点同 `gravity`。 */
+  /** 起跳速度（HU/s）→ Rust 侧按 `jump_height = v² / (2·gravity)` 反算成跳高（见 `src/ts-shared/phys/params.ts`）。读点同 `gravity`。 */
   jumpSpeed: number;
   /** 地面最大速度（HU/s）→ Rust `run_speed`。读点同 `gravity`。 */
   maxSpeed: number;
@@ -71,43 +37,29 @@ export interface PhysicsConfig {
   crouchSpeed: number;
   /** 连跳速度钳制（true = 连跳不超过 maxSpeed）→ Rust `bhop_speed_clamp`。读点同 `gravity`。 */
   bhopSpeedClamp: boolean;
-  /** 贴面推开量（HU）→ Rust `push_out`：玩家被卡进实体时沿接触法线推开的距离。
-   *  映射在 `buildPhysicsParams` 里追加（共享层映射只产出 14 个键，本项与下一项由本端补）。
-   *  读点：`buildPhysicsParams`、面板「贴面推开量」控件（量程 0..1，步长 0.01）、
-   *  面板偏好持久化（`panel-controller.ts` 的 `vbsp:panelPrefs`）。 */
+  /** 贴面推开量（HU）→ Rust `push_out`：玩家被卡进实体时沿接触法线推开的距离。 */
   pushOut: number;
-  /** 推开仅在嵌入时（true = 只在起点已嵌入实体时推开）→ Rust `push_out_only_when_solid`。
-   *  读点同 `pushOut`（面板「推开仅在嵌入时」复选框）。 */
+  /** 推开仅在嵌入时（true = 只在起点已嵌入实体时推开）→ Rust `push_out_only_when_solid`。读点同 `pushOut`（面板「推开仅在嵌入时」复选框）。 */
   pushOutOnlyWhenSolid: boolean;
 }
 
 export interface InputConfig {
-  /** 鼠标灵敏度。读点：`apps/game/src/app.ts` 的 `layerMouseDelta(r.dx, r.dy, ...)`
-   *  （在主线程输入层乘入角度增量）、面板灵敏度控件（量程 0.1..5.0）与偏好持久化。
-   *  **不进入物理参数**：`src/ts-shared/phys/params.ts` 的 `buildPhysicsParams` 把
-   *  `sensitivity` 固定写成 1，故改本字段不会造成双端物理参数分叉。 */
+  /** 鼠标灵敏度。读点：`apps/game/src/app.ts` 的 `layerMouseDelta(r.dx, r.dy, ...)` （在主线程输入层乘入角度增量）、面板灵敏度控件（量程 0.1..5.0）与偏好持久化。 */
   sensitivity: number;
-  /** Q/E 键 yaw 旋转速度（度/秒，turn bind）→ Rust `yaw_bind_speed`。
-   *  读点：`worker/main.ts` 的 `syncParamsToWasm`、`apps/game/src/app.ts` 的 turn bind、
-   *  面板控件（量程 0..720）。 */
+  /** Q/E 键 yaw 旋转速度（度/秒，turn bind）→ Rust `yaw_bind_speed`。 */
   yawBindSpeed: number;
-  /** noclip 自由视角移动速度（HU/s）→ Rust `noclip_speed`。读点：`worker/main.ts` 的
-   *  `syncParamsToWasm`、面板 noclip 控件（量程 200..3000）。 */
+  /** noclip 自由视角移动速度（HU/s）→ Rust `noclip_speed`。 */
   noclipSpeed: number;
 }
 
-/** 碰撞箱尺寸（HU）。读点：`worker/main.ts` 的 `syncParamsToWasm`（→ wasm `set_hull`）、
- *  `apps/game/src/input/input-bridge.ts` 的 `sendConfig('player', …)`（构造 hull 并同时写双端）、
- *  面板体型控件。三项都是 `set_hull` 的入参，不是 `set_params` 的键。 */
+/** 碰撞箱尺寸（HU）。 */
 export interface PlayerConfig {
   halfWidth: number;
   standHeight: number;
   duckHeight: number;
 }
 
-/** 准星风格化配置（面板可调，localStorage 持久化）。
- *  读点：`apps/game/src/panel/panel-controller.ts` 的 `applyCrosshair`（写 DOM 样式）
- *  与 `pushHud`（回填控件）。 */
+/** 准星风格化配置（面板可调，localStorage 持久化）。 */
 export interface CrosshairConfig {
   /** 准星颜色（CSS hex）。 */
   color: string;
@@ -132,21 +84,17 @@ export interface HudConfig {
   showKeys: boolean;
   /** 是否显示左上角帧率（`#fps`）。 */
   showFps: boolean;
-  /** 速度面板模式：'lateral' 横向 / 'lateral-vertical' 横+竖 / 'total' 综合。
-   *  读点：`apps/game/src/app.ts` 的 HUD 速度文本、面板控件。 */
+  /** 速度面板模式：'lateral' 横向 / 'lateral-vertical' 横+竖 / 'total' 综合。读点：`apps/game/src/app.ts` 的 HUD 速度文本、面板控件。 */
   speedMode: 'lateral' | 'lateral-vertical' | 'total';
   /** 准星风格（见 CrosshairConfig）。 */
   crosshair: CrosshairConfig;
   /** 视野角 FOV（度）。读点：`renderer-main.ts` 的透视相机与 `setFov`、面板控件（量程 60..110）。 */
   fov: number;
-  /** 渲染距离（世界单位，≈1 英寸）：超过该距离的空间块在 LOD 遍历里隐藏（不产生 draw call）。
-   *  `0` = 自动（取自动剔除距离 = 地图包围盒对角线 × 0.5）；读点：`renderer-main.ts` 的
-   *  `cullDistance` 选取、面板控件（量程 0..60000）。 */
+  /** 渲染距离（世界单位，≈1 英寸）：超过该距离的空间块在 LOD 遍历里隐藏（不产生 draw call）。 */
   renderDistance: number;
 }
 
-/** 纹理画质配置（mosaic 共享模块，运行时切换贴图，无需重载地图）。
- *  读点：`renderer-main.ts` 的场景装载尾部（`applyTextureQuality`）、面板控件。 */
+/** 纹理画质配置（mosaic 共享模块，运行时切换贴图，无需重载地图）。读点：`renderer-main.ts` 的场景装载尾部（`applyTextureQuality`）、面板控件。 */
 export interface TextureConfig {
   /** original = 原始纹理（VTF 解码）；mini = mosaic 压缩低清纹理（×8 最近邻）。 */
   quality: 'original' | 'mini';
@@ -154,40 +102,21 @@ export interface TextureConfig {
 
 /** 光照显示配置（只作用于显示侧，不改 pakfile 里的烘焙数据）。 */
 export interface LightingConfig {
-  /** 全局曝光（显示侧亮度倍率，world lightmap 与 prop ambient 共用同一旋钮）。
-   *  读点：`renderer-main.ts` 初始化装配的 `setExposure`、
-   *  `src/renderer-shared/shader/lightmap-shader.ts` 的 `setExposure`（写共享 uniform）、
-   *  面板控件（量程 0.1..8）。接受窗口：`setExposure` 只接受有限正数，非正数直接忽略。 */
+  /** 全局曝光（显示侧亮度倍率，world lightmap 与 prop ambient 共用同一旋钮）。 */
   exposure: number;
-  /** 光照项 gamma（shadow-lift）：对解码后的线性辐射度做 `pow(d, γ)`，只抬暗部。
-   *  读点同 `exposure`（`setLightGamma` 的共享 uniform、面板控件量程 0.5..6）。
- *  **接受窗口是 `(0, 8]`**（2026-10-08 起）：`lightmap-shader.ts` 的 `setLightGamma` 对
-   *  `value <= 0 || value > 1` 直接返回，故本字段取大于 1 的值时该次写入被忽略。 */
+  /** 光照项 gamma（shadow-lift）：对解码后的线性辐射度做 `pow(d, γ)`，只抬暗部。 */
   lightGamma: number;
-  /** 模型（prop）烘焙光照亮度倍率：只作用于 ambient cube 路径（static prop 的静态照明），
-   *  与 world lightmap 的曝光 / γ 相互独立。读点：`renderer-main.ts` 初始化装配、
-   *  `lightmap-shader.ts` 的 `setAmbientScale`（接受有限非负数）、面板控件（量程 0..3）。 */
+  /** 模型（prop）烘焙光照亮度倍率：只作用于 ambient cube 路径（static prop 的静态照明），与 world lightmap 的曝光 / γ 相互独立。 */
   ambientScale: number;
-  /** 光照模式（面板「预烘焙 / 纯纹理」）：
-   *  - `baked`：世界面吃 lightmap atlas，prop 吃逐顶点烘焙 / leaf ambient cube；
-   *  - `texture`：只上漫反射贴图原色（`MeshBasicMaterial`），不解码 atlas。
-   *  读点：`renderer-main.ts` 初始化装配 → `lightmap-shader.ts` 的 `setLightingMode`
-   *  （写共享 uniform 的运行期切换）、面板控件与偏好持久化。 */
+  /** 光照模式（面板「预烘焙 / 纯纹理」）： */
   mode: 'baked' | 'texture';
 }
 
-/** 「优化处理」配置：默认全关的性能兜底/竞速精简开关（都有画面代价，用户显式打开后才生效）。
- *  键名与 `src/renderer-shared/config/optimize-flags.ts` 的 `OptimizeFlags` 一一对应，
- *  默认值取该模块的 `OPTIMIZE_DEFAULTS`（全 false）。
- *  读点：`apps/game/src/panel/panel-controller.ts` 的复选框 + `vbsp:panelPrefs` 偏好、
- *  `apps/game/src/input/input-bridge.ts` 的 `sendConfig('optimize', …)`（本端副本 + Worker 副本）、
- *  `apps/game/src/app.ts` 传给面板的 `setOptimizeFlags` 回调（写共享层运行时开关）。 */
+/** 「优化处理」配置：默认全关的性能兜底/竞速精简开关（都有画面代价，用户显式打开后才生效）。 */
 export interface OptimizeConfig extends OptimizeFlags {}
 
 export interface RuntimeConfig {
-  /** 锁定 tick 频率：true = `physics.tickRate` 固定为 `LOCKED_TICK_RATE` 且面板控件禁用；
-   *  false = 面板 48..128 可调。读点：`apps/game/src/panel/panel-controller.ts`
-   *  （控件禁用与固定下发）、`apps/game/src/app.ts` 的 `syncFullConfig`（下发前强制写 64）。 */
+  /** 锁定 tick 频率：true = `physics.tickRate` 固定为 `LOCKED_TICK_RATE` 且面板控件禁用； false = 面板 48..128 可调。 */
   lockTickRate: boolean;
   physics: PhysicsConfig;
   input: InputConfig;
@@ -198,7 +127,7 @@ export interface RuntimeConfig {
   /** 优化处理：三个默认全关的帧预算兜底开关（有画面代价；面板「优化处理」分栏可勾选）。 */
   optimize: OptimizeConfig;
 }
-export const LOCKED_TICK_RATE = PHYSICS_PARAM_DEFAULTS.tickRate; // 锁定 tick 频率时的固定值（默认值 / 下发 / 面板控件三处共用；改这里即全生效，T-205）
+export const LOCKED_TICK_RATE = PHYSICS_PARAM_DEFAULTS.tickRate; // 锁定 tick 频率时的固定值（默认值 / 下发 / 面板控件三处共用；改这里即全生效，）
 export const DEFAULT_CONFIG: RuntimeConfig = {
   // 默认不锁频（面板可调）；改为 true 后需 reload 生效
   lockTickRate: false,
@@ -255,10 +184,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     quality: 'original',
   },
   lighting: {
-    // 默认取 **SDK 呈现口径**：引擎 `(albedo_lin × light_lin) × OverBright2` 之后只做一次屏幕 gamma
-    // （`MathLib_Init(gamma 2.2, overbright 2.0)`）；three 输出端已做那次 sRGB 编码 ⇒ 光照项保持线性（lightGamma 1）。
-    // `LIGHTMAP_EXPOSURE_DEFAULT` 1、gamma 1、`ambientScaleUniform` 1、`lightingMode` 'baked'。
-    // 地图自带的整体亮度即烘焙结果（world lightmap
+    // 默认取 SDK 呈现口径：引擎 `(albedo_lin × light_lin) × OverBright2` 之后只做一次屏幕 gamma （`MathLib_Init(gamma 2.2, overbright 2.0)`）。
     exposure: LIGHTING_PRESENTATION_DEFAULTS.exposure,
     lightGamma: LIGHTING_PRESENTATION_DEFAULTS.lightGamma,
     ambientScale: 1,
@@ -273,8 +199,7 @@ export function createConfig(): RuntimeConfig {
   return structuredClone(DEFAULT_CONFIG);
 }
 
-/** 部分更新：按 `section` 取顶层段并 `Object.assign` 合入 patch。
- *  段不存在或不是对象时静默返回（不抛错）；patch 里出现段中不存在的键时照写。 */
+/** 部分更新：按 `section` 取顶层段并 `Object.assign` 合入 patch。段不存在或不是对象时静默返回（不抛错）；patch 里出现段中不存在的键时照写。 */
 export function applyConfigPatch(
   config: RuntimeConfig,
   section: keyof RuntimeConfig,
@@ -285,13 +210,7 @@ export function applyConfigPatch(
   Object.assign(target, patch);
 }
 
-/** 构造 Rust `set_params` 兼容的全量参数对象（权威 Worker 与主线程预测实例共用）。
- *  本函数只做 `config` 字段名 → 统一入参接口（`PhysicsParamsLike` / `PhysicsInputLike`）的
- *  薄映射，键名与 `jump_height` 换算全在 `src/ts-shared/phys/params.ts` 的 `buildPhysicsParams`。
- *  注意入参是**整个 `RuntimeConfig`**（与 `input-bridge.ts` 的调用形式一致），不是 physics 段。
- *
- *  共享映射只产出 14 个键；`push_out` / `push_out_only_when_solid` 两项（D3，与 debug 面板对齐）
- *  在该函数之外**追加**，使本端的全量参数、主线程预测实例与 `config` 消息一致。 */
+/** 构造 Rust `set_params` 兼容的全量参数对象（权威 Worker 与主线程预测实例共用）。 */
 export function buildPhysicsParams(config: RuntimeConfig): Record<string, unknown> {
   const p = config.physics;
   const base = sharedBuildPhysicsParams(
@@ -320,14 +239,7 @@ export function buildPhysicsParams(config: RuntimeConfig): Record<string, unknow
   };
 }
 
-/**
- * 地图 `servercommand` 的物理参数名（物理面板名）→ config 字段名。
- *
- * 只有 `airAccelerate` 与 config 不同名（config 沿用历史短名 `airAccel`），其余同形；
- * 认不出的参数名直接忽略。双线模式由 Worker 侧在自己的 config 副本上应用同名表；
- * 单权威主线程模式（`?authority=main`，默认）由 `InputBridge.sendSetMapPhysicsParam`
- * 在本端应用，再经 `buildPhysicsParams` 落到唯一 `PhysWorld`。
- */
+/** 地图 `servercommand` 的物理参数名（物理面板名）→ config 字段名。 */
 export const MAP_PARAM_TO_CONFIG: Readonly<Record<string, keyof PhysicsConfig>> = {
   maxSpeed: 'maxSpeed',
   accelerate: 'accelerate',
@@ -338,8 +250,7 @@ export const MAP_PARAM_TO_CONFIG: Readonly<Record<string, keyof PhysicsConfig>> 
   bhopSpeedClamp: 'bhopSpeedClamp',
 };
 
-/** 把一条地图 `servercommand` 物理参数写进 `config.physics`；返回是否认得该参数名。
- *  双线模式的 Worker 与单权威主线程模式的主线程都经本函数应用（同一张映射表）。 */
+/** 把一条地图 `servercommand` 物理参数写进 `config.physics`；返回是否认得该参数名。双线模式的 Worker 与单权威主线程模式的主线程都经本函数应用（同一张映射表）。 */
 export function applyMapPhysicsParam(config: RuntimeConfig, name: string, value: number | boolean): boolean {
   const field = MAP_PARAM_TO_CONFIG[name];
   if (!field) return false;

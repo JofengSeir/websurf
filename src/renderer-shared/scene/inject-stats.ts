@@ -1,22 +1,8 @@
-/**
- * lightmap 注入生效性统计（首帧后一次性诊断）：遍历场景材质上的注入记录，按阶段汇总
- * 注入/失效/跳过/预期失败，并打印 ambient cube、第 1 级逐顶点光照与 alpha 状态的接线统计。
- * 只读场景与 globalThis 的注入记录、只写日志与 `__vbspLightmapInjectFailed` 标记，不做任何渲染。
- */
+/** lightmap 注入生效性统计（首帧后一次性诊断）：遍历场景材质上的注入记录，按阶段汇总注入/失效/跳过/预期失败，并打印 ambient cube、第 1 级逐顶点光照与 alpha 状态的接线统计。 */
 
 import * as THREE from 'three';
 import { VERTEX_LIGHTING_ATTR } from '../shader/lightmap-shader.js';
-  /**
-   * 注入生效性统计（由 renderer-main 的 `tick` 在首帧 `renderer.render()` 之后调用一次；2026-10-02 自同名私有方法原样抽出，入参 = 渲染场景）。
-   *
-   * 统计口径：遍历场景材质上的 `__vbspLightmapInject` 记录，按 `skipped` / `expectedFail` /
-   * `applied` 分别计数，其余算失效并留最多 3 条样本。阶段名读 `globalThis.__vbspLightmapStage`：
-   * 命中 `KNOWN_STAGES` 就原样使用，否则一律按 `auto`。
-   * 阶段分支：`broken` 与 `noinject` 只告警，`native` 直接返回（走 three 原生 lightmap）；其余阶段
-   * 「有失效材质但一条注入都没生效」时置 `globalThis.__vbspLightmapInjectFailed` 并打 error
-   * （出帧脚本据此非零退出），只是部分失效则告警。
-   * 同一趟还会打印 ambient cube 与第 1 级逐顶点光照的接线统计，以及材质的 alpha 状态审计。
-   */
+  /** 注入生效性统计（由 renderer-main 的 `tick` 在首帧 `renderer.render` 之后调用一次；自同名私有方法原样抽出，入参 = 渲染场景）。 */
   export function reportInjectStatsOnce(scene: THREE.Scene): void {
     if (!scene) return;
     const stage = (globalThis as { __vbspLightmapStage?: unknown }).__vbspLightmapStage;

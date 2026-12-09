@@ -1,15 +1,4 @@
-/**
- * ViewerScene：viewer 端的**薄壳**——只保留 viewer 特有功能（自由飞行、回放轨道挂载、
- * 拾取/量测用的 `worldBox`），渲染装配与每帧绘制全部委托共享 `RenderSession`。
- *
- * 2026-10-23：三端渲染收口的 viewer 落点。此前本文件自持 renderer/scene/camera、装配核、
- * 可见性、近平面、天空层、画质与 env 注册——与 game/debug 各写一遍；现在这些步骤只在
- * `src/renderer-shared/scene/render-session.ts` 里存在一份。本文件只保留：
- *   - viewer 的换图生命周期与 `mountGlb` 入参形状（本地 BSP / 深链）；
- *   - `scene`/`camera`/`renderer` 的只读访问（回放轨道、HUD、拾取用）；
- *   - `worldBox` / `hasModel`（初始视角与量测）；
- *   - `__vbspTextureQuality` 的 viewer 诊断行（算法仍在共享层）。
- */
+/** ViewerScene：viewer 端的薄壳——只保留 viewer 特有功能（自由飞行、回放轨道挂载、拾取/量测用的 `worldBox`），渲染装配与每帧绘制全部委托共享 `RenderSession`。 */
 import * as THREE from 'three';
 import type { MapFogParams } from '../../../../src/renderer-shared/environment/render-sky-pass.js';
 import type { SkyCameraParams } from '../../../../src/renderer-shared/environment/miniature-sky.js';
@@ -21,7 +10,7 @@ import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/r
 import { readRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { mosaic_decode } from './bsp.js';
-import { BG_COLOR } from './constants.js';
+import { BG_COLOR } from '../../../../src/replay/support/constants.js';
 
 /** viewer 端换图时那份天空/雾/PVS/画质清单（与 `core/bsp.ts` 的装载结果同形）。 */
 export interface ViewerMapSky {

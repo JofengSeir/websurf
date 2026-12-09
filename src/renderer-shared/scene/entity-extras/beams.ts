@@ -1,20 +1,4 @@
-/**
- * `env_beam` 的加法光束（面向相机的四边形带）。
- *
- * 语义来源（`test/project/source-sdk-2013-master/src/game/server/EnvBeam.cpp` +
- * `game/client/view_beams.cpp` / `beamdraw.cpp`）：
- * - `LightningStart` / `LightningEnd` 是两个**实体名**，取它们的 `origin` 作为两端；
- *   解析不到时退回自身 `origin` / `targetpoint` 坐标；
- * - `BoltWidth` 是宽度、`rendercolor`/`renderamt` 是颜色与亮度；
- * - 客户端 `DrawBeam` 走 `kRenderTransAdd`（加法），加宽方向 =
- *   `normalize(Cross(viewForward, beamDir))`（与 `lasers.ts` 同口径的面向相机窄带）。
- *
- * **近似**：`sprites/physbeam.vmt` 不在资产里，横截面用程序化半椭圆剖面
- * （`textures.ts` 的 `makeBeamTexture()`）；`NoiseAmplitude` 的闪电抖动、
- * `life`/`StrikeTime` 的触发时序都没实现（本图只有 1 条、验收只要求可见）。
- * 本图 `spawnflags=48` 未置 `SF_BEAM_STARTON(1)`，Source 里它要等触发器点亮；
- * 这里按「资产实体常显」处理（任务验收口径），报告里标 [待确认]。
- */
+/** `env_beam` 的加法光束（面向相机的四边形带）。 */
 
 import * as THREE from 'three';
 

@@ -1,19 +1,8 @@
 import { SPOT_MAX, DLIGHT_MAX } from './dynamic-lights.js';
 
-// ---------------------------------------------------------------------------
 // GLSL 片段：RGBExp32 解码 + 手写双线性采样
-// ---------------------------------------------------------------------------
 
-/**
- * 解码单个 RGBExp32 样本（只被 `VBSP_APPLY_LIGHTMAP` 调用）。
- *
- * 图集是 RGBA8 且纹理为 `NoColorSpace`，采样值域 [0,1]（= 原始字节 / 255）：
- * `rgb` 是尾数、`a` 是指数偏移（`exp + 128`）。
- * 解码 `exp = a * 255 - 128`、`rgb * 2^exp`，得到线性辐射度，不做钳制也不做显示变换。
- *
- * @param texel 图集纹素（RGBA8 归一化值）。
- * @returns 线性 RGB（不裁剪负指数带来的极小值）。
- */
+/** 解码单个 RGBExp32 样本（只被 `VBSP_APPLY_LIGHTMAP` 调用）。 */
 export const VBSP_DECOMPRESS_LIGHTMAP_SAMPLE = /* glsl */ `
 vec3 vbsp_DecompressLightmapSample(vec4 texel) {
 	float expV = texel.a * 255.0 - 128.0;
@@ -21,24 +10,7 @@ vec3 vbsp_DecompressLightmapSample(vec4 texel) {
 }
 `;
 
-/**
- * 手写双线性采样 + RGBExp32 解码，返回**光照项**（不含 albedo）。
- *
- * 图集用 `NearestFilter`，故这里显式取 4 个最近邻纹素（坐标先 `- 0.5` 对齐纹素中心），
- * 每个先解码再 `mix`，不依赖 GPU 过滤。
- *
- * 返回值的语义：three 的 `MeshBasicMaterial` 片元里原本是
- * `lightMapTexel.rgb * lightMapIntensity * RECIPROCAL_PI`，本工程把它整段换成
- * `vbsp_ApplyLightmap(...)` 的返回值，随后仍由 `reflectedLight.indirectDiffuse *= diffuseColor.rgb`
- * 乘上 albedo ⇒ **本函数的返回值就是「光照项」本身**，显示 gamma 必须在此处施加
- * （套在乘积之后会把暗部再压一个量级）。
- *
- * 分支与算式（`vbspBakedMix < 0.5` 即纯纹理模式时整条采样被跳过）：
- * `max(decoded, vbspLightFloor)` → `pow(值, 1 / max(vbspLightGamma, 0.001))` → 乘 `vbspExposure`。
- *
- * 依赖 uniform（声明见 `VBSP_LIGHTMAP_UNIFORM_DECLS`）：`vbsp_AtlasSize`、`vbspBakedMix`、
- * `vbspLightFloor`、`vbspLightGamma`、`vbspExposure`。
- */
+/** 手写双线性采样 + RGBExp32 解码，返回光照项（不含 albedo）。 */
 export const VBSP_APPLY_LIGHTMAP = /* glsl */ `
 vec3 vbsp_ApplyLightmap(sampler2D atlas, vec2 uv) {
 	// 纯纹理模式（vbspBakedMix = 0，2026-09-21）：**整条采样直接跳过**，返回 1.0 ⇒ 调用方那行
@@ -73,25 +45,7 @@ vec3 vbsp_ApplyLightmap(sampler2D atlas, vec2 uv) {
 }
 `;
 
-/**
- * 光照项 `uniform` 声明的**唯一事实来源**。
- *
- * 三条注入路径（world lightmap / 逐顶点烘焙 / ambient cube）都在各自拼出的 GLSL 片段里
- * 引用同一批 `vbsp*` uniform，声明必须一律取自本数组，不得在任一路径里手写副本。
- * 漏改任一路径的后果不是「某个 uniform 取不到值」的软失败，而是
- * `undeclared identifier` ⇒ GLSL 编译失败 ⇒ program 无效 ⇒ 该批 mesh 一个像素都不画；
- * 几何与碰撞由 Rust 侧独立生成，因此症状是「模型看不见、碰撞正常」。
- *
- * 类型与取值来源（与各注入函数里写进 `shader.uniforms` 的对象一一对应）：
- * - `vbsp_AtlasSize: vec2` ← 逐材质新建的 `THREE.Vector2`，值 = 图集像素尺寸；
- * - `vbspExposure: float` ← `exposureUniform`；
- * - `vbspLightGamma: float` ← `lightGammaUniform`；
- * - `vbspLightFloor: float` ← `lightFloorUniform`；
- * - `vbspBakedMix: float` ← `bakedMixUniform`。
- *
- * 声明了但某条路径不赋值的 uniform（如 `applyVertexLightingShader` 不设 `vbspLightFloor`）
- * 不会被该路径生成的代码读取，GLSL 允许未使用的声明。
- */
+/** 光照项 `uniform` 声明的唯一事实来源。 */
 export const VBSP_LIGHTMAP_UNIFORM_DECLS = [
 	'uniform vec2 vbsp_AtlasSize;',
 	'uniform float vbspExposure;',
@@ -100,66 +54,25 @@ export const VBSP_LIGHTMAP_UNIFORM_DECLS = [
 	'uniform float vbspBakedMix;',
 ];
 
-/**
- * ambient cube 路径在 `VBSP_LIGHTMAP_UNIFORM_DECLS` 之外**额外**需要的声明：
- * `vbspAmbCube[6]`（`vec3` 数组，值 = 6 个 `THREE.Vector3`）与
- * `vbspAmbientScale: float`（← `ambientScaleUniform`）。
- *
- * 下标含义由 `vbspAmbientRaw` 的写法固定：`0/1` = ±X、`2/3` = ±Y、`4/5` = ±Z，
- * 与 `src/wasm-core/vbsp/data/game.rs` 里 `LeafAmbientSample::cube` 的 face 序一致。
- */
+/** ambient cube 路径在 `VBSP_LIGHTMAP_UNIFORM_DECLS` 之外额外需要的声明： `vbspAmbCube[6]`（`vec3` 数组，值 = 6 个 `THREE.Vector3`）与 `vbspAmbientScale: float`（← `ambientScaleUniform`）。 */
 export const VBSP_AMBIENT_UNIFORM_DECLS = [
 	'uniform vec3 vbspAmbCube[6];',
 	'uniform float vbspAmbientScale;',
 ];
 
-/**
- * 第 1 级 prop 光照（逐顶点预烘焙）的几何属性名，取的是**运行期**键名。
- *
- * 导出侧写在 GLB primitive 的自定义语义 `_VBSP_VLIGHT` 上（glTF 规定自定义属性须以 `_` 开头），
- * 而 three 的 `GLTFLoader` 对未知属性名会转小写
- * （`ATTRIBUTES[ name ] || name.toLowerCase()`）⇒ 运行期键名是 `_vbsp_vlight`。
- * 这里必须是运行期名字：写成大写原样时 `getAttribute` 恒为 `null`，
- * `routeFullbright` 会整条跳过第 1 级路径。
- *
- * 写入侧见 `src/wasm-core/model_integrator/mod.rs` 的 `push_vertices`（由 `add_models_to_gltf` 调用）；
- * 读取侧见本文件的 `hasVertexLightingAttr`。
- */
+/** 第 1 级 prop 光照（逐顶点预烘焙）的几何属性名，取的是运行期键名。 */
 export const VERTEX_LIGHTING_ATTR = '_vbsp_vlight';
 
-/**
- * three r165 `envmap_fragment` chunk 的**原始 include 锚点**。
- *
- * ⚠️ `onBeforeCompile` 拿到的是**尚未展开 `#include` 的原始源码**（`resolveIncludes` 发生在
- * 更后面的 `WebGLProgram` 里）⇒ 要改 envmap 必须替换这条 `#include`，**不能**去匹配 chunk
- * 展开后的 `outgoingLight += envColor.xyz * ...`——那条字符串在注入阶段根本不存在，
- * `String.replace` 会**静默无操作**。（曾因此做过一次无效修复：洞内坡体依旧惨白、无明暗。）
- */
+/** three `envmap_fragment` chunk 的原始 include 锚点（r170+ 已把 cube X 轴翻转并入 envMapRotation，无 flipEnvMap）。 */
 const ENVMAP_INCLUDE_SRC = '#include <envmap_fragment>';
 
-/**
- * 替换用：与 three 的 chunk 同构，但**把反射项乘上本路径的光照项**（Source 语义）。
- *
- * 为什么必须调制：`outgoingLight = reflectedLight.indirectDiffuse` 之后才执行 envmap，
- * 而本文件给 `indirectDiffuse` 乘的 `vbspVertexLightTerm()` / `vbspAmbientWeight()`
- * **管不到它**。不调制 ⇒ `$envmap` 以**均匀天空常量**叠加。
- *
- * 实测（surf_boreas，`__vbspEnvMapAll=0` A/B）：带 `$envmap` 的 prop
- * （`ice_transparent`，`$envmaptint` 0.66 ⇒ `applyReflectionEnvMap` 里
- * `reflectivity = min(0.5, 0.66 × 0.35) = 0.231`）在洞内叠加出 **≈0.35** 的常量项，
- * 而同一体素的烘焙项只有 **≈0.004**（线性）⇒ **envmap 是烘焙值的 ~90 倍**，
- * 把逐顶点明暗完全盖住；又因反射源是均匀白天空、`MeshBasicMaterial` 的 `specularStrength`
- * 也不随法线变 ⇒ 洞内坡体 / 冰锥渲染成一块**死亮、毫无明暗变化的板子**。
- * A/B 关掉 envmap 后均值 171.3 → 134.1，木纹与明暗渐变恢复。
- *
- * 仅覆盖实际用到的两个分支（`applyReflectionEnvMap` 固定 `AddOperation`）。
- */
+/** 替换用：与 three 的 chunk 同构，但把反射项乘上本路径的光照项（Source 语义）。 */
 const ENVMAP_MODULATED = (termExpr: string): string =>
 	[
 		'#ifdef USE_ENVMAP',
 		'\tvec3 reflectVec = vReflect;',
 		'\t#ifdef ENVMAP_TYPE_CUBE',
-		'\t\tvec4 envColor = textureCube( envMap, envMapRotation * vec3( flipEnvMap * reflectVec.x, reflectVec.yz ) );',
+		'\t\tvec4 envColor = textureCube( envMap, envMapRotation * reflectVec );',
 		'\t#else',
 		'\t\tvec4 envColor = vec4( 0.0 );',
 		'\t#endif',
@@ -174,15 +87,6 @@ const ENVMAP_MODULATED = (termExpr: string): string =>
 	].join('\n');
 
 // 注入用的替换锚点与替换文本。
-//
-// three 0.165.0 的 `meshbasic_frag` 在 `#ifdef USE_LIGHTMAP` 分支里**内联**了 lightmap 采样
-// （两行源码，中间是换行 + 两个制表符），`BASIC_INLINE_LIGHTMAP_SRC` 就是这两行的原样拼接，
-// 用作 `String.prototype.replace` 的锚点；替换后光照项由 `vbsp_ApplyLightmap` 提供。
-//
-// `CHUNK_*` 是给走 `#include <lightmap_fragment>` 的材质准备的防御性通道。
-// three 0.165.0 的 `ShaderChunk` 只导出 `lightmap_pars_fragment`，没有 `lightmap_fragment`，
-// 故此通道在本版本命中数恒为 0；命中数仍被统计，见 `injectLightmapShader`。
-// ---------------------------------------------------------------------------
 
 const SPOT_FRAG_DECLS = `
 uniform int vbspSpotCount;
@@ -256,43 +160,24 @@ const CHUNK_LIGHTMAP_INCLUDE = '#include <lightmap_fragment>';
 const CHUNK_LIGHTMAP_REPLACEMENT =
 	'reflectedLight.indirectDiffuse += vbsp_ApplyLightmap(lightMap, vLightMapUv);';
 
-// ---------------------------------------------------------------------------
 // 输出编码：纯 γ2.2，替换 three 的分段 sRGB
-// ---------------------------------------------------------------------------
 
-/**
- * 输出编码的替换目标与替换文本（`COLORSPACE_CHUNK_NAME` / `GAMMA22_OUTPUT`）。
- *
- * three 0.165.0 的 `colorspace_fragment` 块内容是
- * `gl_FragColor = linearToOutputTexel( gl_FragColor );`，`SRGBColorSpace` 走
- * `sRGBTransferOETF` —— **分段**曲线：`x <= 0.0031308` 时 `12.92x`，否则
- * `1.055 * x^(1/2.4) - 0.055`。本工程把整块换成**纯 γ2.2**：`pow(max(rgb, 0), 1/2.2)`
- * （指数是 2.2，与 sRGB 的 2.4 不同；二者只在深暗部明显分歧）。
- *
- * 只覆盖 `ShaderChunk` 里的**块文本**，不动 `renderer.outputColorSpace`：背景 clear color
- * 仍走 three 的路径。三条注入路径与诊断档都经本文件的材质 ⇒ 覆盖面为全部受控材质。
- */
+/** 输出编码的替换目标与替换文本（`COLORSPACE_CHUNK_NAME` / `GAMMA22_OUTPUT`）。 */
 const COLORSPACE_CHUNK_NAME = 'colorspace_fragment';
 const GAMMA22_OUTPUT =
 	'gl_FragColor.rgb = pow(max(gl_FragColor.rgb, vec3(0.0)), vec3(1.0/2.2));';
-/**
- * 与 `BASIC_INLINE_LIGHTMAP_SRC` 对应的**失配**字面量：把 three 源码里分行的两行拼成一行
- * （去掉了中间的换行与两个制表符）⇒ `String.prototype.replace` 命中 0 次 ⇒ 注入静默失效。
- *
- * `broken` 阶段专门用它制造「锚点失配 ⇒ 注入不生效」的对照帧，故必须保留逐字形态。
- */
+/** 与 `BASIC_INLINE_LIGHTMAP_SRC` 对应的失配字面量：把 three 源码里分行的两行拼成一行（去掉了中间的换行与两个制表符）⇒ `String.prototype.replace` 命中 0 次 ⇒ 注入静默失效。 */
 const BASIC_INLINE_LIGHTMAP_SRC_LEGACY_MISMATCH =
 	'vec4 lightMapTexel = texture2D( lightMap, vLightMapUv );reflectedLight.indirectDiffuse += lightMapTexel.rgb * lightMapIntensity * RECIPROCAL_PI;';
-// ---------------------------------------------------------------------------
 // 雾密度上限（`env_fog_controller` 的 `fogmaxdensity`）
-// ---------------------------------------------------------------------------
 
 /** three 线性雾分支里那句的唯一可定位片段（短串，不依赖缩进形式）。 */
 const FOG_SMOOTHSTEP = 'float fogFactor = smoothstep( fogNear, fogFar, vFogDepth );';
 
 /** 夹取版：只在编译期定义了 `FOG_MAX_DENSITY` 的程序里生效，其余走 `#else` 原式。 */
 const FOG_SMOOTHSTEP_CAPPED =
-	'#ifdef FOG_MAX_DENSITY\n\t\tfloat fogFactor = min( smoothstep( fogNear, fogFar, vFogDepth ), FOG_MAX_DENSITY );\n#else\n\t\tfloat fogFactor = smoothstep( fogNear, fogFar, vFogDepth );\n#endif';
+	'#ifdef FOG_MAX_DENSITY\n\t\tfloat fogFactor = min( smoothstep( fogNear, fogFar, vFogDepth ), FOG_MAX_DENSITY );\n#else\n\t\tfloat fogFactor = smoothstep( fogNear, fogFar, vFogDepth );\n#endif';
+
 export {
   ENVMAP_INCLUDE_SRC, ENVMAP_MODULATED, SPOT_FRAG_DECLS, SPOT_VERT_DECL,
   BASIC_INLINE_LIGHTMAP_SRC, BASIC_INLINE_LIGHTMAP_REPLACEMENT, CHUNK_LIGHTMAP_INCLUDE,

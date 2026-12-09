@@ -1,35 +1,8 @@
-/**
- * 主线程「预测呈现」同意循环（debug / game 共用一份；viewer 无物理不接）。
- *
- * 背景（2026-11-18，用户要求「三端最大程度共用一份物理与画面，仅保留各自特色」）：
- * 审计（.tmp/audit/REVIEW_VERDICT.md）显示主线程物理装配是最大结构重复——debug 与 game
- * 的 `renderer-main.ts` 各自维护一份「dt 时基 → 喂输入 → 推进主线程物理 → 消费物理事件
- * → 读状态 → 摆相机 → 推进实体运行期」的逐帧序列（顺序必须一致，否则相机插值与实体
- * 运行期会分叉）。本模块把这套顺序收成一份实现。
- *
- * 职责边界：
- * - 共享（本文件）：dt 时基（首帧 1/64、上限 0.1s）、喂输入、物理 tick、
- *   物理事件消费、读状态、相机摆放调用、实体运行期 update；顺序与原 debug/game
- *   `tick()` 逐条对齐。
- * - app 特色（全部走 hooks）：
- *   - debug：replay 步长/单步闸门、pathRecorder、速度诊断、
- *     cameraController + poseHold 相机；
- *   - game：holdPoint 冻结（tick 后把物理写回存点位姿）、直接写 camera。
- * - 物理只在本模块推进一次（主线程单权威；D-136 后不再有第二权威实例，也没有跨线程校准）。
- *
- * 调用方契约：
- * - 每帧 rAF 调用一次 `update(now)`；物理未就绪或闸门跳过时返回 false，内部仍按
- *   `plan.stepTimebase` 决定是否推进墙钟基准（debug 的「闸门跳过也要推进时基」语义）。
- * - 换图/重建物理后调用 `resetTimebase()`（等价于原 `lastTickMs = 0`）。
- */
+/** 主线程「预测呈现」同意循环（debug / game 共用一份；viewer 无物理不接）。 */
 
 /** 预测物理实例的最小接口（`PhysWorld` 的子集；debug/game 的 wasm 实例都满足）。 */
 export interface PredictionPhysLike {
-  /**
-   * 推进一个物理步；dx/dy 为鼠标增量，keys 为按键掩码。
-   * Rust `PhysWorld::tick` 返回本步后的状态对象（与 `state()` 同形），返回它可省一次
-   * WASM→JS 的反射封装；只推进不返回的 `void` 实现仍然兼容。
-   */
+  /** 推进一个物理步；dx/dy 为鼠标增量，keys 为按键掩码。 */
   tick(dt: number, keys: number, dx: number, dy: number): PredictionPhysState | void;
   /** 读取当前玩家状态（脚底 origin + 眼高 + 角度 + 速度 + 着地）。 */
   state(): PredictionPhysState;
@@ -37,7 +10,7 @@ export interface PredictionPhysLike {
   take_event?(): unknown | null;
 }
 
-/** `state()` 返回的字段子集（与 Rust `PhysWorld::state` 的 JS 形状一致）。 */
+/** `state` 返回的字段子集（与 Rust `PhysWorld::state` 的 JS 形状一致）。 */
 export interface PredictionPhysState {
   posX: number;
   posY: number;
@@ -60,20 +33,11 @@ export interface PredictionInput {
 
 /** 物理 tick 前后的 app 钩子；所有钩子都可缺省（缺省即无该端特色行为）。 */
 export interface PredictionHooks {
-  /**
-   * 本帧是否推进物理 + 可选步长覆盖。
-   * - `run=false`：本帧不推进物理；`stepTimebase`（默认 true）决定是否把墙钟基准推进到 now
-   *   （debug 的单步闸门跳过要求 true，物理未就绪要求 false）。
-   * - `dtOverride`：有值则用该步长代替墙钟 dt（debug 输入回放的一次性步长）。
-   */
+  /** 本帧是否推进物理 + 可选步长覆盖。 */
   beginFrame?(now: number): { run: boolean; dtOverride?: number | null; stepTimebase?: boolean };
   /** 物理 tick 之前：app 诊断/记录。 */
   beforeTick?(now: number, dt: number): void;
-  /**
-   * 物理 tick 之后、读 state 之前：game 的 holdPoint 冻结、debug 的速度诊断。
-   * 返回 `true` 表示钩子改写了 `phys` 状态（如 holdPoint 把玩家写回冻结位姿），
-   * 此时 `tick()` 返回的快照已失效，必须重新 `phys.state()` 读一次。
-   */
+  /** 物理 tick 之后、读 state 之前：game 的 holdPoint 冻结、debug 的速度诊断。 */
   afterTick?(now: number, dt: number): boolean | void;
   /** 物理事件（teleport/death 等）；debug 用它在传送时贴齐相机。 */
   onPhysEvent?(event: unknown): void;
@@ -103,12 +67,7 @@ export interface CreatePlayerPresentationOptions {
 export interface PlayerPresentation {
   /** 推进一帧物理/呈现；返回本帧是否真的推进了物理。 */
   update(now: number): boolean;
-  /**
-   * 推进一个**固定步长**物理步（供 `sim-clock` 使用，与 rAF 解耦）。
-   * - `dtSeconds` 由时钟的 1/频率 给出，不再读墙钟间隔；
-   * - `now` 可缺省（缺省取 `performance.now()`），用于 app 钩子的诊断/采样时间戳；
-   * - 与 `update()` 互斥：启用固定步长时钟时，rAF 里不要再调 `update()`。
-   */
+  /** 推进一个固定步长物理步（供 `sim-clock` 使用，与 rAF 解耦）。 */
   step(dtSeconds: number, now?: number): boolean;
   /** 复位墙钟时基（换图/重建物理后调用，等价于原 `lastTickMs = 0`）。 */
   resetTimebase(): void;
@@ -116,12 +75,7 @@ export interface PlayerPresentation {
   timebaseMs(): number;
 }
 
-/**
- * 创建主线程「预测呈现」循环。
- *
- * 使用时把 `update(now)` 放在 rAF 的物理段位置（debug 在飞行回放推进之后、可见性之前；
- * game 在 tick 开头），其余步骤（可见性/剔除/渲染）仍由各自 `tick()` 负责。
- */
+/** 创建主线程「预测呈现」循环。 */
 export function createPlayerPresentation(options: CreatePlayerPresentationOptions): PlayerPresentation {
   const hooks = options.hooks ?? {};
   let lastTickMs = 0;
@@ -153,8 +107,8 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     hooks.beforeTick?.(now, dt);
 
     // 推进主线程单权威物理：碰撞/传送/死亡判定都在物理内部。
-    // `tick()` 返回的正是本步后的状态对象（Rust 侧同一次 `state_js()` 封装）；
-    // 无改写的常规帧直接复用它，省掉第二次跨 WASM 边界的 `state()`。
+    // `tick` 返回的正是本步后的状态对象（Rust 侧同一次 `state_js` 封装）；
+    // 无改写的常规帧直接复用它，省掉第二次跨 WASM 边界的 `state`。
     const tickState = phys.tick(dt, input.keys, input.dx, input.dy);
     // afterTick 返回 true = 钩子改写了 phys 状态（如 game 的 holdPoint 冻结），快照失效。
     let mutated = hooks.afterTick?.(now, dt) === true;

@@ -1,25 +1,8 @@
-/**
- * 地图信息面板 + 出生点导航（右侧「地图」标签页的内容，挂在 `#pane-map` 下）。
- *
- * 构造函数按序建出三块：
- * 1. 「更换地图」文件行（`filebtn map-reload`，`for="bspFile"`，点击转发 `#bspFile.click()`；
- *    未加载地图时不显示）；
- * 2. 「地图信息」分区：默认只列文件 / 出生点数 / 世界尺寸三行，统计明细收进折叠容器；
- * 3. 「出生点导航」分区：每个出生点一行（`spawn-item`，推荐项加 `primary` 类与 ★ 前缀），
- *    行内「跳转」按钮把该点的位置与角度交给构造时传入的 `onJump`。
- *
- * 光照模式等画面控件统一放在 `#pane-display`（「显示」标签页），避免双处不同步。
- *
- * 数据来源：`apps/viewer/src/core/bsp.ts` 的 `BspLoadResult`（文件名、元数据、出生点、耗时）
- * 与 `ViewerScene.worldBox()` 的几何包围盒；角度换算复用
- * `apps/viewer/src/core/spawn.ts` 的 `spawnPointAng`，故面板显示的角度与初始视角同源。
- * 类名契约（`kv` / `k` / `v`、`spawn-list` / `spawn-item` / `primary` / `cls`、`note`、`field` 系列）
- * 在 `apps/viewer/web/styles.css`。
- */
+/** 地图信息面板 + 出生点导航（右侧「地图」标签页的内容，挂在 `#pane-map` 下）。 */
 
-import { el, foldBox, section } from '../core/dom.js';
+import { el, foldBox, section } from '../../../../src/replay/support/dom.js';
 import { spawnPointAng } from '../core/spawn.js';
-import type { Pose } from '../core/pose.js';
+import type { Pose } from '../../../../src/replay/support/pose.js';
 import type { BspLoadResult } from '../core/bsp.js';
 
 export interface WorldBox {
@@ -59,7 +42,7 @@ export class MapPanel {
     this.reloadWrap.textContent = '更换地图…';
     this.reloadWrap.title = '选择新的 .bsp 地图文件（载入新地图会重建场景）';
     this.reloadWrap.style.display = 'none';
-    // 与引导按钮同链路：显式转发到 #bspFile.click()（label 对隐藏 input 的默认激活不可靠）
+    // 与引导按钮同链路：显式转发到 #bspFile.click（label 对隐藏 input 的默认激活不可靠）
     this.reloadWrap.addEventListener('click', (e) => {
       e.preventDefault();
       (document.getElementById('bspFile') as HTMLInputElement | null)?.click();
@@ -78,12 +61,7 @@ export class MapPanel {
     this.reloadWrap.classList.toggle('busy', busy);
   }
 
-  /**
-   * 渲染入口：`result`（null = 清空面板）+ 几何包围盒 + 推荐出生点下标。
-   * `primaryIndex` 缺省取 `result.primary`（wasm 口径），二者都缺时按 −1 处理（无 ★ 标记）；
-   * `apps/viewer/src/app.ts` 传入 `resolveInitialSpawn` 的命中下标，使 ★ 与初始视角同源。
-   * 本仓当前唯一调用点只传非 null 的 `result`。
-   */
+  /** 渲染入口：`result`（null = 清空面板）+ 几何包围盒 + 推荐出生点下标。 */
   setMap(result: BspLoadResult | null, box: WorldBox | null, primaryIndex?: number): void {
     this.reloadWrap.style.display = result ? '' : 'none';
     this.renderInfo(result, box);

@@ -1,13 +1,11 @@
-/**
- * apps/debug 的主线程装配入口。
- * 依次完成：取得全部 DOM 句柄 → 起短生命周期 BSP Loader Worker
- * （只解析 BSP/导出 GLB）→ 装配主线程单权威物理并驱动渲染 → 绑定键盘/鼠标与参数面板
- * → 注册文件加载入口。物理、渲染、面板、HUD 与输入采集全部在主线程（与 game 同形）。
- */
+/** apps/debug 的主线程装配入口。 */
 
 import { InputBridge } from './input/input-bridge.js';
-import { KeyboardInput } from './input/keyboard.js';
-import { shouldConfirmClose } from '../../../src/ts-shared/dom/close-guard.js';
+import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
+import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
+import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
+import { createHealthLogger, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import { SavePointStore, SAVEPOINT_MAX, type SavePoint } from '../../../src/ts-shared/gameplay/savepoint.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
@@ -17,8 +15,8 @@ import {
 	InputPlayer,
 	InputRecorder,
 	INPUT_REPLAY_SCHEMA,
-} from './input/input-recorder.js';
-import type { InputReplayMeta } from './input/input-recorder.js';
+} from '../../../src/debug-tools/input-recorder.js';
+import type { InputReplayMeta } from '../../../src/debug-tools/input-recorder.js';
 import { createConfig, applyConfigPatch } from './config.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { loadDefaultTexturePack } from './default-pack.js';
@@ -37,14 +35,14 @@ import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/co
 import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
 
 import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
-import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs, readPrefsPath as readPrefsField, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, type RenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
-// 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags()（定义见共享模块头注释）
+import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderDebugSwitches, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
+// 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags（定义见共享模块头注释）
 import { OPTIMIZE_PRESETS, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
 import { RendererMain, type CullStatsLike, type RenderPhysEvent } from './renderer/renderer-main.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
-// 可选增强插件宿主（默认全关；见 src/ts-shared/enhance/ 与本文件 main() 的装配点）
-import { EnhanceHost } from './enhance/enhance-host.js';
+// 可选增强插件宿主（默认全关；见 src/enhance/ 与本文件 main 的装配点）
+import { EnhanceHost } from '../../../src/enhance/enhance-host.js';
 import { formatTime, GameState } from './game-state.js';
 // 物理控制面板：参数定义表（主线程渲染用，不含物理实现依赖）
 import { PARAM_DEFS, PARAM_NAMES, type ParamSource } from './physics/param-defs.js';
@@ -71,9 +69,7 @@ import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshn
 // 部署新鲜度自检：线上页面检测到新部署时提示并默认强制刷新；本地占位符下自动 no-op。
 installDeployFreshness();
 
-// ---------------------------------------------------------------------------
 // 全局状态
-// ---------------------------------------------------------------------------
 
 const config: RuntimeConfig = createConfig();
 
@@ -184,7 +180,7 @@ const dom = {
 	showPlaneInfoChk: document.getElementById('showPlaneInfo') as HTMLInputElement | null,
 	planeInfoEl: document.getElementById('planeInfo') as HTMLElement | null,
 	// 「优化处理」三个默认关的帧预算兜底开关（勾选 → config.optimize → setOptimizeFlags；
-	// 共享层 water.ts / post-fx.ts 每帧读 optimizeFlag()，见 src/renderer-shared/config/optimize-flags.ts）
+	// 共享层 water.ts / post-fx.ts 每帧读 optimizeFlag，见 src/renderer-shared/config/optimize-flags.ts）
 	optWaterRtReuseChk: document.getElementById('optWaterRtReuse') as HTMLInputElement | null,
 	optBloomDirectChk: document.getElementById('optBloomDirect') as HTMLInputElement | null,
 	optMirrorLowResChk: document.getElementById('optMirrorLowRes') as HTMLInputElement | null,
@@ -242,26 +238,16 @@ const pointerLock = new PointerLockController();
 
 let inputBridge: InputBridge | null = null;
 
-/**
- * 出生点传送去重游标：与上一次相同（或非数）的索引不再下发，
- * 换图时由 handleBspFile 置 -1 重新开放。
- */
+/** 出生点传送去重游标：与上一次相同（或非数）的索引不再下发，换图时由 handleBspFile 置 -1 重新开放。 */
 let lastTeleportIdx = -1;
 /** 主线程渲染器：持主线程 WASM 物理与 Three.js 场景，渲染、剔除与面板即时生效都经它。 */
 let rendererMain: RendererMain | null = null;
-/**
- * 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示
- * （ze 类图的倒计时、「门 20 秒后开」等）。放在 body 上、避开左侧面板。
- */
+/** 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示（ze 类图的倒计时、「门 20 秒后开」等）。放在 body 上、避开左侧面板。 */
 let chatOverlay: ChatOverlay | null = null;
 /** 可选增强插件宿主：默认全关时零成本（不 import 插件、不挂实体事件）；面板/控制台可开。 */
 let enhanceHost: EnhanceHost | null = null;
 
-/**
- * 刷新「增强插件（实验）」区的状态行。
- * 两行分开：通用行报启用/装载总览；brush 行报插件自报的「已隐藏实体数/最后事件」。
- * 由 EnhanceHost 的 onStatusChanged 钩子（启停、装载完成、换图、brush 事件后）与面板 change 调用。
- */
+/** 刷新「增强插件（实验）」区的状态行。 */
 function refreshEnhanceStatusLines(): void {
 	if (dom.enhanceStatusLine) {
 		dom.enhanceStatusLine.textContent = `增强插件：${enhanceHost?.describe() ?? '未初始化'}`;
@@ -283,25 +269,21 @@ let sceneReady = false;
 /** 计时挑战状态机（主线程本地持有）：由主线程物理事件与输入循环驱动。 */
 const game = new GameState();
 
-/** 场景死亡阈值 Y（rendererMain.onSceneLoaded 的回调入参）：写主线程物理；
- * handleLoadBsp 在主线程物理重建后再写一次。 */
+/** 场景死亡阈值 Y（rendererMain.onSceneLoaded 的回调入参）：写主线程物理； handleLoadBsp 在主线程物理重建后再写一次。 */
 let sceneDeathY: number | null = null;
 
 // 自定义传送点的 localStorage 分组键（当前地图名）
 let teleportMapName = '';
+const savePointStore = new SavePointStore();
+let uiNearProbeDist = 64;
+let uiNearRatio = 0.5;
+let uiVhvLinear = false;
 /** 最近一次加载的 BSP 文件（__wsInput.reloadForTest 重建世界用；诊断入口）。 */
 let lastBspFile: File | null = null;
 /** 滚轮连跳脉冲：滚轮事件置位，下一次输入循环并进按键掩码后清零。 */
 let wheelJumpPending = false;
 
-// ── 确定性回放（载入录制 JSON，开发者无头复现）───────────────────────────
-// 播放器实现见 apps/debug/src/input/input-recorder.ts。
-// 2026-09-26：原「用户录制器」链路（`inputRecorder` + 面板七个控件 + `__wsInput` 的
-// start/stop/clear/exportJson）整体删除——页面 `web/index.html` 从来没有那七个控件，
-// 且该录制器在全仓没有 `record` 调用点（导出恒为空载荷），属"通路不通"的死链
-// （见根 `AGENTS.md` §7.3 #72）。**保留**：回放捕获器 `replayCapture`（由回放分支落样本）
-// 与回放器 `inputPlayer`，`__wsInput.load` / `play` / `stopPlay` 等回放 API 照旧可用。
-// 常态（不回放）下输入直接来自设备：鼠标由 mousemove 直连 rendererMain.feedInput，按键由输入循环合成。
+// 确定性回放（载入录制 JSON，开发者无头复现）播放器实现见 apps/debug/src/input/input-recorder.ts。
 /** 回放期「实际喂出去的帧」捕获器（确定性自检用）。 */
 const replayCapture = new InputRecorder();
 replayCapture.setAlwaysOn(true); // 常开落样本，不受录制状态门控
@@ -311,36 +293,17 @@ const inputPlayer = new InputPlayer();
 let inputReplaying = false;
 /** 回放捕获闸门：只在回放期把喂出去的值写进 replayCapture。 */
 let replayCaptureArmed = false;
-/** 回放期走过回放分支的帧数（__wsInput.counts() 报出，用于确认覆盖真的发生）。 */
+/** 回放期走过回放分支的帧数（__wsInput.counts 报出，用于确认覆盖真的发生）。 */
 let replayLoopFrames = 0;
-/**
- * 上一次真正喂出去的回放样本下标（初值 -2 = 尚未喂过）。
- *
- * 输入循环每帧跑一次，而 __wsInput.tickReplay 要走两拍 rAF 才结算，同一个样本会被看到两次；
- * rendererMain.feedInput 的 dx/dy 是累加语义，重复喂会给该帧双倍位移，回放捕获也会变成
- * 一帧两条。故同一游标只喂一次（input-recorder.ts 的 next() 保持当前帧、不推游标）。
- */
+/** 上一次真正喂出去的回放样本下标（初值 -2 = 尚未喂过）。 */
 let lastFedReplayIndex = -2;
 /** 回放元数据（载入 JSON 时保存、可被 __wsInput.setPlaybackMeta 覆盖；armReplay 依它还原起点并核对地图名）。 */
 let playbackMeta: Partial<InputReplayMeta> = {};
-/**
- * 确定性回放的等待计数（__wsInput.tickReplay → replayAdvanceAndWait）。
- * 0 = 可推进；1 = 已推进一帧、等输入循环消费后自减回 0；推进中再调返回 busy。
- */
+/** 确定性回放的等待计数（__wsInput.tickReplay → replayAdvanceAndWait）。 0 = 可推进；1 = 已推进一帧、等输入循环消费后自减回 0；推进中再调返回 busy。 */
 let replayTickWait = 0;
-/**
- * 回放游标推进权归属：`false` = 输入循环自己推进（面板路径，由 rAF 驱动）；
- * `true` = 由 __wsInput.tickReplay → replayAdvanceAndWait 推进（无头协议）。
- *
- * 推进权只有一份：拿到权的一侧调 inputPlayer.stepReplay，另一侧只消费当前游标。
- */
+/** 回放游标推进权归属：`false` = 输入循环自己推进（面板路径，由 rAF 驱动）； `true` = 由 __wsInput.tickReplay → replayAdvanceAndWait 推进（无头协议）。 */
 let externalReplayClock = false;
-/**
- * 合成输入队列（**只由 __wsInput.pushSynthetic 填充**，用户操作不写入）。
- *
- * 用途：让无头验证的合成输入与真实设备输入走同一条输入路径（同一处 Q/E 合并、同一录制点），
- * 「录制 → 回放」比对才处于同一口径。
- */
+/** 合成输入队列（只由 __wsInput.pushSynthetic 填充，用户操作不写入）。 */
 const syntheticQueue: Array<{ dx: number; dy: number; keys: number }> = [];
 /** 出队一帧合成输入；null = 本帧没有合成输入（改用设备输入）。 */
 function takeSynthetic(): { dx: number; dy: number; keys: number } | null {
@@ -352,19 +315,12 @@ let localFps = 0;
 let fpsFrames = 0;
 let fpsTime = 0;
 
-/** 主线程 wasm 就绪 promise（默认已 resolved；渲染器初始化处改赋 ensureMainWasm 的结果）。
- * handleBspFile 在解析前 await 它，保证 BspProcessor / decompress_mtz 可用。 */
+/** 主线程 wasm 就绪 promise（默认已 resolved；渲染器初始化处改赋 ensureMainWasm 的结果）。 */
 let mainWasmReady: Promise<void> = Promise.resolve();
 
-// ---------------------------------------------------------------------------
 // 初始化
-// ---------------------------------------------------------------------------
 
-/**
- * P2 Step1：入口前段（通道/BSP Loader Worker/wasm 注入/共享状态/渲染器与通用回调骨架）
- * 已下沉为 `src/ts-shared/app/app-runtime.ts` 的 createAppRuntime()；本函数只保留端特有点：
- * 主线程单权威装配、UI/面板/回放/输入循环。
- */
+/** P2 Step1：入口前段（通道/BSP Loader Worker/wasm 注入/共享状态/渲染器与通用回调骨架）已下沉为 `src/ts-shared/app/app-runtime.ts` 的 createAppRuntime。 */
 async function main(): Promise<void> {
 	if (!dom.canvas) {
 		console.error('[app] canvas#preview 元素未找到');
@@ -419,8 +375,8 @@ async function main(): Promise<void> {
 	enhanceHost.installConsoleApi();
 
 	// 3. config 段同步实例（P5）：构造点=AppRuntime 就绪后（bridge/renderer 已存在）。
-	//    段顺序与副作用同旧实现：send=直接 sendConfig；render=逐段 renderer.applyConfigPatch；
-	//    applyPatch 用端 applyConfigPatch 以保留旧 `!patch`/非对象早退守卫。
+	// 段顺序与副作用同旧实现：send=直接 sendConfig；render=逐段 renderer.applyConfigPatch；
+	// applyPatch 用端 applyConfigPatch 以保留旧 `!patch`/非对象早退守卫。
 	configSync = createConfigSync<RuntimeConfig, RendererMain | null, InputBridge | null>({
 		config,
 		sections: CONFIG_FULL_SECTIONS,
@@ -457,16 +413,9 @@ async function main(): Promise<void> {
 }
 
 /** 读取构建注入的全局（内嵌 worker/wasm/纹理包 base64；dev 模式为 undefined）。 */
-function readEmbedded(
-	name: '__VBSP_WORKER_JS__' | '__VBSP_WASM_B64__' | '__VBSP_TEXTURES_MTZ_B64__',
-): string | undefined {
-	return (globalThis as unknown as Record<string, string | undefined>)[name];
-}
+const readEmbedded = readEmbeddedGlobal;
 
-/**
- * debug 端特有 hook：createAppRuntime() 只负责通用 9 步骨架，端差异全部在这里声明。
- * （game/viewer 迁移时各自实现同形 hooks；Step2 会把 scene-loader 的差异也收进来。）
- */
+/** debug 端特有 hook：createAppRuntime 只负责通用 9 步骨架，端差异全部在这里声明。 */
 function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
 	return {
 		// 主线程 wasm 懒初始化：handleBspFile 解析前 await（与旧实现同一函数/时序）
@@ -494,10 +443,7 @@ function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> 
 	};
 }
 
-/**
- * 场景就绪（主线程解析完成）：启用控件 + 同步面板状态 + 缺失纹理弹窗。
- * 原 handleSceneData 的 UI 部分（渲染已由主线程 loadScene 本地完成）。
- */
+/** 场景就绪（主线程解析完成）：启用控件 + 同步面板状态 + 缺失纹理弹窗。原 handleSceneData 的 UI 部分（渲染已由主线程 loadScene 本地完成）。 */
 async function onSceneReadyUi(
 	diag: { diagonal: number; defaultCull: number; maxCull: number } | null,
 	msg: SceneDataMessage,
@@ -561,30 +507,30 @@ async function onSceneReadyUi(
 	dom.textureQualityRadios.forEach((radio) => {
 		radio.checked = radio.value === config.texture.quality;
 	});
-	// 光照模式：按 config.lighting.mode（缺省 baked）勾选 radio；渲染器 init 时已按 config 设好模块级开关
+	// 光照模式：按 config.lighting.mode 同步并回放给渲染器（防止载图前调节失效）
+	const activeMode = config.lighting.mode ?? 'baked';
+	rendererMain?.setLightingMode(activeMode);
 	dom.lightingModeRadios.forEach((radio) => {
-		radio.checked = radio.value === (config.lighting.mode ?? 'baked');
+		radio.checked = radio.value === activeMode;
 	});
-	// vhv 伽马处理：默认关（= 现有观感），按运行期现状回填
-	if (dom.vhvLinearChk) dom.vhvLinearChk.checked = rendererMain?.getVhvLinear() ?? false;
+	// 近平面探测距离/收缩系数与 vhv 线性：载图后回放用户已保存/载图前调节的值
+	rendererMain?.setNearParams(uiNearProbeDist, uiNearRatio);
+	if (dom.nearProbeDistRange) dom.nearProbeDistRange.value = String(uiNearProbeDist);
+	if (dom.nearProbeDistNum) dom.nearProbeDistNum.value = String(uiNearProbeDist);
+	if (dom.nearRatioRange) dom.nearRatioRange.value = String(uiNearRatio);
+	if (dom.nearRatioNum) dom.nearRatioNum.value = String(uiNearRatio);
+	rendererMain?.setVhvLinear(uiVhvLinear);
+	if (dom.vhvLinearChk) dom.vhvLinearChk.checked = uiVhvLinear;
 }
 
-// ---------------------------------------------------------------------------
-// 缺失材质纹理：与默认纹理包（textures.mtz）的键集合比对后列成清单，等用户点确认
-//（本段只做展示与统计，不在这里改场景材质）
-// ---------------------------------------------------------------------------
+// 缺失材质纹理：与默认纹理包（textures.mtz）的键集合比对后列成清单，等用户点确认（本段只做展示与统计，不在这里改场景材质）
 
 /** 确认按钮：只隐藏弹窗（本模块不执行纹理回退）。 */
 function handleMissingFallback(): void {
 	dom.missingTexturesModal?.classList.add('hidden');
 }
 
-/**
- * 展示缺失材质纹理清单（场景就绪后由 onSceneReadyUi 调用；无缺失立即返回）。
- *
- * 逐项与默认纹理包比对：`materials/<小写名>` 命中归入「可覆盖」，未命中归入「缺失」；
- * 两组都只写进弹窗 DOM，不改变场景材质。
- */
+/** 展示缺失材质纹理清单（场景就绪后由 onSceneReadyUi 调用；无缺失立即返回）。 */
 async function showMissingTextures(missing: string[] | undefined): Promise<void> {
 	if (!missing || missing.length === 0) return;
 	const pack = await loadDefaultTexturePack();
@@ -628,11 +574,9 @@ async function showMissingTextures(missing: string[] | undefined): Promise<void>
 	modal.classList.remove('hidden');
 }
 
-// ---------------------------------------------------------------------------
 // HUD（主线程本地采样，无跨线回传）
-// ---------------------------------------------------------------------------
 
-/** 主 HUD 统计行：固定结构行防换行抖动，计算/呈现双指标读 simClockStats + localFps（task-95）。 */
+/** 主 HUD 统计行：固定结构行防换行抖动，计算/呈现双指标读 simClockStats + localFps。 */
 function updateStatsUI(): void {
 	if (!dom.statsEl) return;
 	const st = rendererMain?.getCurrentState();
@@ -725,11 +669,7 @@ function updateCullStatsUI(msg: CullStatsLike): void {
 	updateFlightStatusUI(); // 飞行轨迹状态行同频刷新（录/播状态与进度）
 }
 
-// ---------------------------------------------------------------------------
-// 物理路径记录（面板接线）
-// 两条线共用一个 PathRecorder：渲染线 = 主线程渲染物理每个物理步一个节点，
-// tick 线 = 主线程物理每个固定步一个节点。节点取脚底中心（PhysWorld origin 的 x/y/z），按计算节点采样而非定时轮询。
-// ---------------------------------------------------------------------------
+// 物理路径记录（面板接线）两条线共用一个 PathRecorder：渲染线 = 主线程渲染物理每个物理步一个节点， tick 线 = 主线程物理每个固定步一个节点。
 
 /** 刷新记录状态、点数、垂距/偏差梳与折线自检（面板与导出按钮都调它）。 */
 function updatePathCountsUI(): void {
@@ -737,7 +677,7 @@ function updatePathCountsUI(): void {
 	const c = rendererMain.getPathCounts();
 	const rec = rendererMain.isPathRecording() ? '● 记录中' : '未开始';
 	const d = rendererMain.getPathDeviStats();
-	// ── 两个度量分开显示、分开标注（口径不同）──────────────────────────
+	// 两个度量分开显示、分开标注（口径不同）
 	// 垂距 perp = tick 点到渲染折线的最短距离（不敏感于采样相位）；
 	// 偏差梳 = tick 点与渲染线同一时刻位置的差（时间对齐，含切向滞后）。
 	const perp = d.perp.n
@@ -777,13 +717,7 @@ function updatePathCountsUI(): void {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// 飞行轨迹（noclip 复播，面板接线）
-//
-// 录的是**相机**位姿：先 noclip 飞一遍、导出 JSON；之后 `__vbspFlight.load(text)` +
-// `seek(ms)` 就能把任一时刻的画面复现出来（「从头复播」走同一条路，只多了个时钟）。
-// 复播不推进物理、不读键鼠：相机完全由轨迹决定，所以穿过几何也能重放、可反复重来。
-// ---------------------------------------------------------------------------
+// 飞行轨迹（noclip 复播，面板接线）录的是相机位姿：先 noclip 飞一遍、导出 JSON；之后 `__vbspFlight.load(text)` + `seek(ms)` 就能把任一时刻的画面复现出来（「从头复播」走同一条路，只多了个时钟）。
 
 /** 刷新飞行轨迹状态行与录制/复播按钮文案（~10Hz，跟剔除统计一起刷；动作后也手动调）。 */
 function updateFlightStatusUI(): void {
@@ -954,25 +888,14 @@ dom.pathGhostScrub?.addEventListener('input', () => {
 	updatePathCountsUI();
 });
 
-// ---------------------------------------------------------------------------
-// 确定性回放（调试 API；面板「输入录制」区已于 2026-09-26 随死链删除）
-//
-// 用法：把录制 JSON 交给 `__wsInput.load`，再 `__wsInput.play` 逐帧复现。
-// 回放优先：回放期输入循环用回放样本覆盖设备输入，mousemove 处理器也直接返回。
-// 落样本：本文件里 `InputRecorder.record` 的调用点只有回放分支的 `replayCapture`
-// （`apps/debug/src/app.ts` 的回放喂值处），用户录制器已删除。
-// ---------------------------------------------------------------------------
+// 确定性回放（调试 API；面板「输入录制」区已于 随死链删除）用法：把录制 JSON 交给 `__wsInput.load`，再 `__wsInput.play` 逐帧复现。
 
 /** 合成输入入队（见 syntheticQueue 说明）。 */
 function enqueueSynthetic(dx: number, dy: number, keys: number): void {
 	syntheticQueue.push({ dx, dy, keys });
 }
 
-/**
- * 对齐回放起点：把 meta 里的物理参数、碰撞箱与起点状态写回主线程渲染物理。
- *
- * 缺 initialState 时返回 false，调用方据此拒绝回放。
- */
+/** 对齐回放起点：把 meta 里的物理参数、碰撞箱与起点状态写回主线程渲染物理。 */
 function armReplay(meta: Partial<InputReplayMeta>): boolean {
 	if (!rendererMain) return false;
 	const init = meta.initialState;
@@ -987,7 +910,7 @@ function armReplay(meta: Partial<InputReplayMeta>): boolean {
 		inputBridge?.sendSetHull(meta.hull);
 	}
 	// 2) 起点状态：优先用全量种子（apps/debug/src/renderer/renderer-main.ts 的 captureFullPhysState /
-	//    restoreFullPhysState，位级一致）；无种子时退化为 9 参部分对齐（initialState）
+	// restoreFullPhysState，位级一致）；无种子时退化为 9 参部分对齐（initialState）
 	rendererMain.resetTo([init.pos.x, init.pos.y, init.pos.z], init.yaw, init.pitch);
 	const seedRestored = typeof meta.physSeed === 'string' && meta.physSeed.length > 0
 		? rendererMain.restoreFullPhysState(meta.physSeed)
@@ -1009,10 +932,7 @@ function armReplay(meta: Partial<InputReplayMeta>): boolean {
 	return true;
 }
 
-/**
- * 上一次 armReplay 是否用全量种子写回起点（false = 退化为 9 参部分对齐，起点状态不保证一致）。
- * 仅诊断用，由 __wsInput.counts() 报出。
- */
+/** 上一次 armReplay 是否用全量种子写回起点（false = 退化为 9 参部分对齐，起点状态不保证一致）。仅诊断用，由 __wsInput.counts 报出。 */
 let lastSeedRestored = false;
 
 /** 结束回放：交还设备输入并退出回放模式（可重复调用）。 */
@@ -1024,14 +944,7 @@ function endPlayback(): void {
 	rendererMain?.clearPendingInput();
 }
 
-/**
- * 开始回放（面板「载入并回放」与 __wsInput.play 都走这里）。
- *
- * deterministic = true（默认）= 逐帧回放：帧号与录制帧号一一对应，推进一拍用两拍 rAF 结算；
- * false = 按墙钟实时回放（帧率不足会丢样本，丢帧数由 inputPlayer.counts().skipped 报出）。
- *
- * @returns 是否真的开始（未载入数据或缺 initialState 时为 false）
- */
+/** 开始回放（面板「载入并回放」与 __wsInput.play 都走这里）。 */
 function startPlayback(deterministic = true): boolean {
 	if (!inputPlayer.counts().total) return false;
 	if (inputReplaying) endPlayback();
@@ -1063,15 +976,9 @@ function startPlayback(deterministic = true): boolean {
 	return true;
 }
 
-/** 回放入口只剩调试 API：见 `__wsInput.load` / `play` / `stopPlay`。
- * 面板「开始录制 / 停止录制 / 清空 / 导出 / 载入并回放 / 停止回放」六个按钮与其七个 id
- * 已于 2026-09-26 随用户录制器链路一并删除（页面从未提供这些元素）。 */
+/** 回放入口只剩调试 API：见 `__wsInput.load` / `play` / `stopPlay`。 */
 
-/**
- * 载入录制 JSON 到回放器（不自动开始；开始时机由面板或 __wsInput.play 决定）。
- * @param override 覆盖 meta 字段（面板传文件名，无头可传 mapFile 校正）
- * @returns 载入后的总帧数
- */
+/** 载入录制 JSON 到回放器（不自动开始；开始时机由面板或 __wsInput.play 决定）。 */
 function loadPlaybackFromJson(text: string, override?: Partial<InputReplayMeta>): number {
 	// 接受 JSON 文本（__wsInput.load 的契约）或已解析对象；其余非对象输入一律拒绝。
 	const parsed = (typeof text === 'string' ? JSON.parse(text) : text) as {
@@ -1087,51 +994,16 @@ function loadPlaybackFromJson(text: string, override?: Partial<InputReplayMeta>)
 	return inputPlayer.counts().total;
 }
 
-// ---------------------------------------------------------------------------
-// 永久调试 API：globalThis.__wsInput
-//
-// **这是产品功能，不是临时插桩**（用户明确要求：不要求用户做测试，开发者自己在
-// 无头浏览器里复现）——确定性复现所需的全部动作（录制/导出/载入/逐帧回放/取状态）
-// 都必须能被 CDP 脚本无点击驱动，故该 API 永久保留在本应用（仅 debug 应用注册；
-// game 应用不注册）。
-//
-// 契约（签名固定，改动须同步面板 title）：
-//   start(): void                       开始录制（锚定当前状态为回放起点）
-//   stop(): void                        停止录制
-//   clear(): void                       清空已录帧
-//   isRecording(): boolean
-//   isPlaying(): boolean
-//   exportJson(): string                录制载荷 JSON 文本（面板「导出 JSON」同源）
-//   load(text, meta?): number           载入录制 JSON → 返回帧数（>0 成功）
-//   play(deterministic?): boolean       开始回放（默认逐帧确定性）
-//   stopPlay(): void
-//   tickReplay(): Promise<…>            **确定性推进一帧**（等渲染主循环消费后再结算）
-//   counts(): {…}                       录制/回放/捕获计数（含丢帧数）
-//   captureText(): string               回放期**实际喂出去**的帧（自检用）
-//   setPlaybackMeta(patch): void        覆盖回放 meta（无头跳过地图名核对等）
-//   pushSynthetic({dx,dy,keys}): void   注入合成输入（走真实输入路径；无头录制用）
-//   clearSynthetic(): number
-//   status(): string                    状态行文本
-// ---------------------------------------------------------------------------
+// 永久调试 API：globalThis.__wsInput 这是产品功能，不是临时插桩（用户明确要求：不要求用户做测试，开发者自己在无头浏览器里复现）——确定性复现所需的全部动作（录制/导出/载入/逐帧回放/取状态）
 
-/**
- * 逐帧确定性回放：推进一帧 → 等渲染主循环**消费完**该帧再结算。
- *
- * 为什么要"等两拍 rAF"：渲染主循环（RendererMain.tick）与输入循环（本文件
- * startInputLoop）注册顺序固定为「渲染先、输入后」。本函数在输入循环之外调用，
- * 于是：拍 N 推进样本 → 拍 N+1 渲染 tick 用 `replayDtS` 推物理、输入循环喂入该样本
- * → 拍 N+2 结算时 `getCurrentState()` 已是 post-tick 状态。
- *
- * 返回 `{ frame, dtS, index, total, done, state }`；`reason` 出现在异常路径
- * （`not-playing` / `busy`（上一帧还没消费完）/ `exhausted`）。
- */
+/** 逐帧确定性回放：推进一帧 → 等渲染主循环消费完该帧再结算。 */
 function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	externalReplayClock = true; // 无头协议接管推进权（输入循环不再自行 step）
 	if (!inputReplaying) return Promise.resolve({ frame: null, done: true, reason: 'not-playing' });
 	if (replayTickWait > 0) return Promise.resolve({ frame: null, done: false, reason: 'busy' });
 	const r = inputPlayer.stepReplay(1 / 64);
 	if (!r.frame) return Promise.resolve({ frame: null, done: true, reason: 'exhausted' });
-	// **必须**把录制步长交给渲染主循环：不设的话物理回落到墙钟 dt，两条独立回放
+	// 必须把录制步长交给渲染主循环：不设的话物理回落到墙钟 dt，两条独立回放
 	// 因此分叉（实测首个分叉帧 67、最大差 3968 HU）。
 	if (rendererMain) rendererMain.replayDtS = r.dtS;
 	const frame = { t: r.frame.t, dx: r.frame.dx, dy: r.frame.dy, keys: r.frame.keys };
@@ -1155,9 +1027,7 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	});
 }
 
-/** 永久调试 API（无头验证用）。2026-09-26：随用户录制器删除的旧成员有
- * `start` / `stop` / `clear` / `isRecording` / `exportJson` / `status`，以及
- * `counts()` 里的 `recording` / `frames`——它们依赖的录制器没有落样本调用点。 */
+/** 永久调试 API（无头验证用）。 */
 (globalThis as unknown as { __wsInput?: Record<string, unknown> }).__wsInput = {
 	isPlaying: (): boolean => inputReplaying,
 	/** 载入录制 JSON（字符串）→ 返回帧数。 */
@@ -1168,7 +1038,7 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	stopPlay: (): void => endPlayback(),
 	/** 确定性推进一帧（无头验证用；见 replayAdvanceAndWait）。 */
 	tickReplay: replayAdvanceAndWait,
-	/** 回放期诊断计数。2026-09-26：随用户录制器删除，`recording` 与 `frames` 两项已移除。 */
+	/** 回放期诊断计数。：随用户录制器删除，`recording` 与 `frames` 两项已移除。 */
 	counts: (): Record<string, unknown> => ({
 		playing: inputReplaying,
 		playerIndex: inputPlayer.state().index,
@@ -1189,14 +1059,7 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	/** 注入一帧合成输入（走真实输入路径：Q/E 合并 + 录制点）。 */
 	pushSynthetic: (v: { dx?: number; dy?: number; keys?: number }): void =>
 		enqueueSynthetic(v.dx ?? 0, v.dy ?? 0, v.keys ?? 0),
-	/**
-	 * 注入一次**设备级**输入——等价于一次 `mousemove` 事件：**直连 `feedInput`，
-	 * 不经过输入循环**（无头驱动鼠标路径用）。
-	 *
-	 * 存在意义：录制点已从输入循环移到物理步（见 `rendererMain.onPhysicsStep`），
-	 * 本 API 正是用来证明"循环外到达的输入也会被录进去"——旧实现里这条路径的
-	 * `dy` 永远录不到（恒为 0）。
-	 */
+	/** 注入一次设备级输入——等价于一次 `mousemove` 事件：直连 `feedInput`，不经过输入循环（无头驱动鼠标路径用）。 */
 	feedDeviceInput: (v: { dx?: number; dy?: number; keys?: number }): void => {
 		rendererMain?.feedInput(v.dx ?? 0, v.dy ?? 0, v.keys ?? 0);
 	},
@@ -1206,8 +1069,7 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 		syntheticQueue.length = 0;
 		return n;
 	},
-	/** 渲染器与碰撞可视化句柄（无头验证用，只读探查）：取 RendererMain 实例引用，
-	 * 供 CDP 脚本数各线框 Group 的子对象、读开关状态；调用方不得借它改动渲染状态。 */
+	/** 渲染器与碰撞可视化句柄（无头验证用，只读探查）：取 RendererMain 实例引用，供 CDP 脚本数各线框 Group 的子对象、读开关状态；调用方不得借它改动渲染状态。 */
 	renderer: (): unknown => rendererMain,
 	/** 回放进度（与 `__wsInput.counts` 同源，供无头脚本断言）。 */
 	progress: (): { index: number; total: number; skipped: number; deterministic: boolean } => {
@@ -1225,21 +1087,11 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	physSeed: (): string | null => rendererMain?.captureFullPhysState() ?? null,
 	/** 用全量种子 JSON 写回渲染物理（诊断/确定性验证用；返回是否成功）。 */
 	seedPhys: (json: string): boolean => rendererMain?.restoreFullPhysState(json) ?? false,
-	/**
-	 * 单步闸门（诊断/确定性验证用）：n>0 → 渲染主循环最多再推进 n 个物理步；
-	 * n=0 → 恢复逐帧连续推进。见 renderer-main.setManualSteps。
-	 */
+	/** 单步闸门（诊断/确定性验证用）：n>0 → 渲染主循环最多再推进 n 个物理步； n=0 → 恢复逐帧连续推进。见 renderer-main.setManualSteps。 */
 	setManualSteps: (n: number): void => rendererMain?.setManualSteps(n),
-	/**
-	 * 直接开关渲染器的"回放模式"（dt 覆盖为录制步长；见 renderer-main）。
-	 * 只给无头验证的对照实验用（模块内部由 play()/stopPlay() 自动管理）：
-	 * 当前主线程单权威物理下回放完全确定性；保留该开关仅为无头对照的可控性。
-	 */
+	/** 直接开关渲染器的"回放模式"（dt 覆盖为录制步长；见 renderer-main）。 */
 	setReplayMode: (on: boolean): void => rendererMain?.setReplayMode(on),
-	/**
-	 * 重建物理世界（重新解析并加载已缓存的 BSP）——**只给无头验证的干净复位用**。
-	 * 用途：排除"物理世界内部残留状态"对两次回放的影响（诊断非确定性用）。
-	 */
+	/** 重建物理世界（重新解析并加载已缓存的 BSP）——只给无头验证的干净复位用。用途：排除"物理世界内部残留状态"对两次回放的影响（诊断非确定性用）。 */
 	reloadForTest: (): Promise<unknown> => {
 		const file = lastBspFile;
 		if (!file) return Promise.resolve({ ok: false, reason: 'no-bsp-loaded' });
@@ -1296,9 +1148,7 @@ function updateGameStatsUI(): void {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // 输入绑定
-// ---------------------------------------------------------------------------
 
 function bindInput(canvas: HTMLCanvasElement): void {
 	// 键盘绑定 window（canvas 无 tabindex 无法获焦，绑定 canvas 则 keydown/keyup 永不触发）
@@ -1315,7 +1165,24 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 	// G 键：打开/关闭准星所指可交互实体的关联浮层（连锁信息不随 F 弹出）。
 	window.addEventListener('keydown', (event) => {
-		if (event.code !== 'KeyG' || event.repeat || !pointerLock.isLocked()) return;
+		if (event.code === 'KeyX' && !event.repeat && pointerLock.isLocked() && sceneReady && rendererMain) {
+		const full = rendererMain.getFullState();
+		const point: SavePoint = { ...full, t: performance.now() };
+		const list = savePointStore.add(point);
+		setStatus(`已存点（${list.length}/${SAVEPOINT_MAX}） @ (${full.x.toFixed(0)}, ${full.y.toFixed(0)}, ${full.z.toFixed(0)})`, 'success');
+		return;
+	}
+	if (event.code === 'KeyZ' && !event.repeat && pointerLock.isLocked() && sceneReady && rendererMain) {
+		const sp = savePointStore.latest();
+		if (!sp) {
+			setStatus('无存点（X 键可存点，Z 键读点）', 'error');
+		} else {
+			rendererMain.loadSavepoint(sp);
+			setStatus(`已读点 @ (${sp.x.toFixed(0)}, ${sp.y.toFixed(0)}, ${sp.z.toFixed(0)})`, 'success');
+		}
+		return;
+	}
+	if (event.code !== 'KeyG' || event.repeat || !pointerLock.isLocked()) return;
 		const target = event.target as Element | null;
 		if (target && typeof target.closest === 'function' && target.closest('input, textarea, select')) return;
 		rendererMain?.chainPressed();
@@ -1351,17 +1218,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 		}
 	});
 
-	// Pointer Lock：点击 3D 区域请求锁定（**监听 document**，不是 canvas）。
-	//
-	// 2026-09-21 修：旧实现绑在 canvas 上 ⇒ 只要有浮层（缺失纹理弹窗、面板）盖住落点，点击事件就不冒泡到
-	// canvas ⇒ **永远拿不到 pointer lock**，用户症状就是"debug 进去后转不动视角"（弹窗盖满画布时尤其明显）。
-	// 现在只要点击目标不在 UI 内（面板 / 弹窗 / 按钮）就请求锁定；UI 内点击不抢锁定。
-	//
-	// 2026-10-16 修：命中表按「元素」列（`button, select, ...`）漏了两类落点——
-	// ① 手风琴标题 `<summary>`（不是 button / label）→ 展开/收起的同时被判定为「点在画布上」；
-	// ② 侧边栏里的空白与纯文本（`<p>` 提示段、行间留白、`#status` 等）→ 同样穿透。
-	// 症状就是「点面板会穿透触发锁定画布」。容器级判据（`#sidebar` / `#topbar`）一次覆盖整块
-	// 区域内的所有落点，元素级判据只作兜底（弹窗与未来新增的游离控件）。
+	// Pointer Lock：点击 3D 区域请求锁定（监听 document，不是 canvas）。
 	const UI_HIT_SELECTOR =
 		'#sidebar, #topbar, #panel, #panelClose, .mt-modal, .mt-modal-box, .mt-actions, .mt-ok, ' +
 		'button, select, input, textarea, label, summary, details, a, [data-ui-block-lock]';
@@ -1414,17 +1271,12 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	});
 }
 
-// ---------------------------------------------------------------------------
 // UI 控件绑定
-// ---------------------------------------------------------------------------
 
 /** 面板偏好持久化键（input/hud/debug/lod/player 子集；物理参数由 Settings 另管）。 */
 const UI_PREFS_KEY = 'vbsp:uiPrefs';
 
-/**
- * UI 偏好结构版本：默认值变更时递增，加载时旧版本 ≠ 当前 → 丢弃旧持久化
- * （新默认覆盖旧设置），避免旧配置长期残留。
- */
+/** UI 偏好结构版本：默认值变更时递增，加载时旧版本 ≠ 当前 → 丢弃旧持久化（新默认覆盖旧设置），避免旧配置长期残留。 */
 const UI_PREFS_VERSION = 2;
 /** 一次性无损迁移序号：把旧存档的 `predictiveBudget` 设为默认 true，不破坏用户其余偏好。 */
 const OPTIMIZE_DEFAULT_MIG = 1;
@@ -1438,28 +1290,40 @@ function collectUiPrefs(): Record<string, unknown> {
 		hud: { ...config.hud, crosshair: { ...config.hud.crosshair } },
 		debug: { ...config.debug },
 		lod: { ...config.lod },
+		lighting: { mode: config.lighting.mode ?? 'baked' },
 		player: { ...config.player },
-		// 「优化处理」三个开关随 UI 偏好落盘（默认全关；刷新后保持，见 applyOptimizeFlags/loadUiPrefs）
+		// 「优化处理」开关随 UI 偏好落盘（默认 predictiveBudget=true，其余手动项 false）
 		optimize: { ...config.optimize },
 		texture: { ...config.texture },
+		nearProbeDist: uiNearProbeDist,
+		nearRatio: uiNearRatio,
+		vhvLinear: uiVhvLinear,
 	};
 }
 
-/** 保存面板偏好到 localStorage。 */
+/** 保存面板偏好到 localStorage，并同步光照模式与纹理画质到共享渲染档。 */
 function saveUiPrefs(): void {
 	try {
-		localStorage.setItem(UI_PREFS_KEY, JSON.stringify(collectUiPrefs())); writeRenderPrefs({ textureQuality: config.texture.quality });
+		localStorage.setItem(UI_PREFS_KEY, JSON.stringify(collectUiPrefs()));
+		writeRenderPrefs({
+			textureQuality: config.texture.quality,
+			lighting: { mode: config.lighting.mode ?? 'baked' },
+		});
 	} catch (err) {
 		console.warn('[app] UI 偏好保存失败:', err);
 	}
 }
 
-/** 加载面板偏好 → 合并到 config + 控件同步 + 双端发送。
- * 版本不匹配时：丢弃旧持久化（新默认值生效）并立即以新默认写回。 */
+/** 加载面板偏好 → 合并到 config + 控件同步 + 双端发送。版本不匹配时：丢弃旧持久化（新默认值生效）并立即以新默认写回。 */
 function loadUiPrefs(): void {
 	try {
 		const raw = localStorage.getItem(UI_PREFS_KEY);
-		if (!raw) { config.texture.quality = readRenderPrefs().textureQuality; return; }
+		if (!raw) {
+			const rp = readRenderPrefs();
+			config.texture.quality = rp.textureQuality;
+			config.lighting.mode = rp.lighting.mode;
+			return;
+		}
 		const prefs = JSON.parse(raw) as Record<string, unknown>;
 		if (prefs.__version !== UI_PREFS_VERSION) {
 			console.warn(
@@ -1479,7 +1343,14 @@ function loadUiPrefs(): void {
 		merge('lod', prefs.lod);
 		merge('player', prefs.player);
 		merge('optimize', prefs.optimize);
-		merge('texture', prefs.texture); config.texture.quality = readRenderPrefs().textureQuality;
+		merge('lighting', prefs.lighting);
+		merge('texture', prefs.texture);
+		const rp = readRenderPrefs();
+		config.texture.quality = rp.textureQuality;
+		config.lighting.mode = rp.lighting.mode;
+		if (typeof prefs.nearProbeDist === 'number' && Number.isFinite(prefs.nearProbeDist)) uiNearProbeDist = prefs.nearProbeDist;
+		if (typeof prefs.nearRatio === 'number' && Number.isFinite(prefs.nearRatio)) uiNearRatio = prefs.nearRatio;
+		if (typeof prefs.vhvLinear === 'boolean') uiVhvLinear = prefs.vhvLinear;
 		if (prefs.optimizeDefaultMig !== OPTIMIZE_DEFAULT_MIG) {
 			config.optimize.predictiveBudget = true;
 			saveUiPrefs();
@@ -1489,73 +1360,55 @@ function loadUiPrefs(): void {
 	}
 }
 
-/**
- * 把 `config.optimize` 整段写进共享运行时开关（`src/renderer-shared/config/optimize-flags.ts`）。
- * 面板勾选、启动回填两处都走这里；`water.ts` / `post-fx.ts` 每帧读 `optimizeFlag()` 即时生效。
- *
- * 不经过 `configSync`：debug 的段清单是静态契约（`src/scripts/check-config-sync-contract.mjs`
- * 锁定启动 5 段 / 载图 7 段），且这些开关只作用主线程渲染，不影响物理。
- */
+/** 把 `config.optimize` 整段写进共享运行时开关（`src/renderer-shared/config/optimize-flags.ts`）。 */
 function applyOptimizeFlags(): void {
 	setOptimizeFlags(config.optimize);
 }
 
-// ── 共享渲染面板（T-686）────────────────────────────────────────────────────────
+// 共享渲染面板
 // 控件清单在 src/renderer-shared/config/render-panel-spec.ts（三端共用）；这里只管「落到哪 + 怎么施加」。
 // 本端已手写的同项（光照模式 / 纹理画质 / 视距上限 / 近平面 / 环境光强度）不在面板里重复。
 
 /** 装配共享渲染面板：读值 / 写值 / 复位 / 写后施加。 */
-/** 共享面板句柄（载图后调 sync() 刷新顶部「未载图」状态行）。 */
+/** 共享面板句柄（载图后调 sync 刷新顶部「未载图」状态行）。 */
 let renderPanelHandle: { sync: () => void } | null = null;
 
 function setupRenderPanel(): void {
 	const host = document.getElementById('renderPanel');
 	if (!host) return;
 	const debugHost = document.getElementById('renderDebugPanel');
-	const baseApi: Omit<RenderPanelApi, 'groups' | 'hasMap' | 'hideItemNotes'> = {
+	const baseApi = createRenderPanelApi({
 		app: 'debug',
-		read(item) {
-			if (item.global) {
-				return Boolean((globalThis as Record<string, unknown>)[item.global]);
-			}
-			return item.pref ? readPrefsField(readRenderPrefs(), item.pref) : 0;
-		},
-		write(item, value) {
-			if (item.global) {
-				(globalThis as Record<string, unknown>)[item.global] = value;
-				return;
-			}
-			if (!item.pref) return;
-			const next = writeRenderPrefs(prefsPathPatch(item.pref, value));
-			// 施加：光照/模式/extras 走共享施加口；排查开关单独装回；剔除距离与 FOV 有各自的活动口
-			applyRenderPrefs(next);
-			applyRenderDebugSwitches(next.debug);
-			if (item.pref === 'culling.distance') rendererMain?.setCullDistance(Number(value));
+		allowGlobalSwitches: true,
+		onPrefApplied(item, value) {
 			if (item.pref === 'camera.fov') rendererMain?.setFov(Number(value));
 		},
-		reset(item) {
-			if (item.global) {
-				(globalThis as Record<string, unknown>)[item.global] = false;
-				return;
-			}
-			if (!item.pref) return;
-			const def = readPrefsField(defaultRenderPrefs(), item.pref);
-			const next = writeRenderPrefs(prefsPathPatch(item.pref, def));
-			applyRenderPrefs(next);
-			applyRenderDebugSwitches(next.debug);
-			if (item.pref === 'culling.distance') rendererMain?.setCullDistance(Number(def));
-			if (item.pref === 'camera.fov') rendererMain?.setFov(Number(def));
+		onScheduleRebuild: () => scheduleMapReload(),
+		onResetAll: () => {
+			const rp = readRenderPrefs();
+			applyConfigPatch(config, 'lighting', { mode: rp.lighting.mode });
+			applyConfigPatch(config, 'texture', { quality: rp.textureQuality });
+			applyConfigPatch(config, 'lod', { cullDistance: rp.culling.distance });
+			uiNearProbeDist = 64;
+			uiNearRatio = 0.5;
+			uiVhvLinear = false;
+			rendererMain?.setLightingMode(rp.lighting.mode);
+			rendererMain?.applyConfigPatch('texture', { quality: rp.textureQuality });
+			rendererMain?.setCullDistance(rp.culling.distance);
+			rendererMain?.setNearParams(uiNearProbeDist, uiNearRatio);
+			rendererMain?.setVhvLinear(uiVhvLinear);
+			if (dom.cullDistRange) dom.cullDistRange.value = String(rp.culling.distance);
+			if (dom.cullDistNum) dom.cullDistNum.value = String(rp.culling.distance);
+			if (dom.nearProbeDistRange) dom.nearProbeDistRange.value = String(uiNearProbeDist);
+			if (dom.nearProbeDistNum) dom.nearProbeDistNum.value = String(uiNearProbeDist);
+			if (dom.nearRatioRange) dom.nearRatioRange.value = String(uiNearRatio);
+			if (dom.nearRatioNum) dom.nearRatioNum.value = String(uiNearRatio);
+			if (dom.vhvLinearChk) dom.vhvLinearChk.checked = false;
+			dom.lightingModeRadios.forEach((r) => { r.checked = r.value === rp.lighting.mode; });
+			dom.textureQualityRadios.forEach((r) => { r.checked = r.value === rp.textureQuality; });
+			saveUiPrefs();
 		},
-		afterWrite(item) {
-			if (item.apply !== 'live') {
-				console.info('[render-panel] ' + item.label + '：' + (item.apply === 'reload' ? '刷新页面后生效' : '重新加载地图后生效'));
-			}
-			// **重载类改完自动重建地图**（owner 清单 P2-①）：不再需要用户自己去刷一次。
-			// apply === 'reload' 的那些**不自动做** —— 那是整页刷新，会把当前载入的地图、回放与面板状态
-			// 全丢掉，代价远大于收益，仍按小字提示走人工。
-			if (item.apply === 'rebuild') scheduleMapReload();
-		},
-	};
+	});
 	const mainHandle = buildRenderPanel(host, {
 		...baseApi,
 		hasMap: () => teleportMapName !== '',
@@ -1608,7 +1461,7 @@ function syncDebugOptimizePresets(): void {
 function syncPrefsControls(): void {
 	const setNum = (id: string, val: number): void => {
 		const el = document.getElementById(id) as HTMLInputElement | null;
-		// 正在输入的框不回写：否则会把用户的光标顶回开头（owner 2026-10-16：输入小数时变成 |66）
+		// 正在输入的框不回写：否则会把用户的光标顶回开头（输入小数时变成 |66）
 		if (el && document.activeElement !== el) el.value = String(val);
 	};
 	const setChk = (id: string, val: boolean): void => {
@@ -1743,11 +1596,7 @@ function bindUI(): void {
 		saveUiPrefs();
 	}, (v) => v);
 
-	// 视距剔除距离（渲染器实时生效）
-	// **必须同时写渲染偏好**：载图（含回放换图、重生）时 `RenderSession` 是按
-	// `readRenderPrefs().culling.distance` 重新设剔除距离的；只写 UI 偏好的话，
-	// 下一次载图会退回自动档（PVS 开 = 18000），用户设的 2000 就丢了。
-	// 2026-11-16 实测：同一段 47s 飞行，末尾 12 等分段 p50 从 6.2ms（18000）回到 3.13ms（2000）。
+	// 视距剔除距离（渲染器实时生效）必须同时写渲染偏好：载图（含回放换图、重生）时 `RenderSession` 是按 `readRenderPrefs.culling.distance` 重新设剔除距离的；只写 UI 偏好的话，
 	const persistCullDistance = (val: number): void => {
 		writeRenderPrefs(prefsPathPatch('culling.distance', val));
 	};
@@ -1808,7 +1657,7 @@ function bindUI(): void {
 		onSpawnPick(parseInt((e.target as HTMLSelectElement).value, 10));
 	});
 
-	// 捕获当前位置为自定义传送点（主线程本地 state()）
+	// 捕获当前位置为自定义传送点（主线程本地 state）
 	dom.capturePosBtn?.addEventListener('click', () => {
 		if (!sceneReady) {
 			setStatus('场景尚未就绪，请先加载地图。', 'error');
@@ -1999,7 +1848,7 @@ function bindUI(): void {
 		});
 	});
 
-	// 光照模式（预烘焙 / 纯纹理）：**运行期 uniform 切换**，立即生效、不重建场景、不打断视角与操作。
+	// 光照模式（预烘焙 / 纯纹理）：运行期 uniform 切换，立即生效、不重建场景、不打断视角与操作。
 	// 语义是"移动时的渲染速度"旋钮（见面板小字），不是进图速度开关。
 	dom.lightingModeRadios.forEach((radio) => {
 		radio.addEventListener('change', () => {
@@ -2014,15 +1863,12 @@ function bindUI(): void {
 	// vhv 线性（去伽马）：只改共享 uniform，下一次绘制即生效；默认关，不改既有观感。
 	// 语义见 `src/renderer-shared/shader/lightmap-shader.ts` 的 `vhvLinearUniform`。
 	dom.vhvLinearChk?.addEventListener('change', () => {
-		rendererMain?.setVhvLinear(dom.vhvLinearChk?.checked === true);
+		uiVhvLinear = dom.vhvLinearChk?.checked === true;
+		rendererMain?.setVhvLinear(uiVhvLinear);
+		saveUiPrefs();
 	});
 
 	// 缺失纹理确认弹窗关闭（两个入口：确认按钮 / 点击背板）。
-	//
-	// 2026-09-21 修：弹窗是**全屏浮层**（`position: fixed; inset: 0`）⇒ 盖住整个画布，
-	// 只有点「知道了，继续」才能回到 3D 视图；用户不知道这一层时症状就是"进 debug 后转不动视角"。
-	// 现在点弹窗外的任何位置也关闭（点背板 = 取消），且背板点击不触发锁定（见上面的 UI 命中表），
-	// 关掉后再点画面即可锁定。
 	dom.missingTexturesOk?.addEventListener('click', () => {
 		dom.missingTexturesModal?.classList.add('hidden');
 	});
@@ -2116,7 +1962,7 @@ function bindUI(): void {
 	});
 
 	// 「优化处理」：8 项开关与 3 档预设双向联动（勾选 → config.optimize → 共享运行时开关 + 落盘）。
-	// 唯一施加口是 setOptimizeFlags：water.ts / post-fx.ts 每帧读 optimizeFlag() 即时生效，
+	// 唯一施加口是 setOptimizeFlags：water.ts / post-fx.ts 每帧读 optimizeFlag 即时生效，
 	// 不重建场景/材质，也不下发 Worker（纯主线程渲染开关）。
 	const applyOptimizePatch = (patch: Record<string, boolean>): void => {
 		applyConfigPatch(config, 'optimize', patch);
@@ -2195,13 +2041,8 @@ function bindUI(): void {
 	bindNearParamControls();
 }
 
-/**
- * 滑块 ↔ 数字输入框双向同步绑定（round 统一取整；apply 实时回调）。
- */
-/**
- * 数字框「输入中只软校验」：越界 / 非数字时打 `rp-invalid`，**不改值、不夹取、不回写文本**。
- * 提交语义由各自的 `change` 处理（owner 2026-10-16：输入 "6" 想打 64 时不许当场被夹成下限）。
- */
+/** 滑块 ↔ 数字输入框双向同步绑定（round 统一取整；apply 实时回调）。 */
+/** 数字框「输入中只软校验」：越界 / 非数字时打 `rp-invalid`，不改值、不夹取、不回写文本。提交语义由各自的 `change` 处理（输入 "6" 想打 64 时不许当场被夹成下限）。 */
 function softValidateNum(el: HTMLInputElement | null | undefined): void {
 	if (!el) return;
 	const raw = el.value.trim();
@@ -2238,52 +2079,40 @@ function bindSlider(
 
 /** 近平面探测距离/收缩系数控件绑定。 */
 function bindNearParamControls(): void {
+	if (dom.nearProbeDistRange) dom.nearProbeDistRange.value = String(uiNearProbeDist);
+	if (dom.nearProbeDistNum) dom.nearProbeDistNum.value = String(uiNearProbeDist);
+	if (dom.nearRatioRange) dom.nearRatioRange.value = String(uiNearRatio);
+	if (dom.nearRatioNum) dom.nearRatioNum.value = String(uiNearRatio);
 	bindSlider(dom.nearProbeDistRange, dom.nearProbeDistNum, (v) => {
+		uiNearProbeDist = v;
 		rendererMain?.setNearParams(v, undefined);
+		saveUiPrefs();
 	}, (v) => v);
 	bindSlider(dom.nearRatioRange, dom.nearRatioNum, (v) => {
+		uiNearRatio = v;
 		rendererMain?.setNearParams(undefined, v);
+		saveUiPrefs();
 	}, (v) => Math.round(v * 100) / 100);
 }
 
-// ---------------------------------------------------------------------------
 // 文件处理（阶段 1：主线程解析 BSP + 构建物理 + 渲染；BSP 解析可经短生命周期 Loader Worker）
-// ---------------------------------------------------------------------------
 
-/**
- * 构造 Rust `set_params` 兼容的全量参数对象（主线程渲染物理实例）。
- *
- * 实现（config → PhysicsParamsLike → snake_case）已抽到
- * `debug/src/physics/prediction-params.ts`：输入回放的起点快照
- * （`RendererMain.captureReplayState`）要用**同一份**实现取参数，否则「录制时记的
- * 参数」与「实际喂给物理的参数」不同源，回放会在起点分叉。
- */
+/** 构造 Rust `set_params` 兼容的全量参数对象（主线程渲染物理实例）。 */
 function buildPredictionParams(config: RuntimeConfig): Record<string, unknown> {
 	return buildDebugPredictionParams(config);
 }
 
 /** 文件入口：读字节 → 主线程解析（BspProcessor → 渲染 + 物理世界）。 */
 /** 面板「重载类」项改完后的重建计时器（250 ms 内多次写入只重建一次）。 */
-let mapReloadTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * **重载类面板项改完后自动重建地图**（owner 清单 P2-①）。
- *
- * 为什么要防抖：apply === 'rebuild' 的项有 7 个，而「全部恢复默认」会一次写很多项 ——
- * 不合并就会连着重建好几次世界。250 ms 足够把同一批写入并成一次。
- * 没载入过地图时**如实说明**（提示「载入后生效」），不假装重建过。
- */
+/** 重载类面板项改完后自动重建地图（owner 清单）。 */
+const mapReloader = createMapReloadScheduler({
+	getFile: () => lastBspFile,
+	onNoMap: () => setStatus('面板已改；当前未载入地图，载入后生效。', ''),
+	onReload: async (file) => handleLoadBsp(file.name, await file.arrayBuffer()),
+});
 function scheduleMapReload(): void {
-	if (mapReloadTimer !== null) clearTimeout(mapReloadTimer);
-	mapReloadTimer = setTimeout(() => {
-		mapReloadTimer = null;
-		const file = lastBspFile;
-		if (!file) {
-			setStatus('面板已改；当前未载入地图，载入后生效。', '');
-			return;
-		}
-		void handleBspFile(file).then(() => setStatus('已按新设置重新加载地图。', 'success'));
-	}, 250);
+	mapReloader.schedule();
 }
 
 async function handleBspFile(file: File): Promise<void> {
@@ -2299,6 +2128,7 @@ async function handleBspFile(file: File): Promise<void> {
 	rendererMain?.disposeScene();
 	sceneReady = false;
 	teleportMapName = file.name;
+	savePointStore.load(file.name);
 	renderPanelHandle?.sync(); // 顶部「未载入地图」状态行随之收起
 	// 换地图重置出生点传送去重（新地图选相同索引也应生效）
 	lastTeleportIdx = -1;
@@ -2316,14 +2146,7 @@ async function handleBspFile(file: File): Promise<void> {
 	}
 }
 
-/**
- * 主线程解析 BSP（参照 game handleLoadBsp 顺序）：
- * BspProcessor → metadata → 借用导出（brush/tri/spawn/teleport/pvs）→ mosaicManifest
- * → 默认纹理包（内嵌 base64 / fetch textures.mtz）→ export_glb* → 渲染场景 →
- * buildPredictionWorld → 主线程物理世界（同一份 brush JSON；渲染与物理同源）。
- * 公共化：导出管线收敛到 ts-shared buildWorldBundle（colliderSource 三档 +
- * 缺失纹理 + 阶段进度回调全部共享）。
- */
+/** 主线程解析 BSP（参照 game handleLoadBsp 顺序）： BspProcessor → metadata → 借用导出（brush/tri/spawn/teleport/pvs）→ mosaicManif */
 const loadingOverlay = createLoadingOverlay(() => ({
 	overlay: document.getElementById('loadingOverlay'),
 	sub: document.getElementById('loadingSub'),
@@ -2370,7 +2193,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 			entitiesJson = proc.parse_entities();
 			bundle = await buildWorldBundle(proc, {
 				colliderSource: config.physics.colliderSource ?? 'auto',
-				// T-D135：物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
+				// 物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
 				colliderEncoding: 'both',
 				collectMissingTextures: true,
 				decompressMtz: decompress_mtz,
@@ -2380,7 +2203,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 				},
 			});
 		} finally {
-			// W1-4：借用结束（含异常）后显式释放 wasm 句柄；bundle 里的字节/JSON 都已拷贝出来。
+			// 借用结束（含异常）后显式释放 wasm 句柄；bundle 里的字节/JSON 都已拷贝出来。
 			proc.free();
 		}
 	}
@@ -2518,9 +2341,7 @@ function renderMetadata(meta: WorldMetadata, filename: string): void {
 		.join('');
 }
 
-// ---------------------------------------------------------------------------
 // 自定义传送点面板
-// ---------------------------------------------------------------------------
 
 /** 格式化坐标（HU，取整）。 */
 function fmtPos(pos: readonly number[]): string {
@@ -2571,9 +2392,7 @@ function escapeHtml(s: string): string {
 		.replace(/'/g, '&#39;');
 }
 
-// ---------------------------------------------------------------------------
 // 渲染物理事件（Rust take_event → 计时挑战状态机；主线程消费）
-// ---------------------------------------------------------------------------
 
 /** teleport → 检查点记录 / 终点完成；death → 死亡统计 + 检查点回退。 */
 function onRenderPhysEvent(ev: RenderPhysEvent): void {
@@ -2599,12 +2418,9 @@ function onRenderPhysEvent(ev: RenderPhysEvent): void {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // 物理控制面板（阶段 4：参数迁主线程，snapshot 回填面板）
-// ---------------------------------------------------------------------------
 
-/** 参数来源标签（默认/手动/地图设置）。色值与页面内联样式的
- * .src-default / .src-manual 及 --warn 同源（index.html 的 <style> 块）。 */
+/** 参数来源标签（默认/手动/地图设置）。色值与页面内联样式的 .src-default / .src-manual 及 --warn 同源（index.html 的 <style> 块）。 */
 const SOURCE_LABEL: Record<ParamSource, { text: string; color: string }> = {
 	'mode-default': { text: '默认', color: 'var(--ok)' },
 	manual: { text: '手动', color: 'var(--accent)' },
@@ -2626,11 +2442,7 @@ let pendingPhysicsPrefs: PhysicsParamOverrides = {};
 /** debounce 计时器；`null` 表示当前没有待写（类型用 ReturnType 兼容 DOM/Node 两套 setTimeout）。 */
 let physicsPrefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * task-95：计算帧率上限（独立参数 `computeRateCap`，不是 `tickRate`——后者是物理固定步长/难度，
- * 48–128）。默认值固定为 `COMPUTE_CAP_DEFAULT`（1000Hz，owner 2026-11-19 指定；最高 2000Hz）；
- * 只在用户没手动改过/没从存档恢复时下发默认值，默认值本身不落盘。
- */
+/** task-95：计算帧率上限（独立参数 `computeRateCap`，不是 `tickRate`——后者是物理固定步长/难度， 48–128）。 */
 /** 用户是否在面板手动调过 computeRateCap：手动值优先于默认值，并走既有 param-prefs 持久化。 */
 let computeCapUserTouched = false;
 /** 启动时是否从持久化偏好恢复了历史手动 computeRateCap（有则不再用默认值覆盖）。 */
@@ -2647,10 +2459,7 @@ function isDefaultComputeCap(p: { name: string; value: number | boolean }): bool
 	);
 }
 
-/**
- * task-95：下发计算帧率上限默认值（主线程 config + 主线程模拟时钟）；
- * 手动值/存档值优先，只把当前 config 值镜像给时钟。物理固定步长 tickRate 不受影响。
- */
+/** task-95：下发计算帧率上限默认值（主线程 config + 主线程模拟时钟）；手动值/存档值优先，只把当前 config 值镜像给时钟。物理固定步长 tickRate 不受影响。 */
 function applyDefaultComputeCap(): void {
 	if (computeCapUserTouched || computeCapRestoredFromPrefs) {
 		rendererMain?.setComputeRateCap(config.physics.computeRateCap);
@@ -2661,12 +2470,7 @@ function applyDefaultComputeCap(): void {
 	rendererMain?.setComputeRateCap(COMPUTE_CAP_DEFAULT);
 }
 
-/**
- * 恢复默认后把 computeRateCap 拉回 `COMPUTE_CAP_DEFAULT`。
- * 无参 `reset-physics-param` 会让物理参数回落到 `PARAM_DEFS` 的定义默认值；顺序在 reset 之后发，
- * 让快照回填时按「默认值」显示且不写 param-prefs。
- * 注意：tickRate 的「恢复默认」是另一件独立的事（回 64Hz），不走这里。
- */
+/** 恢复默认后把 computeRateCap 拉回 `COMPUTE_CAP_DEFAULT`。 */
 function restoreDefaultComputeCap(): void {
 	computeCapUserTouched = false;
 	computeCapRestoredFromPrefs = false;
@@ -2766,7 +2570,7 @@ function initPhysicsPanel(): void {
 			if (rangeEl && Number.isFinite(value)) rangeEl.value = String(value);
 		}
 		// 发参数表（set_params；快照回传后镜像主线程实例）。
-		// 注意布尔开关：`Number.isFinite(true/false)` 恒为 false——2026-11-18 前这里只放行数字，
+		// 注意布尔开关：`Number.isFinite(true/false)` 恒为 false——前这里只放行数字，
 		// 面板上的「自动连跳 / 连跳限速 / 推开仅在嵌入时」三个开关点了不发消息、参数表收不到。
 		if (typeof value === 'boolean' || Number.isFinite(value)) {
 			inputBridge?.sendSetPhysicsParam(name, value);
@@ -2945,9 +2749,7 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // 输入循环（主线程 rAF：每帧把设备/回放/合成输入喂给主线程物理，并本地采样 HUD）
-// ---------------------------------------------------------------------------
 
 /** 主线程 rAF 循环：按键 → 主线程物理 + HUD 本地采样（与 game 同形）。 */
 function startInputLoop(): void {
@@ -2971,25 +2773,14 @@ function startInputLoop(): void {
 		}
 		if (!inputBridge || !rendererMain || !sceneReady) return;
 
-		// ── 本帧最终输入（唯一权威来源；三条路径互斥）────────────────────────
-		// ① 回放中：**覆盖**设备输入（replay wins——绝不同时应用实时键位/鼠标）。
-		//    时间戳取"下一个待消费样本 − ε"（确定性回放要求时间即录制时间；
-		//    物理 dt 另由 frameDt() 覆盖到渲染主循环，见 renderer-main.replayDtS）。
-		// ② 合成输入（__wsInput.pushSynthetic，无头驱动用）：与真实路径同构。
-		// ③ 实时：按键位掩码 + 滚轮跳 + Q/E 等效鼠标量（与改动前逐字节一致）。
+		// 本帧最终输入（唯一权威来源；三条路径互斥）① 回放中：覆盖设备输入（replay wins——绝不同时应用实时键位/鼠标）。
 		let finalDx: number;
 		let finalDy: number;
 		let finalKeys: number;
 		/** 本帧是否真的要把输入交给 feedInput（回放期同一帧只喂一次，见 lastFedReplayIndex）。 */
 		let feed = true;
 		if (inputReplaying) {
-			// **游标由回放自己推进**：确定性（样本时钟）模式下每帧恰推进一步。
-			// 这里原先只调 next()，而 next() 的语义是"保持当前帧"（游标只由 step()/
-			// stepReplay() 推进）——于是面板回放**永远停在第 0 帧**，只有走
-			// __wsInput.tickReplay()（内部 stepReplay）的无头路径才会前进。
-			// 握手：仅当上一帧的录制 dt 已被渲染主循环消费（replayDtS 归 null）才推进
-			// 下一帧 →"回放帧 ↔ 物理步"严格 1:1。不握手就会丢帧（本帧输入被下一帧
-			// 覆盖，dx/dy 是累加语义）或重复喂。
+			// 游标由回放自己推进：确定性（样本时钟）模式下每帧恰推进一步。这里原先只调 next，而 next 的语义是"保持当前帧"（游标只由 step/ stepReplay 推进）——于是面板回放永远停在第 0 帧，只有走
 			const canAdvance = !rendererMain || rendererMain.replayDtS === null;
 			const stepped =
 				inputPlayer.isSampleClock() && !externalReplayClock && canAdvance
@@ -3012,7 +2803,7 @@ function startInputLoop(): void {
 				// 同一回放样本的第二个 rAF 窗口：不重复喂（dx/dy 是累加语义）
 				feed = false;
 			} else if (replayCaptureArmed) {
-				// 回放捕获：每个样本**只记一条**（与录制逐帧一一对应，才能逐帧比对）
+				// 回放捕获：每个样本只记一条（与录制逐帧一一对应，才能逐帧比对）
 				replayCapture.record(now, finalDx, finalDy, finalKeys, stepped ? stepped.dtS : inputPlayer.frameDt(1 / 64));
 				replayLoopFrames++;
 			}
@@ -3047,7 +2838,7 @@ function startInputLoop(): void {
 				finalDy = 0;
 				finalKeys = maskWithWheel;
 			}
-			// 录制点已移到**物理步**（rendererMain.onPhysicsStep）：挂在本循环会漏掉
+			// 录制点已移到物理步（rendererMain.onPhysicsStep）：挂在本循环会漏掉
 			// 鼠标（鼠标走 mousemove 直连 feedInput，不经过本循环）。
 		}
 		// feedInput：回放期同一回放样本只喂一次（见 lastFedReplayIndex）
@@ -3085,9 +2876,7 @@ function startInputLoop(): void {
 	}
 }
 
-// ---------------------------------------------------------------------------
 // 配置同步
-// ---------------------------------------------------------------------------
 
 function syncFullConfig(): void {
 	if (!configSync) return;
@@ -3095,21 +2884,11 @@ function syncFullConfig(): void {
 	configSync.syncConfig();
 }
 
-// ---------------------------------------------------------------------------
 // UI 辅助
-// ---------------------------------------------------------------------------
 
 /** 权威健康消息缓冲（面板「权威健康」控制台；最新在顶，限 30 条）。 */
-const healthLogLines: string[] = [];
-function pushHealthLog(message: string): void {
-  const now = new Date().toLocaleTimeString('zh-CN', { hour12: false });
-  healthLogLines.unshift(`[${now}] ${message}`);
-  if (healthLogLines.length > 30) healthLogLines.length = 30;
-  const el = document.getElementById('health-log');
-  if (el) el.textContent = healthLogLines.join('\n');
-  const cnt = document.getElementById('health-count');
-  if (cnt) cnt.textContent = String(healthLogLines.length);
-}
+const healthLogger = createHealthLogger(30);
+const pushHealthLog = (msg: string) => healthLogger.push(msg);
 const debugBuildRevBtn = document.getElementById('debugBuildRev') as HTMLButtonElement | null;
 const debugBuildRevTextEl = document.getElementById('debugBuildRevText');
 if (debugBuildRevTextEl) {
@@ -3127,18 +2906,9 @@ debugBuildRevBtn?.addEventListener('click', () => {
 });
 
 const healthClearBtn = document.getElementById('health-clear');
-healthClearBtn?.addEventListener('click', () => {
-  healthLogLines.length = 0;
-  const el = document.getElementById('health-log');
-  if (el) el.textContent = '（无消息）';
-  const cnt = document.getElementById('health-count');
-  if (cnt) cnt.textContent = '0';
-});
+healthClearBtn?.addEventListener('click', () => healthLogger.clear());
 function setStatus(msg: string, cls: 'success' | 'error' | ''): void {
-	if (dom.statusEl) {
-		dom.statusEl.textContent = msg;
-		dom.statusEl.className = cls ? `status ${cls}` : 'status';
-	}
+  setStatusBadge(dom.statusEl, msg, cls);
 }
 
 function setError(msg: string): void {
@@ -3149,21 +2919,9 @@ function setError(msg: string): void {
 	if (msg) console.error(`[app] ${msg}`);
 }
 
-// ---------------------------------------------------------------------------
 // 启动
-// ---------------------------------------------------------------------------
 
 void main();
 
-// ── 关闭确认兜底（Ctrl+W 防误关）─────────────────────────────────────
-// 浏览器不允许页面用 keydown preventDefault 拦截 Ctrl+W 这类浏览器快捷键，
-// 但 beforeunload 可以：标签页关闭 / 刷新 / 离开前弹**原生确认框**（「离开页面？」，
-// 文案由浏览器定、无法自定义；页面需先有过交互才弹——无激活时浏览器直接放行防滥用）。
-// BSP 长解析 / 长会话中途误关的页面在这里多一道反悔的机会；但**只在装了地图时拦**（T-056）——
-// 空态（什么都没加载）的刷新 / 关闭本来就不丢东西，无条件拦只是噪音。
-window.addEventListener('beforeunload', (e) => {
-  flushPhysicsPrefsSave(); // 300ms debounce 内的最后一次手动改动别丢
-  if (!shouldConfirmClose({ hasMap: teleportMapName !== '' })) return;
-  e.preventDefault();
-  e.returnValue = ''; // 触发确认框所必需（Chrome/Edge 约定）
-});
+// 关闭确认兜底（Ctrl+W 防误关）浏览器不允许页面用 keydown preventDefault 拦截 Ctrl+W 这类浏览器快捷键，但 beforeunload 可以：标签页关闭 / 刷新 / 离开前弹原生确认框
+installCloseGuard(() => ({ hasMap: teleportMapName !== '' }), flushPhysicsPrefsSave);

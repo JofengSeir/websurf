@@ -1,9 +1,4 @@
-/**
- * game Worker 入口：短生命周期 BSP 解析与 GLB/碰撞导出 Worker（`bsp-load`）。
- *
- * `apps/game` 采用主线程单权威物理 + OffscreenCanvas 独立渲染 Worker，
- * 不再拉起旧双线权威物理 Worker。
- */
+/** game Worker 入口：短生命周期 BSP 解析与 GLB/碰撞导出 Worker（`bsp-load`）。 */
 
 /// <reference lib="webworker" />
 

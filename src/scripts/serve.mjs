@@ -2,7 +2,7 @@
 /**
  * WebSurf 开发服务器（Node 版；与 src/scripts/serve.py 等价，且不依赖系统 Python）。
  *
- * 用法：node src/scripts/serve.mjs [port] [root_dir]
+ * 用法：node src/scripts/serve.mjs [port] [root_dir] [host]
  *   - port：默认 8080
  *   - root_dir：服务根目录，默认 = 当前工作目录。dev.cmd 传各自工程目录（服务根 = 工程根
  *     ⇒ /web/index.html 可访问）；start.cmd 传 dist 目录本身 ⇒ 页面走 /index.html。
@@ -15,7 +15,7 @@
  * build:wasm / check:api 证明可用，故把静态服务也收敛到 Node，彻底移除 Python 运行时依赖。
  *
  * 与 serve.py 的等价点：
- *   - bind 到 0.0.0.0:<port>（python 的 ("", PORT)），127.0.0.1 可直达；
+ *   - 默认 bind 到 127.0.0.1:<port>（仅本机可达；需要局域网访问时设 WEBSURF_HOST=0.0.0.0 或传第 3 参数）；
  *   - 所有响应（含 3xx / 4xx / 5xx）都带 Access-Control-Allow-Origin: *、
  *     Cross-Origin-Opener-Policy: same-origin、Cross-Origin-Embedder-Policy: require-corp
  *     ⇒ 页面 crossOriginIsolated，SharedArrayBuffer 可用；
@@ -38,6 +38,7 @@ const REPO = resolve(SCRIPT_DIR, '..', '..');
 
 const port = Number(process.argv[2] ?? 8080);
 const root = resolve(process.argv[3] ?? process.cwd());
+const host = process.env.WEBSURF_HOST ?? process.argv[4] ?? '127.0.0.1';
 
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   console.error(`[serve] invalid port: ${process.argv[2]}`);
@@ -204,9 +205,10 @@ server.on('error', (e) => {
   process.exit(1);
 });
 
-server.listen(port, '0.0.0.0', () => {
+server.listen(port, host, () => {
   const appPath = existsSync(join(root, 'web', 'index.html')) ? 'web/index.html' : 'index.html';
-  console.log(`Serving ${root} at http://localhost:${port}/`);
-  console.log(`  App:   http://localhost:${port}/${appPath}`);
+  const displayHost = host === '0.0.0.0' ? 'localhost' : host;
+  console.log(`Serving ${root} at http://${displayHost}:${port}/`);
+  console.log(`  App:   http://${displayHost}:${port}/${appPath}`);
   console.log('  Quit:  Ctrl+C');
 });

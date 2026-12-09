@@ -1,11 +1,4 @@
-/**
- * 引擎全局量。对应 SDK 里的 `g_EventQueue`（`cbase.cpp:730`）、
- * `gEntList`（`entitylist.cpp`）、`gpGlobals->curtime`、`UTIL_PlayerByIndex(1)`。
- *
- * 单独成文件是为了打断 `variant` / `entity-output` / `event-queue` / `entity-list`
- * 之间的循环依赖：这里只有容器和指向叶层 `interfaces.ts` 的结构接口。
- * 具体类（`EventQueue` / `EntityList` / `Entity`）由顶层 `entity-system.ts` 装配后赋进来。
- */
+/** 引擎全局量。对应 SDK 里的 `g_EventQueue`（`cbase.cpp:730`）、 `gEntList`（`entitylist.cpp`）、`gpGlobals->curtime`、`UTIL_PlayerByIndex(1)`。 */
 import type { EntityRef } from './primitives.js';
 import type { IEntityList, IEventQueue } from './interfaces.js';
 

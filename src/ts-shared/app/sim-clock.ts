@@ -1,73 +1,6 @@
-/**
- * 共享「固定步长模拟时钟」（`src/ts-shared/app/`）。
- *
- * 定位：给主线程预测/游戏逻辑提供**与 rAF 解耦的固定步长泵**。三端共用一份实现：
- * debug / game 的主线程预测循环接入，viewer 无物理、只沿用 HUD 口径。本文件只导出工厂
- * `createSimClock` 与相关类型，不含 DOM / 三方依赖。
- *
- * 语义：
- * - 有效频率 `rate = 1 / min(getTargetHz(), getCapHz?.() ?? getTargetHz())`，步长恒为 `dt = 1 / rate`（秒）。
- *   目标/上限每次唤醒都重新读取，面板改值下一拍生效（换频发生在两次唤醒之间，不跳步、不补错步）。
- * - 用「墙钟累计器 + 固定步长」补步：欠账够一个 `dt` 才执行一步，余数留在累计器里。因此
- *   唤醒频率的抖动/量化（计时器钳制、窗口节流）**不影响计算步频**，只影响延迟分布。
- * - 单次唤醒最多补 `MAX_STEPS_PER_PUMP`（64）步；欠账最多背 `maxCatchUpMs`（默认 50ms，且不小于
- *   一个步长：否则频率低于 `1/maxCatchUpMs` 时永远攒不够一步）。
- *   超上限的欠账直接丢弃：页面后台被浏览器节流后恢复时，不会出现「几千步补帧风暴」。
- * - `stats.actualHz` 用最近 1s 窗口内的步数算，供 HUD / 验收「计算 Hz 达标 ±10%」。
- *
- * 与 rAF 的关系：
- * - 本时钟不消费、也不依赖 rAF 时间戳。rAF 仍只负责**呈现**：每个呈现帧取最新模拟状态渲染，
- *   呈现 fps 由显示器/rAF 决定；本模块只负责**计算频率**（compute Hz）。
- * - 典型接法（P1，debug/game 主线程）：`PlayerPresentation.step(dtSeconds)`（见
- *   `src/ts-shared/app/player-presentation.ts` 的 `step`，专为固定步长时钟预留）作为本时钟的
- *   `step` 回调；rAF tick 里不再用 `update(now)` 的墙钟 dt 推进预测物理，只做呈现。
- *   调用方可用 `running` 判断本时钟是否在跑（在跑就不再走 rAF 变步长兜底）。
- * - 调用方（renderer-main 的预测循环 / HUD）读 `stats`：`targetHz`/`capHz`/`actualHz` 是计算口径，
- *   呈现 fps 由各自 rAF 侧另行统计。
- * - 频率来源由调用方注入（`getTargetHz` / `getCapHz`）：面板「计算帧率上限」默认 = 实测 rAF
- *   频率 ×1.5（取不到则 480Hz，见 2026-11-19 owner 决策）。本模块不读配置、不写配置。
- *
- * 驱动（scheduler）：
- * - 默认调度器 = `MessageChannel` + `setTimeout` 混合，各自只承担擅长的语义：
- *   - 消息往返（`post`）只有「尽快」语义、没有延迟语义：用于①欠账时**立即续跑**（不阻塞当前
- *     任务）、②累计器已欠账时立刻补步。消息任务不受计时器 ~4ms 钳制。
- *   - 等待本身交给 `setTimeout`（粗粒度、可能晚到几毫秒）：因为补步靠累计器而不是「一次唤醒
- *     一步」，4ms 粒度下仍能达到 480/640Hz 的**计算步频**（每次唤醒补 2–3 步）。
- *     纯消息自旋虽然可以做到每步独立唤醒，但 480Hz 下每步要几十次往返，会持续占用主线程，
- *     所以默认不采用；需要更小唤醒延迟时可注入自定义 `scheduler`（例如自旋泵）。
- * - `MessageChannel` 用 `globalThis` 探测（不直接依赖 DOM 类型）。探测不到时（少数嵌入式环境）
- *   退化到 `setTimeout(0)` 派发「尽快」回调，`start()` 仍可用，只是唤醒粒度受 4ms 钳制；
- *   也可以完全不 start、只调 `pump(nowMs)` 手动推进（Node 自测 / 回放）。
- *
- * 后台节流时的降级行为（页面隐藏/被遮挡/窗口失焦）：
- * - 浏览器会把计时器节流到秒级；本模块不监听 visibilitychange（保持无 DOM 依赖）。唤醒变少后
- *   每醒一次按 `maxCatchUpMs` 截断欠账补步（默认最多补 50ms），计算频率自然降到「计时器允许的
- *   频率 × 截断后的补步量」，**不抛错、不卡死**；恢复前台后从截断点继续，不补历史欠账。
- * - 需要「后台完全暂停」时由调用方在 visibilitychange 里 `stop()` / `start()`，本模块不做。
- *
- * 生命周期与错误：
- * - `start()` / `stop()` 幂等；`start()` 复位时基与累计器（丢弃停止期间经过的时间），
- *   `steps` 一直累计不清零（需要区间值请调用方做差）。
- * - `step` 回调抛错时自动泵停止（`stop()` 清理排程）并把错误继续抛给宿主，避免每个唤醒重复
- *   刷屏；修好后由调用方重新 `start()`。
- * - `pump(nowMs)` 可在未 start 时调用（测试/回放/单步），返回本拍执行的步数；运行中手动 pump
- *   只推进一拍，不改变自动泵的排程。`nowMs` 缺省取 `performance.now()`，非法/回拨按「经过 0」处理。
- *   首次 `pump` 只建立时基（不把「创建 → 首次推进」的间隔算进欠账），便于用假时钟做确定性测试；
- *   `start()` 会自行复位时基。
- *
- * 边界：
- * - 纯 TS、无三方依赖；权威物理 Worker 自己的固定步长是另一条线（`src/ts-shared/auth/auth-loop.ts`），
- *   本模块只服务主线程预测/游戏逻辑。
- * - 历史教训：不要用帧计数当时间（`src/ts-shared/gameplay/entity-gameplay.ts:206-208`）；
- *   本模块唯一时间基准是调用方给的毫秒时间戳（缺省 `performance.now()`）。
- * - 防御性上限 `MAX_RATE_HZ = 2000`：配置再高也按 2000Hz 计，避免 `dt` 过小导致欠账补步无限细分、
- *   把主线程拖进「每拍补 64 步仍然追不上」的自旋。面板量程建议 48–1000，正常不会触顶。
- *
- * 测试归属：`.tmp/simclock/sim-clock.test.mjs`（Node 直跑；假时钟 `pump` 为主，含真实泵冒烟）。
- * 类型门：`cd apps/debug && npx tsc --noEmit`（`apps/debug/tsconfig.json` 的 include 覆盖本文件）。
- */
+/** 共享「固定步长模拟时钟」（`src/ts-shared/app/`）。 */
 
-// ── 类型：调度器（只依赖最小结构，不绑定 DOM 的 MessagePort 类型） ─────────────────────
+// 类型：调度器（只依赖最小结构，不绑定 DOM 的 MessagePort 类型）
 
 /** 消息事件的最小结构（默认调度器只读 `data`，这里不需要完整 MessageEvent）。 */
 interface MessageLike {
@@ -88,22 +21,19 @@ interface MessageChannelLike {
   port2: MessagePortLike;
 }
 
-/**
- * 调度器：时钟只需要「尽快」与「延迟」两种排程语义。
- * 默认实现见 `createDefaultScheduler`；测试/桌面壳可注入自定义实现（例如假调度器）。
- */
+/** 调度器：时钟只需要「尽快」与「延迟」两种排程语义。默认实现见 `createDefaultScheduler`；测试/桌面壳可注入自定义实现（例如假调度器）。 */
 export interface SimClockScheduler {
   /** 尽快排一次回调（默认走 `MessageChannel` 往返；同一时刻只保留一个未派发回调）。 */
   post(fn: () => void): void;
   /** 延迟 `ms` 后排一次回调（默认 `setTimeout`；可能晚到，时钟用累计器补偿）。 */
   delay(ms: number, fn: () => void): void;
-  /** 取消尚未派发的回调（`stop()` 时调用；可选）。 */
+  /** 取消尚未派发的回调（`stop` 时调用；可选）。 */
   cancel?(): void;
   /** 释放底层资源（默认实现关闭 MessageChannel 两端；可选，可重复调用）。 */
   dispose?(): void;
 }
 
-// ── 本模块常量（全部只在文件内使用，不导出） ─────────────────────────────────────────
+// 本模块常量（全部只在文件内使用，不导出）
 
 /** 频率下限（Hz）：非法目标/上限都夹到不低于它，避免 `dt = Infinity`。 */
 const MIN_RATE_HZ = 1;
@@ -120,14 +50,9 @@ const MAX_TIMER_WAIT_MS = 25;
 /** 频率采样点上限（防御异常长窗口；正常 480Hz 窗口内约 480 点）。 */
 const MAX_RATE_SAMPLES = 2048;
 
-// ── 默认调度器：MessageChannel（尽快）+ setTimeout（延迟） ────────────────────────────
+// 默认调度器：MessageChannel（尽快）+ setTimeout（延迟）
 
-/**
- * 构造默认调度器。
- * - `post` 优先走 `MessageChannel` 两端往返：任务派发不受计时器 4ms 钳制，用于欠账续跑/立即补步；
- *   无 `MessageChannel` 时退化到 `setTimeout(0)`（粒度差但语义相同）。
- * - `delay` 走 `setTimeout`：只用于「等待」，允许晚到，由累计器补偿。
- */
+/** 构造默认调度器。 */
 function createDefaultScheduler(): SimClockScheduler {
   // globalThis 探测：Node 18+/浏览器都有 MessageChannel；用临时结构类型避免依赖 DOM 声明。
   const globalLike = globalThis as unknown as { MessageChannel?: new () => MessageChannelLike };
@@ -220,7 +145,7 @@ function createDefaultScheduler(): SimClockScheduler {
   };
 }
 
-// ── 对外类型 ────────────────────────────────────────────────────────────────────────
+// 对外类型
 
 /** `createSimClock` 的参数。 */
 export interface SimClockOptions {
@@ -228,7 +153,7 @@ export interface SimClockOptions {
   step(dtSeconds: number): void;
   /** 期望计算频率（Hz）。每次唤醒都重新读取，面板改值下一拍生效。 */
   getTargetHz(): number;
-  /** 计算频率上限（Hz）。缺省/非法时按 `getTargetHz()` 计（即上下限相同）。 */
+  /** 计算频率上限（Hz）。缺省/非法时按 `getTargetHz` 计（即上下限相同）。 */
   getCapHz?(): number;
   /** 欠账上限（ms），默认 50；非有限/非正值退回默认。 */
   maxCatchUpMs?: number;
@@ -238,15 +163,15 @@ export interface SimClockOptions {
 
 /** `stats` 字段（全部为即时读取的 getter，不是快照对象）。 */
 export interface SimClockStats {
-  /** 期望计算频率（`getTargetHz()` 口径，夹到 `[1Hz, 2000Hz]`）。首次 pump 前为创建时的解析值。 */
+  /** 期望计算频率（`getTargetHz` 口径，夹到 `[1Hz, 2000Hz]`）。首次 pump 前为创建时的解析值。 */
   readonly targetHz: number;
-  /** 实际上限（`getCapHz?.() ?? getTargetHz()` 口径，夹到 `[1Hz, 2000Hz]`）。 */
+  /** 实际上限（`getCapHz?. ?? getTargetHz` 口径，夹到 `[1Hz, 2000Hz]`）。 */
   readonly capHz: number;
   /** 最近 1s 窗口内的实际步进频率（Hz）；窗口内不足两个采样点时沿用旧值/0。 */
   readonly actualHz: number;
   /** 自创建以来累计执行的步数（单调递增，含手动 pump）。 */
   readonly steps: number;
-  /** 本次唤醒时累计的欠账（ms，截断**前**）：用于诊断节流程度与丢账，不参与执行。 */
+  /** 本次唤醒时累计的欠账（ms，截断前）：用于诊断节流程度与丢账，不参与执行。 */
   readonly lastOwedMs: number;
 }
 
@@ -254,17 +179,13 @@ export interface SimClockStats {
 export interface SimClock {
   /** 启动自动泵；幂等。已启动时直接返回。 */
   start(): void;
-  /** 停止自动泵并释放调度器资源；幂等。停止期间经过的时间在下次 `start()` 时丢弃。 */
+  /** 停止自动泵并释放调度器资源；幂等。停止期间经过的时间在下次 `start` 时丢弃。 */
   stop(): void;
   /** 自动泵是否在跑（renderer 用它判断「本时钟驱动」还是「rAF 变步长兜底」）。 */
   readonly running: boolean;
   /** 尚未攒够一个步长的累计余量（ms，取值 `[0, 1000/rateHz)`），供渲染插值计算精确仿真相位。 */
   readonly pendingMs: number;
-  /**
-   * 手动推进一拍（测试/回放/单步）。
-   * @param nowMs 毫秒时间戳；缺省取 `performance.now()`。非法值/回拨按「本拍经过 0」处理。
-   * @returns 本拍实际执行的步数。
-   */
+  /** 手动推进一拍（测试/回放/单步）。 */
   pump(nowMs?: number): number;
   /** 频率/步数/欠账统计（getter，实时读取）。 */
   readonly stats: SimClockStats;
@@ -272,7 +193,7 @@ export interface SimClock {
   setOnRate(cb: ((rateHz: number) => void) | null): void;
 }
 
-// ── 工厂实现 ────────────────────────────────────────────────────────────────────────
+// 工厂实现
 
 interface ResolvedFreq {
   /** 期望频率（已夹到合法域）。 */
@@ -283,12 +204,7 @@ interface ResolvedFreq {
   rateHz: number;
 }
 
-/**
- * 创建固定步长模拟时钟（闭包工厂；所有状态私有，无其它实例级全局状态）。
- *
- * 调用顺序契约：`step` 回调里不要再 `pump()` / `start()` / `stop()` 本实例（重入）；需要换频请
- * 改 `getTargetHz` / `getCapHz` 的返回值（下一拍生效）。`step` 抛错会停止自动泵，见文件头。
- */
+/** 创建固定步长模拟时钟（闭包工厂；所有状态私有，无其它实例级全局状态）。 */
 export function createSimClock(options: SimClockOptions): SimClock {
   const stepFn = options.step;
 
@@ -304,7 +220,7 @@ export function createSimClock(options: SimClockOptions): SimClock {
   }
   const maxCatchUpMs = resolveMaxCatchUpMs();
 
-  // ── 运行状态（闭包私有） ────────────────────────────────────────────────────────
+  // 运行状态（闭包私有）
   /** 上一次 pump 的毫秒时间戳（墙钟基准）。 */
   let lastNowMs = wallNow();
   /** 是否已建立手动 pump 时基：首次 `pump` 只记基准（见文件头「pump」段）。 */
@@ -321,7 +237,7 @@ export function createSimClock(options: SimClockOptions): SimClock {
   let capHz = MIN_RATE_HZ;
   /** 最近一次解析出的有效频率（Hz）。 */
   let rateHz = MIN_RATE_HZ;
-  /** 最近 1s 窗口的步数采样环形缓冲：O(1) 零分配，避免 1000Hz 下每拍分配对象与 shift()。 */
+  /** 最近 1s 窗口的步数采样环形缓冲：O(1) 零分配，避免 1000Hz 下每拍分配对象与 shift。 */
   const sampleAt = new Float64Array(MAX_RATE_SAMPLES);
   const sampleCount = new Int32Array(MAX_RATE_SAMPLES);
   let sampleHead = 0;
@@ -422,7 +338,7 @@ export function createSimClock(options: SimClockOptions): SimClock {
     lastNowMs = now;
 
     // 3) 欠账截断：超过上限的部分直接丢弃（后台节流恢复后的补帧上限）。
-    //    上限不小于一个步长：否则频率低于 1/maxCatchUpMs 时永远攒不够一步（例如目标 1Hz 时）。
+    // 上限不小于一个步长：否则频率低于 1/maxCatchUpMs 时永远攒不够一步（例如目标 1Hz 时）。
     const catchUpLimitMs = Math.max(maxCatchUpMs, dtMs);
     let owedMs = accMs + elapsedMs;
     lastOwedMs = owedMs;
@@ -504,7 +420,7 @@ export function createSimClock(options: SimClockOptions): SimClock {
     if (running) scheduleNext();
   }
 
-  // ── 对外生命周期 ────────────────────────────────────────────────────────────────
+  // 对外生命周期
   function start(): void {
     if (running) return;
     ensureScheduler();

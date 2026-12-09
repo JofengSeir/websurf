@@ -30,13 +30,13 @@ pub(crate) fn load_bsp(data: &[u8]) -> Result<(std::sync::Arc<vbsp::Bsp>, usize)
 }
 
 /// 元数据 JSON（game / glb-lite 的字段集，见 `super::glb::BspMetadata`）。
-#[cfg(feature = "glb-lite")]
+#[cfg(all(feature = "glb-lite", not(feature = "debug-tools")))]
 pub(crate) fn metadata(bsp: &vbsp::Bsp, packed_files: usize) -> Result<String, JsValue> {
     super::glb::BspMetadata::from_bsp(bsp, packed_files).to_json()
 }
 
 /// 元数据 JSON（viewer / viewer-export 的字段集）；static_props 计数由构造期缓存传入。
-#[cfg(feature = "viewer-export")]
+#[cfg(all(feature = "viewer-export", not(feature = "debug-tools"), not(feature = "glb-lite")))]
 pub(crate) fn metadata(
     bsp: &vbsp::Bsp,
     packed_files: usize,

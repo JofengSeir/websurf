@@ -1,18 +1,4 @@
-/**
- * `env_sprite` / `env_sprite_clientside` 的加法 billboard 光晕。
- *
- * 语义来源（`test/project/source-sdk-2013-master/src/game/client/`）：
- * - `env_sprite` 的 `model` 指向 `sprites/*.spr|*.vmt`，`scale` 乘模型基准尺寸；
- * - `rendercolor`/`renderamt` 决定颜色与亮度；本图 151 条的 `rendermode` 只有 5 与 9
- *   （kRenderTransAdd 一系），统一按加法渲染。
- *
- * **近似**：PAK 里没有 `.spr`/`.vmt`/`.vtf`，模型基准尺寸（纹理边长，HU）与贴图形状
- * 都取近似（形状见 `textures.ts` 的径向光晕，尺寸见下表）。所以这里保证「位置、数量、
- * 颜色、大致大小」忠实，不保证逐像素还原——取证见
- * `.tmp/enhance-plugin/gaps/vscript-assets-wall-report.md` §3。
- *
- * 151 条全部写进一个 `BillboardQuadBatch`：整类实体 1 次 draw。
- */
+/** `env_sprite` / `env_sprite_clientside` 的加法 billboard 光晕。 */
 
 import * as THREE from 'three';
 
@@ -22,10 +8,7 @@ import { parseEntityColor } from './colors.js';
 import { spriteStartsVisible } from './entity-state.js';
 import { makeGlowTexture } from './textures.js';
 
-/**
- * `sprites/*` 的世界基准尺寸（HU）：近似值，按模型家族常见纹理边长给出。
- * 找不到的模型退回 `DEFAULT_SPRITE_BASE_SIZE`。
- */
+/** `sprites/*` 的世界基准尺寸（HU）：近似值，按模型家族常见纹理边长给出。找不到的模型退回 `DEFAULT_SPRITE_BASE_SIZE`。 */
 const MODEL_BASE_SIZE: Record<string, number> = {
   'sprites/glow01.spr': 64,
   'sprites/glow07.vmt': 128,

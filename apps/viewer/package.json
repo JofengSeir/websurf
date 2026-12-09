@@ -7,7 +7,7 @@
   "scripts": {
     "build:wasm": "cd crates/wasm && wasm-pack build --release --target web --out-dir ../../../../.tmp/wasm-out/viewer && node ../../../../src/scripts/copy-wasm-pkg.mjs viewer",
     "typecheck": "tsc --noEmit",
-    "build:worker": "esbuild src/worker/main.ts --bundle --outfile=web/worker.js --format=esm --target=es2022",
+    "build:worker": "node ../../src/scripts/build-worker.mjs main:worker",
     "prebuild:app": "npm run build:worker",
     "build:app": "node ../../src/scripts/build-app.mjs",
     "build:ts": "npm run typecheck && npm run build:app",
@@ -16,11 +16,6 @@
     "check:api": "node scripts/check-wasm-api.mjs",
     "predev": "node ../../src/scripts/dev-preflight.mjs viewer && node ../../src/scripts/sync-web-assets.mjs",
     "dev": "node ../../src/scripts/serve.mjs 8100 ."
-  },
-  "devDependencies": {
-    "esbuild": "^0.23.0",
-    "typescript": "~5.7.2",
-    "ws": "^8.18.0"
   },
   "engines": {
     "node": ">=18"

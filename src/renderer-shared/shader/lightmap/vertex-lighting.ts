@@ -2,32 +2,13 @@ import * as THREE from 'three';
 import { VERTEX_LIGHTING_ATTR } from './glsl-chunks.js';
 import { canUseComputePool, computePool } from '../../scene/compute-pool.js';
 
-/**
- * `_vbsp_vlight` 去接缝的**采样半径**（HU）。
- *
- * 2026-11-13 实测（s666 / `s1_ramp1_b`、`s1_window01_1`）：`baked` 光模式下曲面出现
- * 边界清晰的明暗条带；切 `texture` 模式、或把本属性整体替换为常量后条带完全消失
- * ⇒ 条带 100% 来自本属性（贴图/UV/几何/世界光贴图均已逐一排除）。
- * 数据侧同一位置不同法线的副本可差 2%，相邻条带可差 3 倍；Gouraud 把这些跳变画成硬边。
- *
- * ⚠️ 第一版按 24HU 的**格子取均值**，在 s3_ramp1b_2 等曲面上引入了「按格子分块」的新接缝
- * （每格一个常量 ⇒ 相邻格子之间硬跳变）。现在改成**距离加权的连续核**：权重 `1-d/R`
- * 在球面上连续衰减到 0，不存在格子边界；同一位置的副本会收敛到同一结果。
- */
+/** `_vbsp_vlight` 去接缝的采样半径（HU）。 */
 const VLIGHT_SMOOTH_RADIUS = 16;
 
 /** 连续核平滑的遍数：两遍足以把 3 倍跳变压到 <10%，再多次会明显改变整体明暗。 */
 const VLIGHT_SMOOTH_PASSES = 2;
 
-/**
- * 逐顶点预烘焙光照（`_VBSP_VLIGHT`）的**去分段接缝**：对每个顶点取 `R` 半径内顶点的
- * 距离加权平均（自身权重 1），跑 {@link VLIGHT_SMOOTH_PASSES} 遍。
- *
- * 为什么在渲染侧做：`.vhv` 是 VRAD 按 strip group 顶点烘焙的，同一位置的不同副本
- * （法线分裂）本来就可以有不同值；这里做**空间重采样**，把条带之间的 3 倍跳变压成
- * 平滑过渡，权重对称 ⇒ 整体亮度不变。
- * 返回值 = 变化超过 1/255 的顶点数（诊断用）。
- */
+/** 逐顶点预烘焙光照（`_VBSP_VLIGHT`）的去分段接缝：对每个顶点取 `R` 半径内顶点的距离加权平均（自身权重 1），跑 {@link VLIGHT_SMOOTH_PASSES} 遍。 */
 export function smoothVertexLighting(geom: THREE.BufferGeometry): number {
 	// A/B 开关：默认走快速实现；设 `globalThis.__vbspVLightFast = false` 回退到旧实现（数值语义完全一致）。
 	const g = globalThis as { __vbspVLightFast?: boolean };
@@ -46,7 +27,7 @@ function smoothVertexLightingLegacy(geom: THREE.BufferGeometry): number {
 	const r2 = r * r;
 
 	// 1) 位置焊接：法线分裂会让同一位置出现 2~4 份顶点，平滑只需按位置算一次，
-	//    写完再投影回所有副本——大 prop 的顶点数能直接砍掉一多半。
+	// 写完再投影回所有副本——大 prop 的顶点数能直接砍掉一多半。
 	const weld = new Map<string, number>();
 	const rep = new Int32Array(n);
 	const ux: number[] = [];
@@ -88,8 +69,8 @@ function smoothVertexLightingLegacy(geom: THREE.BufferGeometry): number {
 	}
 
 	// 3) 逐遍平滑：每顶点最多取 MAX_NEIGHBORS 个邻居（双缓冲 typed array）。
-	//    邻居上限是硬要求——boreas 的密集岩石网格里，几万个唯一位置可能两两都落在半径内，
-	//    不限量建邻接表会把主线程卡死（曾把载图跑成无限等待）。
+	// 邻居上限是硬要求——boreas 的密集岩石网格里，几万个唯一位置可能两两都落在半径内，
+	// 不限量建邻接表会把主线程卡死（曾把载图跑成无限等待）。
 	const MAX_NEIGHBORS = 128;
 	let src = new Float32Array(m * 3);
 	for (let u = 0; u < m; u++) {
@@ -162,14 +143,7 @@ function smoothVertexLightingLegacy(geom: THREE.BufferGeometry): number {
 	return changed;
 }
 
-/**
- * 快速实现：数值语义与 legacy **逐位一致**（同一焊接量化、同一邻居遍历顺序与 MAX_NEIGHBORS 上限、
- * 同一权重公式 `1 - sqrt(d2)/r`、同一两遍双缓冲与除法），只做了三件事：
- *  1) 焊接键从字符串 `"rx,ry,rz"` 换成数字哈希桶 + 精确三元组比较（省掉每顶点字符串拼接）；
- *  2) 邻居表（v 下标 + 权重）只构建一次、两遍复用（legacy 是每遍重扫 27 cell、重算 sqrt）；
- *  3) 邻居表用 growable typed array，避免大量 number[] 装箱。
- * 仍保留 legacy 的「单块 80ms 预算」语义（超预算就停在这一遍的结果上）。
- */
+/** 快速实现：数值语义与 legacy 逐位一致（同一焊接量化、同一邻居遍历顺序与 MAX_NEIGHBORS 上限、同一权重公式 `1 - sqrt(d2)/r`、同一两遍双缓冲与除法），只做了三件事： 1) 焊接键从字符 */
 function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const attr = geom.getAttribute(VERTEX_LIGHTING_ATTR) as THREE.BufferAttribute | undefined;
 	const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -372,10 +346,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	return changed;
 }
 
-/**
- * 批量并行平滑：当 ComputePool 可用且几何数 >= 2 时，把各几何的 `position` / `_vbsp_vlight`
- * 拷贝到 Worker 池并行跑 `smoothVertexLightingFast`，再写回属性。
- */
+/** 批量并行平滑：当 ComputePool 可用且几何数 >= 2 时，把各几何的 `position` / `_vbsp_vlight` 拷贝到 Worker 池并行跑 `smoothVertexLightingFast`，再写回属性。 */
 export async function smoothVertexLightingBatch(geoms: THREE.BufferGeometry[]): Promise<number> {
 	if (geoms.length === 0) return 0;
 	const g = globalThis as { __vbspVLightFast?: boolean };
@@ -447,4 +418,4 @@ export async function smoothVertexLightingBatch(geoms: THREE.BufferGeometry[]): 
 	perf.pass += performance.now() - t0;
 
 	return totalChanged;
-}
+}

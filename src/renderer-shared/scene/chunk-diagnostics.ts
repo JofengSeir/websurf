@@ -1,12 +1,4 @@
-/**
- * `RenderSession` 的**只读诊断**集合（T-P2-2c 从 render-session.ts 抽出）。
- *
- * 这些方法只读会话现场（相机 / 主根 / PVS / 可见性条目），不改任何渲染状态，供
- * `__vbspChunkAudit` 等调试口调用。抽出的动机是体积：原文件把 ~410 行诊断与
- * 帧主流程混在一起，改一次帧逻辑要翻过大段取证代码。
- *
- * 约束：只走 `host` 的四个只读字段——不回调会话方法、不写状态。
- */
+/** `RenderSession` 的只读诊断集合。 */
 import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 import type { VisibilityItem } from './visibility-controller.js';
@@ -74,14 +66,7 @@ export function auditChunks(host: ChunkDiagnosticsHost, limit = 40): {
   return { cull: host.visibility.cullDistance, total: items.length, drawn, noCluster, pvsActive, far: all.slice(0, limit), nearCulled: nearCulled.slice(0, limit) };
 }
 
-/**
- * 诊断：块级并集到底放进来多少「来自不可见 cluster」的三角形。
- *
- * 语义背景：一个合并块可以横跨多个房间（`clusterIds` 有多个），运行期只要**任一个**
- * cluster 在可见集里就整块画 ⇒ 别的房间的三角形跟着出来，这是「看得见才画」的粒度上限。
- * 这里逐三角形质心 → BSP leaf → cluster，统计每块里 PVS 判不可见的占比，
- * 给出「块级并集」实际泄漏量的直接证据（质心采样，不是精确面积）。
- */
+/** 诊断：块级并集到底放进来多少「来自不可见 cluster」的三角形。 */
 export function leakChunks(host: ChunkDiagnosticsHost, limit = 20): {
   pvsActive: boolean;
   sampled: number;
@@ -127,7 +112,7 @@ export function leakChunks(host: ChunkDiagnosticsHost, limit = 20): {
       a.fromBufferAttribute(pos, i0);
       b.fromBufferAttribute(pos, i1);
       c.fromBufferAttribute(pos, i2);
-      // 面法线：三角形重心**落在表面上**，直接查 leaf 会经常落进 brush 内部（cluster -1），
+      // 面法线：三角形重心落在表面上，直接查 leaf 会经常落进 brush 内部（cluster -1），
       // 那是判据噪声不是泄漏。按法线往外推几档再查，才是「这个面朝向的那间房」。
       a.add(b).add(c).multiplyScalar(1 / 3);
       const e1x = b.x - a.x, e1y = b.y - a.y, e1z = b.z - a.z;
@@ -163,10 +148,7 @@ export function leakChunks(host: ChunkDiagnosticsHost, limit = 20): {
   return out;
 }
 
-/**
- * 诊断：几何真值——从相机朝该块的最近顶点射一条线，看**第一个挡住它的是谁**。
- * `sameChunk: true` 就说明「这块肉眼可见却被剔了」＝PVS 判错（先用它区分 PVS 误剔与单纯背对相机）。
- */
+/** 诊断：几何真值——从相机朝该块的最近顶点射一条线，看第一个挡住它的是谁。 `sameChunk: true` 就说明「这块肉眼可见却被剔了」＝PVS 判错（先用它区分 PVS 误剔与单纯背对相机）。 */
 export function rayCheckChunk(host: ChunkDiagnosticsHost, idx: number): { name: string; chunkVisible: boolean; sameChunk: boolean; hitName: string; hitDist: number; targetDist: number } | null {
   const item = host.visibility.items[idx];
   if (!item || !host.root) return null;
@@ -204,11 +186,7 @@ export function rayCheckChunk(host: ChunkDiagnosticsHost, idx: number): { name: 
   };
 }
 
-/**
- * 诊断：视锥网格射线审计——「眼前这一片，第一眼看到的东西里有多少是被剔掉的块」。
- * 这是 PVS 误剔的**像素级真值**：`culledFirst` 就是「本该画却没了」的采样点，
- * 比看截图快，也不需要知道相机朝向。
- */
+/** 诊断：视锥网格射线审计——「眼前这一片，第一眼看到的东西里有多少是被剔掉的块」。这是 PVS 误剔的像素级真值：`culledFirst` 就是「本该画却没了」的采样点，比看截图快，也不需要知道相机朝向。 */
 export function auditFrustum(host: ChunkDiagnosticsHost, sx = 40, sy = 24): { rays: number; hits: number; culledFirst: number; samples: Array<{ name: string; d: number; clusters: number; pvsVisible: boolean | null }> } {
   const out = { rays: 0, hits: 0, culledFirst: 0, samples: [] as Array<{ name: string; d: number; clusters: number; pvsVisible: boolean | null }> };
   if (!host.root) return out;
@@ -246,10 +224,7 @@ export function auditFrustum(host: ChunkDiagnosticsHost, sx = 40, sy = 24): { ra
   return out;
 }
 
-/**
- * 诊断：PVS 判定链路的现场快照——相机在哪个 leaf/cluster、可见集多大、
- * 最近 N 个块的 cluster 集合里是否含相机 cluster（不含才是「看不见自己所在房间」的真因）。
- */
+/** 诊断：PVS 判定链路的现场快照——相机在哪个 leaf/cluster、可见集多大、最近 N 个块的 cluster 集合里是否含相机 cluster（不含才是「看不见自己所在房间」的真因）。 */
 export function pvsSnapshot(host: ChunkDiagnosticsHost, limit = 8): {
   camera: number[];
   clusterAtCamera: number;
@@ -326,12 +301,7 @@ export function pickChunkAt(host: ChunkDiagnosticsHost, ndcX = 0, ndcY = 0): { i
   };
 }
 
-/**
- * 诊断：某个块（按索引）的 cluster 采样明细——每个顶点落到哪个 cluster、多少落进固体、
- * 以及**离相机最近的顶点们**分别落在哪个 cluster。
- *
- * 用途：缺墙时判断「块里靠相机那部分的顶点根本没采到房间 cluster」还是「采到了但 PVS 不认」。
- */
+/** 诊断：某个块（按索引）的 cluster 采样明细——每个顶点落到哪个 cluster、多少落进固体、以及离相机最近的顶点们分别落在哪个 cluster。 */
 export function chunkClusterSample(host: ChunkDiagnosticsHost, idx: number, nearHU = 600): {
   name: string;
   tris: number;

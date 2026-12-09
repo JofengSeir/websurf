@@ -1,14 +1,4 @@
-/**
- * **自动生成，不要手改**：起源水面失真图 `dev/water_dudv` 的**动画帧条带**。
- *
- * 每帧 64x64、RG8（原 UV88 的 U/V 两字节，128 = 无偏移），共 15 帧
- * （源 VTF 共 29 帧，这里每 2 帧取一帧），按帧序拼成一条 64x960 的竖条带。
- * 渲染端把它当成**竖排图集**（每帧一个 `Texture` 克隆，用 offset/repeat 取第 i 行）做换帧 —
- * 这是 `water.cpp` 的 `NORMALMAP + BUMPFRAME` + VMT `Proxies → AnimatedTexture`(30fps) 的对应实现。
- *
- * 重新生成：
- *   python src/scripts/vtf-frames-to-ts.py test/fallback-src/materials/dev/water_dudv.vtf 64 2 src/renderer-shared/shader/water-dudv-data.ts
- */
+/** 自动生成，不要手改：起源水面失真图 `dev/water_dudv` 的动画帧条带。 */
 export const WATER_DUDV = {
   /** 单帧宽高（像素） */
   width: 64,

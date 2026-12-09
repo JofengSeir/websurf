@@ -1,57 +1,13 @@
-/**
- * 合并几何上的实体级可见性（renderer-shared 共享模块）。
- *
- * 补的缺口：地图里大量 `func_brush` / `func_wall_toggle`（以及开门行为体）在运行期被脚本
- * `Enable` / `Disable` / `Toggle`。TS 实体层已实现这套语义：`brushSetEnabled()` 改内部 `brushOn`
- * 并把 `setBrushEnabled(实体下标, on)` 交给观测宿主（`src/ts-shared/entity/attach.ts:73` →
- * `{kind:'brush', detail:'<下标>:<true|false>'}`）。但合并渲染链在几何合批后只留一张大 buffer，
- * 实体层的开关没有渲染侧消费方，所以「脚本把实体关了」在画面上仍然可见。
- *
- * 做法（只按区间操作合并 buffer，不改核心渲染语义：不动材质、不改分组、不动 draw call /
- * drawRange、不重算包围体——退化三角形仍在原包围体内，剔除结果不变）：
- *   - `build(sceneRoot)` 时遍历场景根，读每张合并几何的
- *     `geometry.userData['websurfMergeSourceTable']`（见 `src/renderer-shared/scene/scene-optimizer.ts`），
- *     按 `meshName === 'brush_<实体下标>'` 把区间归到实体，建「实体 → 区间槽」索引（每个实体可跨
- *     多张几何/多材质，全部区间一起切换）。
- *   - 索引几何且**没有** PVS 逐三角形状态：把区间内的 index 全写成同一个顶点（0）→ 三角形面积为零，
- *     不产生片元；恢复时把备份的 index 片段逐元素写回。
- *   - 索引几何但被 PVS 接管（`mesh.userData.clusterIndex.origIndex` 存在）：相机换房间时
- *     `src/renderer-shared/scene/cluster-filter.ts` 会按可见性**重排/裁剪 `geometry.index`**，来源表
- *     的区间偏移不再对应实体三角形，直接写 index 会打到别的三角形。此时改读 `origIndex`（原始顺序，
- *     与来源表同序）拿实体三角形自己的顶点，塌缩这些顶点的 position——PVS 从不写 position，口径稳定。
- *   - 非索引几何：没法「把三角形退化成一点」，只能把区间内每个顶点的 position 三坐标写成
- *     该区间首顶点坐标 → 三角形塌成一点；恢复时写回原坐标。同样不改几何结构。
- *
- * 边界（如实标注）：
- *   - 只处理**印在来源表里的 brush 区间**；没有来源表（或表形态校验失败）的几何不计入索引，
- *     之后的事件只计「未定位」，不做任何隐藏——不会误伤别的几何。
- *   - `table.indexed` 与实际 `geometry.index` 可能不一致（装载后 46/324 张），因此单位口径
- *     **以 geometry.index 是否存在为准**，并要求区间首尾相接覆盖整个 buffer 才接受该表
- *     （宁可跳过也不猜单位：表形态不一致时任何偏移都可能是错的）。
- *   - PVS 重排几何建索引时检查实体顶点是否与其它区间共享（合并是逐源拼接，正常不共享；一旦共享，
- *     塌缩会波及别的实体）——共享就整张几何跳过并记限制，不做「可能误伤别人」的写。
- *   - 本模块只负责渲染侧区间操作；事件 detail 解析、`entityIoJson.entities_text` 初态解析留在
- *     应用层（debug 增强插件），日志/状态行文案也留在应用层。
- *
- * 性能：由调用方按需实例化；`build()` 只遍历一次场景（O(区间数)），之后每个 brush 事件只写
- * 受影响的区间片段（`needsUpdate` 由渲染器在下一帧上传）。
- *
- * 本模块故意不 import three、也不 import 任何应用代码：场景根与几何都按结构类型自省，
- * 保证可被 debug 插件以及将来 game/viewer 共用，不把 three 类型带进调用方。
- */
+/** 合并几何上的实体级可见性（renderer-shared 共享模块）。 */
 
 /** 合并来源表挂在几何 userData 上的键（与 `scene-optimizer.ts` 的 `MERGE_SOURCE_TABLE_KEY` 一致，改动需同步）。 */
 const MERGE_SOURCE_TABLE_KEY = 'websurfMergeSourceTable';
 /** 动态实体组标记（与 dynamic-entities.ts 的 DYNAMIC_ENTITY_GROUP_KEY 同值，改动需同步）。 */
 const DYNAMIC_ENTITY_GROUP_KEY = 'vbspDynamicEntityGroup';
-/**
- * 来源表里「挂在实体上的区间」名字前缀：
- * - `brush_<实体下标>`：brush 实体（门/移动平台/可碎墙…），用于隐藏与位移；
- * - `prop_<实体下标>`：prop 实体（道具/矿车模型…），只用于位移（父 brush 运动时子 prop 跟随）。
- */
+/** 来源表里「挂在实体上的区间」名字前缀： */
 const ENTITY_MESH_PREFIXES = ['brush_', 'prop_'] as const;
 
-// ── 结构类型：本模块不 import three，只描述自省所需的最小形状 ─────────────────
+// 结构类型：本模块不 import three，只描述自省所需的最小形状
 interface NumericArray {
   readonly length: number;
   [index: number]: number;
@@ -105,11 +61,7 @@ interface GroupLike extends Object3DLike {
   readonly rotation?: EulerLike;
 }
 
-/**
- * PVS 逐三角形过滤挂在 mesh.userData 上的状态（见 `src/renderer-shared/scene/cluster-filter.ts`）。
- * `origIndex` 是**原始顺序**的索引缓冲副本（triangle t 的顶点 = origIndex[3t..3t+2]），
- * 与来源表区间口径一致；相机换房间时 `geometry.index`（outIndex）会被按可见三角形重排/裁剪。
- */
+/** PVS 逐三角形过滤挂在 mesh.userData 上的状态（见 `src/renderer-shared/scene/cluster-filter.ts`）。 */
 interface ClusterIndexLike {
   readonly origIndex?: NumericArray;
 }
@@ -129,14 +81,7 @@ interface SourceTableLike {
   readonly ranges?: unknown;
 }
 
-/**
- * 区间槽口径：
- * - `index`：几何没有 PVS 逐三角形过滤（`geometry.index` 与来源表同序）→ 区间内索引写 0；
- * - `position`：非索引几何 → 区间内顶点位置塌同一点；
- * - `vertex`：几何被 PVS 接管（相机换房间时 `cluster-filter` 按可见性重排 `geometry.index`，
- *   来源表的偏移不再对应实体三角形）→ 按 `clusterIndex.origIndex` 拿到实体三角形自己的顶点，
- *   塌缩这些顶点的 position（PVS 从不写 position，所以口径稳定）。
- */
+/** 区间槽口径： */
 type SlotKind = 'index' | 'position' | 'vertex';
 
 interface Slot {
@@ -178,7 +123,7 @@ interface EntityBinding {
   offset: [number, number, number];
 }
 
-/** `stats()` 的诊断口径（与应用层状态行/日志字段一一对应）。 */
+/** `stats` 的诊断口径（与应用层状态行/日志字段一一对应）。 */
 export interface BrushEntityVisibilityStats {
   /** 是否成功接收场景根并建立索引（false = 状态行显示「尚未载图」）。 */
   readonly sceneLoaded: boolean;
@@ -217,25 +162,22 @@ export interface BrushEntityVisibilityStats {
   readonly limitations: readonly string[];
 }
 
-/** `setEntityHidden()` 的结果：调用方据此保持原有日志文案与顺序。 */
+/** `setEntityHidden` 的结果：调用方据此保持原有日志文案与顺序。 */
 export type BrushEntityHideResult =
   | { readonly status: 'changed'; readonly rebuilt: boolean; readonly triangles: number; readonly slots: number }
   | { readonly status: 'unchanged'; readonly rebuilt: boolean }
   | { readonly status: 'unresolved'; readonly rebuilt: boolean };
 
-/** `setEntityOffset()` 的结果：位移与隐藏一样，定位不到时只计数、不误伤几何。 */
+/** `setEntityOffset` 的结果：位移与隐藏一样，定位不到时只计数、不误伤几何。 */
 export type BrushEntityOffsetResult =
   | { readonly status: 'changed'; readonly rebuilt: boolean; readonly triangles: number; readonly slots: number }
   | { readonly status: 'unchanged'; readonly rebuilt: boolean }
   | { readonly status: 'unresolved'; readonly rebuilt: boolean };
 
-/**
- * `setEntityRotation()` 的结果。旋转只对动态实体组生效（逐区间写顶点的旧路径没有枢轴，
- * 无法在不重建几何的前提下绕自身 origin 旋转）；找不到组时返回 `unresolved` 且不写任何缓冲。
- */
+/** `setEntityRotation` 的结果。旋转只对动态实体组生效（逐区间写顶点的旧路径没有枢轴，无法在不重建几何的前提下绕自身 origin 旋转）；找不到组时返回 `unresolved` 且不写任何缓冲。 */
 export type BrushEntityRotationResult = BrushEntityOffsetResult;
 
-// ── 纯函数 helper ───────────────────────────────────────────────────────────
+// 纯函数 helper
 
 /** 从区间名解析实体下标；非实体区间 / 名字不合法返回 null。 */
 function entityIndexFromRangeName(meshName: string): number | null {
@@ -258,10 +200,7 @@ function sourceTableOf(geometry: GeometryLike): SourceTableLike | null {
   return table;
 }
 
-/**
- * 表形态校验：整数、%3 对齐、首尾相接、覆盖整个 buffer。
- * 表按升序连续覆盖整张 buffer；不满足说明口径不一致（宁可跳过也不猜单位）。
- */
+/** 表形态校验：整数、%3 对齐、首尾相接、覆盖整个 buffer。表按升序连续覆盖整张 buffer；不满足说明口径不一致（宁可跳过也不猜单位）。 */
 function validateRanges(
   rawRanges: readonly unknown[],
   bufferLength: number,
@@ -314,13 +253,7 @@ function copyVertices(array: NumericArray, vertices: readonly number[]): number[
   return backup;
 }
 
-/**
- * 把一组顶点位置写成 `base + offset`（移动 brush 的逐帧位移）。
- *
- * 只写 position、不碰 index：几何是按来源合并的静态缓冲，没有「实体 → 节点变换」，
- * 实体的出生位置已经烘进顶点（BSP 几何 + origin 平移），所以位移只能在顶点上做。
- * 位移与隐藏互斥：隐藏时区间已被塌缩，调用方只在 `!binding.hidden` 时写。
- */
+/** 把一组顶点位置写成 `base + offset`（移动 brush 的逐帧位移）。 */
 function writeVertexPositions(
   array: NumericArray,
   vertices: readonly number[],
@@ -391,18 +324,13 @@ function isInsideDynamicGroup(object: Object3DLike): boolean {
   return false;
 }
 
-// ── 主体 ───────────────────────────────────────────────────────────────────
+// 主体
 
-/**
- * 「实体下标 → 合并几何区间槽」索引 + 隐藏/恢复操作。
- *
- * 生命周期：`build(sceneRoot)` → 若干次 `setEntityHidden()` / `applyInitialHidden()` →
- * 换图前 `restoreAll()` + 再次 `build()`；插件 dispose 时 `dispose()`。
- */
+/** 「实体下标 → 合并几何区间槽」索引 + 隐藏/恢复操作。 */
 export class BrushEntityVisibility {
   /** 本图「实体 → 区间」索引；换图/卸载时清空。 */
   private readonly bindings = new Map<number, EntityBinding>();
-  /** 动态实体组（T-P1-5b）：组级显隐/位移优先于逐区间写 buffer。 */
+  /** 动态实体组：组级显隐/位移优先于逐区间写 buffer。 */
   private readonly entityGroups = new Map<number, GroupLike>();
   /** 每组的出生位置（组位移 = 出生位置 + 绝对偏移；restoreAll 归位用）。 */
   private readonly groupBasePositions = new Map<number, [number, number, number]>();
@@ -433,13 +361,7 @@ export class BrushEntityVisibility {
   private unresolvedEvents = 0;
   private rebuilds = 0;
 
-  /**
-   * 用宿主注入的场景根重建索引：先恢复旧隐藏，再遍历场景登记所有来源表几何的 brush 区间。
-   *
-   * `sceneRoot` 在各端是 `EnhanceSceneContext.sceneRoot`（契约故意为 unknown）；这里只要求
-   * `traverse(callback)`，callback 收到的对象按 `{isMesh?, geometry?, userData?}` 自省。
-   * 宿主未注入（或形状不对）时只记一条限制、`sceneLoaded=false`，不抛错。
-   */
+  /** 用宿主注入的场景根重建索引：先恢复旧隐藏，再遍历场景登记所有来源表几何的 brush 区间。 */
   build(sceneRoot: unknown): void {
     // 同一场景重入（重复 build）时先把旧隐藏恢复，再重建索引。
     this.restoreAll();
@@ -465,13 +387,7 @@ export class BrushEntityVisibility {
     });
   }
 
-  /**
-   * 隐藏/恢复某实体的全部区间。`hidden` 与实体层 `setBrushEnabled` 的 on 相反
-   * （`enabled=false` 才隐藏，见 `src/ts-shared/entity/classes/brush.ts`）。
-   *
-   * 先更新「应隐藏」集合，再处理 PVS 运行期换 index 缓冲的重建，最后查索引并写区间。
-   * 定位不到实体时只计数（`unresolvedEvents`），不动任何 buffer。
-   */
+  /** 隐藏/恢复某实体的全部区间。 */
   setEntityHidden(entityIndex: number, hidden: boolean): BrushEntityHideResult {
     if (hidden) this.desiredHidden.add(entityIndex);
     else this.desiredHidden.delete(entityIndex);
@@ -499,11 +415,7 @@ export class BrushEntityVisibility {
     return { status: 'changed', rebuilt, triangles: binding.triangles, slots: binding.slots.length };
   }
 
-  /**
-   * 载图初态隐藏：实体层 spawn 时 `brushSetEnabled(..., applyHost=false)` 刻意不发事件，
-   * 调用方需从实体文本（`entityIoJson.entities_text`）解析出初态集合再交给这里。
-   * 返回本次实际隐藏的实体数（诊断用；可能小于入参，因为实体未必在本图来源表里）。
-   */
+  /** 载图初态隐藏：实体层 spawn 时 `brushSetEnabled(..., applyHost=false)` 刻意不发事件，调用方需从实体文本（`entityIoJson.entities_text`）解析出初态集合再交给这里。 */
   applyInitialHidden(entityIndices: Iterable<number>): number {
     let hidden = 0;
     for (const entityIndex of entityIndices) {
@@ -553,13 +465,7 @@ export class BrushEntityVisibility {
     }
   }
 
-  /**
-   * 设置移动 brush 的绝对位移（相对 BSP 出生位置，Y-up，单位 HU）。
-   *
-   * 只写 position 顶点；index / 结构不重建（隐藏中的实体只记目标位移，恢复时按它写回）。
-   * 与 `setEntityHidden` 共用 PVS 换缓冲检测：位移依赖的顶点集合来自登记时的缓冲，
-   * 缓冲被换掉后必须重建索引再写。
-   */
+  /** 设置移动 brush 的绝对位移（相对 BSP 出生位置，Y-up，单位 HU）。 */
   setEntityOffset(
     entityIndex: number,
     offset: [number, number, number],
@@ -602,14 +508,7 @@ export class BrushEntityVisibility {
     return { status: 'changed', rebuilt, triangles: binding.triangles, slots: binding.slots.length };
   }
 
-  /**
-   * 设置动态实体组的旋转（three Euler，弧度，Y-up；绕组枢轴旋转）。
-   *
-   * 只对 `collectDynamicEntityGroups()` 产出的组生效：组 `position` 就是实体 BSP origin，
-   * 组内几何已世界烘焙到「相对 origin」的局部坐标，因此写 `group.rotation` 就是**严格绕自身
-   * 枢轴**旋转，而不是绕世界原点公转。逐区间写顶点的旧路径没有枢轴，返回 `unresolved`。
-   * 与 `setEntityOffset()` 共用 PVS 换缓冲检测：缓冲被换掉后重建索引再重放旋转。
-   */
+  /** 设置动态实体组的旋转（three Euler，弧度，Y-up；绕组枢轴旋转）。 */
   setEntityRotation(
     entityIndex: number,
     angles: [number, number, number],
@@ -634,7 +533,7 @@ export class BrushEntityVisibility {
       this.writeGroupRotation(group, angles);
       return { status: 'changed', rebuilt, triangles: 0, slots: 0 };
     }
-    // 逐区间路径没有枢轴，强转会绕世界原点公转（T-N5 明确不做），只计数不写几何。
+    // 逐区间路径没有枢轴，强转会绕世界原点公转，只计数不写几何。
     this.unresolvedEvents += 1;
     return { status: 'unresolved', rebuilt };
   }
@@ -678,7 +577,7 @@ export class BrushEntityVisibility {
     this.desiredRotations.clear();
   }
 
-  // ── 内部实现 ─────────────────────────────────────────────────────────────
+  // 内部实现
 
   private reset(): void {
     this.bindings.clear();
@@ -725,17 +624,7 @@ export class BrushEntityVisibility {
     this.rebuilds += 1;
   }
 
-  /**
-   * 处理一张带来源表的合并几何：校验表并登记 brush 区间。
-   *
-   * 口径分三种：
-   * - 非索引几何：顶点位置落在来源表区间上（position 区间）；
-   * - 索引几何且**没有** PVS 逐三角形状态：`geometry.index` 与来源表同序，写区间 index；
-   * - 索引几何且被 PVS 接管（`mesh.userData.clusterIndex.origIndex`）：`geometry.index` 已被
-   *   按相机房间重排/裁剪，来源表偏移不再对应实体三角形 —— 改用 `origIndex` 取实体顶点，
-   *   塌缩这些顶点的 position（PVS 只写 index，position 口径稳定）。
-   *   注意 origIndex 是**原始顺序**，与来源表区间同序，所以三角形 t 仍是区间内第 t 个。
-   */
+  /** 处理一张带来源表的合并几何：校验表并登记 brush 区间。 */
   private indexGeometry(geometry: GeometryLike, mesh: MeshLike): void {
     const table = sourceTableOf(geometry);
     if (!table) return;
@@ -867,13 +756,7 @@ export class BrushEntityVisibility {
     this.tablesAccepted += 1;
   }
 
-  /**
-   * 隐藏/恢复单个实体的全部区间；写回备份或退化，并置 needsUpdate。
-   *
-   * 隐藏时：index 模式备份原 index 再写 0；position/vertex 模式靠顶点塌缩。
-   * 恢复时：index 模式先还原 index 备份，再把 position 按 `基准 + 当前位移` 写回
-   * （隐藏期间移动 brush 的位移事件只记数不写点，恢复时必须补写）。
-   */
+  /** 隐藏/恢复单个实体的全部区间；写回备份或退化，并置 needsUpdate。 */
   private setBindingHidden(binding: EntityBinding, hide: boolean): void {
     for (const slot of binding.slots) {
       if (hide) {

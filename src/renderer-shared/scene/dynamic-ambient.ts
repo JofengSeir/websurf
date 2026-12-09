@@ -1,17 +1,4 @@
-/**
- * 动态实体的实时 BSP leaf ambient cube 采样追踪器（节流 + 平滑插值，零热路径分配）。
- *
- * 背景：静态加载期 `collect_model_entities` 只按实体初始 `origin` 查一次 leaf ambient cube；
- * 一旦 `prop_dynamic*` 挂在 `func_movelinear` / `func_door` / `func_tracktrain` 上开出室内进入
- * 明亮室外，车体材质若继续沿用出生室内的暗 cube 就会「黑着开进阳光里」。
- *
- * 本模块：
- * 1. 载图后收集带 `__vbspAmbCubeUniform` 材质的动态实体组；
- * 2. 运行期仅在实体位移超过阈值或目标尚未收敛时，以低频（~6.7Hz）向 `PvsManager.getAmbientCubeAt`
- *    按实时包围盒中心（含 +24 HU 离地防埋兜底）查询当前所在 leaf 的 6 面环境光；
- * 3. 每帧用指数平滑把当前 `vbspAmbCube` 六个 `THREE.Vector3` 原地 lerp 向目标值（不换材质、零 GC），
- *    实体过门进出明暗区域平滑过渡不闪烁。
- */
+/** 动态实体的实时 BSP leaf ambient cube 采样追踪器（节流 + 平滑插值，零热路径分配）。 */
 import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 

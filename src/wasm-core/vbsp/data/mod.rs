@@ -284,7 +284,7 @@ pub struct TextureInfo {
     pub texture_data_index: i32,
 }
 
-static_assertions::const_assert_eq!(size_of::<TextureInfo>(), 72);
+const _: () = assert!(size_of::<TextureInfo>() == 72);
 
 /// `TEXTURE_DATA` 记录：纹理尺寸与名字入口。
 ///
@@ -337,7 +337,7 @@ pub struct Node {
     pub padding: i16,
 }
 
-static_assertions::const_assert_eq!(size_of::<Node>(), 32);
+const _: () = assert!(size_of::<Node>() == 32);
 
 /// BSP 树叶（编译期断言固定 **32** 字节）。字段累加只有 30 字节，靠末字段的
 /// `align_after = align_of::<Leaf>()` 补出剩余 2 字节 —— 去掉它会让 `reader.rs` 的
@@ -367,7 +367,7 @@ pub struct Leaf {
     pub leaf_watter_data_id: i16,
 }
 
-static_assertions::const_assert_eq!(size_of::<Leaf>(), 32);
+const _: () = assert!(size_of::<Leaf>() == 32);
 
 #[test]
 fn test_leaf_bytes() {
@@ -397,7 +397,7 @@ pub struct Model {
     pub face_count: i32,
 }
 
-static_assertions::const_assert_eq!(size_of::<Model>(), 48);
+const _: () = assert!(size_of::<Model>() == 48);
 
 /// `BRUSHES` 记录：一个凸体。
 ///
@@ -588,7 +588,7 @@ impl Face {
     }
 }
 
-static_assertions::const_assert_eq!(size_of::<Face>(), 56);
+const _: () = assert!(size_of::<Face>() == 56);
 
 /// VIS lump 的解析结果：簇数、两张偏移表，以及**整段** lump 字节。
 ///
@@ -1390,7 +1390,7 @@ fn test_displacement_bytes() {
     test_read_bytes::<DisplacementInfo>();
 }
 
-static_assertions::const_assert_eq!(size_of::<DisplacementInfo>(), 176);
+const _: () = assert!(size_of::<DisplacementInfo>() == 176);
 
 /// 位移一条边上的两个子邻居槽位，每槽都可为空（哨兵见 `read_option_sub_neighbour`）。
 ///
@@ -1448,7 +1448,7 @@ fn read_option_sub_neighbour<R: Read + Seek>(
     }
 }
 
-static_assertions::const_assert_eq!(size_of::<DisplacementNeighbour>(), 12);
+const _: () = assert!(size_of::<DisplacementNeighbour>() == 12);
 
 #[test]
 fn test_neighbour_bytes() {
@@ -1476,8 +1476,8 @@ fn test_sub_neighbour_bytes() {
     test_read_bytes::<DisplacementSubNeighbour>();
 }
 
-static_assertions::const_assert_eq!(size_of::<DisplacementSubNeighbour>(), 6);
-static_assertions::const_assert_eq!(align_of::<DisplacementSubNeighbour>(), 2);
+const _: () = assert!(size_of::<DisplacementSubNeighbour>() == 6);
+const _: () = assert!(align_of::<DisplacementSubNeighbour>() == 2);
 
 /// 子邻居的跨度类型，判别值 0..=2（`CornerToCorner` / `CornerToMidPoint` / `MidPointToCorner`），
 /// 由 `#[repr(u8)]` 固定。
@@ -1562,7 +1562,7 @@ impl DisplacementCornerNeighbour {
     }
 }
 
-static_assertions::const_assert_eq!(size_of::<DisplacementCornerNeighbour>(), 10);
+const _: () = assert!(size_of::<DisplacementCornerNeighbour>() == 10);
 
 #[test]
 fn test_corner_neighbour_bytes() {

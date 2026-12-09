@@ -1,13 +1,4 @@
-/**
- * 自定义传送点的数据层（侧边栏面板用）：按地图名分组保存玩家当前位置或手输坐标，
- * 之后一键传送回去。
- *
- * 持久化：localStorage，键为 `STORAGE_PREFIX + 地图名`；每个函数各自 try/catch，**不抛异常**：
- * 读失败降级为空列表，写失败打 `console.error` 并返回 `false`（调用方据此提示，不再静默）。
- *
- * 消费点：`apps/debug/src/app.ts`（列表渲染、新增、删除、清空与「传送到该点」按钮）。
- * 其中 `saveCustomTeleports` 只被本文件的 `addCustomTeleport` 与 `removeCustomTeleport` 调用。
- */
+/** 自定义传送点的数据层（侧边栏面板用）：按地图名分组保存玩家当前位置或手输坐标，之后一键传送回去。 */
 
 /** 单个自定义传送点。 */
 export interface CustomTeleport {
@@ -19,7 +10,7 @@ export interface CustomTeleport {
 	pos: [number, number, number];
 	/** 目标 yaw（度）；null = 传送时保持当前朝向。 */
 	yaw: number | null;
-	/** 创建时间戳（`Date.now()`，毫秒）。 */
+	/** 创建时间戳（`Date.now`，毫秒）。 */
 	createdAt: number;
 }
 
@@ -29,16 +20,12 @@ const STORAGE_PREFIX = 'vbsp:customTeleports:';
 /** 单张地图的保存上限（条）；`addCustomTeleport` 超出时丢最旧的条目。 */
 const MAX_PER_MAP = 50;
 
-/** 生成 id：`Date.now()` 的 36 进制 + 6 位随机 36 进制字符。 */
+/** 生成 id：`Date.now` 的 36 进制 + 6 位随机 36 进制字符。 */
 function makeId(): string {
 	return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
-/**
- * 读取某地图的传送点列表。
- * 键不存在、JSON 解析失败或顶层不是数组时返回空数组；条目逐条过滤，只保留 `id` 为字符串且
- * `pos` 为长度 3 数组的对象（其余字段不校验）。
- */
+/** 读取某地图的传送点列表。键不存在、JSON 解析失败或顶层不是数组时返回空数组；条目逐条过滤，只保留 `id` 为字符串且 `pos` 为长度 3 数组的对象（其余字段不校验）。 */
 export function loadCustomTeleports(mapName: string): CustomTeleport[] {
 	try {
 		const raw = localStorage.getItem(STORAGE_PREFIX + mapName);

@@ -1,19 +1,4 @@
-/**
- * `CBaseFilter` 家族。对照 Source SDK 2013 `game/server/filters.cpp`：
- * - `:19-72`（CBaseFilter DATADESC / PassesFilter / InputTestActivator）
- * - `:90-230`（CFilterMultiple：Filter01..05、AND/OR、Activate 时压成连续数组）
- * - `:240-270`（CFilterName，`!player` 特例）
- * - `:276-300`（CFilterClass）、`:305-325`（FilterTeam）
- * - `:330-355`（CFilterMassGreater）、`:360-390`（FilterDamageType）
- * - `:396-630`（CFilterEnemy，AI 相关，宿主侧降级）
- *
- * 硬语义：
- * - `PassesFilter = Negated ? !PassesFilterImpl(...) : PassesFilterImpl(...)`，取反只在**最外层**；
- *   所以 `filter_multi` 组合子 filter 时必须调 `passesFilter(child, ...)` 而不是直接调 impl。
- * - `NameMatches(query)` 的通配符在 **query**（即地图写的 `filtername`）里，不是在被检实体名里；
- *   `NamesMatch` 只支持末尾 `*`（见 entity-list.ts）。
- * - `filter_multi` 的 AND 在空列表下返回 true，OR 在空列表下返回 false。
- */
+/** `CBaseFilter` 家族。对照 Source SDK 2013 `game/server/filters.cpp`： */
 import type { Entity, EntityClass } from '../base-entity.js';
 import { FIELD_INPUT } from '../variant.js';
 import { findAllByName, input, passesFilter, setFilterImpl } from './common.js';
@@ -101,11 +86,7 @@ const MAX_FILTERS = 5;
 const FILTER_AND = 0;
 const FILTER_OR = 1;
 
-/**
- * `CFilterMultiple`（filters.cpp:90-230）。
- * Activate 时把 Filter01..05 解析成**连续**句柄数组（非 filter 实体被跳过）；
- * 每个子 filter 走完整的 `PassesFilter`（含它自己的 Negated）。
- */
+/** `CFilterMultiple`（filters.cpp:90-230）。 */
 export const FilterMultipleClass: EntityClass = {
   name: 'filter_multi',
   base: 'filter_base',
@@ -123,7 +104,7 @@ export const FilterMultipleClass: EntityClass = {
       const key = `filter${String(i).padStart(2, '0')}`;
       const name = e.getString(key, '') || e.getRaw(key) || '';
       if (!name) continue;
-      // SDK 用 FindEntityByName(NULL, ...) 只取**第一个**同名 filter。
+      // SDK 用 FindEntityByName(NULL, ...) 只取第一个同名 filter。
       const found = findAllByName(name).find(isFilter) ?? null;
       if (found) list.push(found);
     }
@@ -142,10 +123,7 @@ export const FilterMultipleClass: EntityClass = {
   }),
 };
 
-/**
- * `CFilterEnemy`（filters.cpp:396-630）依赖 AI squad / NPC 关系图，浏览器宿主没有 AI。
- * 这里保留 `filtername` 名字匹配的降级语义并显式标注，不假装实现了 squad 逻辑。
- */
+/** `CFilterEnemy`（filters.cpp:396-630）依赖 AI squad / NPC 关系图，浏览器宿主没有 AI。 */
 export const FilterEnemyClass: EntityClass = {
   name: 'filter_enemy',
   base: 'filter_base',

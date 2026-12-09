@@ -1,19 +1,4 @@
-/**
- * Source `momentary_rot_button`（可旋转按钮 / 符文环）的旋转动画。
- *
- * 为什么需要：boreas 的符文盘是 5 个 `momentary_rot_button` brush 实体（内盘 `*1`
- * `distance -3600`/`speed 15`，外环 `*3` 带 3 根辐条 `*2/*4/*5`，`distance 3600`/`speed 25`），
- * 地图的 `logic_auto` 在 `OnMapSpawn` 给它们发 `SetPosition 1` ⇒ 开图就按 `speed`
- * 转到 `distance`（3600° = 10 圈，约 4 分钟）。导出侧（`convert.rs` 的 `bsp_models`）
- * 把旋转参数写进 GLB 节点 extras `vbsp_rot_button`，这里把它变成 three 的 pivot Group。
- *
- * 两个必须做对的点：
- * 1. 旋转中心是**实体 origin**，不是模型包围盒中心；子实体（`parentname`）要绕父的
- *    pivot 公转（`*2/*4/*5` 因此才形成「三根辐条跟着外环转」）。
- * 2. 合并块（`scene-optimizer.ts`）会把顶点烘焙到世界空间、丢掉模型身份，所以这些
- *    mesh 必须在合并前打上 `userData.vbspRot`，合并时按 `MergeOptions.exclude` 留下、
- *    再由本模块重新挂到 pivot 上。
- */
+/** Source `momentary_rot_button`（可旋转按钮 / 符文环）的旋转动画。 */
 
 import * as THREE from 'three';
 
@@ -44,13 +29,7 @@ export interface RotButtonPivot {
   angle: number;
 }
 
-/**
- * 把 `vbsp_rot_button` 元数据从节点贴到它下面所有 mesh 的 `userData.vbspRot`。
- *
- * 必须在合并（`mergeIntoNewRoot` / `optimizeScene`）**之前**调用：合并后模型身份就没了。
- *
- * @returns 打标的 mesh 数。
- */
+/** 把 `vbsp_rot_button` 元数据从节点贴到它下面所有 mesh 的 `userData.vbspRot`。 */
 export function markRotButtons(root: THREE.Object3D): number {
   let marked = 0;
   root.traverse((obj) => {
@@ -67,15 +46,7 @@ export function markRotButtons(root: THREE.Object3D): number {
   return marked;
 }
 
-/**
- * 把打过标的 mesh 从合并块里摘出来，按实体分组挂到各自的 pivot 上。
- *
- * 前提：这些 mesh 的几何已经被烘焙到世界空间、自身变换是单位阵（合并器的保留口径）。
- * 给出 `parentname` 的实体挂到父 pivot 下，局部位置 = 自身 origin − 父 origin，
- * 这样父 pivot 转动时子实体绕父公转，与 Source 的 `SetParent` 一致。
- *
- * @returns pivot 列表；没有旋钮实体时返回空数组。
- */
+/** 把打过标的 mesh 从合并块里摘出来，按实体分组挂到各自的 pivot 上。 */
 export function setupRotButtons(root: THREE.Object3D): RotButtonPivot[] {
   const byId = new Map<number, { meta: RotButtonMeta; meshes: THREE.Mesh[] }>();
   root.traverse((obj) => {
@@ -148,15 +119,7 @@ export function setupRotButtons(root: THREE.Object3D): RotButtonPivot[] {
   return result;
 }
 
-/**
- * 每帧推进旋钮角度。
- *
- * 口径（pcf-scout 取证 `.tmp/pcf/ROT_LASER_SEMANTICS.md`）：`distance` 是**度**、`speed` 是度/秒，
- * `SetPosition 1` 让旋钮从 0 走到 `distance`；本图 `distance` 恒为 ±3600°（整 10 圈），到点后
- * `OnFullyClosed` 立刻 `SetPositionImmediately 0` + `SetPosition 1` ⇒ **无缝无限循环**。
- * 落到渲染上就是匀速自转（speed 15 ⇒ 24s/圈，25 ⇒ 14.4s/圈，负 distance 反向），
- * 所以这里直接按角速度累加并对 2π 取模，不做「到点停住」。
- */
+/** 每帧推进旋钮角度。 */
 export function updateRotButtons(buttons: readonly RotButtonPivot[], dt: number): void {
   if (!(dt > 0)) return;
   for (const entry of buttons) {

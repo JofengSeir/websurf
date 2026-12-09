@@ -1,13 +1,4 @@
-/**
- * `EntityHost` 的通用观测适配器。
- *
- * Source 的 server DLL 直接改世界（UTIL_Remove / Teleport / ScreenFade / engine->ServerCommand）；
- * 浏览器宿主把「世界长什么样」拆给渲染层 / 物理层 / UI 层，所以这里只做**能力注入**：
- * 每个副作用都原样转给 sink，由宿主决定是真正施加、还是只记一条诊断。
- *
- * 这样实体层不需要认识任何一端的类，也不会因为「某一端没有玩家」「某一端不能改物理」
- * 就在 I/O 链里写 if —— 这正是 SDK 里 server/client 分工的等价物。
- */
+/** `EntityHost` 的通用观测适配器。 */
 import type {
   Color32, EntityHost, EntityRef, PlayerState, Vec3,
 } from './types.js';
@@ -46,11 +37,7 @@ export interface EntityEffectSink {
   log?(message: string): void;
 }
 
-/**
- * 用「玩家状态读取函数 + 副作用 sink」造一个 `EntityHost`。
- * sink 缺哪个能力，对应输入就走 SDK 的「server-only 端无表现」降级路径，
- * 但 I/O 分派、输出、事件队列仍然完整执行。
- */
+/** 用「玩家状态读取函数 + 副作用 sink」造一个 `EntityHost`。 sink 缺哪个能力，对应输入就走 SDK 的「server-only 端无表现」降级路径，但 I/O 分派、输出、事件队列仍然完整执行。 */
 export function createObservingHost(
   getPlayerState: () => PlayerState,
   sink: EntityEffectSink = {},
@@ -81,7 +68,7 @@ export function createObservingHost(
   };
 }
 
-/** 把 `PhysWorld.state()` 之类的「x/y/z + yaw/pitch + vel + onGround」形状映射成 PlayerState。 */
+/** 把 `PhysWorld.state` 之类的「x/y/z + yaw/pitch + vel + onGround」形状映射成 PlayerState。 */
 export interface RawPlayerState {
   posX: number; posY: number; posZ: number;
   yaw?: number; pitch?: number;

@@ -1,12 +1,4 @@
-/**
- * 共享地图加载进度覆盖层控制器（三端共用动画与阶段映射，外观各自走 CSS）。
- *
- * 约定 DOM 钩子：
- * - `overlay`：加/去 `.show` 与 `.error`；
- * - `fill`：写入行内 CSS 变量 `--load-pct`（`0%..100%`）；
- * - `pct` / `stage` / `sub`：写入文本；
- * - `dismissBtn`（可选）：错误态关闭按钮，点击调用 `hide()`。
- */
+/** 共享地图加载进度覆盖层控制器（三端共用动画与阶段映射，外观各自走 CSS）。 */
 
 export const DEFAULT_LOAD_STAGE_PCT: Readonly<Record<string, number>> = {
   正在加载地图: 0,

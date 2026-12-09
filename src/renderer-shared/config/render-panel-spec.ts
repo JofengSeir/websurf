@@ -1,19 +1,4 @@
-/**
- * 三端渲染面板的**唯一控件规格表**（T-686）。
- *
- * 为什么有这一层：三端要接的面板项高度重叠（debug 全功能 / viewer 画面相关全接 / game 精简），
- * 若各自手写一份 HTML + 绑定点，就会出现「同项不同量程、同项不同默认、改一处漏两处」。
- * 本表只描述**控件是什么**（分组 / 类型 / 量程 / 落到哪个档位或哪个 globalThis 键 / 生效方式 /
- * 哪些端要显示），渲染与绑定由各端自己的 DOM 风格完成（见 `render-panel-ui.ts` 的通用构建器）。
- *
- * 生效方式（`apply`）是**读实现得出**的硬事实，不是设计愿望：
- *   - `live`    ：改完即时可见（走 uniform 或共享 setter）；
- *   - `reload`  ：在材质编译/着色器注入期读一次（如 `__vbspDebugAlbedoOnly`、`textureQuality`）；
- *   - `rebuild` ：在地图加载期烘焙进几何/属性（如 `propCubeGain`、`bumpStrength`）。
- *
- * 落档规则：有 `pref` 的项写进**本端**的渲染档（键 `vbsp:renderPrefs:<端>`，T-685 起按端隔离）；
- * 只有 `global` 的项（「排查开关」组）**不落档**、刷新即复位——它们是出帧/排查用的一次性开关。
- */
+/** 三端渲染面板的唯一控件规格表。 */
 import type { LightmapStage } from '../shader/lightmap-shader.js';
 
 /** 三端标识（与 `render-prefs.ts` 的作用域一致）。 */
@@ -65,7 +50,7 @@ const D: readonly RenderPanelApp[] = ['debug'];
 const SWITCH_NOTE = '已随 debug 本端档保存（刷新后仍是这个值）；材质编译时读取 ⇒ 改完需重新加载地图';
 
 export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
-  // ── 光照 ────────────────────────────────────────────────────────────────
+  // 光照
   {
     id: 'mode',
     label: '光照模式',
@@ -151,7 +136,7 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     apps: ['debug', 'viewer'],
     note: '需重新加载地图',
   },
-  // ── 材质与法线 ──────────────────────────────────────────────────────────
+  // 材质与法线
   {
     id: 'textureQuality',
     label: '画质档',
@@ -195,7 +180,7 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     apps: ALL,
     note: '需重新加载地图',
   },
-  // ── 剔除与相机 ──────────────────────────────────────────────────────────
+  // 剔除与相机
   {
     id: 'cullDistance',
     label: '渲染距离',
@@ -262,7 +247,7 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     // debug 与 game 各自有「探测距离 + 收缩系数」两项（setNearParams 体系）；只有 viewer 没有近裁面控件
     apps: ['viewer'],
   },
-  // ── 雾 ──────────────────────────────────────────────────────────────────
+  // 雾
   {
     id: 'fogMaxDensity',
     label: '雾最大密度',
@@ -289,7 +274,7 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     apply: 'live',
     apps: ALL,
   },
-  // ── 低延迟与呈递（三端全局默认：desync=1, aa=0, sync=finish, present=auto）──
+  // 低延迟与呈递（三端全局默认：desync=1, aa=0, sync=finish, present=auto）
   {
     id: 'presentDesync',
     label: '低延迟直出 (desync)',
@@ -346,7 +331,7 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     apply: 'live',
     apps: ALL,
   },
-  // ── 排查开关（只有 debug；不落档）────────────────────────────────────────
+  // 排查开关（只有 debug；不落档）
   {
     id: 'swLightmapStage',
     label: '光照阶段对照',

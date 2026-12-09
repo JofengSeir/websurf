@@ -433,7 +433,7 @@ fn test_static_prop_lump_bytes() {
 
 // 编译期不变量：V10 与归一结构 `StaticPropLump` 的 `size_of` 必须相等。两者字段一一对应，
 // 若某次字段改动只落在一侧，这里会直接编译失败。
-static_assertions::const_assert_eq!(size_of::<StaticPropLumpV10>(), size_of::<StaticPropLump>());
+const _: () = assert!(size_of::<StaticPropLumpV10>() == size_of::<StaticPropLump>());
 
 /// V4 → 归一结构：`forced_fade_scale` 按 SDK 的 `operator=(StaticPropLumpV4_t)` 取 **1.0**，
 /// DX 级别与 lightmap 分辨率取 0（V4 无这些字段）。

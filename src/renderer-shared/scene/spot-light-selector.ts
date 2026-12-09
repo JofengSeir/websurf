@@ -1,9 +1,4 @@
-/**
- * spot / dlight 的 Top-N 筛选器（T-P2-2c 从 render-session.ts 的 `updateSpotLights` 拆出；行为逐字节不变）。
- *
- * 每帧送进 lightmap 注入的 spot 上限 8、dlight 上限 2，与 `lightmap-shader.ts` 的
- * `SPOT_MAX` / `DLIGHT_MAX` 对齐（那边是模块私有常量，改动必须同步这两处）。
- */
+/** spot / dlight 的 Top-N 筛选器（从 render-session.ts 的 `updateSpotLights` 拆出；行为逐字节不变）。 */
 import * as THREE from 'three';
 import {
   setDLights,
@@ -15,15 +10,7 @@ import {
 const SPOT_TOP_N = 8;
 const DLIGHT_TOP_N = 2;
 
-/**
- * 零分配 scratch。旧实现每帧
- * `map → sort → slice → map`（spot 57 盏 + dlight）会分配约 130 个临时对象、
- * 6 个临时数组并重算 16 次 `Math.cos`；120–240fps 下就是持续的 GC 压力。
- * 现在只做单趟 O(N) 选前 8 / 前 2，结果写进固定槽位对象。
- *
- * 安全性：`setSpotLights` / `setDLights`（shader/lightmap-shader.ts）内部立刻把数值拷进
- * uniform，不持有入参数组或元素引用，所以复用这些对象是安全的。
- */
+/** 零分配 scratch。 */
 export class SpotLightSelector {
   private readonly spotTopIdx = new Int32Array(SPOT_TOP_N);
   private readonly spotTopDist = new Float64Array(SPOT_TOP_N);
@@ -37,10 +24,7 @@ export class SpotLightSelector {
     cosInner: 0,
   }));
   private readonly spotOutList: SpotLightInput[] = [];
-  /**
-   * spot 圆锥角的 `Math.cos` 缓存：`spots` 数组只在载图时由 `spot-beams.ts` 重建，
-   * 锥角不逐帧变化，所以按「数组身份 + 长度」失效即可（旧实现每帧算 16 次）。
-   */
+  /** spot 圆锥角的 `Math.cos` 缓存：`spots` 数组只在载图时由 `spot-beams.ts` 重建，锥角不逐帧变化，所以按「数组身份 + 长度」失效即可（旧实现每帧算 16 次）。 */
   private spotCosRef: unknown = null;
   private spotCosCount = -1;
   private spotCosOuter = new Float64Array(0);
@@ -54,10 +38,7 @@ export class SpotLightSelector {
   }));
   private readonly dlightOutList: DLightInput[] = [];
 
-  /**
-   * 每帧调用：选最近 8 盏 spot / 2 个 dlight 并写入 lightmap uniform。
-   * `beams` 是本图的 `point_spotlight` 组（null = 本图没有 spot）。
-   */
+  /** 每帧调用：选最近 8 盏 spot / 2 个 dlight 并写入 lightmap uniform。 `beams` 是本图的 `point_spotlight` 组（null = 本图没有 spot）。 */
   update(beams: THREE.Object3D | null, camera: THREE.PerspectiveCamera): void {
     const spots = beams?.userData.spots as
       | {
@@ -71,7 +52,7 @@ export class SpotLightSelector {
         }[]
       | undefined;
     if (!spots || spots.length === 0) {
-      // 与旧实现一致：无 spot 时**提前返回**，dlight uniform 保持上一帧的值。
+      // 与旧实现一致：无 spot 时提前返回，dlight uniform 保持上一帧的值。
       this.spotOutList.length = 0;
       setSpotLights(this.spotOutList);
       return;

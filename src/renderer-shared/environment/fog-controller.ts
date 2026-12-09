@@ -1,14 +1,4 @@
-/**
- * `env_fog_controller` → 线性雾参数。
- *
- * 从 `parse_entities()` 的 JSON 里取地图雾控制器，归一成 `{ color, start, end }`
- * （`color` 为 0xRRGGBB，`start`/`end` 为 HU 距离）；没有控制器、`fogenable` 为 0、
- * 或 `end <= start` 时返回 null（表示不用地图雾）。
- *
- * `fogcolor` 写作 "R G B"（0–255）。`maxDensity` 取 `fogmaxdensity`（SDK `CFogController` 的同名键，
- * 默认 1.0，见 `test/project/source-sdk-2013-master/src/game/server/fogcontroller.cpp:61/103`）：它是雾因子的**上限**，
- * `<1` 时远处不再饱和成纯雾色。`fogblend`/`fogcolor2` 仍未建模（夹具图均 `fogblend = 0`）。
- */
+/** `env_fog_controller` → 线性雾参数。 */
 
 /** 线性雾参数（`color` 为 0xRRGGBB，端点单位 HU）。 */
 export interface FogParams {
@@ -19,10 +9,10 @@ export interface FogParams {
 	maxDensity: number;
 }
 
-/** 实体列表项（`parse_entities()` 的最小结构面）。 */
+/** 实体列表项（`parse_entities` 的最小结构面）。 */
 type EntityLike = { classname?: string; props?: Record<string, string> };
 
-/** 实体 JSON（`parse_entities()` 的输出：数组或 `{ entities }`）→ 雾参数；无则 null。 */
+/** 实体 JSON（`parse_entities` 的输出：数组或 `{ entities }`）→ 雾参数；无则 null。 */
 export function fogParamsFromEntities(entitiesJson: string): FogParams | null {
 	let list: EntityLike[] = [];
 	try {

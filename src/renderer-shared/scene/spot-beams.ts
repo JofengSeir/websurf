@@ -1,14 +1,4 @@
-/**
- * `KHR_lights_punctual` 里 spot 光源的**可见光柱 + 灯头光晕 + 运行期父级跟随**。
- *
- * 起源的 `point_spotlight` 在运行时画一束可见光柱：不是硬边 3D 锥壳，而是一条**朝向相机的
- * ribbon 四边形**（`CBeam`），带热灯丝核心与柔和体积光锥外晕、掠射消隐与距离淡出，加法混合。
- * 通用特性：
- * - 从 `KHR_lights_punctual` 读取真实 `rendercolor`、`vbspEntityIndex`、`vbspParentName`、`vbspSpawnFlags`；
- * - 从紧致底座 `halfStart` 随距离张开为广角柔边光锥 `halfEnd`，不再出现灯头大矩形块；
- * - 若带 `parentname`（例如挂在 `func_movelinear` / `func_rotating` / `func_door` 上的车载/机械射灯），
- *   通过 `SpotBeamRig` 实时跟随祖先实体的平移与旋转，同时驱动光束几何、`SpotLightSelector` 与 `dlight` 光斑。
- */
+/** `KHR_lights_punctual` 里 spot 光源的可见光柱 + 灯头光晕 + 运行期父级跟随。 */
 import * as THREE from 'three';
 import type { EntityBlockRecords } from './particles.js';
 
@@ -39,13 +29,7 @@ const BEAM_PEAK = 0.46;
 /** 起源 `FBEAM_SHADEOUT` 的近似：贴脸 30 HU 内淡出。 */
 const SHADEOUT_DISTANCE = 30;
 
-/**
- * 从 GLB 的 `KHR_lights_punctual` 扩展里取出 spot 光源数据。
- *
- * glTF 的 spot 朝向由**节点旋转**决定，但本工程的导出把方向写进了光源自定义字段
- * `direction`（见 `model_integrator` 的 `parse_light_direction`），这里优先用它。
- * `direction` 已经按起源 `angles` 语义换算过，这里不再翻转。
- */
+/** 从 GLB 的 `KHR_lights_punctual` 扩展里取出 spot 光源数据。 */
 export function collectPunctualSpots(json: unknown): PunctualSpot[] {
 	const root = json as {
 		extensions?: { KHR_lights_punctual?: { lights?: unknown[] } };
@@ -106,12 +90,7 @@ export function collectPunctualSpots(json: unknown): PunctualSpot[] {
 	return out;
 }
 
-/**
- * 光柱顶点：把一条「沿本地 +Y 的窄带」在视图空间里朝相机展开（经典的 beam billboard）。
- *
- * 不依赖 CPU 每帧改 quaternion（那样单帧截屏会晚一帧、朝向不对）；`position.x = ±0.5`
- * 只表示左右，真实半宽由 `aHalf` 给出。
- */
+/** 光柱顶点：把一条「沿本地 +Y 的窄带」在视图空间里朝相机展开（经典的 beam billboard）。 */
 const BEAM_VERT = `
 attribute float aHalf;
 varying vec2 vBeamUv;
@@ -133,9 +112,7 @@ void main() {
 }
 `;
 
-/**
- * 体积射灯光锥片元：柔和大气散射 + 仅在灯口极短距离保留微弱白芯 + 掠角/贴脸淡出。
- */
+/** 体积射灯光锥片元：柔和大气散射 + 仅在灯口极短距离保留微弱白芯 + 掠角/贴脸淡出。 */
 const BEAM_FRAG = `
 uniform vec3 uColor;
 uniform float uPeak;
@@ -156,13 +133,7 @@ void main() {
 }
 `;
 
-/**
- * 屏幕空间光学镜头炫光：
- * - 结合光源朝向与准星夹角（aimFactor），仅在正对灯头且靠近屏幕中心时展开覆盖大半视口的柔和致盲泛光、
- *   大幅彩虹色散衍射弧、非均匀多谐波星芒与水平拉丝；
- * - 未正对时保持紧凑小光斑，极大节省像素填充开销；
- * - 遮挡检测走 Rust WASM 空间网格 physTrace（~0.005ms，无 JS 三角形遍历卡顿）。
- */
+/** 屏幕空间光学镜头炫光： */
 const GLARE_VERT = `
 uniform vec3 uSpotDir;
 uniform float uAspect;
@@ -302,10 +273,7 @@ function parseOriginTuple(raw: unknown): THREE.Vector3 {
 	return new THREE.Vector3(p[1], p[2], p[0]);
 }
 
-/**
- * 通用父级射灯刚体跟随控制器：把 `parentname` 绑定到实时移动/旋转的动态实体上，
- * 同步更新体积光锥（beam）、灯头光晕（sprite）、聚光直接光（spot）与地面光斑（dlight）。
- */
+/** 通用父级射灯刚体跟随控制器：把 `parentname` 绑定到实时移动/旋转的动态实体上，同步更新体积光锥（beam）、灯头光晕（sprite）、聚光直接光（spot）与地面光斑（dlight）。 */
 export class SpotBeamRig {
 	private readonly entries: RigEntry[] = [];
 	private readonly byAncestor = new Map<number, RigEntry[]>();
@@ -562,12 +530,7 @@ function traceBeamHit(
 	return { length, point: end };
 }
 
-/**
- * 建「可见光柱 + 灯头光晕」。
- *
- * 光柱长度取 `spotlightlength`（普通 spot 用 `range` 截断），末端半宽按起源
- * `spotlightwidth` 与命中距离换算；没有 `spotlightwidth` 的 spot 用 `outerConeAngle` 推。
- */
+/** 建「可见光柱 + 灯头光晕」。 */
 export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | null = null): THREE.Group | null {
 	if (spots.length === 0) return null;
 	const group = new THREE.Group();

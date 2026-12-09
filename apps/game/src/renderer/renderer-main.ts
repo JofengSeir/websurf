@@ -1,43 +1,15 @@
-/**
- * `apps/game` 主线程渲染器：主线程是唯一权威（物理、相机、场景与光照都在本线程），
- * Worker 只在 `renderMode === 'worker'` 时跑 OffscreenCanvas 渲染。
- *
- * 职责（按调用顺序）：
- * - `init`：建共享 `RenderSession`（renderer/scene/camera/光照/探针都在共享层）；
- * - `loadScene`：把 GLB/PVS/天空/雾/画质清单交给 `RenderSession.loadScene`，取回包围盒与
- *   `applied` 统计；
- * - `buildPredictionWorld`：用 `apps/game/pkg/websurf_wasm.js` 的 `PhysWorld` 建主线程物理世界；
- * - `tick`：每 rAF 一次 —— 喂输入 → 推进主线程物理/视觉线 → 相机取物理状态 →
- *   `RenderSession.frame()`（可见性 + 近平面 + 天空/主世界 draw）；Worker 渲染模式下再把相机
- *   位姿写进共享 RenderSAB。
- *
- * 关键不变量：
- * - 场景根（`userData.isBspModel`）由共享会话 `loadScene` 挂载、`disposeScene` 摘除；相机位姿
- *   只由 `tick` 从 `PhysWorld.state()` 写入（y = `posY + eyeHeight`）；
- * - 装配顺序（punctual 光源摘除 → lightmap → 合并 → 终扫 → 预编译）是共享
- *   `assembleScene` + `RenderSession` 的契约，本文件不得重写；
- * - 物理主线程单权威：Worker 渲染时只经 `src/renderer-shared/render/render-sab.ts` 的
- *   RenderSAB 读相机位姿与遥测、绘制并回执帧号，不反写任何物理/相机状态。
- *
- * 消息与数据流：
- * - 上游：`apps/game/src/app.ts` 调 `init` / `loadScene` / `buildPredictionWorld` / `feedInput` /
- *   `start` 等，并注册 `onSceneLoaded` 等回调；
- * - 下行：`tick` 在主线程推进物理后经 `syncPoseToSab()` 把相机位姿写入 RenderSAB
- *   （`writeRenderPose`）并 `postMessage` 通知渲染 Worker 绘制；画质/场景命令同走该通道；
- * - 与共享层的边界：渲染装配与绘制步骤全部走 `src/renderer-shared` 的 `RenderSession`，
- *   本文件不复制共享渲染步骤、也不写物理副作用。
- */
+/** `apps/game` 主线程渲染器：主线程是唯一权威（物理、相机、场景与光照都在本线程）， Worker 只在 `renderMode === 'worker'` 时跑 OffscreenCanvas 渲染。 */
 
 import * as THREE from 'three';
 import { PhysWorld, mosaic_decode, initSync } from '../../pkg/websurf_wasm.js';
 import { LOCKED_TICK_RATE, type RuntimeConfig } from '../config.js';
-import type { SceneDataMessage } from '../worker/worker-types.js';
+import type { SceneDataMessage } from '../../../../src/ts-shared/world/scene-data.js';
 import { KEY_MASK } from '../../../../src/ts-shared/input/key-mask.js';
 import { base64ToBytes } from '../../../../src/ts-shared/wasm/loader.js';
 import { reportInjectStatsOnce } from '../../../../src/renderer-shared/scene/inject-stats.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { applyLightingPresentation, type RenderLightingPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
-import { installGameFrameProbe } from './frame-probe.js';
+import { installGameFrameProbe } from '../../../../src/renderer-shared/render/frame-probe.js';
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
 import { collectLaserBeams } from '../../../../src/renderer-shared/scene/lasers.js';
 import { readRenderPrefs, type RenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
@@ -64,19 +36,11 @@ import {
   type RenderWorkerOutMessage,
 } from '../../../../src/renderer-shared/render/render-sab.js';
 import { BrushEntityVisibility } from '../../../../src/renderer-shared/scene/brush-entity-visibility.js';
-import type { EntitySystemStats } from '../../../../src/ts-shared/entity/entity-system.js';
-import type { RawPlayerState } from '../../../../src/ts-shared/entity/host.js';
-import { EntityGameplay } from '../../../../src/ts-shared/gameplay/entity-gameplay.js';
 import {
   createPlayerPresentation,
   type PlayerPresentation,
 } from '../../../../src/ts-shared/app/player-presentation.js';
 import { createSimClock, type SimClock, type SimClockStats } from '../../../../src/ts-shared/app/sim-clock.js';
-import {
-  COMPUTE_CAP_DEFAULT,
-  COMPUTE_CAP_MAX,
-  COMPUTE_CAP_MIN,
-} from '../../../../src/ts-shared/app/compute-cap.js';
 import {
   RendererMainBase,
   buildPhysWorldData,
@@ -95,16 +59,10 @@ const VIEW_PITCH_CLAMP = 89;
 /** 主线程渲染器（职责与数据流见文件头）；实例由 `apps/game/src/app.ts` 创建并驱动。 */
 export class RendererMain extends RendererMainBase {
   /** 三端唯一渲染会话（`init` 建）：renderer/scene/camera 与所有共享渲染步骤都在里面。 */
-  private session: RenderSession | null = null;
   /** 会话字段的本地别名（物理/探针/回放既有读点；只读，不另建实例）。 */
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
-  /**
-   * brush 实体（func_brush / func_wall_toggle / func_door 等）的合并几何可见性。
-   * 与 `EntityGameplay` 的 `brushSolid` 镜像同源：事件与载图初态都会落到这里，
-   * 否则 game 端只有物理变化、几何永远停在出生样式（#17 看得见却能穿、门开后不消失）。
-   */
-  private brushVisibility: BrushEntityVisibility | null = null;
+  /** brush 实体（func_brush / func_wall_toggle / func_door 等）的合并几何可见性。 */
   private camera: THREE.PerspectiveCamera | null = null;
   /** `usePressed` 的复用前向向量（每帧 +use 不分配新对象）。 */
   private readonly _useDir = new THREE.Vector3();
@@ -116,9 +74,8 @@ export class RendererMain extends RendererMainBase {
   /** rAF 循环开关（`tick` 用它判断是否续帧）。 */
   private running = false;
 
-  // ── 主线程唯一物理线 ───────────────────────────────────────
-  /** 主线程物理实例（`buildPredictionWorld` 建、`disposeScene` 置空）：世界、碰撞、传送、
-   *  死亡判定都在它内部，`tick` 每帧推进一次。 */
+  // 主线程唯一物理线
+  /** 主线程物理实例（`buildPredictionWorld` 建、`disposeScene` 置空）：世界、碰撞、传送、死亡判定都在它内部，`tick` 每帧推进一次。 */
   private predPhys: PhysWorld | null = null;
   /** 主线程物理是否就绪（`tick` 的物理分支由它把关）。 */
   private predReady = false;
@@ -131,75 +88,34 @@ export class RendererMain extends RendererMainBase {
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun = { run: true };
   private readonly _planSkip = { run: false };
-  /**
-   * 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、喂输入给主线程物理、
-   * 消费物理事件、读状态、摆相机、推进实体运行期——与 debug 共用同一份序列。
-   * game 的特色只有两处 hooks：holdPoint 冻结分支与直接写 camera（无回放/单步/诊断）。
-   */
+  /** 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、喂输入给主线程物理、消费物理事件、读状态、摆相机、推进实体运行期——与 debug 共用同一份序列。 */
   private presentation: PlayerPresentation | null = null;
 
-  /**
-   * 计算频率上限（Hz）：固定步长模拟时钟每秒泵多少次「计算步」，主线程两种权威模式都用它；
-   * 它**不是**物理 tick 率——主线程单权威模式在每次计算步里按 `physics.tickRate` 的固定
-   * 步长累积、只在攒够 1/tickRate 时推进一次 PhysWorld（见 `stepFixedSimulation`）。
-   * 默认值来自共享常量 `COMPUTE_CAP_DEFAULT`（1000Hz，owner 2026-11-19 指定；最高 2000）；
-   * 量程 48–2000，由 `setComputeRateCap` 改写。
-   */
-  private computeRateCap = COMPUTE_CAP_DEFAULT;
+  /** 计算频率上限（Hz）：固定步长模拟时钟每秒泵多少次「计算步」，主线程两种权威模式都用它。 */
   private lastEntityIoJson: string | undefined = undefined;
 
-  // ── 视觉线（计算步频率）与物理线（physics.tickRate）分离 ─────────────
+  // 视觉线（计算步频率）与物理线（physics.tickRate）分离
   /** 上上一步物理的眼位（供 vsync 回溯插值用）。 */
-  private cameraPrev2: CameraState | null = null;
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
-  private cameraPrev: CameraState | null = null;
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
-  private cameraCur: CameraState | null = null;
   private workerBusySkipped = 0;
   private readonly pacer: FramePacer;
   /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
-  private cameraCurAtMs = 0;
 
-  /**
-   * 固定步长模拟时钟（共享 `sim-clock`）：把「计算」从 rAF 解耦——rAF 只负责渲染，
-   * 时钟以 `1/computeRateCap` 泵计算步。主线程单权威模式在计算步内按 `physics.tickRate`
-   * 做固定物理步进（通常 64tick）；worker 预测线则每个计算步推进一步预测物理。
-   * game 没有回放/单步模式，正常游玩始终由时钟驱动；`holdPoint` 冻结在 hooks 的
-   * `afterTick` 里完成。
-   */
+  /** 固定步长模拟时钟（共享 `sim-clock`）：把「计算」从 rAF 解耦——rAF 只负责渲染，时钟以 `1/computeRateCap` 泵计算步。 */
   private simClock: SimClock | null = null;
 
-  /**
-   * 主线程单权威物理的固定步长累加器（秒）：simClock 按 computeRateCap 泵，物理只在
-   * 累计时间 ≥ 1/physics.tickRate 时步进，余量留到下一次，避免 1000Hz 计算改变 64tick 手感。
-   */
-  private physicsAccumulator = 0;
+  /** 主线程单权威物理的固定步长累加器（秒）：simClock 按 computeRateCap 泵，物理只在累计时间 ≥ 1/physics.tickRate 时步进，余量留到下一次，避免 1000Hz 计算改变 64tick 手感。 */
 
-  /**
-   * 待跑一次的注入生效性统计（`applyLightmap` 施加成功时置位、`tick` 在首帧
-   * `renderer.render()` 之后消费一次）。
-   *
-   * 延后的原因：材质上的注入标记由 `src/renderer-shared/shader/lightmap-shader.ts` 的
-   * `injectLightmapShader` 在 `onBeforeCompile` 里回填，而 `loadScene` 期间 three 还没编译材质，
-   * 那时统计只会得到全 0。
-   */
+  /** 待跑一次的注入生效性统计（`applyLightmap` 施加成功时置位、`tick` 在首帧 `renderer.render` 之后消费一次）。 */
   private pendingInjectReport = false;
   /** 注入生效性统计是否已跑（幂等保护，跨地图由 `disposeScene` 复位）。 */
   private injectReported = false;
 
-  // ── Source 实体运行期（共享宿主）────────────────────────────
-  /**
-   * 实体副作用宿主（`src/ts-shared/gameplay/entity-gameplay.ts`）：装配 `EntitySystem`、
-   * 把实体 I/O 落到渲染物理线并转发给权威 Worker、维护跳跃增幅区与玩家名门控。
-   *
-   * 过去 game 端只把事件转给从未赋值的 `onEntityEvent`，accelerator/跳高/限速/传送门控
-   * 全都不生效（三端不同步的直接原因）。现在与 debug 共用同一份实现。
-   */
-  private gameplay: EntityGameplay | null = null;
+  // Source 实体运行期（共享宿主）
+  /** 实体副作用宿主（`src/ts-shared/gameplay/entity-gameplay.ts`）：装配 `EntitySystem`、把实体 I/O 落到渲染物理线并转发给权威 Worker、维护跳跃增幅区与玩家名门控。 */
 
-  /** 默认跳高（HU）：由 config 的 `jumpSpeed²/(2·gravity)` 反推（与共享 `params.ts` 同式），
-   *  「跳跃增幅区」离开时用这个值把跳高压回去；未 init 前保持 Rust 默认 57。 */
-  private defaultJumpHeight = 52.5625;
+  /** 默认跳高（HU）：由 config 的 `jumpSpeed²/(2·gravity)` 反推（与共享 `params.ts` 同式），「跳跃增幅区」离开时用这个值把跳高压回去；未 init 前保持 Rust 默认 57。 */
 
   private readonly renderMode: 'main' | 'worker';
   private renderWorker: Worker | null = null;
@@ -294,10 +210,7 @@ export class RendererMain extends RendererMainBase {
       },
     });
 
-    // 固定步长模拟时钟：正常游玩时由它按 computeRateCap 泵计算步，rAF 只负责渲染
-    // （`tick` 不再调 `presentation.update`）；物理未就绪时 step 内部让路。
-    // 主线程单权威模式在 stepFixedSimulation 内按 physics.tickRate 做固定物理步进，
-    // worker 预测线则每个计算步推进一步（权威 Worker 自己的步长由 tickRate 决定）。
+    // 固定步长模拟时钟：正常游玩时由它按 computeRateCap 泵计算步，rAF 只负责渲染（`tick` 不再调 `presentation.update`）；物理未就绪时 step 内部让路。
     this.simClock = createSimClock({
       step: (dt) => this.stepFixedSimulation(dt),
       getTargetHz: () => this.computeRateCap,
@@ -305,16 +218,7 @@ export class RendererMain extends RendererMainBase {
     });
   }
 
-  /** 计算频率上限（Hz，48–2000）：固定步长模拟时钟的泵频率（HUD「计算」读数）。
-   *  主线程单权威模式下物理按 `physics.tickRate` 累积步进，与这个泵频率解耦。 */
-  setComputeRateCap(hz: number): void {
-    if (!Number.isFinite(hz)) return;
-    this.computeRateCap = Math.min(COMPUTE_CAP_MAX, Math.max(COMPUTE_CAP_MIN, Math.round(hz)));
-  }
-
-  /** 物理固定步进频率：主线程单权威模式取 `physics.tickRate`（48–128，锁定态 64）；
-   *  worker 双线的预测线每个计算步推进一步，因此返回 `computeRateCap`（相机插值同口径）。
-   *  config 在 `init` 才注入，构造期回落到锁定 tick。 */
+  /** 物理固定步进频率：主线程单权威模式取 `physics.tickRate`（48–128，锁定态 64）； worker 双线的预测线每个计算步推进一步，因此返回 `computeRateCap`（相机插值同口径）。 */
   private physicsTickHz(): number {
     const hz = this.config?.physics.tickRate;
     return Number.isFinite(hz) && hz > 0 ? hz : LOCKED_TICK_RATE;
@@ -326,28 +230,12 @@ export class RendererMain extends RendererMainBase {
     return this.simClock?.stats ?? null;
   }
 
-  /**
-   * 用户横向限速（HU/s，0 = 关闭）：面板「横向限速」项写入，实际生效值由共享
-   * `EntityGameplay` 与地图 `sv_maxvelocity` 取小后下发（渲染物理线与权威侧同参）。
-   */
-  setHorizontalSpeedCap(cap: number): void {
-    if (!Number.isFinite(cap)) return;
-    this.gameplay?.setUserSpeedCap(cap);
-  }
-
   /** 当前生效的横向限速（诊断/验收用；null = 尚未装配实体宿主或未下发）。 */
   get speedCapApplied(): number | null {
     return this.gameplay?.speedCapApplied ?? null;
   }
 
-  /**
-   * 视觉/呈现线：每个计算步（默认 1000Hz）独立推进，和 64tick 物理完全解耦。
-   *
-   * 只做视觉状态：消费 feedInput 入队的鼠标增量更新视角，并把相机插值到当前时刻；
-   * 不写 PhysWorld、不推进实体 I/O。输入事件回调只负责入队，因此视觉更新不会随鼠标
-   * 事件抖动，也不会被物理 tick 拖到 64Hz——即使这一计算步没有攒够一个物理步，视觉
-   * 世界仍然更新。
-   */
+  /** 视觉/呈现线：每个计算步（默认 1000Hz）独立推进，和 64tick 物理完全解耦。 */
   private stepVisual(now: number): void {
     if (!this.camera) return;
     const dx = this.viewDx;
@@ -365,8 +253,7 @@ export class RendererMain extends RendererMainBase {
     this.updateCamera(now);
   }
 
-  /** 固定步长模拟步（`sim-clock` 的 step 回调）：物理未就绪时让路，避免空转推进时基；
-   *  页面隐藏时不推进（时钟不依赖 rAF，后台泵帧只会空烧 CPU，欠账由时钟截顶丢弃）。 */
+  /** 固定步长模拟步（`sim-clock` 的 step 回调）：物理未就绪时让路，避免空转推进时基；页面隐藏时不推进（时钟不依赖 rAF，后台泵帧只会空烧 CPU，欠账由时钟截顶丢弃）。 */
   private stepFixedSimulation(dt: number): void {
     if (!this.running || !this.predReady || !this.predPhys) return;
     if (typeof document !== 'undefined' && document.hidden) return;
@@ -397,8 +284,7 @@ export class RendererMain extends RendererMainBase {
   /** 渲染前钩子：由 app.ts 注入按键、Q/E 转向与滚轮跳采样，确保在同帧渲染前入队。 */
   onBeforeRender: ((now: number) => void) | null = null;
 
-  /** 场景装载完成回调（`loadScene` 用场景包围盒最小 Y 调用一次）；`apps/game/src/app.ts` 注册它
-   *  并转成 `setDeathY`。 */
+  /** 场景装载完成回调（`loadScene` 用场景包围盒最小 Y 调用一次）；`apps/game/src/app.ts` 注册它并转成 `setDeathY`。 */
   onSceneLoaded: ((deathThresholdY: number) => void) | null = null;
 
   /** 实体系统观测回调：I/O 输入、宿主副作用请求都会送到这里（缺省丢弃）。 */
@@ -413,7 +299,7 @@ export class RendererMain extends RendererMainBase {
   /** 建共享渲染会话并保留 renderer/scene/camera 别名；必须在 `loadScene` 之前调用。 */
   init(canvas: HTMLCanvasElement, width: number, height: number, dpr: number, config: RuntimeConfig): void {
     this.config = config;
-    // 计算帧率上限取独立参数 `physics.computeRateCap`（**不是** `physics.tickRate`：
+    // 计算帧率上限取独立参数 `physics.computeRateCap`（不是 `physics.tickRate`：
     // 后者是权威物理步长/难度，48–128）；默认 1000Hz，面板可改（48–2000）。
     this.setComputeRateCap(config.physics.computeRateCap);
     // 默认跳高由面板参数反推（与 debug 端和共享 `params.ts` 的 jump_height 同式）；
@@ -518,12 +404,7 @@ export class RendererMain extends RendererMainBase {
     installPacingDiag(this.pacer, () => ({ workerBusySkipped: this.workerBusySkipped }));
   }
 
-  /**
-   * 装载一张地图到渲染场景：GLB → 场景（摘灯 → lightmap → 分块合并 → 受光材质终扫 → 预编译）
-   * → 相机 near/far → PVS/LOD 注册 → 剔除距离 → `onSceneLoaded` → 画质 manifest 与当前档位。
-   * 入口先 `disposeScene`（换图释放上一张图）。`data` 由 `apps/game/src/app.ts` 用
-   * `buildWorldBundle` 的产物装配，本工程内没有其它发送方。
-   */
+  /** 装载一张地图到渲染场景：GLB → 场景（摘灯 → lightmap → 分块合并 → 受光材质终扫 → 预编译）→ 相机 near/far → PVS/LOD 注册 → 剔除距离 → `onSceneLoaded` → 画质 manifest 与当前档位。 */
   async loadScene(data: SceneDataMessage): Promise<void> {
     const mosaicManifest = data.mosaicManifest
       ? (JSON.parse(data.mosaicManifest) as Record<string, string>)
@@ -575,73 +456,12 @@ export class RendererMain extends RendererMainBase {
     this.pendingInjectReport = result.applied;
     // 回传场景包围盒最小 Y（`onSceneLoaded` 的调用方把它当死亡阈值转给 setDeathY）
     this.onSceneLoaded?.(result.bbox.min.y);
-    // brush 实体可见性索引必须在 `setupGameplay()` 之前建：实体装载期 logic_auto 等
+    // brush 实体可见性索引必须在 `setupGameplay` 之前建：实体装载期 logic_auto 等
     // 可能立刻触发 brush 开关，晚建会把首批事件判成「未定位」丢掉（debug 端同序）。
     this.brushVisibility?.dispose();
     this.brushVisibility = new BrushEntityVisibility();
     this.brushVisibility.build(this.scene);
     this.setupGameplay(data.entityIoJson);
-  }
-
-  /**
-   * 装配实体副作用宿主（实体 I/O → 物理线 + 权威 Worker；实现在
-   * `src/ts-shared/gameplay/entity-gameplay.ts`，与 debug/viewer 共用）。
-   *
-   * 宿主内部完成速度/限速/跳高/玩家名的落地，并把每次变化经 `on*Change` 回调交给 app.ts
-   * 转发给权威 Worker —— 渲染线与权威必须同参，否则位置分叉。
-   */
-  private setupGameplay(entityIoJson?: string): void {
-    this.gameplay?.dispose();
-    this.gameplay = new EntityGameplay({
-      getPlayerState: () =>
-        ((this.predPhys?.state() as RawPlayerState | undefined) ?? { posX: 0, posY: 0, posZ: 0 }),
-      getPhys: () => this.predPhys,
-      defaultJumpHeight: this.defaultJumpHeight,
-      initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
-      onEntityEvent: (event) => this.onEntityEvent?.(event),
-      onChatMessage: (text) => this.onChatMessage?.(text),
-      onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),
-      // brush 实体开关 → 合并几何区间隐藏（`solid=false` ⇒ 隐藏），与物理侧
-      // `set_brush_solid` 同期生效。载图初态（spawnpos=1 的门 / START_OFF 墙 /
-      // StartDisabled 的 func_brush）也经这里同步，否则正式端会「看着关着却能穿」。
-      onBrushSolidChange: (entity, solid) => {
-        this.brushVisibility?.setEntityHidden(entity, !solid);
-        this.sendRenderEntityCmd({ kind: 'brush-hidden', entity, hidden: !solid });
-      },
-      // 移动 brush 位移 → 合并几何顶点偏移（与物理侧 `set_brush_offset` 同期生效；
-      // 渲染端只改 position 顶点，物理端由 EntityGameplay 统一驱动）。
-      onBrushOffsetChange: (entity, offset) => {
-        this.brushVisibility?.setEntityOffset(entity, offset);
-        this.session?.setEntityOffset(entity, offset);
-        this.sendRenderEntityCmd({ kind: 'brush-offset', entity, offset: [offset[0], offset[1], offset[2]] });
-      },
-      // 旋转 brush 角度 → 动态实体组绕 BSP origin 旋转（仅影响渲染几何，碰撞保持出生姿态）。
-      onBrushRotationChange: (entity, angles) => {
-        this.brushVisibility?.setEntityRotation(entity, angles);
-        this.session?.setEntityRotation(entity, angles);
-        this.sendRenderEntityCmd({ kind: 'brush-rotation', entity, angles: [angles[0], angles[1], angles[2]] });
-      },
-      // prop_dynamic TurnOn/TurnOff 与 StartDisabled 初态 → 隐藏/显示 prop_ 合并区间（不改碰撞）。
-      onPropVisibleChange: (entity, visible) => {
-        this.brushVisibility?.setEntityHidden(entity, !visible);
-        this.sendRenderEntityCmd({ kind: 'brush-hidden', entity, hidden: !visible });
-      },
-      // env_sprite ShowSprite/HideSprite/ToggleSprite 与 info_particle_system Start/Stop → 驱动渲染图元。
-      onSpriteVisibleChange: (entity, visible) => {
-        this.session?.setSpriteVisible(entity, visible);
-        this.sendRenderEntityCmd({ kind: 'sprite-visible', entity, visible });
-      },
-      onParticleActiveChange: (entity, active) => {
-        this.session?.setParticleActive(entity, active);
-        this.sendRenderEntityCmd({ kind: 'particle-active', entity, active });
-      },
-    });
-    this.gameplay.load(entityIoJson);
-  }
-
-  /** 实体运行期统计（调试面板 / 控制台诊断）；未装配返回 null。 */
-  entityStats(): EntitySystemStats | null {
-    return this.gameplay?.entityStats() ?? null;
   }
 
   /** 从宿主按名字注入一条输入（调试 / 未来 +use 接线的入口）。 */
@@ -652,13 +472,7 @@ export class RendererMain extends RendererMainBase {
     return system.acceptInputOn(target, inputName, value);
   }
 
-  /**
-   * 玩家 `+use`（F 键）：从相机视线找 `reach` 内最近的可交互实体并触发。
-   *
-   * 眼位用相机位置、前向用相机朝向；实体层按 brush 体积选靶（`func_button` /
-   * `func_door` 等），按钮压制与门的开合走既有实体 `Use` 与输出链。
-   * 返回触发的实体数（0 = 视线内没有可交互物 / 实体系统未就绪）。
-   */
+  /** 玩家 `+use`（F 键）：从相机视线找 `reach` 内最近的可交互实体并触发。 */
   usePressed(reach = 80): number {
     if (!this.camera || !this.gameplay) return 0;
     this._useDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
@@ -698,9 +512,7 @@ export class RendererMain extends RendererMainBase {
     }
   }
 
-  /** 释放当前地图：摘除并释放 BSP 场景根（`userData.isBspModel` 的子树）、清 PVS/LOD 与主线程
-   *  物理、丢弃待喂输入、复位注入统计开关与呈现循环时基。
-   *  不销毁 renderer/scene/camera 本身——换图后由 `loadScene` 继续复用。 */
+  /** 释放当前地图：摘除并释放 BSP 场景根（`userData.isBspModel` 的子树）、清 PVS/LOD 与主线程物理、丢弃待喂输入、复位注入统计开关与呈现循环时基。 */
   disposeScene(): void {
     this.pacer.cancelPending();
     // 实体副作用宿主（含实体系统）先释放：持有玩家实体与 I/O 队列，换图必须重建
@@ -711,8 +523,8 @@ export class RendererMain extends RendererMainBase {
     this.brushVisibility = null;
     this.session?.disposeScene();
     if (this.renderWorker) this.renderWorker.postMessage({ type: 'dispose-scene' } satisfies RenderWorkerInMessage);
-    // W1-4：wasm 句柄显式释放。PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆，
-    // 反复换图会持续增长 wasm 内存；free() 后该实例不能再被使用（下方同步清空引用）。
+    // wasm 句柄显式释放。PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆，
+    // 反复换图会持续增长 wasm 内存；free 后该实例不能再被使用（下方同步清空引用）。
     this.predPhys?.free();
     this.predPhys = null;
     // 换图清掉按 C 冻结的位姿：holdPoint 是旧地图坐标，残留会让新图首帧被拉回旧图位置。
@@ -720,10 +532,7 @@ export class RendererMain extends RendererMainBase {
     this.predReady = false;
     this.physicsAccumulator = 0;
     this.snapCamera();
-    // T-731/F4：复位物理帧时基（共享呈现循环持有 lastTickMs）。换图不清会带着上一张图的
-    // 最后 rAF 时戳进入新图 —— 新图首个物理帧的 dt = (now − 旧时戳)/1000 被钳到 0.1s
-    // （实测 warm reload 间隔 10.5s 时首帧 dt=0.1），一步积分 0.1 秒的物理。归零让首帧
-    // 走「首个物理帧取 1/64」的既有分支。
+    // 复位物理帧时基（共享呈现循环持有 lastTickMs）。
     this.presentation?.resetTimebase();
     this.pendingDx = 0;
     this.pendingDy = 0;
@@ -841,13 +650,9 @@ export class RendererMain extends RendererMainBase {
     );
   }
 
-  // ── 主线程唯一物理线 ───────────────────────────────────────
+  // 主线程唯一物理线
 
-  /** 初始化 wasm 模块（`PhysWorld` 与 `mosaic_decode` 同模块，全工程只初始化一次）。
-   *  dist 内嵌模式传 wasmB64（file:// 下取不到 wasm）。
-   * 用 initSync({ module })：生成胶水的 async init(module_or_path) 会解构 `{ module_or_path }`，
-   * 传 `{ module }` 会解构出 undefined 并回落到 `new URL('websurf_wasm_bg.wasm', import.meta.url)`
-   * （dist 下 import.meta.url 被 define 成 about:blank ⇒ 构造 URL 抛错；dev 下多一次 fetch）。 */
+  /** 初始化 wasm 模块（`PhysWorld` 与 `mosaic_decode` 同模块，全工程只初始化一次）。 */
   async initPrediction(wasmUrl: string, wasmB64?: string): Promise<void> {
     if (wasmB64) {
       const bytes = base64ToBytes(wasmB64);
@@ -881,14 +686,11 @@ export class RendererMain extends RendererMainBase {
     this.syncPoseToSab();
     // 新世界从整步开始，不继承上一张图的物理累加余量。
     this.physicsAccumulator = 0;
-    // T-731/F4：新世界首帧 dt 取 1/64，不继承上一张图的 rAF 时戳（同 disposeScene 处的说明）
+    // 新世界首帧 dt 取 1/64，不继承上一张图的 rAF 时戳（同 disposeScene 处的说明）
     this.presentation?.resetTimebase();
   }
 
-  /** 物理/视觉输入入队（app 事件回调喂入；dx/dy 为角度增量、keysMask 为键位掩码）。
-   *  这里**只入队**：视觉增量交给 `stepVisual` 在计算步消费，物理增量交给 64tick 物理消费；
-   *  输入回调不直接改相机/视角，避免视觉更新跟事件抖动或退化成事件驱动。
-   *  `KEY_MASK.wheelJump` 采用锁存合并：防止高频输入回调在两次 64tick 物理步之间把滚轮跳冲掉。 */
+  /** 物理/视觉输入入队（app 事件回调喂入；dx/dy 为角度增量、keysMask 为键位掩码）。 */
   feedInput(dx: number, dy: number, keysMask: number): void {
     this.viewDx += dx;
     this.viewDy += dy;
@@ -898,66 +700,7 @@ export class RendererMain extends RendererMainBase {
     this.pendingKeys = (keysMask & ~KEY_MASK.wheelJump) | wheelBit;
   }
 
-
-  /** 重生：直接让主线程物理调 `respawn`（不经 Worker），随后同步相机。 */
-  respawn(): void {
-    this.predPhys?.respawn();
-    this.snapCamera();
-  }
-
-  /** 传送至指定出生点索引（面板 spawn 下拉；索引空间由 `setSpawnPoints` 设入）。 */
-  teleportToSpawn(idx: number): void {
-    this.predPhys?.teleport_to_spawn(idx);
-    this.snapCamera();
-  }
-
-
-  /** 设置掉落死亡 Y 阈值（`loadScene` 之后由 `onSceneLoaded` 的调用方转交）。 */
-  setDeathY(y: number): void {
-    this.predPhys?.set_death_y(y);
-  }
-
-
-  /** 读完整物理状态（位置/朝向/速度/着地），X 键存点采样用；物理未建时返回全零。 */
-  getFullState(): {
-    x: number; y: number; z: number;
-    yaw: number; pitch: number;
-    vx: number; vy: number; vz: number;
-    onGround: boolean;
-  } {
-    const empty = { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vy: 0, vz: 0, onGround: false };
-    if (!this.predPhys) return empty;
-    const st = this.predPhys.state() as {
-      posX: number; posY: number; posZ: number;
-      yaw: number; pitch: number;
-      velX: number; velY: number; velZ: number;
-      onGround: boolean;
-    };
-    return {
-      x: st.posX, y: st.posY, z: st.posZ,
-      yaw: st.yaw, pitch: st.pitch,
-      vx: st.velX, vy: st.velY, vz: st.velZ,
-      onGround: st.onGround,
-    };
-  }
-
-  /** 读点：把存点全状态写进主线程物理，随后同步相机并清待喂输入。
-   * `eyeHeight` 取当前姿态值（存点不含蹲伏态），物理未建时回落 `EYE_STAND`。 */
-  loadSavepoint(sp: {
-    x: number; y: number; z: number;
-    yaw: number; pitch: number;
-    vx: number; vy: number; vz: number;
-    onGround: boolean;
-  }): void {
-    this.predPhys?.set_state(sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.vx, sp.vy, sp.vz, sp.onGround);
-    this.snapCamera();
-    this.clearPendingInput();
-  }
-
-  /**
-   * 按住 C 读点：登记冻结目标；此后 `tick` 每帧把物理写回该位姿并把速度归零（空中悬停、地面站定）。
-   * 只写本类字段，不立即改物理；解除见 `releaseHoldPoint`。
-   */
+  /** 按住 C 读点：登记冻结目标；此后 `tick` 每帧把物理写回该位姿并把速度归零（空中悬停、地面站定）。只写本类字段，不立即改物理；解除见 `releaseHoldPoint`。 */
   setHoldPoint(sp: {
     x: number; y: number; z: number;
     yaw: number; pitch: number;
@@ -977,108 +720,30 @@ export class RendererMain extends RendererMainBase {
     this.loadSavepoint(sp);
   }
 
-  /** 面板参数实时同步到主线程物理实例（JSON 走 `set_params`）；失败只打日志。 */
-  setPredictionParams(params: Record<string, unknown>): void {
-    try {
-      this.predPhys?.set_params(JSON.stringify(params));
-    } catch (err) {
-      console.error('[renderer] set_params 失败:', err);
-    }
-    // 面板 `jumpSpeed` 应用时把由它反算的默认跳高同步给实体宿主：宿主 `load()` / 离开
-    // autohop_zone 都用 `defaultJumpHeight` 作基线，只在 init 时算一次会拿 stale config
-    // 把面板设定值覆盖回 57（panel prefs 晚于 renderer.init 合并）。
-    const jumpHeight = params.jump_height;
-    if (typeof jumpHeight === 'number' && Number.isFinite(jumpHeight) && jumpHeight > 0) {
-      this.defaultJumpHeight = jumpHeight;
-      this.gameplay?.setDefaultJumpHeight(jumpHeight);
-    }
-  }
-
-  /**
-   * noclip 开关同步到主线程物理（`set_noclip`，物理内部切换到无碰撞移动），并清待喂输入
-   * （轨迹不连续）。渲染侧无额外分支——`tick` 照常读物理状态。
-   */
-  setPredictionNoclip(active: boolean): void {
-    try {
-      this.predPhys?.set_noclip(active);
-    } catch (err) {
-      console.error('[renderer] set_noclip 失败:', err);
-    }
-    this.clearPendingInput();
-  }
-
-  /** 面板体型（碰撞箱半宽 / 站立高 / 蹲下高）实时同步到主线程物理实例。 */
-  setPredictionHull(halfWidth: number, standHeight: number, duckHeight: number): void {
-    this.predPhys?.set_hull(halfWidth, standHeight, duckHeight);
-  }
-
   /** 绑定后的 rAF 回调（`start` 与 `tick` 都把它交给 rAF，避免每次 bind 产生新函数）。 */
   private readonly boundTick = this.tick.bind(this);
-
-  /**
-   * 取一个当前未被 `cameraCur` / `cameraPrev` 引用的位姿槽位（原地复写，零分配）。
-   * 3 槽里最多 2 个被引用，必有可用槽；若引用关系异常则回落到 0 号槽（行为与新建对象一致）。
-   */
-  private takeCameraSlot(): CameraState {
-    const cur = this.cameraCur;
-    const prev = this.cameraPrev;
-    for (let i = 0; i < this.cameraSlots.length; i++) {
-      const slot = this.cameraSlots[i];
-      if (slot !== cur && slot !== prev) return slot;
-    }
-    return this.cameraSlots[0];
-  }
 
   /** 基座 `setSpawnPoints` / `getCurrentVel` 的物理实例入口（字段名各端历史不同，基座只认接口）。 */
   protected getPredictionPhys(): PhysWorld | null {
     return this.predPhys;
   }
 
-  /** 传送/重生/读点后立即将相机贴齐物理最新状态，不从旧位置插值飞过去。 */
-  private snapCamera(): void {
-    this.viewDx = 0;
-    this.viewDy = 0;
-    this.physicsAccumulator = 0;
-    if (this.predPhys && !this.holdPoint) {
-      const now = performance.now();
-      const st = this.predPhys.state() as {
-        posX: number; posY: number; posZ: number;
-        yaw: number; pitch: number; eyeHeight: number;
-      };
-      const next = this.takeCameraSlot();
-      next.x = st.posX;
-      next.y = st.posY + st.eyeHeight;
-      next.z = st.posZ;
-      next.yaw = st.yaw;
-      next.pitch = st.pitch;
-      this.cameraPrev2 = next;
-      this.cameraPrev = next;
-      this.cameraCur = next;
-      this.cameraCurAtMs = now;
-      this.viewYaw = next.yaw;
-      this.viewPitch = next.pitch;
-      this.viewInitialized = true;
-      this.updateCamera(now);
-      return;
-    }
-    this.cameraPrev2 = null;
-    this.cameraPrev = null;
-    this.cameraCur = null;
-    this.viewInitialized = false;
-  }
-
-  /** 位置突变（传送/重生）或长时间停摆后不做插值，避免相机穿过地图（正常快速甩鼠标不打断插值）。 */
-  private shouldSnapCamera(prev: CameraState, next: CameraState, now: number): boolean {
-    const dx = next.x - prev.x;
-    const dy = next.y - prev.y;
-    const dz = next.z - prev.z;
-    if (dx * dx + dy * dy + dz * dz > 256 * 256) return true;
-    // 时钟停摆/页面隐藏后不要拿很旧的一步插值；直接贴当前。
-    return now - this.cameraCurAtMs > 200;
-  }
-
   /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs - overshootSec`）。 */
-  private updateCamera(_now: number, overshootSec = 0): void {
+  protected override isPoseHeld(): boolean {
+    return this.holdPoint !== null;
+  }
+
+  private setupGameplay(entityIoJson?: string): void {
+    this.setupGameplayHost(entityIoJson, {
+      initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
+      onEntityEvent: (event) => this.onEntityEvent?.(event),
+      onChatMessage: (text) => this.onChatMessage?.(text),
+      onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),
+      onRenderEntityCmd: (cmd) => this.sendRenderEntityCmd(cmd),
+    });
+  }
+
+  protected override updateCamera(_now: number, overshootSec = 0): void {
     const cur = this.cameraCur;
     const cam = this.camera;
     if (!cur || !cam) return;
@@ -1130,7 +795,7 @@ export class RendererMain extends RendererMainBase {
       last.yaw = yawRad;
       last.pitch = pitchRad;
     }
-    // worker 模式的位姿由 rAF `tick()` 的 `{ type: 'render' }` 消息精确投递，SAB 位姿在该模式下
+    // worker 模式的位姿由 rAF `tick` 的 `{ type: 'render' }` 消息精确投递，SAB 位姿在该模式下
     // 冗余；生命周期调用（start/stop/setHidden/buildPredictionWorld 等）仍各自同步，见调用点。
     if (this.renderMode !== 'worker') this.syncPoseToSab();
   }
@@ -1156,10 +821,7 @@ export class RendererMain extends RendererMainBase {
     return true;
   }
 
-  /**
-   * rAF 渲染回调：先采样本帧键位/Q-E，再立即 pump 一次模拟时钟并刷新视觉线，
-   * 消除 `setTimeout` 4ms 量化与 rAF 节拍错位导致的重复冻结帧与相位锯齿。
-   */
+  /** rAF 渲染回调：先采样本帧键位/Q-E，再立即 pump 一次模拟时钟并刷新视觉线，消除 `setTimeout` 4ms 量化与 rAF 节拍错位导致的重复冻结帧与相位锯齿。 */
   private tick(now: number): void {
     if (!this.running) return;
     this.rafId = requestAnimationFrame(this.boundTick);
@@ -1216,7 +878,6 @@ export class RendererMain extends RendererMainBase {
     }
   }
 
-
   /** 画布尺寸变化：同步 renderer 尺寸与相机宽高比（高度为 0 时按 1 处理）。 */
   resize(width: number, height: number, dpr?: number): void {
     if (this.camera) {
@@ -1242,20 +903,8 @@ export class RendererMain extends RendererMainBase {
     if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
   }
 
-  /** 读当前光照模式（诊断用；转发给共享会话）。 */
-  getLightingMode(): LightingMode {
-    return this.session?.getLightingMode() ?? 'baked';
-  }
-
-
-
-  // ── 出帧探针（验证仪器；实现见 renderer/frame-probe.ts，不参与渲染逻辑）──────────────
-  /**
-   * 安装 `globalThis.__vbspFrameProbe`（实现外置在 `renderer/frame-probe.ts`）。
-   *
-   * 本方法只把本类的私有读数与冻结/推进原语接成 `FrameProbeHost`；探针本身不访问本类内部，
-   * 也不参与渲染逻辑，行为与取值口径保持不变。
-   */
+  // 出帧探针（验证仪器；实现见 renderer/frame-probe.ts，不参与渲染逻辑）
+  /** 安装 `globalThis.__vbspFrameProbe`（实现外置在 `renderer/frame-probe.ts`）。 */
   installFrameProbe(): void {
     installGameFrameProbe({
       isReady: () =>

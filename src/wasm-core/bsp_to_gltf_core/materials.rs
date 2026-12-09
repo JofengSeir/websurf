@@ -40,7 +40,6 @@
 use crate::bsp_to_gltf_core::{ConvertOptions, Error, MissingResource, ResourceSource, ResourceType};
 use image::imageops::FilterType;
 use image::DynamicImage;
-use tf_asset_loader::Loader;
 use crate::vbsp::Bsp;
 
 /// 半透明材质在**没有任何 alpha 来源**时的占位 alpha（0..255，51 ≈ 0.2）。
@@ -1123,50 +1122,6 @@ fn parse_bumptransform_rotate(vdf: &str, lower: &str) -> Option<f32> {
     toks.get(i + 1)?.parse::<f32>().ok()
 }
 
-/// 加载材质（非 BSP 通路的容错包装）。
-///
-/// 返回：加载成功返回解析结果；失败返回纯白默认材质（`path` 为空串），
-/// 并在 `options.generate_missing_list` 为真时往 `missing_resources` 追加一条
-/// `ResourceType::Material` + `ResourceSource::GameDirectory` 记录。
-///
-/// 副作用：无条件把 `name` 登记进 `texture_collector`（登记发生在加载之前）。
-///
-/// 边界：**不使用** `options.missing_fallback` 的贴图回退，该表只在 BSP 通路上生效；
-/// 且底层 `load_material` 是占位实现恒返回 `Err`，所以当前实现下本函数恒走失败分支。
-/// 本仓内没有调用点（`#[allow(dead_code)]` 生效范围内）。
-pub fn load_material_fallback(
-    name: &str,
-    paths: &[String],
-    loader: &Loader,
-    options: &ConvertOptions,
-    missing_resources: &mut Vec<MissingResource>,
-    texture_collector: Option<&mut TextureCollector>,
-) -> MaterialData {
-    // 收集纹理信息
-    if let Some(collector) = texture_collector {
-        collector.add_texture(name.to_string());
-    }
-
-    match load_material(name, paths, loader, options) {
-        Ok(mat) => mat,
-        Err(e) => {
-            if options.generate_missing_list {
-                missing_resources.push(MissingResource {
-                    r#type: ResourceType::Material,
-                    name: name.to_string(),
-                    reason: format!("Failed to load material: {:?}", e),
-                    possible_source: ResourceSource::GameDirectory,
-                });
-            }
-            MaterialData {
-                name: name.to_string(),
-                path: String::new(),
-                color: [255, 255, 255, 255],
-                ..MaterialData::default()
-            }
-        }
-    }
-}
 
 /// 从 BSP 文件加载材质（带失败回退），是 `gltf_builder::push_or_get_material_bsp` 的加载入口。
 ///
@@ -1257,19 +1212,6 @@ pub fn load_material_fallback_bsp(
     }
 }
 
-/// 非 BSP 通路的加载实现：占位版本，恒返回
-/// `Err(Error::Other("Material loading not implemented in core version"))`。
-///
-/// 四个形参都带 `_` 前缀，函数体不读任何一个；实际可用的通路是 [`load_material_bsp`]。
-fn load_material(
-    _name: &str,
-    _paths: &[String],
-    _loader: &Loader,
-    _options: &ConvertOptions,
-) -> Result<MaterialData, Error> {
-    // 简化实现，只返回默认材质
-    Err(Error::Other("Material loading not implemented in core version".to_string()))
-}
 
 /// 在 BSP 的 pakfile 内解析材质（`pub(crate)`，供 `gltf_builder` 与 `mosaic/manifest` 复用）。
 ///

@@ -1,17 +1,10 @@
-/**
- * 三端共用的「实体运行期装配器」。
- *
- * 宿主一律用观测模式：世界副作用经 `onEvent` 上报，不直接改物理。理由见各端
- * `setupEntitySystem` 注释——teleport / damage 目前仍由 Rust `build_world` 那条链承担，
- * 两条链同时施加会重复传送。要「完全收编」时只需在宿主侧把对应事件接到
- * `PhysWorld.teleport_to` / worker `teleport-to-pos`，实体层代码不用动。
- */
+/** 三端共用的「实体运行期装配器」。 */
 import { EntitySystem } from './entity-system.js';
 import { createObservingHost } from './host.js';
 import type { EntityEvent, EntityEventData, PlayerState } from './types.js';
 
 export interface AttachEntityOptions {
-  /** `buildWorldBundle().entityIoJson`；缺省 / 空串 ⇒ 不装配。 */
+  /** `buildWorldBundle.entityIoJson`；缺省 / 空串 ⇒ 不装配。 */
   entityIoJson?: string;
   /** 每帧由宿主读取的真实玩家状态（Y-up）。 */
   getPlayerState(): PlayerState;
@@ -23,10 +16,7 @@ export interface AttachEntityOptions {
   warn?: (message: string, error: unknown) => void;
 }
 
-/**
- * 缺省诊断出口：只打印低频、能证明 I/O 链真的在跑的事件，每个 kind 每秒最多一条。
- * 每次 `AcceptInput` 都会产生 `kind: 'input'` 事件，量很大，故不在白名单内。
- */
+/** 缺省诊断出口：只打印低频、能证明 I/O 链真的在跑的事件，每个 kind 每秒最多一条。每次 `AcceptInput` 都会产生 `kind: 'input'` 事件，量很大，故不在白名单内。 */
 const DIAG_KINDS = new Set([
   'vscript', 'servercommand', 'clientcommand', 'game_text', 'env_fade',
   'entity:teleport', 'entity:damage', 'entity:unhandled',

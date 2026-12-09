@@ -42,13 +42,7 @@ const PACER_LATENT_MARGIN_MS = 7.0;
 const PACER_SUBFRAME_MAX_PEAK_MS = 4.5;
 const PACER_SUBFRAME_MARGIN_MS = 7.0;
 
-/**
- * 三端共享的帧步调与低延迟呈递控制器（`game` / `debug` / `viewer` 共用）：
- * - 统一采集 rAF 帧间隔分布与低刷（60–90Hz）识别；
- * - 统一计算 rAF 唤醒过冲补偿（overshootSec）；
- * - 统一管理 60Hz 低延迟呈递策略（`latent` 晚采样 / `subframe` 帧中插帧 / `off`）与峰值耗时保护；
- * - 统一输出 `globalThis.__vbspPacing()` 诊断快照。
- */
+/** 三端共享的帧步调与低延迟呈递控制器（`game` / `debug` / `viewer` 共用）： */
 export class FramePacer {
   private readonly renderMode: 'worker' | 'main';
   private readonly supportsLatent: boolean;

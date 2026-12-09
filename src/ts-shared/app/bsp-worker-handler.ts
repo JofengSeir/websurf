@@ -1,10 +1,4 @@
-/**
- * 专用 BSP 解析 Worker 的消息处理器（运行在独立的短生命周期 Worker 内，复用了现有 worker.js）。
- *
- * 把 `BspProcessor` + `collectSkyboxFaces` + `buildWorldBundle` 整段从主线程移走，
- * 消除载图期 ~4.7s 主线程长任务冻结；完成后通过 Transferable 零拷贝回传并由客户端 `terminate()`
- * 立即释放临时 WASM 解析堆。
- */
+/** 专用 BSP 解析 Worker 的消息处理器（运行在独立的短生命周期 Worker 内，复用了现有 worker.js）。 */
 
 import { base64ToBytes, fetchWasmBytes } from '../wasm/loader.js';
 import {

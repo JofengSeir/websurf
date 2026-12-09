@@ -1,17 +1,4 @@
-/**
- * `CEntityMapData` 视角的实体文本解析。
- *
- * 对照 Source SDK 2013：
- * - `game/server/mapentities.cpp:543/581` → `CBaseEntity::ParseMapData`
- *   （`game/shared/baseentity_shared.cpp:295-315`）
- * - `game/shared/baseentity_shared.cpp:320-328`：`KeyValue` 的 `#` 重复键截断
- * - `game/server/saverestore_gamedll.cpp:24-118`：`ParseKeyvalue` 的 `stricmp` 键匹配
- *
- * BSP 的 entities lump 是 `{ "k" "v" ... }` 块拼接的文本；引擎拿到的是已按 `\0`
- * 切好的 map data，所以引擎**不靠花括号**判断块边界。这里为了容错，解析时跟踪引号
- * 状态再找 `}`，避免 VScript 值里的 `}` 把块提前截断（Rust 侧 `Entities::iter`
- * 的朴素实现没做这一步）。
- */
+/** `CEntityMapData` 视角的实体文本解析。 */
 export interface KeyValuePair {
   key: string;
   value: string;
@@ -53,11 +40,7 @@ function findBlockEnd(text: string, open: number): number {
   return -1;
 }
 
-/**
- * 把 entities lump 原文切成实体块（每块一组有序 keyvalue）。
- * 与 Rust `Entities::iter()` 的实体序号一一对应（同序、同数量），
- * 因而 `EntityVolume.index` 可以直接用来索引这里的结果。
- */
+/** 把 entities lump 原文切成实体块（每块一组有序 keyvalue）。 */
 export function parseEntityBlocks(text: string): KeyValuePair[][] {
   const out: KeyValuePair[][] = [];
   let cursor = 0;
@@ -91,14 +74,7 @@ export function parseVec3(raw: string | undefined): [number, number, number] {
   ];
 }
 
-/**
- * BSP Z-up `[x,y,z]` → 项目物理 Y-up `[y,z,x]`（det=+1 的正交循环置换）。
- * 与 `src/wasm-core/render_bundle.rs::io_rotate_yup`、`src/ts-shared/phys/angles.ts`
- * 的轴映射契约一致；`Entity.origin` 与 `EntityVolume` 都在这一坐标系里。
- *
- * 注意：`angles` **不做**这个置换——Source 的 `[pitch,yaw,roll]` 仍按引擎语义保存，
- * 消费端（teleport / pushdir）各自换算 yaw。
- */
+/** BSP Z-up `[x,y,z]` → 项目物理 Y-up `[y,z,x]`（det=+1 的正交循环置换）。 */
 export function bspVec3ToYup(v: [number, number, number]): [number, number, number] {
   return [v[1], v[2], v[0]];
 }

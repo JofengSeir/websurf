@@ -1,25 +1,4 @@
-/**
- * ESC 控制面板控制器（`#panel`）：左栏 `.nav` 的 `data-mod` 切换右栏 `.mod-pane` 的
- * `data-pane`。分栏内容静态声明在 `apps/game/web/index.html`，依次为 general（通用）、
- * physics（物理）、hull（体型）、keys（按键）、look（操作）、display（显示）、
- * optimize（优化处理）、view（视角）、health（权威健康）；本类负责控件绑定、config 写回、
- * 偏好持久化与两端下发。
- *
- * 可见性：`updateVisibility` 取 `visible = !getLocked() || !sceneReady`——指针未锁定、
- * 或场景尚未就绪时显示面板。`apps/game/src/app.ts` 在 pointerlockchange 与 BSP 加载完成
- * 两处调用它；开始加载地图时调用 `hide`，把界面让给加载进度覆盖层。
- * `#panelClose` 只加 `hidden` 类，不请求 Pointer Lock（锁定由画布点击触发）；
- * M 键切换 `hidden` 类（不校验锁定状态）；ESC 在未锁定时移除 `hidden` 类。
- *
- * 按键模块：`renderKeyList` 渲染 `#keyList`，录制结果写入本类持有的 keymap，
- * 经 `apps/game/src/input/keymap.ts` 的 `saveKeymap` 落 localStorage，并经
- * `globalThis.__keyboardInput`（`apps/game/src/app.ts` 挂载的 KeyboardInput 实例）
- * 调 `setKeymap` 即时生效。
- *
- * 偏好持久化：localStorage 键 `vbsp:panelPrefs`（带 `PREFS_VERSION` 版本号）；
- * 参数下发走 `apps/game/src/input/input-bridge.ts` 的 `sendConfig`（主线程预测实例
- * + 权威 Worker 的 `config` 消息）。
- */
+/** ESC 控制面板控制器（`#panel`）：左栏 `.nav` 的 `data-mod` 切换右栏 `.mod-pane` 的 `data-pane`。 */
 
 import type { OptimizeConfig, RuntimeConfig } from '../config.js';
 import { buildPhysicsParams, DEFAULT_CONFIG, LOCKED_TICK_RATE } from '../config.js';
@@ -33,7 +12,7 @@ import {
   type SimClockStatsLike,
 } from '../../../../src/ts-shared/app/compute-cap.js';
 import type { InputBridge } from '../input/input-bridge.js';
-import type { KeyboardInput } from '../input/keyboard.js';
+import type { KeyboardInput } from '../../../../src/ts-shared/input/keyboard.js';
 import {
   ACTION_LABELS,
   codeLabel,
@@ -42,7 +21,7 @@ import {
   resetKeymap,
   saveKeymap,
   type BindableAction,
-} from '../input/keymap.js';
+} from '../../../../src/ts-shared/input/keymap.js';
 
 export class PanelController {
   private readonly root: HTMLElement;
@@ -79,36 +58,29 @@ export class PanelController {
     private readonly onSyncRenderDistance?: (dist: number) => void,
     /** 曝光（显示侧亮度倍率）→ 渲染器 `setExposure`：全场景共享 uniform，改值后下一次绘制生效。 */
     private readonly onSyncExposure?: (exposure: number) => void,
-    /** 暗部提升 γ → 渲染器 `setLightGamma`（共享 uniform）；接受窗口 `(0, 8]`（2026-10-08 起），与滑块量程 0.5..6 一致。 */
+    /** 暗部提升 γ → 渲染器 `setLightGamma`（共享 uniform）；接受窗口 `(0, 8]`，与滑块量程 0.5..6 一致。 */
     private readonly onSyncLightGamma?: (gamma: number) => void,
     /** 模型（prop）烘焙光照亮度 → 渲染器 `setAmbientScale`（共享 uniform，只作用于 ambient cube 路径）。 */
     private readonly onSyncAmbientScale?: (scale: number) => void,
-    /**
-     * 光照模式（`baked` 预烘焙 / `texture` 纯纹理）→ 渲染器 `setLightingMode`：
-     * `src/renderer-shared/shader/lightmap-shader.ts` 用全场景共享的一个 uniform 承载该开关，
-     * 改值即全场景生效（不重建场景、不重编译材质）；模式未变化时渲染器 `setLightingMode` 直接返回。
-     */
+    /** 光照模式（`baked` 预烘焙 / `texture` 纯纹理）→ 渲染器 `setLightingMode`： `src/renderer-shared/shader/lightmap-shader.ts` 用全场景共享的一个 uniform 承载该开关，改值即全场景生效（不重建场景、不重编译材质）；模式未变化时渲染器 `setLightingMode` 直接返回。 */
     private readonly onSyncLightingMode?: (mode: 'baked' | 'texture') => void,
     /** 删除存点（索引，无确认）→ `apps/game/src/app.ts` 调 `SavePointStore.delete` 后把返回列表回刷给 `renderSavePoints`。 */
     private readonly onSavePointDelete?: (index: number) => void,
-    /** 读取存点（索引）→ `apps/game/src/app.ts` 取 `SavePointStore.all()` 的第 i 项交渲染器 `loadSavepoint`（`set_state` + 权威同步）。 */
+    /** 读取存点（索引）→ `apps/game/src/app.ts` 取 `SavePointStore.all` 的第 i 项交渲染器 `loadSavepoint`（`set_state` + 权威同步）。 */
     private readonly onSavePointLoad?: (index: number) => void,
     /** task-95：计算帧率上限（`physics.computeRateCap`）→ 主线程模拟时钟 `renderer.setComputeRateCap`。 */
     private readonly onSyncComputeRateCap?: (hz: number) => void,
     /** task-95：主线程模拟时钟统计 `renderer.simClockStats` → HUD「计算 xxxHz」；未接线时显示 `—`。 */
     private readonly getSimClockStats?: () => SimClockStatsLike | null,
-    /** 「优化处理」三开关（`config.optimize`）→ 共享渲染层 `setOptimizeFlags`
-     *  （`src/renderer-shared/config/optimize-flags.ts`）：启动按偏好恢复一次，之后每次勾选再应用一次；
-     *  默认全关。Worker 不渲染，故运行时开关只在主线程应用。 */
+    /** 「优化处理」三开关（`config.optimize`）→ 共享渲染层 `setOptimizeFlags` （`src/renderer-shared/config/optimize-flags.ts`）：启动按偏好恢复一次，之后每次勾选再应用一次；默认全关。 */
     private readonly onSyncOptimize?: (flags: OptimizeConfig) => void,
-    /** 横向限速（`physics.maxHorizontalSpeed`，0=关闭）→ 共享宿主
-     *  `EntityGameplay.setUserSpeedCap`（生效值 = min(地图 sv_maxvelocity, 用户值)）。 */
+    /** 横向限速（`physics.maxHorizontalSpeed`，0=关闭）→ 共享宿主 `EntityGameplay.setUserSpeedCap`（生效值 = min(地图 sv_maxvelocity, 用户值)）。 */
     private readonly onSyncHorizontalSpeedCap?: (cap: number) => void,
     /** 清空当前地图全部存点（无确认，点击即清）。 */
     private readonly onSavePointClear?: () => void,
   ) {
     this.root = document.getElementById('panel') as HTMLElement;
-    // 键位：与 app.ts 构造 KeyboardInput 时同源——都走 loadKeymap() 读 localStorage，缺省回默认表
+    // 键位：与 app.ts 构造 KeyboardInput 时同源——都走 loadKeymap 读 localStorage，缺省回默认表
     this.keymap = loadKeymap();
     // 偏好：先把 localStorage 存档合并进 config，构造末尾再回写控件并下发两端
     this.loadPanelPrefs();
@@ -128,7 +100,7 @@ export class PanelController {
     this.hudFpsAt = performance.now();
   }
 
-  /** 按指针锁定与场景就绪刷新可见性：`!getLocked() || !sceneReady` 时移除 `hidden` 类。 */
+  /** 按指针锁定与场景就绪刷新可见性：`!getLocked || !sceneReady` 时移除 `hidden` 类。 */
   updateVisibility(sceneReady: boolean): void {
     const visible = !this.getLocked() || !sceneReady; this.sceneReady = sceneReady;
     this.root.classList.toggle('hidden', !visible);
@@ -139,7 +111,7 @@ export class PanelController {
     this.root.classList.add('hidden'); this.sceneReady = false; // 加载期：屏蔽 M/ESC
   }
 
-  // ── 模块导航：在 `.nav` 上事件委托，按 `data-mod` 切 `.mod` 与 `.mod-pane` 的 active ──
+  // 模块导航：在 `.nav` 上事件委托，按 `data-mod` 切 `.mod` 与 `.mod-pane` 的 active
 
   private bindModuleNav(): void {
     onActivate(this.root.querySelector('.nav'), (e) => {
@@ -155,7 +127,7 @@ export class PanelController {
     });
   }
 
-  // ── 按键模块：渲染 #keyList、录制重绑、删除键位、恢复默认键位 ────────
+  // 按键模块：渲染 #keyList、录制重绑、删除键位、恢复默认键位
 
   private renderKeyList(): void {
     const list = document.getElementById('keyList');
@@ -216,17 +188,7 @@ export class PanelController {
     });
   }
 
-  /**
-   * 进入录制：置 `recordingAction`、显示 `#keyRecHint`、给同类 chip 加 `recording` 类，
-   * 并在 window 捕获阶段挂 keydown 监听——下一次按键即完成录制。
-   *
-   * 监听器注册时带了 `{ capture: true }`，`stopRecording` 必须用同一标志解绑：
-   * 标志不匹配时 removeEventListener 不生效，监听器会留在捕获阶段，
-   * 持续 preventDefault + stopPropagation 吞掉全部 keydown。
-   *
-   * @param action 目标动作
-   * @param append true = 追加键位；false = 替换该动作的键位
-   */
+  /** 进入录制：置 `recordingAction`、显示 `#keyRecHint`、给同类 chip 加 `recording` 类，并在 window 捕获阶段挂 keydown 监听——下一次按键即完成录制。 */
   private startRecording(action: BindableAction, append = false): void {
     // 先解掉尚未解绑的监听（正常路径下 stopRecording 已在完成时调用）
     this.stopRecording();
@@ -295,7 +257,7 @@ export class PanelController {
     this.renderKeyList();
   }
 
-  // ── 通用控件绑定：滑块 + 数值框、复选框、select、按钮 ────────────
+  // 通用控件绑定：滑块 + 数值框、复选框、select、按钮
 
   private bindEvents(): void {
     // M 键：切换面板 `hidden` 类（不校验锁定状态；加载期由 sceneReady 屏蔽）
@@ -313,10 +275,7 @@ export class PanelController {
       }
     });
 
-    // 物理滑块/复选框 → config.physics 就地写回 → InputBridge.sendConfig('physics', …)：
-    // 该桥把 buildPhysicsParams 的全量 snake_case 参数同时交给主线程预测实例与权威 Worker
-    // （消息 type = 'config'，section = 'physics'），并额外带上 JS 驱动层的 tickRate。
-    // lockTickRate 为 true 时 tickRate 不走滑块：写 LOCKED_TICK_RATE、滑块与数值框都禁用，只下发一次 config。
+    // 物理滑块/复选框 → config.physics 就地写回 → InputBridge.sendConfig('physics', …)：该桥把 buildPhysicsParams 的全量 snake_case 参数同时交给主线程预测实例与权威 Worker （消息 type = 'config'，section = 'physics'），并额外带上 JS 驱动层的 tickRate。
     const tickRateEl = document.getElementById('tickRate') as HTMLInputElement | null;
     const tickRateNum = document.getElementById('tickRateNum') as HTMLInputElement | null;
     if (this.config.lockTickRate) {
@@ -420,7 +379,7 @@ export class PanelController {
       this.bridge.sendConfig('physics', { pushOutOnlyWhenSolid: v });
       this.pushPhysicsParams();
     });
-    // 体型：三个尺寸都经 sendHull() 下发（player 段 → set_hull 通道）
+    // 体型：三个尺寸都经 sendHull 下发（player 段 → set_hull 通道）
     this.bindSlider('hullHalfWidth', 4, 32, 1, (v) => {
       this.config.player.halfWidth = v;
       this.sendHull();
@@ -521,7 +480,7 @@ export class PanelController {
 
     // 暗部提升 γ（0.5..6，步进 0.01）→ config.lighting.lightGamma + 渲染器 setLightGamma：
     // 着色器对光照项做 pow(L, 1/γ)（γ>1 抬暗部、γ<1 压暗部）；
- // 渲染端的 setLightGamma 接受 (0, 8]（2026-10-08 起），滑块取值会写进共享 uniform。
+ // 渲染端的 setLightGamma 接受 (0, 8]，滑块取值会写进共享 uniform。
     this.bindSlider('lightGamma', 0.1, 8, 0.01, (v) => {
       this.config.lighting.lightGamma = v;
       this.onSyncLightGamma?.(v);
@@ -560,10 +519,7 @@ export class PanelController {
       this.savePanelPrefs();
     });
 
-    // 优化处理（「优化处理」分栏）：三个默认全关的帧预算兜底开关。键名与共享层
-    // `src/renderer-shared/config/optimize-flags.ts` 的 OptimizeFlags 一一对应；
-    // 勾选写 config.optimize → sendConfig('optimize', …)（本端副本 + Worker 副本）→ onSyncOptimize
-    // 把全量开关交给共享层 setOptimizeFlags；偏好落盘由 bindCheckbox 的统一变更包装负责。
+    // 优化处理（「优化处理」分栏）：三个默认全关的帧预算兜底开关。
     this.bindCheckbox('waterRtReuse', (v) => this.setOptimizeFlag('waterRtReuse', v));
     this.bindCheckbox('bloomDirect', (v) => this.setOptimizeFlag('bloomDirect', v));
     this.bindCheckbox('mirrorLowRes', (v) => this.setOptimizeFlag('mirrorLowRes', v));
@@ -591,7 +547,7 @@ export class PanelController {
     noclipBtn?.addEventListener('click', () => {
       const active = noclipBtn.classList.toggle('active');
       // 两端通知：sendConfig('physics', { mode }) 让权威 Worker 单发一次 mode，
-      // 随后的 pushPhysicsParams() 补全量参数，onNoclipChange 同步主线程预测实例
+      // 随后的 pushPhysicsParams 补全量参数，onNoclipChange 同步主线程预测实例
       this.bridge.sendConfig('physics', { mode: active ? 'noclip' : 'physics' });
       this.pushPhysicsParams();
       this.onNoclipChange?.(active);
@@ -622,10 +578,7 @@ export class PanelController {
     window.addEventListener('blur', () => this.cancelRecording());
   }
 
-  /**
-   * 关闭面板：先取消进行中的按键录制（否则捕获阶段的监听会继续吞 keydown），
-   * 再加 `hidden` 类。由 #panelClose（螺丝按钮）与遮罩空白点击共用。
-   */
+  /** 关闭面板：先取消进行中的按键录制（否则捕获阶段的监听会继续吞 keydown），再加 `hidden` 类。由 #panelClose（螺丝按钮）与遮罩空白点击共用。 */
   private closePanel(): void {
     this.cancelRecording();
     this.root.classList.add('hidden');
@@ -647,9 +600,7 @@ export class PanelController {
     this.onSyncPrediction?.(buildPhysicsParams(this.config));
   }
 
-  /** 「优化处理」开关统一写回：config.optimize → `sendConfig('optimize', patch)`（本端副本 + Worker 副本），
-   *  再把全量开关交给共享层 `setOptimizeFlags`（`src/renderer-shared/config/optimize-flags.ts`）。
-   *  偏好持久化由 `bindCheckbox` 的 change 包装统一落盘（`vbsp:panelPrefs` 的 optimize 段）。 */
+  /** 「优化处理」开关统一写回：config.optimize → `sendConfig('optimize', patch)`（本端副本 + Worker 副本），再把全量开关交给共享层 `setOptimizeFlags`（`src/renderer-shared/config/optimize-flags.ts`）。 */
   private setOptimizeFlag(name: keyof OptimizeConfig, value: boolean): void {
     this.config.optimize[name] = value;
     this.bridge.sendConfig('optimize', { [name]: value });
@@ -674,7 +625,7 @@ export class PanelController {
     el.step = String(step);
     if (num) num.step = String(step);
     const clamp = (v: number): number => Math.min(max, Math.max(min, v));
-    // 滑块拖动：实时生效（拖动本来就该跟手），但**不落盘**
+    // 滑块拖动：实时生效（拖动本来就该跟手），但不落盘
     el.addEventListener('input', () => {
       const v = parseFloat(el.value);
       if (num && Number.isFinite(v)) num.value = String(v);
@@ -683,7 +634,7 @@ export class PanelController {
     el.addEventListener('change', () => this.savePanelPrefs()); // 松手才落盘一次
     if (num) {
       // 数值框输入中：只做软校验（打标记，不改值、不夹取、不回写文本）
-      // owner 2026-10-16：输入 "6"（想打 64）时被当场夹成下限 48，就是这个写法造成的
+      // 输入 "6"（想打 64）时被当场夹成下限 48，就是这个写法造成的
       num.addEventListener('input', () => {
         const raw = num.value.trim();
         const v = Number(raw);
@@ -712,16 +663,12 @@ export class PanelController {
     });
   }
 
-  // ── 面板偏好持久化（localStorage 键 vbsp:panelPrefs；physics/player/input/hud/texture/lighting）──
+  // 面板偏好持久化（localStorage 键 vbsp:panelPrefs；physics/player/input/hud/texture/lighting）
 
   /** localStorage 存储键（`vbsp:panelPrefs`）。 */
   private static readonly PREFS_KEY = 'vbsp:panelPrefs';
 
-  /**
-   * 面板偏好结构版本，随偏好一起写入 `__version` 字段。
-   * `loadPanelPrefs` 发现存档版本不等于该值时：不合并存档内容，
-   * 并以当前 config（默认值）立即写回一个新版本档。
-   */
+  /** 面板偏好结构版本，随偏好一起写入 `__version` 字段。 `loadPanelPrefs` 发现存档版本不等于该值时：不合并存档内容，并以当前 config（默认值）立即写回一个新版本档。 */
   private static readonly PREFS_VERSION = 2;
   /** 一次性无损迁移序号：把旧存档的 `predictiveBudget` 设为默认 true，不破坏用户其余偏好。 */
   private static readonly OPTIMIZE_DEFAULT_MIG = 1;
@@ -771,8 +718,7 @@ export class PanelController {
     }
   }
 
-  /** 读取 localStorage 存档并按段合并进 config（`Object.assign`：同名覆盖，存档里的新键一并写入）。
-   * `__version` 不匹配时：不合并，直接把当前 config 默认值写回为新版本。 */
+  /** 读取 localStorage 存档并按段合并进 config（`Object.assign`：同名覆盖，存档里的新键一并写入）。 `__version` 不匹配时：不合并，直接把当前 config 默认值写回为新版本。 */
   private loadPanelPrefs(): void {
     try {
       const raw = localStorage.getItem(PanelController.PREFS_KEY);
@@ -894,7 +840,7 @@ export class PanelController {
     // task-95：初始计算帧率上限同步给主线程模拟时钟；启动探测稍后（异步）会再次覆盖成
     // 「用户未手动改过时的默认值」。注意与物理步长 tickRate 无关。
     this.onSyncComputeRateCap?.(p.physics.computeRateCap);
-    // 用户横向限速初值也要在这里下发：实体宿主构造后要等地图装配才 load()，面板偏好合并后
+    // 用户横向限速初值也要在这里下发：实体宿主构造后要等地图装配才 load，面板偏好合并后
     // 必须立即把值交给宿主，否则它只在面板滑块回调里才被应用（默认 5000 永远到不了物理线）。
     // 生效值仍由宿主与地图 `sv_maxvelocity` 取小，用户只能收紧。
     this.onSyncHorizontalSpeedCap?.(p.physics.maxHorizontalSpeed);
@@ -905,7 +851,7 @@ export class PanelController {
       noclipSpeed: p.input.noclipSpeed,
     });
     // 「优化处理」段（默认全关）：启动按偏好恢复一次 —— Worker 副本 + 共享层运行时开关；
-    // 面板勾选后的增量更新走 setOptimizeFlag()。
+    // 面板勾选后的增量更新走 setOptimizeFlag。
     this.bridge.sendConfig('optimize', { ...p.optimize });
     this.onSyncOptimize?.({ ...p.optimize });
     this.pushPhysicsParams();
@@ -920,14 +866,9 @@ export class PanelController {
     this.onSyncLightingMode?.(p.lighting.mode);
   }
 
-  // ── task-95：计算帧率上限（physics.computeRateCap）默认值 + HUD 双指标 ─────────
+  // task-95：计算帧率上限（physics.computeRateCap）默认值 + HUD 双指标
 
-  /**
-   * 计算时钟启动默认值：`COMPUTE_CAP_DEFAULT`（1000Hz，owner 2026-11-19 指定；
-   * 最高 2000Hz）。只在「用户没手动改过、且存档也没给非默认值」时下发（config +
-   * 主线程模拟时钟）。与物理步长 `tickRate`（48..128，控制难度）完全独立；
-   * main 单权威模式也按它泵计算步，物理在步内按 tickRate 固定步进。
-   */
+  /** 计算时钟启动默认值：`COMPUTE_CAP_DEFAULT`（1000Hz，指定；最高 2000Hz）。 */
   private applyDefaultComputeCap(): void {
     if (this.computeRateTouched) {
       this.onSyncComputeRateCap?.(this.config.physics.computeRateCap);
@@ -948,10 +889,7 @@ export class PanelController {
     this.onSyncComputeRateCap?.(COMPUTE_CAP_DEFAULT);
   }
 
-  /**
-   * 恢复默认后把 computeRateCap 拉回 `COMPUTE_CAP_DEFAULT`（1000Hz）。
-   * 注意：`tickRate`（物理步长/难度）的恢复默认是另一件独立的事，不走这里。
-   */
+  /** 恢复默认后把 computeRateCap 拉回 `COMPUTE_CAP_DEFAULT`（1000Hz）。注意：`tickRate`（物理步长/难度）的恢复默认是另一件独立的事，不走这里。 */
   private restoreComputeRateDefault(): void {
     this.computeRateTouched = false;
     this.config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
@@ -963,12 +901,7 @@ export class PanelController {
     this.onSyncComputeRateCap?.(COMPUTE_CAP_DEFAULT);
   }
 
-  /**
-   * HUD 双指标行：由 app.ts 主输入循环（渲染前 rAF）每帧调用，内部每 ~500ms 刷新一次
-   * 「计算 xxxHz / 呈现 xxxfps」。
-   * 计算侧读 `renderer.simClockStats`（未接线/回放/单步闸门时显示 —）；呈现侧用调用次数自采样。
-   * 元素在构造时缓存一次，且仅在文本变化时写 textContent（长会话零 innerHTML/零多余 DOM 写）。
-   */
+  /** HUD 双指标行：由 app.ts 主输入循环（渲染前 rAF）每帧调用，内部每 ~500ms 刷新一次「计算 xxxHz / 呈现 xxxfps」。 */
   tickComputeHud(now: number): void {
     const el = this.hudComputeEl;
     if (!el) return; // 页面未提供 HUD 行（测试/裁剪构建）→ 静默跳过
@@ -1010,9 +943,7 @@ export class PanelController {
     el.classList.toggle('no-dot', !c.dot);
   }
 
-  /** 渲染 `#savepointList`（「通用」分栏）：每行是序号 + 坐标 + 速率，附「读」与「×」两个按钮，
-   * 分别回调 `onSavePointLoad` / `onSavePointDelete`；空列表显示一条提示。
-   * 形参只取 x/y/z/yaw/vx/vy/vz——`yaw` 不参与本方法渲染。 */
+  /** 渲染 `#savepointList`（「通用」分栏）：每行是序号 + 坐标 + 速率，附「读」与「×」两个按钮，分别回调 `onSavePointLoad` / `onSavePointDelete`；空列表显示一条提示。 */
   renderSavePoints(list: Array<{ x: number; y: number; z: number; yaw: number; vx: number; vy: number; vz: number }>): void {
     const clearBtn = document.getElementById('savepointClearBtn') as HTMLButtonElement | null;
     if (clearBtn) clearBtn.disabled = list.length === 0;
@@ -1038,7 +969,7 @@ export class PanelController {
       const delBtn = document.createElement('button');
       delBtn.className = 'small danger';
       delBtn.textContent = '×';
-      // owner 2026-10-16：删除存点**直接删**，不弹确认框（弹窗打断游玩节奏）。
+      // 删除存点直接删，不弹确认框（弹窗打断游玩节奏）。
       // 与 `onSavePointDelete` 的文档口径一致（见本类的回调声明：无确认）。
       delBtn.title = '删除该存点';
       delBtn.addEventListener('click', (e) => {
@@ -1050,12 +981,7 @@ export class PanelController {
       box.appendChild(row);
     });
   }
-  /**
-   * 各面板「恢复默认」的目标：段 → 键，值一律取 `DEFAULT_CONFIG`（= 共享层 `lightmap-shader` 的默认值）。
-   * 只列该面板真正可调的键：`view` 面板改的是 `physics.mode`，故 `physics` 段在这里只列 `mode`，
-   * 不会连带重置 `physics` 面板的滑块。没有可调项的面板不注入按钮：按键有自己的「恢复默认键位」
-   * （`resetKeymap`），通用是地图/出生点操作，健康是运行计数。
-   */
+  /** 各面板「恢复默认」的目标：段 → 键，值一律取 `DEFAULT_CONFIG`（= 共享层 `lightmap-shader` 的默认值）。 */
   private static readonly PANE_RESET: Record<string, ReadonlyArray<{ section: 'physics' | 'input' | 'player' | 'hud' | 'texture' | 'lighting' | 'optimize'; keys: readonly string[] }>> = {
     physics: [{ section: 'physics', keys: ['tickRate', 'computeRateCap', 'maxHorizontalSpeed', 'gravity', 'accelerate', 'airAccel', 'friction', 'maxSpeed', 'walkSpeed', 'crouchSpeed', 'stopSpeed', 'jumpSpeed', 'autobhop', 'bhopSpeedClamp', 'pushOut', 'pushOutOnlyWhenSolid'] }],
     hull: [{ section: 'player', keys: ['halfWidth', 'standHeight', 'duckHeight'] }],
@@ -1146,8 +1072,7 @@ function onActivate(el: Element | null, fn: (e: Event) => void): void {
   });
 }
 
-/** 把共享呈现档（`vbsp:renderPrefs` 是渲染档的唯一来源）写进 config 的渲染档字段。
- *  面板自己的 localStorage 存档只保留非渲染段（物理/输入/准星等）；旧档里的渲染字段只在迁移时被读一次。 */
+/** 把共享呈现档（`vbsp:renderPrefs` 是渲染档的唯一来源）写进 config 的渲染档字段。 */
 function consumeRenderPrefs(config: RuntimeConfig): void {
   const rp = readRenderPrefs();
   config.lighting = { ...config.lighting, ...rp.lighting };

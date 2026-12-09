@@ -1,15 +1,4 @@
-/**
- * 触发器家族。对照 `game/server/triggers.cpp`：
- * - `CTriggerMultiple` `:924-1007`、`CTriggerOnce` `:1012-1027`
- * - `CTriggerHurt` `:656-900`
- * - `CTriggerTeleport` `:2349-2455`、`CTriggerTeleportRelative` `:2461-2477`
- * - `CTriggerPush` `:2207-2341`
- * - `CTriggerRemove` `:607-653`、`CTriggerGravity` `:2661-2693`
- * - `CTriggerImpact` `:4119-4203`
- *
- * 全部走 `BaseTriggerClass` 的 StartTouch/Touch/EndTouch 生命周期；这里只声明
- * 「这个类多了哪些输入/输出/键」以及它自己的 Touch 行为，没有任何地图专有分支。
- */
+/** 触发器家族。对照 `game/server/triggers.cpp`： */
 import type { Entity, EntityClass } from '../base-entity.js';
 import { FIELD_FLOAT, FIELD_VOID } from '../variant.js';
 import { fire, findByName, fireValue, input, scheduleRemove } from './common.js';
@@ -38,10 +27,10 @@ export function pushDirToYup(angles: Vec3): Vec3 {
   return [fy, fz, fx];
 }
 
-// ── trigger_multiple / trigger_once ────────────────────────────────────────
+// trigger_multiple / trigger_once
 /** `CTriggerMultiple::ActivateMultiTrigger`（triggers.cpp:973-998）。 */
 function activateMultiTrigger(entity: Entity, activator: Entity): void {
-  if (entity.hasPendingThink()) return; // 唯一的冷却判据：GetNextThink() > curtime
+  if (entity.hasPendingThink()) return; // 唯一的冷却判据：GetNextThink > curtime
   entity.set('__activator', activator);
   fire(entity, 'OnTrigger', activator);
 
@@ -79,7 +68,7 @@ export const TriggerOnceClass: EntityClass = {
   },
 };
 
-// ── trigger_hurt ───────────────────────────────────────────────────────────
+// trigger_hurt
 const TRIGGER_HURT_FORGIVE_TIME = 3.0;
 
 function hurtEntity(entity: Entity, other: Entity, damage: number): boolean {
@@ -159,7 +148,7 @@ export const TriggerHurtClass: EntityClass = {
   },
 };
 
-// ── trigger_teleport ───────────────────────────────────────────────────────
+// trigger_teleport
 const SF_TELEPORT_PRESERVE_ANGLES = 0x20;
 
 /** `CTriggerTeleport::Touch`（triggers.cpp:2388-2452）。 */
@@ -183,7 +172,7 @@ function teleportTouch(entity: Entity, other: Entity): void {
     pos[1] += state.origin[1] - landmark.origin[1];
     pos[2] += state.origin[2] - landmark.origin[2];
   } else {
-    // "origin in center, not at feet": tmp.z -= WorldAlignMins().z（Y-up 用 hullMins[1]）
+    // "origin in center, not at feet": tmp.z -= WorldAlignMins.z（Y-up 用 hullMins[1]）
     pos[1] -= state.hullMins[1];
   }
 
@@ -205,7 +194,7 @@ export const TriggerTeleportClass: EntityClass = {
     { name: 'landmark', type: 'string', defaultValue: '' },
     { name: 'teleportoffset', type: 'vec3', defaultValue: [0, 0, 0] as Vec3 },
   ],
-  // SDK 里 CTriggerTeleport::Spawn 只调 InitTrigger()，不调 BaseClass::Spawn()
+  // SDK 里 CTriggerTeleport::Spawn 只调 InitTrigger，不调 BaseClass::Spawn
   touch: teleportTouch,
 };
 
@@ -219,7 +208,7 @@ export const TriggerTeleportRandomClass: EntityClass = {
   base: 'trigger_teleport',
 };
 
-// ── trigger_push ───────────────────────────────────────────────────────────
+// trigger_push
 export const TriggerPushClass: EntityClass = {
   name: 'trigger_push',
   base: 'trigger',
@@ -232,10 +221,7 @@ export const TriggerPushClass: EntityClass = {
     const dir = e.get<Vec3>('pushdir') ?? [0, 0, 0];
     e.set('__pushDir', pushDirToYup(dir));
   },
-  // 接触「回合」开始：先走基类登记 touchingEntities 并 fire OnStartTouch/OnStartTouchAll，
-  // 再清掉上一次接触留下的已施加标记（离开后再进板会重新给一次）。
-  // 只清标记而不调基类会让 OnStartTouch / OnStartTouchAll 永不触发，EndTouch 也因为
-  // touchingEntities 里没有玩家而 fire 不了 OnEndTouch（ROADMAP #17）。
+  // 接触「回合」开始：先走基类登记 touchingEntities 并 fire OnStartTouch/OnStartTouchAll，再清掉上一次接触留下的已施加标记（离开后再进板会重新给一次）。
   startTouch: (e, other) => {
     baseTriggerStartTouch(e, other);
     e.set('__pushApplied', false);
@@ -245,10 +231,7 @@ export const TriggerPushClass: EntityClass = {
     if (!passesTriggerFilters(e, other)) return;
     if (!other.isPlayer()) return;
     const dir = e.get<Vec3>('__pushDir') ?? [0, 0, 0];
-    // `alternateticksfix` 只在 `sv_alternateticks` 开启时才是缩放系数
-    // （Source SDK `triggers.cpp:2230-2242` `CTriggerPush::Activate`：否则 `m_flPushSpeed = m_flSpeed`）。
-    // 本引擎固定 64Hz、没有 alternate ticks，所以直接用 `speed`；早期版本无条件相乘，
-    // 把 surf_666 起点 4 块 `alternateticksfix 0` + `speed 3000` 的加速板乘成了 0（完全不弹）。
+    // `alternateticksfix` 只在 `sv_alternateticks` 开启时才是缩放系数（Source SDK `triggers.cpp:2230-2242` `CTriggerPush::Activate`：否则 `m_flPushSpeed = m_flSpeed`）。
     const speed = e.getNumber('speed', 100);
     const v: Vec3 = [dir[0] * speed, dir[1] * speed, dir[2] * speed];
     if (e.hasSpawnFlags(SF_TRIGGER.PUSH_ONCE)) {
@@ -260,7 +243,7 @@ export const TriggerPushClass: EntityClass = {
       removeSoon(e);
       return;
     }
-    // 非 ONCE：按 owner 2026-11-20 的口径——**接触触发区当下就立刻叠加一次
+    // 非 ONCE：按 的口径——**接触触发区当下就立刻叠加一次
     // `pushdir*speed` 冲量**（Source 的 `ApplyAbsVelocityImpulse` 语义：纯叠加，保留进板动量与
     // 方向，不把速度定死），同一次接触里不再重复施加；离开后再次接触会重新给一次。
     if (e.getBool('__pushApplied', false)) return;
@@ -273,7 +256,7 @@ export const TriggerPushClass: EntityClass = {
   },
 };
 
-// ── 其余常见 trigger ──────────────────────────────────────────────────────
+// 其余常见 trigger
 export const TriggerRemoveClass: EntityClass = {
   name: 'trigger_remove',
   base: 'trigger',

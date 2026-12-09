@@ -1,11 +1,4 @@
-/**
- * 近平面贴墙自适应控制器：防贴墙时 near 裁掉墙面、透视看到地图外。
- *
- * 2026-10-02 自 apps/game/src/renderer/renderer-main.ts 的 updateNearPlane 私有方法与（现居渲染共享层，
- * game 经 tsconfig include 收编）nearProbeDist / nearRatio / defaultNear 字段及五个复用探测对象原样抽出（逻辑零改动；
- * camera / scene 由调用方每次传入，不再读渲染器类字段）。由 renderer-main 的 `tick`
- * 每 2 帧调用一次 `update`（节流开关留在调用方）。
- */
+/** 近平面贴墙自适应控制器：防贴墙时 near 裁掉墙面、透视看到地图外。 */
 import * as THREE from 'three';
 
 /** near 允许的硬下限（仅在贴脸 < 1.5 HU 时才可能触底；保持 24-bit 深度精度）。 */
@@ -16,21 +9,12 @@ const CAMERA_DEFAULT_NEAR_MAX = 7;
 const NEAR_PROBE_DIST_DEFAULT = 200;
 /** near 收缩系数默认值：0 = 按视锥角安全公式自适应收缩（防穿墙且保留最高深度精度）。 */
 const NEAR_RATIO_DEFAULT = 0;
-/**
- * 滞回：相机移动小于该距离（HU）且朝向变化小于阈值时复用上一次探测结果。
- *
- * **必须很小**：near 按探测时的距离留出视锥安全余量；之后相机再靠近 Δ 而没重探，
- * 若 Δ 超过余量墙就会被近平面切掉——因此余量与滞回半径联动钳制。
- */
+/** 滞回：相机移动小于该距离（HU）且朝向变化小于阈值时复用上一次探测结果。 */
 const NEAR_STICKY_DIST = 2;
 /** 滞回：朝向点积阈值（≈0.26°）。 */
 const NEAR_STICKY_DOT = 0.99999;
 
-/**
- * 透视相机近平面四角点到相机原点的距离倍率 `k = ||corner|| / near`：
- * 近平面是矩形而非球面，四角点距离相机 `near * sqrt(1 + tan²(fov/2) * (1 + aspect²))`
- * （73.6° 16:9 约 1.83×，90° 约 2.27×，110° 约 3.08×）。必须按 `minD / k` 收缩才不会切角穿墙。
- */
+/** 透视相机近平面四角点到相机原点的距离倍率 `k = ||corner|| / near`：近平面是矩形而非球面，四角点距离相机 `near * sqrt(1 + tan²(fov/2) * (1 + aspect²))` （73.6° 16:9 约 1.83×，90° 约 2.27×，110° 约 3.08×）。 */
 function frustumCornerFactor(camera: THREE.PerspectiveCamera): number {
   const fov = Number.isFinite(camera.fov) ? Math.min(Math.max(camera.fov, 1), 175) : 75;
   const zoom = Number.isFinite(camera.zoom) && camera.zoom > 1e-4 ? camera.zoom : 1;
@@ -39,14 +23,7 @@ function frustumCornerFactor(camera: THREE.PerspectiveCamera): number {
   return Math.sqrt(1 + tanHalfV * tanHalfV * (1 + aspect * aspect));
 }
 
-/**
- * 点到三角形最近距离的平方（Ericson《Real-Time Collision Detection》§5.1.5 的区域判据）。
- *
- * 为什么不再是射线：`camera.near` 是**球**语义——比 near 更近的所有东西都会被近平面裁掉，
- * 与它在视野的哪个方向无关。四向射线只能覆盖 ±forward / ±right 四条线，贴墙时若墙面与视线
- * 成 45°，100 HU 的射线要走 141 HU 才碰到墙 ⇒ 探不到，near 停在默认值（本图 32.65），
- * 眼前 20 HU 的墙就被裁开一个洞——这就是「视角穿透面」。最近表面距离对方向不敏感。
- */
+/** 点到三角形最近距离的平方（Ericson《Real-Time Collision Detection》§5.1.5 的区域判据）。 */
 function pointTriangleDist2(
   px: number, py: number, pz: number,
   ax: number, ay: number, az: number,
@@ -158,10 +135,7 @@ export class NearPlaneController {
   private _nearTestedTris = 0;
   /** 近平面候选块（P4）：预分配复用，避免相机移动 >2HU 时每帧新建数组。 */
   private readonly _nearCandidates: THREE.Mesh[] = [];
-  /**
-   * `probeChunkWithMatrix` 的逐三角形 scratch（P4）：原实现每块新建 `testTri` 闭包并捕获
-   * idx/arr/原点/stop/reach/bestSq/tested；这些状态只在一块的扫描内有效，放进成员后零分配。
-   */
+  /** `probeChunkWithMatrix` 的逐三角形 scratch（P4）：原实现每块新建 `testTri` 闭包并捕获 idx/arr/原点/stop/reach/bestSq/tested；这些状态只在一块的扫描内有效，放进成员后零分配。 */
   private _nearTriIdx: ArrayLike<number> | undefined;
   private _nearTriArr: ArrayLike<number> = [];
   private _nearTriOx = 0;
@@ -173,15 +147,7 @@ export class NearPlaneController {
   /** `__vbspNearStats` 快照（P4）：预分配后原地更新，避免每帧新建对象与 toFixed 字符串。 */
   private readonly _nearStatsDiag = { minD: 0 as number | null, candidates: 0, tris: 0, near: 0, probe: 0, k: 0 };
 
-  /**
-   * 块级世界 AABB 缓存（挂在 `mesh.userData.__nearBox`，按 geometry.uuid 与 matrixWorld 失效）。
-   *
-   * 为什么：合并后每块覆盖半张图，包围球粗筛（`probe*2 + radius`，radius 已被 1.6× 垫过）
-   * 几乎筛不掉任何块，于是每条射线都对整块合并几何做逐三角形求交——实测占全帧 16%~46%。
-   * AABB 到起点的距离是几何距离的**下界**：距离 > probe 的块不可能有 ≤probe 的命中，
-   * 所以这层筛选**不改变结果**，只把三角形级工作限制到真正贴脸的块；同时比对 `matrixWorld`，
-   * 避免移动/旋转实体（门/平台）一直命中出生点的旧 AABB。
-   */
+  /** 块级世界 AABB 缓存（挂在 `mesh.userData.__nearBox`，按 geometry.uuid 与 matrixWorld 失效）。 */
   private worldBoxOf(mesh: THREE.Mesh): THREE.Box3 | null {
     const geom = mesh.geometry as THREE.BufferGeometry | null;
     if (!geom) return null;
@@ -217,16 +183,7 @@ export class NearPlaneController {
     return box;
   }
 
-  /**
-   * 块级三角形空间网格（局部空间），挂在 `mesh.userData.__nearGrid`，
-   * 按「geometry.uuid + 索引缓冲身份 + 索引版本」失效（见 `TriGrid.v`/`TriGrid.ix`）。
-   *
-   * 为什么：`probeChunk` 原本每次探测都把整块三角形扫一遍（合并块常在 1~3 万面），
-   * CPU profile 里 `probeChunk` + `getVertexPosition` + `intersectTriangle` 合计约占主线程 12%。
-   * 三角形在块内分布稀疏，而探测球半径只有 `probe`（默认 100 HU）⇒ 用网格把候选三角形
-   * 收窄到「球覆盖的格子 + 邻格 + 少量大三角形」，结果与全扫**完全等价**（后面仍做精确
-   * 点到三角形距离），只是少了十几万次 AABB 比较。
-   */
+  /** 块级三角形空间网格（局部空间），挂在 `mesh.userData.__nearGrid`，按「geometry.uuid + 索引缓冲身份 + 索引版本」失效（见 `TriGrid.v`/`TriGrid.ix`）。 */
   /** 解析探测与建栅格用的索引缓冲：优先使用不可变 `origIndex`（PVS / 透明排序原地重排时不变），避免每帧/切簇重建 TriGrid。 */
   private resolveProbeIndex(
     mesh: THREE.Mesh,
@@ -355,14 +312,7 @@ export class NearPlaneController {
     }
   }
 
-  /**
-   * 逐块探测：先按三角形 AABB 把「离探测球 probe 之外」的面丢掉，再对剩下的几十个面求
-   * **点到三角形最近距离**，返回最近表面距离（无命中为 `Infinity`；非等比缩放返回 `NaN` 由调用方回退）。
-   *
-   * 为什么不用 `Raycaster.intersectObjects`：它会对传入 mesh 的**全部**三角形求交。合并块常在
-   * 数万面量级，而相机又经常落在块的 AABB 内部（块级粗筛失效）⇒ 4 条射线 × 数块，实测在
-   * 「人一动」的帧上出现 10~15 ms 尖峰（静止帧每帧只有 3 ms，看到的就是掉帧）。
-   */
+  /** 逐块探测：先按三角形 AABB 把「离探测球 probe 之外」的面丢掉，再对剩下的几十个面求 点到三角形最近距离，返回最近表面距离（无命中为 `Infinity`；非等比缩放返回 `NaN` 由调用方回退）。 */
   private probeChunk(mesh: THREE.Mesh, probe: number, stopDist: number): number {
     const geom = mesh.geometry as THREE.BufferGeometry;
     const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -531,16 +481,7 @@ export class NearPlaneController {
     this._nearHaveLast = false;
   }
 
-  /**
-   * 预建块级三角形空间网格（`triGridOf` 的缓存），返回本次真正新建的块数。
-   *
-   * 为什么：网格是**首次探测时懒建**的，整图所有合并块建一遍实测 ~58ms。冷启动首飞第一帧
-   * 正是第一次探测（`tick` 每 2 帧一次、`updateNearPlane` 在物理就绪后才开），这笔开销就落在
-   * 首飞那一帧上：`.tmp/perf/ph3` 实测 near 段 57.66ms、整帧 64.91ms（program 数没变 ⇒ 不是
-   * 着色器编译）。载图期先建好，把一次性成本挪进载图（相对 8.7s 载图可忽略）。
-   *
-   * 幂等：已建过的块按 `geometry.uuid` 命中缓存，第二次调用返回 0。
-   */
+  /** 预建块级三角形空间网格（`triGridOf` 的缓存），返回本次真正新建的块数。 */
   prewarmGrids(root: THREE.Object3D | null): number {
     if (!root) return 0;
     let built = 0;
@@ -564,8 +505,7 @@ export class NearPlaneController {
     return built;
   }
 
-  /** 面板实时调整探测距离与收缩系数：probeDist 夹到 [100, 300]，ratio 接受 [0, 1]；
-   *  任一变更会清掉滞回缓存使滑块拖动立即生效。 */
+  /** 面板实时调整探测距离与收缩系数：probeDist 夹到 [100, 300]，ratio 接受 [0, 1]；任一变更会清掉滞回缓存使滑块拖动立即生效。 */
   setParams(probeDist?: number, ratio?: number): void {
     let changed = false;
     if (probeDist !== undefined && Number.isFinite(probeDist) && probeDist > 0) {
@@ -581,11 +521,7 @@ export class NearPlaneController {
     }
   }
 
-  /**
-   * 近平面自适应：在有效探测球内求最近 BSP/实体表面距离 `minD`，
-   * 按视锥四角安全倍率 `k = ||corner|| / near` 收缩 `camera.near`，既防贴墙/斜角穿面，
-   * 又保留尽可能大的 `near` 以维持 24-bit 深度缓冲精度（避免远距 Z-Fighting）。
-   */
+  /** 近平面自适应：在有效探测球内求最近 BSP/实体表面距离 `minD`，按视锥四角安全倍率 `k = ||corner|| / near` 收缩 `camera.near`，既防贴墙/斜角穿面，又保留尽可能大的 `near` 以维持 24-bit 深度缓冲精度（避免远距 Z-Fighting）。 */
   update(camera: THREE.PerspectiveCamera | null, scene: THREE.Object3D | null, px: number, py: number, pz: number, opts?: NearPlaneOptions): void {
     if (!camera || !scene) return;
     const k = frustumCornerFactor(camera);
@@ -596,7 +532,7 @@ export class NearPlaneController {
     this._nearOrigin.set(px, py, pz);
 
     // 0. 滞回：位置/FOV/探测半径几乎没变就复用上一次的 near。
-    //    最近表面距离是纯球语义、与视角朝向无关；只有上次退回射线路径时才额外校验朝向。
+    // 最近表面距离是纯球语义、与视角朝向无关；只有上次退回射线路径时才额外校验朝向。
     const dirNow = this._nearDirF.set(0, 0, -1).applyQuaternion(camera.quaternion);
     if (
       this._nearHaveLast &&
@@ -623,7 +559,7 @@ export class NearPlaneController {
     for (let i = 0; i < collectRoots.length; i++) this.nearVisit(collectRoots[i], probe);
 
     // 2. 逐块求「最近表面距离」并单调收紧上界：一旦发现更近的面，后续块只需扫 minD 以内；
-    //    若已近到足以把 near 压到 CAMERA_NEAR_MIN，立即提前结束。
+    // 若已近到足以把 near 压到 CAMERA_NEAR_MIN，立即提前结束。
     const floorStopDist = CAMERA_NEAR_MIN * k;
     let minD = Infinity;
     if (candidates.length > 0) {

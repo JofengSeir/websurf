@@ -1,25 +1,4 @@
-/**
- * 渲染面板的通用 DOM 构建器（T-691 重写）：把 `render-panel-spec.ts` 的规格表渲染成**各端自己的面板结构**。
- *
- * 为什么要有 skin：三端的面板结构并不一样，同一套竖排堆叠塞进去必然走形。以下约定逐条读实现得到：
- *   · debug `apps/debug/web/index.html:134` 的 `.ctrl-grid`：`grid-template-columns: 110px 1fr 50px`，
- *     一行 = **栅格的直接子元素**（`label` / `input[type=range]` / `.val > input.param-num`），跨整行用
- *     `.ctrl-full`（`:157`）；复选框行是 `.ctrl-checkbox-row.ctrl-full`（input 在前、`<label for>` 在后，`:703`）。
- *   · game `apps/game/web/styles.css:415` 的 `#panel .row`：`168px 1fr 88px`，一行 = 一个 `.row` 容器，
- *     标注是 `.row > label`（`:421`）、读数是 `.val`（`:468`）里的 `<input>` + `.val .unit`（`:485`）、
- *     小节标题是 `h4`（`:400`）、checkbox 落到读数列（`:438`）。
- *   · viewer `apps/viewer/web/styles.css:249-313`：分区 `.sec` > `.sec-title` + `.sec-body`，
- *     行 `.field`（flex）> `.field-label`（`:278`）+ 控件 + `.field-input.field-num`（`:297`），
- *     复选框行 `.field.field-check`（`apps/viewer/src/core/dom.ts:125`，input 在前、`.field-label` 在后），
- *     提示 `.note.note-info`（`:313`）、按钮 `.btn.small`（`:311`）。
- *
- * 三端共用的两条纪律（owner 2026-10-16：标注一多就把行挤开是不行的）：
- *   ① 标注列**定宽**（debug 110px / game 168px / viewer 96px），长标注在列内换行，**绝不挤压控件列**；
- *   ② 复位按钮收在标注格里（grid 两端是窄的标注列；viewer 是 flex 行，按它自己的 `.btn.small` 停在行尾），
- *      **不额外加列**，免得和同一面板里原生行的控件列错位。
- *
- * 本模块只建 DOM 与回写显示：值落到哪、现场怎么施加，由各端传进来的 `RenderPanelApi` 决定。
- */
+/** 渲染面板的通用 DOM 构建器：把 `render-panel-spec.ts` 的规格表渲染成各端自己的面板结构。 */
 import {
   panelGroupsFor,
   panelItemsFor,
@@ -27,6 +6,16 @@ import {
   type RenderPanelGroup,
   type RenderPanelItem,
 } from './render-panel-spec.js';
+import {
+  applyRenderDebugSwitches,
+  applyRenderPrefs,
+  defaultRenderPrefs,
+  prefsPathPatch,
+  readPrefsPath,
+  readRenderPrefs,
+  writeRenderPrefs,
+  type RenderPrefs,
+} from './render-prefs.js';
 
 /** 单项当前值（slider/number = 数值；toggle = 布尔；select/text = 字符串）。 */
 export type RenderPanelValue = number | boolean | string;
@@ -41,11 +30,9 @@ export interface RenderPanelApi {
   reset(item: RenderPanelItem): void;
   /** 写完之后要不要提示「需重新加载地图 / 刷新页面」（由调用方按 apply 决定）。 */
   afterWrite?(item: RenderPanelItem): void;
-  /**
-   * 当前是否已载入地图（三端各自的「当前地图名非空」）。
-   * 给了就在面板顶部渲染一行状态：没载图时明说「以下改动会在下次加载地图后生效」，
-   * 而不是让用户改了没反应还以为坏了（owner 2026-10-16：面板通路要交代清楚）。
-   */
+  /** 点击「全部恢复默认」后的额外回调（如同步端点手写控件）。 */
+  onResetAll?(): void;
+  /** 当前是否已载入地图（三端各自的「当前地图名非空」）。给了就在面板顶部渲染一行状态：没载图时明说「以下改动会在下次加载地图后生效」，而不是让用户改了没反应还以为坏了（面板通路要交代清楚）。 */
   hasMap?(): boolean;
   /** 可选：只渲染指定的分组（如 debug 端拆成日常画面与 A/B 排查两个宿主）。 */
   groups?: readonly RenderPanelGroup[];
@@ -62,14 +49,7 @@ interface RenderPanelSkin {
   checkRowClass: string;
   /** checkbox 行用 `<label>` 还是 `<div>` 作容器（viewer 是 label，点哪都能勾）。 */
   checkRowTag: 'div' | 'label';
-  /**
-   * checkbox 行里控件是否在标注**之前**。
-   * 逐端读实现得到：debug 的 `.ctrl-checkbox-row`（`apps/debug/web/index.html:703`）与
-   * viewer 的 `.field.field-check`（`apps/viewer/src/core/dom.ts:125`）都是 input 在前；
-   * 而 game 的 `#panel .row` 是「label 占第 1 列、checkbox 用 grid-column:3 落读数位」
-   * （`apps/game/web/styles.css:417/438`）⇒ input 若排在前，grid 自动排布会把后面的标注挤到下一行
-   * （owner 2026-10-16 报的「PVS 复选框与行错开」就是这个）。
-   */
+  /** checkbox 行里控件是否在标注之前。 */
   checkInputFirst: boolean;
   /** 标注元素标签（viewer 用 `span.field-label`；debug/game 用裸 `<label>`）。 */
   labelTag: 'label' | 'span';
@@ -210,7 +190,7 @@ function makeReset(item: RenderPanelItem, skin: RenderPanelSkin, api: RenderPane
   return btn;
 }
 
-/** 输入过程中只判合法（不改值、不夹取、不回写文本）——owner 2026-10-16：输入 "6" 想打 64 时不许当场被夹成下限。 */
+/** 输入过程中只判合法（不改值、不夹取、不回写文本）——输入 "6" 想打 64 时不许当场被夹成下限。 */
 function markValidity(num: HTMLInputElement, item: RenderPanelItem): void {
   const raw = num.value.trim();
   const v = Number(raw);
@@ -218,10 +198,7 @@ function markValidity(num: HTMLInputElement, item: RenderPanelItem): void {
   num.classList.toggle('rp-invalid', bad);
 }
 
-/**
- * 按 `step` 对齐：步进 1 的项提交 66.7 必须落到 67（否则滑块与数字框会不一致）。
- * 小数位取 step 的位数，避免 0.1 步进出现 66.70000000000001。
- */
+/** 按 `step` 对齐：步进 1 的项提交 66.7 必须落到 67（否则滑块与数字框会不一致）。小数位取 step 的位数，避免 0.1 步进出现 66.70000000000001。 */
 export function snapToStep(v: number, step: number | undefined, min: number | undefined): number {
   if (!Number.isFinite(step) || (step ?? 0) <= 0) return v;
   const base = min ?? 0;
@@ -230,10 +207,7 @@ export function snapToStep(v: number, step: number | undefined, min: number | un
   return Number(snapped.toFixed(decimals));
 }
 
-/**
- * 提交（失焦 / 回车）：夹到 [min,max] → 按 step 对齐 → 回写控件 → 应用。
- * **回写只在本框没有焦点时做**（否则会把用户的光标顶回开头，表现为「打了个 . 就变成 |66」）。
- */
+/** 提交（失焦 / 回车）：夹到 [min,max] → 按 step 对齐 → 回写控件 → 应用。 回写只在本框没有焦点时做（否则会把用户的光标顶回开头，表现为「打了个 . 就变成 |66」）。 */
 function commitNumber(num: HTMLInputElement, item: RenderPanelItem, api: RenderPanelApi, onChange: () => void): void {
   const v = Number(num.value);
   if (!Number.isFinite(v)) { onChange(); return; }
@@ -316,14 +290,14 @@ function makeControl(item: RenderPanelItem, skin: RenderPanelSkin, api: RenderPa
     return select;
   }
   if (item.kind === 'tags') {
-    // **标签式输入**（owner 2026-10-16）：**存储口径不变**（仍是逗号分隔字符串，面板 prefs 与
+    // 标签式输入：存储口径不变（仍是逗号分隔字符串，面板 prefs 与
     // 实现读的都是它），只是界面从「一个纯文本框」换成「胶囊 + 输入框」—— 回车或逗号成一枚，
     // 点胶囊上的 × 删一枚。多名字时不必在一行里数逗号。
     const wrap = document.createElement('div');
     wrap.className = 'rp-tags';
     const input = document.createElement('input');
     input.type = 'text';
-    // **id 必须留在 input 上**：`syncRenderPanel` 是按 id 找控件回写值的（见该函数）
+    // id 必须留在 input 上：`syncRenderPanel` 是按 id 找控件回写值的（见该函数）
     input.id = id;
     input.className = skin.textClass;
     input.title = '回车或逗号分隔；点标签上的 × 移除';
@@ -434,7 +408,7 @@ function buildToggleRow(item: RenderPanelItem, skin: RenderPanelSkin, api: Rende
   // 顺序按各端原生行来（game 必须「标注在前」：它的 checkbox 被钉在第 3 列，input 在前会把标注挤到下一行）
   if (skin.checkInputFirst) row.append(box, label);
   else row.append(label, box);
-  // 每个可改项都要有独立复位（owner 2026-10-16：默认按钮设置不全）
+  // 每个可改项都要有独立复位（默认按钮设置不全）
   if (skin.wrapLabel) {
     const cell = document.createElement('span');
     cell.className = 'rp-toggle-reset';
@@ -498,7 +472,7 @@ export function syncRenderPanel(host: HTMLElement, api: RenderPanelApi): void {
     const id = CSS.escape(renderPanelControlId(item));
     const el = host.querySelector<HTMLInputElement | HTMLSelectElement>('#' + id);
     const num = host.querySelector<HTMLInputElement>('#' + CSS.escape(renderPanelControlId(item) + '-num'));
-    // 正在输入的控件不回写：任何同步都不许动用户的光标（owner 2026-10-16：输入小数时光标被顶回开头）
+    // 正在输入的控件不回写：任何同步都不许动用户的光标（输入小数时光标被顶回开头）
     const focused = document.activeElement;
     if (el instanceof HTMLInputElement && el.type === 'checkbox') el.checked = v === true;
     else if (el instanceof HTMLSelectElement) { if (el !== focused) el.value = String(v); }
@@ -511,14 +485,11 @@ export function syncRenderPanel(host: HTMLElement, api: RenderPanelApi): void {
   }
 }
 
-/**
- * 构建面板：按 `panelGroupsFor(app)` 逐组、按该端 skin 的结构生成 DOM 挂到 `host` 下。
- * 每次控件变动都会先写值、再回写显示（数值输入与滑块同步）。
- */
+/** 构建面板：按 `panelGroupsFor(app)` 逐组、按该端 skin 的结构生成 DOM 挂到 `host` 下。每次控件变动都会先写值、再回写显示（数值输入与滑块同步）。 */
 export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync: () => void } {
   host.textContent = '';
   const skin = SKINS[api.app];
-  // 顶部状态行（只有调用方给了 hasMap 才渲染；载图后由调用方再调 sync() 刷新）
+  // 顶部状态行（只有调用方给了 hasMap 才渲染；载图后由调用方再调 sync 刷新）
   const state = api.hasMap ? document.createElement('div') : null;
   if (state) {
     state.className = 'rp-mapstate';
@@ -547,7 +518,7 @@ export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync
     }
     for (const item of items) body.append(...buildItem(item, skin, api, sync));
   }
-  // 面板级复位：本面板所有项一次性回到默认（owner 2026-10-16：tab 内也要有一个全局重置）
+  // 面板级复位：本面板所有项一次性回到默认（tab 内也要有一个全局重置）
   const all = document.createElement('button');
   all.type = 'button';
   all.className = 'rp-reset-all';
@@ -555,9 +526,73 @@ export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync
   all.title = '把本面板所有项恢复为默认值';
   all.addEventListener('click', () => {
     for (const item of itemsFor(api)) api.reset(item);
+    api.onResetAll?.();
     sync();
   });
   host.append(all);
   sync();
   return { sync };
+}
+
+export interface CreateRenderPanelApiOptions {
+  app: RenderPanelApp;
+  hasMap?: () => boolean;
+  groups?: readonly RenderPanelGroup[];
+  hideItemNotes?: boolean;
+  /** 是否同时支持读写 globalThis 排查开关及 applyRenderDebugSwitches（debug 端开启）。 */
+  allowGlobalSwitches?: boolean;
+  /** 写入或复位 pref 后的端侧即时同步钩子（如同步 worker / FOV / 剔除距离 / 光照模式 / 画质）。 */
+  onPrefApplied?: (item: RenderPanelItem, value: RenderPanelValue, prefs: RenderPrefs) => void;
+  /** 当 item.apply === 'rebuild' 时触发的地图重建回调。 */
+  onScheduleRebuild?: () => void;
+  onResetAll?: () => void;
+}
+
+/** 三端统一的 RenderPanelApi 工厂：收敛原本在 debug / game / viewer 各自重复的 read / write / reset / afterWrite（含 applyRenderPrefs 与 rebuild 提示）。 */
+export function createRenderPanelApi(opts: CreateRenderPanelApiOptions): RenderPanelApi {
+  const allowGlobal = opts.allowGlobalSwitches === true;
+  const applyAndSync = (item: RenderPanelItem, value: RenderPanelValue): void => {
+    if (!item.pref) return;
+    const next = writeRenderPrefs(prefsPathPatch(item.pref, value));
+    applyRenderPrefs(next);
+    if (allowGlobal) applyRenderDebugSwitches(next.debug);
+    opts.onPrefApplied?.(item, value, next);
+  };
+  return {
+    app: opts.app,
+    hasMap: opts.hasMap,
+    groups: opts.groups,
+    hideItemNotes: opts.hideItemNotes,
+    onResetAll: opts.onResetAll,
+    read(item) {
+      if (allowGlobal && item.global) {
+        return Boolean((globalThis as Record<string, unknown>)[item.global]);
+      }
+      return item.pref ? readPrefsPath(readRenderPrefs(), item.pref) : 0;
+    },
+    write(item, value) {
+      if (allowGlobal && item.global) {
+        (globalThis as Record<string, unknown>)[item.global] = value;
+        return;
+      }
+      applyAndSync(item, value);
+    },
+    reset(item) {
+      if (allowGlobal && item.global) {
+        (globalThis as Record<string, unknown>)[item.global] = false;
+        return;
+      }
+      if (!item.pref) return;
+      const def = readPrefsPath(defaultRenderPrefs(), item.pref);
+      applyAndSync(item, def);
+    },
+    afterWrite(item) {
+      if (item.apply !== 'live') {
+        console.info(
+          '[render-panel] ' + item.label + '：' + (item.apply === 'reload' ? '刷新页面后生效' : '重新加载地图后生效'),
+        );
+      }
+      if (item.apply === 'rebuild') opts.onScheduleRebuild?.();
+    },
+  };
 }

@@ -5,15 +5,20 @@
     "noUnusedParameters": true,
     "verbatimModuleSyntax": true,
     "resolveJsonModule": true,
-    "baseUrl": ".",
     "paths": {
-      "@physics/*": ["src/physics/*"],
-      "@world/*": ["src/world/*"],
-      "@renderer/*": ["src/renderer/*"],
-      "@input/*": ["src/input/*"],
-      "@worker/*": ["src/worker/*"]
+      "@physics/*": ["./src/physics/*"],
+      "@world/*": ["./src/world/*"],
+      "@renderer/*": ["./src/renderer/*"],
+      "@input/*": ["./src/input/*"],
+      "@worker/*": ["./src/worker/*"]
     }
   },
-  "include": ["src", "../../src/ts-shared/**/*.ts", "../../src/renderer-shared/**/*.ts"],
+  "include": [
+    "src",
+    "../../src/ts-shared/**/*.ts",
+    "../../src/renderer-shared/**/*.ts",
+    "../../src/enhance/**/*.ts",
+    "../../src/debug-tools/**/*.ts"
+  ],
   "exclude": ["node_modules", "pkg", "crates"]
 }

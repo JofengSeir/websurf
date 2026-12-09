@@ -1,28 +1,4 @@
-/**
- * 自由飞行相机：持有位姿状态、处理键鼠输入，并把状态写入 three 相机。
- *
- * 状态字段：`pos`（脚底世界坐标）、`yaw` / `pitch` / `roll`（弧度）、`locked`（指针锁定），
- * 以及三个开关 `drivesCamera` / `allowMove` / `allowPointerLock`。
- * 相机 y = `pos.y + EYE_STAND`，朝向用 `camera.rotation.set(pitch, yaw, roll, 'YXZ')` 写入。
- *
- * 输入链路（全部在 `attach` 内注册一次，此后是全局监听）：
- * click →（`locked` 为假时）`requestLock`，先试
- * `requestPointerLock({unadjustedMovement:true})`，Promise 拒绝或同步抛出时回退无参调用；
- * `pointerlockerror` → `onLockError`。`mousemove` 只在锁定时累加增量并丢掉锁定后的第一个事件，
- * `keydown` / `keyup` 维护按键集合，`blur` 与解锁都会清空增量与按键集合。
- *
- * 每帧调用方 = `apps/viewer/src/app.ts` 的 `frame`：自由飞行时 `FlyCam.update(dt)` 后
- * `applyTo(camera)`；回放第一人称时把 `drivesCamera` / `allowMove` 置假，改用 `setWorld`
- * 与 `applyToWithRoll` 让录像驱动相机。
- *
- * 文件末尾的 `MOVE_KEYS` 是参与位移的键集合（W/A/S/D、Q/E、左右 Shift）：只有集合内的键会被
- * `preventDefault` 并记入状态，左右 Shift 决定用 `FLY_SPEED` 还是 `FLY_SPEED_FAST`。
- * 位移口径与 debug 的 noclip 完全一致（`src/phys/mod.rs` 的 `noclip_step`）：前进沿**视线**（含俯仰）、
- * 左右为水平平移、**没有独立升降键**，Q/E 原地转向。
- *
- * 未接线字段：`allowPointerLock` 全仓只有声明（无写入点、无读取点）；`onLockChange` 只有
- * 调用点（`attach` 内），没有任何赋值点。
- */
+/** 自由飞行相机：持有位姿状态、处理键鼠输入，并把状态写入 three 相机。 */
 
 import * as THREE from 'three';
 import {
@@ -33,8 +9,8 @@ import {
   MOUSE_MAX_DELTA,
   MOUSE_SENS,
   PITCH_LIMIT,
-} from './constants.js';
-import type { Pose } from './pose.js';
+} from '../../../../src/replay/support/constants.js';
+import type { Pose } from '../../../../src/replay/support/pose.js';
 
 /** requestPointerLock 运行时签名（现代 Chromium 支持 options 并返回 Promise）。 */
 type RequestPointerLockFn = (options?: { unadjustedMovement?: boolean }) => Promise<void> | void;
@@ -51,26 +27,16 @@ export class FlyCam {
 
   /** 自由飞行基础速度（HU/s；按住 Shift 时 ×4）。可由显示面板调节。 */
   flySpeed = FLY_SPEED;
-  /** 鼠标灵敏度倍率（乘在 `MOUSE_SENS` 上）。可由显示面板调节；只在 `update()` 消费。 */
+  /** 鼠标灵敏度倍率（乘在 `MOUSE_SENS` 上）。可由显示面板调节；只在 `update` 消费。 */
   mouseSensScale = 1;
 
   /** 指针锁定状态（只由 `pointerlockchange` 处理更新；外部只读）。 */
   locked = false;
-  /**
-   * 是否把自身状态写入相机（`applyTo` 与 `writeCamera` 读它）。
-   * `apps/viewer/src/app.ts` 的回放第一人称段把它置 false（相机改由 `applyToWithRoll` 写），
-   * 退出回放时置回 true——飞行状态本身照常持有，可原地接管。
-   */
+  /** 是否把自身状态写入相机（`applyTo` 与 `writeCamera` 读它）。 */
   drivesCamera = true;
-  /**
-   * 是否响应位移键（`update` 读它）。
-   * 回放第一人称时置 false：否则按键会在看不见的地方把飞行位置挪走。
-   */
+  /** 是否响应位移键（`update` 读它）。回放第一人称时置 false：否则按键会在看不见的地方把飞行位置挪走。 */
   allowMove = true;
-  /**
-   * 是否允许点击画布请求指针锁定。
-   * 本仓当前未接线：`attach` 的 click 处理只判 `locked`，不读本字段；全仓也没有写入点。
-   */
+  /** 是否允许点击画布请求指针锁定。本仓当前未接线：`attach` 的 click 处理只判 `locked`，不读本字段；全仓也没有写入点。 */
   allowPointerLock = true;
 
   private canvas: HTMLCanvasElement | null = null;
@@ -243,7 +209,7 @@ export class FlyCam {
     this.roll = rollRad;
   }
 
-  /** 用飞行状态写相机并叠加 roll（第一人称回放用）；`eyeOffset` 覆盖眼高，且**不检查** `drivesCamera`。 */
+  /** 用飞行状态写相机并叠加 roll（第一人称回放用）；`eyeOffset` 覆盖眼高，且不检查 `drivesCamera`。 */
   applyToWithRoll(camera: THREE.PerspectiveCamera, eyeOffset = EYE_STAND): void {
     camera.rotation.set(this.pitch, this.yaw, this.roll, 'YXZ');
     camera.position.set(this.pos.x, this.pos.y + eyeOffset, this.pos.z);

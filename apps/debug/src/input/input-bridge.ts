@@ -1,9 +1,4 @@
-/**
- * 配置与状态桥：把面板参数、重生/传送/死亡阈值及地图 convar 同步给主线程单权威物理。
- *
- * 与 game 端同形：不持有 Worker，也不保存物理实例——参数管理器（`PhysicsParams`）
- * 直接写渲染器持有的 `PhysWorld`，每次变更后把同一份快照回传面板。
- */
+/** 配置与状态桥：把面板参数、重生/传送/死亡阈值及地图 convar 同步给主线程单权威物理。 */
 
 import type { PhysWorld } from '../../pkg/websurf_wasm.js';
 import type { PhysicsSnapshotMessage } from '../worker/worker-types.js';

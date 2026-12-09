@@ -1,18 +1,4 @@
-/**
- * 多核计算 Worker 池（`src/renderer-shared/scene/compute-pool.ts`）：
- *
- * 零外部依赖的内联 Blob-URL Worker 池，供三端（debug / game / viewer）在载图期并行执行：
- * 1. `vlight-resample`：逐顶点光照细分重采样（`vlight-subdivide.ts`）；
- * 2. `vlight-smooth`：逐顶点光照去接缝平滑（`vertex-lighting.ts`）；
- * 3. `pvs-assign`：扁平 BSP 树逐块/逐顶点 PVS cluster 采样（`visibility-controller.ts`）。
- *
- * 特性：
- * - 懒启动 + 10s 空闲自动销毁（运行期 0 驻留线程、0 额外内存）；
- * - `crossOriginIsolated && SharedArrayBuffer` 可用时走零拷贝共享内存，否则自动退回
- *   Transferable 结构化克隆；
- * - 逃生舱：`globalThis.__vbspMultiCoreOff === true` 或 `globalThis.__vbspComputeWorkers === 0`
- *   时返回 `canUseComputePool() === false`，上层无缝走单线程同步路径。
- */
+/** 多核计算 Worker 池（`src/renderer-shared/scene/compute-pool.ts`）： */
 
 export function getComputeWorkerCount(): number {
   const g = globalThis as { __vbspMultiCoreOff?: boolean; __vbspComputeWorkers?: unknown };

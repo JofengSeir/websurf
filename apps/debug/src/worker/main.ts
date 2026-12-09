@@ -1,9 +1,4 @@
-/**
- * debug Worker 入口：短生命周期 BSP 解析与 GLB/碰撞导出 Worker（`bsp-load`）。
- *
- * D3 起 debug 与 game 同形：物理已收归主线程单权威（`authorityMode: 'main'`），
- * Worker 只负责载图解析，不再持有 PhysWorld、配置副本或面板消息协议。
- */
+/** debug Worker 入口：短生命周期 BSP 解析与 GLB/碰撞导出 Worker（`bsp-load`）。 */
 
 /// <reference lib="webworker" />
 

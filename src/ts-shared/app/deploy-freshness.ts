@@ -1,22 +1,4 @@
-/**
- * 静态页部署新鲜度自检（三端共用）。
- *
- * 背景：GitHub Pages 给 HTML / JS 的 Cache-Control 是 max-age=600，部署新版本后，
- * 已经打开的页面（尤其是正在玩的 game）可能继续用旧缓存，表现为「线上明明更新了，
- * 本页还是旧行为」。根入口 src/web/index.html 已有一段内联核对；三端 app 页原先没有。
- *
- * 机制：
- * 1. deploy-pages.yml 组装时把 __DEPLOY_ID__ 烙印进每个 app 的 index.html
- *    （meta[name=websurf-deploy-id]，content = r<run>-<sha7>），并在 app 目录下写
- *    同目录 version.json；
- * 2. 本模块启动时读 meta，向同目录 version.json 发一次 no-store 请求；
- * 3. 远端 id 与本页 id 不同 ⇒ 弹层，默认 10 秒倒计时后强制刷新；可点「稍后提醒」推迟 5 分钟；
- * 4. 用 URL 上的 _ws_refresh（以及 sessionStorage）做一次性守卫：刷新后仍是旧页时不再自动
- *    刷新，改为提示手动 Ctrl+F5，避免缓存页与刷新之间死循环。
- *
- * 本地直接打开模板 / npm run build:dist 产物时 meta 仍是占位符，本模块直接跳过；
- * 只有真正部署到 Pages 的页面才会请求 version.json。
- */
+/** 静态页部署新鲜度自检（三端共用）。 */
 
 /** 部署 id 的 meta 名；deploy-pages.yml 会替换它的 content。 */
 export const DEPLOY_META_NAME = 'websurf-deploy-id';
@@ -57,10 +39,7 @@ let snoozeTimer = 0;
 /** 用户已经关掉的 fallback 提示对应的远端 id；同一 id 不再自动弹。 */
 let dismissedRemoteId: string | null = null;
 
-/**
- * 校验部署 id 形状。真实 id 由 r<run_number>-<sha7> 组成；占位符 / 本地构建返回 null。
- * 只接受这个形状，避免把任意 meta 内容当版本号，也避免把 __DEPLOY_ID__ 发到线上。
- */
+/** 校验部署 id 形状。真实 id 由 r<run_number>-<sha7> 组成；占位符 / 本地构建返回 null。 */
 export function normalizeDeployId(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const id = value.trim();
@@ -75,12 +54,7 @@ export function isStaleDeploy(current: string | null, remote: unknown): boolean 
   return !!now && !!next && now !== next;
 }
 
-/**
- * 计算同目录 version.json 的 URL。
- * - /websurf/game/ 或 /websurf/game/index.html → /websurf/game/version.json
- * - / 或 /index.html → /version.json
- * - 无扩展名的 /game 按目录处理 → /game/version.json
- */
+/** 计算同目录 version.json 的 URL。 */
 export function deployVersionUrl(href: string): string {
   const url = new URL(href);
   url.search = '';
@@ -187,11 +161,6 @@ async function checkForUpdate(): Promise<void> {
     if (!remoteId) return;
     if (remoteId === currentDeployId) {
       // 本页已经是最新：清掉上一轮的刷新守卫，避免下次部署被误判成「刷新过」。
-      // `bootHadRefreshQuery` 也要复位：自动刷新后的这次加载本来就带 `_ws_refresh`
-      // （安装时被 `takeRefreshQuery()` 取走并记成 true）；不复位的话，同一标签页的
-      // 下一次部署会直接命中 `alreadyTried`，跳过倒计时并误报「刷新后仍旧页」。
-      // 真正的「刷新后仍旧页」兜底不受影响：那条路径是 `remoteId !== currentDeployId`，
-      // 仍由 sessionStorage 的 attempt id 与本次复位前的 boot 标记共同守。
       clearAttempt();
       bootHadRefreshQuery = false;
       dismissedRemoteId = null;
@@ -425,10 +394,7 @@ function showUpdateModal(remoteId: string, remoteTime: unknown, alreadyTried: bo
   }, 0);
 }
 
-/**
- * 安装自检。三端 app 入口各调用一次；本地构建（meta 仍是占位符）自动 no-op。
- * 设计为不抛错：自检失败绝不能影响页面启动。
- */
+/** 安装自检。三端 app 入口各调用一次；本地构建（meta 仍是占位符）自动 no-op。设计为不抛错：自检失败绝不能影响页面启动。 */
 export function installDeployFreshness(): void {
   if (installed) return;
   installed = true;

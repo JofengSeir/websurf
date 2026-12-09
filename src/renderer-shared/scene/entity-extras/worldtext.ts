@@ -1,19 +1,4 @@
-/**
- * `point_worldtext` 的 3D 文字（面向相机的 billboard）。
- *
- * 语义来源（`test/project/source-sdk-2013-master/src/game/server/PointWorldText.cpp`）：
- * - 实体键 `message`（文字内容）、`textsize`（世界单位字高）、`color`（"r g b"）、
- *   `angles`（本实现忽略：始终面向相机）；
- * - 文字是「世界里的面板」，无贴图资产：这里用 canvas `fillText` 画进一张图集，
- *   每个实体一个 quad，全部 quad 合进一个 batch = 1 次 draw。
- *
- * 图集打包：每条按 `textsize × 4` 的像素字高量宽（不小于 24 px、不大于 160 px，
- * 保证近看清晰、远看不过度占图集），白字 + 深色描边（描边保证在亮背景上可读），
- * 顶点色乘实体颜色；材质走普通半透明混合（文字颜色准确，且不进 bloom 光效层）。
- *
- * 注意：本图 11 条 `point_worldtext` 里有 1 条（`text_lvl03b`）**没有 `message` 键**
- * ——Source 里它同样不显示文字。`count` 统计采到的实体数（11），实际 quad 只有 10。
- */
+/** `point_worldtext` 的 3D 文字（面向相机的 billboard）。 */
 
 import * as THREE from 'three';
 
@@ -202,7 +187,7 @@ export class WorldTexts {
     this.batch = new BillboardQuadBatch(texture, measured.length, WORLDTEXT_RENDER_ORDER, 'normal');
     this.root.add(this.batch.mesh);
     // 4) 世界尺寸 + UV：字形世界高度 = textsize（cell 含留白，按比例折回世界尺寸）。
-    //    CanvasTexture 默认 flipY=true：纹理 v=1 对应画布顶部，所以 v 轴要翻转。
+    // CanvasTexture 默认 flipY=true：纹理 v=1 对应画布顶部，所以 v 轴要翻转。
     const invWidth = 1 / ATLAS_WIDTH;
     const invHeight = 1 / atlasHeight;
     this.quads = measured.map((item) => {

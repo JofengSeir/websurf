@@ -1,26 +1,4 @@
-/**
- * 屏幕后处理：泛光（bloom）——起源式「光效会晕开」的那一层。
- *
- * 为什么需要它（2026-11-15，用户 m13126）：「绝大部分光效在起源里比 websurf 里更亮」。
- * 实测峰值/宽度已对齐（peak 196 vs 194），差距在**亮部外围的软晕面积**——起源是
- * HDR + bloom 后处理，我们之前是直画到画布、亮部在 255 硬截断。
- *
- * 为什么是「叠加式 glow pass」而不是把整个场景渲进离屏缓冲再做后处理：
- * - 本工程的场景材质混了两类：自绘 ShaderMaterial（`lightmap-shader.ts`，按「直接输出
- *   canvas」调过）和 three 内置材质（粒子/激光，输出线性值）。渲进同一个离屏缓冲后，
- *   任何统一的一次 tone/色彩空间变换都会错其中一类（实测整屏发灰 99.95% 像素变化）。
- * - 所以主场景**照旧直画**，只把加色光效单独渲到黑底缓冲（按渲染层 `GLOW_LAYER` 筛）、
- *   模糊成两级晕，最后**加法叠加**到已画好的画面上。这样无论自绘材质怎么调，主画面
- *   一个像素都不变，只有光效周围多出软晕。
- * - 光效是 three 内置材质（MeshBasicMaterial + AdditiveBlending），渲染到
- *   `NoColorSpace` 的缓冲时输出线性值 ⇒ 叠加前做一次线性→sRGB，与直画路径的
- *   `outputColorSpace = SRGBColorSpace` 对齐。
- *
- * 关闭（`strength = 0`）时不跑任何额外 pass，渲染路径与改造前完全一致。
- *
- * 帧预算兜底（Tier2，2026-11-19）：`optimize-flags.ts` 的 `bloomDirect` 打开后，掉槽/降级帧会
- * **整条光晕链**跳过（主画面直出，见 `bloomDirectSkip`）；默认关，关着时本文件的执行路径与改造前一致。
- */
+/** 屏幕后处理：泛光（bloom）——起源式「光效会晕开」的那一层。 */
 import * as THREE from 'three';
 import { optimizeFlag } from '../config/optimize-flags.js';
 import {
@@ -44,35 +22,13 @@ export interface BloomParams {
   farWeight: number;
 }
 
-/**
- * 默认参数：默认开启（0.3）。
- *
- * 取值依据（2026-11-15，boreas 符文坑 `cand_c` 机位，predicate 见 `.tmp/gn_*.png`）：
- * 0.1/0.2/0.35/0.5 四档里 ROI meanL 65.8 → 67.4/69.0/71.3/73.6、fracL250 0.008 →
- * 0.015/0.022/0.039/0.052；0.35 时光晕已明显但边缘仍干净，取 0.3 略保守。
- */
+/** 默认参数：默认开启（0.3）。 */
 export const DEFAULT_BLOOM_PARAMS: BloomParams = { strength: 0.3, nearWeight: 0.55, farWeight: 0.45 };
 
-/**
- * 亮部提取阈值（线性）。
- *
- * 光效缓冲里只有加色光效，但宽幅烟幕/雾层单像素贡献只有 ~0.03；不筛的话模糊后
- * 会把整屏抬亮。0.3 能滤掉雾层、保留光柱核心与细激光/火花。
- */
+/** 亮部提取阈值（线性）。 */
 const BLOOM_THRESHOLD = 0.3;
 
-/**
- * 运行期调试/测量用覆盖（默认值 = 正式行为，不改参数时与旧版完全一致）。
- *
- * 只为 task-29（终点机位双槽帧）做 A/B 归因/试验用；正常游玩不会设置这些全局。
- * - `__vbspBloomDiv`：光晕缓冲分辨率除数（默认 2；实测 GPU 填充是双槽帧主因，可试 4）。
- * - `__vbspBloomCadence`：强制光效层重画间隔（默认按帧预算等级自动：2 = 隔帧，降级档 4）。
- * - `__vbspBloomBudgetCadence = false`：关闭「按 `__vbspBudgetLevel` 自动降级 cadence」
- *   （A/B 用，强制回到默认的隔帧节奏）。
- * - `__vbspBloomSkipDepth`：跳过光效层的深度预渲（仅测量用：相机静止时深度沿用上一帧）。
- * - `__vbspBloomDirectForce`：Tier2「掉槽跳过整条光晕链」的 A/B 覆盖（`=false` 强制关、`=true` 强制开）。
- * - `__vbspBloomDirect`（诊断，只读）/ `__vbspBloomDirectReset()`：Tier2 捷径的 skipped/passes 计数。
- */
+/** 运行期调试/测量用覆盖（默认值 = 正式行为，不改参数时与旧版完全一致）。 */
 const globalScope = globalThis as Record<string, unknown>;
 
 function envPositiveNumber(name: string, fallback: number): number {
@@ -90,14 +46,7 @@ function envDisabled(name: string): boolean {
   return globalScope[name] === false;
 }
 
-/**
- * 帧预算控制器（task-33 方案 C1，`render-session.ts` 每帧写入）当前降级等级：
- * 0=不降级；1=bloom 光晕降频 + 水面折射/镜面放宽；2=再放宽（2026-11-19 慢机 A/B：
- * 水面 pass 是重载区超槽主因，见 `water.ts` 的 refrCadence/mirrorCadence 注释）。
- *
- * T-P2-1：等级改由调用方传 `RenderFrameContext`（`BloomPostFx.setFrameContext`）；
- * 不传时回落 `globalThis.__vbspBudgetLevel` 逃生舱（外部调试 / CDP）。缺失/非法按 0。
- */
+/** 帧预算控制器当前降级等级： 0=不降级；1=bloom 光晕降频 + 水面折射/镜面放宽；2=再放宽（慢机 A/B：水面 pass 是重载区超槽主因，见 `water.ts` 的 refrCadence/mirrorCadence 注释）。 */
 function budgetLevel(frame?: RenderFrameContext | null): number {
   return frame ? clampBudgetLevel(frame.budgetLevel) : readBudgetLevelEscapeHatch();
 }
@@ -107,10 +56,7 @@ function lastFrameDt(frame?: RenderFrameContext | null): number {
   return frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
 }
 
-/**
- * 漏槽判据：单槽 rAF 间隔 3.125ms（320Hz），>4.8ms 说明上一帧至少丢了一个槽。
- * 与 `render-session.ts` 的帧预算控制器、`water.ts` 的预算兜底同一口径。
- */
+/** 漏槽判据：单槽 rAF 间隔 3.125ms（320Hz），>4.8ms 说明上一帧至少丢了一个槽。与 `render-session.ts` 的帧预算控制器、`water.ts` 的预算兜底同一口径。 */
 export const BLOOM_DIRECT_MISSED_SLOT_MS = 4.8;
 
 /** 「优化处理」Tier2 捷径的判定输入（纯数据：不读全局、不碰渲染器，便于 node 侧单测）。 */
@@ -125,19 +71,7 @@ export interface BloomDirectInputs {
   force?: boolean;
 }
 
-/**
- * 本帧是否跳过整条光晕链（Tier2，2026-11-19，owner：「部分舍弃计算，用画面差错换准时提交」）。
- *
- * 为什么能这么省：光晕链（深度预渲 + 光效层 + bright/blur/overlay）是**可选**的画质增强，
- * 慢机重载区里它是掉槽的主要增量之一（bloom 全关实测约省 0.35ms/帧，`.tmp/perf/frame_budget`）；
- * 主画面本来就**直画在画布上**，跳过它 = 直出，画面只少了「光效外围的软晕」。
- *
- * 触发（全部满足）：用户打开 `bloomDirect` && 未被 `__vbspBloomDirectForce=false` 关闭 &&
- * （预算等级 >= 1 || 上一帧漏槽 dt>4.8ms）。
- * 恢复：开关关、或等级回 0 且上一帧没漏槽 ⇒ 下一帧自动走回原路径（恢复帧的 `renderGlow`
- * 会强制重画一次光效缓冲，避免叠加陈旧光晕）。
- * 稳态（320Hz、等级 0、上一帧没漏槽）返回 false，与改造前完全一致；开关默认关 ⇒ 零行为变化。
- */
+/** 本帧是否跳过整条光晕链（Tier2，，owner：「部分舍弃计算，用画面差错换准时提交」）。 */
 export function bloomDirectSkip(inputs: BloomDirectInputs): boolean {
   if (inputs.force === false) return false;
   if (inputs.force === true) return true;
@@ -158,7 +92,7 @@ function bloomDirectForce(): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
-/** `__vbspBloomDirect` 诊断计数（只读；`__vbspBloomDirectReset()` 清零）。 */
+/** `__vbspBloomDirect` 诊断计数（只读；`__vbspBloomDirectReset` 清零）。 */
 export interface BloomDirectStats {
   /** 走捷径（跳过深度预渲/光效层/bright/blur/overlay 整条链）的帧数。 */
   skipped: number;
@@ -214,7 +148,7 @@ void main() {
 }
 `;
 
-/** 叠加：把两级晕（线性）编码到显示空间后**加法**叠到画面。 */
+/** 叠加：把两级晕（线性）编码到显示空间后加法叠到画面。 */
 const OVERLAY_FRAGMENT = /* glsl */ `
 uniform sampler2D tBloomNear;
 uniform sampler2D tBloomFar;
@@ -234,16 +168,7 @@ void main() {
 }
 `;
 
-/**
- * 泛光后处理实例。
- *
- * 用法（`render-session.ts`）：
- * ```ts
- * // 主场景照旧直画到画布（renderSkyPass）
- * fx.renderGlow(scene, camera);  // 只把加色光效渲到黑底缓冲
- * fx.overlay();                  // 模糊 + 加法叠加到画布
- * ```
- */
+/** 泛光后处理实例。 */
 export class BloomPostFx {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly baseScene = new THREE.Scene();
@@ -277,16 +202,7 @@ export class BloomPostFx {
   /** 静态深度代理（单网格或空间分块组）；有它就代替「整场景 overrideMaterial 预渲」。 */
   private depthProxyRoot: THREE.Object3D | null = null;
   private depthProxyCells: Array<{ mesh: THREE.Mesh; box: THREE.Box3; tris: number; clusters: Uint16Array | null }> = [];
-  /**
-   * 光效层（含深度预渲）隔帧渲染：偶数帧重画，奇数帧复用上一帧的缓冲。
-   *
-   * 光晕是低频信号，160Hz 更新已经看不出差别；但这条链在视距 18000 时是 bloom 的主要
-   * 开销（深度代理 + 光效层 80~140 draw + CPU 提交 ~0.7ms）。隔帧后平均省一半，
-   * 观感差异只在快速移动时的一帧延迟（`.tmp` 下同机位 A/B 截图逐像素一致）。
-   *
-   * 帧预算控制器（task-33 C1）升到 1 级时改为每 4 帧一次（见 `renderGlow` 注释），A/B
-   * 开关 `__vbspBloomBudgetCadence=false`。
-   */
+  /** 光效层（含深度预渲）隔帧渲染：偶数帧重画，奇数帧复用上一帧的缓冲。 */
   private glowTick = 0;
   private hasRenderedGlow = false;
   private deferStreak = 0;
@@ -298,17 +214,11 @@ export class BloomPostFx {
   private readonly _glowSphere = new THREE.Sphere();
   private emptyGlowStreak = 0;
 
-  /**
-   * 本帧是否跳过整条光晕链（Tier2 `bloomDirect`）：`renderGlow` 开头判定，`overlay` 同帧共享。
-   * 必须同帧共享这两次调用——只跳提取不跳叠加会残留上一帧光晕，只跳叠加又白做一趟提取。
-   */
+  /** 本帧是否跳过整条光晕链（Tier2 `bloomDirect`）：`renderGlow` 开头判定，`overlay` 同帧共享。必须同帧共享这两次调用——只跳提取不跳叠加会残留上一帧光晕，只跳叠加又白做一趟提取。 */
   private skipBloomThisFrame = false;
   /** 连续走捷径的帧数；恢复帧据此清零 `glowTick` 强制重画，避免叠加陈旧光晕。 */
   private bloomDirectStreak = 0;
-  /**
-   * 帧运行期上下文（T-P2-1）。`RenderSession` 在构造后调 `setFrameContext` 注入；
-   * null = 还没接上，读预算/dt 时回落 `globalThis.__vbsp*` 逃生舱。
-   */
+  /** 帧运行期上下文。`RenderSession` 在构造后调 `setFrameContext` 注入； null = 还没接上，读预算/dt 时回落 `globalThis.__vbsp*` 逃生舱。 */
   private frameCtx: RenderFrameContext | null = null;
 
   constructor(renderer: THREE.WebGLRenderer, params: BloomParams = DEFAULT_BLOOM_PARAMS) {
@@ -374,7 +284,7 @@ export class BloomPostFx {
     return rt;
   }
 
-  /** 接上帧运行期上下文（T-P2-1）。传 null 断开，回到 globalThis 逃生舱读法。 */
+  /** 接上帧运行期上下文。传 null 断开，回到 globalThis 逃生舱读法。 */
   setFrameContext(ctx: RenderFrameContext | null): void {
     this.frameCtx = ctx;
   }
@@ -410,8 +320,8 @@ export class BloomPostFx {
     this.hasRenderedGlow = false;
     this.deferStreak = 0;
     // 光晕是低频信号，默认用半个分辨率（远处一层再降一半，两级模糊叠加）。
-    // 终点机位实测双槽帧是 **GPU 填充**瓶颈（136 draw 的光效层 + 深度代理），降分辨率
-    // 直接省填充；模糊半径按分辨率缩放，保持屏幕空间光晕范围不变（见 `blur()`）。
+    // 终点机位实测双槽帧是 GPU 填充瓶颈（136 draw 的光效层 + 深度代理），降分辨率
+    // 直接省填充；模糊半径按分辨率缩放，保持屏幕空间光晕范围不变（见 `blur`）。
     const farDiv = glowDiv * 2;
     this.glowTarget.setSize(Math.max(1, w / glowDiv), Math.max(1, h / glowDiv));
     this.nearTarget.setSize(Math.max(1, w / glowDiv), Math.max(1, h / glowDiv));
@@ -420,11 +330,7 @@ export class BloomPostFx {
     this.farScratch.setSize(Math.max(1, w / farDiv), Math.max(1, h / farDiv));
   }
 
-  /**
-   * 快速判定当前视野内是否存在至少一个真正可见且未被裁剪的加色光效 mesh，
-   * 并返回可见光效到相机的最大距离（无可见光效返回 `-1`；有不裁剪/无包围球光效返回 `Infinity`）。
-   * 顺带刷新 `this._glowFrustum` 供后续深度代理分块剔除复用。
-   */
+  /** 快速判定当前视野内是否存在至少一个真正可见且未被裁剪的加色光效 mesh，并返回可见光效到相机的最大距离（无可见光效返回 `-1`；有不裁剪/无包围球光效返回 `Infinity`）。 */
   private visibleGlowMaxDist(camera: THREE.Camera, glowMeshes: readonly THREE.Object3D[]): number {
     if (glowMeshes.length === 0) return -1;
     let frustumReady = false;
@@ -464,13 +370,7 @@ export class BloomPostFx {
     return maxDist;
   }
 
-  /**
-   * 只画加色光效到黑底缓冲（相机层筛选；画完还原相机层与背景/雾）。
-   *
-   * **先做一遍深度预渲**：光效层单独渲染时缓冲里没有墙体的深度，否则隔着岩壁也能看到
-   * 光柱/光球（用户报的「光效穿透实体、很远也看得到」）。所以先用只写深度的材质把整场景
-   * 画一遍（跳过光效 mesh 本身，免得透明层互相写深度），再画光效层，让光效被实体正确遮挡。
-   */
+  /** 只画加色光效到黑底缓冲（相机层筛选；画完还原相机层与背景/雾）。 */
   renderGlow(
     scene: THREE.Scene,
     camera: THREE.Camera,
@@ -513,10 +413,7 @@ export class BloomPostFx {
       this.hasRenderedGlow = false;
       this.deferStreak = 0;
     }
-    // Tier2「优化处理」（2026-11-19）：帧预算紧张时整条光晕链让路。判定必须在最前面——
-    // 省掉的是本帧的深度预渲 + 光效层提交 + 下帧 `overlay()` 的 bright/blur/overlay 三趟。
-    // 主画面已由 `renderSkyPass` 整幅重画（含 clear）在画布上，跳过 = 直出：不黑屏、无残留。
-    // 触发/恢复见 `bloomDirectSkip` 注释；逃生舱 `__vbspBloomDirectForce=false`，开关默认关。
+    // Tier2「优化处理」：帧预算紧张时整条光晕链让路。
     const level = budgetLevel(this.frameCtx);
     const dt = lastFrameDt(this.frameCtx);
     bloomDirectStats.level = level;
@@ -537,19 +434,12 @@ export class BloomPostFx {
     bloomDirectStats.passes += 1;
     if (this.bloomDirectStreak > 0) {
       // 从捷径恢复的第一帧：清 cadence 计数、强制重画光效缓冲再叠加。否则 cadence 可能
-      // 让 `overlay()` 叠上「跳过期间」的旧光晕（快速移动时是可见错位/拖影）。
+      // 让 `overlay` 叠上「跳过期间」的旧光晕（快速移动时是可见错位/拖影）。
       this.bloomDirectStreak = 0;
       this.glowTick = 0;
     }
     bloomDirectStats.streak = 0;
     // 隔帧：奇数帧直接复用上一帧画好的光效缓冲（见 glowTick 注释）。
-    //
-    // task-33 方案 C1 降级点①（本文件）：帧预算控制器升到 level>=1 时，把光效层从
-    // 「隔帧（2）」降到「每 4 帧一次」；`overlay()` 仍每帧执行（只复用更旧的光晕缓冲）。
-    // 依据（`.tmp/perf/frame_budget` 方案 L1，唯一有同构建 A/B 证据的一级）：
-    // bloom 全关时 6.2ms 双槽帧占比 slow6 77.9%→53.3%、约省 0.35ms/帧；降到 1/4 是
-    // 「保留光晕、只牺牲快速移动时的更新率」的折中。A/B：`__vbspBloomBudgetCadence=false`
-    // 关掉按等级降级；`__vbspBloomCadence` 数值仍可强制指定（仅测量用）。
     const lvl = budgetLevel(this.frameCtx);
     // P3 低刷满帧：60Hz 屏 + 预算 L0（没有降级理由）且预测没要求让路时，光效层不再隔帧
     // （隔帧在 60Hz 上是 30fps 的光晕更新）。高刷屏 / 降级档保持原节拍；
@@ -587,10 +477,7 @@ export class BloomPostFx {
     scene.background = null;
     scene.fog = null;
 
-    // ① 深度预渲：先把实体深度写进光效缓冲，后面的光效层才能被墙正确遮挡。
-    //    有两套实现：
-    //    - 有静态深度代理（`setDepthProxy`，正常载图后都有）：按视锥与最远可见光效距离剔除后绘制分块代理；
-    //    - 没代理（例如别处单独用本类）：退回旧路径，整场景 overrideMaterial 画一遍。
+    // ① 深度预渲：先把实体深度写进光效缓冲，后面的光效层才能被墙正确遮挡。有两套实现：有静态深度代理（`setDepthProxy`，正常载图后都有）：按视锥与最远可见光效距离剔除后绘制分块代理；
     camera.layers.mask = 0xffffffff;
     this.renderer.setRenderTarget(this.glowTarget);
     this.renderer.autoClear = true;
@@ -656,8 +543,8 @@ export class BloomPostFx {
     }
 
     // ② 光效层：只画 GLOW_LAYER，深度测试相对上面①写好的实体深度。
-    //    必须先关 autoClear：render() 默认会清色/深度，一清就把①的预渲深度抹掉，
-    //    遮挡等于没做（实测 bloom on/off 在岩壁后仍有 2–4% 差异）。
+    // 必须先关 autoClear：render 默认会清色/深度，一清就把①的预渲深度抹掉，
+    // 遮挡等于没做（实测 bloom on/off 在岩壁后仍有 2–4% 差异）。
     camera.layers.set(GLOW_LAYER);
     const prevAutoClear = this.renderer.autoClear;
     this.renderer.autoClear = false;
@@ -709,9 +596,7 @@ export class BloomPostFx {
     this.renderer.autoClear = prevAutoClear;
   }
 
-  /**
-   * 载图期预热全部深度代理分块 VBO，避免首飞进入新洞穴 PVS 区域时 GPU 现场上传几何造成抖动。
-   */
+  /** 载图期预热全部深度代理分块 VBO，避免首飞进入新洞穴 PVS 区域时 GPU 现场上传几何造成抖动。 */
   prewarmDepthProxy(camera: THREE.Camera): void {
     if (!this.enabled || !this.depthProxyRoot || this.depthProxyCells.length === 0) return;
     const prevTarget = this.renderer.getRenderTarget();
@@ -746,10 +631,7 @@ export class BloomPostFx {
     this.renderer.render(this.baseScene, this.quadCamera);
   }
 
-  /**
-   * 设置/替换静态深度代理（建图后调一次；换图时再传新的，`null` 表示退回整场景预渲）。
-   * 代理对象会被放进内部专用场景，**不要**再挂到主场景里，否则会被正式渲染一遍。
-   */
+  /** 设置/替换静态深度代理（建图后调一次；换图时再传新的，`null` 表示退回整场景预渲）。代理对象会被放进内部专用场景，不要再挂到主场景里，否则会被正式渲染一遍。 */
   setDepthProxy(obj: THREE.Object3D | null): void {
     if (this.depthProxyRoot === obj) return;
     if (this.depthProxyRoot) {
@@ -800,15 +682,7 @@ export class BloomPostFx {
   }
 }
 
-/**
- * 把场景里所有「加色光效」mesh 切到 `GLOW_LAYER`，供泛光 pass 单独渲染。
- *
- * 判据是材质 `blending === AdditiveBlending`（光柱 rope/trail、env_laser、sparks、
- * 加色烟幕都属于这一类）；受光面、水面、天空不会被选中，所以亮岩石不会糊进泛光。
- * 例外：mesh 上标了 `userData.vbspNoGlow` 的不参与（例如细激光要「实」不要泛光）。
- * 装配完成后调用一次即可（`render-session.ts`）；命中 mesh 会填进 `out`（供深度预渲跳过），
- * 返回命中的 mesh 数，便于日志核对。
- */
+/** 把场景里所有「加色光效」mesh 切到 `GLOW_LAYER`，供泛光 pass 单独渲染。 */
 export function markGlowMeshes(root: THREE.Object3D, out?: THREE.Object3D[]): number {
   let count = 0;
   root.traverse((obj) => {
@@ -825,19 +699,7 @@ export function markGlowMeshes(root: THREE.Object3D, out?: THREE.Object3D[]): nu
   return count;
 }
 
-/**
- * 把场景里的实体几何合并成一张「只写深度」的代理网格，专供 bloom 光效层的遮挡预渲。
- *
- * 为什么需要：光效层单独渲染时缓冲里没有墙体深度，否则隔着岩壁也能看到光柱/光球
- * （用户报的「光效穿透实体」）。旧做法是每帧用 overrideMaterial 把整个场景再画一遍，
- * 视距 18000 时可见 400+ 块 ⇒ 400+ 次 draw、单独实测 1.94ms/帧，是 bloom 的大头。
- * 合并成一张静态代理后，预渲只剩 1 次 draw，且深度内容与原来一致（同样的三角形、
- * 同样的世界变换），观感不变。
- *
- * 注意：加色混合的光效自己不收进来（它们本来就不该写深度、也不该互相遮挡）；
- * 代理按「所有块都画」处理——PVS 剔掉的块本来就藏在实体后面，用它们挡光效与真实
- * 遮挡等价，不会出现「隔墙看到光」。
- */
+/** 把场景里的实体几何合并成一张「只写深度」的代理网格，专供 bloom 光效层的遮挡预渲。 */
 export interface DepthProxyPvsQuery {
   getFaceCluster(face: number): number;
   getClusterAt?(pos: { x: number; y: number; z: number }): number;

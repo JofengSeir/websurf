@@ -1,11 +1,4 @@
-/**
- * 实体类装配入口：`EntitySystem` 构造时调用一次 `installEntityClasses()`。
- *
- * 注册顺序即 datamap 基类依赖顺序（基类先注册，`resolveClassChain` 才能展开链）。
- * 与 SDK 的差别只在「注册方式」：C++ 靠静态 `LINK_ENTITY_TO_CLASS` 在 DLL 加载时
- * 自动注册，TS 侧必须显式调一次；类本身的 inputs/outputs/keyfields 全部按
- * `BEGIN_DATADESC` 顺序声明，分派逻辑没有任何按 classname 写的分支。
- */
+/** 实体类装配入口：`EntitySystem` 构造时调用一次 `installEntityClasses`。 */
 import { setNameMatcher } from '../base-entity.js';
 import { namesMatch } from '../entity-list.js';
 import { clearRegistry } from './registry.js';

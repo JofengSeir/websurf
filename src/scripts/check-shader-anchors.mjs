@@ -215,6 +215,18 @@ async function main() {
     if (!Object.prototype.hasOwnProperty.call(shaderChunk, name)) directMissing.push(name + '（' + why + '）');
   }
 
+  // 检查已从当前 three 版本移除的内置 uniform（如 r170+ 移除的 flipEnvMap）是否仍在自定义 GLSL 中被引用
+  const removedUniformHits = [];
+  const envCommon = String(shaderChunk.envmap_common_pars_fragment ?? '') + '\n' + String(shaderChunk.envmap_pars_fragment ?? '');
+  if (!/\bflipEnvMap\b/.test(envCommon)) {
+    for (const file of files) {
+      const rel = relative(REPO, file).replace(/\\/g, '/');
+      const text = stripComments(readFileSync(file, 'utf8'));
+      const m = /\bflipEnvMap\b/.exec(text);
+      if (m) removedUniformHits.push(rel + ':' + lineOf(text, m.index) + '（当前 three ' + version + ' 已移除 flipEnvMap，cube 翻转已并入 envMapRotation）');
+    }
+  }
+
   console.log('[check-shader-anchors] three ' + version + '（REVISION ' + (THREE.REVISION ?? '?') + '）');
   console.log(
     '[check-shader-anchors] 扫描 ' + files.length + ' 个文件 / ' + occurrences + ' 处锚点 / ' + seen.size + ' 个不同名字',
@@ -245,6 +257,9 @@ async function main() {
   for (const item of directMissing) {
     console.log('  FAIL ShaderChunk["' + item + '"] 不存在（被代码直接取用）');
   }
+  for (const item of removedUniformHits) {
+    console.log('  FAIL 已移除的内置 uniform 被引用：' + item);
+  }
 
   const problems = [];
   if (occurrences <= MIN_OCCURRENCES) {
@@ -259,6 +274,7 @@ async function main() {
   if (missing.length > 0) problems.push(missing.length + ' 个锚点在 THREE.ShaderChunk 中缺失');
   if (notEmitted.length > 0) problems.push(notEmitted.length + ' 个锚点没有被任何 ShaderLib 材质模板 include');
   if (directMissing.length > 0) problems.push(directMissing.length + ' 个直接取用的 ShaderChunk 名字缺失');
+  if (removedUniformHits.length > 0) problems.push(removedUniformHits.length + ' 处引用了当前 three 版本已移除的内置 uniform');
   if (ok.length === 0) problems.push('没有任何锚点通过校验');
 
   if (problems.length > 0) {

@@ -1,6 +1,4 @@
-/**
- * 配置与状态桥：把面板参数、重生/传送/死亡阈值及地图 convar 同步给主线程单权威物理。
- */
+/** 配置与状态桥：把面板参数、重生/传送/死亡阈值及地图 convar 同步给主线程单权威物理。 */
 
 import type { RuntimeConfig } from '../config.js';
 import { applyConfigPatch, applyMapPhysicsParam, buildPhysicsParams } from '../config.js';

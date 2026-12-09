@@ -1,9 +1,4 @@
-/**
- * 极简 Source 玩家 AABB 状态演示模型（`viewer` 与 `debug` 共用）。
- *
- * 结构：世界轴对齐的底面/顶面方形轮廓（基准 32×32 HU，可按 `halfWidth` 等比缩放）+
- * 中心高度竖线 + 眼高视线箭头 + 蹲伏态向站立身高延伸的红色中心轴参考线（`topExt`/`bottomExt`）。
- */
+/** 极简 Source 玩家 AABB 状态演示模型（`viewer` 与 `debug` 共用）。 */
 import * as THREE from 'three';
 
 const DEG2RAD = Math.PI / 180;

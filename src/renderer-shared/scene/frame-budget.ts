@@ -1,25 +1,7 @@
-/**
- * 帧预算状态机（P2-2c 从 `render-session.ts` 原样搬出；本卡加低刷保护与零分配诊断行）。
- *
- * 为什么独立成类：这套判定有 17 个私有采样状态（帧间隔环、恢复窗口位环、粘滞/评估计时），
- * 混在 `RenderSession` 里既读不出「哪些是采样、哪些是决策」，也无法单独对拍。
- * 会话侧只保留 4 个接触点：`update()`、`reset()`、`softResetWindow()`、`lastStart`。
- *
- * 档位经 `RenderFrameContext.budgetLevel` 显式下传（T-P2-1），本类不读 globalThis 里的档位；
- * 诊断用的 `__vbspBudget` 仍由这里写（只写；预分配对象原地更新，不再每帧新建 12 字段对象）。
- */
+/** 帧预算状态机（P2-2c 从 `render-session.ts` 原样搬出；本卡加低刷保护与零分配诊断行）。 */
 import type { RenderFrameContext } from './render-context.js';
 
-// ── 帧预算控制器常量 ─────────────────────────────────────────────────────────
-//
-// 双槽阈值沿用 320Hz 档的 3.125ms/帧口径：dt>4.8ms（≈1.5 槽）算「漏了一槽」，
-// dt<3.6ms 算「单槽可达」。升档判据（30/60 帧双槽数与占比）保持不变。
-//
-// 恢复判据（2026-11-21 改，审查 P1-4）：旧实现要求「连续 1600/3200 帧无双槽」，
-// 慢机每秒仍会偶发双槽、切后台回来的首帧更是必然超长 ⇒ 实际永远达不到，降档后永久粘住。
-// 改为「最近 120 帧双槽 ≤1（≈0.8%，低于正常偶发抖动）+ 持续约 1s」：
-// 120 帧在 320Hz 下约 0.38s，单看窗口太短，加 1s 累计把「偶发 1 次抖动」和「持续健康」区分开；
-// 仍比旧的 5~10s 快一个数量级，且不再要求「一帧都不能掉」。
+// 帧预算控制器常量双槽阈值沿用 320Hz 档的 3.125ms/帧口径：dt>4.8ms（≈1.5 槽）算「漏了一槽」， dt<3.6ms 算「单槽可达」。升档判据（30/60 帧双槽数与占比）保持不变。
 const BUDGET_DOUBLE_SLOT_MS = 4.8;
 const BUDGET_SINGLE_SLOT_MS = 3.6;
 const BUDGET_RECOVER_WINDOW = 120;
@@ -57,7 +39,7 @@ export class FrameBudgetController {
   private up = 0;
   private down = 0;
   private lastCpuMs = 0;
-  /** 上一帧 `frame()` 的进入时刻，用于算 rAF 帧间隔（控制器主信号）。 */
+  /** 上一帧 `frame` 的进入时刻，用于算 rAF 帧间隔（控制器主信号）。 */
   lastStart = 0;
   /** 最近 60 帧的槽位分类环（0=正常, 1=单槽, 2=双槽）：入队与退队同源分类，避免 Float32 截断导致计数漂移。 */
   private readonly dtSlotKind = new Uint8Array(BUDGET_DT_WINDOW);
@@ -102,38 +84,7 @@ export class FrameBudgetController {
     forced: false,
   };
 
-/**
- * 帧预算状态机（task-33 方案 C1 的修订版）。**主信号是 rAF 帧间隔**，而不是渲染段 CPU：
- * 实测（pcf-semantics 2026-11-16）终点机位渲染段 CPU 只有 1.5~2.8ms，却仍有 3.1/6.2ms
- * 交替 —— 说明超时的那一帧卡在 GPU/合成等待上，用 CPU 时长做阈值永远不触发。
- *
- * 采样与时钟口径（2026-11-21 修，审查 P1-3）：
- * 1) `__vbspBudgetOn=false`（载图预热/用户 A/B）时**先返回、不采样**——预热帧是假帧，
- *    且与上一帧的间隔跨整个载图段，采进来就是一次假双槽；
- * 2) 页面隐藏期间与「切回后的第一帧」不采样（`document.hidden` / `skipSampleOnce`）；
- * 3) `loadScene()` 与 `prewarmPasses()` 入口调 `reset()` 硬重置（清窗口/稳定计数/
- *    粘滞/档位），否则新图第一帧拿到的评估窗口里混着旧图样本。
- *
- * 低刷保护（本卡）：60Hz 屏 dt 恒 ≈16.67ms，全部 > 双槽阈值，只按旧判据会被当成「持续掉槽」
- * 而误升 L1/L2（水体/泛光被永久降频）。`update()` 的第 4 参 `lowRefresh`（或
- * `frameCtx.lowRefresh`）为真且无 `__vbspBudgetForce` 时：立即回 L0（`down++`、清粘滞与
- * 干净时长）且本帧不评估升档；同时 `L1→L2` 增加「窗口内出现过单槽帧」守卫，避免升档后
- * 单槽证据滚出窗口还继续加码。
- *
- * 判定（2026-11-19 改敏感版，未变）：每 10 帧评估一次，最多 2 级；
- * - 升 L1：最近 30 帧里双槽帧（dt>4.8ms）≥2（≈6.7%）或最近 60 帧占比 ≥8%；
- * - 升 L2：L1 基础上最近 30 帧双槽 ≥5（≈16.7%）或 60 帧占比 ≥15%；
- * - 为什么要求「窗口内出现过单槽帧」：如果显示器本身就是 160Hz（dt 恒 6.25），控制器不该一直降级。
- * 旧判据（60 帧占比 ≥25% 才升）在实测里几乎不触发：用户机是「每秒丢 15~20 帧」≈5~7% 双槽，
- * 落在 5%~25% 死区里，导致水面 cadence 自适应从未生效（`__vbspBudgetLevel` 恒 0）。
- *
- * 降档（2026-11-21 改，审查 P1-4）：升档后先保持 180 帧；之后按「最近 `BUDGET_RECOVER_WINDOW`
- * 帧双槽 ≤ `BUDGET_RECOVER_MAX_DOUBLES` 且该状态累计 ≥ `BUDGET_RECOVER_HOLD_MS`」降一级。
- * 旧的「连续 1600/3200 帧无双槽」在慢机上永远达不到（慢机双槽是常态），一旦误降就永久粘住；
- * 现在允许窗口里有一次抖动，但要求约 1s 的持续健康（仍比旧实现快一个数量级）。
- *
- * 关闭开关：`globalThis.__vbspBudgetOn = false`；强制档位：`__vbspBudgetForce = 0|1|2`。
- */
+/** 帧预算状态机。主信号是 rAF 帧间隔，而不是渲染段 CPU：实测（pcf-semantics）终点机位渲染段 CPU 只有 1.5~2.8ms，却仍有 3.1/6.2ms 交替 —— 说明超时的那一帧卡在 GPU/合成等待上，用 CPU 时长做阈值永远不触发。 */
 update(cpuMs: number, dtMs: number, frameCtx: RenderFrameContext, lowRefresh = false): void {
   this.lastCpuMs = cpuMs;
   const g = globalThis as {
@@ -162,7 +113,7 @@ update(cpuMs: number, dtMs: number, frameCtx: RenderFrameContext, lowRefresh = f
   if (dtMs > 0) this.sampleDt(dtMs);
   const forced = typeof g.__vbspBudgetForce === 'number';
   // ④ 低刷屏（≈60Hz）：dt 恒 > 双槽阈值，双槽占比判据在低刷屏上无意义 —— 立即回 L0 且本帧
-  //    不评估升档，避免 60Hz 屏被误判成掉槽机而永久锁在 L1/L2（水体/泛光 10Hz）。
+  // 不评估升档，避免 60Hz 屏被误判成掉槽机而永久锁在 L1/L2（水体/泛光 10Hz）。
   if ((lowRefresh || frameCtx.lowRefresh) && !forced) {
     if (this.level > 0) {
       this.level = 0;
@@ -263,11 +214,7 @@ private writeDiag(
   g.__vbspBudget = d;
 }
 
-/**
- * 恢复窗口采样：最近 `BUDGET_RECOVER_WINDOW` 帧里双槽帧数 ≤ `BUDGET_RECOVER_MAX_DOUBLES`
- * （≈0.8%，低于正常偶发抖动）才累计「干净时长」；条件一破即清零。
- * 320Hz 下窗口只有约 0.38s，不够区分偶发抖动，所以再看累计时长 ≥ `BUDGET_RECOVER_HOLD_MS`。
- */
+/** 恢复窗口采样：最近 `BUDGET_RECOVER_WINDOW` 帧里双槽帧数 ≤ `BUDGET_RECOVER_MAX_DOUBLES` （≈0.8%，低于正常偶发抖动）才累计「干净时长」；条件一破即清零。 */
 private sampleRecoverWindow(dtMs: number): void {
   const isDouble = dtMs > BUDGET_DOUBLE_SLOT_MS ? 1 : 0;
   if (this.recoverFilled >= BUDGET_RECOVER_WINDOW) {
@@ -313,10 +260,7 @@ private clearSamples(): void {
   this.evaluateIn = BUDGET_EVALUATE_FIRST_FRAMES;
 }
 
-/**
- * 换图/预热的硬重置（审查 P1-3）：窗口、稳定计数、粘滞、档位全归零，下一帧 dt 记为 0。
- * 不把 `lastStart` 清零的话，新图第一帧的 dt 会跨整个载图段（数百 ms），直接算一次双槽。
- */
+/** 换图/预热的硬重置（审查 P1-3）：窗口、稳定计数、粘滞、档位全归零，下一帧 dt 记为 0。不把 `lastStart` 清零的话，新图第一帧的 dt 会跨整个载图段（数百 ms），直接算一次双槽。 */
 reset(): void {
   this.clearSamples();
   this.hold = 0;

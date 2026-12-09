@@ -1,20 +1,4 @@
-/**
- * `variant_t` 的 1:1 复刻。
- *
- * 对照 Source SDK 2013：
- * - `game/server/variant_t.h:24-122`（union + fieldType + 类型严格 getter）
- * - `game/server/cbase.cpp:1319-1380`（`Set` / `SetOther`）
- * - `game/server/cbase.cpp:1390-1563`（`Convert` 矩阵）
- * - `game/server/cbase.cpp:1574-1637`（`ToString`）
- *
- * 硬语义（复刻时最容易写错的）：
- * 1. getter 全部**类型严格**：类型不符返回 0/false/null，只有 `String()` 例外（自动 `ToString()`）。
- * 2. 参数覆盖总是 `FIELD_STRING`，所以 `STRING → {INTEGER,FLOAT,BOOLEAN,VECTOR,COLOR32,EHANDLE}`
- *    这组转换是 I/O 的主力路径；任何未列出的组合 `Convert` 返回 false，`AcceptInput` 会中止该输入。
- * 3. `FIELD_INPUT` 落到 `Set` 的 `default` 分支 ⇒ 变成 `FIELD_VOID`（SDK 2013 的既有行为，
- *    `COutputVariant` 因此丢失参数）。见 `entity-io.ts` 的 `OutputVariant`。
- * 4. 没有自定义 `operator=`，`m_VariantValue = Value` 是逐成员浅拷贝 ⇒ 这里用 `clone()`。
- */
+/** `variant_t` 的 1:1 复刻。 */
 import { g_Runtime } from './runtime.js';
 import type { Color32, EntityRef, Vec3 } from './primitives.js';
 
@@ -78,7 +62,7 @@ export class Variant {
     return this.type;
   }
 
-  // ── 类型严格的 getter（variant_t.h:44-51） ──
+  // 类型严格的 getter（variant_t.h:44-51）
   bool(): boolean {
     return this.type === FIELD_BOOLEAN ? this.bVal : false;
   }
@@ -106,7 +90,7 @@ export class Variant {
     return this.type === FIELD_EHANDLE ? this.eVal : null;
   }
 
-  // ── setter（variant_t.h:55-64） ──
+  // setter（variant_t.h:55-64）
   setVoid(): this {
     this.type = FIELD_VOID;
     this.iVal = 0;
@@ -154,10 +138,7 @@ export class Variant {
     return this;
   }
 
-  /**
-   * `variant_t::Set(fieldtype_t, void*)`：按声明类型写入。
-   * `FIELD_INPUT` **没有 case**，落 `default` ⇒ VOID（`cbase.cpp:1344-1347`）。
-   */
+  /** `variant_t::Set(fieldtype_t, void*)`：按声明类型写入。 `FIELD_INPUT` 没有 case，落 `default` ⇒ VOID（`cbase.cpp:1344-1347`）。 */
   setFromField(ftype: FieldType, data: unknown): this {
     this.type = ftype;
     switch (ftype) {
@@ -282,7 +263,7 @@ export class Variant {
     return false;
   }
 
-  /** `variant_t::ToString`（仅用于 debug / 非 STRING 类型的 `String()` 回退）。 */
+  /** `variant_t::ToString`（仅用于 debug / 非 STRING 类型的 `String` 回退）。 */
   toString(): string {
     switch (this.type) {
       case FIELD_STRING:
@@ -307,7 +288,7 @@ export class Variant {
     }
   }
 
-  // ── 便捷构造（不对应 SDK 成员，仅减少调用点样板） ──
+  // 便捷构造（不对应 SDK 成员，仅减少调用点样板）
   static void(): Variant {
     return new Variant();
   }

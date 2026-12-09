@@ -1,9 +1,4 @@
-/**
- * Source `$detail` 微细节纹理注入 —— 近距离提升混凝土/岩石/冰面/金属表面锐度。
- *
- * 数据来源：Rust 侧将 VMT 的 `$detail` / `$detailscale` / `$detailblendfactor` / `$detailblendmode`
- * 写入 glTF 材质 extras `vbsp_detail: { tex, scale, factor, mode }`。
- */
+/** Source `$detail` 微细节纹理注入 —— 近距离提升混凝土/岩石/冰面/金属表面锐度。 */
 import * as THREE from 'three';
 import { registerInjection } from './injection-registry.js';
 

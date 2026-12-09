@@ -1,5 +1,6 @@
 /**
- * 三端 `build:app` 共用打包入口：把自动计算的 `__WEBSURF_BUILD_REV__` 注入 `web/app.js`。
+ * 三端 `build:app` 共用打包入口：把自动计算的 `__WEBSURF_BUILD_REV__`（打包本地时间-短哈希，
+ * 见 `lib/build-rev.mjs`）注入 `web/app.js`。
  *
  * 用法（在 `apps/<app>/` 下由 `npm run build:app` 调用）：
  *   node ../../src/scripts/build-app.mjs

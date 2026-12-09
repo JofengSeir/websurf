@@ -1,16 +1,4 @@
-/**
- * 物理参数定义表：面板渲染与 Worker 参数管理共用同一份，本文件不 import 任何物理实现。
- *
- * 消费点两处：主线程 `apps/debug/src/app.ts` 的 `initPhysicsPanel` 读全部字段渲染控件
- * （`description` 落成参数行的 title 属性），Worker 侧 `apps/debug/src/physics/physics-params.ts`
- * 读 `default` 与 `min`/`max` 做回退与钳制。
- *
- * 16 项里 13 项经 `PARAM_TO_RUST` 映射成 `src/phys/mod.rs` 的 `set_params` 键；`tickRate` /
- * `computeRateCap` / `maxHorizontalSpeed` 是 JS 驱动层参数，不进 Rust（前者=权威物理步长/难度，
- * 中者=主线程计算频率上限，后者=横向速度上限、由共享 `EntityGameplay` 与地图值取小后下发）。
- * `PHYSICS_PARAM_DEFAULTS`（2026-11-18 起唯一来源，与 `config.ts` 的 `DEFAULT_CONFIG.physics`
- * 及 Worker / 主线程预测参数同源，避免「面板显示值」与「实际生效值」漂移）。
- */
+/** 物理参数定义表：面板渲染与 Worker 参数管理共用同一份，本文件不 import 任何物理实现。 */
 import { PHYSICS_PARAM_DEFAULTS } from '../../../../src/ts-shared/phys/param-defaults.js';
 import {
   COMPUTE_CAP_DEFAULT,

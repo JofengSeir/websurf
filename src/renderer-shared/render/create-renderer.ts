@@ -1,20 +1,4 @@
-/**
- * 三端唯一的渲染器构造点与预编译包装（T-454 P2）。
- *
- * 为什么有这一层：`new THREE.WebGLRenderer` 与随后的输出链参数此前在三端各写一遍
- * （`apps/debug/src/renderer/renderer-main.ts`、`apps/game/src/renderer/renderer-main.ts`、
- * `apps/viewer/src/core/scene.ts`），任何一处漏改都静默变成「同图不同画质」；预编译着色器的
- * try/catch 与耗时日志也是三份同构副本。本模块把参数与日志口径定死在一处。
- *
- * 口径（三端逐项一致，改这里即改三端）：
- *   - WebGL 上下文：`alpha: false` + `antialias: false` + `powerPreference: 'high-performance'` +
- *     `desynchronized: true`（全局默认低延迟呈递，可由各端面板 / `RenderPrefs.present` / `?desync=0|1&aa=0|1` /
- *     `globalThis.__vbspDesync` / `__vbspAA` 覆盖）；
- *   - `setPixelRatio(min(dpr, 2))`：高 DPI 下不再翻倍像素量；`setSize(w, h, false)` 不写画布样式；
- *   - `outputColorSpace = SRGBColorSpace`：输出端唯一一次 sRGB 编码（= 引擎 `MathLib_Init(gamma 2.2)` 的那次屏幕
- *     gamma 出口；光照项因此在共享着色器里保持线性，详见 `../shader/lightmap-shader.ts` 的输出编码说明）；
- *   - `toneMapping = NoToneMapping`：呈现档（曝光 / γ）由共享光照层负责，不走 tone mapping。
- */
+/** 三端唯一的渲染器构造点与预编译包装。 */
 import * as THREE from 'three';
 import { readRenderPrefs } from '../config/render-prefs.js';
 import type { RenderCanvas } from './canvas-compat.js';
@@ -101,10 +85,7 @@ export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer
   return renderer;
 }
 
-/**
- * 预编译着色器程序（三端唯一实现）：把「首次可见才编译」的卡顿挪到场景加载期。
- * 失败不致命（three 仍按需编译），故只告警；耗时日志的三端口径也在这里定死。
- */
+/** 预编译着色器程序（三端唯一实现）：把「首次可见才编译」的卡顿挪到场景加载期。失败不致命（three 仍按需编译），故只告警；耗时日志的三端口径也在这里定死。 */
 export function precompileScene(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,

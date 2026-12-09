@@ -734,7 +734,7 @@ pub(crate) fn export_model_phy_colliders_data(
                     // （det=+1 的纯旋转；只交换 y↔z 是 det=-1 的镜像，会上下颠倒）。
                     let ivp2src = [v[0], v[2], -v[1]];
                     // 再施加与显示端相同的根骨骼变换
-                    let rt = model.apply_root_transform(vmdl::Vector {
+                    let rt = model.apply_root_transform(websurf_wasm_core::vmdl::Vector {
                         x: ivp2src[0],
                         y: ivp2src[1],
                         z: ivp2src[2],

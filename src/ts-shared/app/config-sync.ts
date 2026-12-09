@@ -1,20 +1,4 @@
-/**
- * 三端 app 的 config 段同步（P5，2026-11-18）。
- *
- * 背景：debug/game 各有一份「全量 config → 逐段下发 + 主线程副作用」的代码，顺序与调用骨架相同，
- * 但每段 payload 形状、副作用位置、预测镜像方式端特有（见 `.tmp/config-sync/PLAN.md` §A3）。
- * 本模块只统一下沉「按顺序遍历 → 合并 → 渲染副作用 → 下发 → 段后钩子」这条骨架；
- * payload 形状与副作用实现仍由各端适配器提供，不强行统一段 schema。
- *
- * 时序约定（重要）：`syncConfig()` 的调用时机由调用方负责，必须在世界建好之后
- * （`worker-dispatch` 在 `phys.current == null` 时会丢弃 config 消息）。构造实例本身没有时序要求，
- * 但建议在 AppRuntime 已就绪（bridge/renderer 引用可用）之后构造，本模块不另设 init()。
- *
- * 增量：面板拖动式改动走 `applyPatch()`——与模块记录的「最近一次成功下发快照」比对，只把真正
- * 变化的字段做 render/send（无变化不产生消息）；`syncConfig()` 保持全量发送。
- *
- * 注意：本模块不接管段顺序语义——顺序只在「世界未建好时」可能影响结果；等价判据见 PLAN §A4。
- */
+/** 三端 app 的 config 段同步（P5，）。 */
 
 /** 单段 config 形状：纯对象（各端 schema 不同，不做公共类型抽取）。 */
 export type ConfigSection = Record<string, unknown>;
@@ -57,10 +41,7 @@ export interface SyncConfigOptions<C extends object> {
 export interface ConfigSync<C extends object> {
 	/** 全量同步：按 sections 顺序逐段 apply → render → send。 */
 	syncConfig(options?: SyncConfigOptions<C>): void;
-	/**
-	 * 单段增量（面板拖动用）：本地合并后与「上一份已同步快照」比对，
-	 * 只把实际变化的字段 render → send；无变化不产生消息。`syncConfig()` 仍是全量发送。
-	 */
+	/** 单段增量（面板拖动用）：本地合并后与「上一份已同步快照」比对，只把实际变化的字段 render → send；无变化不产生消息。`syncConfig` 仍是全量发送。 */
 	applyPatch(section: keyof C, patch: ConfigSection): void;
 	/** 等价断言用：sections 的深拷贝快照。 */
 	snapshot(): Record<string, ConfigSection>;
@@ -70,10 +51,7 @@ function deepCopy<T>(value: T): T {
 	return JSON.parse(JSON.stringify(value)) as T;
 }
 
-/**
- * 值等价：原始值按 `Object.is`（NaN 视为相等，避免 NaN 配置项永远假 diff）；
- * 对象/数组按 JSON 文本比较（config 段都可 JSON 化）。
- */
+/** 值等价：原始值按 `Object.is`（NaN 视为相等，避免 NaN 配置项永远假 diff）；对象/数组按 JSON 文本比较（config 段都可 JSON 化）。 */
 function valueEqual(a: unknown, b: unknown): boolean {
 	if (Object.is(a, b)) return true;
 	if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false;
@@ -84,10 +62,7 @@ function valueEqual(a: unknown, b: unknown): boolean {
 	}
 }
 
-/**
- * 只保留 `next` 中相对 `reference` 真正变化的字段（增量 patch）。
- * 删除不产生消息：段按 patch 合并表达，旧 `applyConfigPatch` 同样不表达删除。
- */
+/** 只保留 `next` 中相对 `reference` 真正变化的字段（增量 patch）。删除不产生消息：段按 patch 合并表达，旧 `applyConfigPatch` 同样不表达删除。 */
 function changedFields(next: ConfigSection, reference: ConfigSection): ConfigSection {
 	const delta: ConfigSection = {};
 	for (const [key, value] of Object.entries(next)) {
@@ -106,11 +81,7 @@ export function createConfigSync<C extends object, R = unknown, B = unknown>(
 	const markSynced = (section: keyof C): void => {
 		synced.set(section, deepCopy(sectionOf(config, section)));
 	};
-	// 构造即建立基线：两端 AppRuntime 在 `createConfigSync()` 之后、首次 `syncConfig()` 之前
-	// 会直接写 config 段（面板偏好回填 / PAN 参数），`applyPatch()` 若此时还没有参照物，
-	// 会退化成「合并前的 config 段」——这些字段就被当成「已同步」而漏发。以构造时的 config
-	// 为基线后，首次同步前的改动在第一次 `applyPatch()` 里就是真实 delta；`syncConfig()` 仍是
-	// 全量发送，不依赖这份基线。
+	// 构造即建立基线：两端 AppRuntime 在 `createConfigSync` 之后、首次 `syncConfig` 之前会直接写 config 段（面板偏好回填 / PAN 参数），`applyPatch` 若此时还没有参照物，会退化成「合并前的 config 段」——这些字段就被当成「已同步」而漏发。
 	for (const section of sections) markSynced(section);
 
 	const emit = (section: keyof C, patch: ConfigSection, withRender: boolean): boolean => {

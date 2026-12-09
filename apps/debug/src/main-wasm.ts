@@ -1,14 +1,4 @@
-/**
- * 主线程侧的 WASM 懒初始化（只服务 mosaic 画质切换与默认纹理包解压）。
- *
- * debug 的 BSP 解析与物理都在 Worker 里跑，Worker 在自己的作用域内独立 `initSync`
- * （`apps/debug/src/worker/main.ts`），与本文件的实例互不影响。
- *
- * 两条装载路径：
- * - 构建产物内嵌 base64：经 `src/ts-shared/wasm/loader.ts` 的 `readEmbeddedWasmB64()` 读
- *   全局键 `__VBSP_WASM_B64__`（由 `src/scripts/lib/dist-pack.mjs` 注入）；
- * - dev 与 multi 打包：按 `mainWasmUrl()` 取到字节后 `initSync`。
- */
+/** 主线程侧的 WASM 懒初始化（只服务 mosaic 画质切换与默认纹理包解压）。 */
 
 import { initSync, mosaic_decode, decompress_mtz } from '../pkg/websurf_wasm.js';
 import { base64ToBytes, fetchWasmBytes, readEmbeddedWasmB64 } from '../../../src/ts-shared/wasm/loader.js';

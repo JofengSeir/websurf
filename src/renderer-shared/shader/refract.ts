@@ -1,12 +1,4 @@
-/**
- * Source `Refract` 着色器通用渲染实现（瀑布 / 河流 / 折射玻璃）。
- *
- * 数据来源：Rust 侧将 `Refract` VMT 的 `$normalmap` / `$refractamount` / `$refracttint` /
- * `$bluramount` / `$scale` / `TextureScroll` / `$envmaptint` 写进 glTF 材质 extras `vbsp_refract`。
- *
- * 复用 `water/refract-underwater.ts` 维护的共享屏幕空间折射 RT（`refrTex`），并通过
- * `registerRefractMesh` 让折射 pass 自动隐藏本批网格避免自采样。
- */
+/** Source `Refract` 着色器通用渲染实现（瀑布 / 河流 / 折射玻璃）。 */
 import * as THREE from 'three';
 import { getReflectionEnvMap } from './lightmap/state.js';
 import { getSharedRefractionUniforms, registerRefractMesh } from './water/refract-underwater.js';

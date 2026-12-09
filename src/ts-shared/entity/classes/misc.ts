@@ -1,15 +1,4 @@
-/**
- * 地图脚本最常用的「输出目标」实体族。对照 Source SDK 2013：
- * - `game/server/maprules.cpp:289-345`（CGameText）
- * - `game/server/EnvFade.cpp:42-105`（CEnvFade）
- * - `game/server/client.cpp:630-680`（point_clientcommand / point_servercommand）
- * - `game/server/sound.cpp:209-250`（CAmbientGeneric）
- *
- * 这些类本身几乎没有状态机，但它们是「按顺序触发」链路的终点：
- * 门开了要显示提示（`game_text`）、过关要黑屏（`env_fade`）、
- * 要用 `point_servercommand` 改 cvar、要 `ambient_generic` 放音效。
- * 缺了它们，I/O 链会断在 `unhandled input`，所以必须按 DATADESC 声明齐全。
- */
+/** 地图脚本最常用的「输出目标」实体族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
 import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { input } from './common.js';
@@ -189,10 +178,7 @@ export function registerMiscClasses(): void {
   registerClass({ name: 'player', base: 'base' });
 }
 
-/**
- * 玩家 `+use` 的引擎路径是 `CBaseEntity::Use(...)`，**不经过 AcceptInput 的 `Use` 输入**
- * （后者只是把 outputID 当 USE_TYPE 转发到这里）。宿主直接调本函数即可。
- */
+/** 玩家 `+use` 的引擎路径是 `CBaseEntity::Use(...)`，不经过 AcceptInput 的 `Use` 输入 （后者只是把 outputID 当 USE_TYPE 转发到这里）。 */
 export function invokeUse(entity: Entity, activator: Entity | null, caller: Entity | null, useType = 0): void {
   entity.use(activator, caller, useType);
 }

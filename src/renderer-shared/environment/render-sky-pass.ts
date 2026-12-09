@@ -1,24 +1,4 @@
-/**
- * 两遍法（主世界 + 3D 天空层）与地图雾的**唯一实现**（T-454 P7）。
- *
- * 为什么有这一层：三端此前各写一遍同一段骨架（`apps/{debug,game}/src/renderer/renderer-main.ts` 的
- * `renderFrame`、`apps/viewer/src/core/scene.ts` 的 `render`），逐行同构、差异只在字段名与注释；
- * 天空行为回归无人守（分叉点 B11），雾上限也因此出现三条路径（B16）。
- *
- * 顺序即契约（起源 `CSkyboxView::DrawInternal`）：
- *   ① 同步天空相机（`syncSkyCamera`）→ 天空遍的雾换成 `sky_camera` 自己的参数
- *      （start/end × 1/scale，引擎 `Enable3dSkyboxFog`；`fogenable` 为假时天空区一点雾都不吃）
- *      → `renderer.clear()` 清后台缓冲 → 天空相机画「2D 天空盒背景 + 天空层图元」；
- *   ② `clearDepth()` 后摘掉 `scene.background`，主相机画主世界——**必须**摘背景，否则 three 的
- *      背景 pass 会把第 ① 遍整片盖掉；画完还原背景与主图雾。无 3D 天空盒时退回单遍。
- *
- * 边界：
- *   - 本模块不认识 BSP/PVS，也不管天空层怎么合并（那是 `scene/assemble-scene.ts` 的事）；
- *     三端只把自己的天空状态传进来，`skyFog` 由本模块惰性建并回传，调用方存回自己的字段。
- *   - 雾上限（`setFogMaxDensity`）的唯一调用入口在本模块：`createMapFog` / `applyMapFog`
- *     统一「建雾 + 设上限」的取值口径（缺省 1），`environment/light-manager.ts` 的 `setFog`
- *     也走 `createMapFog`，故 `apps/**` 不得再直接 import 该函数。
- */
+/** 两遍法（主世界 + 3D 天空层）与地图雾的唯一实现。 */
 import * as THREE from 'three';
 import { optimizeFlag } from '../config/optimize-flags.js';
 import { setFogMaxDensity } from '../shader/lightmap-shader.js';
@@ -48,12 +28,7 @@ export interface SkyPassInput {
   skyFog: THREE.Fog | null;
 }
 
-/**
- * 雾浓度倍率（T-696）：>1 更浓。地图雾是 `THREE.Fog` 的**距离雾**（没有 density 字段），
- * 所以实现为 `near/far` 同除倍率（雾更早合上）；原来那个 `setFogMaxDensity` 只是**上限**
- * （`fogMaxDensityDefine` 只在 <1 时才发 `#define FOG_MAX_DENSITY`），表达不了"更浓"。
- * 改倍率即时生效：基准 near/far 存在 `fog.userData.vbspFogBase`，遍历已登记场景重算。
- */
+/** 雾浓度倍率：>1 更浓。 */
 let fogScale = 1;
 /** 已挂雾场景 → 基准 near/far（three 的 Fog 类型不暴露这两个字段，故基准值自己存）。 */
 const fogBases = new Map<THREE.Scene, { near: number; far: number }>();
@@ -80,10 +55,7 @@ export function fogScaleValue(): number {
 // 渲染档改动（applyRenderExtras）经此钩子即时推倍率，避免共享层反向依赖渲染模块
 (globalThis as { __vbspApplyFogScale?: (v: number) => void }).__vbspApplyFogScale = setFogScale;
 
-/**
- * 建地图线性雾并设置雾上限（**不**挂场景）：雾上限的唯一取值口径在这里。
- * 返回新建的雾实例（无参数时为 null），供 `LightManager` 之类需要自己持有实例的调用方使用。
- */
+/** 建地图线性雾并设置雾上限（不挂场景）：雾上限的唯一取值口径在这里。返回新建的雾实例（无参数时为 null），供 `LightManager` 之类需要自己持有实例的调用方使用。 */
 export function createMapFog(params: MapFogParams | null | undefined): THREE.Fog | null {
   setFogMaxDensity(params?.maxDensity ?? 1);
   if (!params) return null;
@@ -109,10 +81,7 @@ export function lastSkyPassTiming(): { skyMs: number; mainMs: number } {
   return { skyMs: lastSkyMs, mainMs: lastMainMs };
 }
 
-/**
- * 画一帧：有 3D 天空盒走两遍法，否则单遍。渲染器/场景/主相机任一缺失即整帧不画。
- * 返回本帧使用的天空遍雾实例（惰性新建），调用方应存回自己的字段供下一帧复用。
- */
+/** 画一帧：有 3D 天空盒走两遍法，否则单遍。渲染器/场景/主相机任一缺失即整帧不画。返回本帧使用的天空遍雾实例（惰性新建），调用方应存回自己的字段供下一帧复用。 */
 export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   const { renderer, scene, camera, skyCamera, skyGroup, skyParams } = input;
   let skyFog = input.skyFog;
@@ -159,7 +128,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   renderer.render(scene, skyCamera);
   const skyMs = measure ? performance.now() - tSky : 0;
   // 分段 draw 计数（仅 `__vbspDrawDebug.on` 时写）：天空遍和主遍各画了多少 —— three 每次
-  // `render()` 都会重置 `info.render.calls`，只有在这里夹住才能分别读到。
+  // `render` 都会重置 `info.render.calls`，只有在这里夹住才能分别读到。
   if (dbg) {
     (globalThis as { __vbspPassDraws?: unknown }).__vbspPassDraws = {
       sky: renderer.info.render.calls,

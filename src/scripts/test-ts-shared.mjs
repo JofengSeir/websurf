@@ -26,10 +26,10 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 function resolveEsbuild() {
   const require = createRequire(import.meta.url);
   const candidates = [
+    root,
     path.join(root, 'apps', 'debug'),
     path.join(root, 'apps', 'game'),
     path.join(root, 'apps', 'viewer'),
-    root,
   ];
   for (const dir of candidates) {
     try {
@@ -142,7 +142,7 @@ const { mergeWaterSurfaces } = await loadTsBundle('src/renderer-shared/scene/wat
 const { SpriteGlows } = await loadTsBundle('src/renderer-shared/scene/entity-extras/sprites.ts', 'entity-sprites');
 const { Beams } = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'entity-beams');
 const { prepareClusterIndex, applyClusterIndex } = await loadTsBundle('src/renderer-shared/scene/cluster-filter.ts', 'cluster-filter');
-const { PlaneInspector } = await loadTsBundle('apps/debug/src/renderer/plane-inspector.ts', 'plane-inspector');
+const { PlaneInspector } = await loadTsBundle('src/debug-tools/plane-inspector.ts', 'plane-inspector');
 const { applyWaterShaders, renderWaterFramePasses, resetWaterShaders } = await loadTsBundle('src/renderer-shared/shader/water.ts', 'water');
 const {
   parseVdxtBuffer,
@@ -3148,11 +3148,11 @@ test('render-context: 预测预算 6 个新字段默认 false/0，镜像仍只�
 });
 
 // ── viewer 回放蹲伏视角与极简 Source AABB 幽灵（Step 5）─────────────────────────
-const duckMod = await loadTsBundle('apps/viewer/src/replay/duck.ts', 'viewer-duck');
-const samplingMod = await loadTsBundle('apps/viewer/src/replay/sampling.ts', 'viewer-sampling');
-const shavitMod = await loadTsBundle('apps/viewer/src/replay/shavit-replay.ts', 'viewer-shavit');
-const gokzMod = await loadTsBundle('apps/viewer/src/replay/gokz-rec.ts', 'viewer-gokz');
-const visualsMod = await loadTsBundle('apps/viewer/src/replay/visuals.ts', 'viewer-visuals');
+const duckMod = await loadTsBundle('src/replay/duck.ts', 'viewer-duck');
+const samplingMod = await loadTsBundle('src/replay/sampling.ts', 'viewer-sampling');
+const shavitMod = await loadTsBundle('src/replay/shavit-replay.ts', 'viewer-shavit');
+const gokzMod = await loadTsBundle('src/replay/gokz-rec.ts', 'viewer-gokz');
+const visualsMod = await loadTsBundle('src/replay/visuals.ts', 'viewer-visuals');
 
 test('viewer duck: flags 驱动地面 0.2s 渐变、顶板卡蹲、空中瞬切且不加 +9', () => {
   const { computeDuckTrack, FL_ONGROUND, FL_DUCKING, IN_DUCK } = duckMod;
@@ -3501,7 +3501,7 @@ test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋�
 });
 
 const playerHullGhostMod = await loadTsBundle('src/renderer-shared/scene/player-hull-ghost.ts', 'player-hull-ghost');
-const pathRecorderMod = await loadTsBundle('apps/debug/src/renderer/path-recorder.ts', 'debug-path-recorder');
+const pathRecorderMod = await loadTsBundle('src/debug-tools/path-recorder.ts', 'debug-path-recorder');
 
 test('shared player-hull-ghost & debug PathRecorder: CS:S 状态模型、红线延伸与跳变截断', () => {
   const { computeCssHullState, buildPlayerHullGhost, updatePlayerHullGhost } = playerHullGhostMod;
@@ -5557,8 +5557,8 @@ test('lasers: raycastSolidFraction 命中比例与非实心/不可见/掠射放�
 // ── viewer 二进制回放：文件类型嗅探、位姿角度与 Shavit .replay 合成解析（S12）──
 // 合成缓冲区全部在测试内按格式规范手工写字节：FINAL 头行 "<版本>:<标签>\n" + 按版本门槛的
 // 小端二进制头 + 定长帧区（每 cell 4 B）；V2 头行 "<帧数>:<标签>\n" + 6-cell 定长帧区。
-const filekindMod = await loadTsBundle('apps/viewer/src/core/filekind.ts', 'viewer-filekind');
-const poseMod = await loadTsBundle('apps/viewer/src/core/pose.ts', 'viewer-pose');
+const filekindMod = await loadTsBundle('src/replay/support/filekind.ts', 'viewer-filekind');
+const poseMod = await loadTsBundle('src/replay/support/pose.ts', 'viewer-pose');
 
 const S12_SHAVIT_MAGIC_TEXT = '{SHAVITREPLAYFORMAT}';
 const S12_FINAL_TAG = S12_SHAVIT_MAGIC_TEXT + '{FINAL}';
@@ -6252,7 +6252,7 @@ test('prop: SimClock 欠账守恒与单调步数不变量', () => {
 // 不依赖浏览器、wasm 与 DOM。
 const { EventQueue } = await loadTsBundle('src/ts-shared/entity/event-queue.ts', 'entity-event-queue-prop');
 const { ChatOverlay } = await loadTs('src/ts-shared/dom/chat-overlay.ts', 'chat-overlay-prop');
-const { ReplayPlayer } = await loadTsBundle('apps/viewer/src/replay/player.ts', 'replay-player-prop');
+const { ReplayPlayer } = await loadTsBundle('src/replay/player.ts', 'replay-player-prop');
 
 /** 确定性 PRNG 均匀取数。 */
 function w15Range(rng, lo, hi) {
@@ -7077,7 +7077,7 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
 });
 
 
-const { computeCameraPhaseAlpha } = await loadTs('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
+const { computeCameraPhaseAlpha } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
 
 test('prop: computeCameraPhaseAlpha 低刷半步前导跨物理步边界 C1 连续且静止零过冲', () => {
   const rng = makePrng(0x5994c1);

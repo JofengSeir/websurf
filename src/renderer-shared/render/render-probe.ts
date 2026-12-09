@@ -1,19 +1,4 @@
-/**
- * 三端共享的**只读渲染状态探针**（T-460 WP7；与 `camera/pose-entry.ts` 同族）。
- *
- * 为什么有这一层：三端一致性此前只能靠「各端控制台日志格式各异」或「截图逐像素」来判断——前者
- * 判不全（状态取不到），后者需要浏览器渲染且不可复现（R2 明确不作判据）。本模块把三端**可比的状态**
- * 定义成一个固定形状的快照，挂到 `globalThis.__vbspRenderProbe.snapshot()`：
- *
- *   - 共享部分（各端同源、探针自己取）：`prefs`（生效档 + 档指纹 + 来源）、`envmap`（反射源 ready /
- *     计数 / 缺源计数）、`viewport`（画布矩形 + 声明来源 + 「声明与实际是否一致」）；
- *   - 端私有部分（由各端以 `suppliers` 供给，**只读**）：`cull`（生效/自动/档值）、`pvs`（开关 /
- *     上帧 PVS 剔除数 / 可见 cluster 数）、`merge`（输入 mesh 数 / 块数 / draw call 估算）、
- *     `sky`（有无天空层组 / 子图元数）。
- *
- * 快照形状与字段口径**由本模块固定**，各端不得自定义（R1）；探针只读状态，不改任何渲染行为，
- * 不调用 `setPose`/不触发重绘。判定脚本见 `src/scripts/check-render-consistency.mjs`（已随 T-653 移除）。
- */
+/** 三端共享的只读渲染状态探针。 */
 import { getReflectionEnvMapState } from '../shader/lightmap-shader.js';
 import { readRenderPrefs, renderPrefsFingerprint } from '../config/render-prefs.js';
 import type { PoseScope } from '../camera/pose-entry.js';
@@ -52,7 +37,7 @@ export interface RenderProbeViewport {
   matches: boolean;
 }
 
-/** 三端一致性快照（形状固定；`check-render-consistency.mjs`（已随 T-653 移除） 逐字段比对）。 */
+/** 三端一致性快照（形状固定；`check-render-consistency.mjs` 逐字段比对）。 */
 export interface RenderProbeSnapshot {
   scope: PoseScope;
   prefs: {
@@ -85,7 +70,7 @@ export interface RenderProbeEntry {
   describe(): string;
 }
 
-/** 判定「声明与实际一致」（静态部分由 `check-render-parity.mjs`（已随 T-653 移除） 的 [J] 断言，这里是运行期核对）。 */
+/** 判定「声明与实际一致」（静态部分由 `check-render-parity.mjs` 的 [J] 断言，这里是运行期核对）。 */
 function viewportMatches(source: ViewportSource, rect: { width: number; height: number }): boolean {
   const iw = typeof window === 'undefined' ? rect.width : window.innerWidth;
   const ih = typeof window === 'undefined' ? rect.height : window.innerHeight;
@@ -158,10 +143,7 @@ function takeSnapshot(s: RenderProbeSuppliers): RenderProbeSnapshot {
   };
 }
 
-/**
- * 挂载只读探针：接到 `globalThis.__vbspRenderProbe`。
- * 生产路径零影响——不调用 `snapshot()` 就不读任何状态。
- */
+/** 挂载只读探针：接到 `globalThis.__vbspRenderProbe`。生产路径零影响——不调用 `snapshot` 就不读任何状态。 */
 export function installRenderProbe(suppliers: RenderProbeSuppliers): RenderProbeEntry {
   const entry: RenderProbeEntry = {
     scope: suppliers.scope,

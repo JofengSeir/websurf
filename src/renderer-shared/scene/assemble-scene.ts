@@ -1,21 +1,4 @@
-/**
- * 三端唯一的**装配核**：GLB 字节 → 可渲染场景（T-454 P3b-2）。
- *
- * 为什么有这一层：三端此前各写一遍同一串步骤，**顺序靠注释互指**（「必须晚于 applyLightmap」
- * 「必须早于分块合并」在 debug/game/viewer 各写一次），且实测已出现顺序分叉（debug 是先合并主模型
- * 再合并天空区，game/viewer 相反）。顺序本身就是渲染链路的契约，故收进本模块一条固定序列：
- *
- *   ① `buildMapScene()`：GLB → 子场景（isBspModel 标记 + 清根旋转 + 世界包围盒 + **摘 punctual 灯**）
- *   ② `collectWorldTransitionTextures()`：登记「第一贴图 → 第二贴图」（必须早于 lightmap：lightmap 会另建材质）
- *   ③ `applyLightmap()`：施加离线烘焙静态光照（必须早于分块合并：合并按材质实例分组）
- *   ④ `extractSkyArea()`：把天空区图元摘出主世界（必须**晚于** lightmap、**早于**任何合并——合并后跨区大块无法再拆）
- *   ⑤ `mergeMain()`（各端提供自己的合并实现）：主模型分块合并
- *   ⑥ 天空区 `mergeIntoChunks()` + `padBoundingSpheres()` + 重贴 `SKY_LAYER`
- *   ⑦ 终扫 `fullbrightUnlitLitMaterials()` + `applyWorldTransitionShaders()`（主根、再天空组；必须**晚于**合并）
- *
- * 各端只保留自己的「装配后接线」：挂进主场景、天空相机与雾、碰撞/LOD/PVS 注册、贴图画质档、
- * 相机口径（`camera/scene-camera.ts`）与预编译。**不得**再在 `apps/**` 里各写这七步。
- */
+/** 三端唯一的装配核：GLB 字节 → 可渲染场景。 */
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { applyLightmap, buildMapScene } from './scene-builder.js';
@@ -39,13 +22,7 @@ export interface SkyClusterQuery {
   getClusterAt(p: { x: number; y: number; z: number }): number;
 }
 
-/**
- * 半透明实体（`rendercolor` + `$translucent`，如符文盘 `end_wiccan`）的整体不透明度上限。
- *
- * Source 的盘面填充靠贴图 alpha 衰减；我们的 GLB 材质 alpha 与贴图 alpha 相乘后仍偏实
- * （scout 实测盘面 meanL 比 Source 高 31%、盘内 L>200 像素多 6 倍），压到 0.75 让盘下
- * 地面纹理透出来。0.6 是第二个 A/B 档，先给观感更接近的 0.75。
- */
+/** 半透明实体（`rendercolor` + `$translucent`，如符文盘 `end_wiccan`）的整体不透明度上限。 */
 const ENTITY_TRANSLUCENT_OPACITY = 0.75;
 
 export interface AssembleSceneOptions {
@@ -69,11 +46,11 @@ export interface AssembleSceneOptions {
 
 export interface AssembleSceneResult {
   gltf: GLTF;
-  /** 主根（若 `mergeMain` 换了根，这里是**换后**的根）。 */
+  /** 主根（若 `mergeMain` 换了根，这里是换后的根）。 */
   root: THREE.Object3D;
   bbox: THREE.Box3;
   maxDim: number;
-  /** 天空组（无 sky_camera / 摘不到图元时为 null）；**未**挂进任何场景，由调用方决定挂载。 */
+  /** 天空组（无 sky_camera / 摘不到图元时为 null）；未挂进任何场景，由调用方决定挂载。 */
   skyGroup: THREE.Group | null;
   /** sky_camera 所在 cluster（无则 −1）。 */
   skyCluster: number;
@@ -87,22 +64,8 @@ export interface AssembleSceneResult {
 }
 
 /** 三端唯一的装配序列；顺序即契约（见文件头）。 */
-/**
- * 河流水面的兜底着色。
- *
- * `Refract`（河流 / 瀑布 / 冰面）在 Source 里折射背景，本身没有 albedo：
- * - 拿不到贴图时上游给「白 + 占位 alpha 0.2」，隔着玻璃看是黑洞 ⇒ 补可见水色；
- * - 拿到的是它的水面纹理（多半是法线/流动图，RGB 偏蓝）⇒ 压暗成深水色，避免像蓝塑料。
- * 只动 river，瀑布/水下层的占位白是刻意的泡沫色，不碰。
- */
-/**
- * 河流/折射水面的自研兜底材质。
- *
- * `Refract` 在 Source 里没有 albedo，靠折射背景成色；我们用 three.js 直接渲染，
- * 既没有 refraction pass，也不能把流水法线图当 albedo（会发蓝塑料）。
- * 这里给一个便宜、可控的透明水体：深水底色 + 掠射角菲涅尔提亮/加不透明度，
- * 贴图只作为轻微流动扰动。观感目标是「能看穿的水」，不是镜面。
- */
+/** 河流水面的兜底着色。 */
+/** 河流/折射水面的自研兜底材质。 */
 const RIVER_SHADER_VERT = /* glsl */ `
 varying vec2 vUv;
 varying vec3 vWPos;
@@ -181,9 +144,6 @@ function makeRiverFallbackMaterial(src: THREE.MeshBasicMaterial): THREE.ShaderMa
 
 function seedRiverWater(root: THREE.Object3D): number {
   // 第一遍：按材质实例去重，建立「原材质 → 兜底 ShaderMaterial」映射。
-  // water-merge 会把同一条河按高度层拆成多个 mesh 但共享 first.materials（water-merge.ts:293），
-  // 若只替换首个遍历到的 mesh 的槽，其余部分仍走旧 MeshBasic，随后被 tintTexturelessWater
-  // 染成暗色平水 ⇒ 同一条河出现两种观感。
   const replacements = new Map<THREE.Material, THREE.ShaderMaterial>();
   const isRiver = (mat: THREE.Material | undefined): mat is THREE.MeshBasicMaterial => {
     if (!mat || !mat.transparent || !/river/i.test(mat.name || '')) return false;
@@ -247,16 +207,7 @@ function tintTexturelessWater(root: THREE.Object3D): number {
   return n;
 }
 
-/**
- * Source brush 实体的 `rendercolor`（`rendermode 1` = kRenderTransColor）：
- * 导出侧把它写在 GLB 节点 extras `vbsp_render_color`（`[r,g,b]`，0–255）上，
- * 这里乘到该节点所有子 mesh 的材质颜色上。
- *
- * 为什么必须克隆材质：GLB 材质按贴图名去重，符文盘的 `end_wiccan` 可能与别处
- * 共用，直接改 `material.color` 会污染共用材质；克隆后只影响这个实体的面。
- * 为什么必须早于 `applyLightmap()`：lightmap 会另建材质、不搬 `userData`，
- * 等它跑完再染色就得重跑整条材质链。
- */
+/** Source brush 实体的 `rendercolor`（`rendermode 1` = kRenderTransColor）：导出侧把它写在 GLB 节点 extras `vbsp_render_color`（`[r,g,b]`，0–255）上，这里乘到该节点所有子 mesh 的材质颜色上。 */
 function applyEntityRenderColors(root: THREE.Object3D): number {
   const tint = new THREE.Color();
   let tinted = 0;
@@ -285,10 +236,7 @@ function applyEntityRenderColors(root: THREE.Object3D): number {
           clone.depthWrite = false;
           clone.opacity = 1;
         } else if (clone.transparent && clone.blending !== THREE.AdditiveBlending) {
-          // 半透明实体（符文盘 `$translucent`）：Source 里贴图 alpha 是填充衰减，
-          // 我们的 GLTF alpha 与贴图 alpha 相乘后仍然偏实（scout 实测盘面 meanL 比 Source
-          // 高 31%、盘内 L>200 像素多 6 倍），压一档让盘下的地面纹理透出来。
-          // 加色材质（`alch_symbols` 那类光晕）不加压：它们靠加色本身产生亮度。
+          // 半透明实体（符文盘 `$translucent`）：Source 里贴图 alpha 是填充衰减，我们的 GLTF alpha 与贴图 alpha 相乘后仍然偏实（scout 实测盘面 meanL 比 Source 高 31%、盘内 L>200 像素多 6 倍），压一档让盘下的地面纹理透出来。
           clone.opacity = Math.min(clone.opacity, ENTITY_TRANSLUCENT_OPACITY);
         }
         clone.userData = {
@@ -335,7 +283,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   const maxAniso = opts.dxtCaps?.maxAnisotropy ?? 1;
   await collectWorldTransitionTextures(gltf, mapRoot, maxAniso);
   __mark('worldTransition');
-  // `$bumpmap`（T-627/P8）、`$detail`、`Refract` 登记必须同样早于 lightmap：lightmap 会另建材质、不搬 userData，
+  // `$bumpmap`、`$detail`、`Refract` 登记必须同样早于 lightmap：lightmap 会另建材质、不搬 userData，
   // 但第一贴图实例被沿用，所以要在建材质之前把贴图实例取到手。
   await collectBumpTextures(gltf, mapRoot, maxAniso);
   await collectDetailTextures(gltf, mapRoot, maxAniso);
@@ -353,7 +301,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
     ? extractSkyArea(mapRoot, (m) => opts.meshInCluster(m, skyCluster))
     : null;
 
-  // 旋钮实体（`momentary_rot_button`，如符文盘）必须**在合并前**打标：合并会把顶点烘焙成
+  // 旋钮实体（`momentary_rot_button`，如符文盘）必须在合并前打标：合并会把顶点烘焙成
   // 世界坐标、丢掉模型身份，之后就无法把整块盘面挂到 pivot 上转。打标后由各端 mergeMain
   // 的 `exclude` 保留这些 mesh（见 `rot-buttons.ts`）。
   const rotMarked = markRotButtons(mapRoot);
@@ -395,13 +343,13 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   const converged = fullbrightUnlitLitMaterials(root);
   applyWorldTransitionShaders(root);
   applyDetailShaders(root);
-  // Refract / 水面材质整槽替换：必须在**合并之后**，也要**早于** bump。
+  // Refract / 水面材质整槽替换：必须在合并之后，也要早于 bump。
   applyRefractShaders(root);
   const seededRiver = seedRiverWater(root);
   applyWaterShaders(root);
   tintTexturelessWater(root);
   if (seededRiver > 0) console.info('[' + opts.logPrefix + '][water] 河道补水面参数：' + seededRiver + ' 槽');
-  // 反射扰动注入必须在**合并之后**：合并按材质实例分组，早注入会漏掉合并新建的实例。
+  // 反射扰动注入必须在合并之后：合并按材质实例分组，早注入会漏掉合并新建的实例。
   applyBumpShaders(root);
   const oiStats = mergeOrderIndependentByMaterial(root, {
     spatialCell: 8192,
@@ -469,7 +417,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
         '（默认不加灯，受光材质恒黑；unlit 图元不吃 ambient cube）',
     );
   }
-  // 合并**之后**才建可见光柱：它属于「运行时效果」，不能参与块合并。
+  // 合并之后才建可见光柱：它属于「运行时效果」，不能参与块合并。
   const spotBeams = buildSpotBeams((mapRoot.userData.punctualSpots as PunctualSpot[] | undefined) ?? [], root);
   __mark('spotBeams');
   return { gltf, root, bbox, maxDim, skyGroup, skyCluster, applied, converged, skyConverged, spotBeams };

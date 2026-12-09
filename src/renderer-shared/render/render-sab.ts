@@ -1,15 +1,4 @@
-/**
- * 主线程 ↔ OffscreenCanvas 渲染 Worker 的无锁 SharedArrayBuffer 通道与消息协议。
- *
- * 布局（256 字节）：
- * - 主线程 → 渲染 Worker（位姿 + 状态，seqlock `i32[0]`）：
- *   - `f64[1..6]`: `x, y, z, yawRad, pitchRad, fovDeg`
- *   - `i32[16]`: `flags` (`RENDER_FLAG_PRED_READY=1 | RENDER_FLAG_RUNNING=2 | RENDER_FLAG_HIDDEN=4`)
- * - 渲染 Worker → 主线程（遥测，seqlock `i32[32]`）：
- *   - `f64[17]`: `frameCount`, `f64[18]`: `lastFrameMs`, `f64[19]`: `emaFps`
- *   - `i32[40]`: `drawnChunks`, `i32[41]`: `totalChunks`, `i32[42]`: `pvsHidden`, `i32[43]`: `pvsClusters`
- *   - `f64[22]`: `nearPlane`, `f64[23]`: `farPlane`
- */
+/** 主线程 ↔ OffscreenCanvas 渲染 Worker 的无锁 SharedArrayBuffer 通道与消息协议。 */
 
 import type { RenderLightingPrefs, RenderPrefs } from '../config/render-prefs.js';
 import type { OptimizeFlags } from '../config/optimize-flags.js';

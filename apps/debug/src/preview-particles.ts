@@ -1,18 +1,8 @@
-/**
- * 粒子/光效独立预览页（不加载地图、不吃预烘焙光照）。
- *
- * 用途：只把 `ParticleSystems` 放进一个空的 three.js 场景里，用固定机位和可控参数反复迭代
- * collapse 观感，避免被地图几何、世界光贴图、PVS 干扰。入口在 `apps/debug/web/preview-particles.html`。
- *
- * URL 参数：
- * - `?effect=tendies_endparticle01` 选择效果（默认 tendies_endparticle01）。
- * - `?cam=x,y,z&yaw=deg&pitch=deg` 指定相机（缺省 `0,260,760` / `180` / `-8`）。
- * - `?paused=1` 不推进时间（截图对照用）。
- */
+/** 粒子/光效独立预览页（不加载地图、不吃预烘焙光照）。 */
 
 import * as THREE from 'three';
 import { ParticleSystems, type ParticleEntity } from '../../../src/renderer-shared/scene/particles.js';
-import { createPreviewExtras, type PreviewExtras } from './preview-extras.js';
+import { createPreviewExtras, type PreviewExtras } from '../../../src/debug-tools/preview-extras.js';
 
 const params = new URLSearchParams(location.search);
 const effectName = params.get('effect') ?? 'tendies_endparticle01';

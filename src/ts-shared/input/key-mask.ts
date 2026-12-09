@@ -1,6 +1,4 @@
-/**
- * 玩家按键状态与位掩码（与 Rust `KEY_MASK` 一致；debug / game 共用）。
- */
+/** 玩家按键状态与位掩码（与 Rust `KEY_MASK` 一致；debug / game 共用）。 */
 
 export interface KeyState {
   forward: boolean;

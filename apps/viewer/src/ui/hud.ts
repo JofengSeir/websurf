@@ -1,22 +1,6 @@
-/**
- * HUD、引导层、拖拽反馈、启动兜底卡、帮助浮层。
- *
- * 三条状态行的角色分工：
- * - `#pose`：只读位姿读数（`apps/viewer/src/app.ts` 的 `poseText` 格式化后写入）；
- * - `#bspStatus`：地图域（解析进度 / 成功摘要 / 失败提示）；
- * - `#replayStatus`：回放域（跨面提醒 + 导入临时消息）。
- * 两行临时消息走各自的 flash 语义：先写入临时文本，`ms` 毫秒后**只有该行仍是这条临时文本**
- * 时才回写持久文本（期间被新的持久文本或新的 flash 改写则旧定时器不再回写）；
- * 传空字符串则立即恢复持久文本。
- *
- * 元素句柄由构造函数用 `qs` 取一次（取不到即 null，各方法逐个判空，不抛错）。
- * id 全部来自 `apps/viewer/web/index.html` 提供：pose / bspStatus / replayStatus / guide /
- * guideError / dropzone / fatal / fatalDetail / help / helpBtn / helpClose。
- * 显隐一律靠类名，样式在 `apps/viewer/web/styles.css`（`hidden`、`show`、`active`、`raw`）。
- * 帮助浮层还挂了全局 `keydown`：任意 Escape 都会关闭它（不做其他按键处理）。
- */
+/** HUD、引导层、拖拽反馈、启动兜底卡、帮助浮层。 */
 
-import { el, qs } from '../core/dom.js';
+import { el, qs } from '../../../../src/replay/support/dom.js';
 
 export class Hud {
   private readonly poseEl = qs('pose');
@@ -47,12 +31,12 @@ export class Hud {
     });
   }
 
-  // ── 位姿读数行（`#pose`）─────────────────────────────────────────
+  // 位姿读数行（`#pose`）
   setPose(text: string): void {
     if (this.poseEl) this.poseEl.textContent = text;
   }
 
-  // ── 地图状态行（`#bspStatus`：持久文本 + 临时插队）───────────────
+  // 地图状态行（`#bspStatus`：持久文本 + 临时插队）
   setStatus(text: string): void {
     window.clearTimeout(this.statusTimer);
     this.statusTimer = 0;
@@ -82,7 +66,7 @@ export class Hud {
     }, ms);
   }
 
-  // ── 回放提醒行（`#replayStatus`：跨面提醒 + 回放域临时消息）────────
+  // 回放提醒行（`#replayStatus`：跨面提醒 + 回放域临时消息）
   setReplayStatus(text: string): void {
     window.clearTimeout(this.replayTimer);
     this.replayTimer = 0;
@@ -107,7 +91,7 @@ export class Hud {
     }, ms);
   }
 
-  // ── 帮助浮层（`#help`）──────────────────────────────────────────
+  // 帮助浮层（`#help`）
   toggleHelp(): void {
     this.helpEl?.classList.toggle('hidden');
   }
@@ -116,7 +100,7 @@ export class Hud {
     this.helpEl?.classList.add('hidden');
   }
 
-  // ── 启动兜底 / 引导层 / 拖拽 ──────────────────────────────────────
+  // 启动兜底 / 引导层 / 拖拽
   showFatal(detail: string): void {
     if (!this.fatalEl || !this.fatalDetailEl) return;
     this.fatalDetailEl.textContent =

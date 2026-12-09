@@ -300,7 +300,7 @@ fn default_enable_missing_list() -> bool {
 /// `VtfError`（`materials::load_texture_bsp` 的 `VTF::read(..)?` 与 `decode(0)?`）、
 /// `ModelIntegratorError`（`convert` 的 `add_lighting_to_gltf_json(..)?`）、
 /// `Other`（手写文本，`convert` / `lightmap` / `materials` / `mosaic::manifest` 共用）。
-#[derive(Error, Debug, miette::Diagnostic)]
+#[derive(Error, Debug)]
 pub enum Error {
     /// 资源未找到，携带资源名。
     ///

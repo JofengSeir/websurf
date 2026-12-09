@@ -1,16 +1,4 @@
-/**
- * 面向相机的四边形合批（`entity-extras` 的共用底座）。
- *
- * 语义与 `particles.ts` 的 `AdditiveQuadBatch` 对齐（同一次 draw 画完一组贴图 quad）：
- * - 顶点色 RGBA（three 0.165 的 vertexAlphas 路径），逐 quad 控颜色/alpha；
- * - 加法混合：出射 = 贴图色(线性) × 顶点色(线性)，alpha = 贴图 a × 顶点 a；
- *   普通半透明用于文字（颜色准确、不进 bloom）；
- * - `depthWrite=false`、`depthTest=true`、`DoubleSide`；
- * - 槽位是绝对下标，调用方每帧按同一槽位重写四边形；drawRange 恒定。
- *
- * 与粒子 batch 的差别：每个 quad 支持独立 UV 子矩形（worldtext 图集）与独立宽高
- * （文字有长宽比，sprite 是正方形）。
- */
+/** 面向相机的四边形合批（`entity-extras` 的共用底座）。 */
 
 import * as THREE from 'three';
 
@@ -26,10 +14,7 @@ export interface BillboardBasis {
   uz: number;
 }
 
-/**
- * 取相机的右/上轴（世界空间）。沿这两个轴偏移顶点不改变顶点的视线方向投影深度，
- * 因此等价于 three `Sprite` 着色器里的「view 空间 XY 偏移」——透视投影下逐像素一致。
- */
+/** 取相机的右/上轴（世界空间）。沿这两个轴偏移顶点不改变顶点的视线方向投影深度，因此等价于 three `Sprite` 着色器里的「view 空间 XY 偏移」——透视投影下逐像素一致。 */
 export function billboardBasisOf(camera: THREE.Camera, out: BillboardBasis): BillboardBasis {
   const m = camera.matrixWorld.elements;
   out.rx = m[0];
@@ -60,7 +45,7 @@ export class BillboardQuadBatch {
   private readonly uvs: Float32Array;
   private readonly capacity: number;
   private live = 0;
-  /** 上一帧 end() 时上传过的 live 数量；color/uv 是常量，只在数量变化时重传。 */
+  /** 上一帧 end 时上传过的 live 数量；color/uv 是常量，只在数量变化时重传。 */
   private lastEndLive = -1;
 
   constructor(texture: THREE.Texture, capacity: number, renderOrder: number, blend: BillboardBlend) {
@@ -120,10 +105,7 @@ export class BillboardQuadBatch {
     this.live = 0;
   }
 
-  /**
-   * 写一个屏幕朝向的 billboard：中心 (cx,cy,cz)，半宽/半高（HU），
-   * p0/p1/p2/p3 依次对应 UV (0,0)/(1,0)/(1,1)/(0,1)。
-   */
+  /** 写一个屏幕朝向的 billboard：中心 (cx,cy,cz)，半宽/半高（HU）， p0/p1/p2/p3 依次对应 UV (0,0)/(1,0)/(1,1)/(0,1)。 */
   billboardAt(
     slot: number,
     cx: number,

@@ -28,7 +28,7 @@ use model_integrator::{ExportOptions, InMemoryModel, InMemoryResources, ModelInt
 // ================= 1) game + viewer 完全相同的实现（body 指纹一致） =================
 // 来源：glb_lite.rs 与 viewer_export.rs 的 parse_pvs_data 逐字相同；debug 的版本在 debug_tools.rs（body 不同）。
 // parse_pvs_data：game（glb-lite）与 viewer（viewer-export）共用；两 feature 互斥，故只定义一份。
-#[cfg(any(feature = "glb-lite", feature = "viewer-export"))]
+#[cfg(all(any(feature = "glb-lite", feature = "viewer-export"), not(feature = "debug-tools")))]
 #[wasm_bindgen]
 impl BspProcessor {
 
@@ -132,7 +132,7 @@ impl BspProcessor {
 // ================= 3) game 主体（glb-lite，来源 glb_lite.rs） =================
 // 与 viewer 同名但实现不同（new/metadata/parse_* /export_glb* 等）；debug 版本在 debug_tools.rs。
 // feature glb-lite：仅 game 启用。
-#[cfg(feature = "glb-lite")]
+#[cfg(all(feature = "glb-lite", not(feature = "debug-tools")))]
 #[wasm_bindgen]
 impl BspProcessor {
 
@@ -494,7 +494,7 @@ impl BspProcessor {
 
 // 内部辅助方法（非导出；glb-lite 专用）。
 // feature glb-lite：内部实现，不对 JS 导出。
-#[cfg(feature = "glb-lite")]
+#[cfg(all(feature = "glb-lite", not(feature = "debug-tools")))]
 impl BspProcessor {
 
     /// 只读入口用。
@@ -544,7 +544,7 @@ impl BspProcessor {
 }
 
 // 顶层辅助类型（glb-lite 专用）：BspMetadata 的 game 变体（17 字段）+ from_bsp。
-#[cfg(feature = "glb-lite")]
+#[cfg(all(feature = "glb-lite", not(feature = "debug-tools")))]
 /// 顶层元数据：各 lump 的条目计数与 BSP 魔术字。前端消费的是 [`BspProcessor::metadata`]
 /// 返回的 JSON 文本（`JSON.parse` 后即为本结构）。
 ///
@@ -574,7 +574,7 @@ pub struct BspMetadata {
     pub packed_files: usize,
 }
 
-#[cfg(feature = "glb-lite")]
+#[cfg(all(feature = "glb-lite", not(feature = "debug-tools")))]
 impl BspMetadata {
     // packed_files 由调用方传入：`Packfile` 的 zip 字段私有，要拿条目数只能 clone 后走
     // `Packfile::into_zip()`（消费 self）再 `len()`，克隆代价高 ⇒ 在处理器构造时算一次缓存。
@@ -612,7 +612,7 @@ impl BspMetadata {
 }
 
 // 自由函数（glb-lite 专用）。
-#[cfg(feature = "glb-lite")]
+#[cfg(all(feature = "glb-lite", not(feature = "debug-tools")))]
 /// 置换面（displacement）的**碰撞三角形汤**（世界坐标，Y-up）—— 与 debug 工程同名同签名，
 /// 详见该工程里同名函数的说明：笔刷碰撞只覆盖平面凸包，而置换面把可见表面从基础笔刷平面推了
 /// 出去；Source 对置换面的做法就是按置换面自身的三角形烘碰撞。这里与渲染端共用
@@ -625,7 +625,7 @@ pub fn export_displacement_colliders(data: &[u8]) -> Result<String, JsValue> {
 // ================= 4) viewer（viewer-export，来源 viewer_export.rs） =================
 // 与 debug/game 同名不同 body 的方法各自保留；viewer 独有 probeMissingResources 等。
 // feature viewer-export：仅 viewer 启用。
-#[cfg(feature = "viewer-export")]
+#[cfg(all(feature = "viewer-export", not(feature = "debug-tools"), not(feature = "glb-lite")))]
 #[wasm_bindgen]
 impl BspProcessor {
 
@@ -813,7 +813,7 @@ impl BspProcessor {
 
 // 内部辅助方法（非导出；viewer-export 专用）。
 // feature viewer-export：内部实现，不对 JS 导出。
-#[cfg(feature = "viewer-export")]
+#[cfg(all(feature = "viewer-export", not(feature = "debug-tools"), not(feature = "glb-lite")))]
 impl BspProcessor {
 
     /// 只读入口用。
@@ -828,7 +828,7 @@ impl BspProcessor {
 }
 
 // 顶层辅助类型（viewer-export 专用）：BspMetadata 的 viewer 变体（9 字段）+ from_bsp。
-#[cfg(feature = "viewer-export")]
+#[cfg(all(feature = "viewer-export", not(feature = "debug-tools"), not(feature = "glb-lite")))]
 /// `BspProcessor::metadata()` 的返回值：序列化成 JSON 字符串交给前端 `JSON.parse`。
 ///
 /// 不标 `#[wasm_bindgen]`：本结构体只用于序列化，不跨边界暴露字段或方法。字段与来源：
@@ -852,7 +852,7 @@ pub struct BspMetadata {
     pub packed_files: usize,
 }
 
-#[cfg(feature = "viewer-export")]
+#[cfg(all(feature = "viewer-export", not(feature = "debug-tools"), not(feature = "glb-lite")))]
 impl BspMetadata {
     /// 由 `Bsp` 组元数据；`packed_files` 与 `num_static_props` 都由 `BspProcessor` 的构造期
     /// 缓存传入——`Packfile` 的 zip 字段私有（`src/wasm-core/vbsp/data/mod.rs`），取条目数只能先

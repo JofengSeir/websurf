@@ -1,13 +1,4 @@
-/**
- * 计时挑战状态机：idle → running → finished，另带死亡计数与检查点回退。
- *
- * 装配点（全仓唯一实例）：`apps/debug/src/app.ts` 的 `game`。
- * 输入侧由 `app.ts` 两处驱动：渲染循环在 `config.physics.mode === 'physics'` 且速度平方
- * 大于 1 时调 `onPlayerMove`；渲染物理事件回调在 `teleport` 时调 `onTeleport`、`death` 时
- * 调 `onDeath` 并按 `getRespawnPos` 回退。
- * 输出侧：`getSnapshot` 供 HUD 计时行（经 `formatTime` 格式化），`consumeJustDied` 供死亡
- * 提示。
- */
+/** 计时挑战状态机：idle → running → finished，另带死亡计数与检查点回退。 */
 
 import type { Vec3 } from './physics/math/vec3.js';
 import type { TeleportDestination } from './world/teleport-manager.js';
@@ -45,13 +36,7 @@ export interface GameSnapshot {
 	justDied: boolean;
 }
 
-/**
- * 判定终点目标名：正则 `/(?:^|[^a-zA-Z])end$/i`。
- *
- * 命中条件 = 串以 `end`（不分大小写）结尾，且紧邻其前的位置是串首或一个非字母字符。
- * 故 `end`、`level_end`、`map_end` 命中；`endless` 不命中（不以 end 结尾），
- * `friend` 不命中（end 前是字母）。
- */
+/** 判定终点目标名：正则 `/(?:^|[^a-zA-Z])end$/i`。 */
 function isEndTarget(name: string): boolean {
 	return /(?:^|[^a-zA-Z])end$/i.test(name);
 }
@@ -76,7 +61,7 @@ export class GameState {
 		this.initialSpawn = { pos, yaw };
 	}
 
-	/** 取快照：running 时把 `performance.now() - startTime` 加进 `elapsedMs`。 */
+	/** 取快照：running 时把 `performance.now - startTime` 加进 `elapsedMs`。 */
 	getSnapshot(): GameSnapshot {
 		let elapsed = this.elapsedMs;
 		if (this.phase === 'running' && this.startTime > 0) {
@@ -106,10 +91,7 @@ export class GameState {
 		this.checkpoints = [];
 	}
 
-	/**
-	 * idle → running，并把 `startTime` 置为当前 `performance.now()`。
-	 * 已处于 running 或 finished 时无副作用。
-	 */
+	/** idle → running，并把 `startTime` 置为当前 `performance.now`。已处于 running 或 finished 时无副作用。 */
 	onPlayerMove(): void {
 		if (this.phase === 'idle') {
 			this.phase = 'running';
@@ -117,14 +99,7 @@ export class GameState {
 		}
 	}
 
-	/**
-	 * 传送点触发时调用。
-	 * - `phase === 'finished'` 直接返回 false；
-	 * - 目标名命中 `isEndTarget`：结算 `finishTimeMs` 并置 finished，返回 true；
-	 * - 其余：同名检查点已存在则跳过，否则追加一条，返回 false。
-	 *
-	 * 返回值在唯一调用点 `apps/debug/src/app.ts` 的 `onRenderPhysEvent` 未被使用。
-	 */
+	/** 传送点触发时调用。 */
 	onTeleport(dest: TeleportDestination): boolean {
 		if (this.phase === 'finished') return false;
 
@@ -156,10 +131,7 @@ export class GameState {
 		return false;
 	}
 
-	/**
-	 * 死亡事件消费：只在 running 时累加 `deaths` 并置 `justDied`。
-	 * 位置回退由调用方负责（目标点取自 `getRespawnPos`）。
-	 */
+	/** 死亡事件消费：只在 running 时累加 `deaths` 并置 `justDied`。位置回退由调用方负责（目标点取自 `getRespawnPos`）。 */
 	onDeath(): void {
 		if (this.phase !== 'running') return;
 		this.deaths++;

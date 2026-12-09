@@ -1,13 +1,4 @@
-/**
- * VTF 原生 DXT1 / DXT3 / DXT5（BC1 / BC2 / BC3）压缩纹理直通加载器与 CPU 回退解码器。
- *
- * 1. Rust 端把 VTF 压缩块直接打包为 `VDXT` 载荷（`mimeType = "application/x-vbsp-dxt"`），
- *    跳过 CPU 解压与 PNG 编码。
- * 2. 浏览器支持 `WEBGL_compressed_texture_s3tc` 且支持 `WEBGL_compressed_texture_s3tc_srgb` 时，
- *    直接构造 `THREE.CompressedTexture` 上传 GPU（VRAM 降 4x-8x，零 PNG 解码 / 零 generateMipmap）。
- * 3. 若任一扩展缺失（或设置了 `__vbspDxtCpuFallback = true`），无缝在 JS 解压 mip 0 为
- *    `THREE.DataTexture(RGBAFormat)`。
- */
+/** VTF 原生 DXT1 / DXT3 / DXT5（BC1 / BC2 / BC3）压缩纹理直通加载器与 CPU 回退解码器。 */
 import * as THREE from 'three';
 import type { GLTFLoader, GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
@@ -68,12 +59,7 @@ function mipByteSize(format: VdxtFormat, w: number, h: number): number {
   return bx * by * blockBytesForFormat(format);
 }
 
-/**
- * 解析 `VDXT` 二进制缓冲。
- *
- * 为避免整份几十 MB 的 GLB ArrayBuffer 在 `parseAsync` 后被纹理切片持续钉在内存中，
- * 这里会拷贝该张贴图的独立字节区间，再在其上切出各层 mip 视图。
- */
+/** 解析 `VDXT` 二进制缓冲。 */
 export function parseVdxtBuffer(
   buffer: ArrayBuffer,
   byteOffset = 0,
@@ -329,11 +315,7 @@ const VDXT_WEBGL_FILTERS: Record<number, THREE.TextureFilter> = {
   9987: THREE.LinearMipmapLinearFilter,
 };
 
-/**
- * 向 `GLTFLoader` 注册 `VBSP_texture_dxt` 插件：
- * 遇到 `mimeType === "application/x-vbsp-dxt"` 的 image 时直接从 bufferView 构造纹理，
- * 其它 `image/png` 等仍返回 `null` 交给原生管线。
- */
+/** 向 `GLTFLoader` 注册 `VBSP_texture_dxt` 插件：遇到 `mimeType === "application/x-vbsp-dxt"` 的 image 时直接从 bufferView 构造纹理，其它 `image/png` 等仍返回 `null` 交给原生管线。 */
 export function registerVbspDxtPlugin(loader: GLTFLoader, caps: DxtCapabilities): void {
   const stats: VbspDxtStats = {
     compressed: 0,

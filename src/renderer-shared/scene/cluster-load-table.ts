@@ -1,26 +1,4 @@
-/**
- * PVS cluster 负载预算表（装载期一次性预计算）与运行期速度前瞻采样。
- *
- * ## 为什么需要
- * `FrameBudgetController` 要等 10~30 帧攒够 >= 2 个双槽帧才升档，3900 u/s 入洞前必掉一波帧。
- * 这里把「装载期已有的 PVS 位图 + `VisibilityController.items`」先压成一张
- * 「每个 cluster 的静态可见负载」表，运行期只沿速度矢量查 1~2 个点，就能在进洞前 20~40 帧
- * 感知负载跃升——把「先掉槽再降级」变成「进洞前主动让路」。
- *
- * ## 数据面
- * - `buildClusterLoadTable`（装载期一次）：`loadScore[c]` = 从 cluster `c` 能看到的全部块的
- *   加权三角形数之和（PVS 行，含自身）；`hasWater[c]` = 同一可见集里是否含水/折射材质
- *   （它们要多付一次全场景 RT 绘制）。
- * - `sampleLookaheadLoad`（每帧一次）：沿归一化速度方向取近/远两个探针，把「当前 vs 前方」
- *   的负载比（`ratio`）与绝对分位（`pressure`）交给上层门控。
- *
- * ## 约定
- * - 本文件**零外部运行时 import**（连类型 import 都没有）：`test-ts-shared.mjs` 的 `loadTs`
- *   只做单文件转译，带相对 import 会留下无法解析的说明符。接口全是结构化的最小形状，
- *   `PvsManager` / `VisibilityItem` 天然满足，不把实现类型拖进来。
- * - 热路径（`sampleLookaheadLoad`）零分配：探针坐标复用模块级 `_probePos`；返回的
- *   `LookaheadSample` 每帧只由调用方接收一次（控制器缓存当帧快照）。
- */
+/** PVS cluster 负载预算表（装载期一次性预计算）与运行期速度前瞻采样。 */
 
 /** 装载期只需这四个成员的 PVS 查询面（`PvsManager` 结构性满足）。 */
 export interface ClusterLoadPvsQuery {
@@ -30,10 +8,7 @@ export interface ClusterLoadPvsQuery {
   totalClusterCount: number;
   /** 世界坐标 → cluster（`PvsManager.getClusterAt`）。 */
   getClusterAt(p: { x: number; y: number; z: number }): number;
-  /**
-   * 遍历某个 cluster 的可见集（`PvsManager.forEachVisibleCluster`）。
-   * 返回 false = 入参无效/无 PVS；true = 至少回调了自身。
-   */
+  /** 遍历某个 cluster 的可见集（`PvsManager.forEachVisibleCluster`）。返回 false = 入参无效/无 PVS；true = 至少回调了自身。 */
   forEachVisibleCluster(cluster: number, fn: (c: number) => void): boolean;
 }
 
@@ -172,19 +147,7 @@ function meshHasWaterMaterial(material: unknown): boolean {
   return materialIsWater(material);
 }
 
-/**
- * 装载期建表：`loadScore[c]` = 从 `c` 的 PVS 行看得到的全部块的加权三角形数之和。
- *
- * 权重：`w = (1 + tris / 2500 + (含水 ? 2.5 : 0)) / sqrt(去重后 cluster 数)`。跨房间的大合并块
- * 按覆盖房间数摊分（摊到每个房间的「可见成本」不该等于它被整块看到的成本）。
- *
- * 无 PVS / cluster 数为 0 / items 为空时返回 null（调用方保持「无前瞻」路径）。
- * 单个 cluster 的行数据缺失时退回「仅自身可见」，与 `decodePvsRow` 的空集分支同口径。
- *
- * @param pvs 装载期的 PVS 查询面（`PvsManager`）。
- * @param items `VisibilityController.items`（装载期已算好每块的 clusterIds）。
- * @returns 负载表；不适用时为 null。
- */
+/** 装载期建表：`loadScore[c]` = 从 `c` 的 PVS 行看得到的全部块的加权三角形数之和。 */
 export function buildClusterLoadTable(
   pvs: ClusterLoadPvsQuery | null,
   items: readonly ClusterLoadItemLike[],
@@ -266,21 +229,7 @@ export function buildClusterLoadTable(
   return { clusterCount, loadScore, hasWater, p50, p85, maxScore, buildMs };
 }
 
-/**
- * 运行期速度前瞻：沿速度方向取近/远两个探针，返回「当前 vs 前方」的负载压力。
- *
- * 只在速度 >= 150 HU/s 时探针（静止/慢速时 `ahead` 恒等于当前、`ratio` 恒 1，不误报）；
- * 探针距离随速度缩放（`speed * 0.06` / `speed * 0.14`，上限 350 / 700 HU），高速时提前看到
- * 更远的房间。`pressure` 取「绝对分位」与「跃升比」的较大者：前者管「本来就在重载区」，
- * 后者管「即将进入重载区」。
- *
- * @param table 装载期建好的负载表。
- * @param pvs PVS 查询面（只用 `getClusterAt`）。
- * @param pos 相机位置（世界坐标，Y-up）。
- * @param vel 平滑后的速度矢量（HU/s）。
- * @param curClusterHint 已解析的当前 cluster（>= 0 时跳过点定位；PB-2 每帧传入）。
- * @returns 当帧前瞻快照（新对象一份，调用方缓存）。
- */
+/** 运行期速度前瞻：沿速度方向取近/远两个探针，返回「当前 vs 前方」的负载压力。 */
 export function sampleLookaheadLoad(
   table: ClusterLoadTable,
   pvs: ClusterLoadPvsQuery,

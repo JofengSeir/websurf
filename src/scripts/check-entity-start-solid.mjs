@@ -24,9 +24,8 @@ if (!Array.isArray(raw) || raw.length < 16) {
   process.exit(1);
 }
 
-// esbuild 只装在 apps/* 下；从 apps/game 取，避免仓库根重复安装依赖。
-const gameRequire = createRequire(path.join(root, 'apps', 'game', 'package.json'));
-const esbuild = gameRequire('esbuild');
+const rootRequire = createRequire(path.join(root, 'package.json'));
+const esbuild = rootRequire('esbuild');
 const built = await esbuild.build({
   entryPoints: [modulePath],
   bundle: true,

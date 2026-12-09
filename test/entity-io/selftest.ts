@@ -35,7 +35,7 @@ function check(name: string, fn: () => void): void {
     results.push({ name, ok: false, detail: e instanceof Error ? `${e.message}\n${e.stack ?? ''}` : String(e) });
   }
 }
-function assert(cond: unknown, msg: string): asserts cond {
+function assert(cond: unknown, msg = 'assertion failed'): asserts cond {
   if (!cond) throw new Error(msg);
 }
 function eq(actual: unknown, expected: unknown, label: string): void {

@@ -1,24 +1,4 @@
-/**
- * 地图资产实体图元（`entity-extras`）：实体 lump 里有数据、但共享渲染层此前**没有消费者**
- * 的四类「有数据、零消费者」资产——
- *
- * | classname | 图元 | 实现 | draw |
- * |---|---|---|---|
- * | `env_sprite` / `env_sprite_clientside` | 加法 billboard 光晕 | `sprites.ts` | 1（全图合批） |
- * | `point_worldtext` | canvas 图集 + billboard 文字 | `worldtext.ts` | 1（图集 + 合批） |
- * | `move_rope` / `keyframe_rope` | `NextKey` 链 + `Slack` 下垂的线 | `ropes.ts` | 1（合批 LineSegments） |
- * | `env_beam` | 面向相机的加法光束带 | `beams.ts` | 1（合批 ribbon） |
- *
- * 取证背景见 `.tmp/enhance-plugin/gaps/vscript-assets-wall-report.md` §3-§5；全部数据来自
- * `entityIoJson`（无损 entity lump），不需要改 Rust/wasm，也不需要 PAK/mtz 资产
- * （贴图全程序化，见 `textures.ts`）。
- *
- * 接入约定（`render-session.ts` 的 `setupSceneExtras` / `disposeSceneExtras`）：
- * - 四类实体总数为 0 时 `fromBlocks()` 返回 `null`：不建 three 对象、不建贴图、零新增 draw；
- * - 每类装配独立 try/catch：一类失败只 warn，不影响其它类与主场景；
- * - `dispose()` 逐类释放 geometry/material/texture；
- * - A/B 逃生：`globalThis.__vbspEntityExtrasOff = true` 时由调用方跳过装配。
- */
+/** 地图资产实体图元（`entity-extras`）：实体 lump 里有数据、但共享渲染层此前没有消费者 的四类「有数据、零消费者」资产—— */
 
 import * as THREE from 'three';
 
@@ -110,10 +90,7 @@ export class EntityExtras {
     };
   }
 
-  /**
-   * 从实体键值块装配。四类实体都没有时返回 `null`（零新增对象/贴图）。
-   * `onWarn(label, err)` 供调用方把「单类装配失败」打到自己的日志前缀下。
-   */
+  /** 从实体键值块装配。四类实体都没有时返回 `null`（零新增对象/贴图）。 `onWarn(label, err)` 供调用方把「单类装配失败」打到自己的日志前缀下。 */
   static fromBlocks(
     blocks: EntityBlockRecords,
     onWarn?: (label: string, err: unknown) => void,
@@ -173,11 +150,7 @@ export class EntityExtras {
     );
   }
 
-  /**
-   * 运行期 `ShowSprite` / `HideSprite` / `ToggleSprite`（`Sprite.cpp:77-79,590-602`）。
-   * 只有 `env_sprite` 有显隐 I/O；`point_worldtext` 的 SDK datadesc 里没有
-   * StartDisabled / Show / Hide，恒可见（见 `entity-state.ts` 的类注释），这里返回 false 表示未覆盖。
-   */
+  /** 运行期 `ShowSprite` / `HideSprite` / `ToggleSprite`（`Sprite.cpp:77-79,590-602`）。 */
   setSpriteVisible(entityIndex: number, visible: boolean): boolean {
     return this.sprites ? this.sprites.setEntityVisible(entityIndex, visible) : false;
   }

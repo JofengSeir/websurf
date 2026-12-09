@@ -1,9 +1,4 @@
-/**
- * 实体类实现的公共辅助（对应 SDK 的 `gEntList.FindEntityByName`、`CBaseFilter::PassesFilter`、
- * `UTIL_Remove`、常见的 Enable/Disable/Toggle 输入样板）。
- *
- * 这里刻意不写任何「地图专有」逻辑：所有助手都是引擎原语，类实现只做声明与组合。
- */
+/** 实体类实现的公共辅助（对应 SDK 的 `gEntList.FindEntityByName`、`CBaseFilter::PassesFilter`、 `UTIL_Remove`、常见的 Enable/Disable/Toggle 输入样板）。 */
 import { g_Runtime } from '../runtime.js';
 import type { Entity, InputDef } from '../base-entity.js';
 import { OutputTyped } from '../entity-io.js';
@@ -12,10 +7,7 @@ import type { FieldType } from '../variant.js';
 import type { InputData } from '../types.js';
 import type { IEntityList } from '../interfaces.js';
 
-/**
- * `g_Runtime.entList` 的结构类型只约束到 `EntityRef`（原因见 `interfaces.ts`）；
- * 运行时它由 `EntitySystem` 装配，槽里始终是具体 `Entity`，这里按具体类型收窄一次。
- */
+/** `g_Runtime.entList` 的结构类型只约束到 `EntityRef`（原因见 `interfaces.ts`）；运行时它由 `EntitySystem` 装配，槽里始终是具体 `Entity`，这里按具体类型收窄一次。 */
 function concreteEntityList(): IEntityList<Entity> | null {
   return g_Runtime.entList as IEntityList<Entity> | null;
 }
@@ -65,10 +57,7 @@ export function setFilterImpl(entity: Entity, impl: FilterImpl): void {
   entity.set(FILTER_IMPL_KEY, impl);
 }
 
-/**
- * `CBaseFilter::PassesFilter`（filters.cpp:33-40）：
- * `PassesFilterImpl` 的结果在最外层按 `Negated` 取反。
- */
+/** `CBaseFilter::PassesFilter`（filters.cpp:33-40）： `PassesFilterImpl` 的结果在最外层按 `Negated` 取反。 */
 export function passesFilter(filter: Entity | null, caller: Entity | null, tested: Entity): boolean {
   if (!filter) return true;
   const impl = filter.get<FilterImpl>(FILTER_IMPL_KEY);

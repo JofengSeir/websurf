@@ -1,18 +1,4 @@
-/**
- * SDK 基类族：`CBaseTrigger` / `CBaseToggle` / `CLogicalEntity` / `CPointEntity`。
- *
- * 对照 Source SDK 2013：
- * - `game/server/triggers.cpp:98-124`（CBaseTrigger DATADESC）、`:138-178`（输入）、
- *   `:182-201`（Spawn）、`:220-301`（Enable/Disable/Toggle/TouchTest）、`:348-374`（InitTrigger）、
- *   `:381-457`（PassesTriggerFilters）、`:482-556`（StartTouch/EndTouch）、`:588-600`（InputToggle）
- * - `game/server/triggers.h:21-36`（spawnflags 常量）
- * - `game/server/subs.cpp:155-190`（`CBaseToggle::KeyValue` 的 `wait` / `lip` / `distance` / `master`）
- *
- * 两个容易写错的点：
- * - `m_bDisabled` 与 `FSOLID_TRIGGER` 是**两个独立状态**：`InputToggle` 只翻后者，不改 `m_bDisabled`。
- * - `EndTouch` 里防 disabled 的 `if (!m_bDisabled)` 被 Valve **注释掉了**，所以 disable 后仍会 fire
- *   `OnEndTouch` / `OnEndTouchAll`。
- */
+/** SDK 基类族：`CBaseTrigger` / `CBaseToggle` / `CLogicalEntity` / `CPointEntity`。 */
 import type { Entity, EntityClass } from '../base-entity.js';
 import { FIELD_VOID, FIELD_STRING } from '../variant.js';
 import { fire, passesFilter, resolveFilter, input, scheduleRemove } from './common.js';
@@ -77,13 +63,7 @@ function spawnTrigger(entity: Entity): void {
   }
 }
 
-/**
- * `CBaseTrigger::PassesTriggerFilters`（triggers.cpp:381-457）。
- * spawnflags 是「或」关系白名单；通过后才有玩家存活/bot 等「与」约束；最后才调 filter。
- *
- * 宿主适配：地图没写 `spawnflags` 时按 `ALLOW_CLIENTS(1)` 处理（与本项目既有
- * `parse_teleports` 的默认口径一致）。浏览器端只有一个玩家，没有 NPC / 载具 / bot。
- */
+/** `CBaseTrigger::PassesTriggerFilters`（triggers.cpp:381-457）。 */
 export function passesTriggerFilters(entity: Entity, other: Entity): boolean {
   let flags = entity.spawnflags;
   if (flags === 0) flags = SF_TRIGGER.ALLOW_CLIENTS;
@@ -150,13 +130,10 @@ function touchTest(entity: Entity): void {
 function setTriggerEnabled(entity: Entity, enabled: boolean): void {
   entity.disabled = !enabled;
   entity.triggerSolidFlag = enabled;
-  // SDK 在这里调 PhysicsTouchTriggers() 立即重算；本运行期由下一帧 touch 扫描统一完成。
+  // SDK 在这里调 PhysicsTouchTriggers 立即重算；本运行期由下一帧 touch 扫描统一完成。
 }
 
-/**
- * `InputDisableAndEndTouch`（triggers.cpp:143-160）：
- * 逆序逐个 EndTouch（每轮重取长度以容错删除），**全部补发完才 Disable**。
- */
+/** `InputDisableAndEndTouch`（triggers.cpp:143-160）：逆序逐个 EndTouch（每轮重取长度以容错删除），全部补发完才 Disable。 */
 function disableAndEndTouch(entity: Entity): void {
   for (;;) {
     const list = entity.touchingEntities;

@@ -1,11 +1,4 @@
-/**
- * 静态道具（`prop_static`）二进制实例表展开器：`vbsp_instanced_props` → 空间分桶 `THREE.InstancedMesh`。
- *
- * Rust 侧把同一模型（无 VHV、非动态实体、实例数 >= 2）的变换矩阵与 18-float `ambientCube`
- * 打包进单个 GLB `bufferView`（步长 29 × f32 = 116 B）。浏览器端直接用零拷贝 `Float32Array` 视图
- * 构造按 2048 HU 空间单元分桶（且 3D 天空盒分离）的 `THREE.InstancedMesh`，既大幅削减
- * Draw Call 与加载期 JSON/Mesh 内存峰值，又保持 PVS 与距离场剔除粒度。
- */
+/** 静态道具（`prop_static`）二进制实例表展开器：`vbsp_instanced_props` → 空间分桶 `THREE.InstancedMesh`。 */
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
@@ -69,9 +62,7 @@ function sampleInstanceCluster(
   return -1;
 }
 
-/**
- * 展开 `root` 下所有带 `userData.vbsp_instanced_props` 的模板节点为 `THREE.InstancedMesh`。
- */
+/** 展开 `root` 下所有带 `userData.vbsp_instanced_props` 的模板节点为 `THREE.InstancedMesh`。 */
 export async function expandInstancedProps(
   root: THREE.Object3D,
   gltf: GLTF,

@@ -1,14 +1,4 @@
-/**
- * 实体类注册表：把 SDK 的 `LINK_ENTITY_TO_CLASS` + `BEGIN_DATADESC` 变成数据表。
- *
- * 对照 Source SDK 2013 `game/server/baseentity.cpp:2162-2205`、`datamap.h:190-215`：
- * - `AcceptInput` 遍历 `GetDataDescMap() → baseMap`，即**先派生、后基类**；
- * - `DEFINE_INPUTFUNC` / `DEFINE_OUTPUT` / `DEFINE_KEYFIELD` 就是这里的三张表。
- *
- * 新增一个 Source 实体类 = 调一次 `registerClass()`，不改任何分派代码。
- * 未注册的 classname 落到 `CBaseEntity` 通用行为（Kill / FireUser1-4 / OnUser1-4 /
- * AddOutput / Use / targetname 匹配），不会让地图逻辑断在「不认识这个类」上。
- */
+/** 实体类注册表：把 SDK 的 `LINK_ENTITY_TO_CLASS` + `BEGIN_DATADESC` 变成数据表。 */
 import { BaseEntityClass, type EntityClass } from '../base-entity.js';
 
 const registry = new Map<string, EntityClass>();
@@ -29,10 +19,7 @@ export function registeredClassnames(): string[] {
 /** 缓存链，避免每张地图上千实体重复解析。 */
 const chainCache = new Map<string, EntityClass[]>();
 
-/**
- * 展开 datamap 链：派生 → ... → 基类 → `CBaseEntity`。
- * 基类不存在时记一条日志并直接接 `CBaseEntity`（保持行为可控）。
- */
+/** 展开 datamap 链：派生 → ... → 基类 → `CBaseEntity`。基类不存在时记一条日志并直接接 `CBaseEntity`（保持行为可控）。 */
 export function resolveClassChain(classname: string, log?: (msg: string) => void): EntityClass[] {
   const key = classname.toLowerCase();
   const cached = chainCache.get(key);

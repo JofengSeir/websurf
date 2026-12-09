@@ -1,21 +1,4 @@
-/**
- * `CEventAction` / `CBaseEntityOutput` / `COutput*` 家族的 1:1 复刻。
- *
- * 对照 Source SDK 2013：
- * - `game/server/entityoutput.h:20-199`（字段、模板、typedef）
- * - `game/server/cbase.cpp:117-191`（`CEventAction` 构造 / ESC 分隔解析）
- * - `game/server/cbase.cpp:306-431`（`FireOutput` / `COutputEvent::FireOutput`）
- * - `game/server/cbase.cpp:434-443`（`ParseEventAction` / `AddEventAction` 头插）
- * - `src/public/fgdlib/entitydefs.h:19`（`VMF_IOPARAM_STRING_DELIMITER = 0x1b`）
- *
- * 四个必须保留的引擎硬语义：
- * 1. 分隔符 **ESC(0x1b) 优先，否则逗号**；字段 `target,input,parameter,delay,times`。
- *    input 空 ⇒ `"Use"`；parameter 空 ⇒ NULL（不覆盖默认参数）；times=0 ⇒ EVENT_FIRE_ALWAYS(-1)。
- * 2. `AddEventAction` 是**头插**：同一输出名的多条连接，触发顺序与地图书写顺序相反。
- * 3. `FireOutput` **无条件入队**，delay=0 也走事件队列，从不同步调用 `AcceptInput`。
- * 4. 参数覆盖分支用全新 `FIELD_STRING` 覆盖值，且延迟只取 `ev.delay`（**不加 fDelay**）；
- *    无覆盖分支用传入 value 且取 `ev.delay + fDelay`。这个不对称是引擎既有行为。
- */
+/** `CEventAction` / `CBaseEntityOutput` / `COutput*` 家族的 1:1 复刻。 */
 import { g_Runtime } from './runtime.js';
 import type { EntityLike } from './types.js';
 import {
@@ -101,7 +84,7 @@ export class EntityOutput {
     this.addEventAction(new EventAction(eventData));
   }
 
-  /** `AddEventAction`：**头插**（cbase.cpp:439-443）。 */
+  /** `AddEventAction`：头插（cbase.cpp:439-443）。 */
   addEventAction(action: EventAction): void {
     this.actionList.unshift(action);
   }
@@ -129,13 +112,7 @@ export class EntityOutput {
     return this.actionList[0] ?? null;
   }
 
-  /**
-   * 只读快照（调试/可视化用）：取当前链表全部连接。
-   *
-   * 同一 output 可能有多条连接（如 ze_cursed 的按钮 OnPressed 同时挂「播音效、加计数器、
-   * Kill 自己」），`getFirstAction()` 只给第一条，无法还原完整连锁，因此单独开这个只读接口；
-   * 调用方不得修改返回数组（内部仍有 `removeEventAction` 等受控增删）。
-   */
+  /** 只读快照（调试/可视化用）：取当前链表全部连接。 */
   getActionList(): readonly EventAction[] {
     return this.actionList;
   }
@@ -145,10 +122,7 @@ export class EntityOutput {
     return this.value.clone();
   }
 
-  /**
-   * `CBaseEntityOutput::FireOutput`（cbase.cpp:306-418）。
-   * 遍历时按 `m_nTimesToFire` 递减，归零即**当场从链表删除**（没有 mark-for-delete）。
-   */
+  /** `CBaseEntityOutput::FireOutput`（cbase.cpp:306-418）。遍历时按 `m_nTimesToFire` 递减，归零即当场从链表删除（没有 mark-for-delete）。 */
   fireOutput(
     value: Variant,
     activator: EntityLike | null,
@@ -166,14 +140,14 @@ export class EntityOutput {
         // 无参数覆盖：用传入 value，delay = action.delay + fDelay
         q?.addEventByName(target, input, value.clone(), ev.delay + fDelay, activator, caller, ev.idStamp);
       } else {
-        // 参数覆盖：新 FIELD_STRING，完全丢弃 value；delay **不加 fDelay**
+        // 参数覆盖：新 FIELD_STRING，完全丢弃 value；delay 不加 fDelay
         const override = Variant.fromString(ev.parameter);
         q?.addEventByName(target, input, override, ev.delay, activator, caller, ev.idStamp);
       }
 
       let remove = false;
       // 只有正次数才递减：-1（EVENT_FIRE_ALWAYS）本来就永不耗尽；<= -2 是损坏 VMF 的
-      // 负值（atoi 原样保留），继续递减会无限下溢、连接永远删不掉（ROADMAP #24）。
+      // 负值（atoi 原样保留），继续递减会无限下溢、连接永远删不掉。
       if (ev.timesToFire > 0) {
         ev.timesToFire--;
         if (ev.timesToFire === 0) remove = true;
@@ -191,10 +165,7 @@ export class OutputEvent extends EntityOutput {
   }
 }
 
-/**
- * `CEntityOutputTemplate<Type, fieldType>`：`Init` 只写值，`Set` 写值并 fire。
- * 子类决定默认参数的类型。
- */
+/** `CEntityOutputTemplate<Type, fieldType>`：`Init` 只写值，`Set` 写值并 fire。子类决定默认参数的类型。 */
 export class OutputTyped extends EntityOutput {
   constructor(private readonly outType: FieldType) {
     super();

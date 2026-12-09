@@ -1,11 +1,4 @@
-/**
- * 半透明块的每帧前后重排（T-P2-2c 从 render-session.ts 拆出；行为逐字节不变）。
- *
- * 为什么需要：合并后的块 `position` 都是 `(0,0,0)`，three 的半透明排序在
- * `groupOrder/renderOrder` 相同后按对象 z（这里全为 0）再按 id ⇒ **退化成创建顺序**。
- * surf_666 的模型容器里，玻璃块 id 比水面块小 ⇒ 玻璃先画、水后画；水的 alpha 随视角
- * 变化，就把玻璃“盖淡”甚至盖没（owner 2026-10-24 报的“玻璃板有时像消失”）。
- */
+/** 半透明块的每帧前后重排。 */
 import * as THREE from 'three';
 
 /** 半透明块逐三角形 PVS 剔除所需最小查询接口。 */
@@ -14,13 +7,7 @@ export interface TransparentPvsQuery {
   getClusterAt(pos: { x: number; y: number; z: number }): number;
 }
 
-/**
- * 半透明逐面排序的比较：距离大在前；距离相等时**下标小的在前**。
- *
- * 等价于旧实现 `order.sort((a, b) => dists[b] - dists[a])` 的稳定排序结果
- * （V8 的 Array#sort 稳定，等距元素保持插入顺序 = 三角形下标升序），
- * 但可以在复用的 Int32Array 上做归并，完全不分配。
- */
+/** 半透明逐面排序的比较：距离大在前；距离相等时下标小的在前。 */
 function isFaceBefore(dists: Float64Array, a: number, b: number): boolean {
   const da = dists[a];
   const db = dists[b];
@@ -46,11 +33,7 @@ function meshNeedsFaceSort(mesh: THREE.Mesh): boolean {
 const SEP_EPS = 0.25;
 const TOPO_MAX = 256;
 
-/**
- * 单轴分离判定：判断 A、B 在某一坐标轴上是否严格分离以及相机站在哪一侧。
- * 返回：-1 = A 在远端（A 应先于 B 绘制），1 = B 在远端（B 应先于 A 绘制），
- *       2 = 相机严格夹在 A 与 B 之间（互不遮挡），0 = 轴上重叠/共面。
- */
+/** 单轴分离判定：判断 A、B 在某一坐标轴上是否严格分离以及相机站在哪一侧。 */
 function axisOrder(aMin: number, aMax: number, bMin: number, bMax: number, c: number): number {
   if (aMax <= bMin + SEP_EPS && bMax - aMin > SEP_EPS * 2) {
     if (c >= bMin - SEP_EPS && c > aMax + SEP_EPS) return -1;
@@ -64,10 +47,7 @@ function axisOrder(aMin: number, aMax: number, bMin: number, bMax: number, c: nu
   return 0;
 }
 
-/**
- * 三维轴对齐分离面定理：若 A 与 B 在某轴严格分离且相机在 B 侧（另一轴不反向分离，
- * 且相机不被夹在两块之间），则每条同时命中 A 与 B 的视线必先命中 B，A 必须先画。
- */
+/** 三维轴对齐分离面定理：若 A 与 B 在某轴严格分离且相机在 B 侧（另一轴不反向分离，且相机不被夹在两块之间），则每条同时命中 A 与 B 的视线必先命中 B，A 必须先画。 */
 function separatingOrder(
   aMinX: number, aMaxX: number, aMinY: number, aMaxY: number, aMinZ: number, aMaxZ: number,
   bMinX: number, bMaxX: number, bMinY: number, bMaxY: number, bMinZ: number, bMaxZ: number,
@@ -413,14 +393,7 @@ export class TransparentSorter {
     return this.chunks.length;
   }
 
-  /**
-   * 换图/卸载时清空（原 `disposeScene` 里的 `this.transparentChunks = []`）。
-   *
-   * 不只是丢块列表：`update` 的早退指纹（可见集哈希/数量、相机位置、PVS cluster）与
-   * 复用 scratch 都带着旧图状态。新图如果恰好撞上旧指纹（同块数、同 id 加权和、相机没动），
-   * 首帧会直接早退 ⇒ 新图的半透明块按默认 `renderOrder` 画，前后遮挡错乱。
-   * 这里把所有指纹复位成「从未排序」，确保换图后第一帧必排一次。
-   */
+  /** 换图/卸载时清空（原 `disposeScene` 里的 `this.transparentChunks = []`）。 */
   clear(): void {
     this.chunks = [];
     this.visMeshes.length = 0;
@@ -437,9 +410,7 @@ export class TransparentSorter {
     this.lastPvsCluster = -2;
   }
 
-  /**
-   * 收集主根里的半透明块（原 `collectTransparentChunks`）。
-   */
+  /** 收集主根里的半透明块（原 `collectTransparentChunks`）。 */
   collect(root: THREE.Object3D | null): void {
     this.chunks = [];
     root?.traverse((obj) => {
@@ -454,10 +425,7 @@ export class TransparentSorter {
     });
   }
 
-  /**
-   * 装载期预热：提前算好半透明块的斜向分离面信息（`__vbspSepInfo`）与逐面 PVS 簇归属
-   * （`triClustersA`/`triClustersB`），避免首次进入新洞穴/新 PVS 区域时现场懒初始化掉帧。
-   */
+  /** 装载期预热：提前算好半透明块的斜向分离面信息（`__vbspSepInfo`）与逐面 PVS 簇归属（`triClustersA`/`triClustersB`），避免首次进入新洞穴/新 PVS 区域时现场懒初始化掉帧。 */
   warmupPvs(pvs: TransparentPvsQuery | null): void {
     for (let i = 0; i < this.chunks.length; i++) {
       const mesh = this.chunks[i];
@@ -620,13 +588,7 @@ export class TransparentSorter {
     return { cache: c, idx };
   }
 
-  /**
-   * 半透明网格内部的**逐三角形**前后排序（通用口径，不依赖材质/水面分组；原 `sortTransparentFaces`）。
-   *
-   * three 只能按 object 排 `renderOrder`；同一块里的重叠玻璃面仍会按索引顺序画。
-   * 这里直接按三角形中心到相机的距离重写 index buffer（远→近），组内保持材质组
-   * 边界不变；非索引几何先补一条顺序 index。来源位置用几何原生 position，不重采样。
-   */
+  /** 半透明网格内部的逐三角形前后排序（通用口径，不依赖材质/水面分组；原 `sortTransparentFaces`）。 */
   private sortFaces(
     mesh: THREE.Mesh,
     camera: THREE.Camera,
@@ -832,14 +794,7 @@ export class TransparentSorter {
     }
   }
 
-  /**
-   * 每帧把半透明块按**相机到该块最近表面**的距离远→近重排 `renderOrder`（three 升序绘制；原 `sortTransparentChunks`）。
-   *
-   * 之前按“材质/水位归组”是补丁；通用口径应该来自几何本身：对每块取世界 AABB，
-   * 把相机点 clamp 到盒内得到最近点，用这个距离决定前后。这样不猜材质，也不受
-   * 合并后 `position=(0,0,0)`、three 退化成 id 顺序的影响。地图解析侧的
-   * `faceIndex` 已随来源区间表保留，后续要升级到逐面排序时可直接用。
-   */
+  /** 每帧把半透明块按相机到该块最近表面的距离远→近重排 `renderOrder`（three 升序绘制；原 `sortTransparentChunks`）。 */
   update(camera: THREE.Camera, pvs: TransparentPvsQuery | null = null, camCluster = -1): void {
     const list = this.chunks;
     if (list.length === 0) return;

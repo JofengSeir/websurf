@@ -1,24 +1,4 @@
-/**
- * 水面 mesh 归并（task-28）。
- *
- * 为什么需要：`scene-optimizer.ts` 的分块合并按 `OPT_TRANS_CELL_DIV` 把半透明图元单独分块，
- * 结果是水面被切成 160 个「每块 2 个材质槽（`*_beneath` + 水面）」的小 chunk —— 位置连续、
- * 材质等价，却要 ~320 个 draw call。尾段主遍 ~半数是这些水面 draw（Lead 实测每一项 ≈5µs）。
- *
- * 做法：在 `mergeMain()` 之后、`applyWaterShaders()` 之前，把所有「每个材质槽都带
- * `userData.vbsp_water`」的 mesh 按 **世界高度层（8 HU 一档）× 材质签名** 分组，几何按
- * `matrixWorld` 烘到世界坐标后**按槽序号分别**归并，再按槽顺序写回 `geometry.groups`：
- * 每个（高度层 × 签名）只剩 1 个 mesh，材质沿用**共享实例**（不 clone，水面 shader / 镜面
- * 驱动注入因此不受影响）。
- *
- * 为什么必须先于 `applyWaterShaders()`：水面着色器是「遍历 mesh → 逐材质槽注入」的，
- * 归并后再注入才只做一次（镜面驱动也从 160 个 mesh 降到 1~2 个）。
- *
- * 为什么不能更早（在 `applyLightmap()` 之前）：水材质在 lightmap 阶段才被收敛成
- * `MeshBasicMaterial` 并写入灯图 UV（`uv1`），提前归并会丢属性。
- *
- * A/B 开关：`globalThis.__vbspWaterMergeOff === true` 直接返回 null（整步跳过，供同机位对照）。
- */
+/** 水面 mesh 归并。 */
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { SKY_LAYER } from '../environment/miniature-sky.js';
@@ -115,13 +95,7 @@ function worldHeightOf(mesh: THREE.Mesh): number {
   return center.y;
 }
 
-/**
- * 从烘到世界坐标的几何里拆出「某个材质槽」的三角形：
- * - 有索引几何：把该槽全部 group 的索引按顺序拼成新索引，再交给
- *   `compactIndexedSlotGeometry()` 重映射成紧凑几何（只保留被引用的顶点）；
- * - **无索引几何**（水面 chunk 就是这种：`groups` 的 start/count 直接是顶点区间）：
- *   逐属性按顶点区间切出并重建为无索引几何。
- */
+/** 从烘到世界坐标的几何里拆出「某个材质槽」的三角形： */
 function extractSlotGeometry(baked: THREE.BufferGeometry, slot: number): THREE.BufferGeometry | null {
   if (slot === 0 && baked.groups.length === 0) return baked.clone();
   const groups = baked.groups.filter((g) => g.materialIndex === slot);
@@ -181,11 +155,7 @@ function mergeSlotGeometries(geoms: THREE.BufferGeometry[]): THREE.BufferGeometr
   return merged;
 }
 
-/**
- * 把 root 下的水面 mesh 归并成「每（世界高度层 × 材质签名）一个 mesh」。
- *
- * @returns 统计；没有可归并的组（或 A/B 开关关闭）时返回 null。
- */
+/** 把 root 下的水面 mesh 归并成「每（世界高度层 × 材质签名）一个 mesh」。 */
 export function mergeWaterSurfaces(root: THREE.Object3D): WaterMergeStats | null {
   const g = globalThis as { __vbspWaterMergeOff?: unknown };
   if (g.__vbspWaterMergeOff === true) {

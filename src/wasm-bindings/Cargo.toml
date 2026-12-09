@@ -1,22 +1,3 @@
-# WebSurf 三端共享 wasm-bindgen 导出层（P4：单一 wasm-bindings crate + features）
-#
-# 归属仓库根 Cargo workspace（根 Cargo.toml members 里的 "src/wasm-bindings"）。
-# 三个 app 的 crates/wasm 仍各自是 cdylib 包装 crate（名字不变 ⇒ pkg basename 不变），
-# 通过本 crate 的 features 选择导出面，避免同一份绑定代码在三个 app 里各写一遍。
-#
-# features（task-73 slice2 起全部实现；实现按「body 指纹」从三端 lib.rs 抽取，见
-# `.tmp/wasm-bindings/gen-slice2.mjs` 与 `.tmp/wasm-bindings/SLICE2.md`）：
-# - core：三端公共无状态导出（VTF→PNG / mosaic 编解码 / MTZ 解压）
-# - phys：PhysWorld 再导出（debug/game；实现仍在共享 src/phys/mod.rs）
-# - glb：debug/game 相同的 BspProcessor GLB 方法
-# - glb-lite：game 使用的 GLB 变体集合（依赖 glb）
-# - debug-tools：debug 独有的 BSP/PAKFILE 诊断、模型材质审计、.phy bevel 可视化；
-#   并打开 websurf-phys 的 phys-debug（12 个仅 debug 的 PhysWorld 诊断/种子面导出）
-# - viewer-export：viewer 独有的 GLB 变体与 probeMissingResources
-#
-# 注意（.tmp/wasmspike/RESULT.md）：包装 crate 必须引用/再导出要导出的符号，否则 DCE；
-# wasm-bindgen 版本两侧必须一致（本 crate 与三端包装 crate 都写 0.2）。
-
 [package]
 name = "websurf-wasm-bindings"
 version = "0.1.0"
@@ -29,19 +10,17 @@ crate-type = ["rlib"]
 
 [features]
 default = []
-# 三端公共无状态导出：decode_vtf_to_png / mosaic_encode / mosaic_decode / decompress_mtz
+# 三端公共无状态导出（VTF→PNG / mosaic / MTZ）
 core = ["dep:websurf-wasm-core", "dep:image"]
-# 物理导出：PhysWorld（实现仍在共享 websurf-phys 内，本 crate 只再导出）
+# 物理导出（debug / game 共用）
 phys = ["dep:websurf-phys"]
-# debug/game 共用的 BspProcessor GLB 方法
+# debug / game 共用的 BspProcessor GLB 方法
 glb = ["core"]
-# game 使用的 GLB 变体集合（含 glb 中两端相同的方法）
+# game 端 GLB 导出子集
 glb-lite = ["glb"]
-# debug 独有导出（BSP/PAKFILE 诊断、模型材质审计、.phy bevel 可视化）。
-# 同时向 websurf-phys 转发 phys-debug：那 12 个仅 debug 的导出只在 debug 产物里存在，
-# game / viewer 不开本 feature，因此拿不到 `physworld_debug_hull` 之类的方法。
-debug-tools = ["core", "phys", "websurf-phys?/phys-debug"]
-# viewer 独有导出（GLB 变体、probeMissingResources）
+# debug 端全功能导出（诊断、审计、bevel 可视化及 phys-debug）
+debug-tools = ["core", "phys", "websurf-phys?/phys-debug", "dep:md5", "dep:serde-wasm-bindgen"]
+# viewer 端导出子集（不含物理）
 viewer-export = ["core"]
 
 [dependencies]
@@ -50,30 +29,13 @@ websurf-wasm-core = { path = "../wasm-core", optional = true }
 websurf-phys = { path = "..", optional = true }
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 
-# WASM 绑定与数据编解码（三端 BspProcessor 实现共用）
 web-sys = { version = "0.3", features = ["console"] }
 js-sys = "0.3"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 base64 = "0.22"
-md5 = "0.8"
-# JS ↔ Rust 结构化数据反序列化（export_glb_with_models 的入参）
-serde-wasm-bindgen = "0.6"
-
-# 模型解析：本 crate 只在 colliders_impl 直接引用 vmdl::Vector；vmdl / vtf / vmt-parser /
-# tf-asset-loader 的其余消费点都在 websurf-wasm-core（由其 Cargo.toml 声明）。
-vmdl = "0.2"
-
-# GLB 类型：本 crate 只在 glb_impl::glb_to_bytes 引用 gltf::Glb；BSP 解析、GLB 装配与
-# gltf-json 的 KHR_texture_transform/extras 特性都由 websurf-wasm-core 提供。
-gltf = "1.4.1"
-
-# 已删除的旧直依赖（P4 迁移遗留，本 crate 源码无直接引用；所需特性统一由
-# websurf-wasm-core 的同名依赖声明保证：getrandom js / getrandom_03 wasm_js /
-# path-dedot use_unix_paths_on_wasm / ahash compile-time-rng / image png / zip-lzma lzma）：
-# vtf、vmt-parser、tf-asset-loader、gltf-json、cgmath、bytemuck、miette、arrayvec、binrw、
-# bitflags、bv、itertools、lzma-rs、num_enum、static_assertions、thiserror、vdf-reader、
-# zip、byteorder、texpresso、parse-display、getrandom、getrandom_03、path-dedot、ahash。
+md5 = { version = "0.8", optional = true }
+serde-wasm-bindgen = { version = "0.6", optional = true }
 
 [package.metadata.wasm-pack.profile.release]
-wasm-opt = ["-Os"]
+wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]

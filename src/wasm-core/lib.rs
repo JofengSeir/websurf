@@ -43,3 +43,6 @@ pub mod render_bundle;
 pub mod texture_utils;
 pub mod vbsp;
 pub mod vhv;
+
+pub use gltf;
+pub use vmdl;

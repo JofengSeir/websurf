@@ -1,23 +1,4 @@
-/**
- * 物理参数默认值的唯一来源（2026-11-18）。
- *
- * 为什么要集中：debug 与 game 的 Worker 入口 / 主线程预测参数过去各自写死物理默认值
- * （debug `worker/main.ts` 与 `physics/prediction-params.ts` 的 `walkSpeed: 130`、
- * `crouchSpeed: 85`、`autobhop: true`、`bhopSpeedClamp: true`），而 debug 的面板又有自己一份
- * `PARAM_DEFS` 默认值。三处字面量靠人肉同步，任一处改动都会造成「面板显示的值」与「权威
- * 物理实际生效的值」分叉——用户明确要求「面板上有的都必须可调，写死的都是错的」。
- *
- * 现在的口径：默认值只在本文件声明一次。
- * - `apps/debug/src/config.ts` 与 `apps/game/src/config.ts` 的 `DEFAULT_CONFIG.physics`
- *   从这里取值；面板默认值（`apps/debug/src/physics/param-defs.ts`）也引用这里。
- * - 两端的 Worker / 主线程预测参数只读自己的 `RuntimeConfig.physics`，不再出现数值字面量。
- * - 端与端有意为之的差异（例如 game 把 `bhopSpeedClamp` 默认设为 false，
- *   对应地图 `sv_enablebunnyhopping 1`）仍由各端 `DEFAULT_CONFIG` 显式覆盖，并就地注释。
- *
- * 不在这里的：`jumpSpeed`（各端 config 单位不同，Rust 侧统一按
- * `jump_height = jumpSpeed² / (2·gravity)` 反算，见 `src/ts-shared/phys/params.ts`）、
- * 输入层参数（`yawBindSpeed` / `noclipSpeed`，属 `config.input`）。
- */
+/** 物理参数默认值的唯一来源。 */
 
 /** 物理可调参数的默认值；键名与 debug 面板 `PARAM_DEFS` 的 `name` 对齐。 */
 export const PHYSICS_PARAM_DEFAULTS = {

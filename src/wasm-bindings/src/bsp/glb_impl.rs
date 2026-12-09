@@ -174,7 +174,7 @@ fn export_glb_impl(
     Ok((output, mosaic))
 }
 
-fn glb_to_bytes(glb: &gltf::Glb<'static>) -> Result<Vec<u8>, JsValue> {
+fn glb_to_bytes(glb: &websurf_wasm_core::gltf::Glb<'static>) -> Result<Vec<u8>, JsValue> {
     let mut output: Vec<u8> = Vec::new();
     glb.to_writer(&mut output)
         .map_err(|e| to_js_err(e, "GLB 序列化失败"))?;

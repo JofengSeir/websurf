@@ -1,6 +1,4 @@
-/**
- * 画布兼容层：统一主线程 `HTMLCanvasElement` 与渲染 Worker `OffscreenCanvas`。
- */
+/** 画布兼容层：统一主线程 `HTMLCanvasElement` 与渲染 Worker `OffscreenCanvas`。 */
 
 export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
 

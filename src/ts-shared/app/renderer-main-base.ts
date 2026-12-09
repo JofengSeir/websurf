@@ -1,12 +1,18 @@
-/**
- * debug ↔ game 共用的 renderer 主类基座：两端 `RendererMain` 的相机槽位池、视觉视角队列、待喂输入、
- * 出生点/速度查询与物理世界构建口径完全同构，抽到这里只做「同一份实现」，不改变任何时序；
- * `feedInput` / `stepVisual` / `stepFixedSimulation` 仍留在各端 `apps/<app>/src/renderer/renderer-main.ts`
- * （三端视觉线契约门禁 check-visual-loop.mjs 按原文校验各端文件）。
- *
- * 零 import、零顶层副作用：import 方只有 debug/game 两端 renderer-main，两个 bundle 内本模块文本一致
- * （check-shared-artifacts.mjs 的跨端一致性判据）。
- */
+/** debug ↔ game 共用的 renderer 主类基座：两端 `RendererMain` 的相机槽位池、视觉视角队列、待喂输入、出生点/速度查询、物理参数/传送/重生、实体 I/O 宿主装配与物理世界构建口径完全同构，抽到这里只做「同一份实现」，不改变任何时序。 */
+
+import {
+  COMPUTE_CAP_DEFAULT,
+  COMPUTE_CAP_MAX,
+  COMPUTE_CAP_MIN,
+} from './compute-cap.js';
+import { EntityGameplay } from '../gameplay/entity-gameplay.js';
+import type { EntitySystemStats } from '../entity/entity-system.js';
+import type { RawPlayerState } from '../entity/host.js';
+import type { EntityEvent } from '../entity/types.js';
+import type { LightingMode } from '../../renderer-shared/shader/lightmap-shader.js';
+import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
+import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
+import type { RenderEntityCmd } from '../../renderer-shared/render/render-sab.js';
 
 /** 相机插值样本（眼位 + 物理 yaw/pitch，单位度）。 */
 export interface CameraState {
@@ -19,7 +25,7 @@ export interface CameraState {
 
 /** `buildPredictionWorld` 的入参：地图世界数据。 */
 export interface RendererWorldData {
-  /** WSBW 二进制块（T-D135）；两块同时存在时优先，缺省回退 JSON。 */
+  /** WSBW 二进制块；两块同时存在时优先，缺省回退 JSON。 */
   brushBin?: ArrayBuffer;
   triBin?: ArrayBuffer;
   brushJson: string;
@@ -54,6 +60,36 @@ export interface PhysWorldBuilder {
 export interface PredictionPhysApi {
   set_spawn_points(json: string): void;
   state(): unknown;
+  set_max_horizontal_speed(limit: number): void;
+  respawn(): void;
+  teleport_to_spawn(index: number): void;
+  set_death_y(y: number): void;
+  set_hull(halfWidth: number, standHeight: number, duckHeight: number): void;
+  set_noclip(active: boolean): void;
+  set_params(json: string): void;
+  set_state(
+    x: number, y: number, z: number,
+    yaw: number, pitch: number,
+    vx: number, vy: number, vz: number,
+    onGround: boolean,
+  ): void;
+}
+
+/** 完整物理状态快照（存点/读点共用）。 */
+export interface PlayerFullState {
+  x: number; y: number; z: number;
+  yaw: number; pitch: number;
+  vx: number; vy: number; vz: number;
+  onGround: boolean;
+}
+
+/** `setupGameplayHost` 的回调与可选扩展钩子（game 用来转发 RenderWorker 指令，debug 无额外转发）。 */
+export interface GameplayHostOptions {
+  initialUserSpeedCap: number;
+  onEntityEvent?: (event: EntityEvent) => void;
+  onChatMessage?: (text: string) => void;
+  onMapPhysicsParam?: (name: string, value: number | boolean) => void;
+  onRenderEntityCmd?: (cmd: RenderEntityCmd) => void;
 }
 
 /** 把地图世界数据喂进物理实例（两端逐字相同的构建口径：二进制优先，缺省回退 JSON）。 */
@@ -81,12 +117,7 @@ export function buildPhysWorldData(phys: PhysWorldBuilder, world: RendererWorldD
   }
 }
 
-/**
- * debug/game `RendererMain` 的公共基座。
- *
- * 只收两端**逐字同构**的状态与工具方法；端点专属逻辑（tick / 相机插值 / 呈现 / 回放等）仍留子类。
- * 子类必须实现 `getPredictionPhys`，供 `setSpawnPoints` / `getCurrentVel` 走同一份物理实例。
- */
+/** debug/game `RendererMain` 的公共基座。 */
 export abstract class RendererMainBase {
   /** 累计鼠标增量（`feedInput` 累加，每个物理步后清零）。 */
   protected pendingDx = 0;
@@ -94,10 +125,7 @@ export abstract class RendererMainBase {
   /** 待喂按键掩码（`feedInput` 直接覆盖）。 */
   protected pendingKeys = 0;
 
-  /**
-   * 视觉视角（度）：由 `stepVisual()` 在每个计算步消费 `viewDx/viewDy` 后累加，
-   * 与输入事件回调、64tick 物理都解耦；`updateCamera` 直接用它摆相机。
-   */
+  /** 视觉视角（度）：由 `stepVisual` 在每个计算步消费 `viewDx/viewDy` 后累加，与输入事件回调、64tick 物理都解耦；`updateCamera` 直接用它摆相机。 */
   protected viewYaw = 0;
   protected viewPitch = 0;
   /** 待视觉线消费的鼠标增量：`feedInput` 只入队，不直接改相机/视角。 */
@@ -106,10 +134,7 @@ export abstract class RendererMainBase {
   /** 视觉视角是否已从第一份物理 state 初始化（初始化前 stepVisual 只清队列）。 */
   protected viewInitialized = false;
 
-  /**
-   * 相机位姿槽位池（3 个预分配对象）：`applyCamera` 每个物理步轮转复写，避免 64Hz 每步新建
-   * `CameraState`。任一时刻最多只有当前/上一份两个槽位被引用，第三槽可安全复用。
-   */
+  /** 相机位姿槽位池（3 个预分配对象）：每个物理步轮转复写，避免 64Hz 每步新建 `CameraState`。任一时刻最多只有当前/上一份两个槽位被引用，第三槽可安全复用。 */
   protected readonly cameraSlots: CameraState[] = [
     { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
     { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
@@ -118,8 +143,90 @@ export abstract class RendererMainBase {
   /** 上次写入相机控制器的位姿（角度为弧度）：位姿未变时跳过重复同步与 `needsRender`。 */
   protected readonly lastCamPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, pitch: NaN };
 
+  /** 三槽相机物理采样历史（供低刷/高刷位置插值与突变判定）。 */
+  protected cameraPrev2: CameraState | null = null;
+  protected cameraPrev: CameraState | null = null;
+  protected cameraCur: CameraState | null = null;
+  /** `cameraCur` 对应的墙钟毫秒（停摆判断使用）。 */
+  protected cameraCurAtMs = 0;
+  /** 固定步长物理累计剩余秒数（`updateCamera` 插值相位使用）。 */
+  protected physicsAccumulator = 0;
+
+  /** 计算/呈现循环频率上限（Hz）。 */
+  protected computeRateCap = COMPUTE_CAP_DEFAULT;
+  /** 默认跳高基线（HU），随面板 `jump_height` 实时更新并同步给 `EntityGameplay`。 */
+  protected defaultJumpHeight = 52.5625;
+
+  /** 共享渲染会话与动态实体显隐/位移控制器。 */
+  protected session: RenderSession | null = null;
+  protected brushVisibility: BrushEntityVisibility | null = null;
+  /** 共享实体 I/O 与玩法宿主。 */
+  protected gameplay: EntityGameplay | null = null;
+
   /** 子类返回当前渲染物理实例（未建世界时为 null）。 */
   protected abstract getPredictionPhys(): PredictionPhysApi | null;
+
+  /** 子类实现：按当前相机状态刷新渲染相机。 */
+  protected abstract updateCamera(now: number): void;
+
+  /** 子类覆盖：当前是否处于位姿锁定/冻结态（debug: `poseHold`，game: `holdPoint`）。 */
+  protected isPoseHeld(): boolean {
+    return false;
+  }
+
+  /** 取一个当前未被 `cameraCur` / `cameraPrev` 引用的位姿槽位（原地复写，零分配）。 3 槽里最多 2 个被引用，必有可用槽；若引用关系异常则回落到 0 号槽。 */
+  protected takeCameraSlot(): CameraState {
+    const cur = this.cameraCur;
+    const prev = this.cameraPrev;
+    for (let i = 0; i < this.cameraSlots.length; i++) {
+      const slot = this.cameraSlots[i];
+      if (slot !== cur && slot !== prev) return slot;
+    }
+    return this.cameraSlots[0];
+  }
+
+  /** 位置突变（传送/重生）或长时间停摆后不做插值，避免相机穿过地图。 */
+  protected shouldSnapCamera(prev: CameraState, next: CameraState, now: number): boolean {
+    const dx = next.x - prev.x;
+    const dy = next.y - prev.y;
+    const dz = next.z - prev.z;
+    if (dx * dx + dy * dy + dz * dz > 256 * 256) return true;
+    return now - this.cameraCurAtMs > 200;
+  }
+
+  /** 把相机立刻贴齐当前物理位置与视角（传送/重生/回退等突变后调用）。 */
+  protected snapCamera(): void {
+    this.viewDx = 0;
+    this.viewDy = 0;
+    this.physicsAccumulator = 0;
+    const phys = this.getPredictionPhys();
+    if (phys && !this.isPoseHeld()) {
+      const now = performance.now();
+      const st = phys.state() as {
+        posX: number; posY: number; posZ: number;
+        yaw: number; pitch: number; eyeHeight: number;
+      };
+      const next = this.takeCameraSlot();
+      next.x = st.posX;
+      next.y = st.posY + st.eyeHeight;
+      next.z = st.posZ;
+      next.yaw = st.yaw;
+      next.pitch = st.pitch;
+      this.cameraPrev2 = next;
+      this.cameraPrev = next;
+      this.cameraCur = next;
+      this.cameraCurAtMs = now;
+      this.viewYaw = next.yaw;
+      this.viewPitch = next.pitch;
+      this.viewInitialized = true;
+      this.updateCamera(now);
+      return;
+    }
+    this.cameraPrev2 = null;
+    this.cameraPrev = null;
+    this.cameraCur = null;
+    this.viewInitialized = false;
+  }
 
   /** 清空待喂输入（Pointer Lock 退锁/重锁时调用，防残留输入污染）。 */
   clearPendingInput(): void {
@@ -128,6 +235,12 @@ export abstract class RendererMainBase {
     this.pendingKeys = 0;
     this.viewDx = 0;
     this.viewDy = 0;
+  }
+
+  /** 设置计算循环频率上限（Hz，钳到 `[COMPUTE_CAP_MIN, COMPUTE_CAP_MAX]`）。 */
+  setComputeRateCap(hz: number): void {
+    if (!Number.isFinite(hz)) return;
+    this.computeRateCap = Math.min(COMPUTE_CAP_MAX, Math.max(COMPUTE_CAP_MIN, Math.round(hz)));
   }
 
   /** 设置出生点列表（[[x,y,z,yaw], ...]，spawn 下拉切换用）。 */
@@ -139,6 +252,93 @@ export abstract class RendererMainBase {
     }
   }
 
+  /** 用户横向限速（HU/s，0 = 关闭）：由共享 `EntityGameplay` 与地图 `sv_maxvelocity` 取小后下发。 */
+  setHorizontalSpeedCap(cap: number): void {
+    if (!Number.isFinite(cap)) return;
+    this.gameplay?.setUserSpeedCap(cap);
+  }
+
+  /** 回到当前出生点并贴齐相机。 */
+  respawn(): void {
+    this.getPredictionPhys()?.respawn();
+    this.snapCamera();
+  }
+
+  /** 传送到指定出生点索引并贴齐相机。 */
+  teleportToSpawn(index: number): void {
+    this.getPredictionPhys()?.teleport_to_spawn(index);
+    this.snapCamera();
+  }
+
+  /** 设置掉落死亡 Y 阈值。 */
+  setDeathY(y: number): void {
+    this.getPredictionPhys()?.set_death_y(y);
+  }
+
+  /** 碰撞箱体型同步到物理实例。 */
+  setPredictionHull(halfWidth: number, standHeight: number, duckHeight: number): void {
+    this.getPredictionPhys()?.set_hull(halfWidth, standHeight, duckHeight);
+  }
+
+  /** noclip 开关同步到物理实例，并清空待喂输入。 */
+  setPredictionNoclip(active: boolean): void {
+    try {
+      this.getPredictionPhys()?.set_noclip(active);
+    } catch (err) {
+      console.error('[renderer] set_noclip 失败:', err);
+    }
+    this.clearPendingInput();
+  }
+
+  /** 物理参数同步到物理实例，并把反算的 `jump_height` 同步给共享实体宿主。 */
+  setPredictionParams(params: Record<string, unknown>): void {
+    try {
+      this.getPredictionPhys()?.set_params(JSON.stringify(params));
+    } catch (err) {
+      console.error('[renderer] set_params 失败:', err);
+    }
+    const jumpHeight = params.jump_height;
+    if (typeof jumpHeight === 'number' && Number.isFinite(jumpHeight) && jumpHeight > 0) {
+      this.defaultJumpHeight = jumpHeight;
+      this.gameplay?.setDefaultJumpHeight(jumpHeight);
+    }
+  }
+
+  /** 当前实体系统统计（诊断/HUD 用）。 */
+  entityStats(): EntitySystemStats | null {
+    return this.gameplay?.entityStats() ?? null;
+  }
+
+  /** 当前光照模式（面板回填与诊断用；读共享会话）。 */
+  getLightingMode(): LightingMode {
+    return this.session?.getLightingMode() ?? 'baked';
+  }
+
+  /** 读完整物理状态（位置/朝向/速度/着地），存点采样用；物理未建时返回全零。 */
+  getFullState(): PlayerFullState {
+    const phys = this.getPredictionPhys();
+    if (!phys) return { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, vx: 0, vy: 0, vz: 0, onGround: false };
+    const st = phys.state() as {
+      posX: number; posY: number; posZ: number;
+      yaw: number; pitch: number;
+      velX: number; velY: number; velZ: number;
+      onGround: boolean;
+    };
+    return {
+      x: st.posX, y: st.posY, z: st.posZ,
+      yaw: st.yaw, pitch: st.pitch,
+      vx: st.velX, vy: st.velY, vz: st.velZ,
+      onGround: st.onGround,
+    };
+  }
+
+  /** 读点：把存点全状态写进主线程物理，随后贴齐相机并清待喂输入。 */
+  loadSavepoint(sp: PlayerFullState): void {
+    this.getPredictionPhys()?.set_state(sp.x, sp.y, sp.z, sp.yaw, sp.pitch, sp.vx, sp.vy, sp.vz, sp.onGround);
+    this.snapCamera();
+    this.clearPendingInput();
+  }
+
   /** 当前物理速度（HUD/计时挑战采样用）。 */
   getCurrentVel(): { x: number; y: number; z: number } {
     const phys = this.getPredictionPhys();
@@ -146,16 +346,53 @@ export abstract class RendererMainBase {
     const st = phys.state() as { velX: number; velY: number; velZ: number };
     return { x: st.velX, y: st.velY, z: st.velZ };
   }
+
+  /** 装配共享 `EntityGameplay` 宿主（debug/game 同构的 6 条实体→渲染同步通道）。 */
+  protected setupGameplayHost(entityIoJson: string | undefined, opts: GameplayHostOptions): void {
+    this.gameplay?.dispose();
+    const emitCmd = opts.onRenderEntityCmd;
+    this.gameplay = new EntityGameplay({
+      getPlayerState: () =>
+        ((this.getPredictionPhys()?.state() as RawPlayerState | undefined) ?? { posX: 0, posY: 0, posZ: 0 }),
+      // EntityGameplay 期望完整 PhysWorld；此处按结构透传，物理侧实为 PhysWorld 实例。
+      getPhys: () => this.getPredictionPhys() as unknown as Parameters<typeof EntityGameplay.prototype.load> extends never ? never : any,
+      defaultJumpHeight: this.defaultJumpHeight,
+      initialUserSpeedCap: opts.initialUserSpeedCap,
+      onEntityEvent: opts.onEntityEvent,
+      onChatMessage: opts.onChatMessage,
+      onMapPhysicsParam: opts.onMapPhysicsParam,
+      onBrushSolidChange: (entity, solid) => {
+        this.brushVisibility?.setEntityHidden(entity, !solid);
+        emitCmd?.({ kind: 'brush-hidden', entity, hidden: !solid });
+      },
+      onBrushOffsetChange: (entity, offset) => {
+        this.brushVisibility?.setEntityOffset(entity, offset);
+        this.session?.setEntityOffset(entity, offset);
+        emitCmd?.({ kind: 'brush-offset', entity, offset: [offset[0], offset[1], offset[2]] });
+      },
+      onBrushRotationChange: (entity, angles) => {
+        this.brushVisibility?.setEntityRotation(entity, angles);
+        this.session?.setEntityRotation(entity, angles);
+        emitCmd?.({ kind: 'brush-rotation', entity, angles: [angles[0], angles[1], angles[2]] });
+      },
+      onPropVisibleChange: (entity, visible) => {
+        this.brushVisibility?.setEntityHidden(entity, !visible);
+        emitCmd?.({ kind: 'brush-hidden', entity, hidden: !visible });
+      },
+      onSpriteVisibleChange: (entity, visible) => {
+        this.session?.setSpriteVisible(entity, visible);
+        emitCmd?.({ kind: 'sprite-visible', entity, visible });
+      },
+      onParticleActiveChange: (entity, active) => {
+        this.session?.setParticleActive(entity, active);
+        emitCmd?.({ kind: 'particle-active', entity, active });
+      },
+    });
+    this.gameplay.load(entityIoJson);
+  }
 }
 
-
-/**
- * 计算相机位置插值/前导相位 `alpha`：
- * - 高刷屏（`!lowRefresh`）：`[0, 1]` 纯插值；
- * - 低刷屏（`lowRefresh`，59.94/60Hz）：默认叠加 `+0.5` 物理步前导（`[0.5, 1.5]`，可通过
- *   `globalThis.__vbspLowRefreshLead` 在 `[0, 1]` 覆盖），把 66Hz 位置插值滞后减半，且跨物理步边界
- *   连续（$C^1$）、静止时 `cur === prev` 零过冲。
- */
+/** 计算相机位置插值/前导相位 `alpha`： */
 export function computeCameraPhaseAlpha(rawPhaseSec: number, stepSec: number, lowRefresh: boolean): number {
   if (!Number.isFinite(rawPhaseSec) || !(stepSec > 0)) return 1;
   const ov = (globalThis as { __vbspLowRefreshLead?: unknown }).__vbspLowRefreshLead;

@@ -1,28 +1,4 @@
-/**
- * 贴图画质切换（mosaic 低清 / 原图还原）的共享核。
- *
- * 2026-10-04 由 game 与 debug 各自的 `applyTextureQuality` + `replaceMapWithMosaic` 同源副本合并；
- * 两处此前的分叉（诊断日志、`needsRender` 置位、wasm 就绪等待、遍历根）全部保留在应用侧包装层：
- * `ensureWasm` 钩子只有 debug 传，切换统计经返回值交应用侧自行打印。
- *
- * 2026-10-11（T-460 WP6）：**遍历根也收进本模块**。此前三端各传一个根——debug `bspModelScene`、
- * game 整个 `scene`、viewer `modelRoot` ⇒ 天空区组只有 game 会跟着切（它在 `scene` 里），另两端
- * 的天空贴图在 `mini` 档下仍留原图（T-172）。`applySceneTextureQuality` 固定遍历**主根 + 天空组**，
- * 是应用侧应当使用的入口；`applyTextureQuality` 保留为**单根**低层入口，两者共用同一份收集与切换。
- *
- * 依赖注入：`decode` 由应用侧传入——mosaic 解码函数出自各应用自己的 `pkg/websurf_wasm.js`
- * 构建产物，共享层不持有；`ensureWasm` 供 wasm 尚未保证 `initSync` 的应用传入
- * （debug 的 `ensureMainWasm`），不传则直接解码（game 现状：解码失败走告警并保留原贴图）。
- *
- * 语义（与合并前逐语句一致）：
- * - `original`：把此前切 mini 时缓存的原始 image 还原回 texture；没有缓存的贴图不动。
- * - `mini`：按 manifest（小写贴图名 → mosaic 字节码）逐张贴图替换为低清位图；
- *   替换前必须 `dispose()`——three r152+ 对同一 texture 的 image 替换走增量
- *   glTexSubImage2D，新 image 尺寸与原 GPU 纹理不符会 GL_INVALID_VALUE、上传失败
- *   （纹理保持旧内容 = 「没生效」）；dispose 后下次渲染按新尺寸重建 GPU 纹理。
- * - 还原 / 替换的簿记记在调用方传入的 `origTextureImages`（`Map<texture, 原image>`），
- *   状态归属应用实例。
- */
+/** 贴图画质切换（mosaic 低清 / 原图还原）的共享核。 */
 
 import * as THREE from 'three';
 
@@ -44,7 +20,7 @@ export interface TextureQualityResult {
   noMatch: string[];
 }
 
-/** 三端统一的遍历根（T-460 WP6）：主根 + 天空组；天空组为 null 时只遍历主根。 */
+/** 三端统一的遍历根：主根 + 天空组；天空组为 null 时只遍历主根。 */
 export interface SceneTextureRoots {
   /** 主根（地图模型根）；null = 无地图（调用方通常已提前返回）。 */
   mainRoot: THREE.Object3D | null;
@@ -145,12 +121,7 @@ async function switchMaps(
   return result;
 }
 
-/**
- * 三端统一入口（T-460 WP6）：遍历**主根 + 天空组**后切换贴图。
- *
- * `manifest` 为空（无 mosaic 清单）或主根为 null 时由调用方提前返回，本函数假定入参就绪。
- * 打一行三端同格式的诊断（`maps/matched/noMatch` 用于「三端命中数相同」的比对）。
- */
+/** 三端统一入口：遍历主根 + 天空组后切换贴图。 */
 export async function applySceneTextureQuality(input: SceneTextureQualityInput): Promise<TextureQualityResult> {
   const roots = [input.mainRoot, input.skyRoot].filter((r): r is THREE.Object3D => r !== null && r !== undefined);
   const result = await switchMaps(collectMaps(roots), input.manifest, input.quality, input.origImages, input.deps);
@@ -160,11 +131,7 @@ export async function applySceneTextureQuality(input: SceneTextureQualityInput):
   return result;
 }
 
-/**
- * 单根低层入口：切换遍历 `sceneRoot` 子树的贴图画质（`applySceneTextureQuality` 内部也走它）。
- *
- * `sceneRoot` 由应用侧给定；manifest 为空时由调用方提前返回，本函数假定入参就绪。
- */
+/** 单根低层入口：切换遍历 `sceneRoot` 子树的贴图画质（`applySceneTextureQuality` 内部也走它）。 */
 export async function applyTextureQuality(
   sceneRoot: THREE.Object3D,
   manifest: Record<string, string>,
@@ -186,7 +153,7 @@ async function replaceCompressedMapWithMosaic(
   try {
     await deps.ensureWasm?.();
     const png = deps.decode(code, 8);
-    const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(png)], { type: 'image/png' }));
     const mosaicTex = new THREE.Texture(bitmap);
     mosaicTex.name = origMap.name;
     mosaicTex.wrapS = origMap.wrapS;
@@ -216,7 +183,7 @@ async function replaceMapWithMosaic(
   try {
     await deps.ensureWasm?.();
     const png = deps.decode(code, 8);
-    const bitmap = await createImageBitmap(new Blob([png], { type: 'image/png' }));
+    const bitmap = await createImageBitmap(new Blob([new Uint8Array(png)], { type: 'image/png' }));
     map.dispose();
     map.image = bitmap;
     map.needsUpdate = true;

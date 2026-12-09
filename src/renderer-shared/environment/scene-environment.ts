@@ -1,22 +1,4 @@
-/**
- * 场景环境的**唯一登记入口**（T-460 WP1）。
- *
- * 为什么有这一层：环境登记此前分散在三端——debug 走 `LightManager.setSkybox/setFog`、game 直接写
- * `scene.background` 再手调 `setReflectionEnvMap`、viewer 只写 `scene.background`（**零反射源**）。
- * 后果不是编译错误，而是 `$envmap` 材质（冰/玻璃/水）在漏调的一端整体丢掉环境反射高光：
- * `lightmap-shader.ts` 的 `applyReflectionEnvMap` 遇到空源时静默 `return`（T-458 取证）。
- * 本模块把「背景 / 反射源 / 雾」的写入口收成一份；`apps/**` 不再直接写 `scene.background` /
- * `scene.fog`，也不再直接调 `setReflectionEnvMap`——该调用面由 `src/scripts/check-render-parity.mjs`（已随 T-653 移除）
- * 的 `[A]` 断言守（命中即失败）。
- *
- * 状态按 `WeakMap<Scene, state>` 记：同进程可能同时存在多个 `THREE.Scene`（换图重建、天空层调试），
- * 不能用一个模块级变量代替。`setSceneEnvironment` 是**逐字段合并**：只有对象里出现的键才被写，
- * 「不出现」= 不动那一项。
- *
- * 与 `render-sky-pass.ts` 的分工：雾的取值口径（建雾 + `setFogMaxDensity`）仍由那边承载，本模块只做
- * 登记与转发，不重复实现；`renderSkyPass` 每帧对 `scene.background` / `scene.fog` 的摘取与还原
- * （两遍法必需）不经本模块，时序解耦。
- */
+/** 场景环境的唯一登记入口。 */
 import * as THREE from 'three';
 import { setReflectionEnvMap } from '../shader/lightmap-shader.js';
 import { applyMapFog, type MapFogParams } from './render-sky-pass.js';
@@ -71,15 +53,7 @@ export function getSceneEnvironmentState(scene: THREE.Scene): SceneEnvironmentSt
   return { ...st, colorFallback: st.colorFallback.clone() };
 }
 
-/**
- * 登记场景环境（逐字段合并）。顺序固定：背景 → 反射源 → 雾。
- *
- * 背景与反射源是**两个独立字段**：同一张天空盒 CubeTexture 通常同时传给两者，但「有背景、无反射源」
- * 是合法登记（`$envmap` 材质会走 `lightmap-shader.ts` 的缺源告警并计入 `__vbspEnvMapMissing`）。
- *
- * @param scene 目标场景。
- * @param env 只写出现的字段；返回登记后的状态快照。
- */
+/** 登记场景环境（逐字段合并）。顺序固定：背景 → 反射源 → 雾。 */
 export function setSceneEnvironment(scene: THREE.Scene, env: SceneEnvironmentInput): SceneEnvironmentState {
   const st = stateOf(scene);
   if ('background' in env) {
@@ -98,12 +72,7 @@ export function setSceneEnvironment(scene: THREE.Scene, env: SceneEnvironmentInp
   return getSceneEnvironmentState(scene);
 }
 
-/**
- * 登记纯色回落背景（灯光配置的 `lighting.bgColor` 走这里）。
- *
- * 语义与 `LightManager` 原有分工一致：**登记过天空盒时只记值、不改背景**（天空盒压过纯色）；
- * 没有天空盒时直接写 `scene.background`。换图清场后由 `clearSceneEnvironment` 回落到这个值。
- */
+/** 登记纯色回落背景（灯光配置的 `lighting.bgColor` 走这里）。 */
 export function setSceneBackgroundColor(scene: THREE.Scene, color: number | THREE.Color): void {
   const st = stateOf(scene);
   st.colorFallback = color instanceof THREE.Color ? color.clone() : new THREE.Color(color);
@@ -113,12 +82,7 @@ export function setSceneBackgroundColor(scene: THREE.Scene, color: number | THRE
   }
 }
 
-/**
- * 换图 / 卸载：清背景（可选释放贴图）+ 清反射源 + 摘雾。
- *
- * `disposeBackground` 在换图路径必须为真，否则旧图的立方体贴图留在显存（`scene.remove` 不释放纹理）；
- * `background` 指定清理后落哪种背景，缺省为**本场景登记的纯色回落值**。
- */
+/** 换图 / 卸载：清背景（可选释放贴图）+ 清反射源 + 摘雾。 */
 export function clearSceneEnvironment(
   scene: THREE.Scene,
   opts: { disposeBackground?: boolean; background?: THREE.Texture | THREE.Color | null } = {},

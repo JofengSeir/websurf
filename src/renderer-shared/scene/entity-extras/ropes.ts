@@ -1,19 +1,4 @@
-/**
- * `move_rope` / `keyframe_rope` 的绳索（`NextKey` 链 + `Slack` 下垂）。
- *
- * 语义来源（`test/project/source-sdk-2013-master/src/game/server/`）：
- * - `move_rope`（`CRopeKeyframe::MoveRope`）与 `keyframe_rope` 是同一套绳索的两种端点角色：
- *   链由 `NextKey` 指向下一个 `targetname`，绳段在两端之间按 `Slack` 下垂；
- * - `RopeMaterial` 决定绳段外观（本图 `cable/cable` / `cable/rope2` 两族，取近似颜色）；
- * - `Width` / `Subdiv` 是半径/细分参数，本实现忽略（见下）。
- *
- * **实现近似**：
- * - 下垂量取标准悬链线近似 `sag = sqrt(3/8 × slack × span)`，形状用二次抛物线
- *   `4·sag·t·(1-t)` 沿世界 -Y 下移；
- * - 全部绳段合进**一个** `LineSegments`（1 次 draw）。WebGL 的线宽恒为 1 px，`Width=2`
- *   无法表达成 2 HU 粗的实体——这是本实现的已知观感差距（报告里注明）；
- * - 链在 `NextKey` 缺失/悬空（本图 `lvl1_rope3 → "keyframe"`）/自指时截止，不造环。
- */
+/** `move_rope` / `keyframe_rope` 的绳索（`NextKey` 链 + `Slack` 下垂）。 */
 
 import * as THREE from 'three';
 

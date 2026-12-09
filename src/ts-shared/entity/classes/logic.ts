@@ -1,16 +1,4 @@
-/**
- * 逻辑实体家族。对照 Source SDK 2013：
- * - `game/server/logicrelay.cpp:22-161`（CLogicRelay）
- * - `game/server/logicentities.cpp:1415-1780`（CMathCounter）、`:1791-2023`（CLogicCase）、
- *   `:2030-2143`（CLogicCompare）、`:2174-2355`（CLogicBranch）、
- *   `:252-553`（CTimerEntity = logic_timer）、`:2639-2840`（CLogicBranchList）、
- *   `:970-1176`（CEnvGlobal）、`:1221-1409`（CMultiSource）
- * - `game/server/logicauto.cpp:19-126`（CLogicAuto）
- *
- * 家族共同点（SDK 的 `CLogicalEntity`）：无物理、无模型，只有 I/O 与内部状态。
- * 这里全部按 DATADESC 声明 inputs / outputs / keyfields，分派由 `AcceptInput` 统一做，
- * 不存在「为某张地图的关卡顺序写 if」的情况 —— 顺序是地图自己的 I/O 连接图决定的。
- */
+/** 逻辑实体家族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
 import { FIELD_BOOLEAN, FIELD_FLOAT, FIELD_INTEGER, FIELD_INPUT, FIELD_STRING, FIELD_VOID, Variant } from '../variant.js';
 import { OutputTyped } from '../entity-io.js';
@@ -20,7 +8,7 @@ import { findAllByName, findByName, fire, fireValue, input } from './common.js';
 import { forceSpawnTemplate } from '../template-registry.js';
 import { registerClass } from './registry.js';
 
-// ── 引擎全局状态（对应 gGlobalState / GlobalEntity_*） ──────────────────────
+// 引擎全局状态（对应 gGlobalState / GlobalEntity_*）
 export interface GlobalStateEntry {
   state: 'on' | 'off' | 'dead';
   counter: number;
@@ -37,7 +25,7 @@ function globalState(name: string): GlobalStateEntry {
   return s;
 }
 
-// ── logic_relay ────────────────────────────────────────────────────────────
+// logic_relay
 const SF_REMOVE_ON_FIRE = 0x001;
 const SF_ALLOW_FAST_RETRIGGER = 0x002;
 
@@ -57,10 +45,7 @@ export const LogicRelayClass: EntityClass = {
     }),
     input('Trigger', FIELD_VOID, (e, d) => {
       if (e.getBool('disabled', false) || e.getBool('waitForRefire', false)) return;
-      // FireOutput 会当场删掉 timesToFire 用尽的连接（cbase.cpp:306-418），所以重触发
-      // 锁的延迟必须**在 fire 之前**从 OnTrigger 现有连接里取最大 delay；否则 one-shot
-      // 连接被删后 getMaxDelay() 变 0，EnableRefire 提前触发，relay 连锁被跳过
-      // （ROADMAP #24）。+0.001 保持 SDK 的「略晚于最后一条输出」语义。
+      // FireOutput 会当场删掉 timesToFire 用尽的连接（cbase.cpp:306-418），所以重触发锁的延迟必须在 fire 之前从 OnTrigger 现有连接里取最大 delay。
       const refireDelay = (e.output('OnTrigger')?.getMaxDelay() ?? 0) + 0.001;
       e.fire('OnTrigger', d.activator, e);
       if (e.hasSpawnFlags(SF_REMOVE_ON_FIRE)) {
@@ -90,14 +75,14 @@ export const LogicRelayClass: EntityClass = {
   },
 };
 
-// ── math_counter ───────────────────────────────────────────────────────────
+// math_counter
 /** `CMathCounter::UpdateOutValue`（logicentities.cpp:1740-1780）。 */
 function updateOutValue(entity: Entity, activator: Entity | null, newValue: number): void {
   const min = entity.getNumber('min', 0);
   const max = entity.getNumber('max', 0);
   const clampEnabled = min !== 0 || max !== 0;
   if (clampEnabled) {
-    // hit 判定用**未 clamp** 的 newValue，且是边沿锁存
+    // hit 判定用未 clamp 的 newValue，且是边沿锁存
     if (newValue >= max) {
       if (!entity.getBool('hitMax', false)) {
         entity.set('hitMax', true);
@@ -145,7 +130,7 @@ export const MathCounterClass: EntityClass = {
     { name: 'min', type: 'float', defaultValue: 0 },
     { name: 'max', type: 'float', defaultValue: 0 },
     { name: 'StartDisabled', type: 'bool', defaultValue: false },
-    // `startvalue` 由 KeyValue 用 **atoi** 解析（logicentities.cpp:1496-1503）
+    // `startvalue` 由 KeyValue 用 atoi 解析（logicentities.cpp:1496-1503）
     { name: 'startvalue', type: 'int', defaultValue: 0 },
   ],
   inputs: [
@@ -154,7 +139,7 @@ export const MathCounterClass: EntityClass = {
     { name: 'Multiply', type: FIELD_FLOAT, handler: counterArithmetic('mul') },
     { name: 'Divide', type: FIELD_FLOAT, handler: counterArithmetic('div') },
     input('SetValue', FIELD_FLOAT, (e, d) => {
-      // Source/CS:GO 语义：SetValue 更新值并触发 OutValue（含 hit 判定）**以及 OnGetValue**；
+      // Source/CS:GO 语义：SetValue 更新值并触发 OutValue（含 hit 判定）以及 OnGetValue；
       // SetValueNoFire 才是不触发任何输出。CS:GO ze 图的关卡阶段机依赖这一条
       // （ze_cursed: warmup relay `SetValue 2` → OnGetValue → logic_case InValue → Stage01）。
       if (e.getBool('disabled', false)) return;
@@ -213,14 +198,14 @@ export const MathCounterClass: EntityClass = {
   },
 };
 
-// ── logic_case ─────────────────────────────────────────────────────────────
+// logic_case
 const MAX_LOGIC_CASES = 16;
 const caseOutputs = Array.from({ length: MAX_LOGIC_CASES }, (_, i) => ({
   name: `OnCase${String(i + 1).padStart(2, '0')}`,
   kind: 'event' as const,
 }));
 
-/** `BuildCaseMap`：候选集是**有输出连接**的 OnCaseNN，与 CaseXX 键是否有值无关。 */
+/** `BuildCaseMap`：候选集是有输出连接的 OnCaseNN，与 CaseXX 键是否有值无关。 */
 function buildCaseMap(entity: Entity): number[] {
   const out: number[] = [];
   for (let i = 0; i < MAX_LOGIC_CASES; i++) {
@@ -291,7 +276,7 @@ export const LogicCaseClass: EntityClass = {
   },
 };
 
-// ── logic_compare ──────────────────────────────────────────────────────────
+// logic_compare
 function doCompare(entity: Entity, activator: Entity | null, inValue: number): void {
   const cmp = entity.getNumber('comparevalue', 0);
   if (inValue === cmp) {
@@ -328,7 +313,7 @@ export const LogicCompareClass: EntityClass = {
   spawn: (e) => e.set('invalue', e.getNumber('initialvalue', 0)),
 };
 
-// ── logic_branch / logic_branch_listener ───────────────────────────────────
+// logic_branch / logic_branch_listener
 function updateBranchValue(entity: Entity, newValue: boolean, activator: Entity | null, fireOutputs: boolean): void {
   if (entity.getBool('invalue', false) !== newValue) {
     entity.set('invalue', newValue);
@@ -435,7 +420,7 @@ export const LogicBranchListenerClass: EntityClass = {
   },
 };
 
-// ── logic_timer (CTimerEntity) ─────────────────────────────────────────────
+// logic_timer (CTimerEntity)
 const SF_TIMER_UPDOWN = 1;
 const LOGIC_TIMER_MIN_INTERVAL = 0.01;
 
@@ -523,7 +508,7 @@ export const LogicTimerClass: EntityClass = {
   },
 };
 
-// ── logic_auto ─────────────────────────────────────────────────────────────
+// logic_auto
 const SF_AUTO_FIREONCE = 0x01;
 
 /** 地图加载类型；宿主可设置。浏览器里固定 NewGame + MultiNewMap。 */
@@ -567,7 +552,7 @@ export const LogicAutoClass: EntityClass = {
   },
 };
 
-// ── env_global ─────────────────────────────────────────────────────────────
+// env_global
 export const EnvGlobalClass: EntityClass = {
   name: 'env_global',
   base: 'logical',
@@ -608,7 +593,7 @@ export const EnvGlobalClass: EntityClass = {
   },
 };
 
-// ── multisource（旧式「全部触发」主实体） ──────────────────────────────────
+// multisource（旧式「全部触发」主实体）
 export const MultiSourceClass: EntityClass = {
   name: 'multisource',
   base: 'logical',
@@ -633,7 +618,7 @@ export const MultiSourceClass: EntityClass = {
   },
 };
 
-// ── 其余有 I/O 的逻辑实体 ──────────────────────────────────────────────────
+// 其余有 I/O 的逻辑实体
 export const LogicMulticompareClass: EntityClass = {
   name: 'logic_multicompare',
   base: 'logical',
@@ -694,7 +679,7 @@ export const PointTemplateClass: EntityClass = {
   inputs: [
     input('ForceSpawn', FIELD_VOID, (e, d) => {
       // 单实例闭环：先把出生时摘除的成员恢复成出生状态（多站点模板不接管，保持原行为）。
-      // 实例克隆（同模板多份并发）留给 T-N2b，见 template-registry.ts 顶部说明。
+      // 实例克隆（同模板多份并发）留给 b，见 template-registry.ts 顶部说明。
       forceSpawnTemplate(e);
       e.runtime.emit({ kind: 'templateSpawn', detail: e.targetname });
       fire(e, 'OnEntitySpawned', d.activator as Entity | null);
@@ -703,12 +688,7 @@ export const PointTemplateClass: EntityClass = {
   outputs: [{ name: 'OnEntitySpawned', kind: 'event' }],
 };
 
-/**
- * env_entity_maker 的 SpawnEntity：FindEntityByName(EntityTemplate) → CreateInstance →
- * OnEntitySpawned（env_entity_maker.cpp）。单实例闭环只转调模板的 ForceSpawn，
- * 不复制成员几何；PostSpawnSpeed / Direction 与 CHECK_FOR_SPACE 等 spawnflags 的
- * 初速/空间校验属于克隆路径，随 T-N2b 一起补。
- */
+/** env_entity_maker 的 SpawnEntity：FindEntityByName(EntityTemplate) → CreateInstance → OnEntitySpawned（env_entity_maker.cpp）。 */
 function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?: string): void {
   const templateName = maker.getString('entitytemplate', '').trim();
   let template: Entity | null = null;
@@ -727,7 +707,7 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
   }
   if (originName) {
     // SDK 先 FindEntityByName(anchor)，找不到就整次不生成；找到才用它的 origin/angles。
-    // 单实例闭环没有可复制的成员几何，落点随 T-N2b 的克隆路径实现。
+    // 单实例闭环没有可复制的成员几何，落点随 b 的克隆路径实现。
     if (!findByName(originName)) {
       maker.runtime.log('env_entity_maker ForceSpawnAtEntityOrigin 找不到 anchor: ' + originName);
       return;

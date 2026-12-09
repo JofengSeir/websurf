@@ -20,6 +20,9 @@
  *   - viewer 产物不得含 FORBIDDEN_IN_VIEWER；
  *   - WORKER_PROTOCOL 字面量：bundle 内出现就必须等于源文件值，且至少一个 bundle 出现
  *     （防规则空转）；
+ *   - build 版本号（`RENDER_REV`）自检：产物里不得残留未替换的 `__WEBSURF_BUILD_REV__`
+ *     （worker 漏配 esbuild define 时运行期会静默回退 'dev'）；跨端文本比对前把带打包时间的
+ *     rev 字面量归一化为占位符（三端各自打包时间不同属正常，不构成共享层分叉）；
  *   - 同一模块在同一产物类型（app/worker）跨端行数差 >15% 打印 WARN；差异 >2× 且未在
  *     `LINE_COUNT_ALLOW` 登记 ⇒ FAIL（阈值理由见 .tmp/gates2/EVIDENCE.md：同一个模块在同类
  *     产物中行数应基本不变，>15% 已说明树摇/条件分支变化，>2× 基本等于不同实现）。
@@ -53,9 +56,26 @@ const warn = (msg) => warnings.push(msg);
 const normNumeric = (lines) => lines.map((l) => l.replace(/([A-Za-z_$][\w$]*?)(\d+)\b/g, '$1')).join('\n');
 const rawText = (lines) => lines.join('\n');
 
+/**
+ * 打包版本号（`src/scripts/lib/build-rev.mjs`）：本地打包时间 + 短哈希 + 可选 `-dirty-6hex`。
+ * 三端各自 `build:ts` 时间不同 ⇒ `render-session.ts` 里的 rev 字面量必然不同；
+ * 比对前归一化成占位符，避免把「正常的时间差」误判成共享层分叉。
+ */
+const BUILD_REV_RE = /20\d{2}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})-[0-9a-f]{7,}(?:-dirty-[0-9a-f]{6})?/g;
+const BUILD_REV_PLACEHOLDER = '<WEBSURF_BUILD_REV>';
+let revNormalized = 0;
+const normBuildRev = (text) =>
+  text.replace(BUILD_REV_RE, () => {
+    revNormalized += 1;
+    return BUILD_REV_PLACEHOLDER;
+  });
+const comparableText = (lines) => normBuildRev(rawText(lines));
+/** 数字后缀 + rev 双重归一化（两个差异可能同时出现在同一模块里）。 */
+const normNumericRev = (lines) => normNumeric(lines.map((l) => normBuildRev(l)));
+
 /** 从产物文本提取 `// <path>` 注释分隔的模块段。返回 Map<repo 相对路径, 行数组>。 */
-function parseModules(file, app) {
-  const lines = readFileSync(file, 'latin1').split('\n');
+function parseModules(text, app) {
+  const lines = text.split('\n');
   const marks = [];
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i];
@@ -88,7 +108,8 @@ for (const app of APPS) {
   for (const kind of KINDS) {
     const file = join(ROOT, 'apps', app, 'web', `${kind}.js`);
     if (existsSync(file)) {
-      art[`${app}/${kind}`] = { file, size: statSync(file).size, mods: parseModules(file, app) };
+      const text = readFileSync(file, 'latin1');
+      art[`${app}/${kind}`] = { file, size: statSync(file).size, mods: parseModules(text, app), text };
     }
   }
 }
@@ -104,6 +125,13 @@ if (missing.length) {
 }
 for (const k of keys) {
   if (art[k].mods.size === 0) fail(`${k}: 解析不到任何 esbuild 模块注释（产物格式变化或不是 esbuild 输出）`);
+}
+
+// ── 1.5) build rev 注入自检：残留 `__WEBSURF_BUILD_REV__` 标识符 = esbuild define 漏配 ──
+const uninjected = keys.filter((k) => art[k].text.includes('__WEBSURF_BUILD_REV__'));
+if (uninjected.length) {
+  fail(`build rev 未注入（产物里残留 __WEBSURF_BUILD_REV__ 标识符，运行期 RENDER_REV 会回退 'dev'）：` +
+    `${uninjected.join(', ')}（worker 须走 src/scripts/build-worker.mjs，不能直接跑 esbuild）`);
 }
 
 // ── 2) 判据常量（现状由 .tmp/gates2/probe.mjs 取证，EVIDENCE 记录）───────────
@@ -204,6 +232,7 @@ const KNOWN_CONTENT_DIFF_ALLOW = new Map([
   // v2 增强插件落地后 debug bundle 顶层命名空间变化，esbuild 把解构别名从
   // `distance`（game）改成 `distance2`（debug）；语义相同，非实现分叉。
   ['src/renderer-shared/scene/rot-buttons.ts', 'esbuild 顶层重命名导致解构别名 distance2/distance 差异（语义相同）'],
+  ['src/ts-shared/input/keymap.ts', 'debug 仅引用默认键位子集，game 完整引用改键面板与持久化导出（esbuild 摇树裁剪差异）'],
 ]);
 
 /** 允许只出现在个别端 app.js 的共享模块（白名单，出现新的独有模块即分叉）。 */
@@ -212,15 +241,12 @@ const APP_ONLY_ALLOW = {
   'src/ts-shared/input/input-layer.ts': ['debug', 'game'],
   'src/ts-shared/input/mouse-buffer.ts': ['debug', 'game'],
   'src/ts-shared/input/pointer-lock.ts': ['debug', 'game'],
-  'src/ts-shared/phys/constants.ts': ['game'],
+  'src/ts-shared/phys/constants.ts': ['debug', 'game'],
   'src/renderer-shared/scene/inject-stats.ts': ['game'],
   // 物理参数持久化（B2/D4）：目前只有 debug 物理面板接入；game 的物理参数随面板
   // 持久化走 apps/game/src/panel/panel-controller.ts 的 vbsp:panelPrefs，不引用本模块。
   // 若 game/viewer 将来接入同一存档格式，必须删除本登记（回到跨端一致性比对）。
   'src/ts-shared/phys/param-prefs.ts': ['debug'],
-  // 增强插件（v2/m02315）按设计只挂在 debug 端：game/viewer 不装载 host/插件，
-  // 因此 flags 只进 debug app.js。若将来 game/viewer 接入同一开关体系，删除本登记。
-  'src/ts-shared/enhance/flags.ts': ['debug'],
   // 极简 Source AABB 玩家状态模型：viewer 与 debug 录制路线共用，game 不展示路线幽灵。
   'src/renderer-shared/scene/player-hull-ghost.ts': ['debug'],
 };
@@ -238,6 +264,7 @@ const FORBIDDEN_IN_VIEWER = [
  */
 const LINE_COUNT_ALLOW = new Map([
   ['src/ts-shared/wasm/loader.ts', { maxRatio: 1.4, reason: 'debug 内嵌 wasm 分支只在 debug 产物展开' }],
+  ['src/ts-shared/input/keymap.ts', { maxRatio: 6.5, reason: 'debug 仅引用子集导出，game 完整引用改键面板与持久化（esbuild 摇树裁剪所致）' }],
 ]);
 const LINE_WARN_RATIO = 1.15;
 const LINE_FAIL_RATIO = 2.0;
@@ -262,13 +289,13 @@ for (const m of CORE_MODULES) {
     fail(`CORE 模块 ${m}: 未进入 ${absent.join(',')} 的 app.js（三端必须都包含）`);
     continue;
   }
-  const raws = parts.map(rawText);
-  if (new Set(raws).size === 1) continue; // 逐字节相同
+  const raws = parts.map(comparableText);
+  if (new Set(raws).size === 1) continue; // 逐字节相同（rev 字面量已归一化）
   if (!NUMERIC_RENAME_ALLOW.has(m)) {
     fail(`CORE 模块 ${m}: 三端 app.js 文本不一致且未登记 NUMERIC_RENAME_ALLOW（${parts.map((p) => sha(rawText(p))).join(' / ')}）`);
     continue;
   }
-  const norms = parts.map((p) => normNumeric(p));
+  const norms = parts.map(normNumericRev);
   if (new Set(norms).size !== 1) {
     fail(`CORE 模块 ${m}: 已登记数字重命名但仍不一致（${norms.map(sha).join(' / ')}）⇒ 共享层可能已分叉`);
   } else {
@@ -289,14 +316,14 @@ if (dApp && gApp) {
     const inD = dSet.has(p);
     const inG = gSet.has(p);
     if (inD && inG) {
-      const raws = [rawText(dApp.mods.get(p)), rawText(gApp.mods.get(p))];
+      const raws = [comparableText(dApp.mods.get(p)), comparableText(gApp.mods.get(p))];
       if (raws[0] === raws[1]) continue;
       if (KNOWN_CONTENT_DIFF_ALLOW.has(p)) {
         contentDiffStale.delete(p);
         continue;
       }
       if (NUMERIC_RENAME_ALLOW.has(p)) {
-        const norms = [normNumeric(dApp.mods.get(p)), normNumeric(gApp.mods.get(p))];
+        const norms = [normNumericRev(dApp.mods.get(p)), normNumericRev(gApp.mods.get(p))];
         if (norms[0] !== norms[1]) {
           fail(`${p}: debug/game app.js 已登记数字重命名但仍不一致（${sha(norms[0])} / ${sha(norms[1])}）⇒ 共享层可能已分叉`);
         } else {
@@ -362,6 +389,11 @@ for (const k of ['viewer/app', 'viewer/worker']) {
 
 // ── 9) 退役：WORKER_PROTOCOL 已随 D-136 移除双线权威共享层 ──────────────────
 
+// ── 9.5) rev 归一化反空转：一个带时间戳的 rev 都没看到 ⇒ 注入链路可能断了 ──
+if (revNormalized === 0) {
+  warn('六个产物中未发现带打包时间的 build rev 字面量（可能未注入或构建环境无 git，RENDER_REV 会显示 dev）');
+}
+
 // ── 输出 ────────────────────────────────────────────────────────────────────
 if (warnings.length) {
   console.error(`[shared-artifacts] WARN ${warnings.length} 处（不阻断）：`);
@@ -375,4 +407,4 @@ if (violations.length) {
 const modsSummary = keys.map((k) => `${k}=${art[k].mods.size}`).join(' ');
 console.log(`[shared-artifacts] OK：六产物共享指纹一致（${modsSummary}）；核心用例 ${CORE_MODULES.length} 个跨端一致` +
   `（其中 ${numericUsed.size} 个仅数字后缀差异已在白名单登记）；debug/game 已知内容差异 ${KNOWN_CONTENT_DIFF_ALLOW.size} 个；` +
-  `行数差 WARN ${warnings.length} 处；viewer 无物理模块。`);
+  `rev 归一化 ${revNormalized} 处；行数差 WARN ${warnings.length} 处；viewer 无物理模块。`);

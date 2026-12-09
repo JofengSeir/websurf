@@ -190,4 +190,4 @@ pub enum LumpType {
     DisplacementMultiBlend,
 }
 
-static_assertions::const_assert_eq!(LumpType::DisplacementMultiBlend as usize, 63);
+const _: () = assert!(LumpType::DisplacementMultiBlend as usize == 63);

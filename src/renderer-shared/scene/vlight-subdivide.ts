@@ -1,13 +1,4 @@
-/**
- * 逐顶点烘焙光（`_vbsp_vlight`）的分段线性条带修复：按网格尺度做**均匀**细分。
- *
- * 背景：prop 曲面常常只有 2~3 列顶点，VRAD 的顶点色按 ~100 HU 采样一次。
- * Gouraud 在两条顶点行之间是恒定斜率的线性渐变，到下一行斜率突变，观感上就是
- * 「一张张纸叠起来」的硬边条带。只改原顶点的值（平滑）去不掉这个结构，
- * 必须提高采样密度：均匀细分大三角形，中点值取两端平均，再交给平滑收敛。
- *
- * 均匀细分（整块同一层级）不会产生 T 形裂缝；层级按中位边长选，控制顶点膨胀。
- */
+/** 逐顶点烘焙光（`_vbsp_vlight`）的分段线性条带修复：按网格尺度做均匀细分。 */
 
 import * as THREE from 'three';
 import {
@@ -319,7 +310,7 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
     if (!subdivideOnce(geom)) break;
     done++;
   }
-  // 细分本身只是把同一张线性插值切得更碎，视觉不变；必须**重采样**才有效：
+  // 细分本身只是把同一张线性插值切得更碎，视觉不变；必须重采样才有效：
   // 按细分前稀疏顶点的值做半径加权平均，得到连续的场，再写到细分后的每个顶点上。
   if (done > 0) {
     const tr = performance.now();
@@ -344,13 +335,7 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
   return done;
 }
 
-// ---------------------------------------------------------------------------
 // 等价加速实现（A/B：`globalThis.__vbspVLightFast = false` 回退到上面的 legacy 路径）。
-// 语义（量化 Math.round(x*2)、示例顺序、半径、权重、层数判定）与 legacy 完全一致，
-// 只替换实现：焊接 key 从字符串 Set 换成数字哈希桶 + 精确三元组比较；
-// resample 用「每个顶点 cell 的 27 邻域样本索引缓存 + 直接写回属性数组」，
-// 避免每个顶点 27 次 Map.get 与一次额外 out 数组往返。
-// ---------------------------------------------------------------------------
 
 interface SparseFast {
   count: number;
