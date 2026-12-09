@@ -4,6 +4,10 @@
 # main 上独立跑；三端 wasm crate 是仓库根唯一 Cargo workspace 的成员（D-133 收口，共用根
 # Cargo.lock 与依赖解析），但各 app 的 Rust 编译仍按 job 分开跑，便于并行与按端定位失败。
 #
+# Node 依赖同样上提到仓库根（根 package.json 的 npm workspaces: ["apps/*"]）：每个 job 只在
+# 仓库根 `npm ci` 一次，三端由 workspaces 链接共享根 node_modules；apps/* 已无 package-lock.json、
+# 无独立依赖，在 apps/<app> 下再 `npm ci` 会直接失败（无锁文件）。
+#
 # 本文件实际跑的清单：
 #   rust-unit-tests — `cargo test -p websurf-phys`（共享层物理单测；含蹲姿/surf 回归、P2 幻影门）
 #                     与 `--features phys-debug`（12 个仅 debug 的 PhysWorld 导出 + phys::seed 面，D-134a）
@@ -12,12 +16,15 @@
 #   source-contract — `apps/viewer` 的 `check-wasm-api.mjs --source-only`（Rust serde 键名 ↔ TS 接口键名；
 #                     只读源码、不装 wasm 工具链、不建 pkg ⇒ 最便宜的一道，D-022 选项 (a)）
 #   render-parity   — `check-render-parity.mjs`：三端渲染入口必须走共享 RenderSession，
-#                     apps 内不得再出现渲染器/装配/天空/可见性/画质等步骤（2026-10-23）
+#                     apps 内不得再出现渲染器/装配/天空/可见性/画质等步骤（2026-10-23）；
+#                     同 job 的 `check-architecture.mjs`：src/ 禁反向 import apps/、apps 内禁
+#                     export-from 纯转发壳、debug 面板控件 ID 必须被 TS 引用、共享内核文件单源
+#                     且 game 的 render-worker.ts 保持 ≤40 行薄入口
 #   visual-loop     — `check-visual-loop.mjs`：三端视觉线契约——feedInput/mousemove 只准入队，
 #                     视角增量必须由计算步（game stepVisual / debug presentation.step）或
 #                     渲染帧（viewer FlyCam.update）消费（2026-11-26）
 #   shader-anchors  — `check-shader-anchors.mjs`：src/renderer-shared/shader 里的 `#include <chunk>`
-#                     锚点必须真实存在于 three 0.165.0 的 ShaderChunk 且被某个 ShaderLib 模板 include，
+#                     锚点必须真实存在于 three 0.187.0 的 ShaderChunk 且被某个 ShaderLib 模板 include，
 #                     否则运行时字符串替换静默失效（不抛错、只是效果没了）；带反空洞守卫（2026-11-25）
 #   ts-typecheck    — 三端 `npm run typecheck`（tsc；此前 TS 类型错误只在合并后的 deploy-pages 才暴露）
 #                     + `test-ts-shared.mjs`（node:test：sim-clock / shared-state / config-sync 纯逻辑单测）
@@ -143,7 +150,15 @@ jobs:
       - name: visual loop contract (input queues only; compute/render consumes)
         run: node src/scripts/check-visual-loop.mjs
 
-  # ── 三端 TS 类型检查（tsc；renderer-shared 依赖仓库根 three，必须先装根级再装工程级）──
+      # 解耦架构守护（check-architecture.mjs；纯源码扫描、秒级，不需要 wasm / node_modules）：
+      # ① src/ 下所有 TS 禁止 import apps/（零反向依赖）；② apps/*/src 禁止纯 export ... from
+      # 转发空壳；③ apps/debug/web/index.html 的交互控件 ID 必须能在 TS 源码中找到引用（防死控件）；
+      # ④ 共享内核文件单源在 src/（render-worker-core / frame-probe / savepoint / renderer-main-base
+      # 等），且 apps/game 的 render-worker.ts 保持 ≤40 行薄入口。
+      - name: architecture gates (no src->apps imports, no forwarding shells, wired debug controls, single-source kernels)
+        run: node src/scripts/check-architecture.mjs
+
+  # ── 三端 TS 类型检查（tsc/esbuild 由仓库根 node_modules 提供；根 npm ci 一次装齐 workspaces）──
   ts-typecheck:
     name: three-end TS typecheck
     runs-on: ubuntu-latest
@@ -159,10 +174,12 @@ jobs:
           cache: npm
           cache-dependency-path: '**/package-lock.json'
 
-      - name: Install root shared dependencies
+      # Node 依赖统一在仓库根安装一次（npm workspaces）：three / typescript / esbuild / @types
+      # 都在根 package.json，apps/* 无 lock、无依赖，workspaces 会把三端链接到根 node_modules。
+      - name: Install workspace dependencies (root)
         run: npm ci
 
-      # three 版本锁在 package.json 的 0.165.0（精确版本，不再是 ^ 浮动）；
+      # three 版本锁在根 package.json 的 0.187.0（精确版本，不再是 ^ 浮动）；
       # 锚点漂移不会报错，只会让共享 shader 注入静默失效，所以单独设一道便宜的门。
       - name: Three.js shader anchor gate
         run: node src/scripts/check-shader-anchors.mjs
@@ -204,11 +221,12 @@ jobs:
           set -euo pipefail
           for app in debug game viewer; do
             echo "== apps/$app =="
-            (cd "apps/$app" && npm ci && npm run typecheck)
+            (cd "apps/$app" && npm run typecheck)
           done
 
       # 纯逻辑单测（node:test / node:assert，Node 内置，不引第三方测试框架）。
-      # esbuild 由 test-ts-shared.mjs 从 apps/*/node_modules 解析，故必须排在上一步 npm ci 之后。
+      # esbuild 由 test-ts-shared.mjs 按「根 → apps/*」顺序解析；根 devDependencies 已提供，
+      # 上面的根 npm ci 之后即可用，不需要（也无法）再按 app 装一遍。
       - name: TS shared unit tests (node:test)
         run: node src/scripts/test-ts-shared.mjs
 
@@ -313,13 +331,9 @@ jobs:
           echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
           "$HOME/binaryen/bin/wasm-opt" --version
 
-      # renderer-shared（共享渲染层）依赖 three，three 的单实例装在仓库根 node_modules
-      # —— 必须先装根级，再装工程级（工程 package.json 已不含 three）。
-      - name: Install root shared dependencies
-        run: npm ci
-
-      - name: Install debug dependencies
-        working-directory: apps/debug
+      # Node 依赖统一在仓库根安装一次（npm workspaces）：three（renderer-shared 用）、tsc、
+      # esbuild 均从根 node_modules 解析；apps/* 无自己的 package-lock / node_modules。
+      - name: Install workspace dependencies (root)
         run: npm ci
 
       - name: Build debug WASM
@@ -417,12 +431,8 @@ jobs:
           echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
           "$HOME/binaryen/bin/wasm-opt" --version
 
-      # 根级 three（renderer-shared 依赖）：与 debug-gates 同理，先根后工程。
-      - name: Install root shared dependencies
-        run: npm ci
-
-      - name: Install game dependencies
-        working-directory: apps/game
+      # 同 debug-gates：依赖只在仓库根安装一次（npm workspaces），不再按 app 安装。
+      - name: Install workspace dependencies (root)
         run: npm ci
 
       - name: Build game WASM
@@ -518,8 +528,8 @@ jobs:
           echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
           "$HOME/binaryen/bin/wasm-opt" --version
 
-      # 根级 three（renderer-shared 依赖）：与 debug-gates 同理，先根后工程。
-      - name: Install root shared dependencies
+      # Node 依赖统一在仓库根安装一次（npm workspaces；apps/* 无 lock 与独立依赖）。
+      - name: Install workspace dependencies (root)
         run: npm ci
 
       - name: Build the three WASM packages
@@ -528,7 +538,7 @@ jobs:
           set -euo pipefail
           for app in debug game viewer; do
             echo "== apps/$app =="
-            (cd "apps/$app" && npm ci && npm run build:wasm)
+            (cd "apps/$app" && npm run build:wasm)
           done
 
       - name: WASM API contract (three ends)

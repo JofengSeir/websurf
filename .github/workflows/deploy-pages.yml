@@ -8,7 +8,10 @@
 #     降到「最慢那个」。
 #   - 测试门禁不放在这里（见 ci-gates.yml）：任一测试门失败都不应让站点发布失败。
 #
-# 三工程构建链路（与本地 build.cmd 一致）：
+# 依赖与构建：Node 依赖在仓库根 `npm ci` 一次装齐（npm workspaces；三端 package.json 无依赖、
+# 无独立 package-lock.json），下面 matrix 各 job 共享同一套根 node_modules。
+#
+# 三工程构建链路：
 #   1. wasm-pack 编译 crates/wasm → pkg/（wasm-bindgen-cli 0.2.128 与唯一根 Cargo.lock 匹配；
 #      三端 wasm crate 都是根 workspace 成员，D-133 收口前才是各自独立 workspace）
 #   2. esbuild 打包 TypeScript（worker + app）
@@ -73,8 +76,9 @@ jobs:
         with:
           # Node 20 已弃用（GH Actions 提示默认 24）；22 为 LTS 稳定线（esbuild/wasm-pack 兼容）
           node-version: 22
-          # lock 文件在各工程（apps/*/package-lock.json）与仓库根（renderer-shared 的
-          # three 单实例）——必须 glob 匹配，否则 cache: npm 报 "Dependencies lock file is not found"
+          # 唯一锁文件在仓库根（npm workspaces 单一 package-lock.json，含 apps/* 链接）；
+          # 保留 glob 以兼容目录层级变化，并确保命中根 lock（否则 cache: npm 报
+          # "Dependencies lock file is not found"）
           cache: npm
           cache-dependency-path: '**/package-lock.json'
 
@@ -145,13 +149,9 @@ jobs:
           echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
           "$HOME/binaryen/bin/wasm-opt" --version
 
-      # 根级 three：renderer-shared（共享渲染层）的单实例 three 装在仓库根 node_modules，
-      # 各工程 package.json 已不含 three —— build:ts（typecheck + esbuild）前必须先装根级。
-      - name: Install root shared dependencies
-        run: npm ci
-
-      - name: Install dependencies
-        working-directory: apps/${{ matrix.app }}
+      # 依赖统一在仓库根安装一次（npm workspaces）：three（renderer-shared 单实例）、tsc、
+      # esbuild 全部从根 node_modules 解析；三端 package.json 无依赖、无独立 lock，不再按 app 安装。
+      - name: Install workspace dependencies (root)
         run: npm ci
 
       - name: Build WASM
