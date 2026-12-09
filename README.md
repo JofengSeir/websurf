@@ -8,29 +8,32 @@
 
 ### 1.1 命令行（以 `apps/debug` 为例）
 
-每个应用是**独立的 npm 工程**；仓库根 `package.json` 承载跨工程共享依赖（`three` 精确锁定 `0.165.0`）、共享 TS 基座 [tsconfig.base.json](tsconfig.base.json)，以及仓库级一键验证与开发脚本：
+三端是仓库根 **npm workspaces** 的成员（根 `package.json` 的 `workspaces: ["apps/*"]`）；依赖与 `package-lock.json` 统一在仓库根（`three@0.187.0` 单实例、TypeScript/esbuild 等工具链），共享 TS 基座 [tsconfig.base.json](tsconfig.base.json)，以及仓库级一键验证与开发脚本。三端共享层（`src/ts-shared/`、`src/renderer-shared/`、`src/replay/`、`src/debug-tools/`、`src/enhance/` 等）在根统一编译，各 `apps/<app>` 只保留入口与平台差异：
 
 ```bash
-npm ci                 # ① 仓库根装一次（renderer-shared 的 three 单实例）
+npm ci                 # ① 仓库根装一次：npm workspaces 装齐三端 + 共享层 three@0.187.0 单实例 + 工具链
 npm run hooks:install  # ② 首次克隆安装 D-124 pre-commit 机械防线
 cd apps/debug
-npm ci                 # ③ 各工程自装依赖
-npm run build:wasm     # ④ wasm-pack 构建 → pkg/，并复制到 web/
-npm run build:ts       # ⑤ typecheck + esbuild 打包 worker.js 与 app.js
-npm run dev            # ⑥ 起本地服务：node ../../src/scripts/serve.mjs 8080 .
+npm run build:wasm     # ③ wasm-pack → .tmp/wasm-out/debug，再由 copy-wasm-pkg.mjs 拷入 pkg/ 与 web/
+npm run build:ts       # ④ typecheck + esbuild 打包 worker.js 与 app.js（game 另有 render-worker.js）
+npm run dev            # ⑤ 起本地服务：node ../../src/scripts/serve.mjs 8080 .
 ```
 
 仓库根目录常用一键脚本（跨 Shell，红灯即停）：
 
 ```bash
-npm run verify:fast    # ~10s：三端 typecheck + test:ts + 渲染/着色器/配置契约门禁
-npm run verify:rust    # ~5s：websurf-phys + websurf-wasm-core 宿主机单测
-npm run verify:ts      # ~20s：三端 build:ts + verify:fast + 共享产物指纹
+npm run verify:arch    # L1：静态架构与契约门禁（含 check-architecture，全并行 <1s）
+npm run verify:gates   # L1 + L2：全部门禁 + TS 共享内核单测
+npm run verify:fast    # L1 + L2 + 三端 typecheck
+npm run verify:rust    # websurf-phys + websurf-wasm-core 宿主机单测（Windows 自动切 msvc）
+npm run verify:ts      # 三端 build:ts（含 worker.js）+ L1/L2 + 共享产物指纹
 npm run verify:full    # 全量：rust + 三端 build:wasm + check:api + ts + 锁/导出/GLB 门禁
 npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端口占用自检
 ```
 
-静态服务只依赖 Node（`src/scripts/serve.mjs`，不再需要系统 Python）。`apps/game`、`apps/viewer` 同构（端口 8090 / 8100）；三个工程各自 `npm ci` / `npm run build` / `npm run dev`。
+静态服务只依赖 Node（`src/scripts/serve.mjs`，不再需要系统 Python）。`apps/game`、`apps/viewer` 同构（端口 8090 / 8100）；三端共享同一份根依赖，只需在仓库根 `npm ci` 一次，之后在各 `apps/<app>` 下 `npm run build` / `npm run dev`。
+
+> **构建版本**：三端 `web/app.js`、`apps/game/web/render-worker.js` 与 `dist/` 打包都会注入 `RENDER_REV`（格式为打包本地时间 ISO 8601 + 时区偏移 + 短哈希，git 默认缩写，如 `2026-12-10T03:30:12+08:00-c6998fa9`；工作树脏时追加 `-dirty-6hex`）。debug/game/viewer 的 `REV` 按钮显示该串并可点击复制，用来一眼判断浏览器是否还在跑旧包。
 
 ### 1.2 Windows 双击入口（三工程同名四件）
 
@@ -43,7 +46,7 @@ npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端
 
 ### 1.3 静态服务
 
-三端 dev/start 链统一用 `src/scripts/serve.mjs`（Node，无系统 Python 依赖）；`build:dist` 生成的本地包 `dist/serve.mjs`（`dist/play.cmd`）同样按正确 MIME 提供文件并注入 COOP/COEP 响应头，使本地预览首屏即启用 `SharedArrayBuffer`。`src/scripts/serve.py` 保留给旧脚本与外部工具调用，语义等价。
+三端 dev/start 链统一用 `src/scripts/serve.mjs`（Node，无系统 Python 依赖）；`build:dist` 生成的本地包 `dist/serve.mjs`（`dist/play.cmd`）同样按正确 MIME 提供文件并注入 COOP/COEP 响应头，使本地预览首屏即启用 `SharedArrayBuffer`。`src/scripts/tools/serve.py` 保留给旧脚本与外部工具调用，语义等价。
 
 | 要素 | 位置 / 规则 |
 |---|---|
@@ -60,7 +63,7 @@ npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端
 |---|---|
 | 报告问题 / 改动流程与提交规范 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Agent 作业规范（规则 / 提交流程 / 记忆） | [AGENTS.md](AGENTS.md) |
-| 环境陷阱（Windows 作业：长输出、生成物、沙箱、行尾） | [skills/websurf-env-traps/SKILL.md](skills/websurf-env-traps/SKILL.md) |
+| 环境陷阱（Windows 作业：长输出截断、生成物、行尾、离线工具链） | [AGENTS.md](AGENTS.md) §4.5 |
 | 多卡委派与跨模型接力规范（按需读） | [skills/websurf-handoff/SKILL.md](skills/websurf-handoff/SKILL.md) |
 | 漏洞报告与安全事实 | [SECURITY.md](SECURITY.md) |
 

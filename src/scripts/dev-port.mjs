@@ -8,7 +8,7 @@
  *   --check-only     ：只读报告，不杀任何进程；有 LISTENING 即 exit 2。
  *
  * 为什么放在 build:wasm 之前：旧的 dev server 会持有 web/*.wasm 的文件句柄，
- * 此时 copy-wasm-pkg.mjs 覆写会报 os error 5 / EBUSY（见 skills/websurf-env-traps §9）。
+ * 此时 copy-wasm-pkg.mjs 覆写会报 os error 5 / EBUSY（见 AGENTS.md §4.5）。
  * 先回收旧服务，一次性消掉「端口占用 → 静默退出」和「产物被锁 → 构建失败」两类反复故障。
  *
  * 识别规则（安全优先，宁可不杀也不误杀）：

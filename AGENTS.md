@@ -9,9 +9,9 @@
 
 按顺序做四件事，其余按需查对应章节：
 
-1. 加载技能 `websurf-env-traps`（见 §6）：本机 Windows 作业陷阱，开工前读。
-2. `git status --short -uall` 与 `npm run dev:check`：确认无他方在途改动，并检查三端产物与端口状态。
-3. 改动后跑 §2 对应的 `npm run verify:fast|rust|ts|full`（避开 PowerShell 5.1 无 `&&` 的坑），按 §4 取证据。
+1. 首次克隆在**仓库根**执行一次 `npm ci`（npm workspaces 一次装齐三端与共享层依赖）；再读 §2 的构建命令与 §4.5 的 Windows / PowerShell 作业底线（原项目级环境陷阱 skill 已并入 §4.5，不再单独加载）。
+2. `git status --short -uall` 与 `npm run dev:check`：确认无他方在途改动，并检查三端产物与端口状态；产物里的 `RENDER_REV` 是「打包本地时间 + 短哈希」，一眼可判断浏览器是否还在跑旧包（见 §2.1）。
+3. 改动后跑 §2 对应档位 `npm run verify:arch|gates|fast|rust|ts|full`（避开 PowerShell 5.1 无 `&&` 的坑），按 §4 取证据。
 4. 按 §7 提交；AMH 记忆接入当前搁置（见 §3）。
 
 四条红线（违反会破坏他方工作或得出错误结论）：
@@ -25,14 +25,18 @@
 
 | 位置 | 内容 |
 |---|---|
-| `apps/debug`、`apps/game`、`apps/viewer` | 三端工程；各自独立 npm，Rust 侧是仓库根**唯一** Cargo workspace 的成员（`apps/<app>/crates/wasm` 薄导出壳），共用根 `Cargo.toml` / `Cargo.lock` / `target/`（D-133 收口）。物理与渲染：三端统一主线程单权威物理 + 主线程直通低延迟渲染（`RenderSession` + `FramePacer`，`apps/game` 原 `OffscreenCanvas` Render Worker 保留为 `__vbspRenderWorkerOn` 可选路径；`apps/<app>/src/worker/main.ts` 仅作短生命周期 BSP Loader Worker） |
+| `apps/debug`、`apps/game`、`apps/viewer` | 三端工程；共用仓库根 npm workspaces（根 `package.json` 的 `workspaces: ["apps/*"]`，依赖与 `package-lock.json` 统一在根，三端 `package.json` 只留 scripts/元数据），Rust 侧是仓库根**唯一** Cargo workspace 的成员（`apps/<app>/crates/wasm` 薄导出壳），共用根 `Cargo.toml` / `Cargo.lock` / `target/`（D-133 收口）。物理与渲染：三端统一主线程单权威物理 + 主线程直通低延迟渲染（`RenderSession` + `FramePacer`，`apps/game` 原 `OffscreenCanvas` Render Worker 保留为 `__vbspRenderWorkerOn` 可选路径；`apps/<app>/src/worker/main.ts` 仅作短生命周期 BSP Loader Worker） |
 | `src/phys` | 共享物理内核（Rust，`websurf-phys`） |
 | `src/wasm-core` | BSP / 模型 / 材质 / GLB 导出的共享核心（Rust，`websurf-wasm-core`） |
 | `src/wasm-bindings` | 三端共享的 `#[wasm_bindgen]` 绑定与 feature 分层（Rust，`websurf-wasm-bindings`） |
-| `src/ts-shared`、`src/renderer-shared` | 共享 TS 与渲染层；根 `package.json` 承载 `three@0.165.0` 单实例；`tsconfig.base.json` 为三端 TS 基座 |
+| `src/ts-shared`、`src/renderer-shared` | 共享 TS 与渲染层；根 `package.json` 承载 `three@0.187.0` 单实例（`@types/three` 同版）；`tsconfig.base.json` 为三端 TS 基座。共享内核：`renderer-shared/worker/render-worker-core.ts`、`renderer-shared/render/frame-probe.ts`、`ts-shared/app/{dom-helpers,map-reload,renderer-main-base}.ts`、`ts-shared/gameplay/savepoint.ts`、`ts-shared/input/{keyboard,keymap}.ts`、`ts-shared/world/{collision-types,scene-data}.ts` |
+| `src/replay/` | 录像回放共享层：`.replay` 解析、帧数据与回放支持（`src/replay/support/` 为支撑工具） |
+| `src/debug-tools/` | 三端共享调试工具层（调试面板与检查器的共享实现） |
+| `src/enhance/` | 三端共享增强层（各端 `enhance/` 插件上提后的单源实现） |
 | `src/materials`、`src/web` | 材质包与共享 web 资产 |
-| `src/scripts` | 统一验证器 `verify.mjs`、静态服务 `serve.mjs`、开发链 `dev-preflight`/`dev-port`/`wait-for-server`、构建/资产脚本、`check-*.mjs`/`test-ts-shared.mjs` 门禁、`precheck-staged.mjs`、`agent-*` |
-| `skills/` | `websurf-env-traps`（Windows 作业陷阱，开工前读）、`websurf-handoff`（多卡/跨模型接力规范，按需读） |
+| `src/scripts` | 统一分层验证器 `verify.mjs`（L1 静态架构/契约 → L2 逻辑单测 → L3 类型/打包 → L4 Rust/WASM）、架构门禁 `check-architecture.mjs`、静态服务 `serve.mjs`、开发链 `dev-preflight`/`dev-port`/`wait-for-server`、构建/资产脚本（`copy-wasm-pkg.mjs` 等）、`check-*.mjs`/`test-ts-shared.mjs` 门禁、`precheck-staged.mjs`、`agent-*` |
+| `src/scripts/tools/` | 手工辅助脚本（`audit-missing` / `build-textures-mtz` / `capture-live` / `capture-render` / `capture-strip` / `gen-water-dudv` / `vtf-frames-to-ts.py` 等，含兼容旧脚本的 `serve.py`），不参与构建与门禁 |
+| `skills/` | `websurf-handoff`（多卡/跨模型接力规范，按需读）；Windows 作业底线已并入本文 §4.5 |
 | `.githooks/`、`.github/workflows/` | D-124 `pre-commit` 钩子；`ci-gates.yml` 与 `deploy-pages.yml` |
 | `test/`、`TODO.md`、`OWNER.md`、`.tmp/` | 本地夹具（`maps/`/`replay/`）、可选未结清单、待拍板决定与过程文档（均为 gitignore） |
 
@@ -40,32 +44,37 @@
 
 ### 2.1 一键验证与 Node 侧命令
 
-仓库根提供跨 Shell 验证器 `src/scripts/verify.mjs`（红灯即停，避免 PowerShell 5.1 无 `&&` 的误操作，并自动适配 `.wasm-pack-cache` 与 Rust `msvc` 工具链）：
+仓库根提供跨 Shell 分层验证器 `src/scripts/verify.mjs`（L1 静态架构/契约 → L2 逻辑单测 → L3 类型/打包 → L4 Rust/WASM；红灯即停，避免 PowerShell 5.1 无 `&&` 的误操作，并自动适配 `.wasm-pack-cache` 与 Rust `msvc` 工具链）：
 
 ```bash
-npm run verify:fast            # ~10s：三端 typecheck + test:ts + render-parity / shader-anchors / config-sync / entity-cycles / visual-loop
-npm run verify:rust            # ~5s：websurf-phys + websurf-wasm-core 宿主机单测（Windows 自动切 msvc）
-npm run verify:ts              # ~20s：三端 build:ts（含 worker.js）+ verify:fast + 共享产物指纹
-npm run verify:full            # 全量：rust + 三端 build:wasm + check:api + ts + 锁/导出/GLB 门禁
-# 说明：node src/scripts/verify.mjs full [--list] [--skip-wasm]
+# 仓库根：安装 / 验证 / 开发自检
+npm ci                         # 一次装齐 npm workspaces：三端 + 共享层 three@0.187.0 单实例 + 根工具链
+npm run verify:arch            # L1 静态架构与契约门禁（全并行，<1s；含 check-architecture）
+npm run verify:gates           # L1 + L2：全部门禁 + TS 共享内核单测
+npm run verify:fast            # L1 + L2 + 三端 typecheck
+npm run verify:ts              # 三端 build:ts（含 worker.js）+ L1 + L2 + 共享产物指纹
+npm run verify:rust            # websurf-phys + websurf-wasm-core 宿主机单测（Windows 自动切 msvc）
+npm run verify:full            # rust + 三端 build:wasm + check:api + ts + L1/L2 + 锁/导出/GLB 门禁
+npm run dev:check              # 三端产物完整性 / mtime 过期 STALE 提醒 / 端口自检
+# 说明：node src/scripts/verify.mjs <arch|gates|fast|ts|rust|full> [--list] [--skip-wasm] [--continue] [--serial]
+# typecheck 用根 node_modules/.bin/tsc；wasm 产物先落 .tmp/wasm-out/<app>，再由 copy-wasm-pkg.mjs 拷入 apps/<app>/pkg 与 web（sha256 回读校验）
 
-# 常规构建与本地服务：
-npm ci                         # 仓库根：shared 层的 three（0.165.0 精确锁）
-cd apps/<app> && npm ci        # debug / game / viewer 各自装
-npm run build:wasm             # wasm-pack → pkg/，并复制到 web/（离线需 PATH 含 .wasm-pack-cache/wasm-bindgen-* 与 binaryen-*/bin 的 wasm-opt）
+# 三端（在 apps/<app> 下执行；依赖统一解析到根 node_modules，不要在 app 内再 npm ci）
+npm run build:wasm             # wasm-pack → .tmp/wasm-out/<app> → copy-wasm-pkg.mjs 拷到 pkg/ 与 web/
 npm run typecheck              # TS 类型检查
-npm run build:ts               # typecheck + esbuild（app.js + worker.js 两个 bundle）
-npm run build:app              # 只编 web/app.js；prebuild:app 钩子会自动先重建 web/worker.js
+npm run build:ts               # typecheck + esbuild（app.js + worker.js；game 另有 render-worker.js）
+npm run build:app              # 只编 web/app.js；prebuild:app 钩子会自动先重建 worker
 npm run build:dist             # 打包 dist/（single 或 --multi）
 npm run dev                    # 起本地服务（Node serve.mjs；debug 8080 / game 8090 / viewer 8100）
-npm run dev:check              # 三端产物完整性 / mtime 过期 STALE 提醒 / 端口自检
 ```
 
-> **release wasm 需要 Binaryen `wasm-opt`**（D-134b 起四个 `Cargo.toml` 均为 `wasm-opt = ["-Os"]`，体积约 −22%）：把 `bin/wasm-opt[.exe]` 放在 `.wasm-pack-cache/binaryen-version_133/` 下，或加入 `PATH`；`verify.mjs` 会递归查找并自动前置（找不到时构建前直接报错并给出放置路径）。
+> **release wasm 需要 Binaryen `wasm-opt`**（四个 `Cargo.toml` 均为 `wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]`，体积约 −22%）：把 `bin/wasm-opt[.exe]` 放在 `.wasm-pack-cache/binaryen-version_133/` 下，或加入 `PATH`；`verify.mjs` 会递归查找并自动前置（找不到时构建前直接报错并给出放置路径）。
 
-> 静态服务是 `src/scripts/serve.mjs`（Node，不依赖系统 Python）；`serve.py` 只为旧脚本兼容。打包模板 `dist/serve.mjs` 同样带 COOP/COEP 响应头。
+> 静态服务是 `src/scripts/serve.mjs`（Node，不依赖系统 Python）；`src/scripts/tools/serve.py` 只为旧脚本兼容。打包模板 `dist/serve.mjs` 同样带 COOP/COEP 响应头。
 
-> **双 bundle 注意**：`web/app.js`（主线程）与 `web/worker.js`（BSP Loader Worker）分开打包。`build:app` 会经 `prebuild:app` 自动先重编 `worker.js`；若手工跳过钩子只编 app，浏览器会静默跑旧 worker。三端均已收口为主线程单权威物理（D-136 退役共享层旧双线 `src/ts-shared/auth/*`）。
+> **多 bundle 注意**：`web/app.js`（主线程）与 `web/worker.js`（BSP Loader Worker）分开打包；`apps/game` 另有 `web/render-worker.js`（`apps/game/src/worker/render-worker.ts` 只是 ≤40 行薄入口，核心在 `src/renderer-shared/worker/render-worker-core.ts`，供可选 Render Worker 路径使用）。`build:app` 会经 `prebuild:app` 自动先重编 worker；若手工跳过钩子只编 app，浏览器会静默跑旧 worker。三端均已收口为主线程单权威物理（D-136 退役共享层旧双线 `src/ts-shared/auth/*`）。
+
+> **构建版本 `RENDER_REV`**：三端 `web/app.js`、`apps/game/web/render-worker.js` 与 `dist/` 打包都会注入 `RENDER_REV` / `__WEBSURF_BUILD_REV__`（`src/scripts/lib/build-rev.mjs`）。格式为打包本地时间 ISO 8601 + 时区偏移，再接 `-` 与短哈希（git 默认缩写，如 `c6998fa9`；UTC 用 `Z`，本机 `+08:00`），例如 `2026-12-10T03:30:12+08:00-c6998fa9`；工作树有未提交改动时再追加 `-dirty-6hex`（如 `2026-12-10T03:30:12+08:00-c6998fa9-dirty-a1082e`）。debug/game/viewer 的 `REV` 按钮显示该串并可点击复制，用来一眼判断浏览器是否还在跑旧包；`check-shared-artifacts` 会先归一化该 rev token 再做跨端共享模块文本比对。
 
 ### 2.2 Rust 侧
 
@@ -84,8 +93,11 @@ cargo +stable-x86_64-pc-windows-msvc test -p websurf-wasm-core
 
 > 仓库只有一个 Cargo workspace（根 `Cargo.toml`，6 个成员：`websurf-phys` / `websurf-wasm-core` / `websurf-wasm-bindings` / `websurf-debug-wasm` / `websurf-game-wasm` / `websurf-viewer-wasm`，D-133 收口）：`cargo` 一律在仓库根跑、用 `-p <包名>` 选成员，仓库只有根 `Cargo.lock` 与根 `target/`；三端 wasm 仍由 `apps/<app>` 的 `npm run build:wasm` 触发（wasm-pack 在成员目录内只编该成员，产物名由 `--out-name` 固定）。
 
-### 2.3 渲染归属（三端不得重写共享渲染步骤）
+> 根 `Cargo.toml` 的 profile：`[profile.dev] debug = 0`（宿主机单测编译更快）；`[profile.release]` 为 `opt-level = 3` + `lto = true` + `codegen-units = 1` + `panic = "abort"` + `strip = "symbols"`。
 
+### 2.3 架构与渲染归属（三端不得重写共享实现）
+
+- 架构门禁：`node src/scripts/check-architecture.mjs`（已包含在 L1 / `verify:arch`，`npm run check:arch` 可单跑）——`src/` 层禁止 import `apps/`、`apps/*/src` 禁止纯转发壳、debug `web/index.html` 的交互控件 id 必须被 TS 引用、5 个共享内核文件必须存在、`apps/game/src/worker/render-worker.ts` ≤ 40 行。
 - 三端公共渲染装配全部在 `src/renderer-shared/scene/render-session.ts`，`apps/*/src` 不得复制渲染步骤或物理副作用。
 - 静态门禁：`node src/scripts/check-render-parity.mjs`（已包含在 `verify:fast`）。
 - 三端视觉线契约：`node src/scripts/check-visual-loop.mjs`（已包含在 `verify:fast` / `test:ts`）——
@@ -94,7 +106,7 @@ cargo +stable-x86_64-pc-windows-msvc test -p websurf-wasm-core
 
 ### 2.4 CI
 
-CI 跑 `.github/workflows/ci-gates.yml`：`cargo test -p websurf-phys`、`cargo test -p websurf-wasm-core`（宿主；缺夹具时相关测试自行跳过；D-134a 起带 `--features phys-debug` 再跑一遍，`verify.mjs rust` 同样两遍）、viewer `check-wasm-api --source-only` 源码契约、`check-render-parity.mjs`、`check-visual-loop.mjs`（三端视觉线契约：输入只入队、视角在计算/呈现循环消费）、`check-shader-anchors.mjs`（校验 `three@0.165.0` 的 `ShaderChunk`/`ShaderLib` 锚点 + 反空洞守卫）、三端 `typecheck`、`test-ts-shared.mjs`（`node:test`：`sim-clock` / `shared-state` / `config-sync` 纯逻辑单测）+ `check-entity-io.mjs`（合成自测 A1–A20；CI 无 `test/maps` 时地图组 SKIP 并 exit 0）+ `check-entity-start-solid.mjs`（Rust ↔ TS 的 `start-solid-cases.json` 跨端单源契约）+ `check-entity-cycles.mjs`（`src/ts-shared/entity` 的 import 有向图无环；反空洞守卫 文件 ≥ 10 / 边 ≥ 20）、三端 wasm 构建 + `check:api` + 共享产物指纹 / 锁、workspace 与导出一致性（`check-lock-consistency.mjs`：唯一根 `Cargo.lock`、三端 `apps/*/Cargo.{toml,lock}` 不得复生、根 workspace members 6 个、wasm-bindgen/serde/serde_json/js-sys 单源；该门禁的 `DEP_GRAPH_EXPORTS`——依赖图偶然带出的 wasm-bindgen 导出——采用**可选登记**：出现必须已登记、消失不报错，绑定 features 推导的差集仍逐名严格比对；`check-shared-artifacts.mjs`：`game/worker` 仅校验 `bsp-worker-handler.ts`，debug 的权威校准实现退役后不再有 app 专属登记）/ GLB 一致性（GLB 无地图夹具时 SKIP）；wasm 构建前安装 Binaryen `version_133`（`ci-gates.yml`/`deploy-pages.yml` 用缓存 + 下载 tar 放到 `~/binaryen`，`wasm-opt -Os` 由 `Cargo.toml` 启用）；debug/game 各有一份 wasm+TS 构建冒烟。CI 只随 push `main` 与 PR 跑（推 `dev` 不触发、纯 `*.md` 改动不触发）。
+CI 跑 `.github/workflows/ci-gates.yml`：在仓库根执行一次 `npm ci`（npm workspaces 一次装齐三端与共享层，不再有 apps 内安装），然后按 `src/scripts/verify.mjs` 的 L1–L4 分层跑门禁——Rust 侧 `websurf-phys` / `websurf-wasm-core` 宿主机单测（`--features phys-debug` 再跑一遍）、三端 typecheck 与 `build:ts`、L1 静态架构与契约（`check-architecture.mjs`、render-parity、visual-loop、shader-anchors、config-sync、entity-cycles、lock-consistency、viewer wasm 源码契约）、L2 逻辑单测（`test-ts-shared`、entity-io、start-solid）、三端 wasm 构建 + `check:api` + 共享产物指纹、GLB 一致性（无夹具时 SKIP）、debug/game 各一份 wasm+TS 构建冒烟；wasm 构建前安装 Binaryen `version_133`（缓存 + 下载 tar 到 `~/binaryen`）。触发条件不变：只随 push `main` 与 PR 跑（推 `dev` 不触发、纯 `*.md` 改动不触发）。
 
 > Pages 部署会给根入口与三端 app 页注入 `websurf-deploy-id`（`r<run>-<sha7>`），并在根目录、`debug/`、`game/`、`viewer/` 各写一份 `version.json`。三端 app 入口统一调用 `src/ts-shared/app/deploy-freshness.ts`：检测到新部署就弹层，默认 10s 后强制刷新（`_ws_refresh` 绕 HTML 缓存）；刷新后仍是旧页则改为提示手动强刷，避免循环。本地构建占位符下自动 no-op。
 
@@ -188,6 +200,19 @@ AMH: down            # gateway 不可用（正文说明）
 | 6 | 渲染 / 物理改动先做基线 A/B，一次只动一个变量 | — |
 | 7 | 验证 wasm 产物真的被使用（字节数 / 哈希 / `dev:check` 无 `STALE`） | 只看「注入成功」 |
 
+### 4.5 Windows / PowerShell 作业陷阱（原项目级 Windows 环境陷阱 skill，2026-12-10 并入）
+
+本机作业底线，开工前过一遍；原 skill 的细则文件已删除，事实回源码、构建脚本与命令输出。
+
+1. **长输出先落盘、再断言规模、最后判读**：命令输出可能被静默截断成尾部；大输出先写到 `.tmp/*.log` 或交给 Node 脚本，核对总数 / 行数后再读内容。
+2. **判「某物是否还在」走全工作区索引（含未跟踪）**：`git grep` / `git ls-files` 只覆盖已跟踪文件，0 命中不等于已删除；`dist/`、`pkg/`、`web/app.js`、`web/worker.js`、`test/maps/`、`.tmp/` 等生成物与本地物照常存在。
+3. **路径匹配锚定目录、长后缀优先**：按 basename 的正则短后缀会抢匹配（`js` 先吃掉 `json`）；写完整相对路径，或按 `d\.ts|json|mts|mjs|cjs|ts|js|rs|md|cmd` 的长后缀优先匹配。
+4. **跨 shell 统一跑 `npm run verify:*` / Node 脚本**：PowerShell 5.1 没有 `&&`，用 `;` 串联会掩盖红灯；手写串联时逐条检查 `$LASTEXITCODE`。写文本用编辑工具或 Node `utf8`（pwsh 的 `>` / `Set-Content` 易写 UTF-16 / BOM）；改 `.cmd` / `.bat` / `.ps1` 保持 CRLF + 纯 ASCII 并实跑一次。
+5. **Windows 默认 `gnu` 工具链缺 `dlltool.exe`，离线 wasm 工具链走本地缓存**：`websurf-wasm-core` 宿主机单测用 `cargo +stable-x86_64-pc-windows-msvc`（`npm run verify:rust` 自动切）；离线 `wasm-pack` / Binaryen `wasm-opt` 放 `.wasm-pack-cache/`（`wasm-bindgen-*`、`binaryen-version_133/`）或加进 `PATH`，`verify.mjs` 会自动前置。
+6. **提交只动自己的文件**：`git status --short -uall` 后只 `git add -- <自己改的文件>`，别人在途改动原样保留；索引 LF / 工作树 CRLF，不要顺手统一行尾。
+7. **回退自己的改动走编辑工具或备份**：逐处反向修改或从 `.tmp` 备份恢复，不用 `git checkout --` 抹掉整个工作区（会连别人的未提交成果一起清掉）。
+8. **门禁红灯先修真实问题**：钩子失败按提示修代码 / 文件，确知无害时才用 `PRECHECK_BYPASS=1` 并在提交信息写明原因；不用 `--no-verify` 绕过 D-124 的 pre-commit。
+
 ## 5. 未结工作与待拍板
 
 这两个文件**只在本机**（`.gitignore` 里），不入库——它们记录的是本项目的未结状态，属于「记忆」，不属于工作流骨架。
@@ -199,17 +224,17 @@ AMH: down            # gateway 不可用（正文说明）
 
 ## 6. 技能书
 
-- [skills/websurf-env-traps/SKILL.md](skills/websurf-env-traps/SKILL.md)：本仓 Windows + PowerShell 作业陷阱与取证守则（**开工前读**；细则在 [REFERENCE.md](skills/websurf-env-traps/REFERENCE.md)）。
+- Windows / PowerShell 作业底线已并入本文 §4.5（原项目级环境陷阱 skill 于 2026-12-10 删除，不再单独维护）。
 - [skills/websurf-handoff/SKILL.md](skills/websurf-handoff/SKILL.md)：多卡并发委派与高阶↔中阶跨模型接力规范（**批量任务按需读**，日常单卡小修跳过）。
 
 ## 7. 提交
 
 提交前 checklist（按序执行）：
 
-0. 首次克隆执行 `npm run hooks:install`（D-124：`core.hooksPath=.githooks`）；它拦截 4 类机械问题——直接在 `main` 分支提交、staged 生成物/本地目录（`pkg/`、`dist/`、`web/*.wasm`、`web/app.js`、`web/worker.js`、`.wasm-pack-cache/`、`.tmp/`、`.dsh/`、`.amh/`）、文本源码/JSON/MD 的 UTF-8 BOM（`EF BB BF`），以及工作树 `.cmd/.bat/.ps1` 的 LF 行尾/非 ASCII。确知无害时用 `PRECHECK_BYPASS=1` 并在提交信息里写明原因。
+0. 首次克隆先在仓库根 `npm ci`（npm workspaces 一次装齐；不要进各 apps 再装），再执行 `npm run hooks:install`（D-124：`core.hooksPath=.githooks`）；它拦截 4 类机械问题——直接在 `main` 分支提交、staged 生成物/本地目录（`pkg/`、`dist/`、`web/*.wasm`、`web/app.js`、`web/worker.js`、`.wasm-pack-cache/`、`.tmp/`、`.dsh/`、`.amh/`）、文本源码/JSON/MD 的 UTF-8 BOM（`EF BB BF`），以及工作树 `.cmd/.bat/.ps1` 的 LF 行尾/非 ASCII。确知无害时用 `PRECHECK_BYPASS=1` 并在提交信息里写明原因。
 1. 确认当前分支是 `dev`（`git branch --show-current`）；**不要在 `main` 上提交**——它是发布/对照线（§0 红线）。
 2. `git status --short -uall`：只 `git add -- <files>` 自己改的文件；严禁 `git add .`/`-A`，别人的在途改动原样保留。
-3. 跑对应档位的 `npm run verify:fast|rust|ts|full` 验绿后再提交，红灯即终止；PowerShell 5.1 不支持 `&&` 时勿用 `;` 掩盖错误。
+3. 跑对应档位的 `npm run verify:arch|gates|fast|rust|ts|full` 验绿后再提交，红灯即终止；PowerShell 5.1 不支持 `&&` 时勿用 `;` 掩盖错误。
 4. 提交信息说清：**改了什么、为什么、怎么验证**；纯格式 / 注释改动写「无行为变化」。
 5. 行尾：仓库 `core.autocrlf=true`，索引是 LF、工作树是 CRLF；**不要顺手统一**。
 6. 多 agent 并行改代码与跨档次接力（细则见 [skills/websurf-handoff/SKILL.md](skills/websurf-handoff/SKILL.md)）：
