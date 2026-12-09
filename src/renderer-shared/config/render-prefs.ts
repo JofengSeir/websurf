@@ -54,7 +54,7 @@ export function renderPrefsKey(): string {
 }
 
 /** 结构版本：字段增删时递增；版本不符按「丢弃存档、用默认档」处理（与面板偏好同口径）。 */
-export const RENDER_PREFS_VERSION = 4;
+export const RENDER_PREFS_VERSION = 5;
 
 /** 只读兼容的旧键（迁移来源，不删）：[0] = game 面板旧档（game 作用域迁移用）。 */
 export const LEGACY_PREFS_KEYS = ['vbsp:panelPrefs', 'vbsp:uiPrefs'] as const;
@@ -103,10 +103,10 @@ export interface RenderPresentPrefs {
 }
 
 export const RENDER_PRESENT_DEFAULTS: RenderPresentPrefs = {
-  desync: true,
+  desync: false,
   antialias: false,
-  sync: 'finish',
-  mode: 'auto',
+  sync: 'none',
+  mode: 'direct',
 };
 
 /** debug 端「排查开关」档。 */
@@ -123,6 +123,9 @@ export interface RenderDebugPrefs {
   lightmapOnly: boolean;
   texLinear: boolean;
   fullbrightNames: string;
+  pacerMode: 'off' | 'latent';
+  overshootAlign: boolean;
+  cameraLead: number;
 }
 
 export const RENDER_DEBUG_DEFAULTS: RenderDebugPrefs = {
@@ -137,6 +140,9 @@ export const RENDER_DEBUG_DEFAULTS: RenderDebugPrefs = {
   lightmapOnly: false,
   texLinear: false,
   fullbrightNames: '',
+  pacerMode: 'off',
+  overshootAlign: true,
+  cameraLead: 0,
 };
 
 /** 全部合法光照阶段（与 `lightmap-shader.ts` 的 `LightmapStage` 同集合；用于归一到合法值）。 */
@@ -204,6 +210,9 @@ const syncPref = (v: unknown, fallback: FrameSyncPref): FrameSyncPref =>
 const presentModePref = (v: unknown, fallback: PresentModePref): PresentModePref =>
   v === 'auto' || v === 'blit' || v === 'direct' || v === 'rt' || v === 'rt4' ? v : fallback;
 
+const pacerModePref = (v: unknown, fallback: 'off' | 'latent'): 'off' | 'latent' =>
+  v === 'off' || v === 'latent' ? v : fallback;
+
 /** 把任意来源（localStorage 存档 / 旧键）归一到合法结构：缺项与类型不符一律回落默认值。 */
 function normalize(raw: unknown): RenderPrefs {
   const d = defaultRenderPrefs();
@@ -253,6 +262,9 @@ function normalize(raw: unknown): RenderPrefs {
       lightmapOnly: bool(db.lightmapOnly, d.debug.lightmapOnly),
       texLinear: bool(db.texLinear, d.debug.texLinear),
       fullbrightNames: typeof db.fullbrightNames === 'string' ? db.fullbrightNames : d.debug.fullbrightNames,
+      pacerMode: pacerModePref(db.pacerMode, d.debug.pacerMode),
+      overshootAlign: bool(db.overshootAlign, d.debug.overshootAlign),
+      cameraLead: Math.max(0, Math.min(1, num(db.cameraLead, d.debug.cameraLead))),
     },
   };
 }
@@ -482,7 +494,7 @@ export function renderPrefsFingerprint(p: RenderPrefs): string {
     p.present.desync, p.present.antialias, p.present.sync, p.present.mode,
     p.debug.lightmapStage, p.debug.outputGamma22, p.debug.vertexLightingOff, p.debug.bumpOff,
     p.debug.worldTransitionOff, p.debug.envMapAll, p.debug.albedoOnly, p.debug.lightmapOnly,
-    p.debug.texLinear, p.debug.fullbrightNames,
+    p.debug.texLinear, p.debug.fullbrightNames, p.debug.pacerMode, p.debug.overshootAlign, p.debug.cameraLead,
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < key.length; i++) {
@@ -534,6 +546,9 @@ export function applyRenderPrefs(p: RenderPrefs): void {
   applyLightingPresentation(p.lighting);
   setLightingMode(p.lighting.mode);
   applyRenderExtras(p.extras);
+  const g = globalThis as Record<string, unknown>;
+  g.__vbspOvershootAlign = p.debug.overshootAlign;
+  g.__vbspCameraLead = p.debug.cameraLead;
 }
 
 /** 施加 `extras`：有 setter 的走 setter（`lightFloor` / `fogMaxDensity`），只有 global 覆盖口的（`propCubeGain` / `bumpStrength` / `bumpDetail`）写 globalThis——它们本来就在「加载前注入」这一层，面板改完提示「需重新加载地图」即可生效；`nearPlaneScale` 无全局口，由相机侧每帧读档。 */
@@ -669,6 +684,8 @@ export function applyRenderDebugSwitches(d: RenderDebugPrefs): void {
   const names = d.fullbrightNames.split(',').map((s) => s.trim()).filter(Boolean);
   if (names.length) g.__vbspFullbrightNames = names;
   else delete g.__vbspFullbrightNames;
+  g.__vbspOvershootAlign = d.overshootAlign;
+  g.__vbspCameraLead = d.cameraLead;
 }
 
 export function applyLightingPresentation(patch: Partial<RenderLightingPrefs>): void {

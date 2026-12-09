@@ -37,15 +37,6 @@ export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer
   const presentPrefs = readRenderPrefs().present;
   let wantDesync = presentPrefs.desync;
   let wantAA = presentPrefs.antialias;
-  if (typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
-    const params = new URLSearchParams(location.search);
-    const q = params.get('desync');
-    if (q === '0' || q === 'false') wantDesync = false;
-    else if (q === '1' || q === 'true') wantDesync = true;
-    const qa = params.get('aa');
-    if (qa === '0' || qa === 'false') wantAA = false;
-    else if (qa === '1' || qa === 'true') wantAA = true;
-  }
   const g = globalThis as { __vbspDesync?: unknown; __vbspAA?: unknown };
   if (typeof g.__vbspDesync === 'boolean') wantDesync = g.__vbspDesync;
   if (typeof g.__vbspAA === 'boolean') wantAA = g.__vbspAA;

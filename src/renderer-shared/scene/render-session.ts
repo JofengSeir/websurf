@@ -1299,8 +1299,8 @@ export class RenderSession {
     const syncMode = this.inPrewarm ? 'none' : this.resolveSyncMode();
     const gpuFenceActive =
       !this.inPrewarm &&
-      !lowRefresh &&
-      syncMode !== 'finish' &&
+      syncMode === 'none' &&
+      (globalThis as { __vbspGpuFenceOn?: boolean }).__vbspGpuFenceOn === true &&
       (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
     const gl = gpuFenceActive ? (this.renderer.getContext() as WebGL2RenderingContext | null) : null;
     if (gpuFenceActive && gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function') {
@@ -1477,6 +1477,27 @@ export class RenderSession {
       skyFog: this.skyFog,
     });
     const passTiming = predOn ? lastSkyPassTiming() : null;
+    const bloom = this.ensureBloomFx();
+    if (bloom) {
+      // 主画面已画完；先把加色光效叠加到当前渲染目标（blit 路径在 blitFramebuffer 前合成，保证单次原子呈递）。
+      // 粒子/激光由各端在装配之后挂进 scene（晚于载图），仅在场景结构变更时重扫。
+      if (this.glowDirty || this.scene.children.length !== this.glowSceneChildCount) {
+        this.glowDirty = false;
+        this.glowSceneChildCount = this.scene.children.length;
+        this.glowMeshes.length = 0;
+        const marked = markGlowMeshes(this.scene, this.glowMeshes);
+        if (marked !== this.glowMarked) {
+          this.glowMarked = marked;
+          (globalThis as { __vbspGlowMarked?: number }).__vbspGlowMarked = marked;
+          console.info(`[${this.app}][bloom] 加色光效 mesh：${marked} 个`);
+        }
+      }
+      if (predOn) {
+        this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
+      }
+      bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
+      bloom.overlay(presentRt);
+    }
     if (presentMode === 'blit' && presentRt) {
       this.renderer.setRenderTarget(null);
       this.renderer.setScissorTest(false);
@@ -1510,27 +1531,6 @@ export class RenderSession {
           gl.flush();
         }
       }
-    }
-    const bloom = this.ensureBloomFx();
-    if (bloom) {
-      // 主画面已直画完；这里只把加色光效单独渲到黑底缓冲，模糊后加法叠加回去。
-      // 粒子/激光由各端在装配之后挂进 scene（晚于载图），仅在场景结构变更时重扫。
-      if (this.glowDirty || this.scene.children.length !== this.glowSceneChildCount) {
-        this.glowDirty = false;
-        this.glowSceneChildCount = this.scene.children.length;
-        this.glowMeshes.length = 0;
-        const marked = markGlowMeshes(this.scene, this.glowMeshes);
-        if (marked !== this.glowMarked) {
-          this.glowMarked = marked;
-          (globalThis as { __vbspGlowMarked?: number }).__vbspGlowMarked = marked;
-          console.info(`[${this.app}][bloom] 加色光效 mesh：${marked} 个`);
-        }
-      }
-      if (predOn) {
-        this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
-      }
-      bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
-      bloom.overlay(presentMode === 'blit' ? null : presentRt);
     }
     if ((presentMode === 'rt' || presentMode === 'rt4') && presentRt && this.presentScene && this.presentCam && this.presentMat) {
       const prevAutoClear = this.renderer.autoClear;
@@ -1861,11 +1861,7 @@ export class RenderSession {
 
   private resolveSyncMode(): 'finish' | 'flush' | 'none' {
     const ovSync = (globalThis as { __vbspLowRefreshSync?: unknown }).__vbspLowRefreshSync;
-    let mode = typeof ovSync === 'string' ? ovSync : '';
-    if (!mode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
-      mode = new URLSearchParams(location.search).get('sync') ?? '';
-    }
-    if (!mode) mode = readRenderPrefs().present.sync;
+    const mode = typeof ovSync === 'string' && ovSync ? ovSync : readRenderPrefs().present.sync;
     if (mode === 'off' || mode === '0') return 'none';
     if (mode === 'finish' || mode === 'flush' || mode === 'none') return mode;
     return readRenderPrefs().present.sync;
@@ -1873,11 +1869,7 @@ export class RenderSession {
 
   private resolvePresentMode(): 'direct' | 'blit' | 'rt' | 'rt4' {
     const ov = (globalThis as { __vbspPresentMode?: unknown }).__vbspPresentMode;
-    let mode = typeof ov === 'string' ? ov : '';
-    if (!mode && typeof location !== 'undefined' && typeof URLSearchParams !== 'undefined') {
-      mode = new URLSearchParams(location.search).get('present') ?? '';
-    }
-    if (!mode) mode = readRenderPrefs().present.mode;
+    const mode = typeof ov === 'string' && ov ? ov : readRenderPrefs().present.mode;
     if (mode === 'direct' || mode === 'blit' || mode === 'rt' || mode === 'rt4') return mode;
     const attrs = this.getContextAttributes();
     return attrs.desynchronized && !attrs.antialias ? 'blit' : 'direct';

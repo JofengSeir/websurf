@@ -131,9 +131,9 @@ const CHECKS = [
   },
   {
     file: GAME,
-    marker: 'private stepVisual(now: number): void',
+    marker: 'private stepVisual(now: number, overshootSec = 0): void',
     label: 'game stepVisual 在计算步消费视觉增量',
-    require: ['this.viewYaw -= dx * M_YAW', 'this.viewPitch =', 'this.updateCamera(now)'],
+    require: ['this.viewYaw -= dx * M_YAW', 'this.viewPitch =', 'this.updateCamera(now, overshootSec)'],
     forbid: ['this.pendingDx', 'this.pendingDy'],
   },
   {
@@ -152,9 +152,9 @@ const CHECKS = [
   },
   {
     file: DEBUG,
-    marker: 'private stepVisual(now: number): void',
+    marker: 'private stepVisual(now: number, overshootSec = 0): void',
     label: 'debug stepVisual 在计算步消费视觉增量',
-    require: ['this.viewYaw -= dx * M_YAW', 'this.viewPitch =', 'this.updateCamera(now)'],
+    require: ['this.viewYaw -= dx * M_YAW', 'this.viewPitch =', 'this.updateCamera(now, overshootSec)'],
     forbid: ['this.pendingDx', 'this.pendingDy'],
   },
   {

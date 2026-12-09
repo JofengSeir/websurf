@@ -3736,10 +3736,10 @@ test('frame-pacer: 320Hz 旁路、60Hz worker latent 安全延时与峰值回退
     assert.equal(info60.mode, 'latent');
     loWorker.dispatch({ canRun: () => true, submitMain: () => true });
     const snap1 = loWorker.snapshot();
-    assert.ok(snap1.lastLatentDelayMs >= 2 && snap1.lastLatentDelayMs <= 6);
+    assert.ok(snap1.lastLatentDelayMs >= 2 && snap1.lastLatentDelayMs <= 10);
     loWorker.cancelPending();
 
-    loWorker.recordFrameCost(10);
+    loWorker.recordFrameCost(12);
     let immediateCalls = 0;
     loWorker.dispatch({ canRun: () => true, submitMain: () => { immediateCalls++; return true; } });
     assert.equal(loWorker.snapshot().lastLatentDelayMs, 0);
@@ -3754,6 +3754,11 @@ test('frame-pacer: 320Hz 旁路、60Hz worker latent 安全延时与峰值回退
   for (let i = 0; i < 12; i++) loMain.beginRaf(i * 16.67, i * 16.67);
   assert.equal(loMain.isLowRefresh, true);
   assert.equal(loMain.snapshot().lowLatencyMode, 'off');
+  // 4) 离群尖峰（如载图后 166ms 卡顿）不得污染 rafEmaMs
+  loMain.beginRaf(12 * 16.67 + 166.88, 12 * 16.67 + 166.88);
+  loMain.beginRaf(13 * 16.67 + 166.88, 13 * 16.67 + 166.88);
+  assert.ok(loMain.snapshot().rafDt.max > 160);
+  assert.ok(Math.abs(loMain.snapshot().rafDt.p50 - 16.67) < 0.05);
   assert.ok(Math.abs(loMain.snapshot().rafDt.p50 - 16.67) < 0.05);
 });
 
@@ -3985,12 +3990,12 @@ function applyPrefPatch(prefs, patch) {
 
 test('render-prefs: 默认档版本/结构与常量一致，且每次返回独立对象', () => {
   const d = defaultRenderPrefs();
-  assert.equal(RENDER_PREFS_VERSION, 4);
+  assert.equal(RENDER_PREFS_VERSION, 5);
   assert.equal(LEGACY_RENDER_PREFS_KEY, 'vbsp:renderPrefs');
   assert.equal(RENDER_PREFS_KEY_PREFIX, 'vbsp:renderPrefs:');
   assert.deepEqual([...LEGACY_PREFS_KEYS], ['vbsp:panelPrefs', 'vbsp:uiPrefs']);
   assert.deepEqual(d, {
-    version: 4,
+    version: 5,
     lighting: { exposure: 2, lightGamma: 1, ambientScale: 1, mode: 'baked' },
     textureQuality: 'original',
     culling: { distance: 0, pvs: true },
@@ -4005,10 +4010,10 @@ test('render-prefs: 默认档版本/结构与常量一致，且每次返回独�
       nearPlaneScale: 1,
     },
     present: {
-      desync: true,
+      desync: false,
       antialias: false,
-      sync: 'finish',
-      mode: 'auto',
+      sync: 'none',
+      mode: 'direct',
     },
     debug: {
       lightmapStage: 'auto',
@@ -4022,6 +4027,9 @@ test('render-prefs: 默认档版本/结构与常量一致，且每次返回独�
       lightmapOnly: false,
       texLinear: false,
       fullbrightNames: '',
+      pacerMode: 'off',
+      overshootAlign: true,
+      cameraLead: 0,
     },
   });
   assert.deepEqual(d.extras, RENDER_EXTRAS_DEFAULTS);
@@ -4056,10 +4064,10 @@ test('render-prefs: readPrefsPath/prefsPathPatch 各段往返一致', () => {
     ['extras.fogMaxDensity', 0.5],
     ['extras.fogScale', 2],
     ['extras.nearPlaneScale', 1.5],
-    ['present.desync', false],
+    ['present.desync', true],
     ['present.antialias', true],
     ['present.sync', 'flush'],
-    ['present.mode', 'direct'],
+    ['present.mode', 'blit'],
     ['debug.lightmapStage', 'native'],
     ['debug.outputGamma22', false],
     ['debug.transChunking', false],
@@ -4093,7 +4101,7 @@ test('render-prefs: readRenderPrefs 在 Node 下走默认档并暴露指纹/来�
   const savedSource = globalThis.__vbspRenderPrefsSource;
   try {
     const p = readRenderPrefs();
-    assert.equal(p.version, 4);
+    assert.equal(p.version, 5);
     assert.deepEqual(p, defaultRenderPrefs(), '无 localStorage/location 时读默认档');
     assert.equal(globalThis.__vbspRenderPrefsFp, renderPrefsFingerprint(p), '读取后把指纹写到诊断键');
     assert.equal(globalThis.__vbspRenderPrefsSource, 'storage');
@@ -4127,10 +4135,10 @@ test('render-prefs: 指纹确定性且对 29 个生效字段逐一敏感', () =>
     ['extras.fogMaxDensity', 0.5],
     ['extras.fogScale', 2],
     ['extras.nearPlaneScale', 1.5],
-    ['present.desync', false],
+    ['present.desync', true],
     ['present.antialias', true],
     ['present.sync', 'flush'],
-    ['present.mode', 'direct'],
+    ['present.mode', 'blit'],
     ['debug.lightmapStage', 'native'],
     ['debug.outputGamma22', false],
     ['debug.vertexLightingOff', true],
@@ -4160,7 +4168,7 @@ test('render-prefs: describeRenderPrefs 生效行格式与 debug 摘要', () => 
     '[render-prefs] 生效：exposure=2 lightGamma=1 ambientScale=1 mode=baked quality=original'
       + ' fov=73.74 cull=0（0=自动） pvs=on fp=' + fp
       + ' lightFloor=0 cubeGain=2.44 bump=0.35/0.6 fogMax=0 fogScale=1 nearScale=1'
-      + ' present=desync/noaa/finish/auto'
+      + ' present=sync/noaa/none/direct'
       + ' source=storage dbg=- scope=shared',
   );
   const tweaked = applyPrefPatch(d, {
@@ -4243,7 +4251,7 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
       present: { desync: 'no', antialias: true, sync: 'bogus', mode: 'direct' },
       debug: { lightmapStage: 'bogus', outputGamma22: false, texLinear: true, fullbrightNames: 42 },
     });
-    assert.equal(first.version, 4);
+    assert.equal(first.version, 5);
     assert.equal(first.lighting.exposure, 2, 'NaN 回落默认');
     assert.equal(first.lighting.lightGamma, 1, 'Infinity 回落默认');
     assert.equal(first.lighting.ambientScale, -8, '负值本身合法（normalize 只清洗类型/非有限值）');
@@ -4256,9 +4264,9 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
     assert.equal(first.extras.propCubeGain, 3.5);
     assert.equal(first.extras.fogScale, 1, '非正雾倍率回落默认');
     assert.equal(first.extras.nearPlaneScale, 1, '非正近裁面缩放回落默认');
-    assert.equal(first.present.desync, true, '非布尔 desync 回落默认');
+    assert.equal(first.present.desync, false, '非布尔 desync 回落默认');
     assert.equal(first.present.antialias, true);
-    assert.equal(first.present.sync, 'finish', '非法 sync 回落默认');
+    assert.equal(first.present.sync, 'none', '非法 sync 回落默认');
     assert.equal(first.present.mode, 'direct');
     assert.equal(first.debug.lightmapStage, 'auto', '非法光照阶段回落 auto');
     assert.equal(first.debug.outputGamma22, false);
@@ -6046,8 +6054,8 @@ test('prop: FramePacer 高刷旁路、分位数单调与 latent 峰值安全边�
       lo.recordFrameCost(1 + rng() * 11);
       lo.dispatch({ canRun: () => true, submitMain: () => true });
       const snap = lo.snapshot();
-      assert.ok(snap.lastLatentDelayMs >= 0 && snap.lastLatentDelayMs <= 6);
-      if (snap.peakFrameMs >= 9.6) assert.equal(snap.lastLatentDelayMs, 0);
+      assert.ok(snap.lastLatentDelayMs >= 0 && snap.lastLatentDelayMs <= 10);
+      if (snap.peakFrameMs >= 14.5) assert.equal(snap.lastLatentDelayMs, 0);
       assert.ok(snap.rafDt.p50 <= snap.rafDt.p95 && snap.rafDt.p95 <= snap.rafDt.p99 && snap.rafDt.p99 <= snap.rafDt.max);
       lo.cancelPending();
     }
@@ -7111,7 +7119,7 @@ test('prop: computeCameraPhaseAlpha 低刷半步前导跨物理步边界 C1 连�
     const remSec = rng() * stepSec * 0.999;
     const hi = computeCameraPhaseAlpha(remSec, stepSec, false);
     const lo = computeCameraPhaseAlpha(remSec, stepSec, true);
-    assert.ok(Math.abs((lo - hi) - 0.5) < 1e-12);
+    assert.ok(Math.abs(lo - hi) < 1e-12);
     const stationary = 123.456;
     assert.equal(stationary + (stationary - stationary) * lo, stationary);
   }

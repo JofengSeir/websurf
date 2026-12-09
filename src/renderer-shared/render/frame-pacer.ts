@@ -1,6 +1,7 @@
 import type { RendererContextAttrs } from './create-renderer.js';
+import { readRenderPrefs } from '../config/render-prefs.js';
 
-export type LowLatencyMode = 'off' | 'latent' | 'subframe';
+export type LowLatencyMode = 'off' | 'latent';
 
 export interface FramePacerOptions {
   renderMode: 'worker' | 'main';
@@ -17,7 +18,6 @@ export interface FramePacerDispatchHooks {
   canRun(): boolean;
   preparePose?(nowMs: number): void;
   submitMain(): boolean;
-  submitSubframe?(): boolean;
 }
 
 export interface FramePacerSnapshot {
@@ -30,17 +30,14 @@ export interface FramePacerSnapshot {
   lastOvershootMs: number;
   peakFrameMs: number;
   lastLatentDelayMs: number;
-  subFramesSubmitted: number;
   gpuQueue: unknown;
 }
 
 const PACER_DT_RING_CAP = 240;
 const PACER_LOW_REFRESH_MS = 10.5;
 const PACER_LOW_REFRESH_MIN_SAMPLES = 8;
-const PACER_LATENT_MAX_DELAY_MS = 6;
-const PACER_LATENT_MARGIN_MS = 7.0;
-const PACER_SUBFRAME_MAX_PEAK_MS = 4.5;
-const PACER_SUBFRAME_MARGIN_MS = 7.0;
+const PACER_LATENT_MAX_DELAY_MS = 10;
+const PACER_LATENT_MARGIN_MS = 3.5;
 
 /** 三端共享的帧步调与低延迟呈递控制器（`game` / `debug` / `viewer` 共用）： */
 export class FramePacer {
@@ -55,7 +52,6 @@ export class FramePacer {
   private lastOvershootMs = 0;
   private peakFrameMs = 2.5;
   private lastLatentDelayMs = 0;
-  private subFramesSubmitted = 0;
   private activeMode: LowLatencyMode = 'off';
   private glAttrs: RendererContextAttrs | null = null;
   private readonly pendingTimers: Array<ReturnType<typeof setTimeout>> = [];
@@ -105,8 +101,12 @@ export class FramePacer {
         this.rafDtRing[this.rafDtWriteIdx] = dt;
         this.rafDtWriteIdx = (this.rafDtWriteIdx + 1) % PACER_DT_RING_CAP;
         if (this.rafDtCount < PACER_DT_RING_CAP) this.rafDtCount++;
-        this.rafEmaMs = this.rafEmaSamples === 0 ? dt : this.rafEmaMs * 0.9 + dt * 0.1;
-        this.rafEmaSamples++;
+        // 拒绝长卡顿离群值（如载图/切页后的 160ms+ 尖峰）污染帧周期 EMA。
+        const isOutlier = this.rafEmaSamples >= 4 && dt > this.rafEmaMs * 1.8;
+        if (!isOutlier) {
+          this.rafEmaMs = this.rafEmaSamples === 0 ? dt : this.rafEmaMs * 0.9 + dt * 0.1;
+          this.rafEmaSamples++;
+        }
       }
     }
     this.lastRafNow = rafNowMs;
@@ -135,8 +135,8 @@ export class FramePacer {
       const delayMs = Math.floor(
         Math.max(0, Math.min(PACER_LATENT_MAX_DELAY_MS, this.rafEmaMs - this.peakFrameMs - PACER_LATENT_MARGIN_MS)),
       );
-      this.lastLatentDelayMs = delayMs;
       if (delayMs >= 2 && hooks.canRun()) {
+        this.lastLatentDelayMs = delayMs;
         this.pendingTimers.push(
           setTimeout(() => {
             if (!hooks.canRun()) return;
@@ -146,30 +146,13 @@ export class FramePacer {
         );
         return;
       }
+      this.lastLatentDelayMs = 0;
       hooks.submitMain();
       return;
     }
 
     this.lastLatentDelayMs = 0;
     hooks.submitMain();
-
-    if (
-      this.activeMode === 'subframe' &&
-      hooks.submitSubframe &&
-      hooks.canRun() &&
-      this.peakFrameMs < PACER_SUBFRAME_MAX_PEAK_MS
-    ) {
-      const offset = Math.round(this.rafEmaMs * 0.45);
-      if (offset >= 4 && offset <= this.rafEmaMs - PACER_SUBFRAME_MARGIN_MS) {
-        this.pendingTimers.push(
-          setTimeout(() => {
-            if (!hooks.canRun() || this.peakFrameMs >= 5.5) return;
-            hooks.preparePose?.(performance.now());
-            if (hooks.submitSubframe!()) this.subFramesSubmitted++;
-          }, offset),
-        );
-      }
-    }
   }
 
   snapshot(extra?: Record<string, unknown>): FramePacerSnapshot & Record<string, unknown> {
@@ -192,17 +175,14 @@ export class FramePacer {
       lastOvershootMs: +this.lastOvershootMs.toFixed(2),
       peakFrameMs: +this.peakFrameMs.toFixed(2),
       lastLatentDelayMs: this.lastLatentDelayMs,
-      subFramesSubmitted: this.subFramesSubmitted,
       gpuQueue: (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue ?? null,
       ...extra,
     };
   }
 
-  private resolveMode(isLowRefresh: boolean): LowLatencyMode {
-    if (!isLowRefresh) return 'off';
-    const ov = (globalThis as { __vbspLowLatencyMode?: unknown }).__vbspLowLatencyMode;
-    if (ov === 'off') return 'off';
-    if (ov === 'subframe') return 'subframe';
+  private resolveMode(_isLowRefresh: boolean): LowLatencyMode {
+    const ovGlobal = (globalThis as { __vbspLowLatencyMode?: unknown }).__vbspLowLatencyMode;
+    const ov = typeof ovGlobal === 'string' ? ovGlobal : readRenderPrefs().debug.pacerMode;
     if (ov === 'latent') return this.supportsLatent ? 'latent' : 'off';
     return 'off';
   }

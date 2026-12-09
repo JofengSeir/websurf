@@ -23,7 +23,6 @@ import {
   RENDER_FLAG_LOW_REFRESH,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
-  RENDER_FLAG_SUBFRAME,
   RENDER_SAB_BYTES,
   requestRenderFrame,
   resetRenderFrameSync,
@@ -142,7 +141,7 @@ export class RendererMain extends RendererMainBase {
   ) {
     super();
     this.renderMode = renderMode;
-    this.pacer = new FramePacer({ renderMode, supportsLatent: renderMode === 'worker' });
+    this.pacer = new FramePacer({ renderMode, supportsLatent: true });
 
     // 主线程物理/呈现同意循环：序列与 debug 共用一份（`src/ts-shared/app/player-presentation.ts`）。
     this.presentation = createPlayerPresentation({
@@ -236,7 +235,7 @@ export class RendererMain extends RendererMainBase {
   }
 
   /** 视觉/呈现线：每个计算步（默认 1000Hz）独立推进，和 64tick 物理完全解耦。 */
-  private stepVisual(now: number): void {
+  private stepVisual(now: number, overshootSec = 0): void {
     if (!this.camera) return;
     const dx = this.viewDx;
     const dy = this.viewDy;
@@ -250,7 +249,7 @@ export class RendererMain extends RendererMainBase {
         Math.min(VIEW_PITCH_CLAMP, this.viewPitch - dy * M_YAW),
       );
     }
-    this.updateCamera(now);
+    this.updateCamera(now, overshootSec);
   }
 
   /** 固定步长模拟步（`sim-clock` 的 step 回调）：物理未就绪时让路，避免空转推进时基；页面隐藏时不推进（时钟不依赖 rAF，后台泵帧只会空烧 CPU，欠账由时钟截顶丢弃）。 */
@@ -832,9 +831,11 @@ export class RendererMain extends RendererMainBase {
     const stepSec = 1 / this.physicsTickHz();
     const pacing = this.pacer.beginRaf(now, frameNow, stepSec);
 
+    const alignOvershoot =
+      (globalThis as { __vbspOvershootAlign?: boolean }).__vbspOvershootAlign !== false ? pacing.overshootSec : 0;
     if (this.simClock?.running) {
       this.simClock.pump(frameNow);
-      this.stepVisual(frameNow);
+      this.stepVisual(frameNow, alignOvershoot);
     } else {
       this.stepVisual(frameNow);
       if (this.presentation?.update(now)) this.updateCamera(performance.now());
@@ -855,10 +856,8 @@ export class RendererMain extends RendererMainBase {
           preparePose: (fNow) => {
             if (this.simClock?.running) this.simClock.pump(fNow);
             this.stepVisual(fNow);
-            this.updateCamera(fNow, 0);
           },
           submitMain: () => this.dispatchWorkerRender(flags, true),
-          submitSubframe: () => this.dispatchWorkerRender(flags | RENDER_FLAG_SUBFRAME, false),
         });
       }
       return;

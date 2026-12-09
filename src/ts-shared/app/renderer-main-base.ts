@@ -393,9 +393,10 @@ export abstract class RendererMainBase {
 }
 
 /** 计算相机位置插值/前导相位 `alpha`： */
-export function computeCameraPhaseAlpha(rawPhaseSec: number, stepSec: number, lowRefresh: boolean): number {
+export function computeCameraPhaseAlpha(rawPhaseSec: number, stepSec: number, _lowRefresh = false): number {
   if (!Number.isFinite(rawPhaseSec) || !(stepSec > 0)) return 1;
-  const ov = (globalThis as { __vbspLowRefreshLead?: unknown }).__vbspLowRefreshLead;
-  const lead = typeof ov === 'number' && Number.isFinite(ov) ? Math.max(0, Math.min(1, ov)) : lowRefresh ? 0.5 : 0;
+  const g = globalThis as { __vbspCameraLead?: unknown; __vbspLowRefreshLead?: unknown };
+  const ov = typeof g.__vbspCameraLead === 'number' ? g.__vbspCameraLead : g.__vbspLowRefreshLead;
+  const lead = typeof ov === 'number' && Number.isFinite(ov) ? Math.max(0, Math.min(1, ov)) : 0;
   return Math.max(0, Math.min(1 + lead, rawPhaseSec / stepSec + lead));
 }

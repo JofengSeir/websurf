@@ -187,7 +187,7 @@ export class RendererMain extends RendererMainBase {
   private noclipActive = false;
   // 视觉线（计算步频率）与物理线（physics.tickRate）分离
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
-  private readonly pacer = new FramePacer({ renderMode: 'main', supportsLatent: false });
+  private readonly pacer = new FramePacer({ renderMode: 'main', supportsLatent: true });
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
   /** `currPhysState` 对应的墙钟毫秒（插值分母/停摆判断使用）。 */
   /** 上一份物理状态是否处于 poseHold（释放后需强制重建相机样本）。 */
@@ -452,7 +452,7 @@ export class RendererMain extends RendererMainBase {
   }
 
   /** 视觉/呈现线：每个计算步（默认 1000Hz）独立推进，和 64tick 物理解耦。只消费 `feedInput` 入队的鼠标增量并摆相机；不写 PhysWorld、不推进实体 I/O。 */
-  private stepVisual(now: number): void {
+  private stepVisual(now: number, overshootSec = 0): void {
     if (!this.camera) return;
     const dx = this.viewDx;
     const dy = this.viewDy;
@@ -463,7 +463,7 @@ export class RendererMain extends RendererMainBase {
       this.viewYaw -= dx * M_YAW;
       this.viewPitch = Math.max(-pitchLimit, Math.min(pitchLimit, this.viewPitch - dy * M_YAW));
     }
-    this.updateCamera(now);
+    this.updateCamera(now, overshootSec);
   }
 
   /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs - overshootSec`）。 */
@@ -914,8 +914,10 @@ export class RendererMain extends RendererMainBase {
 
     if (this.replayMode || this.stepGated) this.presentation?.update(now);
     else if (this.simClock?.running) this.simClock.pump(frameNow);
-    // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并消除定时器量化/相位锯齿。
-    this.stepVisual(frameNow);
+    // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并按 VSync 相位扣减唤醒抖动。
+    const alignOvershoot =
+      (globalThis as { __vbspOvershootAlign?: boolean }).__vbspOvershootAlign !== false ? pacing.overshootSec : 0;
+    this.stepVisual(frameNow, alignOvershoot);
 
     // ⓪-2 飞行轨迹录制：记相机位姿（不是脚底），所以放在相机摆放之后、渲染之前；
     // 复播中也照记（可以把一条轨迹的某一段再录成新轨迹）。
@@ -1009,7 +1011,6 @@ export class RendererMain extends RendererMainBase {
         preparePose: (fNow) => {
           if (this.simClock?.running) this.simClock.pump(fNow);
           this.stepVisual(fNow);
-          this.updateCamera(fNow, 0);
         },
         submitMain: () => {
           const tRender = performance.now();
@@ -1019,16 +1020,6 @@ export class RendererMain extends RendererMainBase {
             lowRefresh: pacing.isLowRefresh,
           });
           this.pacer.recordFrameCost(performance.now() - tRender);
-          return !this.session?.lastFrameSkipped;
-        },
-        submitSubframe: () => {
-          const tSub = performance.now();
-          this.session?.frame({
-            updateVisibility: false,
-            updateNearPlane: false,
-            lowRefresh: true,
-          });
-          this.pacer.recordFrameCost(performance.now() - tSub);
           return !this.session?.lastFrameSkipped;
         },
       });
@@ -1637,6 +1628,7 @@ export class RendererMain extends RendererMainBase {
     });
     this.predReady = true;
     this.noclipActive = false;
+    this.pacer.resetTiming();
     this.presentation?.resetTimebase();
     // 新世界：相机历史清空后由首帧重新贴齐。
     this.clearPendingInput();

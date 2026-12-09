@@ -44,6 +44,7 @@ export interface RenderPanelItem {
 }
 
 const ALL: readonly RenderPanelApp[] = ['debug', 'viewer', 'game'];
+const DG: readonly RenderPanelApp[] = ['debug', 'game'];
 const D: readonly RenderPanelApp[] = ['debug'];
 
 /** 排查开关组的统一说明。 */
@@ -274,41 +275,41 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     apply: 'live',
     apps: ALL,
   },
-  // 低延迟与呈递（三端全局默认：desync=1, aa=0, sync=finish, present=auto）
+  // 低延迟与呈递（三端全局默认：desync=0, aa=0, sync=none, present=direct；全部由面板统一控制）
   {
     id: 'presentDesync',
     label: '低延迟直出 (desync)',
-    title: '允许 WebGL 上下文绕过浏览器合成队列（desynchronized），显著降低高刷跟手延迟；?desync=0|1 可临时覆盖',
+    title: '默认关闭（标准 WebGL2 合成，60Hz/高刷均稳帧不撕裂）；开启后绕过浏览器合成队列，部分低刷/多屏环境可能掉帧',
     group: '低延迟与呈递',
     kind: 'toggle',
     pref: 'present.desync',
-    defaultOn: true,
+    defaultOn: false,
     apply: 'reload',
     apps: ALL,
-    note: '需刷新页面生效（?desync=0|1 可临时覆盖）',
+    note: '需刷新页面生效',
   },
   {
     id: 'presentAntialias',
     label: '硬件抗锯齿 (AA)',
-    title: 'WebGL 默认帧缓冲 MSAA（关闭可换取最低延迟与 blit 呈递）；?aa=0|1 可临时覆盖',
+    title: 'WebGL 默认帧缓冲 MSAA（默认关闭以保持最低帧耗）',
     group: '低延迟与呈递',
     kind: 'toggle',
     pref: 'present.antialias',
     defaultOn: false,
     apply: 'reload',
     apps: ALL,
-    note: '需刷新页面生效（?aa=0|1 可临时覆盖）',
+    note: '需刷新页面生效',
   },
   {
     id: 'presentSync',
     label: '帧尾同步 (sync)',
-    title: 'finish = 帧尾同步等待 GPU（最低鼠标延迟）；flush = 轻量提交；none = 走高刷异步 fence / 自动调度',
+    title: 'none = 不额外阻塞 GPU（默认·标准 WebGL2）；flush = 轻量提交；finish = 帧尾同步等待 GPU（可能降低高刷帧率）',
     group: '低延迟与呈递',
     kind: 'select',
     options: [
-      { value: 'finish', label: 'finish（最低延迟）' },
+      { value: 'none', label: 'none（默认·不阻塞）' },
       { value: 'flush', label: 'flush（轻量提交）' },
-      { value: 'none', label: '自动 / 关闭' },
+      { value: 'finish', label: 'finish（同步等待 GPU）' },
     ],
     pref: 'present.sync',
     apply: 'live',
@@ -317,19 +318,58 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
   {
     id: 'presentMode',
     label: '呈递路径 (present)',
-    title: 'auto = desync 且无 AA 时走 blit；blit = Bloom 前硬件拷贝防闪屏；direct = 直画（极速但偶发未画完闪屏）；rt/rt4 = 着色器离屏拷贝',
+    title: 'direct = 标准直接渲染（默认）；blit = 离屏硬件拷贝（适合开启 desync 防闪屏）；auto = desync 且无 AA 时自动走 blit；rt/rt4 = 着色器离屏拷贝',
     group: '低延迟与呈递',
     kind: 'select',
     options: [
-      { value: 'auto', label: 'auto（低延迟走 blit）' },
+      { value: 'direct', label: 'direct（默认·标准直画）' },
       { value: 'blit', label: 'blit（硬件拷贝防闪屏）' },
-      { value: 'direct', label: 'direct（直画·极速可能闪屏）' },
+      { value: 'auto', label: 'auto（desync 时自动 blit）' },
       { value: 'rt', label: 'rt（着色器离屏拷贝）' },
       { value: 'rt4', label: 'rt4（4×MSAA 离屏）' },
     ],
     pref: 'present.mode',
     apply: 'live',
     apps: ALL,
+  },
+  {
+    id: 'debugPacerMode',
+    label: '帧步调路线 (pacer)',
+    title: '统一按实时帧周期与帧耗调度（不按刷新率特判）：off = rAF 立即提交（默认）；latent = VSync 前晚采样压缩白等',
+    group: '低延迟与呈递',
+    kind: 'select',
+    options: [
+      { value: 'off', label: 'off（默认·立即提交）' },
+      { value: 'latent', label: 'latent（晚采样·压白等）' },
+    ],
+    pref: 'debug.pacerMode',
+    apply: 'live',
+    apps: DG,
+  },
+  {
+    id: 'debugOvershootAlign',
+    label: 'VSync 相位对齐',
+    title: '扣减 frameNow - rafNow 唤醒抖动，使相机位姿贴齐等间隔 VSync 时间戳',
+    group: '低延迟与呈递',
+    kind: 'toggle',
+    pref: 'debug.overshootAlign',
+    defaultOn: true,
+    apply: 'live',
+    apps: DG,
+  },
+  {
+    id: 'debugCameraLead',
+    label: '位置前导外推',
+    title: '0 = 统一纯插值（默认，无外推过冲）；>0 = 向前线性外推物理步（如 0.5 步）',
+    group: '低延迟与呈递',
+    kind: 'slider',
+    min: 0,
+    max: 0.5,
+    step: 0.05,
+    pref: 'debug.cameraLead',
+    apply: 'live',
+    apps: DG,
+    unit: '步',
   },
   // 排查开关（只有 debug；不落档）
   {
