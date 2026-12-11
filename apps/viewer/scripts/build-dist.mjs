@@ -8,7 +8,7 @@
  *   `wasm-embedded.js`（fetch 失败时的内嵌回退副本），并把预缓存清单注入
  *   `src/web/coi-serviceworker.js` 后写进 dist，供 Pages 部署。
  *
- * 公共产物（两种模式都写）：`.nojekyll`、`serve.mjs`（内联生成）、`play.cmd` / `play.sh`（内联生成：起静态服务 + 延时 1s 开浏览器），
+ * 公共产物（两种模式都写）：`.nojekyll`、`serve.mjs`（内联生成）、`play.cmd` / `play.sh`、`console-run.mjs`（内联生成：前台起服务 + Ctrl+C 后原地重启），
  * 以及存在时的 `assets/maps/surf_null_4.replay` 示例录像。
  * single 侧额外：`index.html` / `app.js` / `styles.css`；
  * multi 侧额外：`index.html` / `app.js` / `worker.js` / `styles.css` /
@@ -55,6 +55,7 @@ const KEEP_SINGLE = [
   'serve.mjs',
   'play.cmd',
   'play.sh',
+  'console-run.mjs',
   'index.html',
   'app.js',
   'styles.css',
@@ -71,7 +72,7 @@ const KEEP_MULTI = [
   'coi-serviceworker.js',
 ];
 
-const { serveMjs: SERVE_MJS, playCmd: PLAY_CMD, playSh: PLAY_SH } = distLaunchers({
+const { serveMjs: SERVE_MJS, playCmd: PLAY_CMD, playSh: PLAY_SH, consoleRun: CONSOLE_RUN } = distLaunchers({
   appName: 'WebSurf-viewer',
   port: 8101,
   // 只有 viewer 认 ?replay= 深链，故示例录像只在这里出现
@@ -91,6 +92,7 @@ async function rebuildDist() {
   // 这一步不能漏、也不能在这里再转一次（会把 \r\n 变成 \r\r\n）
   await writeFile(join(dist, 'play.cmd'), PLAY_CMD);
   await writeFile(join(dist, 'play.sh'), PLAY_SH);
+  await writeFile(join(dist, 'console-run.mjs'), CONSOLE_RUN);
 
   // ── 示例录像（深链演示用；本地夹具缺失时告警并跳过）──────────────
   await mkdir(join(dist, 'assets', 'maps'), { recursive: true });

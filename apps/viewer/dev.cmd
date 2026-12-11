@@ -101,27 +101,22 @@ echo ============================================================
 echo   WebSurf-viewer - Dev Server (web/)
 echo   Server:  http://localhost:%PORT%/
 echo   App:     http://localhost:%PORT%/web/index.html
+echo   Stop:    Ctrl+C in this window, then Enter at the menu to restart
+echo            (Q at the menu quits; stop.cmd also works from elsewhere)
 echo ============================================================
 
-REM The server runs in its OWN minimized window (title below, on the taskbar).
-REM Closing this build window does NOT kill it; stop it by closing that window,
-REM pressing Ctrl+C inside it, or running stop.cmd in this folder.
+REM console-run.mjs supervises the static server IN THIS WINDOW:
+REM   - it opens the browser only after the server answers 200
+REM   - Ctrl+C stops the server here, then offers "Enter restart / Q quit"
 REM serve.mjs is the Node static server: NO system Python needed. Windows
 REM Store python aliases pass toolchain probes but cannot actually run.
 REM argv[2] = "%~dp0." (this app root) => /web/index.html is served.
-start "WebSurf-viewer dev server :%PORT%" /min cmd /k node "%~dp0..\..\src\scripts\serve.mjs" %PORT% "%~dp0."
-
-REM Open the browser ONLY after the server answers 200. The old fixed 1s delay
-REM opened a blank "connection failed" page whenever the server failed to bind.
-call node "%~dp0..\..\src\scripts\wait-for-server.mjs" %PORT%
-if errorlevel 1 (
-  echo [ERROR] Server did not become ready on port %PORT%.
-  echo [HINT] Check the "WebSurf-viewer dev server :%PORT%" window for the bind error.
-  echo [HINT] Or use another port:  dev.cmd ^<port^>
-  pause
-  exit /b 1
-)
-start "" http://localhost:%PORT%/web/index.html
-echo [OK] Server is live at http://localhost:%PORT%/web/index.html
-echo      Stop it by closing the dev server window, or run stop.cmd here.
-exit /b 0
+:run_server
+node "%~dp0..\..\src\scripts\console-run.mjs" --title "WebSurf-viewer dev :%PORT%" --url http://localhost:%PORT%/web/index.html --wait 60000 -- node "%~dp0..\..\src\scripts\serve.mjs" %PORT% "%~dp0."
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" exit /b 0
+echo.
+echo [launcher] console-run exited with code %RC%
+echo Press Enter to restart, or close this window.
+pause >nul
+goto :run_server

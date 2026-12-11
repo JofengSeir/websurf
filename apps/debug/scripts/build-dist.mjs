@@ -8,7 +8,7 @@
  *                     `__VBSP_TEXTURES_MTZ_B64__` 三个全局键（WASM、Worker 源码、默认纹理包全内嵌）；
  *                     页面侧据此建 Blob URL 起 worker，并把 WASM 与纹理包交给 worker
  *   dist/LICENSE.cs-movement、dist/NOTICE.cs-movement — 许可证的产物级副本；dist/coi-serviceworker.js — 原样复制（未注入清单时走 typeof 回退，与 multi 同源）
- *   dist/serve.mjs、dist/play.cmd、dist/play.sh — 产物自带启动器（`distLaunchers` 内联生成：起静态服务 + 打开浏览器）
+ *   dist/serve.mjs、dist/play.cmd、dist/play.sh、dist/console-run.mjs — 产物自带启动器（`distLaunchers` 内联生成：起静态服务 + 打开浏览器）
  *
  * ── multi（--multi，HTTP 部署）───────────────────────────────────
  *   dist/index.html — 原样复制 web/index.html
@@ -218,10 +218,11 @@ async function buildMulti(wasmPath) {
  * （启动器里因此没有示例地址那几行）。端口取 8081，与 dev 端口 8080 同尾数。
  */
 function writeLaunchers() {
-  const { serveMjs, playCmd, playSh } = distLaunchers({ appName: 'WebSurf-debug', port: 8081 });
+  const { serveMjs, playCmd, playSh, consoleRun } = distLaunchers({ appName: 'WebSurf-debug', port: 8081 });
   writeFileSync(join(DIST, 'serve.mjs'), serveMjs);
   writeFileSync(join(DIST, 'play.cmd'), playCmd); // 已是 CRLF，不要再replace
   writeFileSync(join(DIST, 'play.sh'), playSh);
+  writeFileSync(join(DIST, 'console-run.mjs'), consoleRun);
 }
 
 async function main() {

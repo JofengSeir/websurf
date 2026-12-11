@@ -39,14 +39,16 @@ npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端
 
 | 入口 | 做什么 | 端口 |
 |---|---|---|
-| `apps/<app>/dev.cmd` | **全链条**：工具链自检 → 回收旧服务端口（`dev-port`）→ 依赖 → 同步共享 web 资产 → 强制重编译 WASM 与 TS → API 契约检查 → 起 dev 服务（独立最小化窗口）→ 等待 200 后再打开浏览器 | debug 8080 / game 8090 / viewer 8100 |
+| `apps/<app>/dev.cmd` | **全链条**：工具链自检 → 回收旧服务端口（`dev-port`）→ 依赖 → 同步共享 web 资产 → 强制重编译 WASM 与 TS → API 契约检查 → **本窗口前台**起 dev 服务 → 等待 200 后再打开浏览器；Ctrl+C 停服后可回车原地重启 | debug 8080 / game 8090 / viewer 8100 |
 | `apps/<app>/build.cmd` | **重编译并打包**：工具链自检 → 依赖 → WASM → 契约检查 → TS → `dist/`；参数 `single`（默认，可直接双击）或 `multi`（需 HTTP 服务） | — |
-| `apps/<app>/start.cmd` | **只启动**，不做任何构建：服务已打包的 `dist/`（缺 `dist/` 会提示先跑 `build.cmd`）；优先用生成物 `dist\play.cmd`，否则用 `node ../../src/scripts/serve.mjs` 直接服务 `dist\` | debug 8081 / game 8091 / viewer 8101 |
-| `apps/<app>/stop.cmd` | **停止本工程服务**：按端口（dev + start）只回收自己的服务（带 `.tmp/dev-server-<port>.pid` 的 `node serve.mjs`，或旧版 `python serve.py`），不误伤同端口外部进程；可选参数指定单端口。dev 服务的独立最小化窗口（标题 `WebSurf-<app> dev server :<port>`）关窗或本脚本均可停止 | debug 8080+8081 / game 8090+8091 / viewer 8100+8101 |
+| `apps/<app>/start.cmd` | **只启动**，不做任何构建：服务已打包的 `dist/`（缺 `dist/` 会提示先跑 `build.cmd`）；优先用生成物 `dist\play.cmd`，否则用 `console-run.mjs` + `node ../../src/scripts/serve.mjs` 直接服务 `dist\`；两条路都是本窗口前台、可原地重启 | debug 8081 / game 8091 / viewer 8101 |
+| `apps/<app>/stop.cmd` | **停止本工程服务**：按端口（dev + start）只回收自己的服务（带 `.tmp/dev-server-<port>.pid` 的 `node serve.mjs`，或旧版 `python serve.py`），不误伤同端口外部进程；可选参数指定单端口。dev/start 服务都跑在自己的启动窗口里（Ctrl+C 或关窗即停），本脚本用于从任意窗口按端口精确回收 | debug 8080+8081 / game 8090+8091 / viewer 8100+8101 |
+
+> **启动窗口行为（三端统一）**：dev.cmd、start.cmd 与打包后的 `dist/play.cmd` 都在**双击打开的这个窗口里前台**起服务，不再另开最小化窗口。服务停止（Ctrl+C 或自己退出）后窗口不关，菜单提示「Enter 原地重启 / Q 退出」；重启前会回收端口。dev.cmd / start.cmd 走 `console-run.mjs` supervisor，Ctrl+C 直接干净停服并出菜单；`dist/play.cmd` 是纯 batch 循环，Ctrl+C 时 batch 可能顺带问「终止批处理操作吗(Y/N)?」，答 **N** 即可保留菜单（答 Y 关闭本窗口，服务也已停）。两种路径退出菜单后 cmd 都可能再问一次 Y/N，答 N 或 Y 都已无服务可停。共用实现是 `src/scripts/console-run.mjs`（supervisor：起服务、就绪后开浏览器、捕获 Ctrl+C 后等子进程退出、菜单重启），`build:dist` 会把它一起打进 `dist/`。
 
 ### 1.3 静态服务
 
-三端 dev/start 链统一用 `src/scripts/serve.mjs`（Node，无系统 Python 依赖）；`build:dist` 生成的本地包 `dist/serve.mjs`（`dist/play.cmd`）同样按正确 MIME 提供文件并注入 COOP/COEP 响应头，使本地预览首屏即启用 `SharedArrayBuffer`。`src/scripts/tools/serve.py` 保留给旧脚本与外部工具调用，语义等价。
+三端 dev/start 链统一用 `src/scripts/serve.mjs`（Node，无系统 Python 依赖）；`build:dist` 生成的本地包含四件启动器（`serve.mjs` / `console-run.mjs` / `play.cmd` / `play.sh`），`dist/serve.mjs` 同样按正确 MIME 提供文件并注入 COOP/COEP 响应头，使本地预览首屏即启用 `SharedArrayBuffer`。`src/scripts/tools/serve.py` 保留给旧脚本与外部工具调用，语义等价。
 
 | 要素 | 位置 / 规则 |
 |---|---|

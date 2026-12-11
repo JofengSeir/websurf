@@ -19,9 +19,12 @@
  *   3. 判据：`git grep -nE "apps/|\.\./\.\./\.\." -- src/scripts/lib` 只命中注释。
  */
 import { rm, mkdir, writeFile, readFile, copyFile, readdir, stat } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { computeBuildRev } from './build-rev.mjs';
+
+/** dist 自带的重启循环启动器内容：与仓库内 `src/scripts/console-run.mjs` 同一份源。 */
+const CONSOLE_RUN_MJS = readFileSync(new URL('../console-run.mjs', import.meta.url), 'utf8');
 
 /**
  * 两路打包共用的 esbuild 配置：bundle / target / minify / sourcemap / write /
@@ -207,19 +210,22 @@ export async function copyLicensePair({
  * 返回字符串数组，调用方 join 换行后打印。
  */
 /**
- * dist 自带的**本地预览启动器**（三个文件，由构建脚本内联生成，见各工程 `scripts/build-dist.mjs`）。
+ * dist 自带的**本地预览启动器**（四个文件，由构建脚本内联生成，见各工程 `scripts/build-dist.mjs`）。
  *
  * 契约（三端一致，T-628 收敛到这一份实现）：
  *   `serve.mjs` 起静态服务（补 `.wasm` / `.bsp` / `.js` / `.mjs` 的 MIME + no-cache + 允许跨域），
+ *   `console-run.mjs` 是前台 supervisor（Ctrl+C 停服务后在原窗口给重启菜单），
  *   `play.cmd`（Windows）与 `play.sh`（macOS/Linux）双击即用：只依赖 Node，
  *   不再依赖系统 Python —— Windows Store 的 python.exe 假别名会让 `where python`
  *   通过、实际却无法执行，是「本地预览起不来」反复出现的根因。
+ *   Windows 的 `play.cmd` 走 `console-run.mjs`：Ctrl+C 后不会弹 cmd 的
+ *   「终止批处理操作吗(Y/N)?」，直接出菜单（Enter 原地重启 / Q 退出）。
  *
  * @param appName 展示名（`WebSurf-viewer` / `WebSurf-debug` / `WebSurf-game`）
  * @param port 默认端口（viewer 8101 / debug 8081 / game 8091，与各端 dev 端口同尾数）
  * @param demoReplay 可选的示例录像（相对 dist 的路径，如 `assets/maps/surf_null_4.replay`）——
  *   只有认这条深链的端才传（当前只有 viewer）；不传时启动器里不出现示例地址那几行。
- * @returns `{ serveMjs, playCmd, playSh }`；**`playCmd` 已转 CRLF**
+ * @returns `{ serveMjs, playCmd, playSh, consoleRun }`；**`playCmd` 已转 CRLF**
  *   （cmd.exe 解析 LF-only 批处理会把行撕开执行，这一步不能留给调用方）。
  */
 export function distLaunchers({ appName, port, demoReplay = '' }) {
@@ -326,8 +332,10 @@ ${demoNode}  console.log('  Quit: Ctrl+C');
   const playCmd = (
 `@echo off
 chcp 65001 >nul
-rem ${appName} local preview: serve dist and open browser (Windows)
-rem usage: play.cmd [port] (default ${port}; close this window to stop, Ctrl+C also works)
+rem ${appName} local preview (Windows): serves dist IN THIS WINDOW.
+rem usage: play.cmd [port]  (default ${port})
+rem Ctrl+C stops the server and shows a restart menu here: Enter restarts it,
+rem Q then Enter quits. Closing this window also stops it.
 setlocal EnableExtensions
 cd /d "%~dp0"
 
@@ -344,12 +352,20 @@ if errorlevel 1 (
 )
 
 echo ============================================================
-echo  ${appName} local preview ^(close this window to stop^)
+echo  ${appName} local preview
 echo   page    http://localhost:%PORT%/index.html
-${demoEchoCmd}echo ============================================================
-rem open browser after 1s (async, does not block server startup)
-start "" /min cmd /c "timeout /t 1 /nobreak >nul & start "" http://localhost:%PORT%/index.html"
-node serve.mjs %PORT%
+${demoEchoCmd}echo   stop    Ctrl+C here, then Enter at the restart menu
+echo ============================================================
+
+:serve_loop
+rem console-run.mjs opens the page once on the first run; restarts reuse this window.
+node console-run.mjs --title "${appName} preview :%PORT%" --label "serve.mjs" --url http://localhost:%PORT%/index.html --wait 30000 -- node serve.mjs %PORT%
+set "RC=%ERRORLEVEL%"
+if "%RC%"=="0" exit /b 0
+echo.
+echo [launcher] console-run exited with code %RC%.
+pause
+goto :serve_loop
 `
   ).replace(/\n/g, '\r\n');
   const demoEchoSh = demoReplay
@@ -383,13 +399,13 @@ ${demoEchoSh}echo "============================================================"
 open_browser
 exec node serve.mjs "$PORT"
 `;
-  return { serveMjs, playCmd, playSh };
+  return { serveMjs, playCmd, playSh, consoleRun: CONSOLE_RUN_MJS };
 }
 
 /**
  * `cleanStale` 的保留名单里要带上启动器三个文件名 —— 漏了会在下一步被当成残留删掉。
  */
-export const DIST_LAUNCHER_FILES = ['serve.mjs', 'play.cmd', 'play.sh'];
+export const DIST_LAUNCHER_FILES = ['serve.mjs', 'play.cmd', 'play.sh', 'console-run.mjs'];
 
 export async function printTree(dir) {
   const out = [];

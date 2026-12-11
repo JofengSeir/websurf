@@ -34,7 +34,7 @@
 | `src/debug-tools/` | 三端共享调试工具层（调试面板与检查器的共享实现） |
 | `src/enhance/` | 三端共享增强层（各端 `enhance/` 插件上提后的单源实现） |
 | `src/materials`、`src/web` | 材质包与共享 web 资产 |
-| `src/scripts` | 统一分层验证器 `verify.mjs`（L1 静态架构/契约 → L2 逻辑单测 → L3 类型/打包 → L4 Rust/WASM）、架构门禁 `check-architecture.mjs`、静态服务 `serve.mjs`、开发链 `dev-preflight`/`dev-port`/`wait-for-server`、构建/资产脚本（`copy-wasm-pkg.mjs` 等）、`check-*.mjs`/`test-ts-shared.mjs` 门禁、`precheck-staged.mjs`、`agent-*` |
+| `src/scripts` | 统一分层验证器 `verify.mjs`（L1 静态架构/契约 → L2 逻辑单测 → L3 类型/打包 → L4 Rust/WASM）、架构门禁 `check-architecture.mjs`、静态服务 `serve.mjs`、控制台循环启动器 `console-run.mjs`、开发链 `dev-preflight`/`dev-port`、构建/资产脚本（`copy-wasm-pkg.mjs` 等）、`check-*.mjs`/`test-ts-shared.mjs` 门禁、`precheck-staged.mjs`、`agent-*` |
 | `src/scripts/tools/` | 手工辅助脚本（`audit-missing` / `build-textures-mtz` / `capture-live` / `capture-render` / `capture-strip` / `gen-water-dudv` / `vtf-frames-to-ts.py` 等，含兼容旧脚本的 `serve.py`），不参与构建与门禁 |
 | `skills/` | `websurf-handoff`（多卡/跨模型接力规范，按需读）；Windows 作业底线已并入本文 §4.5 |
 | `.githooks/`、`.github/workflows/` | D-124 `pre-commit` 钩子；`ci-gates.yml` 与 `deploy-pages.yml` |

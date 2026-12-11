@@ -7,7 +7,7 @@
  *                     __VBSP_WORKER_JS__ / __VBSP_TEXTURES_MTZ_B64__ 三个全局键，再接 app 代码
  *   dist/styles.css — web/styles.css 原样拷贝
  *   dist/LICENSE.cs-movement、dist/NOTICE.cs-movement — 许可证产物级副本
- *   dist/serve.mjs、dist/play.cmd、dist/play.sh — 产物自带启动器（`distLaunchers` 内联生成：起静态服务 + 打开浏览器）
+ *   dist/serve.mjs、dist/play.cmd、dist/play.sh、dist/console-run.mjs — 产物自带启动器（`distLaunchers` 内联生成：起静态服务 + 打开浏览器）
  *
  * ── multi（--multi，GitHub Pages / 任意 HTTP 托管）───────────────
  *   dist/index.html — web/index.html 原样拷贝（保留 module script）
@@ -235,10 +235,11 @@ async function buildMulti(wasmPath) {
  * 端口取 8091，与 dev 端口 8090 同尾数。
  */
 function writeLaunchers() {
-  const { serveMjs, playCmd, playSh } = distLaunchers({ appName: 'WebSurf-game', port: 8091 });
+  const { serveMjs, playCmd, playSh, consoleRun } = distLaunchers({ appName: 'WebSurf-game', port: 8091 });
   writeFileSync(join(DIST, 'serve.mjs'), serveMjs);
   writeFileSync(join(DIST, 'play.cmd'), playCmd); // 已是 CRLF，不要再replace
   writeFileSync(join(DIST, 'play.sh'), playSh);
+  writeFileSync(join(DIST, 'console-run.mjs'), consoleRun);
 }
 
 async function main() {

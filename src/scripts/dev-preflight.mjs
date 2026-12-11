@@ -156,7 +156,7 @@ for (const app of apps) {
 if (arg === '--all') {
   console.log('\n端口：');
   for (const line of portReport()) console.log(line);
-  console.log('\n入口：双击 apps/<app>/dev.cmd（回收端口 -> 构建 -> 独立窗口起服务 -> 就绪后开浏览器）');
+  console.log('\n入口：双击 apps/<app>/dev.cmd（回收端口 -> 构建 -> 本窗口前台起服务 -> 就绪后开浏览器）');
   console.log('静态服务：Node 版 src/scripts/serve.mjs，不依赖系统 Python（Store 假别名会导致启动失败）');
   console.log('诊断：node src/scripts/dev-port.mjs <port> --check-only');
 }
