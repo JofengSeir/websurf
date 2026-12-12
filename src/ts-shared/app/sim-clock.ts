@@ -157,6 +157,10 @@ export interface SimClockOptions {
   getCapHz?(): number;
   /** 欠账上限（ms），默认 50；非有限/非正值退回默认。 */
   maxCatchUpMs?: number;
+  /** 单次 pump 墙钟时间预算熔断（ms，0 或省略 = 不限）：防止追帧风暴挤爆渲染帧槽，超时后至少跑完 1 步即让位给渲染，剩余欠账留到下拍平滑消化。 */
+  maxPumpMs?: number;
+  /** 自定义墙钟毫秒源（测试可注入）。 */
+  wallNow?: () => number;
   /** 自定义调度器（测试/桌面壳可注入）；缺省用 `MessageChannel + setTimeout`（见文件头「驱动」）。 */
   scheduler?: SimClockScheduler;
 }
@@ -208,9 +212,13 @@ interface ResolvedFreq {
 export function createSimClock(options: SimClockOptions): SimClock {
   const stepFn = options.step;
 
-  /** 墙钟毫秒源：浏览器/Node 18+ 都有 performance.now；极端环境退回 Date.now。 */
-  const wallNow = (): number =>
-    typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
+  /** 墙钟毫秒源：支持测试注入；默认 performance.now，极端环境退回 Date.now。 */
+  const wallNow = options.wallNow ?? ((): number =>
+    typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now());
+  const maxPumpMs =
+    typeof options.maxPumpMs === 'number' && Number.isFinite(options.maxPumpMs) && options.maxPumpMs > 0
+      ? options.maxPumpMs
+      : 0;
 
   /** 欠账上限（ms）：非法/非正退回默认值。 */
   function resolveMaxCatchUpMs(): number {
@@ -351,14 +359,21 @@ export function createSimClock(options: SimClockOptions): SimClock {
     accMs = owedMs - steps * dtMs;
     if (accMs > catchUpLimitMs) accMs = catchUpLimitMs;
 
-    // 5) 执行步进（异常直接抛给调用方；自动泵由 onWake 负责清理）。
+    // 5) 执行步进（带可选单拍时间预算熔断：至少跑 1 步，超时即把剩余步数退回 accMs 让位给渲染）。
+    let executed = 0;
     if (steps > 0) {
       const dtSeconds = 1 / rateHz;
+      const pumpStartMs = maxPumpMs > 0 ? wallNow() : 0;
       for (let i = 0; i < steps; i++) {
         stepFn(dtSeconds);
         stepsTotal += 1;
+        executed += 1;
+        if (maxPumpMs > 0 && executed < steps && wallNow() - pumpStartMs >= maxPumpMs) {
+          accMs = Math.min(catchUpLimitMs, accMs + (steps - executed) * dtMs);
+          break;
+        }
       }
-      recordRateSample(now, steps);
+      recordRateSample(now, executed);
     } else if (
       sampleLen > 0
       && now - sampleAt[(sampleHead + sampleLen - 1) % MAX_RATE_SAMPLES] > ACTUAL_WINDOW_MS
@@ -368,7 +383,7 @@ export function createSimClock(options: SimClockOptions): SimClock {
       sampleSum = 0;
       actualHz = 0;
     }
-    return steps;
+    return executed;
   }
 
   /** 取/建调度器（默认实现总可用：无 MessageChannel 时退化到 setTimeout(0)）。 */

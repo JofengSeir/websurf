@@ -214,6 +214,7 @@ export class RendererMain extends RendererMainBase {
       step: (dt) => this.stepFixedSimulation(dt),
       getTargetHz: () => this.computeRateCap,
       getCapHz: () => this.computeRateCap,
+      maxPumpMs: 1.5,
     });
   }
 

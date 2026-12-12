@@ -127,7 +127,7 @@ function runScenario1Budget() {
 // 场景 2：SimClock 追帧风暴（主线程卡顿后单次 pump 连补多步引发雪崩）
 // ============================================================================
 function runScenario2SimClock() {
-  console.log('\n=== [S2] SimClock 追帧风暴与单次 Pump 阻塞压测 ===');
+  console.log('\n=== [S2] SimClock 追帧风暴与 1.5ms 熔断对比压测 ===');
   const configs = [
     { rateHz: 64, stallMs: 50, stepCostMs: 0.15 },
     { rateHz: 128, stallMs: 50, stepCostMs: 0.15 },
@@ -138,48 +138,34 @@ function runScenario2SimClock() {
   ];
 
   const rows = [];
-  for (const cfg of configs) {
+  const runCase = (cfg, maxPumpMs) => {
     let fakeNow = 1000;
-    let totalSteps = 0;
-    let totalCostMs = 0;
     const clock = createSimClock({
       getTargetHz: () => cfg.rateHz,
+      maxPumpMs,
+      wallNow: () => fakeNow,
       step: () => {
-        totalSteps++;
-        totalCostMs += cfg.stepCostMs;
-        // 真实主线程上每步都会推进墙钟，模拟追帧期间继续累积欠账
         fakeNow += cfg.stepCostMs;
       },
     });
-    // 建立时基并预热 1 拍
     clock.pump(fakeNow);
     fakeNow += 1000 / cfg.rateHz;
     clock.pump(fakeNow);
-
-    // 注入一次主线程卡顿（如着色器编译 / GC / 切后台恢复）
-    totalSteps = 0;
-    totalCostMs = 0;
     fakeNow += cfg.stallMs;
+    const firstSteps = clock.pump(fakeNow);
+    return { firstSteps, firstBlockMs: +(firstSteps * cfg.stepCostMs).toFixed(2) };
+  };
 
-    const perPump = [];
-    for (let p = 0; p < 5; p++) {
-      const beforeCost = totalCostMs;
-      const steps = clock.pump(fakeNow);
-      const blockMs = totalCostMs - beforeCost;
-      perPump.push({ steps, blockMs: +blockMs.toFixed(2) });
-      if (steps === 0) break;
-    }
-
-    const firstPump = perPump[0] ?? { steps: 0, blockMs: 0 };
-    const cascadeSteps = perPump.slice(1).reduce((a, b) => a + b.steps, 0);
-    const drops320 = Math.floor(firstPump.blockMs / 3.125);
-    const drops144 = Math.floor(firstPump.blockMs / 6.944);
-    const drops60 = Math.floor(firstPump.blockMs / 16.67);
-    rows.push({ ...cfg, firstPump, cascadeSteps, totalCostMs: +totalCostMs.toFixed(2), drops320, drops144, drops60 });
+  for (const cfg of configs) {
+    const raw = runCase(cfg, 0);
+    const fused = runCase(cfg, 1.5);
+    const drops320Raw = Math.floor(raw.firstBlockMs / 3.125);
+    const drops320Fused = Math.floor(fused.firstBlockMs / 3.125);
+    rows.push({ ...cfg, raw, fused, drops320Raw, drops320Fused });
     console.log(
       `  - ${cfg.rateHz}Hz + 卡顿 ${cfg.stallMs}ms (单步 ${cfg.stepCostMs}ms) → ` +
-        `首拍连补 ${firstPump.steps} 步 (${firstPump.blockMs.toFixed(2)}ms), 后续级联补 ${cascadeSteps} 步 ` +
-        `(累计阻塞 ${totalCostMs.toFixed(2)}ms | 320Hz 掉 ${drops320} 帧 / 144Hz 掉 ${drops144} 帧 / 60Hz 掉 ${drops60} 帧)`,
+        `无熔断: ${raw.firstSteps}步/${raw.firstBlockMs.toFixed(2)}ms (320Hz掉${drops320Raw}帧) | ` +
+        `1.5ms熔断: ${fused.firstSteps}步/${fused.firstBlockMs.toFixed(2)}ms (320Hz掉${drops320Fused}帧)`,
     );
   }
   return rows;
