@@ -1754,6 +1754,12 @@ test('water-v2: 加载期烘焙水深、迁入 WATER_LAYER，运行期每帧 0 �
   assert.equal(prePassRenders, 0, 'Water V2 不得再执行任何整场景预渲染 RT Pass');
   assert.equal(overlayRenders, 4, '每帧视野内有水面时应实时叠画 WATER_LAYER（0 延后、0 丢弃）');
   assert.equal(fbCopies, 4, '每帧应通过显存内 copyFramebufferToTexture 获取实时水底颜色');
+  const sampleMat = meshes[0].material;
+  assert.equal(sampleMat.uniforms.uScreenSize.value.x, 640, '共享 uniform 必须同步到材质（防止 ShaderMaterial 构造深拷贝断链）');
+  assert.equal(sampleMat.uniforms.uCamPos.value.y, 120, 'uCamPos 必须实时同步到材质');
+  const fakeCube = new THREE.CubeTexture([]);
+  renderWaterV2Overlay(mockRenderer, scene, camera, fakeCube);
+  assert.equal(sampleMat.uniforms.uHasEnvMap.value, 1, '3D 天空盒路径显式传入 envCube 时必须启用天空盒反射');
   resetWaterShaders();
 });
 

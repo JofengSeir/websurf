@@ -93,7 +93,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
     renderer.autoClear = true;
     const tMain = measure ? performance.now() : 0;
     renderer.render(scene, camera);
-    renderWaterV2Overlay(renderer, scene, camera);
+    renderWaterV2Overlay(renderer, scene, camera, scene.background instanceof THREE.CubeTexture ? scene.background : null);
     const mainMs = measure ? performance.now() - tMain : 0;
     lastSkyMs = 0;
     lastMainMs = mainMs;
@@ -142,7 +142,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   scene.background = null;
   const tMain = measure ? performance.now() : 0;
   renderer.render(scene, camera);
-  renderWaterV2Overlay(renderer, scene, camera);
+  renderWaterV2Overlay(renderer, scene, camera, background instanceof THREE.CubeTexture ? background : null);
   const mainMs = measure ? performance.now() - tMain : 0;
   lastSkyMs = skyMs;
   lastMainMs = mainMs;

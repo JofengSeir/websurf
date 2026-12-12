@@ -9,8 +9,8 @@
  *   2. 运行期（renderWaterV2Overlay）：
  *      - 主通道不透明世界画完后，仅当视野存在可见水面时做 1 次 GPU 显存内 `copyFramebufferToTexture`
  *        （~0.05ms，0 Draw Call）拿到本帧 100% 实时水底颜色；
- *      - 切相机到 `WATER_LAYER` 仅画水面网格：双层滚动 DUDV 波纹 + 实时折射 + 烘焙水深 Beer-Lambert
- *        吸收 + 8 步轻量屏幕空间反射（SSR）+ 天空/环境 CubeMap 无缝兜底 + Schlick 菲涅尔。
+ *      - 切相机到 `WATER_LAYER` 仅画水面网格：三层滚动 DUDV 波纹 + 线性空间实时折射 + 烘焙水深
+ *        Beer-Lambert 吸收 + 天空盒 CubeMap 实时反射 + 无跳变平滑屏幕空间建筑倒影 + Schlick 菲涅尔。
  *      - 全程 0 延后、0 丢弃、0 额外场景 Pass，每帧恒定耗时稳跑 320fps。
  */
 import * as THREE from 'three';
@@ -63,7 +63,7 @@ let sceneColorH = 0;
 let dummy2DTex: THREE.DataTexture | null = null;
 let dummyCubeTex: THREE.CubeTexture | null = null;
 
-/** 全局共享 uniform（每帧只写一次，所有水面材质共享引用）。 */
+/** 全局共享 uniform（每帧只写一次，所有水面材质在构造后重新绑定同一引用）。 */
 const uTime = { value: 0 };
 const uScreenSize = { value: new THREE.Vector2(1, 1) };
 const uViewProj = { value: new THREE.Matrix4() };
@@ -83,6 +83,12 @@ function readWater(m: THREE.Material | null | undefined): WaterExtras | null {
   if (!m) return null;
   const w = (m.userData as { vbsp_water?: WaterExtras } | undefined)?.vbsp_water;
   return w && typeof w === 'object' ? w : null;
+}
+
+function srgbColor(rgb: readonly [number, number, number]): THREE.Color {
+  const c = new THREE.Color();
+  c.setRGB(rgb[0], rgb[1], rgb[2], THREE.SRGBColorSpace);
+  return c;
 }
 
 function getDudvTexture(): THREE.DataTexture {
@@ -129,9 +135,17 @@ function getDummyCubeTex(): THREE.CubeTexture {
 }
 
 function ensureSceneColorTexture(renderer: THREE.WebGLRenderer): THREE.FramebufferTexture {
-  renderer.getDrawingBufferSize(_drawSize);
-  const w = Math.max(1, Math.floor(_drawSize.x));
-  const h = Math.max(1, Math.floor(_drawSize.y));
+  const activeRt = typeof renderer.getRenderTarget === 'function' ? renderer.getRenderTarget() : null;
+  let w: number;
+  let h: number;
+  if (activeRt && activeRt.width > 0 && activeRt.height > 0) {
+    w = Math.max(1, Math.floor(activeRt.width));
+    h = Math.max(1, Math.floor(activeRt.height));
+  } else {
+    renderer.getDrawingBufferSize(_drawSize);
+    w = Math.max(1, Math.floor(_drawSize.x));
+    h = Math.max(1, Math.floor(_drawSize.y));
+  }
   if (!sceneColorTex || sceneColorW !== w || sceneColorH !== h) {
     sceneColorTex?.dispose();
     sceneColorTex = new THREE.FramebufferTexture(w, h);
@@ -192,108 +206,129 @@ varying vec3 vWorldPos;
 varying vec3 vWorldNormal;
 varying float vWaterDepth;
 
+vec3 srgbToLinear(vec3 c) {
+  return pow(max(c, vec3(0.0)), vec3(2.2));
+}
+
+vec3 linearToSrgb(vec3 c) {
+  return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2));
+}
+
 vec2 sampleDudv(vec2 uv) {
   vec2 t = fract(uv);
   return texture2D(uDudvMap, vec2(t.x, t.y * uFrameInv)).rg * 2.0 - 1.0;
 }
 
-vec3 sampleEnvFallback(vec3 dir) {
+vec3 sampleEnv(vec3 dir) {
   if (uHasEnvMap > 0.5) {
+    // skybox CubeTexture 使用 SRGBColorSpace（WebGL2 硬件解码到线性空间）
     return textureCube(uEnvMap, dir).rgb;
   }
   float h = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-  vec3 horizon = mix(uFogColor * 0.85, vec3(0.45, 0.58, 0.70), 0.45);
-  vec3 zenith = vec3(0.22, 0.36, 0.54);
-  return mix(horizon, zenith, pow(h, 0.7));
+  vec3 horizon = mix(uFogColor * 0.9, vec3(0.18, 0.30, 0.44), 0.55);
+  vec3 zenith = vec3(0.06, 0.14, 0.28);
+  return mix(horizon, zenith, pow(h, 0.65));
 }
 
 void main() {
   vec3 V = normalize(uCamPos - vWorldPos);
   vec3 baseN = normalize(vWorldNormal);
-  if (uIsBeneath > 0.5 && baseN.y > 0.0) baseN = -baseN;
-
-  // 双层滚动 DUDV 涟漪（仅 2 次纹理采样）
-  vec2 baseUv = vWorldPos.xz * uRippleScale * uBumpScale;
-  vec2 uv1 = baseUv * 0.65 + uScroll1 * uTime;
-  vec2 uv2 = vec2(baseUv.y, -baseUv.x) * 0.92 + uScroll2 * uTime;
-  vec2 ripple = (sampleDudv(uv1) + sampleDudv(uv2)) * 0.5;
-
-  // 扰动法线
-  vec3 N = normalize(vec3(
-    baseN.x + ripple.x * 0.16,
-    baseN.y,
-    baseN.z + ripple.y * 0.16
-  ));
-
-  float ndotv = clamp(dot(N, V), 0.0, 1.0);
-  // Schlick 菲涅尔（水体 F0 ≈ 0.04）
-  float fresnel = clamp(0.04 + 0.96 * pow(1.0 - ndotv, 4.5), 0.04, 0.95);
-
-  // 加载期烘焙水深 -> Beer-Lambert 体积吸收
-  float depthNorm = clamp(vWaterDepth / max(uDepthScale, 1.0), 0.05, 1.0);
-  float absorb = 1.0 - exp(-depthNorm * 2.15);
-
-  float useScreenSpace = step(0.5, uRealtimeOn) * (1.0 - step(0.5, uIsSkybox));
-
-  // 1) 实时屏幕空间折射（直接采样主通道不透明拷贝，0 额外场景 Pass）
-  vec3 refrColor = mix(uFogColor * 0.65, uFogColor * 1.05, 1.0 - absorb * 0.5);
-  if (useScreenSpace > 0.5) {
-    vec2 screenUv = gl_FragCoord.xy / max(uScreenSize, vec2(1.0));
-    float distAtten = mix(0.35, 1.0, depthNorm) * mix(0.35, 1.0, ndotv);
-    vec2 refrUv = clamp(screenUv + ripple * (0.014 * uRefractAmt * distAtten), vec2(0.002), vec2(0.998));
-    vec3 refrShifted = texture2D(uSceneColor, refrUv).rgb;
-    vec3 refrBase = texture2D(uSceneColor, clamp(screenUv, vec2(0.002), vec2(0.998))).rgb;
-    // 防轮廓黑边：位移落到极暗背景时回退未位移像素
-    float lumShift = dot(refrShifted, vec3(0.3333));
-    float lumBase = dot(refrBase, vec3(0.3333));
-    if (lumShift < lumBase * 0.35) refrShifted = refrBase;
-    refrColor = refrShifted * uRefractTint;
-    refrColor = mix(refrColor, uFogColor, absorb * 0.72);
+  if (uIsBeneath > 0.5) {
+    if (baseN.y > 0.0) baseN = -baseN;
+  } else {
+    if (baseN.y < 0.0) baseN = -baseN;
   }
 
-  // 2) 实时轻量 SSR（8 步世界射线投影到主通道画面）+ 静态环境贴图无缝兜底
+  // 三层滚动 DUDV 涟漪（与 Source 水体波纹尺度对齐，消除周期格纹）
+  vec2 baseUv = vWorldPos.xz * uRippleScale * uBumpScale;
+  vec2 uv0 = baseUv * 0.85 + vec2(0.014, -0.011) * uTime;
+  vec2 uv1 = vec2(baseUv.x + baseUv.y, baseUv.y - baseUv.x) * 0.32 + uScroll1 * uTime;
+  vec2 uv2 = vec2(baseUv.y, -baseUv.x) * 0.62 + uScroll2 * uTime;
+  vec2 ripple = (sampleDudv(uv0) + sampleDudv(uv1) + sampleDudv(uv2)) * 0.3333;
+
+  // 扰动法线（用于反射/菲涅尔/高光）
+  vec3 N = normalize(vec3(
+    baseN.x + ripple.x * 0.22,
+    baseN.y,
+    baseN.z + ripple.y * 0.22
+  ));
+
+  float smoothNdotV = clamp(abs(dot(baseN, V)), 0.0, 1.0);
+  float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+  // Schlick 菲涅尔（平滑基础法线主导避免碎斑，叠加轻微波纹调制）
+  float fresnelBase = 0.05 + 0.95 * pow(1.0 - smoothNdotV, 4.0);
+  float fresnelWave = 0.05 + 0.95 * pow(1.0 - ndotv, 4.0);
+  float fresnel = clamp(mix(fresnelBase, fresnelWave, 0.38), 0.05, 0.92);
+
+  // 加载期烘焙水深 -> Beer-Lambert 体积吸收
+  float depthNorm = clamp(vWaterDepth / max(uDepthScale, 1.0), 0.08, 1.0);
+  float absorb = 1.0 - exp(-depthNorm * 1.45);
+
+  float useScreenSpace = step(0.5, uRealtimeOn) * (1.0 - step(0.5, uIsSkybox));
+  vec2 screenUv = gl_FragCoord.xy / max(uScreenSize, vec2(1.0));
+
+  // 1) 实时屏幕空间折射（直接采样主通道不透明拷贝，线性空间混合）
+  vec3 refrColor = mix(uFogColor * 0.65, uFogColor * 1.05, 1.0 - absorb * 0.45);
+  if (useScreenSpace > 0.5) {
+    float refrScale = clamp(0.012 + uRefractAmt * 0.014, 0.008, 0.032);
+    float distAtten = mix(0.45, 1.0, depthNorm) * mix(0.45, 1.0, smoothNdotV);
+    vec2 refrUv = clamp(screenUv + ripple * (refrScale * distAtten), vec2(0.002), vec2(0.998));
+    vec3 refrShifted = srgbToLinear(texture2D(uSceneColor, refrUv).rgb);
+    vec3 refrBase = srgbToLinear(texture2D(uSceneColor, clamp(screenUv, vec2(0.002), vec2(0.998))).rgb);
+    // 防轮廓黑边：位移落到明显更暗像素时平滑回退未位移采样
+    float lumShift = dot(refrShifted, vec3(0.299, 0.587, 0.114));
+    float lumBase = dot(refrBase, vec3(0.299, 0.587, 0.114));
+    float edgeFallback = smoothstep(lumBase * 0.25, lumBase * 0.55 + 0.001, lumShift);
+    vec3 refrSample = mix(refrBase, refrShifted, edgeFallback);
+    refrColor = refrSample * uRefractTint;
+    refrColor = mix(refrColor, uFogColor, clamp(absorb * 0.58, 0.12, 0.68));
+  }
+
+  // 2) 天空盒 CubeMap 实时反射 + C1 连续平滑屏幕空间建筑倒影（无硬截断、0 频闪）
   vec3 R = reflect(-V, N);
-  if (uIsBeneath < 0.5 && R.y < 0.02) R.y = 0.02;
-  vec3 envRefl = sampleEnvFallback(R);
+  if (uIsBeneath < 0.5 && R.y < 0.03) R.y = 0.03;
+  vec3 envRefl = sampleEnv(normalize(R));
   vec3 reflColor = envRefl;
 
   if (useScreenSpace > 0.5 && uIsBeneath < 0.5) {
-    vec3 ssrAccum = vec3(0.0);
-    float ssrWeight = 0.0;
-    float stepDist = 28.0;
-    vec2 screenUvNow = gl_FragCoord.xy / max(uScreenSize, vec2(1.0));
-    for (int i = 1; i <= 8; i++) {
-      float t = float(i);
-      vec3 probe = vWorldPos + R * (stepDist * t * (0.65 + 0.25 * t));
+    vec3 ssrSum = vec3(0.0);
+    float ssrW = 0.0;
+    float reflDistort = clamp(0.004 + uReflectAmt * 0.008, 0.003, 0.014);
+    for (int i = 0; i < 4; i++) {
+      float d = i == 0 ? 110.0 : (i == 1 ? 260.0 : (i == 2 ? 540.0 : 1050.0));
+      vec3 probe = vWorldPos + R * d;
       vec4 clip = uViewProj * vec4(probe, 1.0);
-      if (clip.w <= 0.01) continue;
-      vec2 puv = clip.xy / clip.w * 0.5 + 0.5;
-      if (puv.x <= 0.01 || puv.x >= 0.99 || puv.y <= 0.01 || puv.y >= 0.99) continue;
-      // 只采水面上方的屏幕区域，避免把水底折射误当倒影
-      if (puv.y < screenUvNow.y - 0.02) continue;
-      vec3 s = texture2D(uSceneColor, clamp(puv + ripple * 0.006, vec2(0.002), vec2(0.998))).rgb;
+      float inFront = step(0.01, clip.w);
+      vec2 puv = (clip.xy / max(clip.w, 0.01)) * 0.5 + 0.5;
+      // 仅平滑采水面上方的屏幕区域（连续 smoothstep，彻底杜绝越界跳变/频闪）
+      float aboveWater = smoothstep(0.03, 0.12, puv.y - screenUv.y);
       float edgeX = smoothstep(0.0, 0.12, min(puv.x, 1.0 - puv.x));
       float edgeY = smoothstep(0.0, 0.14, min(puv.y, 1.0 - puv.y));
-      float w = edgeX * edgeY * (1.0 - t * 0.08);
-      if (w > ssrWeight) {
-        ssrWeight = w;
-        ssrAccum = s;
-      }
+      float w = inFront * aboveWater * edgeX * edgeY * (1.0 - float(i) * 0.14);
+      vec2 suv = clamp(puv + ripple * reflDistort, vec2(0.002), vec2(0.998));
+      vec3 s = srgbToLinear(texture2D(uSceneColor, suv).rgb);
+      ssrSum += s * w;
+      ssrW += w;
     }
-    reflColor = mix(envRefl, ssrAccum, clamp(ssrWeight * 0.85, 0.0, 0.85));
+    if (ssrW > 0.001) {
+      vec3 ssrAvg = ssrSum / ssrW;
+      float ssrBlend = clamp(ssrW * 0.24, 0.0, 0.52);
+      reflColor = mix(envRefl, ssrAvg, ssrBlend);
+    }
   }
   reflColor *= uReflectTint;
 
-  // 3) 方向太阳高光（低廉但明显增强水体质感）
+  // 3) 方向太阳高光 + 微弱水面波纹光泽（保证暗水池也有清晰水体存在感）
   vec3 sunDir = normalize(vec3(0.45, 0.78, 0.42));
   vec3 H = normalize(sunDir + V);
-  float spec = pow(max(dot(N, H), 0.0), 96.0) * 0.42;
+  float spec = pow(max(dot(N, H), 0.0), 110.0) * 0.38;
+  float rippleSheen = clamp(dot(ripple, vec2(0.7, 0.7)) * 0.5 + 0.5, 0.0, 1.0) * 0.025 * fresnel;
 
-  float reflMix = clamp(fresnel * uReflectAmt, 0.04, 0.82);
-  if (uIsBeneath > 0.5) reflMix *= 0.25;
-  vec3 finalRgb = mix(refrColor, reflColor, reflMix) + vec3(spec);
+  float reflMix = clamp(fresnel * 0.88, 0.06, 0.86);
+  if (uIsBeneath > 0.5) reflMix *= 0.22;
+  vec3 finalRgb = mix(refrColor, reflColor, reflMix) + vec3(spec) + envRefl * rippleSheen;
 
-  gl_FragColor = vec4(finalRgb, 1.0);
+  gl_FragColor = vec4(linearToSrgb(clamp(finalRgb, 0.0, 1.0)), 1.0);
 }
 `;
 
@@ -331,11 +366,18 @@ function createWaterV2Material(
   isBeneath: boolean,
   isSkybox: boolean,
 ): THREE.ShaderMaterial {
-  const fogArr = Array.isArray(w.fog) && w.fog.length >= 3 ? w.fog : [0.06, 0.20, 0.26];
-  const refrArr = Array.isArray(w.refractTint) && w.refractTint.length >= 3 ? w.refractTint : [0.92, 0.98, 1.0];
-  const reflArr = Array.isArray(w.reflectTint) && w.reflectTint.length >= 3 ? w.reflectTint : [0.92, 0.97, 1.0];
-  const s1 = Array.isArray(w.scroll1) && w.scroll1.length >= 2 ? w.scroll1 : [0.025, 0.018];
-  const s2 = Array.isArray(w.scroll2) && w.scroll2.length >= 2 ? w.scroll2 : [-0.019, 0.024];
+  const fogArr: [number, number, number] =
+    Array.isArray(w.fog) && w.fog.length >= 3 ? [w.fog[0], w.fog[1], w.fog[2]] : [0.06, 0.20, 0.26];
+  const refrArr: [number, number, number] =
+    Array.isArray(w.refractTint) && w.refractTint.length >= 3
+      ? [w.refractTint[0], w.refractTint[1], w.refractTint[2]]
+      : [0.94, 0.98, 1.0];
+  const reflArr: [number, number, number] =
+    Array.isArray(w.reflectTint) && w.reflectTint.length >= 3
+      ? [w.reflectTint[0], w.reflectTint[1], w.reflectTint[2]]
+      : [0.95, 0.98, 1.0];
+  const s1 = Array.isArray(w.scroll1) && w.scroll1.length >= 2 ? w.scroll1 : [0.032, 0.022];
+  const s2 = Array.isArray(w.scroll2) && w.scroll2.length >= 2 ? w.scroll2 : [-0.024, 0.029];
   const bs = Array.isArray(w.bumpScale) && w.bumpScale.length >= 2 ? w.bumpScale : [1, 1];
   const frames = Math.max(1, WATER_DUDV.frames || 1);
 
@@ -361,20 +403,32 @@ function createWaterV2Material(
       uHasEnvMap,
       uDudvMap: { value: getDudvTexture() },
       uFrameInv: { value: 1 / frames },
-      uFogColor: { value: new THREE.Color(fogArr[0], fogArr[1], fogArr[2]) },
-      uRefractTint: { value: new THREE.Color(refrArr[0], refrArr[1], refrArr[2]) },
-      uReflectTint: { value: new THREE.Color(reflArr[0], reflArr[1], reflArr[2]) },
-      uRefractAmt: { value: Math.max(0.25, Math.min(2.0, num(w.refractAmount, 1.0))) },
-      uReflectAmt: { value: Math.max(0.15, Math.min(1.5, num(w.reflectAmount, 0.72))) },
+      uFogColor: { value: srgbColor(fogArr) },
+      uRefractTint: { value: srgbColor(refrArr) },
+      uReflectTint: { value: srgbColor(reflArr) },
+      uRefractAmt: { value: Math.max(0.15, Math.min(2.0, num(w.refractAmount, 0.65))) },
+      uReflectAmt: { value: Math.max(0.15, Math.min(2.0, num(w.reflectAmount, 0.65))) },
       uScroll1: { value: new THREE.Vector2(s1[0], s1[1]) },
       uScroll2: { value: new THREE.Vector2(s2[0], s2[1]) },
       uBumpScale: { value: new THREE.Vector2(Math.max(0.1, bs[0]), Math.max(0.1, bs[1])) },
-      uRippleScale: { value: 1 / 256 },
-      uDepthScale: { value: Math.max(64, num(w.fogEnd, 360)) },
+      uRippleScale: { value: 1 / 96 },
+      uDepthScale: { value: Math.max(96, num(w.fogEnd, 360)) },
       uIsBeneath: { value: isBeneath ? 1 : 0 },
       uIsSkybox: { value: isSkybox ? 1 : 0 },
     },
   });
+
+  // 关键修复：Three.js ShaderMaterial 构造器会对 uniforms 做深拷贝，
+  // 必须把全局共享 uniform 引用重新挂回 mat.uniforms，每帧更新才能实时生效。
+  mat.uniforms.uTime = uTime;
+  mat.uniforms.uScreenSize = uScreenSize;
+  mat.uniforms.uViewProj = uViewProj;
+  mat.uniforms.uCamPos = uCamPos;
+  mat.uniforms.uRealtimeOn = uRealtimeOn;
+  mat.uniforms.uSceneColor = uSceneColor;
+  mat.uniforms.uEnvMap = uEnvMap;
+  mat.uniforms.uHasEnvMap = uHasEnvMap;
+
   // 保留原始 vbsp_water 元数据，确保外部诊断与契约检查无缝兼容。
   mat.userData = { ...(src.userData ?? {}), vbsp_water: w, vbspWaterV2: true };
   (mat as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject = true;
@@ -434,11 +488,12 @@ export function applyWaterV2(root: THREE.Object3D, opts?: { registerPlanes?: boo
     });
 
     const wMeta = firstWater as WaterExtras | null;
+    // 单层水面（无 waterThickness 且无下方平面，如 surf_boreas）用适中浅水兜底，避免折射被雾完全压死
     const fallbackDepth = Math.max(
       24,
       num(wMeta?.waterThickness, 0) > 4
-        ? num(wMeta?.waterThickness, 180)
-        : num(wMeta?.waterDepth, 180),
+        ? num(wMeta?.waterThickness, 160)
+        : num(wMeta?.waterDepth, 108),
     );
     bakeVertexWaterDepth(mesh.geometry, mesh, fallbackDepth, uniqueHeights);
 
@@ -471,7 +526,7 @@ export function advanceWaterV2Animation(): void {
   lastAnimAt = now;
 }
 
-/** 判断当前相机视锥内是否有可见水面，同时按相机高度剔除背向的 `*_beneath` 水底面。 */
+/** 判断当前相机视锥内是否有可见水面，同时按相机高度剔除背向的 `*_beneath` 水底面（避免共面 Z-fighting）。 */
 export function hasVisibleWaterV2(camera: THREE.Camera): boolean {
   if (waterEntries.length === 0) return false;
   _projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
@@ -481,7 +536,7 @@ export function hasVisibleWaterV2(camera: THREE.Camera): boolean {
   for (let i = 0; i < waterEntries.length; i++) {
     const e = waterEntries[i];
     if (e.beneath) {
-      const show = camY < e.height + 4;
+      const show = camY < e.height - 0.5;
       e.mesh.visible = show;
       if (!show) continue;
     }
@@ -500,6 +555,7 @@ export function renderWaterV2Overlay(
   renderer: THREE.WebGLRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
+  envCube?: THREE.CubeTexture | null,
 ): void {
   if (waterEntries.length === 0) return;
   if (!hasVisibleWaterV2(camera)) return;
@@ -512,11 +568,13 @@ export function renderWaterV2Overlay(
   uViewProj.value.copy(_viewProj);
 
   const envSrc =
-    scene.environment instanceof THREE.CubeTexture
-      ? scene.environment
-      : scene.background instanceof THREE.CubeTexture
-        ? scene.background
-        : null;
+    envCube instanceof THREE.CubeTexture
+      ? envCube
+      : scene.environment instanceof THREE.CubeTexture
+        ? scene.environment
+        : scene.background instanceof THREE.CubeTexture
+          ? scene.background
+          : null;
   if (envSrc) {
     uEnvMap.value = envSrc;
     uHasEnvMap.value = 1;
@@ -552,6 +610,8 @@ export function resetWaterV2(): void {
   sceneColorW = 0;
   sceneColorH = 0;
   uSceneColor.value = dummy2DTex;
+  uEnvMap.value = dummyCubeTex;
+  uHasEnvMap.value = 0;
   lastAnimAt = 0;
 }
 
