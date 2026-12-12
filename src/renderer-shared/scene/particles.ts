@@ -689,6 +689,7 @@ class RopeRibbon {
   private readonly profile: RopeProfile;
   private readonly origin: THREE.Vector3;
   private readonly points: RopePoint[] = [];
+  private readonly pointPool: RopePoint[] = [];
   private readonly spawnAccum: { value: number };
   private readonly maxPoints: number;
   private readonly scrollOffset = { value: 0 };
@@ -755,11 +756,19 @@ class RopeRibbon {
 
   private spawn(): void {
     const [ox, oy, oz] = this.profile.spawnOffset;
-    this.points.push({
-      pos: new THREE.Vector3(this.origin.x + ox, this.origin.y + oy, this.origin.z + oz),
-      vel: new THREE.Vector3(0, 0, 0),
-      age: 0,
-    });
+    const p = this.pointPool.pop();
+    if (p) {
+      p.pos.set(this.origin.x + ox, this.origin.y + oy, this.origin.z + oz);
+      p.vel.set(0, 0, 0);
+      p.age = 0;
+      this.points.push(p);
+    } else {
+      this.points.push({
+        pos: new THREE.Vector3(this.origin.x + ox, this.origin.y + oy, this.origin.z + oz),
+        vel: new THREE.Vector3(0, 0, 0),
+        age: 0,
+      });
+    }
   }
 
   private step(dt: number): void {
@@ -769,11 +778,13 @@ class RopeRibbon {
       this.spawnAccum.value -= 1;
       this.spawn();
     }
+    // 绳带顶点须保持先后顺序，回收过期点进对象池避免每帧 Vector3 分配
     for (let i = this.points.length - 1; i >= 0; i--) {
       const p = this.points[i];
       p.age += dt;
       if (p.age >= lifetime) {
         this.points.splice(i, 1);
+        this.pointPool.push(p);
         continue;
       }
       p.vel.y += gravity * dt;
@@ -1040,6 +1051,8 @@ class AlchParticleField {
   private readonly trailTint: THREE.Color;
   private readonly spriteParticles: AlchSpriteParticle[] = [];
   private readonly trailParticles: AlchTrailParticle[] = [];
+  private readonly spritePool: AlchSpriteParticle[] = [];
+  private readonly trailPool: AlchTrailParticle[] = [];
   private readonly tmpDir = new THREE.Vector3();
   private readonly tmpDelta = new THREE.Vector3();
   private readonly tmpTangent = new THREE.Vector3();
@@ -1078,14 +1091,28 @@ class AlchParticleField {
     const layer = this.profile.sprite;
     const flLength = sampleUnitBall(this.tmpDir, false);
     const distance = layer.distanceMin + (layer.distanceMax - layer.distanceMin) * flLength;
-    this.spriteParticles.push({
-      pos: this.origin.clone().addScaledVector(this.tmpDir, distance),
-      vel: new THREE.Vector3(),
-      age: 0,
-      life: layer.lifeMin + Math.random() * (layer.lifeMax - layer.lifeMin),
-      radius: layer.radiusMin + Math.random() * (layer.radiusMax - layer.radiusMin),
-      alpha0: (layer.alphaMin + Math.random() * (layer.alphaMax - layer.alphaMin)) / 255,
-    });
+    const life = layer.lifeMin + Math.random() * (layer.lifeMax - layer.lifeMin);
+    const radius = layer.radiusMin + Math.random() * (layer.radiusMax - layer.radiusMin);
+    const alpha0 = (layer.alphaMin + Math.random() * (layer.alphaMax - layer.alphaMin)) / 255;
+    const p = this.spritePool.pop();
+    if (p) {
+      p.pos.copy(this.origin).addScaledVector(this.tmpDir, distance);
+      p.vel.set(0, 0, 0);
+      p.age = 0;
+      p.life = life;
+      p.radius = radius;
+      p.alpha0 = alpha0;
+      this.spriteParticles.push(p);
+    } else {
+      this.spriteParticles.push({
+        pos: this.origin.clone().addScaledVector(this.tmpDir, distance),
+        vel: new THREE.Vector3(),
+        age: 0,
+        life,
+        radius,
+        alpha0,
+      });
+    }
   }
 
   private spawnTrail(): void {
@@ -1093,13 +1120,25 @@ class AlchParticleField {
     // bias [1,1,0]：randpos.z 置零后归一化 ⇒ 水平盘上的随机方向。
     const flLength = sampleUnitBall(this.tmpDir, true);
     const distance = layer.distanceMin + (layer.distanceMax - layer.distanceMin) * flLength;
-    this.trailParticles.push({
-      pos: this.origin.clone().addScaledVector(this.tmpDir, distance),
-      vel: new THREE.Vector3(),
-      age: 0,
-      life: layer.lifeMin + Math.random() * (layer.lifeMax - layer.lifeMin),
-      alpha0: (layer.alphaMin + Math.random() * (layer.alphaMax - layer.alphaMin)) / 255,
-    });
+    const life = layer.lifeMin + Math.random() * (layer.lifeMax - layer.lifeMin);
+    const alpha0 = (layer.alphaMin + Math.random() * (layer.alphaMax - layer.alphaMin)) / 255;
+    const p = this.trailPool.pop();
+    if (p) {
+      p.pos.copy(this.origin).addScaledVector(this.tmpDir, distance);
+      p.vel.set(0, 0, 0);
+      p.age = 0;
+      p.life = life;
+      p.alpha0 = alpha0;
+      this.trailParticles.push(p);
+    } else {
+      this.trailParticles.push({
+        pos: this.origin.clone().addScaledVector(this.tmpDir, distance),
+        vel: new THREE.Vector3(),
+        age: 0,
+        life,
+        alpha0,
+      });
+    }
   }
 
   private step(dt: number): void {
@@ -1109,11 +1148,14 @@ class AlchParticleField {
       this.spriteAccum -= 1;
       if (this.spriteParticles.length < sprite.maxParticles) this.spawnSprite();
     }
+    // AdditiveQuadBatch 加色混合满足交换律，可用 O(1) swap-remove + 对象池零 GC
     for (let i = this.spriteParticles.length - 1; i >= 0; i--) {
       const p = this.spriteParticles[i];
       p.age += dt;
       if (p.age >= p.life) {
-        this.spriteParticles.splice(i, 1);
+        const last = this.spriteParticles.pop()!;
+        if (i < this.spriteParticles.length) this.spriteParticles[i] = last;
+        this.spritePool.push(p);
         continue;
       }
       p.vel.y += sprite.gravity * dt;
@@ -1131,7 +1173,9 @@ class AlchParticleField {
       const p = this.trailParticles[i];
       p.age += dt;
       if (p.age >= p.life) {
-        this.trailParticles.splice(i, 1);
+        const last = this.trailParticles.pop()!;
+        if (i < this.trailParticles.length) this.trailParticles[i] = last;
+        this.trailPool.push(p);
         continue;
       }
       p.vel.y += trail.gravity * dt;
