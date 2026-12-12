@@ -256,6 +256,10 @@ export class RenderSession {
   private spotBeams: THREE.Group | null = null;
   /** 「优化处理」skipDecorEffects 当前是否处于隐藏状态（避免每帧重复改 visible）。 */
   private decorHiddenByOpt = false;
+  /** 首帧/场景结构变更后需要全量刷一次矩阵；常规帧只刷动态子树，避免每帧遍历整棵静态 BSP 树。 */
+  private sceneMatrixFullDirty = true;
+  /** 本帧被 `setEntityOffset`/`setEntityRotation` 改过变换的动态实体序号集合。 */
+  private readonly dirtyDynamicEntities = new Set<number>();
   /** 每帧 Top-8 spot / Top-2 dlight 筛选（见 `SpotLightSelector`，零分配）。 */
   private readonly spots = new SpotLightSelector();
   /** 动态实体实时光照：节流重采 BSP leaf ambientCube + 平滑插值。 */
@@ -713,6 +717,8 @@ export class RenderSession {
     // 静态矩阵冻结：到这一步场景里的对象（世界块、天空盒、光柱）已经全部挂好、矩阵已刷新，之后只有「旋钮 pivot 每帧转」和运行期才挂的粒子/激光会动。
     this.scene.updateMatrixWorld(true);
     this.freezeStaticMatrices();
+    this.sceneMatrixFullDirty = false;
+    this.dirtyDynamicEntities.clear();
 
     // 场景扩展（env_laser / PCF 粒子）：实体 lump 的副产物，三端统一在这里装配。
     // 必须早于 `precompileScene`，且先推一拍 `update`——粒子的网格/材质是在第一次
@@ -1050,6 +1056,7 @@ export class RenderSession {
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.setEntityOffset(entityIndex, offset);
     this.dynamicAmbient.markMoved(entityIndex);
+    this.dirtyDynamicEntities.add(entityIndex);
     this.nearPlane.invalidateCache();
   }
 
@@ -1057,6 +1064,7 @@ export class RenderSession {
   setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
     (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.setEntityRotation(entityIndex, angles);
     this.dynamicAmbient.markMoved(entityIndex);
+    this.dirtyDynamicEntities.add(entityIndex);
     this.nearPlane.invalidateCache();
   }
 
@@ -1135,7 +1143,14 @@ export class RenderSession {
     const camCluster = this.lastVisibility?.clusterAtCamera ?? -1;
     const camClusterValid = this.lastVisibility?.pvsClusterValid === true;
     const camInSolid = this.lastVisibility?.cameraInSolid === true;
-    if (this.visibility.enablePvs && this.clusterIndex && this.clusterIndex.prepared > 0 && this.pvs) {
+    const competitiveFast = !this.inPrewarm && optimizeFlag('skipWaterRt') && optimizeFlag('skipBloom') && optimizeFlag('skip3dSkybox') && optimizeFlag('skipDecorEffects');
+    if (competitiveFast) {
+      // 极速单 Pass 路径：跳过切簇时的同步 CPU 索引重建与 GPU bufferSubData 上传，保留块级 PVS 剔除。
+      if (this.pvsIndexActive) {
+        restoreClusterIndex(this.visibility.items);
+        this.pvsIndexActive = false;
+      }
+    } else if (this.visibility.enablePvs && this.clusterIndex && this.clusterIndex.prepared > 0 && this.pvs) {
       if (cullAll) {
         this.solidSeamFrames = 0;
         const tCluster = performance.now();
@@ -1396,9 +1411,29 @@ export class RenderSession {
       const spotTrace = this.laserPhysTrace ?? (this.root ? this.fallbackSpotTrace : null);
       (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.updateOcclusion(this.camera, spotTrace, frameNow, activePvs);
     }
-    // 动态对象（旋钮 pivot 等）刚改过变换：本帧在这里刷新一次世界矩阵，后面 6~9 趟
-    // `renderer.render` 直接复用（`scene.matrixWorldAutoUpdate` 在构造函数里关掉了）。
-    this.scene.updateMatrixWorld();
+    // 仅刷新真正变化的动态子树（旋钮/移动 brush/未隐藏的装饰物），避免每帧遍历整棵静态 BSP 树。
+    if (this.sceneMatrixFullDirty || this.inPrewarm) {
+      this.scene.updateMatrixWorld();
+      this.sceneMatrixFullDirty = false;
+      this.dirtyDynamicEntities.clear();
+    } else {
+      for (let i = 0; i < this.rotButtons.length; i++) {
+        this.rotButtons[i].pivot.updateMatrixWorld(true);
+      }
+      if (this.dirtyDynamicEntities.size > 0) {
+        for (const entIdx of this.dirtyDynamicEntities) {
+          const grp = this.dynGroups.get(entIdx);
+          if (grp) grp.updateMatrixWorld(true);
+        }
+        this.dirtyDynamicEntities.clear();
+      }
+      if (!skipDecor) {
+        if (this.laserBeams) this.laserBeams.root.updateMatrixWorld(true);
+        if (this.particleSystems) this.particleSystems.root.updateMatrixWorld(true);
+        if (this.entityExtras) this.entityExtras.root.updateMatrixWorld(true);
+        if (this.spotBeams) this.spotBeams.updateMatrixWorld(true);
+      }
+    }
     const tMatEnd = performance.now();
     mark('mat');
     if (opts.updateVisibility !== false) {
@@ -1415,7 +1450,8 @@ export class RenderSession {
     }
     const tVisEnd = performance.now();
     if (this.pvsOverlay.enabled) this.pvsOverlay.update(this.root, this.pvs, this.camera.position);
-    if (opts.updateNearPlane !== false && this.root) {
+    const competitiveFast = !this.inPrewarm && skipDecor && optimizeFlag('skipWaterRt') && optimizeFlag('skipBloom') && optimizeFlag('skip3dSkybox');
+    if (opts.updateNearPlane !== false && !competitiveFast && this.root) {
       shrinkNearPlane(
         this.nearPlane,
         this.camera,
@@ -1453,7 +1489,7 @@ export class RenderSession {
     }
     // 水面折射/深度 RT：必须在主渲染之前的干净上下文渲染（v4：原先嵌套在
     // 水面 onBeforeRender 里，嵌套 render 状态被外层半途状态污染且随视角变化，§12.9）。
-    advanceRefractAnimation();
+    if (!optimizeFlag('skipWaterRt')) advanceRefractAnimation();
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
     const tWaterEnd = performance.now();
     mark('water');
@@ -1477,7 +1513,7 @@ export class RenderSession {
       skyFog: this.skyFog,
     });
     const passTiming = predOn ? lastSkyPassTiming() : null;
-    const bloom = this.ensureBloomFx();
+    const bloom = optimizeFlag('skipBloom') ? null : this.ensureBloomFx();
     if (bloom) {
       // 主画面已画完；先把加色光效叠加到当前渲染目标（blit 路径在 blitFramebuffer 前合成，保证单次原子呈递）。
       // 粒子/激光由各端在装配之后挂进 scene（晚于载图），仅在场景结构变更时重扫。

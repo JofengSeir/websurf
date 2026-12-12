@@ -4,7 +4,7 @@ import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../src/renderer-shared/sha
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../src/ts-shared/phys/params.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { COMPUTE_CAP_DEFAULT } from '../../../src/ts-shared/app/compute-cap.js';
-import { OPTIMIZE_DEFAULTS, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { OPTIMIZE_DEFAULTS, OPTIMIZE_PRESETS, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 
 export interface PhysicsConfig {
   /** 物理模式：physics（权威物理）/ noclip（自由视角，禁物理/传送）。 */
@@ -192,7 +192,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     mode: 'baked',
   },
   // 优化处理：默认全关（有画面代价的兜底手段，面板勾选后才生效；默认值取共享层 OPTIMIZE_DEFAULTS）
-  optimize: { ...OPTIMIZE_DEFAULTS },
+  optimize: { ...(OPTIMIZE_PRESETS.find((p) => p.id === 'competitive')?.flags ?? OPTIMIZE_DEFAULTS) },
 };
 
 export function createConfig(): RuntimeConfig {
