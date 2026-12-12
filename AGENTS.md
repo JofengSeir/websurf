@@ -35,7 +35,6 @@
 | `src/materials`、`src/web` | 材质包与共享 web 资产 |
 | `src/scripts` | 统一分层验证器 `verify.mjs`（L1 静态架构/契约 → L2 逻辑单测 → L3 类型/打包 → L4 Rust/WASM）、架构门禁 `check-architecture.mjs`、静态服务 `serve.mjs`、控制台循环启动器 `console-run.mjs`、开发链 `dev-preflight`/`dev-port`、构建/资产脚本（`copy-wasm-pkg.mjs` 等）、`check-*.mjs`/`test-ts-shared.mjs` 门禁、`precheck-staged.mjs` |
 | `src/scripts/tools/` | 手工辅助脚本（`audit-missing` / `build-textures-mtz` / `capture-live` / `capture-render` / `capture-strip` / `gen-water-dudv` / `vtf-frames-to-ts.py` 等，含兼容旧脚本的 `serve.py`），不参与构建与门禁 |
-| `skills/` | `websurf-handoff`（多卡/跨模型接力规范，按需读）；Windows 作业底线已并入本文 §4.5 |
 | `.githooks/`、`.github/workflows/` | D-124 `pre-commit` 钩子；`ci-gates.yml` 与 `deploy-pages.yml` |
 | `test/`、`TODO.md`、`OWNER.md`、`.tmp/` | 本地夹具（`maps/`/`replay/`）、可选未结清单、待拍板决定与过程文档（均为 gitignore） |
 
@@ -152,7 +151,7 @@ CI 跑 `.github/workflows/ci-gates.yml`：在仓库根执行一次 `npm ci`（np
 ## 6. 技能书
 
 - Windows / PowerShell 作业底线已并入本文 §4.5（原项目级环境陷阱 skill 于 2026-12-10 删除，不再单独维护）。
-- [skills/websurf-handoff/SKILL.md](skills/websurf-handoff/SKILL.md)：多卡并发委派与高阶↔中阶跨模型接力规范（**批量任务按需读**，日常单卡小修跳过）。
+- 多卡并发委派与高阶↔中阶跨模型接力规范已上移为 DSH 全局 skill `multi-agent-handoff`（模型按需加载；本仓库不再保留项目级副本）。
 
 ## 7. 提交
 
@@ -164,7 +163,7 @@ CI 跑 `.github/workflows/ci-gates.yml`：在仓库根执行一次 `npm ci`（np
 3. 跑对应档位的 `npm run verify:arch|gates|fast|rust|ts|full` 验绿后再提交，红灯即终止；PowerShell 5.1 不支持 `&&` 时勿用 `;` 掩盖错误。
 4. 提交信息说清：**改了什么、为什么、怎么验证**；纯格式 / 注释改动写「无行为变化」。
 5. 行尾：仓库 `core.autocrlf=true`，索引是 LF、工作树是 CRLF；**不要顺手统一**。
-6. 多 agent 并行改代码与跨档次接力（细则见 [skills/websurf-handoff/SKILL.md](skills/websurf-handoff/SKILL.md)）：
+6. 多 agent 并行改代码与跨档次接力（细则见 DSH 全局 skill `multi-agent-handoff`）：
    - 推荐 `git worktree add ../websurf-wt-<task> dev`（可共享 `CARGO_TARGET_DIR` 与 junction `node_modules` 省空间）；
    - 若共用主工作树分 lane 并行，必须满足**文件归属严格互斥**且**提交闸门串行**（工作区有他方导致的 `typecheck` 红灯时禁止提交）；
    - 多卡委派/跨模型交接时，在 `.tmp/<主题>/PROGRESS.md` 顶部填 `Closeout for Reviewer` 信封交接，严禁在方案书与进度表双写台账。

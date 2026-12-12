@@ -66,7 +66,7 @@ npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端
 | 报告问题 / 改动流程与提交规范 | [CONTRIBUTING.md](CONTRIBUTING.md) |
 | Agent 作业规范（规则 / 提交流程 / 记忆） | [AGENTS.md](AGENTS.md) |
 | 环境陷阱（Windows 作业：长输出截断、生成物、行尾、离线工具链） | [AGENTS.md](AGENTS.md) §4.5 |
-| 多卡委派与跨模型接力规范（按需读） | [skills/websurf-handoff/SKILL.md](skills/websurf-handoff/SKILL.md) |
+| 多卡委派与跨模型接力规范（按需读） | DSH 全局 skill `multi-agent-handoff`（不在本仓库） |
 | 漏洞报告与安全事实 | [SECURITY.md](SECURITY.md) |
 
 > 过程文档与项目状态（`docs/`、TODO.md、OWNER.md）只在本机保留，不入库。
