@@ -6,6 +6,10 @@ export interface PredictionPhysLike {
   tick(dt: number, keys: number, dx: number, dy: number): PredictionPhysState | void;
   /** 读取当前玩家状态（脚底 origin + 眼高 + 角度 + 速度 + 着地）。 */
   state(): PredictionPhysState;
+  /** 可选零对象热路径：直接写入复用 `Float64Array(13)`，返回写入长度（13）。 */
+  tick_into?(dt: number, keys: number, dx: number, dy: number, out: Float64Array): number;
+  /** 可选零对象状态读取：布局与 `tick_into` 一致。 */
+  state_into?(out: Float64Array): number;
   /** 非阻塞取一个物理事件（teleport/death 等）；无事件返回 null。 */
   take_event?(): unknown | null;
 }
@@ -76,9 +80,27 @@ export interface PlayerPresentation {
 }
 
 /** 创建主线程「预测呈现」循环。 */
+const STATE_BUF_LEN = 13;
+
+function unpackStateBuf(buf: Float64Array): PredictionPhysState {
+  return {
+    posX: buf[0],
+    posY: buf[1],
+    posZ: buf[2],
+    yaw: buf[3],
+    pitch: buf[4],
+    velX: buf[5],
+    velY: buf[6],
+    velZ: buf[7],
+    onGround: buf[8] !== 0,
+    eyeHeight: buf[12],
+  };
+}
+
 export function createPlayerPresentation(options: CreatePlayerPresentationOptions): PlayerPresentation {
   const hooks = options.hooks ?? {};
   let lastTickMs = 0;
+  const stateBuf = new Float64Array(STATE_BUF_LEN);
 
   /** 墙钟步长：首帧 1/66 秒，之后取与上一物理步的间隔，上限 0.1 秒。 */
   const wallDt = (now: number): number =>
@@ -107,9 +129,15 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     hooks.beforeTick?.(now, dt);
 
     // 推进主线程单权威物理：碰撞/传送/死亡判定都在物理内部。
-    // `tick` 返回的正是本步后的状态对象（Rust 侧同一次 `state_js` 封装）；
-    // 无改写的常规帧直接复用它，省掉第二次跨 WASM 边界的 `state`。
-    const tickState = phys.tick(dt, input.keys, input.dx, input.dy);
+    // 优先走 `tick_into(Float64Array)` 避免每次 tick 跨 WASM 构造 JS 对象与 13 次 Reflect::set；
+    // 旧版 wasm 或测试桩缺省时自动回退到 `tick()`。
+    let tickBufValid = false;
+    let tickState: PredictionPhysState | void = undefined;
+    if (typeof phys.tick_into === 'function') {
+      tickBufValid = phys.tick_into(dt, input.keys, input.dx, input.dy, stateBuf) >= STATE_BUF_LEN;
+    } else {
+      tickState = phys.tick(dt, input.keys, input.dx, input.dy);
+    }
     // afterTick 返回 true = 钩子改写了 phys 状态（如 game 的 holdPoint 冻结），快照失效。
     let mutated = hooks.afterTick?.(now, dt) === true;
 
@@ -128,14 +156,21 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     }
 
     // 读状态：渲染、相机、实体都基于同一份状态（同拍同源）。
-    const reusedState =
+    let state: PredictionPhysState;
+    if (!mutated && tickBufValid) {
+      state = unpackStateBuf(stateBuf);
+    } else if (
       !mutated
       && !!tickState
       && typeof tickState === 'object'
       && typeof (tickState as PredictionPhysState).posX === 'number'
-        ? (tickState as PredictionPhysState)
-        : null;
-    const state = reusedState ?? phys.state();
+    ) {
+      state = tickState as PredictionPhysState;
+    } else if (typeof phys.state_into === 'function' && phys.state_into(stateBuf) >= STATE_BUF_LEN) {
+      state = unpackStateBuf(stateBuf);
+    } else {
+      state = phys.state();
+    }
     hooks.afterState?.(state, dt, now);
     hooks.applyCamera?.(state);
 

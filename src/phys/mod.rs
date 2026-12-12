@@ -625,6 +625,28 @@ impl PhysWorld {
         Ok(self.state_js())
     }
 
+    /// 零 JS 对象热路径步进：把 13 个 f64 状态字段直接写进调用方复用的 `Float64Array`，
+    /// 省掉每次 tick 的 `Object::new` 与 13 次 `Reflect::set` + UTF-8 键名解码。
+    /// 字段顺序：`[posX, posY, posZ, yaw, pitch, velX, velY, velZ, onGround, onLadder, ducked, contactTicks, eyeHeight]`。
+    pub fn tick_into(
+        &mut self,
+        dt: f64,
+        keys_mask: u32,
+        dx: f64,
+        dy: f64,
+        out: &mut [f64],
+    ) -> usize {
+        if self.ready {
+            self.step_core(dt, keys_mask, dx, dy);
+        }
+        self.write_state_buf(out)
+    }
+
+    /// 零 JS 对象热路径状态读取，字段布局与 [`PhysWorld::tick_into`] 一致。
+    pub fn state_into(&self, out: &mut [f64]) -> usize {
+        self.write_state_buf(out)
+    }
+
     /// 诊断/表现用**零体积线段**扫掠（等价源引擎 `UTIL_TraceLine` + `MASK_SOLID`），
     /// 返回 `[fraction, normal_x, normal_y, normal_z]`；未命中时法线回填 `[0,0,0]`。
     ///
@@ -1486,6 +1508,27 @@ impl PhysWorld {
     /// 把 `player` 的当前值写成一个**新建**的 JS 对象，是 `tick` / `state`
     /// 两个导出方法的共同出口。字段集固定 12 项（含调试用的 `contactTicks`），见 `state`
     /// （`pub fn state`）的文档。
+    fn write_state_buf(&self, out: &mut [f64]) -> usize {
+        if out.len() < 13 {
+            return 0;
+        }
+        let p = &self.player;
+        out[0] = p.origin[0];
+        out[1] = p.origin[1];
+        out[2] = p.origin[2];
+        out[3] = p.yaw;
+        out[4] = p.pitch;
+        out[5] = p.velocity[0];
+        out[6] = p.velocity[1];
+        out[7] = p.velocity[2];
+        out[8] = if p.on_ground { 1.0 } else { 0.0 };
+        out[9] = if p.on_ladder.is_some() { 1.0 } else { 0.0 };
+        out[10] = if p.ducked { 1.0 } else { 0.0 };
+        out[11] = p.contact_ticks as f64;
+        out[12] = p.eye_height();
+        13
+    }
+
     fn state_js(&self) -> JsValue {
         let p = &self.player;
         let obj = js_sys::Object::new();
