@@ -181,9 +181,7 @@ const dom = {
 	planeInfoEl: document.getElementById('planeInfo') as HTMLElement | null,
 	// 「优化处理」三个默认关的帧预算兜底开关（勾选 → config.optimize → setOptimizeFlags；
 	// 共享层 water.ts / post-fx.ts 每帧读 optimizeFlag，见 src/renderer-shared/config/optimize-flags.ts）
-	optWaterRtReuseChk: document.getElementById('optWaterRtReuse') as HTMLInputElement | null,
 	optBloomDirectChk: document.getElementById('optBloomDirect') as HTMLInputElement | null,
-	optMirrorLowResChk: document.getElementById('optMirrorLowRes') as HTMLInputElement | null,
 	optSkipWaterRtChk: document.getElementById('optSkipWaterRt') as HTMLInputElement | null,
 	optSkipBloomChk: document.getElementById('optSkipBloom') as HTMLInputElement | null,
 	optSkip3dSkyboxChk: document.getElementById('optSkip3dSkybox') as HTMLInputElement | null,
@@ -1476,9 +1474,7 @@ function syncPrefsControls(): void {
 	setChk('showTriggers', config.debug.showTriggers);
 	setChk('showPlaneInfo', config.debug.showPlaneInfo);
 	// 「优化处理」：config（默认/落盘恢复值）→ 复选框
-	setChk('optWaterRtReuse', config.optimize.waterRtReuse);
 	setChk('optBloomDirect', config.optimize.bloomDirect);
-	setChk('optMirrorLowRes', config.optimize.mirrorLowRes);
 	setChk('optSkipWaterRt', config.optimize.skipWaterRt);
 	setChk('optSkipBloom', config.optimize.skipBloom);
 	setChk('optSkip3dSkybox', config.optimize.skip3dSkybox);
@@ -1980,14 +1976,8 @@ function bindUI(): void {
 		syncPrefsControls();
 		saveUiPrefs();
 	});
-	dom.optWaterRtReuseChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ waterRtReuse: (e.target as HTMLInputElement).checked });
-	});
 	dom.optBloomDirectChk?.addEventListener('change', (e) => {
 		applyOptimizePatch({ bloomDirect: (e.target as HTMLInputElement).checked });
-	});
-	dom.optMirrorLowResChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ mirrorLowRes: (e.target as HTMLInputElement).checked });
 	});
 	dom.optSkipWaterRtChk?.addEventListener('change', (e) => {
 		applyOptimizePatch({ skipWaterRt: (e.target as HTMLInputElement).checked });

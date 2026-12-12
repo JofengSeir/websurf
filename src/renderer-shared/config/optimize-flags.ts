@@ -1,13 +1,13 @@
 /** 「优化处理」运行时开关（要求：面板新增「优化处理」tab，默认全部关闭）。 */
 
 export interface OptimizeFlags {
-  /** 帧预算不足时跳过水面 RT 更新（复用上一帧），画面滞后换准时提交。 */
+  /** @deprecated Water V2 已取消整场景 RT 延后调度，保留字段仅兼容历史存档。 */
   waterRtReuse: boolean;
   /** 帧预算不足时跳过光晕层（直出）。 */
   bloomDirect: boolean;
-  /** 水面镜面 RT 降为一半分辨率。 */
+  /** @deprecated Water V2 已取消离屏镜面 RT，保留字段仅兼容历史存档。 */
   mirrorLowRes: boolean;
-  /** 主动关闭水面实时折射与镜面 RT（水体改用静态环境反射）。 */
+  /** 简化水体：关闭屏幕空间实时折射与 SSR 倒影（仅保留静态环境反射）。 */
   skipWaterRt: boolean;
   /** 主动关闭泛光后处理（跳过深度预渲与模糊叠加）。 */
   skipBloom: boolean;
@@ -62,12 +62,12 @@ export const OPTIMIZE_PRESETS: readonly OptimizePreset[] = Object.freeze([
   {
     id: 'competitive',
     label: '竞速极速',
-    desc: '关闭水面RT/泛光/3D天空/装饰特效',
+    desc: '关闭泛光/3D天空/装饰（保留实时水体）',
     flags: Object.freeze({
       waterRtReuse: false,
       bloomDirect: false,
       mirrorLowRes: false,
-      skipWaterRt: true,
+      skipWaterRt: false,
       skipBloom: true,
       skip3dSkybox: true,
       skipDecorEffects: true,

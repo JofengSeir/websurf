@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { optimizeFlag } from '../config/optimize-flags.js';
 import { setFogMaxDensity } from '../shader/lightmap-shader.js';
+import { renderWaterV2Overlay } from '../shader/water.js';
 import { syncSkyCamera, type SkyCameraParams } from './miniature-sky.js';
 
 /** 地图线性雾参数（`env_fog_controller`）；三端 `fogParams` 的结构同形。 */
@@ -92,6 +93,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
     renderer.autoClear = true;
     const tMain = measure ? performance.now() : 0;
     renderer.render(scene, camera);
+    renderWaterV2Overlay(renderer, scene, camera);
     const mainMs = measure ? performance.now() - tMain : 0;
     lastSkyMs = 0;
     lastMainMs = mainMs;
@@ -140,6 +142,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   scene.background = null;
   const tMain = measure ? performance.now() : 0;
   renderer.render(scene, camera);
+  renderWaterV2Overlay(renderer, scene, camera);
   const mainMs = measure ? performance.now() - tMain : 0;
   lastSkyMs = skyMs;
   lastMainMs = mainMs;

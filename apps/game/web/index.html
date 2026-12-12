@@ -346,7 +346,7 @@
             </button>
             <button class="opt-preset-btn" type="button" data-preset="competitive">
               <span class="opt-preset-name">竞速极速</span>
-              <span class="opt-preset-desc">关闭水RT/泛光/3D天空/装饰</span>
+              <span class="opt-preset-desc">关闭泛光/3D天空/装饰（保留实时水体）</span>
             </button>
             <button class="opt-preset-btn" type="button" data-preset="quality">
               <span class="opt-preset-name">满血画质</span>
@@ -357,7 +357,7 @@
           <div class="row row-wide"><label title="静止满画质，进重载区/高速甩弯前主动让路">PVS 前瞻与高速急转自动保帧<small>静止满画质，进重载区/高速甩弯前主动让路</small></label>
             <input type="checkbox" id="predictiveBudget" checked /></div>
           <h4>竞速精简（主动关闭 · 稳帧优先）</h4>
-          <div class="row row-wide"><label title="主动跳过水面折射/深度/镜面整场景 RT 渲染，水面改用静态环境反射">关闭水面实时折射与倒影<small>改用静态环境反射，省整场景 RT 开销</small></label>
+          <div class="row row-wide"><label title="关闭 Water V2 屏幕空间实时折射与 SSR 倒影，仅保留静态环境反射">简化水体（关闭实时折射/SSR）<small>关闭屏幕空间折射与倒影，仅保留静态环境反射</small></label>
             <input type="checkbox" id="skipWaterRt" /></div>
           <div class="row row-wide"><label title="主动跳过整条泛光后处理链（深度预渲 + 光效缓冲 + 模糊叠加）">关闭泛光后处理<small>去掉光效软晕，省深度预渲与模糊 pass</small></label>
             <input type="checkbox" id="skipBloom" /></div>
@@ -366,12 +366,8 @@
           <div class="row row-wide"><label title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束<small>隐藏粒子/激光/聚光束/标牌，不涉玩法实体</small></label>
             <input type="checkbox" id="skipDecorEffects" /></div>
           <h4>帧预算兜底（掉槽时被动触发）</h4>
-          <div class="row row-wide"><label title="帧预算不足时跳过水面反射 RT 更新，直接复用上一帧结果（画面滞后 1 帧，帧时间更稳）">掉槽时复用上一帧水面反射<small>画面滞后 1 帧</small></label>
-            <input type="checkbox" id="waterRtReuse" /></div>
           <div class="row row-wide"><label title="帧预算不足时跳过光晕层，直接输出画面（光效减弱，省掉后处理开销）">掉槽时跳过光晕直出<small>光效减弱</small></label>
             <input type="checkbox" id="bloomDirect" /></div>
-          <div class="row row-wide"><label title="水面镜面反射 RT 降为一半分辨率（1024² → 512²；倒影变糊，省显存与采样开销）">水面镜面反射半分辨率<small>倒影变糊</small></label>
-            <input type="checkbox" id="mirrorLowRes" /></div>
           <div id="presentPanel"></div>
         </div>
 

@@ -1192,7 +1192,7 @@ function setupDisplayPanel(): void {
 
   const primaryOptItems: Array<{ key: keyof OptimizeFlags; label: string; hint: string }> = [
     { key: 'predictiveBudget', label: 'PVS 前瞻与高速急转自动保帧', hint: '静置满画质，进重载区或高速旋转前主动让路' },
-    { key: 'skipWaterRt', label: '关闭水面实时折射与倒影', hint: '改用静态环境反射，省整场景 RT 开销' },
+    { key: 'skipWaterRt', label: '简化水体（关闭实时折射/SSR）', hint: '关闭屏幕空间折射与倒影，仅保留静态环境反射' },
     { key: 'skipBloom', label: '关闭泛光后处理', hint: '去掉光效软晕，省深度预渲与模糊 pass' },
     { key: 'skip3dSkybox', label: '关闭 3D 天空盒', hint: '仅保留 2D 天空背景，省远景微缩场景绘制' },
     { key: 'skipDecorEffects', label: '关闭装饰粒子与光束', hint: '隐藏并暂停粒子/激光/聚光束/资产标牌' },
@@ -1209,9 +1209,7 @@ function setupDisplayPanel(): void {
   const fallbackFold = foldBox(optBody, '帧预算兜底（掉帧时触发）');
   fallbackFold.details.classList.add('vw-opt-fold');
   const fallbackOptItems: Array<{ key: keyof OptimizeFlags; label: string; hint: string }> = [
-    { key: 'waterRtReuse', label: '掉槽时复用上一帧水面反射', hint: '画面滞后 1 帧换稳帧' },
     { key: 'bloomDirect', label: '掉槽时跳过光晕直出', hint: '高光减弱，省后处理开销' },
-    { key: 'mirrorLowRes', label: '水面镜面反射半分辨率', hint: '1024² → 512²，倒影略糊' },
   ];
   for (const item of fallbackOptItems) {
     const chk = checkField(fallbackFold.body, item.label, prefs.optimize[item.key], (on) => {

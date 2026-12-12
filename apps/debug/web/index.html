@@ -1078,7 +1078,7 @@
 
               <div class="opt-preset-strip ctrl-full" id="debugOptPresets">
                 <button type="button" data-preset="balanced" title="静置满画质，高速/重载前瞻让路">默认</button>
-                <button type="button" data-preset="competitive" title="关闭水面RT/泛光/3D天空/装饰特效">竞速</button>
+                <button type="button" data-preset="competitive" title="关闭泛光/3D天空/装饰（保留实时水体）">竞速</button>
                 <button type="button" data-preset="quality" title="关闭降级与前瞻，全特效直出">满血</button>
               </div>
 
@@ -1093,7 +1093,7 @@
 
               <div class="ctrl-checkbox-row ctrl-full">
                 <input type="checkbox" id="optSkipWaterRt" />
-                <label for="optSkipWaterRt" title="主动跳过水面折射/深度/镜面整场景 RT 渲染，水面改用静态环境反射">关闭水面实时折射/倒影</label>
+                <label for="optSkipWaterRt" title="关闭 Water V2 屏幕空间实时折射与 SSR 倒影，仅保留静态环境反射">简化水体（关闭实时折射/SSR）</label>
               </div>
 
               <div class="ctrl-checkbox-row ctrl-full">
@@ -1114,18 +1114,8 @@
               <div class="ctrl-full acc-section-title" style="margin-top:6px;">帧预算兜底（掉槽时被动触发）</div>
 
               <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optWaterRtReuse" />
-                <label for="optWaterRtReuse" title="掉槽时跳过水面折射/镜面反射的整场景 RT 渲染，复用上一帧结果（画面滞后 1 帧）">复用上一帧水面反射</label>
-              </div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
                 <input type="checkbox" id="optBloomDirect" />
                 <label for="optBloomDirect" title="掉槽时跳过光晕全屏 pass，主画面直出（高光减弱）">掉槽跳过光晕</label>
-              </div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optMirrorLowRes" />
-                <label for="optMirrorLowRes" title="水面镜面反射 RT 从 1024² 降到 512²（像素量 1/4，倒影略糊）">镜面反射半分辨率</label>
               </div>
             </div>
           </div>

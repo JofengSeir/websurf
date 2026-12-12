@@ -519,10 +519,8 @@ export class PanelController {
       this.savePanelPrefs();
     });
 
-    // 优化处理（「优化处理」分栏）：三个默认全关的帧预算兜底开关。
-    this.bindCheckbox('waterRtReuse', (v) => this.setOptimizeFlag('waterRtReuse', v));
+    // 优化处理（「优化处理」分栏）：Water V2 已移除旧版 waterRtReuse / mirrorLowRes。
     this.bindCheckbox('bloomDirect', (v) => this.setOptimizeFlag('bloomDirect', v));
-    this.bindCheckbox('mirrorLowRes', (v) => this.setOptimizeFlag('mirrorLowRes', v));
     this.bindCheckbox('skipWaterRt', (v) => this.setOptimizeFlag('skipWaterRt', v));
     this.bindCheckbox('skipBloom', (v) => this.setOptimizeFlag('skipBloom', v));
     this.bindCheckbox('skip3dSkybox', (v) => this.setOptimizeFlag('skip3dSkybox', v));
@@ -822,9 +820,7 @@ export class PanelController {
     setVal('fov', String(p.hud.fov));
     setVal('renderDistance', String(p.hud.renderDistance));
     // 优化处理（config.optimize：帧预算兜底 + 竞速精简开关，默认全关）
-    setChecked('waterRtReuse', p.optimize.waterRtReuse);
     setChecked('bloomDirect', p.optimize.bloomDirect);
-    setChecked('mirrorLowRes', p.optimize.mirrorLowRes);
     setChecked('skipWaterRt', p.optimize.skipWaterRt);
     setChecked('skipBloom', p.optimize.skipBloom);
     setChecked('skip3dSkybox', p.optimize.skip3dSkybox);
