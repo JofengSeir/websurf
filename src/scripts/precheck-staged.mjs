@@ -2,9 +2,9 @@
 /**
  * pre-commit 机械检查（D-124，2026-10-27 owner 采用；2026-11-25 扩展）。
  *
- * 只管高确定性的机械红线，不做风格/AMH 审查（D-125 保留不挂 commit-msg）：
+ * 只管高确定性的机械红线，不做风格审查（D-125 保留不挂 commit-msg）：
  * 1) 当前分支为 `main`：禁止直接往 main 提交（§0 红线，除非 PRECHECK_BYPASS=1）；
- * 2) staged 了生成物 / 本地目录：pkg/、dist/、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache/、.tmp/、.dsh/、.amh/；
+ * 2) staged 了生成物 / 本地目录：pkg/、dist/、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache/、.tmp/、.dsh/；
  * 3) staged 的 .cmd / .bat / .ps1 必须是纯 CRLF + 纯 ASCII（曾出过 LF 行尾与 chcp 65001 非 ASCII 两次事故）；
  * 4) staged 的文本源码/配置（ts/js/mjs/cjs/json/rs/yml/yaml/md）不得带 UTF-8 BOM（EF BB BF）。
  *
@@ -22,7 +22,6 @@ const GENERATED = [
   /(^|\/)\.wasm-pack-cache\//,
   /(^|\/)\.tmp\//,
   /(^|\/)\.dsh\//,
-  /(^|\/)\.amh\//,
 ];
 const SCRIPT_EXT = /\.(cmd|bat|ps1)$/i;
 const NO_BOM_EXT = /\.(ts|tsx|js|mjs|cjs|json|rs|yml|yaml|md)$/i;
@@ -56,7 +55,7 @@ function readStagedBytes(file) {
 
 for (const f of files) {
   if (GENERATED.some((re) => re.test(f))) {
-    problems.push(f + ': 生成物 / 本地目录不得入库（pkg、dist、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache、.tmp、.dsh、.amh）');
+    problems.push(f + ': 生成物 / 本地目录不得入库（pkg、dist、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache、.tmp、.dsh）');
     continue;
   }
   const needScriptCheck = SCRIPT_EXT.test(f);

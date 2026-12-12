@@ -9,7 +9,7 @@
  *
  * 第 3 项的数据来源：只收**游戏本体自带**、且与游戏安装目录 VPK 逐字节对上的 VMT 原文
  * （6 条：dev/dev_water2、dev/dev_waterbeneath2、nature/water_canals03(_beneath)、
- * glass/unbreakable、glass/glasswindow007a；sha256 见 AMH 记录与 8647b2d 提交说明）。
+ * glass/unbreakable、glass/glasswindow007a；sha256 见 8647b2d 提交说明）。
  * 缺了它，地图 pakfile 里没有这些 VMT 的材质会按「数据缺失」处理（不编造参数）。
  *
  * 为什么需要：这两个文件在 apps/<app>/web/ 下都是**本地开发副本**（根 .gitignore 已忽略、不入库）。

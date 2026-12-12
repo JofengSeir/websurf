@@ -49,9 +49,8 @@ test/replay/*
 *.dem
 *.replay
 
-# ── 4. 本机 agent 接入 / 记忆 / 状态（不入库）──────────────────────────
-# 仓库只带工作流骨架（AGENTS.md、skills/、.githooks/、scripts/）；记忆与项目状态留在本机。
-.amh/
+# ── 4. 本机 agent 接入 / 状态（不入库）────────────────────────────────
+# 仓库只带工作流骨架（AGENTS.md、skills/、.githooks/、scripts/）；项目状态留在本机。
 .dsh/
 .claude/
 .codex/
