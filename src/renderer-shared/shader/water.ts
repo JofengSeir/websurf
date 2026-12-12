@@ -14,6 +14,7 @@ import type { RenderFrameContext } from '../scene/render-context.js';
 import {
   advanceWaterV2Animation,
   applyWaterV2,
+  prewarmWaterV2,
   renderWaterV2Overlay,
   resetWaterV2,
   WATER_LAYER,
@@ -71,4 +72,4 @@ export function waterStats(): { count: number; meshes: number; realtime: boolean
   return waterV2Stats();
 }
 
-export { renderWaterV2Overlay, WATER_LAYER };
+export { prewarmWaterV2, renderWaterV2Overlay, WATER_LAYER };

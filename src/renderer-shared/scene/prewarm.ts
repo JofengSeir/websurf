@@ -1,6 +1,6 @@
 /** 载图期「整帧预热」流水线。 */
 import * as THREE from 'three';
-import { renderWaterFramePasses } from '../shader/water.js';
+import { prewarmWaterV2, renderWaterFramePasses } from '../shader/water.js';
 import type { NearPlaneController } from '../camera/near-plane.js';
 import type { VisibilityController } from './visibility-controller.js';
 import type { FrameBudgetController } from './frame-budget.js';
@@ -136,6 +136,7 @@ export function runPrewarmPasses(h: PrewarmHost): void {
         // 走上下文而不是写 `__vbspWaterForcePass` 全局（逃生舱仍保留给外部脚本）。
         h.frameCtx.waterForcePass = 'mirror';
         renderWaterFramePasses(h.renderer, h.scene, h.camera, h.frameCtx);
+        prewarmWaterV2(h.renderer, h.scene, h.camera);
       } catch (err) {
         console.warn(`[${h.app}][prewarm] 镜面 RT 预热失败（不影响运行，首飞会补编）:`, err);
       } finally {
