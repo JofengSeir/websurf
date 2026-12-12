@@ -805,10 +805,12 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       const spawnPoints = (JSON.parse(bundle.spawnJson) as {
         spawn_points?: Array<{ classname: string; origin: number[] }>;
       }).spawn_points ?? [];
+      const escHtml = (s: string): string =>
+        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
       dom.spawnSelect.innerHTML = spawnPoints
         .map(
           (sp, i) =>
-            `<option value="${i}">${i}: ${sp.classname} (${sp.origin.map((n) => n.toFixed(0)).join(',')})</option>`,
+            `<option value="${i}">${i}: ${escHtml(sp.classname)} (${sp.origin.map((n) => n.toFixed(0)).join(',')})</option>`,
         )
         .join('');
       dom.spawnSelect.disabled = false;

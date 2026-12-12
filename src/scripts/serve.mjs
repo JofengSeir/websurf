@@ -28,7 +28,7 @@
  */
 import http from 'node:http';
 import {
-  createReadStream, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync,
+  createReadStream, existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -141,7 +141,14 @@ const server = http.createServer((req, res) => {
 
   let st;
   try {
-    st = statSync(full);
+    const rootReal = realpathSync(root);
+    const fullReal = realpathSync(full);
+    if (fullReal !== rootReal && !fullReal.startsWith(rootReal + sep)) {
+      send(res, 403, 'Forbidden\n', TEXT, headOnly);
+      return;
+    }
+    st = statSync(fullReal);
+    full = fullReal;
   } catch {
     send(res, 404, 'Not found\n', TEXT, headOnly);
     return;

@@ -178,7 +178,11 @@ pub fn huffman_decompress(data: &[u8]) -> Result<(Vec<u8>, usize), String> {
         return Err("Huffman 块过短".into());
     }
     let lens = &data[..256];
+    const MAX_DECODED_LEN: usize = 64 * 1024 * 1024;
     let decoded_len = u32::from_le_bytes(data[256..260].try_into().unwrap()) as usize;
+    if decoded_len > MAX_DECODED_LEN {
+        return Err(format!("Huffman 解压长度超上限: {decoded_len} > {MAX_DECODED_LEN}"));
+    }
     let mut out = Vec::with_capacity(decoded_len);
     if decoded_len == 0 {
         return Ok((out, 260));

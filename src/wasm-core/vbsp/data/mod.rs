@@ -829,7 +829,7 @@ impl Clone for Packfile {
     /// 一一对应，直接共享 `Arc`（克隆体内容相同，索引也相同）。
     fn clone(&self) -> Self {
         Packfile {
-            zip: Mutex::new(self.zip.lock().unwrap().clone()),
+            zip: Mutex::new(self.zip.lock().unwrap_or_else(|e| e.into_inner()).clone()),
             ci_index: Arc::clone(&self.ci_index),
             cache: Mutex::new(PackCache::default()),
             stats: Mutex::new([0; 6]),
@@ -846,7 +846,7 @@ impl Debug for Packfile {
                 &self
                     .zip
                     .lock()
-                    .unwrap()
+                    .unwrap_or_else(|e| e.into_inner())
                     .file_names()
                     .collect::<Vec<_>>()
                     .join(", "),
@@ -879,7 +879,7 @@ impl Packfile {
     /// 取用计数快照：`get / 命中 / 解压次数 / 解压字节 / ci_name 次数 / ci_name 索引查找次数`。
     /// 仅用于性能定位（`BspProcessor::pack_stats`）。
     pub fn stats(&self) -> [u64; 6] {
-        *self.stats.lock().unwrap()
+        *self.stats.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// 按条目名取内容，返回该条目**解压后**的字节。
@@ -888,7 +888,7 @@ impl Packfile {
     /// 这个文件”不算错误）；其他 zip 错误（条目损坏等）→ `Err(BspError::Zip)`。匹配**先精确、
     /// 再按 ASCII 小写不敏感**（原因见 `Packfile::ci_name`）。整段读取期间持锁。
     pub fn get(&self, name: &str) -> BspResult<Option<Vec<u8>>> {
-        let mut zip = self.zip.lock().unwrap();
+        let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         // 这条 let 语句结束即释放 by_name 借走的 zip，下文才能再对 zip 取不可变借用。
         let exact = match zip.by_name(name) {
             Ok(_) => Ok(true),
@@ -903,19 +903,19 @@ impl Packfile {
                 None => return Ok(None),
             },
         };
-        self.stats.lock().unwrap()[0] += 1;
+        self.stats.lock().unwrap_or_else(|e| e.into_inner())[0] += 1;
         // 缓存命中就免掉这一次解压（世界面/模型/mosaic/GLB 四条通路会反复取同一张 VTF）
-        if let Some(hit) = self.cache.lock().unwrap().get(&real) {
-            self.stats.lock().unwrap()[1] += 1;
+        if let Some(hit) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).get(&real) {
+            self.stats.lock().unwrap_or_else(|e| e.into_inner())[1] += 1;
             return Ok(Some(hit));
         }
         let mut entry = zip.by_name(&real)?;
         let mut buff = vec![0; entry.size() as usize];
         entry.read_exact(&mut buff)?;
         drop(entry);
-        self.cache.lock().unwrap().put(real, &buff);
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put(real, &buff);
         {
-            let mut s = self.stats.lock().unwrap();
+            let mut s = self.stats.lock().unwrap_or_else(|e| e.into_inner());
             s[2] += 1;
             s[3] += buff.len() as u64;
         }
@@ -924,7 +924,7 @@ impl Packfile {
 
     /// 只回答条目是否存在：匹配规则与错误分类同 `get`（先精确、再大小写不敏感），但不解压内容。
     pub fn has(&self, name: &str) -> BspResult<bool> {
-        let mut zip = self.zip.lock().unwrap();
+        let mut zip = self.zip.lock().unwrap_or_else(|e| e.into_inner());
         let exact = match zip.by_name(name) {
             Ok(_) => Ok(true),
             Err(ZipError::FileNotFound) => Ok(false),
@@ -951,7 +951,7 @@ impl Packfile {
     fn ci_name(&self, name: &str) -> Option<String> {
         let hit = self.ci_index.get(&name.to_ascii_lowercase()).cloned();
         {
-            let mut s = self.stats.lock().unwrap();
+            let mut s = self.stats.lock().unwrap_or_else(|e| e.into_inner());
             s[4] += 1;
             s[5] += 1;
         }

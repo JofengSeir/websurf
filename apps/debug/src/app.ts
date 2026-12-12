@@ -2297,7 +2297,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		dom.spawnSelect.innerHTML = spawnPoints
 			.map(
 				(sp, i) =>
-					`<option value="${i}">${i}: ${sp.classname} (${sp.origin[0].toFixed(0)},` +
+					`<option value="${i}">${i}: ${escapeHtml(sp.classname)} (${sp.origin[0].toFixed(0)},` +
 					`${sp.origin[1].toFixed(0)},${sp.origin[2].toFixed(0)})</option>`,
 			)
 			.join('');
@@ -2337,7 +2337,7 @@ function renderMetadata(meta: WorldMetadata, filename: string): void {
 		['Pakfile 文件数', meta.packedFiles ?? 0],
 	];
 	dom.metadataEl.innerHTML = rows
-		.map(([k, v]) => `<div class="kv-row"><span class="k">${k}</span><span class="v">${v}</span></div>`)
+		.map(([k, v]) => `<div class="kv-row"><span class="k">${escapeHtml(k)}</span><span class="v">${escapeHtml(String(v))}</span></div>`)
 		.join('');
 }
 
