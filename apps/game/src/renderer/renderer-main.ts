@@ -17,14 +17,12 @@ import { optimizeFlags, setOptimizeFlags as setSharedOptimizeFlags, type Optimiz
 import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
 import {
   createRenderSabViews,
-  isRenderWorkerBusy,
   readRenderTelemetry,
   RENDER_FLAG_HIDDEN,
   RENDER_FLAG_LOW_REFRESH,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
   RENDER_SAB_BYTES,
-  requestRenderFrame,
   resetRenderFrameSync,
   writeRenderPose,
   type RenderEntityCmd,
@@ -610,6 +608,7 @@ export class RendererMain extends RendererMainBase {
     if (this.predReady) flags |= RENDER_FLAG_PRED_READY;
     if (this.running) flags |= RENDER_FLAG_RUNNING;
     if (this.renderHidden) flags |= RENDER_FLAG_HIDDEN;
+    if (this.pacer.isLowRefresh) flags |= RENDER_FLAG_LOW_REFRESH;
     const writtenAbsMs = performance.timeOrigin + performance.now();
     if (this.cameraCur && this.cameraPrev && !this.holdPoint && this.simClock?.running) {
       const physStepSec = 1 / this.physicsTickHz();
@@ -698,6 +697,10 @@ export class RendererMain extends RendererMainBase {
     this.pendingDy += dy;
     const wheelBit = (this.pendingKeys | keysMask) & KEY_MASK.wheelJump;
     this.pendingKeys = (keysMask & ~KEY_MASK.wheelJump) | wheelBit;
+    // 视角直通：worker 自驱动模式下鼠标增量立即刷入 SAB，不等下一拍主线程 rAF 或物理步。
+    if (this.renderMode === 'worker' && (dx !== 0 || dy !== 0) && this.running && this.viewInitialized && !this.holdPoint) {
+      this.stepVisual(performance.now());
+    }
   }
 
   /** 按住 C 读点：登记冻结目标；此后 `tick` 每帧把物理写回该位姿并把速度归零（空中悬停、地面站定）。只写本类字段，不立即改物理；解除见 `releaseHoldPoint`。 */
@@ -795,30 +798,8 @@ export class RendererMain extends RendererMainBase {
       last.yaw = yawRad;
       last.pitch = pitchRad;
     }
-    // worker 模式的位姿由 rAF `tick` 的 `{ type: 'render' }` 消息精确投递，SAB 位姿在该模式下
-    // 冗余；生命周期调用（start/stop/setHidden/buildPredictionWorld 等）仍各自同步，见调用点。
-    if (this.renderMode !== 'worker') this.syncPoseToSab();
-  }
-
-  private dispatchWorkerRender(flags: number, countBusySkip: boolean): boolean {
-    if (!this.renderWorker || !this.renderSabViews || this.renderHidden || !this.camera) return false;
-    if (isRenderWorkerBusy(this.renderSabViews)) {
-      if (countBusySkip) this.workerBusySkipped++;
-      return false;
-    }
-    const seq = requestRenderFrame(this.renderSabViews);
-    this.renderWorker.postMessage({
-      type: 'render',
-      seq,
-      x: this.camera.position.x,
-      y: this.camera.position.y,
-      z: this.camera.position.z,
-      yawRad: this.camera.rotation.y,
-      pitchRad: this.camera.rotation.x,
-      fovDeg: this.camera.fov,
-      flags,
-    } satisfies RenderWorkerInMessage);
-    return true;
+    // 无锁双环路：worker 自驱动 rAF 直接从 SAB 读最新位姿并插值，零 postMessage 乒乓。
+    this.syncPoseToSab();
   }
 
   /** rAF 渲染回调：先采样本帧键位/Q-E，再立即 pump 一次模拟时钟并刷新视觉线，消除 `setTimeout` 4ms 量化与 rAF 节拍错位导致的重复冻结帧与相位锯齿。 */
@@ -843,24 +824,11 @@ export class RendererMain extends RendererMainBase {
     }
 
     if (this.renderMode === 'worker') {
-      if (this.renderWorker && this.renderSabViews && !this.renderHidden && this.camera) {
-        if (readRenderTelemetry(this.renderSabViews, this.telemetryScratch)) {
-          this.pacer.recordFrameCost(this.telemetryScratch.lastFrameMs);
-        }
-        let flags = 0;
-        if (this.predReady) flags |= RENDER_FLAG_PRED_READY;
-        if (this.running) flags |= RENDER_FLAG_RUNNING;
-        if (this.renderHidden) flags |= RENDER_FLAG_HIDDEN;
-        if (pacing.isLowRefresh) flags |= RENDER_FLAG_LOW_REFRESH;
-        this.pacer.dispatch({
-          canRun: () => this.running && !this.renderHidden && this.predReady,
-          preparePose: (fNow) => {
-            if (this.simClock?.running) this.simClock.pump(fNow);
-            this.stepVisual(fNow);
-          },
-          submitMain: () => this.dispatchWorkerRender(flags, true),
-        });
+      // Worker 独立跑 self.requestAnimationFrame 并从 SAB 无锁读位姿，主线程不再发逐帧 render 消息。
+      if (this.renderSabViews && readRenderTelemetry(this.renderSabViews, this.telemetryScratch)) {
+        this.pacer.recordFrameCost(this.telemetryScratch.lastFrameMs);
       }
+      this.syncPoseToSab();
       return;
     }
 

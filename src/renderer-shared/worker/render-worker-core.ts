@@ -68,6 +68,27 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
   let emaFps = 0;
   let lastDrawnChunks = 0;
   let lastTotalChunks = 0;
+  let workerRafId = 0;
+  const hasWorkerRaf = typeof self.requestAnimationFrame === 'function';
+
+  function stopWorkerRaf(): void {
+    if (workerRafId !== 0 && typeof self.cancelAnimationFrame === 'function') {
+      self.cancelAnimationFrame(workerRafId);
+    }
+    workerRafId = 0;
+  }
+
+  function workerRafTick(now: number): void {
+    workerRafId = 0;
+    if (!sceneReady || !session || !sabViews) return;
+    workerRafId = self.requestAnimationFrame(workerRafTick);
+    renderOneFrame(now);
+  }
+
+  function startWorkerRaf(): void {
+    if (!hasWorkerRaf || workerRafId !== 0 || !sceneReady) return;
+    workerRafId = self.requestAnimationFrame(workerRafTick);
+  }
 
   function postOut(msg: RenderWorkerOutMessage): void {
     self.postMessage(msg);
@@ -245,6 +266,7 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
           injectReported = false;
           lastRafAt = 0;
           sceneReady = true;
+          startWorkerRaf();
           if (pendingLaserClips) {
             session.setLaserClipFractions(pendingLaserClips);
           }
@@ -275,6 +297,7 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
 
     if (msg.type === 'dispose-scene') {
       sceneReady = false;
+      stopWorkerRaf();
       pendingInjectReport = false;
       injectReported = false;
       pendingLaserClips = null;
