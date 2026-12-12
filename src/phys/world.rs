@@ -1013,8 +1013,41 @@ const BIG_CELL_LIMIT: i64 = 512;
 ///
 /// 去重不是靠排序或 `contains`，而是 `visited[id] != epoch` 这一对字段：
 /// 每次查询先把 `epoch` 自增，命中过的对象记下当前 `epoch`。
+/// 轻量非加密整数哈希（FxHash 风格），替代标准库 SipHash 降低空间网格热查询开销。
+#[derive(Default, Clone, Copy)]
+struct CellFxBuildHasher;
+
+struct CellFxHasher(u64);
+
+impl std::hash::Hasher for CellFxHasher {
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.0 = (self.0.rotate_left(5) ^ (b as u64)).wrapping_mul(0x517cc1b727220a95);
+        }
+    }
+    #[inline]
+    fn write_i32(&mut self, i: i32) {
+        self.0 = (self.0.rotate_left(5) ^ (i as u32 as u64)).wrapping_mul(0x517cc1b727220a95);
+    }
+}
+
+impl std::hash::BuildHasher for CellFxBuildHasher {
+    type Hasher = CellFxHasher;
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        CellFxHasher(0)
+    }
+}
+
+type CellMap = std::collections::HashMap<(i32, i32, i32), Vec<usize>, CellFxBuildHasher>;
+
 struct GridCells<T> {
-    cells: std::collections::HashMap<(i32, i32, i32), Vec<usize>>,
+    cells: CellMap,
     big: Vec<usize>,
     visited: Vec<i64>,
     epoch: i64,
@@ -1025,7 +1058,7 @@ impl<T> GridCells<T> {
     /// 空表：`cells` / `big` / `visited` 均空，`epoch = 0`（首次 `query` 会把它推到 1）。
     fn new() -> Self {
         GridCells {
-            cells: std::collections::HashMap::new(),
+            cells: CellMap::with_hasher(CellFxBuildHasher),
             big: Vec::new(),
             visited: Vec::new(),
             epoch: 0,
@@ -1047,7 +1080,7 @@ impl<T> GridCells<T> {
     /// `span`，这里不重复计算）。
     /// `key_span > BIG_CELL_LIMIT` 时**直接返回、什么都不写** —— 调用方已在此之前调
     /// `push_big` 把它登记为大对象。本函数返回 `()`，不回报走了哪条路径。
-    fn insert(&mut self, key_span: i64, insert_fn: impl FnOnce(&mut std::collections::HashMap<(i32, i32, i32), Vec<usize>>)) {
+    fn insert(&mut self, key_span: i64, insert_fn: impl FnOnce(&mut CellMap)) {
         if key_span > BIG_CELL_LIMIT {
             return; // 大对象：不进 cell（query 时始终参与，见 big 列表）
         }
@@ -1604,49 +1637,56 @@ impl World {
                 continue;
             }
             moved += 1;
-            // 平移凸体：AABB 直接加 offset；平面 `dot(n, p) = dist` 平移后
-            // `dot(n, p - offset) = dist` ⇒ `dist += dot(n, offset)`。
-            let mut brush = base.clone();
-            brush.min = [
+            // 平移凸体：原地从 base 基准重算，避免每 tick clone Vec<Plane> 产生堆分配。
+            let dst = &mut self.solids[*index];
+            dst.min = [
                 base.min[0] + offset[0],
                 base.min[1] + offset[1],
                 base.min[2] + offset[2],
             ];
-            brush.max = [
+            dst.max = [
                 base.max[0] + offset[0],
                 base.max[1] + offset[1],
                 base.max[2] + offset[2],
             ];
-            for plane in &mut brush.planes {
-                plane.dist += plane.normal[0] * offset[0]
-                    + plane.normal[1] * offset[1]
-                    + plane.normal[2] * offset[2];
+            if dst.planes.len() != base.planes.len() {
+                dst.planes = base.planes.clone();
             }
-            self.solids[*index] = brush;
+            for (plane, base_plane) in dst.planes.iter_mut().zip(base.planes.iter()) {
+                plane.normal = base_plane.normal;
+                plane.dist = base_plane.dist
+                    + base_plane.normal[0] * offset[0]
+                    + base_plane.normal[1] * offset[1]
+                    + base_plane.normal[2] * offset[2];
+            }
         }
         // 梯子也随所属实体一起平移（门的 LADDER 面、移动平台上的梯子等）：
-        // 与 solids 同口径从动态基准快照重算，避免累加漂移。
+        // 与 solids 同口径从动态基准快照原地重算，避免累加漂移与每 tick 堆分配。
         for (index, base) in &self.dynamic_base_ladders {
             if base.entity != entity {
                 continue;
             }
-            let mut ladder = base.clone();
-            ladder.min = [
+            let dst = &mut self.ladders[*index];
+            dst.min = [
                 base.min[0] + offset[0],
                 base.min[1] + offset[1],
                 base.min[2] + offset[2],
             ];
-            ladder.max = [
+            dst.max = [
                 base.max[0] + offset[0],
                 base.max[1] + offset[1],
                 base.max[2] + offset[2],
             ];
-            for plane in &mut ladder.planes {
-                plane.dist += plane.normal[0] * offset[0]
-                    + plane.normal[1] * offset[1]
-                    + plane.normal[2] * offset[2];
+            if dst.planes.len() != base.planes.len() {
+                dst.planes = base.planes.clone();
             }
-            self.ladders[*index] = ladder;
+            for (plane, base_plane) in dst.planes.iter_mut().zip(base.planes.iter()) {
+                plane.normal = base_plane.normal;
+                plane.dist = base_plane.dist
+                    + base_plane.normal[0] * offset[0]
+                    + base_plane.normal[1] * offset[1]
+                    + base_plane.normal[2] * offset[2];
+            }
         }
         moved
     }

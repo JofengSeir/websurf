@@ -688,7 +688,8 @@ fn compute_wish(p: &Player, params: &PhysParams, wish_dir: &mut V3) -> f64 {
 /// 副作用：写 `p.origin` / `p.velocity` / `p.surfing`。`_params` 未使用（剪裁只需要几何）。
 fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: f64) {
     let mut time_left = dt;
-    let mut planes: Vec<V3> = Vec::new();
+    let mut planes: [V3; MAX_CLIP_PLANES] = [[0.0; 3]; MAX_CLIP_PLANES];
+    let mut num_planes: usize = 0;
     let original_vel = p.velocity;
     let primal_vel = p.velocity;
     p.surfing = false;
@@ -713,7 +714,7 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
         if tr.fraction > 0.0 && !tr.start_solid { // 起点实心时 fraction 仍为 1、end_pos == end：采用它等于「照原速穿过去」，故不采用（与 step_move 的抬升分支同口径）
             p.origin = tr.end_pos;
             let _ = original_vel; // 语义保留：original_vel 为碰撞前速度，剪裁用
-            planes.clear();
+            num_planes = 0;
         }
         // 起点实心时 fraction 恒为 1.0（end_pos == start，追踪没走），不能在此 break：
         // 那会跳过下面的推出（push_out_only_when_solid 的 start_solid 分支）与 clip_velocity，
@@ -729,7 +730,7 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
         let n = tr.normal.unwrap_or([0.0, 0.0, 1.0]);
 
         // 夹缝检测：已有平面与当前法线相对（V 形槽/墙缝）→ 沿交线滑出
-        let wedge = planes.iter().find(|pl| dot(pl, &n) < -0.5).copied();
+        let wedge = planes[..num_planes].iter().find(|pl| dot(pl, &n) < -0.5).copied();
         if let Some(wedge_plane) = wedge {
             let mut w = cross(&n, &wedge_plane);
             let wlen = normalize(&mut w);
@@ -763,12 +764,13 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
 
         time_left -= time_left * tr.fraction;
 
-        if planes.len() >= MAX_CLIP_PLANES {
+        if num_planes >= MAX_CLIP_PLANES {
             p.velocity = [0.0, 0.0, 0.0];
             return;
         }
-        if !planes.iter().any(|pl| dot(pl, &n) > 0.99) {
-            planes.push(n);
+        if !planes[..num_planes].iter().any(|pl| dot(pl, &n) > 0.99) {
+            planes[num_planes] = n;
+            num_planes += 1;
         }
         if n[1] > 0.05 && n[1] < STANDABLE_NORMAL {
             p.surfing = true;
@@ -776,10 +778,10 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
 
         // 找出一种不重新进入任何平面的原速度剪裁
         let mut i = 0usize;
-        while i < planes.len() {
+        while i < num_planes {
             p.velocity = original_vel;
             clip_velocity(&mut p.velocity, &planes[i], overbounce_for(&planes[i]));
-            let ok = planes.iter().enumerate().all(|(j, pl)| {
+            let ok = planes[..num_planes].iter().enumerate().all(|(j, pl)| {
                 j == i || dot(&p.velocity, pl) >= 0.0
             });
             if ok {
@@ -788,13 +790,13 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
             i += 1;
         }
 
-        if i == planes.len() {
+        if i == num_planes {
             // 单平面剪裁全部无效：≥3 个平面时先试平均法线；仍不通过且平面数 ≠ 2 就整体清零；
             // 恰好 2 个时沿两面交线滑动（交线退化则改用第一个平面剪裁）
             let mut avg_ok = false;
-            if planes.len() >= 3 {
+            if num_planes >= 3 {
                 let mut sum = [0.0, 0.0, 0.0];
-                for pl in &planes {
+                for pl in &planes[..num_planes] {
                     sum[0] += pl[0];
                     sum[1] += pl[1];
                     sum[2] += pl[2];
@@ -805,11 +807,11 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
                     let _ = &mut avg;
                     p.velocity = original_vel;
                     clip_velocity(&mut p.velocity, &avg, overbounce_for(&avg));
-                    avg_ok = planes.iter().all(|pl| dot(&p.velocity, pl) >= 0.0);
+                    avg_ok = planes[..num_planes].iter().all(|pl| dot(&p.velocity, pl) >= 0.0);
                 }
             }
             if !avg_ok {
-                if planes.len() != 2 {
+                if num_planes != 2 {
                     p.velocity = [0.0, 0.0, 0.0];
                     return;
                 }
@@ -827,20 +829,21 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
 
         // 若被反弹回原方向：不整体归零，沿接缝/平面滑动
         if dot(&p.velocity, &primal_vel) <= 0.0 {
-            if planes.len() >= 2 {
+            if num_planes >= 2 {
                 let mut crease = cross(&planes[0], &planes[1]);
                 let clen = normalize(&mut crease);
                 if clen > 1e-6 {
                     let along = dot(&crease, &p.velocity);
                     p.velocity = [crease[0] * along, crease[1] * along, crease[2] * along];
                 } else {
-                    let last = planes[planes.len() - 1];
+                    let last = planes[num_planes - 1];
                     let backoff = dot(&p.velocity, &last);
                     p.velocity[0] -= last[0] * backoff;
                     p.velocity[1] -= last[1] * backoff;
                     p.velocity[2] -= last[2] * backoff;
                 }
-            } else if let Some(&last) = planes.last() {
+            } else if num_planes > 0 {
+                let last = planes[num_planes - 1];
                 let backoff = dot(&p.velocity, &last);
                 p.velocity[0] -= last[0] * backoff;
                 p.velocity[1] -= last[1] * backoff;
