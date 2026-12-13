@@ -354,7 +354,7 @@ pub(super) fn push_bsp_overlays_bsp(
         if mat_name.is_empty() {
             continue;
         }
-        let Some((verts, lms, face_ids, primary_face, has_lightmap)) =
+        let Some((mut verts, lms, face_ids, primary_face, has_lightmap)) =
             build_overlay_geometry(bsp, ov, lightmap)
         else {
             continue;
@@ -362,6 +362,26 @@ pub(super) fn push_bsp_overlays_bsp(
         let vertex_count = verts.len() as u64;
         if vertex_count < 3 {
             continue;
+        }
+
+        let material_index = if options.textures {
+            Some(push_or_get_material_bsp(
+                buffer,
+                gltf,
+                index_cache,
+                bsp,
+                mat_name,
+                options,
+                missing_resources,
+                texture_collector.clone(),
+            ))
+        } else {
+            None
+        };
+        if let Some(tf) = material_index.and_then(|idx| index_cache.material_transform(idx)) {
+            for v in &mut verts {
+                v.uv = tf.apply(v.uv);
+            }
         }
 
         let mut min = [f32::MAX; 3];
@@ -530,21 +550,6 @@ pub(super) fn push_bsp_overlays_bsp(
             normalized: false,
             sparse: None,
         });
-
-        let material_index = if options.textures {
-            Some(push_or_get_material_bsp(
-                buffer,
-                gltf,
-                index_cache,
-                bsp,
-                mat_name,
-                options,
-                missing_resources,
-                texture_collector.clone(),
-            ))
-        } else {
-            None
-        };
 
         let mut attributes = BTreeMap::new();
         attributes.insert(

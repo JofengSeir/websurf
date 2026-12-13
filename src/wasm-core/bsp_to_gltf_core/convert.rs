@@ -1007,6 +1007,22 @@ fn push_bsp_face_bsp(
 ) -> gltf_json::mesh::Primitive {
     use bytemuck::cast;
 
+    let material_index = if options.textures {
+        Some(push_or_get_material_bsp(
+            buffer,
+            gltf,
+            index_cache,
+            bsp,
+            texture.name(),
+            options,
+            missing_resources,
+            texture_collector,
+        ))
+    } else {
+        None
+    };
+    let uv_transform = material_index.and_then(|idx| index_cache.material_transform(idx));
+
     let vertex_count = face.vertex_positions().count() as u64;
 
     let buffer_start = buffer.len() as u64;
@@ -1049,9 +1065,15 @@ fn push_bsp_face_bsp(
     let vertices = face
         .vertex_positions()
         .zip(face.vertex_uv_positions())
-        .map(move |(pos, uv_pos)| BspVertexData {
-            position: map_coords(pos),
-            uv: texture.uv(uv_pos),
+        .map(move |(pos, uv_pos)| {
+            let raw_uv = texture.uv(uv_pos);
+            BspVertexData {
+                position: map_coords(pos),
+                uv: match uv_transform {
+                    Some(tf) => tf.apply(raw_uv),
+                    None => raw_uv,
+                },
+            }
         });
 
     let vertex_data = vertices.flat_map(cast::<_, [u8; size_of::<BspVertexData>()]>);
@@ -1209,21 +1231,6 @@ fn push_bsp_face_bsp(
         normalized: false,
         sparse: None,
     });
-
-    let material_index = if options.textures {
-        Some(push_or_get_material_bsp(
-            buffer,
-            gltf,
-            index_cache,
-            bsp,
-            texture.name(),
-            options,
-            missing_resources,
-            texture_collector,
-        ))
-    } else {
-        None
-    };
 
     gltf_json::mesh::Primitive {
         attributes: {

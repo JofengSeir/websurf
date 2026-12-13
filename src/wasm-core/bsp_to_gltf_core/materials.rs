@@ -213,6 +213,118 @@ impl Default for DetailParams {
 /// 由 `load_material_bsp` 的三条返回路径产出：解析成功、`vmt_parser` 不认该着色器、
 /// 以及 VMT 没有 `$basetexture`。前一条填满全部字段，后两条只填
 /// `name` / `path` / `color` / `wireframe`，其余取 `Default`。
+/// Source Engine `$basetexturetransform` 仿射参数。
+///
+/// 变换顺序严格按 Valve `materialsystem/cmaterialvar.cpp`：
+/// `uv' = T(center + translate) * R(rotate_deg) * S(scale) * T(-center) * uv`
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UvTransform {
+    pub center: [f32; 2],
+    pub scale: [f32; 2],
+    pub rotate: f32,
+    pub translate: [f32; 2],
+}
+
+impl Default for UvTransform {
+    fn default() -> Self {
+        Self {
+            center: [0.5, 0.5],
+            scale: [1.0, 1.0],
+            rotate: 0.0,
+            translate: [0.0, 0.0],
+        }
+    }
+}
+
+impl UvTransform {
+    pub fn is_identity(&self) -> bool {
+        (self.scale[0] - 1.0).abs() < 1e-6
+            && (self.scale[1] - 1.0).abs() < 1e-6
+            && self.rotate.abs() < 1e-6
+            && self.translate[0].abs() < 1e-6
+            && self.translate[1].abs() < 1e-6
+    }
+
+    pub fn apply(&self, uv: [f32; 2]) -> [f32; 2] {
+        let x0 = (uv[0] - self.center[0]) * self.scale[0];
+        let y0 = (uv[1] - self.center[1]) * self.scale[1];
+        let (s, c) = self.rotate.to_radians().sin_cos();
+        let x1 = c * x0 - s * y0;
+        let y1 = s * x0 + c * y0;
+        [
+            x1 + self.center[0] + self.translate[0],
+            y1 + self.center[1] + self.translate[1],
+        ]
+    }
+}
+
+/// 从 VMT 原文解析 `$basetexturetransform`（含 `center` / `scale` / `rotate` / `translate`）。
+fn parse_base_texture_transform(vdf: &str) -> Option<UvTransform> {
+    for raw in vdf.split(['\n', '\r']) {
+        let line = match raw.find("//") {
+            Some(i) => &raw[..i],
+            None => raw,
+        }
+        .trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(first) = parts.next() else { continue };
+        let key = first.trim_matches('"');
+        if !key.eq_ignore_ascii_case("$basetexturetransform") {
+            continue;
+        }
+        let rest = line.get(first.len()..).unwrap_or("").trim();
+        let val = if let Some(s) = rest.strip_prefix('"') {
+            match s.find('"') {
+                Some(end) => &s[..end],
+                None => s.trim_matches('"'),
+            }
+        } else {
+            rest
+        };
+        let toks: Vec<&str> = val.split_whitespace().collect();
+        let mut out = UvTransform::default();
+        let mut i = 0;
+        while i < toks.len() {
+            if toks[i].eq_ignore_ascii_case("center") && i + 2 < toks.len() {
+                if let (Ok(cx), Ok(cy)) = (toks[i + 1].parse::<f32>(), toks[i + 2].parse::<f32>()) {
+                    if cx.is_finite() && cy.is_finite() {
+                        out.center = [cx, cy];
+                    }
+                }
+                i += 3;
+            } else if toks[i].eq_ignore_ascii_case("scale") && i + 2 < toks.len() {
+                if let (Ok(sx), Ok(sy)) = (toks[i + 1].parse::<f32>(), toks[i + 2].parse::<f32>()) {
+                    if sx.is_finite() && sy.is_finite() {
+                        out.scale = [sx, sy];
+                    }
+                }
+                i += 3;
+            } else if toks[i].eq_ignore_ascii_case("rotate") && i + 1 < toks.len() {
+                if let Ok(deg) = toks[i + 1].parse::<f32>() {
+                    if deg.is_finite() {
+                        out.rotate = deg;
+                    }
+                }
+                i += 2;
+            } else if toks[i].eq_ignore_ascii_case("translate") && i + 2 < toks.len() {
+                if let (Ok(tx), Ok(ty)) = (toks[i + 1].parse::<f32>(), toks[i + 2].parse::<f32>()) {
+                    if tx.is_finite() && ty.is_finite() {
+                        out.translate = [tx, ty];
+                    }
+                }
+                i += 3;
+            } else {
+                i += 1;
+            }
+        }
+        return if out.is_identity() { None } else { Some(out) };
+    }
+    None
+}
+
 pub struct MaterialData {
     /// 材质名（世界面取自 texinfo 的材质名，经 `push_or_get_material_bsp` 转小写）。
     /// 也是 glTF `Material::name`。
@@ -254,9 +366,9 @@ pub struct MaterialData {
     /// `rate` 的单位是**每秒 UV 周期数**（0.25 ⇒ 4 秒滚完一张），`angle` 缺省 0° ⇒ 只滚 +U。
     /// `vmt_parser 0.2.1` 不解析 Proxies，只能扫原文。典型用例 `project_tendies/tendies_endsmoke`。
     pub texture_scroll: Option<[f32; 2]>,
-    /// `$basetexture` 的 UV 变换；等于 `TextureTransform::default()` 时归 `None`。
-    /// `push_material` 把其中的 `rotate` 由度转弧度。
-    pub transform: Option<vmt_parser::TextureTransform>,
+    /// `$basetexture` 的 UV 变换；恒等时归 `None`。
+    /// 导出阶段直接烘焙进 BSP 顶点 `TEXCOORD_0`（保留完整 `center/scale/rotate/translate` 仿射序）。
+    pub transform: Option<UvTransform>,
     /// `$envmap` 的反射色（`$envmaptint`，缺省 `[1,1,1]`）；`None` 表示 VMT 没写 `$envmap`。
     /// `push_material` 把它写进 glTF `extras.vbsp_envmap`（**与模型通路同键名**），
     /// 渲染端据此给材质挂环境反射 —— 这是冰/玻璃「晶莹」感的来源，alpha 只负责能看见后面。
@@ -1556,10 +1668,18 @@ pub(crate) fn load_material_bsp(
         }
     };
 
-    let transform = material
-        .base_texture_transform()
-        .filter(|transform| **transform != vmt_parser::TextureTransform::default())
-        .cloned();
+    let transform = parse_base_texture_transform(&vdf).or_else(|| {
+        material
+            .base_texture_transform()
+            .filter(|t| **t != vmt_parser::TextureTransform::default())
+            .map(|t| UvTransform {
+                center: [0.5, 0.5],
+                scale: t.scale,
+                rotate: t.rotate,
+                translate: t.translate,
+            })
+            .filter(|t| !t.is_identity())
+    });
     let second_texture = load_second_texture(bsp, options, &vdf);
     let (blend_modulate, blend_modulate_is_base) = load_bsp_blend_modulate(bsp, options, &vdf, base_texture);
     let (seamless_scale, ssbump) = parse_wvt_surface_params(&vdf);

@@ -25,6 +25,8 @@ pub struct RopeMaterialExport {
     pub color: [f32; 3],
     pub rotate_deg: f32,
     pub scale: [f32; 2],
+    pub tex_width: u32,
+    pub tex_height: u32,
 }
 
 fn normalize_mat_name(raw: &str) -> String {
@@ -340,6 +342,8 @@ pub fn collect_and_push_rope_materials(
             color: parsed.color,
             rotate_deg: parsed.rotate_deg,
             scale: parsed.scale,
+            tex_width: w,
+            tex_height: h,
         });
     }
     exports
@@ -381,6 +385,8 @@ pub fn inject_rope_materials_json(
                 "color": it.color,
                 "rotateDeg": it.rotate_deg,
                 "scale": it.scale,
+                "texWidth": it.tex_width,
+                "texHeight": it.tex_height,
             })
         })
         .collect();

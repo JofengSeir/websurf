@@ -41,6 +41,8 @@ export interface RopeTextureSpec {
   color: [number, number, number];
   rotateDeg: number;
   scale: [number, number];
+  texWidth: number;
+  texHeight: number;
 }
 
 interface RopeMaterialEntryJson {
@@ -52,6 +54,8 @@ interface RopeMaterialEntryJson {
   color?: [number, number, number];
   rotateDeg?: number;
   scale?: [number, number];
+  texWidth?: number;
+  texHeight?: number;
 }
 
 interface GltfLike {
@@ -147,6 +151,14 @@ export async function collectRopeMaterials(
         color: col,
         rotateDeg: typeof item.rotateDeg === 'number' && Number.isFinite(item.rotateDeg) ? item.rotateDeg : 0,
         scale: sc,
+        texWidth:
+          typeof item.texWidth === 'number' && item.texWidth > 0
+            ? item.texWidth
+            : img.width || 128,
+        texHeight:
+          typeof item.texHeight === 'number' && item.texHeight > 0
+            ? item.texHeight
+            : img.height || 128,
       });
     } catch (err) {
       console.warn(`[ropes] 绳索材质解码失败 (${item.name}):`, err);
@@ -274,8 +286,13 @@ export class Ropes {
             ribbonBuckets.set(matKey, bucket);
           }
           const halfH = Math.max(1, segment.width) * 0.5;
-          const tileLen = Math.max(4, segment.width * segment.textureScale);
+          // Source `c_rope.cpp` 口径：默认分辨率 4 px/HU，`TextureScale` 越大贴图沿绳长越拉伸，
+          // 故单次平铺长度 = `(m_TextureHeight / 4) * TextureScale`（与 `Width` 无关）。
+          const texHeight = spec.texHeight > 0 ? spec.texHeight : 128;
+          const tileLen = Math.max(4, (texHeight / 4) * segment.textureScale);
           const rot90 = Math.abs(Math.round(spec.rotateDeg / 90)) % 2 === 1;
+          // `$basetexturetransform` 先缩放再旋转：沿绳轴在旋转前始终是 V（`scale[1]`）。
+          const alongScale = Math.max(0.25, Math.abs(spec.scale[1]));
           const baseVertex = bucket.positions.length / 3;
           let cumDist = 0;
           let prevX = 0;
@@ -295,14 +312,12 @@ export class Ropes {
             prevX = x;
             prevY = y;
             prevZ = z;
-            const along = cumDist / tileLen;
+            const along = (cumDist / tileLen) * alongScale;
             bucket.positions.push(x, y + halfH, z, x, y - halfH, z);
             if (rot90) {
-              const uAlong = along * Math.max(0.25, Math.abs(spec.scale[0]));
-              bucket.uvs.push(uAlong, 0.0, uAlong, 1.0);
+              bucket.uvs.push(along, 0.0, along, 1.0);
             } else {
-              const vAlong = along * Math.max(0.25, Math.abs(spec.scale[1]));
-              bucket.uvs.push(0.0, vAlong, 1.0, vAlong);
+              bucket.uvs.push(0.0, along, 1.0, along);
             }
             if (sample > 0) {
               const i0 = baseVertex + (sample - 1) * 2;

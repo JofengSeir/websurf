@@ -46,10 +46,9 @@
 //! `src/wasm-core/bsp_to_gltf_core/lightmap.rs`。
 
 use crate::bsp_to_gltf_core::convert::pad_byte_vector;
-use crate::bsp_to_gltf_core::materials::{MaterialData, TextureData};
+use crate::bsp_to_gltf_core::materials::{MaterialData, TextureData, UvTransform};
 use crate::bsp_to_gltf_core::{ConvertOptions, MissingResource};
 use gltf_json::buffer::View;
-use gltf_json::extensions::texture::{TextureTransform, TextureTransformOffset, TextureTransformRotation, TextureTransformScale};
 use gltf_json::image::MimeType;
 use gltf_json::material::{AlphaCutoff, AlphaMode, PbrBaseColorFactor, PbrMetallicRoughness, StrengthFactor};
 use gltf_json::texture::Info;
@@ -60,7 +59,6 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, DynamicImage, ImageEncoder};
 use crate::vbsp::Bsp;
 use std::collections::HashMap;
-use std::f32::consts::PI;
 
 /// 材质 / 纹理名到 glTF 列表下标的 O(1) 索引，严格保留**首次出现**的下标。
 ///
@@ -70,6 +68,7 @@ use std::f32::consts::PI;
 pub(crate) struct GltfIndexCache {
     material_indices: HashMap<String, u32>,
     texture_indices: HashMap<String, u32>,
+    material_transforms: HashMap<u32, UvTransform>,
     material_len: usize,
     texture_len: usize,
 }
@@ -80,6 +79,7 @@ impl GltfIndexCache {
         let mut cache = Self {
             material_indices: HashMap::new(),
             texture_indices: HashMap::new(),
+            material_transforms: HashMap::new(),
             material_len: 0,
             texture_len: 0,
         };
@@ -139,6 +139,16 @@ impl GltfIndexCache {
             self.texture_indices.entry(name.to_owned()).or_insert(index);
         }
     }
+
+    fn record_material_transform(&mut self, index: u32, transform: Option<UvTransform>) {
+        if let Some(tf) = transform {
+            self.material_transforms.insert(index, tf);
+        }
+    }
+
+    pub(crate) fn material_transform(&self, index: Index<Material>) -> Option<UvTransform> {
+        self.material_transforms.get(&(index.value() as u32)).copied()
+    }
 }
 
 /// 按材质名取既有 glTF 材质；没有就加载并新建一个。
@@ -195,17 +205,21 @@ pub fn push_or_get_material_bsp(
                         }
                     }
                 }
+                let uv_transform = material.transform;
                 let index = gltf.materials.len() as u32;
                 let material = push_material(buffer, gltf, material, index_cache);
                 gltf.materials.push(material);
                 index_cache.record_material(gltf, index);
+                index_cache.record_material_transform(index, uv_transform);
                 Index::new(index)
             } else {
                 let material = crate::bsp_to_gltf_core::materials::load_material_fallback_bsp(&material, &[String::new()], bsp, options, missing_resources, None);
+                let uv_transform = material.transform;
                 let index = gltf.materials.len() as u32;
                 let material = push_material(buffer, gltf, material, index_cache);
                 gltf.materials.push(material);
                 index_cache.record_material(gltf, index);
+                index_cache.record_material_transform(index, uv_transform);
                 Index::new(index)
             }
         }
@@ -343,15 +357,11 @@ pub fn push_material(
         None
     };
 
-    let transform = material.transform.map(|transform| TextureTransform {
-        offset: TextureTransformOffset(transform.translate),
-        rotation: TextureTransformRotation(transform.rotate / 180.0 * PI),
-        scale: TextureTransformScale(transform.scale),
-        ..TextureTransform::default()
-    });
-    let extensions = transform.map(|transform| gltf_json::extensions::texture::Info {
-        texture_transform: Some(transform),
-    });
+    // `$basetexturetransform`（含 center/scale/rotate/translate）已在 BSP 顶点阶段直接烘焙进 TEXCOORD_0，
+    // 不再经由 KHR_texture_transform（Three.js setUvTransform 的 S*R 乘法序与 Source 的 R*S 不等价，
+    // 且此前未登记 extensionsUsed 导致整条扩展被 GLTFLoader 忽略）。
+    let _ = material.transform;
+    let extensions: Option<gltf_json::extensions::texture::Info> = None;
     // 名字在 `Material { name: Some(material.name) }` 处被 move，提前算好玻璃/冰判定。
     let lower_name = material.name.to_ascii_lowercase();
     let glass = lower_name.contains("glass");
