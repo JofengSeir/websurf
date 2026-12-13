@@ -453,7 +453,7 @@ pub fn push_material(
                     byte_offset: Some(USize64(byte_offset)),
                     byte_stride: None,
                     target: None,
-                    name: Some(format!("window_imposter_{}", material.name)),
+                    name: Some(format!("window_imposter_{view_idx}")),
                     extensions: None,
                     extras: Default::default(),
                 });
@@ -461,7 +461,7 @@ pub fn push_material(
                 gltf.images.push(Image {
                     buffer_view: Some(Index::new(view_idx)),
                     mime_type: Some(MimeType("image/png".into())),
-                    name: Some(format!("window_imposter_{}", material.name)),
+                    name: Some(format!("window_imposter_{view_idx}")),
                     uri: None,
                     extensions: None,
                     extras: Default::default(),

@@ -268,7 +268,7 @@ pub fn collect_and_push_rope_materials(
         let (w, h) = rgba.dimensions();
         let mut png_buf = Vec::new();
         if PngEncoder::new(&mut png_buf)
-            .write_image(rgba.as_raw(), w, h, ColorType::Rgba8)
+            .write_image(rgba.as_raw(), w, h, ColorType::Rgba8.into())
             .is_err()
         {
             continue;

@@ -1547,6 +1547,7 @@ pub(crate) fn load_material_bsp(
         // 按普通 alpha 混合会画成一堵白墙（boreas 光柱旁那根白柱）。
         additive: parse_dollar_flag(&vdf, "$additive"),
         vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
+        window_imposter: None,
         texture_scroll,
         transform,
         envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
@@ -1801,7 +1802,7 @@ fn load_window_imposter_material(
         let mut png_buf = Vec::new();
         let enc = image::codecs::png::PngEncoder::new(&mut png_buf);
         use image::ImageEncoder;
-        enc.write_image(&strip_rgba, size * 6, size, image::ColorType::Rgba8)
+        enc.write_image(&strip_rgba, size * 6, size, image::ColorType::Rgba8.into())
             .ok()?;
         Some((size, png_buf))
     });
