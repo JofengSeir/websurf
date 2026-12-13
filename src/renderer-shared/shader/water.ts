@@ -2,7 +2,7 @@
  * Source `Water` 实时渲染调度门面（完全解耦、零延后/零丢弃）：
  * - 底层视觉完全复用经过验证的 `refract-underwater.ts`（半分辨率折射 RT + 硬件 DepthTexture 逐像素岸线水深，同时驱动 `refract.ts` 瀑布/光束材质）
  *   与 `planar-reflect.ts`（单层 512² 斜裁剪平面镜像 RT）。
- * - 彻底移除旧版 560 行延后/丢弃/降频/预测降载调度器（`refrCadence` / `mirrorCadence` / `waterBudgetSaysSkip` / `predThrottled`）。
+ * - 彻底移除旧版 560 行延后/丢弃/降频/预测降载调度器（ckpt-13 起不再保留旧调度器变量）。
  * - 仅保留两项无损物理门控：
  *   1. 视锥门控：视野内无水面时不跑水面 Pass（若存在可见 `Refract` 材质则仅补跑折射 RT）；
  *   2. 静止门控：相机未移动且当前可见 RT 均已就绪时直接复用（0 GPU 开销，无画面差异）。
@@ -121,7 +121,6 @@ function renderRefractOnlyPass(
   if (!hasVisibleRefractMeshes(camera)) return;
   updateRefrUniforms(camera, renderer, true);
   if (hasRefractionTarget() && !cameraMoved(camera)) return;
-  if (frame) frame.heavyPassUsed = true;
   const t0 = performance.now();
   renderRefraction(renderer, scene, camera, true);
   if (frame) frame.lastWaterPassMs = performance.now() - t0;
@@ -182,12 +181,10 @@ export function renderWaterFramePasses(
   if (forcedPass === 'refr' || forcedPass === 'mirror') {
     const t0 = performance.now();
     if (forcedPass === 'refr' && refrOnUniform.value > 0.5) {
-      if (frame) frame.heavyPassUsed = true;
       renderRefraction(renderer, scene, camera, !needsRefractionDepthPass(visibleHeights));
     } else if (forcedPass === 'mirror' && reflOnUniform.value > 0.5 && mirrorPlanes.size > 0) {
       const picked = pickMirrorPlane(visibleHeights).plane ?? mirrorPlanes.values().next().value ?? null;
       if (picked) {
-        if (frame) frame.heavyPassUsed = true;
         renderMirrorPlane(renderer, scene, camera, picked, waterMaterials);
         picked.lastRenderedSeq = ++mirrorRenderSeq;
       }
@@ -214,11 +211,9 @@ export function renderWaterFramePasses(
 
   const t0 = performance.now();
   if (needRefr) {
-    if (frame) frame.heavyPassUsed = true;
     renderRefraction(renderer, scene, camera, !needsRefractionDepthPass(visibleHeights));
   }
   if (needMirror && mirrorPlane) {
-    if (frame) frame.heavyPassUsed = true;
     renderMirrorPlane(renderer, scene, camera, mirrorPlane, waterMaterials);
     mirrorPlane.lastRenderedSeq = ++mirrorRenderSeq;
     if (moved) {

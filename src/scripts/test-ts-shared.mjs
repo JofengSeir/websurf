@@ -1744,9 +1744,9 @@ test('water: 解耦版每帧直出半分辨率折射+单层 512² 镜像（无�
     shadowMap: { autoUpdate: false },
   };
 
-  // 第 1 帧：折射 RT + 第 1 层镜像 RT（2 次 render）
+  // 第 1 帧：折射颜色 RT + 深度回退 RT + 第 1 层镜像 RT（3 次 render；硬件 DepthTexture 回退默认关闭）
   renderWaterFramePasses(mockRenderer, scene, camera);
-  assert.equal(renders, 2, '首帧应直接完成折射 RT 与第 1 层镜像 RT');
+  assert.equal(renders, 3, '首帧应直接完成折射（颜色+深度回退）与第 1 层镜像 RT');
   // 第 2 帧静止：补齐第 2 层镜像 RT（1 次 render）
   renders = 0;
   renderWaterFramePasses(mockRenderer, scene, camera);
@@ -1760,7 +1760,7 @@ test('water: 解耦版每帧直出半分辨率折射+单层 512² 镜像（无�
   camera.updateMatrixWorld(true);
   renders = 0;
   renderWaterFramePasses(mockRenderer, scene, camera);
-  assert.equal(renders, 2, '相机移动时应立即刷新折射与 1 层镜像（0 延后）');
+  assert.equal(renders, 3, '相机移动时应立即刷新折射（颜色+深度回退）与 1 层镜像（0 延后）');
   resetWaterShaders();
 });
 
@@ -6746,7 +6746,7 @@ test('prop: water resetWaterShaders 清空登记后不再触发 RT 渲染', () =
   try {
     renders = 0;
     renderWaterFramePasses(mockRenderer, scene, camera);
-    assert.equal(renders, 2, '视野内有水面时应渲染折射与镜像 RT');
+    assert.equal(renders, 3, '视野内有水面时应渲染折射（颜色+深度回退）与镜像 RT');
 
     resetWaterShaders();
     renders = 0;
