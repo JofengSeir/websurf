@@ -38,6 +38,8 @@ export {
   setMapExposureScale,
   setAmbientScale,
   setFogMaxDensity,
+  setActiveFogMaxDensity,
+  getMapFogMaxDensity,
   setReflectionEnvMap,
   getReflectionEnvMapState,
 } from './lightmap/state.js';

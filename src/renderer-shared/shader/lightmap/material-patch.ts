@@ -30,6 +30,7 @@ import {
   effectivePropCubeGain,
   exposureUniform,
   fogMaxDensity,
+  fogMaxDensityUniform,
   lightFloorUniform,
   lightGammaUniform,
   readDebugAlbedoOnly,
@@ -526,6 +527,7 @@ function injectLightmapShader(
 		shader.uniforms.vbspLightFloor = lightFloorUniform;
 		// 模式开关的运行期载体（全场景共享同一对象，见 `bakedMixUniform`）
 		shader.uniforms.vbspBakedMix = bakedMixUniform;
+		shader.uniforms.vbspFogMaxDensity = fogMaxDensityUniform;
 		(material as unknown as { __vbspLightmapUniformBound?: boolean }).__vbspLightmapUniformBound =
 			true;
 
@@ -733,6 +735,7 @@ function applyVertexLightingShader(mat: THREE.MeshBasicMaterial): void {
 		shader.uniforms.vbspVhvGain = vhvGainUniform;
 		// 调试面板：vhv 项的伽马处理（0 = pow(2.2)，1 = 伽马空间直接乘）
 		shader.uniforms.vbspVhvLinear = vhvLinearUniform;
+		shader.uniforms.vbspFogMaxDensity = fogMaxDensityUniform;
 		// 声明必须来自共享常量（守卫断言"注入单元自洽"）
 		const decls = [...VBSP_LIGHTMAP_UNIFORM_DECLS, 'uniform float vbspAmbientScale;', 'uniform float vbspVhvGain;', 'uniform float vbspVhvLinear;'].join('\n');
 		// ⚠️ 这个数组进的是 fragment shader ⇒ 不能出现 `attribute` （GLSL 里 `attribute` 仅限 vertex 阶段，出现在 fragment 里时编译报 `'attribute' : Illegal use of reserved word` ⇒ program 无效 ⇒ 模型不渲染）。
@@ -831,6 +834,7 @@ function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial): 
 		shader.uniforms.vbspLightFloor = lightFloorUniform;
 		shader.uniforms.vbspAmbientScale = ambientScaleUniform;
 		shader.uniforms.vbspBakedMix = bakedMixUniform;
+		shader.uniforms.vbspFogMaxDensity = fogMaxDensityUniform;
 		shader.uniforms = Object.assign(shader.uniforms, spotUniforms);
 		const vs = shader.vertexShader;
 		const vsA = vs.replace(
@@ -924,7 +928,7 @@ function applyInstancedAmbientCube(mesh: THREE.Mesh, rawCubes: Float32Array): vo
 
 	const mat = applyFullbrightBasic(mesh);
 	(mat.userData as Record<string, unknown>).__vbspAmbCubeTex = cubeTex;
-	mat.customProgramCacheKey = () => 'vbsp-inst-ambcube-' + fogMaxDensity;
+	mat.customProgramCacheKey = () => 'vbsp-inst-ambcube-fogcap';
 	const cubeTexUniform = { value: cubeTex };
 
 	mat.onBeforeCompile = (shader) => {
@@ -936,6 +940,7 @@ function applyInstancedAmbientCube(mesh: THREE.Mesh, rawCubes: Float32Array): vo
 		shader.uniforms.vbspLightFloor = lightFloorUniform;
 		shader.uniforms.vbspAmbientScale = ambientScaleUniform;
 		shader.uniforms.vbspBakedMix = bakedMixUniform;
+		shader.uniforms.vbspFogMaxDensity = fogMaxDensityUniform;
 		shader.uniforms = Object.assign(shader.uniforms, spotUniforms);
 
 		const vs = shader.vertexShader;
@@ -1011,10 +1016,10 @@ function resolveAmbientCube(mesh: THREE.Mesh): unknown {
 	}
 	return undefined;
 }
-/** 注入材质编译期预置的 `#define`；上限为 1 时返回空串（不改既有程序）。 */
+/** 注入材质的雾密度上限宏与运行期 uniform 声明（主世界与 3D 天空盒共享程序、每遍独立切上限）。 */
 function fogMaxDensityDefine(): string {
-	(globalThis as { __vbspFogDefine?: string }).__vbspFogDefine = fogMaxDensity < 1 ? 'DEFINED:' + fogMaxDensity : 'NONE';
-	return fogMaxDensity < 1 ? `#define FOG_MAX_DENSITY ${fogMaxDensity.toFixed(4)}\n` : '';
+	(globalThis as { __vbspFogDefine?: string }).__vbspFogDefine = 'UNIFORM:' + fogMaxDensityUniform.value;
+	return '#define FOG_MAX_DENSITY\nuniform float vbspFogMaxDensity;\n';
 }
 
 /** 全局安装夹取式 `fog_fragment`（幂等；未定义该宏的程序不受影响）。 */

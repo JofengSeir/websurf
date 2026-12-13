@@ -176,7 +176,7 @@ const FOG_SMOOTHSTEP = 'float fogFactor = smoothstep( fogNear, fogFar, vFogDepth
 
 /** 夹取版：只在编译期定义了 `FOG_MAX_DENSITY` 的程序里生效，其余走 `#else` 原式。 */
 const FOG_SMOOTHSTEP_CAPPED =
-	'#ifdef FOG_MAX_DENSITY\n\t\tfloat fogFactor = min( smoothstep( fogNear, fogFar, vFogDepth ), FOG_MAX_DENSITY );\n#else\n\t\tfloat fogFactor = smoothstep( fogNear, fogFar, vFogDepth );\n#endif';
+	'#ifdef FOG_MAX_DENSITY\n\t\tfloat fogFactor = min( smoothstep( fogNear, fogFar, vFogDepth ), vbspFogMaxDensity );\n#else\n\t\tfloat fogFactor = smoothstep( fogNear, fogFar, vFogDepth );\n#endif';
 
 export {
   ENVMAP_INCLUDE_SRC, ENVMAP_MODULATED, SPOT_FRAG_DECLS, SPOT_VERT_DECL,

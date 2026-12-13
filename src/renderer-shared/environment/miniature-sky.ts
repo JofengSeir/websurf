@@ -7,6 +7,8 @@ export interface SkyFogParams {
 	color: number;
 	start: number;
 	end: number;
+	/** 天空盒雾密度上限（`sky_camera` 的 `fogmaxdensity`，0..1；缺省 1 = 不加限）。 */
+	maxDensity: number;
 }
 
 /** `sky_camera` 换算出的参数（origin 已按导出轴约定转成 Three 坐标）。 */
@@ -27,11 +29,14 @@ function skyFogFromProps(props: Record<string, string> | undefined): SkyFogParam
 			: 0xffffff;
 	const start = Number.parseFloat(props.fogstart ?? '0');
 	const end = Number.parseFloat(props.fogend ?? '0');
+	const md = Number.parseFloat(props.fogmaxdensity ?? '1');
+	const maxDensity = Number.isFinite(md) && md > 0 ? Math.min(1, md) : 1;
 	return {
 		enable: /^1$/.test((props.fogenable ?? '').trim()),
 		color,
 		start: Number.isFinite(start) ? start : 0,
 		end: Number.isFinite(end) ? end : 0,
+		maxDensity,
 	};
 }
 

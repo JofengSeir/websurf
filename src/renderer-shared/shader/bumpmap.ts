@@ -158,7 +158,7 @@ export function applyBumpToMaterial(
 				.replace('#include <common>', 'varying vec3 vbspBumpWPos;\n#include <common>')
 				.replace(
 					'#include <project_vertex>',
-					'#include <project_vertex>\n\tvbspBumpWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+					'#include <project_vertex>\n#ifdef USE_INSTANCING\n\tvbspBumpWPos = (modelMatrix * instanceMatrix * vec4(transformed, 1.0)).xyz;\n#else\n\tvbspBumpWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\n#endif',
 				);
 		}
 

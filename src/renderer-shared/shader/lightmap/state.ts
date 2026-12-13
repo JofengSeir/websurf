@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { hasInjection, registerInjection } from '../injection-registry.js';
 
 // 光照模式（面板「预烘焙 / 纯纹理」）
 /** 光照模式（面板「预烘焙 / 纯纹理」）——运行期性能旋钮，不是加载开关。 */
@@ -189,34 +188,39 @@ export function setAmbientScale(value: number): void {
 	ambientScaleUniform.value = value;
 }
 
-/** 当前地图的雾密度上限（1 = 不加限）。 */
+/** 当前地图（主世界）的雾密度上限（1 = 不加限）。 */
 let fogMaxDensity = 1;
+/** 运行期共享雾密度上限 uniform（零重编切换主世界与 3D 天空盒雾上限）。 */
+const fogMaxDensityUniform = { value: 1 };
 
-/** 经过本文件注入的材质（值变化时标记重编）。 */
+/** 经过本文件注入的材质（供反射源补挂等使用）。 */
 const injectedMaterials = new Set<THREE.Material>();
 
-/** 登记一个注入材质（三处 `onBeforeCompile` 首行调用）。 */
+/** 登记一个注入材质（各处 `onBeforeCompile` 首行调用）。 */
 function registerInjectedMaterial(m: THREE.Material): void {
 	injectedMaterials.add(m);
 }
 
-/** 设置雾密度上限（0..1）：值变化时标记已缓存的注入材质重编，兼容「先建材质、后拿到地图雾」的加载顺序。 */
+/** 设置主世界雾密度上限（0..1）：原地更新共享 uniform，无需触发材质重编。 */
 export function setFogMaxDensity(v: number): void {
 	if (!Number.isFinite(v) || v <= 0) return;
 	// 诊断/出帧 A/B 覆盖：`globalThis.__vbspFogMaxDensity`（数字）优先于地图值。
 	const ov = (globalThis as { __vbspFogMaxDensity?: unknown }).__vbspFogMaxDensity;
 	if (typeof ov === 'number' && Number.isFinite(ov) && ov > 0) v = ov;
 	const clamped = Math.min(1, v);
-	if (clamped === fogMaxDensity) return;
 	fogMaxDensity = clamped;
+	fogMaxDensityUniform.value = clamped;
 	(globalThis as { __vbspFogCap?: number }).__vbspFogCap = clamped;
-	for (const m of injectedMaterials) {
-		// 该材质当初是哪个注入点的产物，这里就以同 tag 重登记新变体值
-		for (const tag of ['lightmap', 'vertex-lighting', 'ambient-cube'] as const) {
-			if (hasInjection(m, tag)) registerInjection(m, tag, String(clamped));
-		}
-		m.needsUpdate = true;
-	}
+}
+
+/** 供两遍渲染临时切换当前遍的雾密度上限（不覆写主世界登记值）。 */
+export function setActiveFogMaxDensity(v: number): void {
+	fogMaxDensityUniform.value = Number.isFinite(v) && v > 0 ? Math.min(1, v) : 1;
+}
+
+/** 读取主世界登记的雾密度上限（供天空遍结束后恢复）。 */
+export function getMapFogMaxDensity(): number {
+	return fogMaxDensity;
 }
 
 // env_cubemap 近似反射（VMT `$envmap`）引擎里 `$envmap env_cubemap` 的材质（冰、玻璃、水）亮部主要来自环境反射。
@@ -283,6 +287,6 @@ export function getReflectionEnvMapState(): { ready: boolean; applied: number; m
 export {
   bakedMixUniform, vhvLinearUniform, exposureUniform, lightGammaUniform, ambientScaleUniform,
   lightFloorUniform, vhvGainUniform, effectivePropCubeGain, readVertexLightingOff,
-  readDebugAlbedoOnly, readDebugTexLinear, readDebugLightmapOnly, fogMaxDensity,
+  readDebugAlbedoOnly, readDebugTexLinear, readDebugLightmapOnly, fogMaxDensity, fogMaxDensityUniform,
   registerInjectedMaterial, applyReflectionEnvMap, getReflectionEnvMap,
 }

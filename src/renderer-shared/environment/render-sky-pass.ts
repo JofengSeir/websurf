@@ -1,7 +1,7 @@
 /** 两遍法（主世界 + 3D 天空层）与地图雾的唯一实现。 */
 import * as THREE from 'three';
 import { optimizeFlag } from '../config/optimize-flags.js';
-import { setFogMaxDensity } from '../shader/lightmap-shader.js';
+import { getMapFogMaxDensity, setActiveFogMaxDensity, setFogMaxDensity } from '../shader/lightmap-shader.js';
 import { syncSkyCamera, type SkyCameraParams } from './miniature-sky.js';
 
 /** 地图线性雾参数（`env_fog_controller`）；三端 `fogParams` 的结构同形。 */
@@ -119,8 +119,10 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
     skyFog.near = skyFogParams.start / skyParams.scale;
     skyFog.far = skyFogParams.end / skyParams.scale;
     scene.fog = skyFog;
+    setActiveFogMaxDensity(skyFogParams.maxDensity);
   } else {
     scene.fog = null;
+    setActiveFogMaxDensity(1);
   }
   renderer.autoClear = false;
   renderer.clear();
@@ -136,6 +138,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
     };
   }
   scene.fog = mapFog;
+  setActiveFogMaxDensity(getMapFogMaxDensity());
   renderer.clearDepth();
   scene.background = null;
   const tMain = measure ? performance.now() : 0;

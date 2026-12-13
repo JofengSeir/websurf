@@ -115,13 +115,23 @@ export function applyDetailToMaterial(material: THREE.Material, entry: DetailEnt
 			'uniform float vbspDetailFactor;',
 			'uniform float vbspDetailMode;',
 		].join('\n');
+		// WVT 地形在 detail 之前注入：seamless 模式移除了 `#include <map_fragment>`，普通 WVT 也应作用在双贴图混合后的漫反射色上
+		const wvtMixAnchor = 'diffuseColor.rgb = mix(diffuseColor.rgb, vbspSecondColor, vbspFinalBlend);';
+		const mapAnchor = '#include <map_fragment>';
+		const useWvtAnchor = shader.fragmentShader.includes(wvtMixAnchor);
+		const anchor = useWvtAnchor ? wvtMixAnchor : mapAnchor;
+		if (!shader.fragmentShader.includes(anchor)) return;
+		const useTri = useWvtAnchor && shader.fragmentShader.includes('vbspSampleTri');
+		const sampleExpr = useTri
+			? 'vbspSampleTri(vbspDetailTex, vbspTriP * vbspDetailScale, vbspTriW)'
+			: 'texture2D(vbspDetailTex, ' + uv + ' * vbspDetailScale)';
 		const block = [
-			'#include <map_fragment>',
+			anchor,
 			'\t{',
-			'\t\tvec4 vbspD = texture2D(vbspDetailTex, ' + uv + ' * vbspDetailScale);',
+			'\t\tvec4 vbspD = ' + sampleExpr + ';',
 			'\t\tif (vbspDetailMode < 0.5) {',
-			'\t\t\tvec3 vbspDetailMul = clamp(pow(max(vbspD.rgb * 2.0, vec3(0.0)), vec3(2.2)), vec3(0.45), vec3(1.75));',
-			'\t\t\tdiffuseColor.rgb *= mix(vec3(1.0), vbspDetailMul, clamp(vbspDetailFactor * 0.70, 0.0, 0.85));',
+			'\t\t\tvec3 vbspDetailMul = clamp(pow(max(vbspD.rgb * 2.0, vec3(0.0)), vec3(2.2)), vec3(0.25), vec3(2.0));',
+			'\t\t\tdiffuseColor.rgb *= mix(vec3(1.0), vbspDetailMul, clamp(vbspDetailFactor, 0.0, 1.0));',
 			'\t\t} else if (vbspDetailMode < 1.5) {',
 			'\t\t\tvec3 vbspDetailAdd = pow(max(vbspD.rgb, vec3(0.0)), vec3(2.2));',
 			'\t\t\tdiffuseColor.rgb += vbspDetailAdd * vbspDetailFactor;',
@@ -133,7 +143,7 @@ export function applyDetailToMaterial(material: THREE.Material, entry: DetailEnt
 		].join('\n');
 		shader.fragmentShader = shader.fragmentShader
 			.replace('#include <common>', decls + '\n#include <common>')
-			.replace('#include <map_fragment>', block);
+			.replace(anchor, block);
 	};
 	material.needsUpdate = true;
 }
