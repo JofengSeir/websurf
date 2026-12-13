@@ -168,7 +168,7 @@ const PLAIN_MISC = [
 ];
 
 /** `player_speedmod`：`ModifySpeed` 改玩家移速倍率，`spawnflags & 4`（`SF_SPEEDMOD_SUPPRESS_JUMP`）在速率非 1 时禁用跳跃。 */
-const PlayerSpeedModClass: EntityClassDef = {
+const PlayerSpeedModClass: EntityClass = {
   name: 'player_speedmod',
   base: 'point',
   inputs: [

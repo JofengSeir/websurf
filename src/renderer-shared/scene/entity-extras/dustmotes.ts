@@ -208,7 +208,7 @@ function mulberry32(seed: number): () => number {
 export class DustMotes {
   readonly root = new THREE.Group();
   readonly count: number;
-  private readonly texture: THREE.DataTexture;
+  private readonly texture: THREE.Texture;
   private readonly batch: BillboardQuadBatch;
   private readonly volumes: CompiledVolume[] = [];
   private readonly basis: BillboardBasis = { rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
