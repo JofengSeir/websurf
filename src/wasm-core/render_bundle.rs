@@ -75,6 +75,14 @@ pub struct PakMaterials {
     /// `材质名 → RefractParams` 与法线贴图键（`Refract` 模型材质，如冰锥）。
     pub refracts: HashMap<String, crate::bsp_to_gltf_core::materials::RefractParams>,
     pub refract_normals: HashMap<String, String>,
+    /// `材质名 → $color/$color2`（0..1）；仅非纯白时写入。
+    pub colors: HashMap<String, [f32; 3]>,
+    /// `材质名 → $alphatestreference`；仅显式声明且在 (0,1) 时写入。
+    pub alpha_cutoffs: HashMap<String, f32>,
+    /// `材质名 → $selfillumtint`（0..1）。
+    pub selfillum_tints: HashMap<String, [f32; 3]>,
+    /// `纹理键 → VTF flags`（保留 CLAMPS/CLAMPT/POINTSAMPLE 供 glTF sampler 生成）。
+    pub texture_flags: HashMap<String, u32>,
 }
 
 /// `collect_pakfile_models` 末尾那条 `vhv` 统计日志的口径（三端历史差异，逐端保留）。
@@ -222,6 +230,7 @@ pub fn collect_pakfile_models(
                 origin: [prop.origin.x, prop.origin.y, prop.origin.z],
                 angles: prop.angles(),
                 solid: prop.solid as u8,
+                skin: prop.skin,
                 ambient_cube: bsp.prop_ambient_cube(i),
                 vertex_lighting,
             }
@@ -453,6 +462,15 @@ pub fn resolve_pakfile_materials(
                         if info.envmap_mask.is_none() {
                             info.envmap_mask = base_info.envmap_mask;
                         }
+                        if info.color.is_none() {
+                            info.color = base_info.color;
+                        }
+                        if info.alpha_cutoff.is_none() {
+                            info.alpha_cutoff = base_info.alpha_cutoff;
+                        }
+                        if info.selfillum_tint.is_none() {
+                            info.selfillum_tint = base_info.selfillum_tint;
+                        }
                     }
                 }
             }
@@ -484,6 +502,15 @@ pub fn resolve_pakfile_materials(
             }
             if let Some(r) = info.refract.clone() {
                 out.refracts.insert(tex.name.clone(), r);
+            }
+            if let Some(c) = info.color {
+                out.colors.insert(tex.name.clone(), c);
+            }
+            if let Some(cut) = info.alpha_cutoff {
+                out.alpha_cutoffs.insert(tex.name.clone(), cut);
+            }
+            if let Some(st) = info.selfillum_tint {
+                out.selfillum_tints.insert(tex.name.clone(), st);
             }
 
             if !decode_textures {
@@ -558,7 +585,11 @@ pub fn resolve_pakfile_materials(
             // 先在 pakfile 内按 `$basetexture` 找同路径 VTF（原始分辨率），解出 PNG 即用
             if let Some(vtf_entry) = index.find(&base, "vtf") {
                 if let Ok(Some(vtf_bytes)) = bsp.pack.get(vtf_entry) {
+                    let flags = crate::texture_utils::read_vtf_flags(&vtf_bytes);
                     if let Some((png, code)) = decode_vtf_assets(&vtf_bytes, &tex.name) {
+                        if flags != 0 {
+                            out.texture_flags.insert(tex.name.clone(), flags);
+                        }
                         out.textures.insert(tex.name.clone(), png);
                         out.mosaic.insert(tex.name.clone(), code);
                         continue;

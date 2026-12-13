@@ -426,6 +426,9 @@ pub fn push_material(
             || material.texture_scroll.is_some()
             || material.window_imposter.is_some()
             || material.unlit
+            || material.selfillum
+            || material.selfillum_tint.is_some()
+            || material.selfillum_mask.is_some()
             || (wants_envmap && material.envmap_tint.is_some())
         {
             let mut ex = serde_json::Map::new();
@@ -451,6 +454,15 @@ pub fn push_material(
             // `$additive`（加色混合）：`project_tendies/tendies_endsmoke` 这类烟幕/光晕面。
             if material.unlit {
                 ex.insert("unlit".into(), serde_json::json!(true));
+            }
+            if material.selfillum {
+                ex.insert("vbsp_selfillum".into(), serde_json::json!(true));
+            }
+            if let Some(st) = material.selfillum_tint {
+                ex.insert("vbsp_selfillum_tint".into(), serde_json::json!(st));
+            }
+            if let Some(ref mask) = material.selfillum_mask {
+                ex.insert("vbsp_selfillum_mask".into(), serde_json::json!(mask));
             }
             if material.additive {
                 ex.insert("vbsp_additive".into(), serde_json::json!(true));
@@ -675,13 +687,76 @@ fn push_texture(buffer: &mut Vec<u8>, gltf: &mut Root, texture: TextureData) -> 
     };
     gltf.images.push(image);
 
+    let sampler = get_or_create_vtf_sampler(gltf, texture.vtf_flags);
     Texture {
         name: Some(texture.name),
-        sampler: None,
+        sampler,
         source: Index::new(image_start),
         extensions: None,
         extras: Default::default(),
     }
+}
+
+/// 按 VTF `flags`（`CLAMPS` / `CLAMPT` / `POINTSAMPLE`）去重查找或创建 glTF `Sampler`。
+///
+/// 三项全为默认（Repeat + Linear）时返回 `None`，保持既有默认采样器零额外体积；
+/// 非默认组合最多产生 7 个轻量 JSON sampler 对象，由世界面与模型贴图共用。
+pub(crate) fn get_or_create_vtf_sampler(
+    gltf: &mut Root,
+    vtf_flags: u32,
+) -> Option<Index<gltf_json::texture::Sampler>> {
+    use crate::texture_utils::{VTF_FLAG_CLAMPS, VTF_FLAG_CLAMPT, VTF_FLAG_POINTSAMPLE};
+    use gltf_json::texture::{MagFilter, MinFilter, Sampler, WrappingMode};
+
+    let clamp_s = (vtf_flags & VTF_FLAG_CLAMPS) != 0;
+    let clamp_t = (vtf_flags & VTF_FLAG_CLAMPT) != 0;
+    let point = (vtf_flags & VTF_FLAG_POINTSAMPLE) != 0;
+    if !clamp_s && !clamp_t && !point {
+        return None;
+    }
+
+    let wrap_s = if clamp_s {
+        Valid(WrappingMode::ClampToEdge)
+    } else {
+        Valid(WrappingMode::Repeat)
+    };
+    let wrap_t = if clamp_t {
+        Valid(WrappingMode::ClampToEdge)
+    } else {
+        Valid(WrappingMode::Repeat)
+    };
+    let mag_filter = if point {
+        Some(Valid(MagFilter::Nearest))
+    } else {
+        None
+    };
+    let min_filter = if point {
+        Some(Valid(MinFilter::Nearest))
+    } else {
+        None
+    };
+
+    for (idx, existing) in gltf.samplers.iter().enumerate() {
+        if existing.wrap_s == wrap_s
+            && existing.wrap_t == wrap_t
+            && existing.mag_filter == mag_filter
+            && existing.min_filter == min_filter
+        {
+            return Some(Index::new(idx as u32));
+        }
+    }
+
+    let idx = gltf.samplers.len() as u32;
+    gltf.samplers.push(Sampler {
+        mag_filter,
+        min_filter,
+        name: None,
+        wrap_s,
+        wrap_t,
+        extensions: None,
+        extras: Default::default(),
+    });
+    Some(Index::new(idx))
 }
 
 #[cfg(test)]

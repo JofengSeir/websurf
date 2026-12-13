@@ -129,6 +129,8 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
             entry.rot.as_ref(),
             entry.entity.as_ref(),
             entry.render_mode,
+            entry.render_amt,
+            entry.angles,
             &options,
             &mut missing_resources,
             Some(tc_clone),
@@ -203,6 +205,7 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
     let json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
+    let json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
 
@@ -261,6 +264,8 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
             entry.rot.as_ref(),
             entry.entity.as_ref(),
             entry.render_mode,
+            entry.render_amt,
+            entry.angles,
             &options,
             &mut missing_resources,
             Some(tc_clone),
@@ -354,6 +359,7 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
     json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
     json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
+    json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
@@ -440,6 +446,7 @@ fn build_export_result(
     let json_string = apply_lightmap_json(json_string, lightmap)?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
+    let json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
     pad_byte_vector(&mut buffer);
@@ -535,6 +542,8 @@ const VISIBLE_BRUSH_CLASSNAMES: &[&str] = &[
     "func_tracktrain",
     "func_physbox",
     "func_physbox_multiplayer",
+    "func_lod",
+    "func_water_analog",
 ];
 
 /// 一个 brush 实体在 GLB 节点 extras 里的可寻址元数据。
@@ -563,9 +572,12 @@ struct BspModelExport<'a> {
     tint: Option<[u8; 4]>,
     /// `momentary_rot_button` 的旋转参数。
     rot: Option<RotButtonExport>,
-    /// 只有「`momentary_rot_button` 强类型解析失败、退回普通 brush 导出」时才写
-    /// `vbsp_render_mode`，保持这一既有 extras 字段的形状。
+    /// Source `rendermode`（非 0 时写入节点 extras `vbsp_render_mode`）。
     render_mode: Option<u8>,
+    /// Source `renderamt`（0–255；小于 255 时写入节点 extras `vbsp_render_amt`）。
+    render_amt: Option<u8>,
+    /// 实体初始旋转四元数（来自非零 `angles "pitch yaw roll"`，写入 glTF `Node.rotation`）。
+    angles: Option<[f32; 4]>,
     /// `Some` = brush 实体节点（`brush_<index>`）；`None` = 世界模型节点（`bsp`）。
     entity: Option<BrushEntityExport>,
 }
@@ -596,6 +608,27 @@ fn entity_color(raw: &crate::vbsp::RawEntity<'_>) -> [u8; 4] {
 /// `rendermode` 的容错解析；缺键 / 格式不符回落 `0`（Source `kRenderNormal`）。
 fn entity_render_mode(raw: &crate::vbsp::RawEntity<'_>) -> u8 {
     raw.prop_parse::<u8>("rendermode").unwrap_or(0)
+}
+
+/// `renderamt` 的容错解析（0–255）；缺键 / 格式不符回落 `255`（完全不透明）。
+fn entity_render_amt(raw: &crate::vbsp::RawEntity<'_>) -> u8 {
+    raw.prop_parse::<u8>("renderamt").unwrap_or(255)
+}
+
+/// `angles`（`"pitch yaw roll"`，度）容错解析；全零或非法返回 `None`。
+fn entity_angles_quat(raw: &crate::vbsp::RawEntity<'_>) -> Option<[f32; 4]> {
+    let text = entity_prop(raw, "angles")?.trim();
+    let mut it = text.split_whitespace();
+    let pitch = it.next()?.parse::<f32>().ok()?;
+    let yaw = it.next()?.parse::<f32>().ok()?;
+    let roll = it.next()?.parse::<f32>().ok()?;
+    if !pitch.is_finite() || !yaw.is_finite() || !roll.is_finite() {
+        return None;
+    }
+    if pitch.abs() < 1e-4 && yaw.abs() < 1e-4 && roll.abs() < 1e-4 {
+        return None;
+    }
+    Some(crate::model_integrator::angles_to_quat(pitch, yaw, roll))
 }
 
 /// 非空实体名（`targetname` / `parentname`）：空串视为没写，避免 extras 里出现 `""`。
@@ -703,12 +736,23 @@ fn collect_brush_entity<'a>(
         model: model_ref.to_owned(),
     };
     apply_raw_entity_names(&mut entity, raw_names, entity_index);
+    let color = entity_color(raw);
+    let mode = entity_render_mode(raw);
+    let amt = entity_render_amt(raw);
+    let has_non_white = color[0] != 255 || color[1] != 255 || color[2] != 255;
+    let tint = if has_non_white || mode != 0 || amt < 255 {
+        Some(color)
+    } else {
+        None
+    };
     Some(BspModelExport {
         model,
         offset: entity_origin(raw),
-        tint: None,
+        tint,
         rot: None,
-        render_mode: None,
+        render_mode: (mode != 0).then_some(mode),
+        render_amt: (amt < 255).then_some(amt),
+        angles: entity_angles_quat(raw),
         entity: Some(entity),
     })
 }
@@ -778,6 +822,11 @@ fn bsp_models<'a>(bsp: &'a Bsp) -> Result<Vec<BspModelExport<'a>>, Error> {
                             tint: Some([ent.color.r, ent.color.g, ent.color.b, 255]),
                             rot: Some(rot),
                             render_mode: None,
+                            render_amt: {
+                                let a = entity_render_amt(&raw);
+                                (a < 255).then_some(a)
+                            },
+                            angles: None,
                             entity: Some(entity),
                         });
                         continue;
@@ -818,6 +867,8 @@ fn bsp_models<'a>(bsp: &'a Bsp) -> Result<Vec<BspModelExport<'a>>, Error> {
         tint: None,
         rot: None,
         render_mode: None,
+        render_amt: None,
+        angles: None,
         entity: None,
     });
 
@@ -858,6 +909,8 @@ fn push_bsp_model_bsp(
     // `momentary_rot_button` 强类型解析失败、退回普通 brush 导出时补写的既有
     // `vbsp_render_mode`（缺键为 0）；成功走 `rot` 分支的实体这里传 `None`。
     render_mode: Option<u8>,
+    render_amt: Option<u8>,
+    angles: Option<[f32; 4]>,
     options: &ConvertOptions,
     missing_resources: &mut Vec<MissingResource>,
     texture_collector: Option<std::rc::Rc<std::cell::RefCell<crate::bsp_to_gltf_core::materials::TextureCollector>>>,
@@ -953,6 +1006,9 @@ fn push_bsp_model_bsp(
     if let Some(render_mode) = render_mode {
         extra_fields.push(format!(r#""vbsp_render_mode":{}"#, render_mode));
     }
+    if let Some(render_amt) = render_amt {
+        extra_fields.push(format!(r#""vbsp_render_amt":{}"#, render_amt));
+    }
     let node_extras = if extra_fields.is_empty() {
         None
     } else {
@@ -974,7 +1030,7 @@ fn push_bsp_model_bsp(
         matrix: None,
         mesh: Some(Index::new(mesh_index)),
         name: Some(node_name),
-        rotation: None,
+        rotation: angles.map(UnitQuaternion),
         scale: None,
         translation: Some(map_coords(offset)),
         skin: None,
@@ -1373,3 +1429,83 @@ pub struct BspVertexData {
     pub(super) uv: [f32; 2],
 }
 
+
+
+/// 收集导出期间尚未完全覆盖的 BSP 特性摘要（实体、多帧动画 VTF、缺失资源），
+/// 注入到 GLB 顶层 `asset.extras.vbsp_unhandled`，消除静默丢弃。
+fn inject_unhandled_audit_json(
+    json_string: &str,
+    bsp: &Bsp,
+    missing_resources: &[MissingResource],
+) -> Result<String, Error> {
+    use std::collections::BTreeMap;
+
+    const WATCHED_UNHANDLED_ENTITIES: &[&str] = &[
+        "infodecal",
+        "env_beam",
+        "func_dustcloud",
+        "env_smokestack",
+        "env_steam",
+        "func_smokevolume",
+        "color_correction",
+        "func_areaportalwindow",
+        "func_occluder",
+    ];
+    let mut unhandled_entities: BTreeMap<String, u32> = BTreeMap::new();
+    for raw in bsp.entities.iter() {
+        if let Some(cn) = entity_prop(&raw, "classname") {
+            let lower = cn.to_ascii_lowercase();
+            if WATCHED_UNHANDLED_ENTITIES.contains(&lower.as_str()) {
+                *unhandled_entities.entry(lower).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut animated_vtfs: u32 = 0;
+    let pack_zip = bsp.pack.clone().into_zip();
+    if let Ok(mut zip) = pack_zip.lock() {
+        for i in 0..zip.len() {
+            if let Ok(mut entry) = zip.by_index(i) {
+                if entry.name().to_ascii_lowercase().ends_with(".vtf") {
+                    let mut hdr = [0u8; 26];
+                    if std::io::Read::read_exact(&mut entry, &mut hdr).is_ok()
+                        && crate::texture_utils::read_vtf_frames(&hdr) > 1
+                    {
+                        animated_vtfs += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut root_val: serde_json::Value = serde_json::from_str(json_string)
+        .map_err(|e| Error::Other(format!("unhandled audit JSON parse failed: {e}")))?;
+
+    let mut audit = serde_json::Map::new();
+    if !unhandled_entities.is_empty() {
+        audit.insert("entities".into(), serde_json::json!(unhandled_entities));
+    }
+    if animated_vtfs > 0 {
+        audit.insert("animated_vtfs".into(), serde_json::json!(animated_vtfs));
+    }
+    if !missing_resources.is_empty() {
+        audit.insert(
+            "missing_resources".into(),
+            serde_json::json!(missing_resources.len()),
+        );
+    }
+
+    if !audit.is_empty() {
+        if let Some(asset) = root_val.get_mut("asset").and_then(|v| v.as_object_mut()) {
+            let extras = asset
+                .entry("extras")
+                .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+            if let Some(ex_obj) = extras.as_object_mut() {
+                ex_obj.insert("vbsp_unhandled".into(), serde_json::Value::Object(audit));
+            }
+        }
+    }
+
+    serde_json::to_string(&root_val)
+        .map_err(|e| Error::Other(format!("unhandled audit JSON serialize failed: {e}")))
+}

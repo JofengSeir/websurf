@@ -141,6 +141,10 @@ fn export_glb_impl(
         material_water: materials.waters,
         material_refract: materials.refracts,
         material_refract_normal: materials.refract_normals,
+        material_color: materials.colors,
+        material_alpha_cutoff: materials.alpha_cutoffs,
+        material_selfillum_tint: materials.selfillum_tints,
+        texture_flags: materials.texture_flags,
         light_entities: if opts.include_lights {
             collect_light_entities(&bsp)
         } else {

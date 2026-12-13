@@ -98,3 +98,26 @@ pub fn from_bytes(bytes: &[u8]) -> Result<VTF<'_>, Error> {
 pub fn create(image: DynamicImage, image_format: ImageFormat) -> Result<Vec<u8>, Error> {
     VTF::create(image, image_format)
 }
+
+/// Source VTF `flags` 采样器标志位（见 Valve `vtf.h` `CompiledVtfFlags`）。
+pub const VTF_FLAG_POINTSAMPLE: u32 = 0x0001;
+pub const VTF_FLAG_CLAMPS: u32 = 0x0004;
+pub const VTF_FLAG_CLAMPT: u32 = 0x0008;
+
+/// 从 VTF 二进制头直接读取 `flags`（偏移 20，小端 u32）；非合法 VTF 头返回 0。
+pub fn read_vtf_flags(bytes: &[u8]) -> u32 {
+    if bytes.len() >= 24 && &bytes[0..4] == b"VTF\0" {
+        u32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]])
+    } else {
+        0
+    }
+}
+
+/// 从 VTF 二进制头直接读取动画帧数 `frames`（偏移 24，小端 u16）；非合法 VTF 头返回 1。
+pub fn read_vtf_frames(bytes: &[u8]) -> u16 {
+    if bytes.len() >= 26 && &bytes[0..4] == b"VTF\0" {
+        u16::from_le_bytes([bytes[24], bytes[25]]).max(1)
+    } else {
+        1
+    }
+}

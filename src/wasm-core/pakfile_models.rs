@@ -83,6 +83,14 @@ pub struct VmtInfo {
     /// `Refract` 着色器参数（冰锥 / 折射玻璃等模型材质）。
     pub refract: Option<crate::bsp_to_gltf_core::materials::RefractParams>,
     pub refract_normal: Option<String>,
+    /// `$color` / `$color2` 乘色结果（0..1）；`None` = 纯白默认。
+    pub color: Option<[f32; 3]>,
+    /// `$alphatestreference` 阈值（(0, 1)）；`None` = 默认 0.5。
+    pub alpha_cutoff: Option<f32>,
+    /// `$selfillumtint`（0..1）；`None` = 默认纯白。
+    pub selfillum_tint: Option<[f32; 3]>,
+    /// `$selfillummask` 贴图路径；`None` = 未声明。
+    pub selfillum_mask: Option<String>,
 }
 
 /// 把一行 KeyValues 切成 token，**成对双引号内**的空白不切分。
@@ -133,6 +141,32 @@ fn tokenize_kv(line: &str) -> Vec<String> {
 /// 行切分同时按 `\n` 与 `\r`（`split(['\n', '\r'])`）——只按 `\n` 切会把孤立 CR
 /// 两侧的内容并成一行，见单元测试 `parses_basetexture_across_lone_cr`。
 /// `$envmaptint "[r g b]"`：去掉方括号后取前三个浮点；不足三个或解析失败返回 `None`。
+/// 解析 Source VMT 颜色值：兼容 `[r g b]`（0..1 浮点）与 `{R G B}`（0..255 整数）。
+fn parse_color_rgb(val: &str) -> Option<[f32; 3]> {
+    let trimmed = val.trim();
+    let is_brace = trimmed.starts_with('{');
+    let inner = trimmed.trim_matches(|c| c == '[' || c == ']' || c == '{' || c == '}');
+    let nums: Vec<f32> = inner
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    if nums.len() < 3 {
+        return None;
+    }
+    let scale = if is_brace || nums[0] > 1.0 || nums[1] > 1.0 || nums[2] > 1.0 {
+        1.0 / 255.0
+    } else {
+        1.0
+    };
+    Some([
+        (nums[0] * scale).clamp(0.0, 4.0),
+        (nums[1] * scale).clamp(0.0, 4.0),
+        (nums[2] * scale).clamp(0.0, 4.0),
+    ])
+}
+
 fn parse_tint3(v: &str) -> Option<[f32; 3]> {
     let t = v.trim().trim_start_matches('[').trim_end_matches(']');
     let n: Vec<f32> = t
@@ -155,6 +189,8 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     let mut translucent = false;
     let mut alphatest = false;
     let mut unlit = false;
+    let mut color_mul: [f32; 3] = [1.0, 1.0, 1.0];
+    let mut has_color_tint = false;
     let mut is_refract = false;
     let mut envmap = false;
     let mut envmap_tint: Option<[f32; 3]> = None;
@@ -215,6 +251,35 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             "$alphatest" => {
                 if val != "0" {
                     alphatest = true;
+                }
+            }
+            "$alphatestreference" => {
+                if let Ok(v) = val.parse::<f32>() {
+                    if v.is_finite() && v > 0.0 && v < 1.0 {
+                        info.alpha_cutoff = Some(v);
+                    }
+                }
+            }
+            "$color" | "$color2" => {
+                if let Some(c) = parse_color_rgb(val) {
+                    color_mul[0] *= c[0];
+                    color_mul[1] *= c[1];
+                    color_mul[2] *= c[2];
+                    has_color_tint = true;
+                }
+            }
+            "$selfillumtint" => {
+                if let Some(c) = parse_color_rgb(val) {
+                    info.selfillum_tint = Some(c);
+                }
+            }
+            "$selfillummask" => {
+                if info.selfillum_mask.is_none() {
+                    let v = val.replace('\\', "/");
+                    let v = v.trim_matches('/').to_string();
+                    if !v.is_empty() {
+                        info.selfillum_mask = Some(v);
+                    }
                 }
             }
             "$selfillum" => {
@@ -367,6 +432,17 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     }
 
     info.unlit = unlit;
+    if has_color_tint
+        && ((color_mul[0] - 1.0).abs() > 1e-3
+            || (color_mul[1] - 1.0).abs() > 1e-3
+            || (color_mul[2] - 1.0).abs() > 1e-3)
+    {
+        info.color = Some([
+            color_mul[0].clamp(0.0, 4.0),
+            color_mul[1].clamp(0.0, 4.0),
+            color_mul[2].clamp(0.0, 4.0),
+        ]);
+    }
     info.envmap_tint = if envmap {
         Some(envmap_tint.unwrap_or([1.0, 1.0, 1.0]))
     } else {

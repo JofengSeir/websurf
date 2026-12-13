@@ -159,6 +159,14 @@ pub struct InMemoryResources {
     /// `材质名 → RefractParams`（`Refract` 模型材质，如冰锥）及对应法线贴图键。
     pub material_refract: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::RefractParams>,
     pub material_refract_normal: std::collections::HashMap<String, String>,
+    /// `材质名 → $color/$color2`（0..1）；仅非纯白时写入。
+    pub material_color: std::collections::HashMap<String, [f32; 3]>,
+    /// `材质名 → $alphatestreference`；仅显式声明且在 (0,1) 时写入。
+    pub material_alpha_cutoff: std::collections::HashMap<String, f32>,
+    /// `材质名 → $selfillumtint`（0..1）。
+    pub material_selfillum_tint: std::collections::HashMap<String, [f32; 3]>,
+    /// `纹理键 → VTF flags`（保留 CLAMPS/CLAMPT/POINTSAMPLE 供 glTF sampler 生成）。
+    pub texture_flags: std::collections::HashMap<String, u32>,
 }
 
 /// 模型整合器：一次导出期间持有内存资源与两张去重缓存。
@@ -266,15 +274,16 @@ impl ModelIntegrator {
             // 推送模型几何。**按"逐顶点光照"分组**：同一模型的多个实例各有自己的
             // `sp_<idx>.vhv`（prop_static 的逐顶点烘焙），必须各自成一个 mesh，
             // 否则共用网格就只能各自带 cube（第 2 级）—— 那正是"一面一个颜色"的成因。
-            let groups = group_placements_by_vertex_lighting(&placements);
+            let groups = group_placements_by_skin_and_vertex_lighting(&placements);
 
-            for (vlight, idxs) in &groups {
+            for (skin_index, vlight, idxs) in &groups {
                 // 上面已把每个实例的 `.vhv` 归一到模型顶点序（长度 = `model.vertices().len()`），
                 // 这里**不能再重排一次**：石头那批 `strip == verts`，对已重排的数组再按
                 // `origMeshVertID` 置换一次会把光照贴到别的顶点上。
                 let mesh = self.push_model(
                     buffer, gltf, &model, Path::new(&in_mem.name),
                     vlight.as_deref(),
+                    *skin_index,
                 )?;
                 let mesh_index = gltf.meshes.len() as u32;
                 gltf.meshes.push(mesh);
@@ -449,12 +458,17 @@ impl ModelIntegrator {
         model: &VmdlModel,
         model_path: &Path,
         vlight: Option<&[[f32; 3]]>,
+        skin_index: u16,
     ) -> Result<json::Mesh, ModelIntegratorError> {
         let accessor_start = gltf.accessors.len() as u32;
         let vlight_accessor = self.push_vertices(buffer, gltf, model, vlight);
 
-        // 获取第一个皮肤表
-        let skin_table = model.skin_tables().next().ok_or(ModelIntegratorError::UnsupportedModelFormat("No skin table found".into()))?;
+        // 按实例 `skin` 选择对应皮肤表，越界回退到皮肤 0（与 Source 引擎口径一致）
+        let skin_table = model
+            .skin_tables()
+            .nth(skin_index as usize)
+            .or_else(|| model.skin_tables().next())
+            .ok_or(ModelIntegratorError::UnsupportedModelFormat("No skin table found".into()))?;
 
         let mut primitives = Vec::new();
         for mesh in model.meshes() {
@@ -760,7 +774,13 @@ impl ModelIntegrator {
             // 有真实贴图或 Refract 时基色必须为白（否则给贴图/折射叠加染色）；
             // 无贴图时才回退到「按材质名生成的可区分颜色」。
             let color = if texture_index.is_some() || self.in_memory.material_refract.contains_key(&material_name) {
-                gltf::json::material::PbrBaseColorFactor([1.0, 1.0, 1.0, 1.0])
+                let c = self
+                    .in_memory
+                    .material_color
+                    .get(&material_name)
+                    .copied()
+                    .unwrap_or([1.0, 1.0, 1.0]);
+                gltf::json::material::PbrBaseColorFactor([c[0], c[1], c[2], 1.0])
             } else {
                 self.get_material_color(&material_name)
             };
@@ -778,11 +798,19 @@ impl ModelIntegrator {
                     true,
                     None,
                 ),
-                2 => (
-                    gltf::json::validation::Checked::Valid(gltf::json::material::AlphaMode::Mask),
-                    nocull,
-                    Some(gltf::json::material::AlphaCutoff(0.5)),
-                ),
+                2 => {
+                    let cutoff = self
+                        .in_memory
+                        .material_alpha_cutoff
+                        .get(&material_name)
+                        .copied()
+                        .unwrap_or(0.5);
+                    (
+                        gltf::json::validation::Checked::Valid(gltf::json::material::AlphaMode::Mask),
+                        nocull,
+                        Some(gltf::json::material::AlphaCutoff(cutoff)),
+                    )
+                }
                 _ if additive => (
                     gltf::json::validation::Checked::Valid(gltf::json::material::AlphaMode::Blend),
                     true,
@@ -896,7 +924,16 @@ impl ModelIntegrator {
                 ex.insert("vbsp_translucent".into(), serde_json::json!(true));
             }
             if alpha_key == 2 {
-                ex.insert("vbsp_alpha_test".into(), serde_json::json!(0.5));
+                let cutoff = self
+                    .in_memory
+                    .material_alpha_cutoff
+                    .get(&material_name)
+                    .copied()
+                    .unwrap_or(0.5);
+                ex.insert("vbsp_alpha_test".into(), serde_json::json!(cutoff));
+            }
+            if let Some(st) = self.in_memory.material_selfillum_tint.get(&material_name) {
+                ex.insert("vbsp_selfillum_tint".into(), serde_json::json!(st));
             }
             let extras: json::Extras = if ex.is_empty() {
                 Default::default()
@@ -1022,13 +1059,20 @@ impl ModelIntegrator {
         let image_index = gltf.images.len() as u32;
         gltf.images.push(image);
 
+        let vtf_flags = self
+            .in_memory
+            .texture_flags
+            .get(texture_name)
+            .copied()
+            .unwrap_or(0);
+        let sampler = crate::bsp_to_gltf_core::gltf_builder::get_or_create_vtf_sampler(gltf, vtf_flags);
         // 创建纹理
         let texture = json::Texture {
             name: Some(texture_name.to_string()),
             extensions: Default::default(),
             extras: Default::default(),
             source: Index::new(image_index),
-            sampler: None,
+            sampler,
         };
         let texture_index = gltf.textures.len() as u32;
         gltf.textures.push(texture);
@@ -1440,6 +1484,9 @@ pub struct StaticProp {
     pub origin: [f32; 3],
     pub angles: [f32; 3],
     pub solid: u8,
+    /// Static prop 皮肤索引（`StaticPropLump::skin`，默认 0）。
+    #[serde(default)]
+    pub skin: i32,
     /// 该 prop 采样点的 6 面 ambient cube（线性 RGB，face 序 [+X,-X,+Y,-Y,+Z,-Z]）；
     /// None = 无 ambient 数据（渲染端按中性灰兜底）。见 `vbsp::Bsp::prop_ambient_cube`。
     pub ambient_cube: Option<[f32; 18]>,
@@ -1465,6 +1512,8 @@ pub struct Placement {
     /// 静态道具的 `solid`（`SolidType`）字段；`0 = SOLID_NONE` 表示明确无碰撞。
     /// 实体来源时为 `None`。
     pub solid: Option<u8>,
+    /// 模型皮肤组下标（来自 `prop_static.skin` 或 `prop_dynamic.skin`，默认 0）。
+    pub skin: u16,
     /// 该实例的 6 面 ambient cube（线性 RGB）；实体来源或无数据时为 `None`。
     pub ambient_cube: Option<[f32; 18]>,
     /// 该实例的**逐顶点预烘焙光照**（屏幕倍率，长度 = 模型顶点数）；无 vhv 时为 `None`。
@@ -1637,6 +1686,7 @@ pub fn resolve_placements<E: PlacementEntitySource>(
         rotation: Some(angles_to_quat(prop.angles[0], prop.angles[1], prop.angles[2])),
         scale: Some([1.0, 1.0, 1.0]),
         solid: Some(prop.solid),
+        skin: prop.skin.max(0) as u16,
         ambient_cube: prop.ambient_cube,
         vertex_lighting: prop.vertex_lighting.clone(),
         source: None,
@@ -1677,6 +1727,8 @@ pub fn resolve_placements<E: PlacementEntitySource>(
         let Some(translation) = parse_origin_str(origin) else {
             continue;
         };
+        let placement_source = entity.placement_source();
+        let skin = placement_source.as_ref().and_then(|s| s.skin).unwrap_or(0);
         out.push(Placement {
             translation,
             rotation: properties
@@ -1688,11 +1740,12 @@ pub fn resolve_placements<E: PlacementEntitySource>(
                 .as_ref()
                 .and_then(|s| parse_scale_str(s)),
             solid: None,
+            skin,
             ambient_cube: entity.entity_ambient_cube(),
             // 实体来源（prop_dynamic 等）没有 sp_*.vhv（那是 prop_static 的烘焙产物）⇒ 只有第 2 级
             // leaf ambient cube（由 `collect_model_entities` 按实体 origin 查得）
             vertex_lighting: None,
-            source: entity.placement_source(),
+            source: placement_source,
         });
     }
     out
@@ -1707,6 +1760,29 @@ pub fn resolve_placements<E: PlacementEntitySource>(
 /// 为什么必须分组：顶点属性挂在 **mesh** 上，而 vhv 是**逐实例**的（`sp_<propIndex>.vhv`）。
 /// 一个模型被多个 prop_static 引用时，若共用 mesh 就只能都走 cube ⇒ 每个朝向面一个平坦色，
 /// 实机观感即「一面一个颜色」。
+/// 按 `(skin, vertex_lighting)` 对放置实例分组：同一模型不同 `skin` 必须各自生成
+/// 对应皮肤表的 Mesh，同 `(skin, None)` 的静态实例仍继续合并为单个 instanced batch。
+pub fn group_placements_by_skin_and_vertex_lighting(
+    placements: &[Placement],
+) -> Vec<(u16, Option<Vec<[f32; 3]>>, Vec<usize>)> {
+    let mut groups: Vec<(u16, Option<Vec<[f32; 3]>>, Vec<usize>)> = Vec::new();
+    for (i, p) in placements.iter().enumerate() {
+        let vl = p.vertex_lighting.as_ref();
+        match groups.iter_mut().find(|(sk, g, _)| {
+            *sk == p.skin
+                && match (g.as_ref(), vl) {
+                    (Some(gv), Some(v)) => gv == v,
+                    (None, None) => true,
+                    _ => false,
+                }
+        }) {
+            Some((_, _, idxs)) => idxs.push(i),
+            None => groups.push((p.skin, vl.cloned(), vec![i])),
+        }
+    }
+    groups
+}
+
 pub fn group_placements_by_vertex_lighting(
     placements: &[Placement],
 ) -> Vec<(Option<Vec<[f32; 3]>>, Vec<usize>)> {

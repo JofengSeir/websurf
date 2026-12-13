@@ -41,7 +41,7 @@ mod convert;
 pub(crate) mod cubemaps;
 mod overlays;
 mod rope_materials;
-mod gltf_builder;
+pub(crate) mod gltf_builder;
 pub mod lightmap;
 pub(crate) mod materials;
 

@@ -217,36 +217,58 @@ function applyEntityRenderColors(root: THREE.Object3D): number {
   const tint = new THREE.Color();
   let tinted = 0;
   root.traverse((obj) => {
-    const rgb = (obj.userData as { vbsp_render_color?: number[] }).vbsp_render_color;
-    if (!Array.isArray(rgb) || rgb.length < 3) return;
-    // Source `rendermode`：1 = kRenderTransColor、5 = kRenderTransAdd，两者都是加法混合
-    // （TransColor 用 rendercolor 当染色罩、贴图 RGB 不参与）。符文盘在实机里是一圈发光
-    // 符文 + 淡淡的紫色光雾，就是因为它是加法画在坑底上的；按普通半透明画只剩一层暗膜。
-    const mode = (obj.userData as { vbsp_render_mode?: number }).vbsp_render_mode;
-    const additive = mode === 1 || mode === 5;
-    // `rendercolor` 是 Source 里的 sRGB 颜色（`201 168 255`），按 sRGB 解释才是
-    // 玩家看到的那种紫。
-    tint.setRGB(rgb[0] / 255, rgb[1] / 255, rgb[2] / 255, THREE.SRGBColorSpace);
+    const ud = obj.userData as {
+      vbsp_render_color?: number[];
+      vbsp_render_mode?: number;
+      vbsp_render_amt?: number;
+    };
+    const rgb = ud.vbsp_render_color;
+    const mode = ud.vbsp_render_mode;
+    const amt = ud.vbsp_render_amt;
+    const validRgb = Array.isArray(rgb) && rgb.length >= 3 ? rgb : null;
+    const validAmt = typeof amt === 'number' && amt < 255 ? amt : null;
+    if (!validRgb && mode === undefined && validAmt === null) return;
+
+    // Source `rendermode 10` = kRenderNone（Don't Render）：直接隐藏该 brush 实体
+    if (mode === 10) {
+      obj.visible = false;
+      (obj.userData as Record<string, unknown>).vbsp_hidden_entity = true;
+      return;
+    }
+
+    // Source `rendermode`：1 = kRenderTransColor、3 = kRenderGlow、5 = kRenderTransAdd，
+    // 均按加法混合处理（符文盘、红外红光刷等）；2 = kRenderTransTexture、4 = kRenderTransAlpha 按常规半透明。
+    const additive = mode === 1 || mode === 3 || mode === 5;
+    const amtScale = validAmt !== null ? Math.max(0, Math.min(1, validAmt / 255)) : 1;
+    if (validRgb) {
+      tint.setRGB(validRgb[0] / 255, validRgb[1] / 255, validRgb[2] / 255, THREE.SRGBColorSpace);
+    } else {
+      tint.setRGB(1, 1, 1);
+    }
     obj.traverse((child) => {
       const mesh = child as THREE.Mesh;
       if (!mesh.isMesh || !mesh.material) return;
       const apply = (m: THREE.Material): THREE.Material => {
         const clone = m.clone() as THREE.MeshBasicMaterial;
-        clone.color = clone.color.clone().multiply(tint);
+        if (validRgb) {
+          clone.color = clone.color.clone().multiply(tint);
+        }
         if (additive) {
-          // 加法混合：贴图 alpha 当遮罩（符线亮、盘面填充很淡），颜色不再压暗，
-          // 光晕由共享层的 glow pass 产生（见 `environment/post-fx.ts`）。
           clone.transparent = true;
           clone.blending = THREE.AdditiveBlending;
           clone.depthWrite = false;
-          clone.opacity = 1;
+          clone.opacity = amtScale;
+        } else if (validAmt !== null) {
+          clone.transparent = true;
+          clone.depthWrite = false;
+          clone.opacity = clone.opacity * amtScale;
         } else if (clone.transparent && clone.blending !== THREE.AdditiveBlending) {
-          // 半透明实体（符文盘 `$translucent`）：Source 里贴图 alpha 是填充衰减，我们的 GLTF alpha 与贴图 alpha 相乘后仍然偏实（scout 实测盘面 meanL 比 Source 高 31%、盘内 L>200 像素多 6 倍），压一档让盘下的地面纹理透出来。
           clone.opacity = Math.min(clone.opacity, ENTITY_TRANSLUCENT_OPACITY);
         }
         clone.userData = {
           ...(clone.userData ?? {}),
-          vbsp_render_color: rgb,
+          ...(validRgb ? { vbsp_render_color: validRgb } : {}),
+          ...(validAmt !== null ? { vbsp_render_amt: validAmt } : {}),
           ...(additive ? { vbsp_additive_entity: true } : {}),
         };
         return clone;
@@ -267,6 +289,10 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   };
   const { gltf, scene: mapRoot, bbox: initialBbox, maxDim: initialMaxDim } = await buildMapScene(opts.glb, { dxtCaps: opts.dxtCaps });
   __mark('buildMapScene');
+  const unhandledAudit = (gltf.asset?.extras as { vbsp_unhandled?: Record<string, unknown> } | undefined)?.vbsp_unhandled;
+  if (unhandledAudit && Object.keys(unhandledAudit).length > 0) {
+    console.info('[vbsp_unhandled]', unhandledAudit);
+  }
   const skyCluster = opts.skyCamera && opts.pvs
     ? opts.pvs.getClusterAt({ x: opts.skyCamera.origin[0], y: opts.skyCamera.origin[1], z: opts.skyCamera.origin[2] })
     : -1;

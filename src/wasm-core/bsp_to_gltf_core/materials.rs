@@ -399,6 +399,12 @@ pub struct MaterialData {
     pub detail_texture: Option<TextureData>,
     /// 1 = `$basealphaenvmapmask`, 2 = `$normalmapalphaenvmapmask`
     pub envmap_mask: Option<u8>,
+    /// VMT `$selfillum 1` 标记。
+    pub selfillum: bool,
+    /// VMT `$selfillumtint`（0..1）。
+    pub selfillum_tint: Option<[f32; 3]>,
+    /// VMT `$selfillummask` 贴图路径。
+    pub selfillum_mask: Option<String>,
 }
 
 impl Default for MaterialData {
@@ -433,6 +439,9 @@ impl Default for MaterialData {
             detail: None,
             detail_texture: None,
             envmap_mask: None,
+            selfillum: false,
+            selfillum_tint: None,
+            selfillum_mask: None,
         }
     }
 }
@@ -451,6 +460,8 @@ pub struct TextureData {
     pub name: String,
     /// 原始 DXT 压缩载荷或解码后的图像。
     pub payload: TexturePayload,
+    /// 原始 VTF `flags`（保留 CLAMPS/CLAMPT/POINTSAMPLE 供 glTF sampler 映射）。
+    pub vtf_flags: u32,
 }
 
 impl TextureData {
@@ -458,6 +469,7 @@ impl TextureData {
         Self {
             name,
             payload: TexturePayload::Image(image),
+            vtf_flags: 0,
         }
     }
 
@@ -465,6 +477,7 @@ impl TextureData {
         Self {
             name,
             payload: TexturePayload::Dxt(dxt),
+            vtf_flags: 0,
         }
     }
 
@@ -694,6 +707,61 @@ fn find_dollar_key_end(lower: &str, key: &str) -> Option<usize> {
         offset = end;
     }
     None
+}
+
+/// 解析 VMT 中 `$key` 对应的 RGB 颜色值（同时兼容 `[f f f]` 0..1 与 `{R G B}` 0..255）。
+fn parse_dollar_rgb_f32(vdf: &str, key: &str) -> Option<[f32; 3]> {
+    let lower = vdf.to_ascii_lowercase();
+    let after = find_dollar_key_end(&lower, key)?;
+    let rest = vdf[after..].trim_start();
+    // 跳过可选外层双引号
+    let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
+    let (is_brace, close_ch) = if let Some(r) = rest.strip_prefix('{') {
+        (true, ('}', r))
+    } else if let Some(r) = rest.strip_prefix('[') {
+        (false, (']', r))
+    } else {
+        return None;
+    };
+    let end = close_ch.1.find(close_ch.0)?;
+    let nums: Vec<f32> = close_ch.1[..end]
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    if nums.len() < 3 {
+        return None;
+    }
+    let scale = if is_brace || nums[0] > 1.0 || nums[1] > 1.0 || nums[2] > 1.0 {
+        1.0 / 255.0
+    } else {
+        1.0
+    };
+    Some([
+        (nums[0] * scale).clamp(0.0, 4.0),
+        (nums[1] * scale).clamp(0.0, 4.0),
+        (nums[2] * scale).clamp(0.0, 4.0),
+    ])
+}
+
+/// 合并 `$color` 与 `$color2` 的乘色结果（0–255）；两者皆无或结果为纯白时返回 `None`。
+fn parse_vmt_color_tint(vdf: &str) -> Option<[u8; 3]> {
+    let c1 = parse_dollar_rgb_f32(vdf, "\"$color\"");
+    let c2 = parse_dollar_rgb_f32(vdf, "\"$color2\"");
+    if c1.is_none() && c2.is_none() {
+        return None;
+    }
+    let a = c1.unwrap_or([1.0, 1.0, 1.0]);
+    let b = c2.unwrap_or([1.0, 1.0, 1.0]);
+    let r = (a[0] * b[0] * 255.0).clamp(0.0, 255.0).round() as u8;
+    let g = (a[1] * b[1] * 255.0).clamp(0.0, 255.0).round() as u8;
+    let bl = (a[2] * b[2] * 255.0).clamp(0.0, 255.0).round() as u8;
+    if r == 255 && g == 255 && bl == 255 {
+        None
+    } else {
+        Some([r, g, bl])
+    }
 }
 
 fn parse_dollar_color(vdf: &str) -> Option<[u8; 4]> {
@@ -1104,9 +1172,10 @@ fn load_refract_material(
     let refract_normal = normal_path.and_then(|np| {
         let tex_name = format!("{}#refract", np);
         match load_texture_payload_bsp(&np, bsp, options) {
-            Ok(payload) => Some(TextureData {
+            Ok((payload, vtf_flags)) => Some(TextureData {
                 name: tex_name,
                 payload,
+                vtf_flags,
             }),
             Err(_) => options.fallback_texture_png(&[np.as_str(), name], 8)
                 .and_then(|png| image::load_from_memory(&png).ok())
@@ -1134,9 +1203,10 @@ fn load_bsp_bumpmap(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option<Te
     let tex_name = format!("{}#bump", bump);
     load_texture_payload_bsp(bump, bsp, options)
         .ok()
-        .map(|payload| TextureData {
+        .map(|(payload, vtf_flags)| TextureData {
             name: tex_name,
             payload,
+            vtf_flags,
         })
 }
 
@@ -1169,9 +1239,10 @@ fn load_bsp_blend_modulate(
     }
     let tex_name = format!("{}#blendmod", norm);
     let tex = match load_texture_payload_bsp(&norm, bsp, options) {
-        Ok(payload) => Some(TextureData {
+        Ok((payload, vtf_flags)) => Some(TextureData {
             name: tex_name,
             payload,
+            vtf_flags,
         }),
         Err(_) => options.fallback_texture_png(&[norm.as_str()], 8)
             .and_then(|png| image::load_from_memory(&png).ok())
@@ -1198,9 +1269,10 @@ fn load_bsp_detail(
     };
     let tex_name = format!("{}#detail", detail_path);
     let tex = match load_texture_payload_bsp(detail_path, bsp, options) {
-        Ok(payload) => Some(TextureData {
+        Ok((payload, vtf_flags)) => Some(TextureData {
             name: tex_name,
             payload,
+            vtf_flags,
         }),
         Err(_) => options.fallback_texture_png(&[detail_path], 8)
             .and_then(|png| image::load_from_memory(&png).ok())
@@ -1632,9 +1704,26 @@ pub(crate) fn load_material_bsp(
     // **阈值语义**（`gltf_builder::push_material` 在无数值时用 0.5），
     // 直接透传越界值会把 `alpha = 254` 这类像素一并裁掉。
     // ⇒ 越界值（≥ 1.0 或 ≤ 0.0）一律归一到 0.5。
+    let vdf_alpha_ref = parse_dollar_f32(&vdf, &vdf.to_ascii_lowercase(), "\"$alphatestreference\"")
+        .filter(|&r| r > 0.0 && r < 1.0);
     let alpha_test = material
         .alpha_test()
-        .map(|reference| if reference >= 1.0 || reference <= 0.0 { 0.5 } else { reference });
+        .map(|reference| {
+            if let Some(explicit) = vdf_alpha_ref {
+                explicit
+            } else if reference >= 1.0 || reference <= 0.0 {
+                0.5
+            } else {
+                reference
+            }
+        })
+        .or_else(|| {
+            if parse_dollar_flag(&vdf, "$alphatest") {
+                Some(vdf_alpha_ref.unwrap_or(0.5))
+            } else {
+                None
+            }
+        });
     let translucent = material.translucent() || (alpha_test.is_none() && parse_dollar_flag(&vdf, "$decal"));
 
     // `$alpha`（[0,1]，1 = 完全不透明）：直接取 VMT 的解析值。
@@ -1646,9 +1735,10 @@ pub(crate) fn load_material_bsp(
 
     // 尝试加载纹理，如果失败则使用默认材质数据
     let texture_data = match load_texture_payload_bsp(base_texture, bsp, options) {
-        Ok(payload) => Some(TextureData {
+        Ok((payload, vtf_flags)) => Some(TextureData {
             name: base_texture.to_string(),
             payload,
+            vtf_flags,
         }),
         Err(e) => {
             // ① pakfile 内没有这张 VTF（stock 贴图未打包）时查回退表，键依次是
@@ -1702,8 +1792,32 @@ pub(crate) fn load_material_bsp(
         255
     };
 
+    let color_tint = parse_vmt_color_tint(&vdf).unwrap_or([255, 255, 255]);
+    let selfillum = parse_dollar_flag(&vdf, "$selfillum");
+    let selfillum_tint = parse_dollar_rgb_f32(&vdf, "\"$selfillumtint\"");
+    let vdf_lower = vdf.to_ascii_lowercase();
+    let selfillum_mask = parse_dollar_value(&vdf, &vdf_lower, "\"$selfillummask\"")
+        .map(|s| s.replace('\\', "/").trim_matches('/').to_string())
+        .filter(|s| !s.is_empty());
+    // `$selfillum 1` 无独立遮罩且基色贴图无透明镂空时，整个表面按自发光（全亮）处理，
+    // 避免发光灯带/霓虹牌在暗影中被压黑；带遮罩或 alpha 变化时保留 `vbsp_selfillum` 进 extras。
+    let full_selfillum = selfillum
+        && selfillum_mask.is_none()
+        && !texture_data
+            .as_ref()
+            .map(|t| t.has_alpha_holes())
+            .unwrap_or(false);
+    let is_unlit = full_selfillum
+        || matches!(material, vmt_parser::material::Material::UnlitGeneric(_))
+        || parse_shader_name(&vdf)
+            .map(|s| {
+                s.eq_ignore_ascii_case("unlitgeneric")
+                    || s.eq_ignore_ascii_case("unlittwotexture")
+            })
+            .unwrap_or(false);
+
     Ok(MaterialData {
-        color: [255, 255, 255, alpha_u8],
+        color: [color_tint[0], color_tint[1], color_tint[2], alpha_u8],
         name: name.to_string(),
         path: vmt_path,
         texture_absent: material.base_texture().is_some() && texture_data.is_none(),
@@ -1726,13 +1840,7 @@ pub(crate) fn load_material_bsp(
         transform,
         envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
         wireframe: false,
-        unlit: matches!(material, vmt_parser::material::Material::UnlitGeneric(_))
-            || parse_shader_name(&vdf)
-                .map(|s| {
-                    s.eq_ignore_ascii_case("unlitgeneric")
-                        || s.eq_ignore_ascii_case("unlittwotexture")
-                })
-                .unwrap_or(false),
+        unlit: is_unlit,
         // 有 `$basetexture` 的材质不是水面（`Water` 着色器走上面的无 basetexture 分支）。
         water: None,
         refract: None,
@@ -1741,6 +1849,9 @@ pub(crate) fn load_material_bsp(
         detail,
         detail_texture,
         envmap_mask,
+        selfillum,
+        selfillum_tint,
+        selfillum_mask,
     })
 }
 
@@ -1748,32 +1859,36 @@ fn load_texture_payload_bsp(
     name: &str,
     bsp: &Bsp,
     options: &ConvertOptions,
-) -> Result<TexturePayload, Error> {
+) -> Result<(TexturePayload, u32), Error> {
     let vtf_data = find_vtf_bytes(name, bsp)?;
+    let vtf_flags = crate::texture_utils::read_vtf_flags(&vtf_data);
 
     if options.probe_only {
         if !vtf_loadable(&vtf_data) {
             return Err(Error::Other("探针：VTF 解不出来".into()));
         }
-        return Ok(TexturePayload::Image(DynamicImage::new_rgba8(1, 1)));
+        return Ok((TexturePayload::Image(DynamicImage::new_rgba8(1, 1)), vtf_flags));
     }
 
     if options.texture_scale == 1.0 {
         if let Some(dxt) = crate::texture_utils::dxt::extract_vtf_dxt(&vtf_data) {
-            return Ok(TexturePayload::Dxt(dxt));
+            return Ok((TexturePayload::Dxt(dxt), vtf_flags));
         }
     }
 
     let image = decode_vtf_image(&vtf_data)?;
 
     if options.texture_scale != 1.0 {
-        Ok(TexturePayload::Image(image.resize(
-            (image.width() as f32 * options.texture_scale) as u32,
-            (image.height() as f32 * options.texture_scale) as u32,
-            FilterType::CatmullRom,
-        )))
+        Ok((
+            TexturePayload::Image(image.resize(
+                (image.width() as f32 * options.texture_scale) as u32,
+                (image.height() as f32 * options.texture_scale) as u32,
+                FilterType::CatmullRom,
+            )),
+            vtf_flags,
+        ))
     } else {
-        Ok(TexturePayload::Image(image))
+        Ok((TexturePayload::Image(image), vtf_flags))
     }
 }
 
@@ -1918,7 +2033,7 @@ fn parse_dollar_basetexture2(vdf: &str) -> Option<String> {
 fn load_second_texture(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option<TextureData> {
     let name = parse_dollar_basetexture2(vdf)?;
     match load_texture_payload_bsp(&name, bsp, options) {
-        Ok(payload) => Some(TextureData { name, payload }),
+        Ok((payload, vtf_flags)) => Some(TextureData { name, payload, vtf_flags }),
         Err(_) => options.fallback_texture_png(&[name.as_str()], 8)
             .and_then(|png| image::load_from_memory(&png).ok())
             .map(|image| TextureData::from_image(name, image)),
