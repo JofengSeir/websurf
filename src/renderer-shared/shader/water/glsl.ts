@@ -111,20 +111,30 @@ export const WATER_VERTEX_HEADER =
       '	float cs = cos( vbspWaterBumpRotate ); float sn = sin( vbspWaterBumpRotate );',
       '	vbspBase = vec2( vbspBase.x * cs - vbspBase.y * sn, vbspBase.x * sn + vbspBase.y * cs );',
       '}',
-      'if ( vbspWaterRtDecode > 0.5 ) { vbspBase += vec2( 0.016, -0.012 ) * vbspWaterTime; }',
-      'vec2 vbspF45 = vec2( vbspBase.x + vbspBase.y, vbspBase.y - vbspBase.x );',
-      'vec2 vbspUv1 = vbspF45 * 0.1 + vbspWaterScroll1 * vbspWaterTime;',
-      'vec2 vbspUv2 = vec2( vbspBase.y, vbspBase.x ) * 0.45 + vbspWaterScroll2 * vbspWaterTime;',
-      // 帧动画关闭时（默认）：只采 A 帧 3 次；开启时才采 B 帧并插值（6 次采样）。
-      'vec2 vbspN0 = texture2D( vbspWaterDudv, vbspFrameUv( vbspBase, vbspWaterFrameA ) ).rg;',
-      'vec2 vbspN1 = texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameA ) ).rg;',
+      // 破除平铺重复（0 额外采样）：三层采用互质尺度（1.0 / 0.371 / 0.143）+ 无理数旋转角（0° / 37° / -61°）
+      // + 反向慢速漂移，再以宽波 vbspN2 对中/细波做轻度域扭曲（Domain Warping），彻底打散轴对齐网格感。
+      'vec2 vbspRot37 = vec2( vbspBase.x * 0.7986 - vbspBase.y * 0.6018, vbspBase.x * 0.6018 + vbspBase.y * 0.7986 );',
+      'vec2 vbspRotN61 = vec2( vbspBase.x * 0.4848 + vbspBase.y * 0.8746, -vbspBase.x * 0.8746 + vbspBase.y * 0.4848 );',
+      'vec2 vbspUv2 = vbspRotN61 * 0.143 + vbspWaterScroll2 * vbspWaterTime + vec2( 0.007, 0.013 ) * vbspWaterTime;',
       'vec2 vbspN2 = texture2D( vbspWaterDudv, vbspFrameUv( vbspUv2, vbspWaterFrameA ) ).rg;',
       'if ( vbspWaterFrameOn > 0.5 ) {',
-      '	vbspN0 = mix( vbspN0, texture2D( vbspWaterDudv, vbspFrameUv( vbspBase, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
-      '	vbspN1 = mix( vbspN1, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
       '	vbspN2 = mix( vbspN2, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv2, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
       '}',
-      'vec2 vbspSlope = ( ( vbspN0 + vbspN1 + vbspN2 ) * 0.3333 - 0.5 ) * 2.0 * vbspWaterDudvOn;',
+      'vec2 vbspWarp = ( vbspN2 - 0.5 ) * 0.16;',
+      'vec2 vbspUv0 = vbspBase + vec2( 0.017, -0.013 ) * vbspWaterTime + vbspWarp;',
+      'vec2 vbspUv1 = vbspRot37 * 0.371 + vbspWaterScroll1 * vbspWaterTime + vec2( -0.011, 0.009 ) * vbspWaterTime + vbspWarp * 0.65;',
+      // 帧动画关闭时（默认）：仍只采 A 帧 3 次；开启时才采 B 帧并插值（6 次采样）。
+      'vec2 vbspN0 = texture2D( vbspWaterDudv, vbspFrameUv( vbspUv0, vbspWaterFrameA ) ).rg;',
+      'vec2 vbspN1 = texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameA ) ).rg;',
+      'if ( vbspWaterFrameOn > 0.5 ) {',
+      '	vbspN0 = mix( vbspN0, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv0, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
+      '	vbspN1 = mix( vbspN1, texture2D( vbspWaterDudv, vbspFrameUv( vbspUv1, vbspWaterFrameB ) ).rg, vbspWaterFrameMix );',
+      '}',
+      // 远距抗平铺：远处自动压低高频细纹 vbspN0 权重、交给宽波 vbspN1/N2，消除大片水面的远景格子感与闪烁。
+      'float vbspFineFade = 1.0 - smoothstep( 400.0, 2200.0, vbspWaterDist ) * 0.72;',
+      'vec2 vbspNearMix = vbspN0 * 0.40 + vbspN1 * 0.35 + vbspN2 * 0.25;',
+      'vec2 vbspFarMix = vbspN1 * 0.52 + vbspN2 * 0.48;',
+      'vec2 vbspSlope = ( mix( vbspFarMix, vbspNearMix, vbspFineFade ) - 0.5 ) * 2.0 * vbspWaterDudvOn;',
       // 波纹的法线着色：把失真场当高度场求的坡度当法线，打一盏固定方向光（漫射+高光）。
       // 强度由 `vbspWaterShadeStrength` 控制：正常 0.35（压小），
       // `__vbspWaterDebugShade` 时拉到 1（配合 `__vbspWaterOpaque` 单独判断波纹形状像不像水）。
