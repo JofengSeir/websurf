@@ -121,3 +121,64 @@ pub fn read_vtf_frames(bytes: &[u8]) -> u16 {
         1
     }
 }
+
+/// 从 VTF 二进制头直接读取宽高（偏移 16/18，小端 u16）；非合法 VTF 头返回 `None`。
+pub fn read_vtf_dimensions(bytes: &[u8]) -> Option<(u16, u16)> {
+    if bytes.len() >= 20 && &bytes[0..4] == b"VTF\0" {
+        let w = u16::from_le_bytes([bytes[16], bytes[17]]);
+        let h = u16::from_le_bytes([bytes[18], bytes[19]]);
+        if w > 0 && h > 0 {
+            return Some((w, h));
+        }
+    }
+    None
+}
+
+/// 解码多帧 VTF 为纵向拼合的 RGBA8 filmstrip（`width × (height * used_frames)`），
+/// 返回 `(DynamicImage, used_frames)`；帧数 ≤ 1 或解码失败时返回 `None`。
+pub fn decode_vtf_filmstrip(
+    bytes: &[u8],
+    max_frames: u32,
+    max_total_height: u32,
+) -> Option<(DynamicImage, u32)> {
+    let total_frames = read_vtf_frames(bytes) as u32;
+    if total_frames <= 1 {
+        return None;
+    }
+    let vtf = from_bytes(bytes).ok()?;
+    let w = vtf.highres_image.width as u32;
+    let h = vtf.highres_image.height as u32;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let max_by_height = (max_total_height / h).max(1);
+    let used_frames = total_frames.min(max_frames).min(max_by_height);
+    if used_frames <= 1 {
+        return None;
+    }
+    let frame_bytes = (w as usize) * (h as usize) * 4;
+    let mut strip = Vec::with_capacity(frame_bytes * used_frames as usize);
+    let mut decoded = 0u32;
+    for f in 0..used_frames {
+        match vtf.highres_image.decode(f) {
+            Ok(img) => {
+                let rgba = img.into_rgba8();
+                if rgba.as_raw().len() != frame_bytes {
+                    break;
+                }
+                strip.extend_from_slice(rgba.as_raw());
+                decoded += 1;
+            }
+            Err(_) => break,
+        }
+    }
+    if decoded <= 1 {
+        return None;
+    }
+    let buf = ::image::ImageBuffer::<::image::Rgba<u8>, Vec<u8>>::from_raw(
+        w,
+        h * decoded,
+        strip,
+    )?;
+    Some((DynamicImage::ImageRgba8(buf), decoded))
+}

@@ -91,6 +91,8 @@ pub struct VmtInfo {
     pub selfillum_tint: Option<[f32; 3]>,
     /// `$selfillummask` 贴图路径；`None` = 未声明。
     pub selfillum_mask: Option<String>,
+    /// `AnimatedTexture` proxy 声明的帧率（fps）；`None` = 静态贴图。
+    pub animated_fps: Option<f32>,
 }
 
 /// 把一行 KeyValues 切成 token，**成对双引号内**的空白不切分。
@@ -432,6 +434,7 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     }
 
     info.unlit = unlit;
+    info.animated_fps = crate::bsp_to_gltf_core::materials::parse_animated_texture_fps(text);
     if has_color_tint
         && ((color_mul[0] - 1.0).abs() > 1e-3
             || (color_mul[1] - 1.0).abs() > 1e-3

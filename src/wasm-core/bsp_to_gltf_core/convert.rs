@@ -152,6 +152,19 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
         root.nodes.push(overlay_node);
     }
 
+    if let Some(decal_node) = crate::bsp_to_gltf_core::overlays::push_bsp_infodecals_bsp(
+        &mut buffer,
+        &mut root,
+        &mut index_cache,
+        &bsp,
+        &options,
+        &mut missing_resources,
+        Some(texture_collector.clone()),
+        lightmap.as_ref(),
+    ) {
+        root.nodes.push(decal_node);
+    }
+
     // #2：BSP 水面 top/bottom 厚度写进材质 extras（只加数据，不改渲染）。
     // 复用上面已收集的模型列表，避免再遍历一次实体。
     apply_water_thickness(&mut root, &models);
@@ -285,6 +298,19 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
         lightmap.as_ref(),
     ) {
         root.nodes.push(overlay_node);
+    }
+
+    if let Some(decal_node) = crate::bsp_to_gltf_core::overlays::push_bsp_infodecals_bsp(
+        &mut buffer,
+        &mut root,
+        &mut index_cache,
+        &bsp,
+        &options,
+        &mut missing_resources,
+        Some(texture_collector.clone()),
+        lightmap.as_ref(),
+    ) {
+        root.nodes.push(decal_node);
     }
 
     // #2：BSP 水面 top/bottom 厚度写进材质 extras（只加数据，不改渲染）。
@@ -1451,8 +1477,6 @@ fn inject_unhandled_audit_json(
     use std::collections::BTreeMap;
 
     const WATCHED_UNHANDLED_ENTITIES: &[&str] = &[
-        "infodecal",
-        "env_beam",
         "func_dustcloud",
         "env_smokestack",
         "env_steam",

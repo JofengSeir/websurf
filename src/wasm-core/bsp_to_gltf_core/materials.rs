@@ -258,8 +258,8 @@ impl UvTransform {
     }
 }
 
-/// 从 VMT 原文解析 `$basetexturetransform`（含 `center` / `scale` / `rotate` / `translate`）。
-fn parse_base_texture_transform(vdf: &str) -> Option<UvTransform> {
+/// 从 VMT 原文解析指定变换键（如 `$basetexturetransform` / `$basetexturetransform2`）。
+fn parse_texture_transform_key(vdf: &str, target_key: &str) -> Option<UvTransform> {
     for raw in vdf.split(['\n', '\r']) {
         let line = match raw.find("//") {
             Some(i) => &raw[..i],
@@ -272,7 +272,7 @@ fn parse_base_texture_transform(vdf: &str) -> Option<UvTransform> {
         let mut parts = line.split_whitespace();
         let Some(first) = parts.next() else { continue };
         let key = first.trim_matches('"');
-        if !key.eq_ignore_ascii_case("$basetexturetransform") {
+        if !key.eq_ignore_ascii_case(target_key) {
             continue;
         }
         let rest = line.get(first.len()..).unwrap_or("").trim();
@@ -369,6 +369,10 @@ pub struct MaterialData {
     /// `$basetexture` 的 UV 变换；恒等时归 `None`。
     /// 导出阶段直接烘焙进 BSP 顶点 `TEXCOORD_0`（保留完整 `center/scale/rotate/translate` 仿射序）。
     pub transform: Option<UvTransform>,
+    /// `$basetexturetransform2` 的 UV 变换（`WorldVertexTransition` 第二层贴图）；恒等时归 `None`。
+    pub transform2: Option<UvTransform>,
+    /// `AnimatedTexture` proxy 多帧动画元数据 `(frames, fps)`；仅实际解码出多帧 filmstrip 时写入。
+    pub animated_texture: Option<(u32, f32)>,
     /// `$envmap` 的反射色（`$envmaptint`，缺省 `[1,1,1]`）；`None` 表示 VMT 没写 `$envmap`。
     /// `push_material` 把它写进 glTF `extras.vbsp_envmap`（**与模型通路同键名**），
     /// 渲染端据此给材质挂环境反射 —— 这是冰/玻璃「晶莹」感的来源，alpha 只负责能看见后面。
@@ -423,6 +427,8 @@ impl Default for MaterialData {
             window_imposter: None,
             texture_scroll: None,
             transform: None,
+            transform2: None,
+            animated_texture: None,
             wireframe: false,
             unlit: false,
             texture_absent: false,
@@ -895,6 +901,103 @@ fn parse_texture_scroll(vdf: &str) -> Option<[f32; 2]> {
     let angle = parse_proxy_number(block, "texturescrollangle").unwrap_or(0.0);
     let rad = angle.to_radians();
     Some([rad.cos() * rate, rad.sin() * rate])
+}
+
+/// 解析 VMT 中的 `AnimatedTexture` proxy，返回帧率 `fps`（缺省 15.0）。
+/// 若显式声明了 `animatedtexturevar` 且目标不是 `$basetexture`，则跳过。
+pub(crate) fn parse_animated_texture_fps(vdf: &str) -> Option<f32> {
+    let cleaned: Vec<&str> = vdf
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(i) => &line[..i],
+            None => line,
+        })
+        .collect();
+    let lower = cleaned.join("\n").to_ascii_lowercase();
+    let start = lower.find("\"animatedtexture\"").or_else(|| {
+        let mut search_from = 0usize;
+        while let Some(pos) = lower[search_from..].find("animatedtexture") {
+            let abs = search_from + pos;
+            let prev_ok = abs == 0
+                || !lower.as_bytes()[abs - 1].is_ascii_alphanumeric()
+                    && lower.as_bytes()[abs - 1] != b'_';
+            let after = abs + "animatedtexture".len();
+            let next_ok = after >= lower.len()
+                || lower.as_bytes()[after].is_ascii_whitespace()
+                || lower.as_bytes()[after] == b'{';
+            if prev_ok && next_ok {
+                return Some(abs);
+            }
+            search_from = after;
+        }
+        None
+    })?;
+    let end = (start + 512).min(lower.len());
+    let block = &lower[start..end];
+    if let Some(pos) = block.find("animatedtexturevar") {
+        let rest = &block[pos + "animatedtexturevar".len()..];
+        let val = rest
+            .trim_start_matches('"')
+            .trim_start()
+            .trim_start_matches('"');
+        let tok: String = val
+            .chars()
+            .take_while(|c| !c.is_whitespace() && *c != '"' && *c != '}')
+            .collect();
+        if !tok.is_empty() && tok != "$basetexture" {
+            return None;
+        }
+    }
+    let fps = parse_proxy_number(block, "animatedtextureframerate").unwrap_or(15.0);
+    if fps.is_finite() && fps > 0.0 {
+        Some(fps.clamp(0.1, 120.0))
+    } else {
+        Some(15.0)
+    }
+}
+
+/// 读取 `infodecal` 材质在世界空间的投影尺寸 `(width_hu, height_hu)`：
+/// 按 Source 口径 `tex_px * $decalscale`（`$decalscale` 缺省 0.25），读不到贴图头时兜底 `(64, 64)`。
+pub(crate) fn read_decal_size_bsp(bsp: &Bsp, mat_name: &str) -> (f32, f32) {
+    let clean = mat_name.replace('\\', "/").trim_matches('/').to_string();
+    let vmt_candidates = [
+        format!("materials/{}.vmt", clean),
+        format!("materials/{}.vmt", clean.to_ascii_lowercase()),
+    ];
+    let mut scale = 0.25f32;
+    let mut base_tex = clean.clone();
+    for cand in &vmt_candidates {
+        if let Ok(Some(bytes)) = bsp.pack.get(cand) {
+            if let Ok(text) = std::str::from_utf8(&bytes) {
+                let lower = text.to_ascii_lowercase();
+                if let Some(s) = parse_dollar_value(text, &lower, "\"$decalscale\"")
+                    .or_else(|| parse_dollar_value(text, &lower, "$decalscale"))
+                    .and_then(|v| v.parse::<f32>().ok())
+                {
+                    if s.is_finite() && s > 0.01 && s < 64.0 {
+                        scale = s;
+                    }
+                }
+                if let Some(bt) = parse_dollar_value(text, &lower, "\"$basetexture\"")
+                    .or_else(|| parse_dollar_value(text, &lower, "$basetexture"))
+                {
+                    let bt_clean = bt.replace('\\', "/").trim_matches('/').to_string();
+                    if !bt_clean.is_empty() {
+                        base_tex = bt_clean;
+                    }
+                }
+            }
+            break;
+        }
+    }
+    if let Ok(vtf_bytes) = find_vtf_bytes(&base_tex, bsp) {
+        if let Some((w, h)) = crate::texture_utils::read_vtf_dimensions(&vtf_bytes) {
+            let wu = (w as f32 * scale).clamp(4.0, 2048.0);
+            let hu = (h as f32 * scale).clamp(4.0, 2048.0);
+            return (wu, hu);
+        }
+    }
+    (64.0, 64.0)
 }
 
 /// 在 proxy 文本里读 `"key" "value"`、`"key" value` 或 `key value` 形式的数值（`key` 必须已小写、不带引号）。
@@ -1733,13 +1836,22 @@ pub(crate) fn load_material_bsp(
     let vmt_alpha = material.alpha();
     let alpha01 = if vmt_alpha > 0.0 && vmt_alpha < 1.0 { vmt_alpha } else { 1.0 };
 
+    let animated_fps = parse_animated_texture_fps(&vdf);
+    let mut animated_texture: Option<(u32, f32)> = None;
     // 尝试加载纹理，如果失败则使用默认材质数据
-    let texture_data = match load_texture_payload_bsp(base_texture, bsp, options) {
-        Ok((payload, vtf_flags)) => Some(TextureData {
-            name: base_texture.to_string(),
-            payload,
-            vtf_flags,
-        }),
+    let texture_data = match load_texture_payload_bsp_ex(base_texture, bsp, options, animated_fps) {
+        Ok((payload, vtf_flags, anim_info)) => {
+            animated_texture = anim_info;
+            let tex_name = match anim_info {
+                Some((frames, _)) => format!("{}#anim{}", base_texture, frames),
+                None => base_texture.to_string(),
+            };
+            Some(TextureData {
+                name: tex_name,
+                payload,
+                vtf_flags,
+            })
+        }
         Err(e) => {
             // ① pakfile 内没有这张 VTF（stock 贴图未打包）时查回退表，键依次是
             //    `$basetexture` 路径、材质名——铁丝网/格栅的镂空信息就在包里那张低清图上。
@@ -1758,7 +1870,7 @@ pub(crate) fn load_material_bsp(
         }
     };
 
-    let transform = parse_base_texture_transform(&vdf).or_else(|| {
+    let transform = parse_texture_transform_key(&vdf, "$basetexturetransform").or_else(|| {
         material
             .base_texture_transform()
             .filter(|t| **t != vmt_parser::TextureTransform::default())
@@ -1770,6 +1882,7 @@ pub(crate) fn load_material_bsp(
             })
             .filter(|t| !t.is_identity())
     });
+    let transform2 = parse_texture_transform_key(&vdf, "$basetexturetransform2");
     let second_texture = load_second_texture(bsp, options, &vdf);
     let (blend_modulate, blend_modulate_is_base) = load_bsp_blend_modulate(bsp, options, &vdf, base_texture);
     let (seamless_scale, ssbump) = parse_wvt_surface_params(&vdf);
@@ -1838,6 +1951,8 @@ pub(crate) fn load_material_bsp(
         window_imposter: None,
         texture_scroll,
         transform,
+        transform2,
+        animated_texture,
         envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
         wireframe: false,
         unlit: is_unlit,
@@ -1860,6 +1975,16 @@ fn load_texture_payload_bsp(
     bsp: &Bsp,
     options: &ConvertOptions,
 ) -> Result<(TexturePayload, u32), Error> {
+    let (payload, flags, _) = load_texture_payload_bsp_ex(name, bsp, options, None)?;
+    Ok((payload, flags))
+}
+
+fn load_texture_payload_bsp_ex(
+    name: &str,
+    bsp: &Bsp,
+    options: &ConvertOptions,
+    animated_fps: Option<f32>,
+) -> Result<(TexturePayload, u32, Option<(u32, f32)>), Error> {
     let vtf_data = find_vtf_bytes(name, bsp)?;
     let vtf_flags = crate::texture_utils::read_vtf_flags(&vtf_data);
 
@@ -1867,12 +1992,32 @@ fn load_texture_payload_bsp(
         if !vtf_loadable(&vtf_data) {
             return Err(Error::Other("探针：VTF 解不出来".into()));
         }
-        return Ok((TexturePayload::Image(DynamicImage::new_rgba8(1, 1)), vtf_flags));
+        return Ok((TexturePayload::Image(DynamicImage::new_rgba8(1, 1)), vtf_flags, None));
+    }
+
+    if let Some(fps) = animated_fps {
+        if let Some((strip, used_frames)) =
+            crate::texture_utils::decode_vtf_filmstrip(&vtf_data, 32, 4096)
+        {
+            let final_img = if options.texture_scale != 1.0 {
+                let sw = ((strip.width() as f32 * options.texture_scale).round() as u32).max(1);
+                let single_h = ((strip.height() / used_frames) as f32 * options.texture_scale).round() as u32;
+                let sh = single_h.max(1) * used_frames;
+                strip.resize_exact(sw, sh, FilterType::CatmullRom)
+            } else {
+                strip
+            };
+            return Ok((
+                TexturePayload::Image(final_img),
+                vtf_flags,
+                Some((used_frames, fps)),
+            ));
+        }
     }
 
     if options.texture_scale == 1.0 {
         if let Some(dxt) = crate::texture_utils::dxt::extract_vtf_dxt(&vtf_data) {
-            return Ok((TexturePayload::Dxt(dxt), vtf_flags));
+            return Ok((TexturePayload::Dxt(dxt), vtf_flags, None));
         }
     }
 
@@ -1886,9 +2031,10 @@ fn load_texture_payload_bsp(
                 FilterType::CatmullRom,
             )),
             vtf_flags,
+            None,
         ))
     } else {
-        Ok((TexturePayload::Image(image), vtf_flags))
+        Ok((TexturePayload::Image(image), vtf_flags, None))
     }
 }
 

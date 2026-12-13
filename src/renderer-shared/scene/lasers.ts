@@ -60,6 +60,8 @@ export interface LaserBeam {
   readonly color: THREE.Color;
   /** `trace` 命中的材质名（诊断用；未命中为 undefined）。 */
   hitMaterial?: string;
+  /** `env_beam` 为点对点光束，不做墙面射线截断。 */
+  readonly noTrace?: boolean;
 }
 
 /** `sprites/laserbeam.spr` 在现代 Source 里其实是材质 `materials/sprites/laserbeam.vmt` → `sprites/laserbeam.vtf`（32×64 DXT1，VTF v7.1）。 */
@@ -114,17 +116,37 @@ export function collectLaserBeams(
   }
   const beams: LaserBeam[] = [];
   for (const block of blocks) {
-    if (block['classname'] !== 'env_laser') continue;
+    const cn = block['classname'];
+    if (cn !== 'env_laser' && cn !== 'env_beam') continue;
     const spawnflags = Number.parseInt(block['spawnflags'] ?? '0', 10);
-    // SF_BEAM_STARTON = 0x0001；否则 EnvLaser::Spawn 会 TurnOff（本图 12 个锚点就是这样关掉的）。
+    // SF_BEAM_STARTON = 0x0001；否则 Spawn 时处于关闭态。
     if ((spawnflags & 0x0001) === 0) continue;
-    const targetName = block['LaserTarget'];
-    if (!targetName) continue;
-    const end = targets.get(targetName);
-    if (!end) continue;
-    const src = parseVec3(block['origin'], [0, 0, 0]);
-    const start = new THREE.Vector3(src[1], src[2], src[0]);
-    const width = Math.max(0.001, Number.parseFloat(block['width'] ?? '1') || 1);
+    const isBeam = cn === 'env_beam';
+    let start: THREE.Vector3;
+    let end: THREE.Vector3 | undefined;
+    if (isBeam) {
+      const startName = block['LightningStart'];
+      const endName = block['LightningEnd'] ?? block['LaserTarget'];
+      if (!endName) continue;
+      end = targets.get(endName);
+      if (!end) continue;
+      const resolvedStart = startName ? targets.get(startName) : undefined;
+      if (resolvedStart) {
+        start = resolvedStart.clone();
+      } else {
+        const src = parseVec3(block['origin'], [0, 0, 0]);
+        start = new THREE.Vector3(src[1], src[2], src[0]);
+      }
+    } else {
+      const targetName = block['LaserTarget'];
+      if (!targetName) continue;
+      end = targets.get(targetName);
+      if (!end) continue;
+      const src = parseVec3(block['origin'], [0, 0, 0]);
+      start = new THREE.Vector3(src[1], src[2], src[0]);
+    }
+    const rawWidth = isBeam ? (block['BoltWidth'] ?? block['width'] ?? '2') : (block['width'] ?? '1');
+    const width = Math.max(0.001, Number.parseFloat(rawWidth) || (isBeam ? 2 : 1));
     const scrollRate = Number.parseFloat(block['TextureScroll'] ?? '0') || 0;
     const rgb = parseVec3(block['rendercolor'], [255, 255, 255]);
     const amount = Math.max(0, Math.min(255, Number.parseInt(block['renderamt'] ?? '255', 10) || 255));
@@ -142,6 +164,7 @@ export function collectLaserBeams(
       width,
       scrollRate,
       color,
+      noTrace: isBeam,
     });
   }
   return beams;
@@ -247,6 +270,11 @@ export class LaserBeams {
     const hitNormal = new THREE.Vector3();
     const normalMat = new THREE.Matrix3();
     for (const beam of this.beams) {
+      if (beam.noTrace) {
+        beam.clippedEnd.copy(beam.end);
+        beam.hitMaterial = undefined;
+        continue;
+      }
       dir.subVectors(beam.end, beam.start);
       const length = dir.length();
       if (length < 0.1) {

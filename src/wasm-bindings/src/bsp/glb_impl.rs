@@ -145,6 +145,7 @@ fn export_glb_impl(
         material_alpha_cutoff: materials.alpha_cutoffs,
         material_selfillum_tint: materials.selfillum_tints,
         texture_flags: materials.texture_flags,
+        material_animated_textures: materials.animated_textures,
         light_entities: if opts.include_lights {
             collect_light_entities(&bsp)
         } else {

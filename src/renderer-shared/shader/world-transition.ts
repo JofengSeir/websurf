@@ -4,11 +4,36 @@ import { getCollectedBumpTexture } from './bumpmap.js';
 import { registerInjection } from './injection-registry.js';
 
 const SECOND_TEXTURE_KEY = 'vbsp_basetexture2';
+const TRANSFORM2_KEY = 'vbsp_basetexturetransform2';
 const BLENDMOD_KEY = 'vbsp_blendmodulate';
 const SEAMLESS_KEY = 'vbsp_seamless_scale';
 const SSBUMP_KEY = 'vbsp_ssbump';
 const BUMP_KEY = 'vbsp_bumpmap';
 const BLEND_ATTR = '_vbsp_blend';
+
+export interface WvtUvTransform {
+	center: [number, number];
+	scale: [number, number];
+	rotate: number;
+	translate: [number, number];
+}
+
+function parseTransform2(raw: unknown): WvtUvTransform | null {
+	if (!raw || typeof raw !== 'object') return null;
+	const obj = raw as Record<string, unknown>;
+	const c = Array.isArray(obj.center) && obj.center.length === 2 ? obj.center : [0.5, 0.5];
+	const s = Array.isArray(obj.scale) && obj.scale.length === 2 ? obj.scale : [1, 1];
+	const r = typeof obj.rotate === 'number' && Number.isFinite(obj.rotate) ? obj.rotate : 0;
+	const t = Array.isArray(obj.translate) && obj.translate.length === 2 ? obj.translate : [0, 0];
+	const cx = Number(c[0]), cy = Number(c[1]);
+	const sx = Number(s[0]), sy = Number(s[1]);
+	const tx = Number(t[0]), ty = Number(t[1]);
+	if (![cx, cy, sx, sy, tx, ty].every(Number.isFinite)) return null;
+	if (Math.abs(sx - 1) < 1e-6 && Math.abs(sy - 1) < 1e-6 && Math.abs(r) < 1e-6 && Math.abs(tx) < 1e-6 && Math.abs(ty) < 1e-6) {
+		return null;
+	}
+	return { center: [cx, cy], scale: [sx, sy], rotate: r, translate: [tx, ty] };
+}
 
 const wvtSecondByFirstTexture = new Map<string, THREE.Texture>();
 const wvtSecondByIndex = new Map<number, THREE.Texture>();
@@ -92,6 +117,7 @@ export interface WorldTransitionOptions {
 	blendModulate?: THREE.Texture | 'base' | null;
 	seamlessScale?: number;
 	ssbumpTex?: THREE.Texture | null;
+	transform2?: WvtUvTransform | null;
 }
 
 export function applyWorldTransitionToMaterial(
@@ -108,6 +134,7 @@ export function applyWorldTransitionToMaterial(
 			? opts.seamlessScale
 			: 0;
 	const ssbumpTex = opts.ssbumpTex ?? null;
+	const tf2 = seamlessScale > 0 ? null : (opts.transform2 ?? null);
 
 	const baseMap = (material as THREE.MeshBasicMaterial).map;
 	const blendModMode = blendMod === 'base' ? 'B' : blendMod ? 'T' : '0';
@@ -115,7 +142,7 @@ export function applyWorldTransitionToMaterial(
 		blendMod === 'base'
 			? baseMap?.colorSpace === THREE.SRGBColorSpace
 			: Boolean(blendMod && blendMod.colorSpace === THREE.SRGBColorSpace);
-	const variant = `bm${blendModMode}${blendModSrgb ? 's' : 'l'}|sm${seamlessScale > 0 ? 1 : 0}|ss${ssbumpTex ? 1 : 0}`;
+	const variant = `bm${blendModMode}${blendModSrgb ? 's' : 'l'}|sm${seamlessScale > 0 ? 1 : 0}|ss${ssbumpTex ? 1 : 0}|tf2${tf2 ? 1 : 0}`;
 	registerInjection(material, 'world-transition', variant);
 
 	const previous = material.onBeforeCompile;
@@ -130,6 +157,22 @@ export function applyWorldTransitionToMaterial(
 		}
 		if (ssbumpTex) {
 			shader.uniforms.vbspSsBumpTex = { value: ssbumpTex };
+		}
+		if (tf2) {
+			const rad = (tf2.rotate * Math.PI) / 180;
+			const cosR = Math.cos(rad);
+			const sinR = Math.sin(rad);
+			const [cx, cy] = tf2.center;
+			const [sx, sy] = tf2.scale;
+			const [tx, ty] = tf2.translate;
+			const m00 = cosR * sx;
+			const m01 = -sinR * sy;
+			const m10 = sinR * sx;
+			const m11 = cosR * sy;
+			const ox = -m00 * cx - m01 * cy + cx + tx;
+			const oy = -m10 * cx - m11 * cy + cy + ty;
+			shader.uniforms.vbspTf2Mat = { value: new THREE.Vector4(m00, m01, m10, m11) };
+			shader.uniforms.vbspTf2Off = { value: new THREE.Vector2(ox, oy) };
 		}
 
 		const blendDecl = [
@@ -172,6 +215,7 @@ export function applyWorldTransitionToMaterial(
 					]
 				: []),
 			...(ssbumpTex ? ['uniform sampler2D vbspSsBumpTex;'] : []),
+			...(tf2 ? ['uniform vec4 vbspTf2Mat;', 'uniform vec2 vbspTf2Off;'] : []),
 		].join('\n');
 
 		const fragLines: string[] = [];
@@ -191,7 +235,12 @@ export function applyWorldTransitionToMaterial(
 			fragLines.push(
 				'#include <map_fragment>',
 				'vec4 vbspBaseSample = diffuseColor;',
-				'vec3 vbspSecondColor = texture2D(vbspSecondTex, ' + uv + ').rgb;',
+				...(tf2
+					? [
+							'vec2 vbspUv2 = vec2(dot(vbspTf2Mat.xy, ' + uv + '), dot(vbspTf2Mat.zw, ' + uv + ')) + vbspTf2Off;',
+							'vec3 vbspSecondColor = texture2D(vbspSecondTex, vbspUv2).rgb;',
+						]
+					: ['vec3 vbspSecondColor = texture2D(vbspSecondTex, ' + uv + ').rgb;']),
 			);
 		}
 
@@ -292,10 +341,12 @@ export function applyWorldTransitionShaders(root: THREE.Object3D): number {
 			ud[SSBUMP_KEY] === true && typeof bumpIdx === 'number'
 				? (getCollectedBumpTexture(bumpIdx) ?? null)
 				: null;
+		const transform2 = parseTransform2(ud[TRANSFORM2_KEY]);
 		applyWorldTransitionToMaterial(material, second, {
 			blendModulate,
 			seamlessScale,
 			ssbumpTex,
+			transform2,
 		});
 		applied++;
 	}

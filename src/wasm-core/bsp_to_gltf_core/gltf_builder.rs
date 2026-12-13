@@ -424,6 +424,8 @@ pub fn push_material(
             // 不透明滚动面（roller / 传送带）与不透明玻璃/冰面都只靠这两项表达，必须进 extras。
             // （`$envmap` 仍受下面 `wants_envmap` 类型门控，不因放宽外层条件复活岩雪反射。）
             || material.texture_scroll.is_some()
+            || material.animated_texture.is_some()
+            || (second_index.is_some() && material.transform2.is_some())
             || material.window_imposter.is_some()
             || material.unlit
             || material.selfillum
@@ -504,6 +506,25 @@ pub fn push_material(
             // 渲染端每帧把 `u*dt` / `v*dt` 累加到贴图 offset（`texture-scroll.ts`）。
             if let Some([u, v]) = material.texture_scroll {
                 ex.insert("vbsp_texture_scroll".into(), serde_json::json!([u, v]));
+            }
+            if let Some((frames, fps)) = material.animated_texture {
+                ex.insert(
+                    "vbsp_animated_texture".into(),
+                    serde_json::json!({ "frames": frames, "fps": fps }),
+                );
+            }
+            if second_index.is_some() {
+                if let Some(tf2) = material.transform2 {
+                    ex.insert(
+                        "vbsp_basetexturetransform2".into(),
+                        serde_json::json!({
+                            "center": tf2.center,
+                            "scale": tf2.scale,
+                            "rotate": tf2.rotate,
+                            "translate": tf2.translate,
+                        }),
+                    );
+                }
             }
             if let Some(cutoff) = material.alpha_test {
                 ex.insert("vbsp_alpha_test".into(), serde_json::json!(cutoff));

@@ -611,6 +611,7 @@ impl BspProcessor {
                 material_alpha_cutoff: std::collections::HashMap::new(),
                 material_selfillum_tint: std::collections::HashMap::new(),
                 texture_flags: std::collections::HashMap::new(),
+                material_animated_textures: std::collections::HashMap::new(),
                 light_entities: Vec::new(),
             };
 

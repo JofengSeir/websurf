@@ -83,6 +83,8 @@ pub struct PakMaterials {
     pub selfillum_tints: HashMap<String, [f32; 3]>,
     /// `纹理键 → VTF flags`（保留 CLAMPS/CLAMPT/POINTSAMPLE 供 glTF sampler 生成）。
     pub texture_flags: HashMap<String, u32>,
+    /// `材质名 → (frames, fps)`（`AnimatedTexture` 多帧 VTF filmstrip 元数据）。
+    pub animated_textures: HashMap<String, (u32, f32)>,
 }
 
 /// `collect_pakfile_models` 末尾那条 `vhv` 统计日志的口径（三端历史差异，逐端保留）。
@@ -471,6 +473,9 @@ pub fn resolve_pakfile_materials(
                         if info.selfillum_tint.is_none() {
                             info.selfillum_tint = base_info.selfillum_tint;
                         }
+                        if info.animated_fps.is_none() {
+                            info.animated_fps = base_info.animated_fps;
+                        }
                     }
                 }
             }
@@ -586,6 +591,29 @@ pub fn resolve_pakfile_materials(
             if let Some(vtf_entry) = index.find(&base, "vtf") {
                 if let Ok(Some(vtf_bytes)) = bsp.pack.get(vtf_entry) {
                     let flags = crate::texture_utils::read_vtf_flags(&vtf_bytes);
+                    if let Some(fps) = info.animated_fps {
+                        if let Some((strip, used_frames)) =
+                            crate::texture_utils::decode_vtf_filmstrip(&vtf_bytes, 32, 4096)
+                        {
+                            let mut png: Vec<u8> = Vec::new();
+                            if strip
+                                .write_to(
+                                    &mut std::io::Cursor::new(&mut png),
+                                    ::image::ImageFormat::Png,
+                                )
+                                .is_ok()
+                            {
+                                let code = crate::mosaic::encode::img_to_code_dyn(&strip, &tex.name);
+                                if flags != 0 {
+                                    out.texture_flags.insert(tex.name.clone(), flags);
+                                }
+                                out.animated_textures.insert(tex.name.clone(), (used_frames, fps));
+                                out.textures.insert(tex.name.clone(), png);
+                                out.mosaic.insert(tex.name.clone(), code);
+                                continue;
+                            }
+                        }
+                    }
                     if let Some((png, code)) = decode_vtf_assets(&vtf_bytes, &tex.name) {
                         if flags != 0 {
                             out.texture_flags.insert(tex.name.clone(), flags);

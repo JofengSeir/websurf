@@ -167,6 +167,8 @@ pub struct InMemoryResources {
     pub material_selfillum_tint: std::collections::HashMap<String, [f32; 3]>,
     /// `纹理键 → VTF flags`（保留 CLAMPS/CLAMPT/POINTSAMPLE 供 glTF sampler 生成）。
     pub texture_flags: std::collections::HashMap<String, u32>,
+    /// `材质名 → (frames, fps)`（`AnimatedTexture` 多帧 VTF filmstrip 元数据）。
+    pub material_animated_textures: std::collections::HashMap<String, (u32, f32)>,
 }
 
 /// 模型整合器：一次导出期间持有内存资源与两张去重缓存。
@@ -934,6 +936,12 @@ impl ModelIntegrator {
             }
             if let Some(st) = self.in_memory.material_selfillum_tint.get(&material_name) {
                 ex.insert("vbsp_selfillum_tint".into(), serde_json::json!(st));
+            }
+            if let Some(&(frames, fps)) = self.in_memory.material_animated_textures.get(&material_name) {
+                ex.insert(
+                    "vbsp_animated_texture".into(),
+                    serde_json::json!({ "frames": frames, "fps": fps }),
+                );
             }
             let extras: json::Extras = if ex.is_empty() {
                 Default::default()
