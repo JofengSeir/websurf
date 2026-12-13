@@ -244,7 +244,7 @@ const GLASS_NAME_RE = /glass|ice|crystal|window|ramp|panel|plex/i;
 function applyTranslucentGlassToMaterial(material: THREE.Material): void {
 	if (patched.has(material)) return;
 	patched.add(material);
-	registerInjection(material, 'glass-fresnel', '1');
+	registerInjection(material, 'bumpmap', 'glass-fresnel');
 
 	const previous = material.onBeforeCompile;
 	material.onBeforeCompile = (shader, renderer) => {
