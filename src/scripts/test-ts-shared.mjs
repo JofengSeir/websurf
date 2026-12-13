@@ -143,7 +143,7 @@ const { SpriteGlows } = await loadTsBundle('src/renderer-shared/scene/entity-ext
 const { Beams } = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'entity-beams');
 const { prepareClusterIndex, applyClusterIndex } = await loadTsBundle('src/renderer-shared/scene/cluster-filter.ts', 'cluster-filter');
 const { PlaneInspector } = await loadTsBundle('src/debug-tools/plane-inspector.ts', 'plane-inspector');
-const { applyWaterShaders, renderWaterFramePasses, renderWaterV2Overlay, resetWaterShaders, WATER_LAYER } = await loadTsBundle('src/renderer-shared/shader/water.ts', 'water');
+const { applyWaterShaders, renderWaterFramePasses, resetWaterShaders } = await loadTsBundle('src/renderer-shared/shader/water.ts', 'water');
 const {
   parseVdxtBuffer,
   createDxtTexture,
@@ -1709,10 +1709,9 @@ test('EntityGameplay update 复用传入 state 且预索引同步 trigger_telepo
   gp.dispose();
 });
 
-test('water-v2: 加载期烘焙水深、迁入 WATER_LAYER，运行期每帧 0 额外整场景 Pass', () => {
+test('water: 解耦版每帧直出半分辨率折射+单层 512² 镜像（无延后/无丢弃，静止零重渲）', () => {
   resetWaterShaders();
   const scene = new THREE.Scene();
-  const meshes = [];
   for (const y of [0, 50]) {
     const mat = new THREE.MeshBasicMaterial({ name: `water_${y}` });
     mat.userData.vbsp_water = { fog: [0.1, 0.2, 0.3], aboveWater: true };
@@ -1720,46 +1719,48 @@ test('water-v2: 加载期烘焙水深、迁入 WATER_LAYER，运行期每帧 0 �
     mesh.position.set(0, y, -200);
     mesh.updateMatrixWorld(true);
     scene.add(mesh);
-    meshes.push(mesh);
   }
   const injected = applyWaterShaders(scene);
   assert.equal(injected, 2);
-  for (const m of meshes) {
-    assert.ok(m.geometry.getAttribute('aWaterDepth'), '加载期必须烘焙每顶点 aWaterDepth');
-    assert.equal(m.layers.test({ mask: 1 << WATER_LAYER }), true, '主世界水面必须迁入独立 WATER_LAYER');
-  }
 
   const camera = new THREE.PerspectiveCamera(75, 16 / 9, 1, 5000);
   camera.position.set(0, 120, 100);
   camera.lookAt(0, 25, -200);
   camera.updateMatrixWorld(true);
 
-  let prePassRenders = 0;
-  let overlayRenders = 0;
-  let fbCopies = 0;
+  let renders = 0;
   const mockRenderer = {
-    autoClear: true,
+    capabilities: { isWebGL2: true },
+    extensions: { has: () => true },
     getDrawingBufferSize: (v) => v.set(640, 360),
-    copyFramebufferToTexture: () => { fbCopies++; },
-    render: (_s, cam) => {
-      if (cam.layers.mask === (1 << WATER_LAYER)) overlayRenders++;
-      else prePassRenders++;
-    },
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    getClearColor: (c) => c,
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
+    render: () => { renders++; },
+    xr: { enabled: false },
+    shadowMap: { autoUpdate: false },
   };
 
-  for (let f = 0; f < 4; f++) {
-    renderWaterFramePasses(mockRenderer, scene, camera);
-    renderWaterV2Overlay(mockRenderer, scene, camera);
-  }
-  assert.equal(prePassRenders, 0, 'Water V2 不得再执行任何整场景预渲染 RT Pass');
-  assert.equal(overlayRenders, 4, '每帧视野内有水面时应实时叠画 WATER_LAYER（0 延后、0 丢弃）');
-  assert.equal(fbCopies, 4, '每帧应通过显存内 copyFramebufferToTexture 获取实时水底颜色');
-  const sampleMat = meshes[0].material;
-  assert.equal(sampleMat.uniforms.uScreenSize.value.x, 640, '共享 uniform 必须同步到材质（防止 ShaderMaterial 构造深拷贝断链）');
-  assert.equal(sampleMat.uniforms.uCamPos.value.y, 120, 'uCamPos 必须实时同步到材质');
-  const fakeCube = new THREE.CubeTexture([]);
-  renderWaterV2Overlay(mockRenderer, scene, camera, fakeCube);
-  assert.equal(sampleMat.uniforms.uHasEnvMap.value, 1, '3D 天空盒路径显式传入 envCube 时必须启用天空盒反射');
+  // 第 1 帧：折射 RT + 第 1 层镜像 RT（2 次 render）
+  renderWaterFramePasses(mockRenderer, scene, camera);
+  assert.equal(renders, 2, '首帧应直接完成折射 RT 与第 1 层镜像 RT');
+  // 第 2 帧静止：补齐第 2 层镜像 RT（1 次 render）
+  renders = 0;
+  renderWaterFramePasses(mockRenderer, scene, camera);
+  assert.equal(renders, 1, '第 2 帧应补齐剩余可见镜像层');
+  // 第 3 帧继续静止：全部 RT 就绪且相机未动 → 0 次 render
+  renders = 0;
+  renderWaterFramePasses(mockRenderer, scene, camera);
+  assert.equal(renders, 0, '静止且全部可见层 RT 就绪后应跳过重复渲染');
+  // 相机移动：立即刷新折射 + 1 层镜像，无 cadence 延后
+  camera.position.x += 10;
+  camera.updateMatrixWorld(true);
+  renders = 0;
+  renderWaterFramePasses(mockRenderer, scene, camera);
+  assert.equal(renders, 2, '相机移动时应立即刷新折射与 1 层镜像（0 延后）');
   resetWaterShaders();
 });
 
@@ -3017,12 +3018,15 @@ test('predictive-budget: 减速/静止立即清空水面滞回，不留 300ms �
   }
 });
 
-test('water: Water V2 单通道架构契约（0 整场景 RT 延后/丢弃调度）', () => {
+test('water: 解耦架构契约（复用 refract-underwater + planar-reflect，彻底移除延后/丢弃调度）', () => {
   const src = readFileSync(path.join(root, 'src/renderer-shared/shader/water.ts'), 'utf8');
-  assert.match(src, /applyWaterV2/);
-  assert.match(src, /renderWaterV2Overlay/);
-  assert.match(src, /WATER_LAYER/);
-  assert.doesNotMatch(src, /renderMirrorPlane|renderRefraction|waterBudgetSaysSkip/, '不得再回退到旧版多 Pass 延后/丢弃调度');
+  assert.match(src, /renderRefraction/);
+  assert.match(src, /renderMirrorPlane/);
+  assert.doesNotMatch(
+    src,
+    /refrCadence|mirrorCadence|waterBudgetSaysSkip|predThrottledActive/,
+    '不得再引入旧版延后/降频/丢弃调度器',
+  );
 });
 
 test('render-context: 预测预算 6 个新字段默认 false/0，镜像仍只带原有 3 项', () => {
@@ -6707,7 +6711,7 @@ test('prop: ConfigSync 构造即深拷贝基线 + Object.is 增量（W1-2）', (
   assert.deepEqual(sync.snapshot(), reference, 'snapshot 必须等于最近一次成功下发的深拷贝');
 });
 
-test('prop: water resetWaterShaders 清空登记后不残留绘制，重新加载后恢复叠画', () => {
+test('prop: water resetWaterShaders 清空登记后不再触发 RT 渲染', () => {
   resetWaterShaders();
   const scene = new THREE.Scene();
   const mat = new THREE.MeshBasicMaterial({ name: 'water_reset_prop' });
@@ -6725,21 +6729,29 @@ test('prop: water resetWaterShaders 清空登记后不残留绘制，重新加�
 
   let renders = 0;
   const mockRenderer = {
-    autoClear: true,
+    capabilities: { isWebGL2: true },
+    extensions: { has: () => true },
     getDrawingBufferSize: (v) => v.set(640, 360),
-    copyFramebufferToTexture: () => {},
+    getRenderTarget: () => null,
+    setRenderTarget: () => {},
+    getClearColor: (c) => c,
+    getClearAlpha: () => 1,
+    setClearColor: () => {},
+    clear: () => {},
     render: () => { renders += 1; },
+    xr: { enabled: false },
+    shadowMap: { autoUpdate: false },
   };
 
   try {
     renders = 0;
-    renderWaterV2Overlay(mockRenderer, scene, camera);
-    assert.equal(renders, 1, '视野内有水面时应叠画 WATER_LAYER');
+    renderWaterFramePasses(mockRenderer, scene, camera);
+    assert.equal(renders, 2, '视野内有水面时应渲染折射与镜像 RT');
 
     resetWaterShaders();
     renders = 0;
-    renderWaterV2Overlay(mockRenderer, scene, camera);
-    assert.equal(renders, 0, 'resetWaterShaders 清空登记后不应再叠画');
+    renderWaterFramePasses(mockRenderer, scene, camera);
+    assert.equal(renders, 0, 'resetWaterShaders 清空登记后不应再渲染 RT');
   } finally {
     resetWaterShaders();
   }

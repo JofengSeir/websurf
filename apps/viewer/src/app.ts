@@ -1192,7 +1192,7 @@ function setupDisplayPanel(): void {
 
   const primaryOptItems: Array<{ key: keyof OptimizeFlags; label: string; hint: string }> = [
     { key: 'predictiveBudget', label: 'PVS 前瞻与高速急转自动保帧', hint: '静置满画质，进重载区或高速旋转前主动让路' },
-    { key: 'skipWaterRt', label: '简化水体（关闭实时折射/SSR）', hint: '关闭屏幕空间折射与倒影，仅保留静态环境反射' },
+    { key: 'skipWaterRt', label: '简化水体（关闭实时折射/镜像）', hint: '关闭水下折射与 512² 平面镜像 RT' },
     { key: 'skipBloom', label: '关闭泛光后处理', hint: '去掉光效软晕，省深度预渲与模糊 pass' },
     { key: 'skip3dSkybox', label: '关闭 3D 天空盒', hint: '仅保留 2D 天空背景，省远景微缩场景绘制' },
     { key: 'skipDecorEffects', label: '关闭装饰粒子与光束', hint: '隐藏并暂停粒子/激光/聚光束/资产标牌' },

@@ -519,7 +519,7 @@ export class PanelController {
       this.savePanelPrefs();
     });
 
-    // 优化处理（「优化处理」分栏）：Water V2 已移除旧版 waterRtReuse / mirrorLowRes。
+    // 优化处理（「优化处理」分栏）：水体已改为零延后/零丢弃直出，移除旧版 waterRtReuse / mirrorLowRes。
     this.bindCheckbox('bloomDirect', (v) => this.setOptimizeFlag('bloomDirect', v));
     this.bindCheckbox('skipWaterRt', (v) => this.setOptimizeFlag('skipWaterRt', v));
     this.bindCheckbox('skipBloom', (v) => this.setOptimizeFlag('skipBloom', v));

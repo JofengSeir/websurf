@@ -13,7 +13,7 @@ import { assembleScene } from './assemble-scene.js';
 import { detectDxtCapabilities, type VbspDxtStats } from './dxt-texture.js';
 import { mergeRigidPivotByMaterial, mergeStatsOf, type MergeStats } from './scene-optimizer.js';
 import { disposeObject } from './dispose.js';
-import { resetWaterShaders, renderWaterFramePasses, WATER_LAYER } from '../shader/water.js';
+import { resetWaterShaders, renderWaterFramePasses } from '../shader/water.js';
 import {
   clearSceneEnvironment,
   setSceneBackgroundColor,
@@ -394,8 +394,6 @@ export class RenderSession {
     this.camera.position.set(0, 0, 0);
     // 天空层只由第二相机渲染：主相机显式关掉 SKY_LAYER（三端同一个口径）
     this.camera.layers.disable(SKY_LAYER);
-    // Water V2 独立水面层：主通道只画不透明世界，水面由 renderWaterV2Overlay 紧接叠画。
-    this.camera.layers.disable(WATER_LAYER);
 
     const gSpikes = globalThis as { __vbspSpikes?: () => unknown[]; __vbspSpikesReset?: () => void };
     gSpikes.__vbspSpikes = () => {
@@ -1145,8 +1143,7 @@ export class RenderSession {
     const camCluster = this.lastVisibility?.clusterAtCamera ?? -1;
     const camClusterValid = this.lastVisibility?.pvsClusterValid === true;
     const camInSolid = this.lastVisibility?.cameraInSolid === true;
-    // Water V2 已为单通道 0 额外整场景 Pass，竞速极速直通不再要求关闭水体。
-    const competitiveFast = !this.inPrewarm && optimizeFlag('skipBloom') && optimizeFlag('skip3dSkybox') && optimizeFlag('skipDecorEffects');
+    const competitiveFast = !this.inPrewarm && optimizeFlag('skipWaterRt') && optimizeFlag('skipBloom') && optimizeFlag('skip3dSkybox') && optimizeFlag('skipDecorEffects');
     if (competitiveFast) {
       // 极速单 Pass 路径：跳过切簇时的同步 CPU 索引重建与 GPU bufferSubData 上传，保留块级 PVS 剔除。
       if (this.pvsIndexActive) {
@@ -1453,7 +1450,7 @@ export class RenderSession {
     }
     const tVisEnd = performance.now();
     if (this.pvsOverlay.enabled) this.pvsOverlay.update(this.root, this.pvs, this.camera.position);
-    const competitiveFast = !this.inPrewarm && skipDecor && optimizeFlag('skipBloom') && optimizeFlag('skip3dSkybox');
+    const competitiveFast = !this.inPrewarm && skipDecor && optimizeFlag('skipWaterRt') && optimizeFlag('skipBloom') && optimizeFlag('skip3dSkybox');
     if (opts.updateNearPlane !== false && !competitiveFast && this.root) {
       shrinkNearPlane(
         this.nearPlane,

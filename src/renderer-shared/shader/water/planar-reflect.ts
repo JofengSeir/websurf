@@ -8,7 +8,7 @@ const g = globalThis as {
 };
 
 // 平面反射（three `examples/jsm/objects/Water.js` 的手法：镜像相机 + RT + 法线扭曲） Water.js 是"一个 mesh 一个 RT + 在 `onBeforeRender` 里渲染一遍场景"。
-export const MIRROR_SIZE = 1024;
+export const MIRROR_SIZE = 512;
 /** 每个水面高度一张镜像 RT。 */
 export interface MirrorPlane {
   height: number;

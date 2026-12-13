@@ -1,13 +1,13 @@
 /** 「优化处理」运行时开关（要求：面板新增「优化处理」tab，默认全部关闭）。 */
 
 export interface OptimizeFlags {
-  /** @deprecated Water V2 已取消整场景 RT 延后调度，保留字段仅兼容历史存档。 */
+  /** @deprecated 已移除旧版延后/复用调度，保留字段仅兼容历史存档。 */
   waterRtReuse: boolean;
   /** 帧预算不足时跳过光晕层（直出）。 */
   bloomDirect: boolean;
-  /** @deprecated Water V2 已取消离屏镜面 RT，保留字段仅兼容历史存档。 */
+  /** @deprecated 镜面 RT 已默认收口为单层 512²，保留字段仅兼容历史存档。 */
   mirrorLowRes: boolean;
-  /** 简化水体：关闭屏幕空间实时折射与 SSR 倒影（仅保留静态环境反射）。 */
+  /** 简化水体：关闭实时折射与平面镜像 RT（仅保留静态水体着色）。 */
   skipWaterRt: boolean;
   /** 主动关闭泛光后处理（跳过深度预渲与模糊叠加）。 */
   skipBloom: boolean;
