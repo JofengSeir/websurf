@@ -35,6 +35,7 @@ export {
   setLightGamma,
   getLightGamma,
   setExposure,
+  setMapExposureScale,
   setAmbientScale,
   setFogMaxDensity,
   setReflectionEnvMap,

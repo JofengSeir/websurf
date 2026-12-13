@@ -47,7 +47,9 @@ export const LIGHTING_PRESENTATION_DEFAULTS = {
 } as const;
 const LIGHTMAP_EXPOSURE_DEFAULT = LIGHTING_PRESENTATION_DEFAULTS.exposure;
 
-const exposureUniform = { value: readExposureOverride() ?? LIGHTMAP_EXPOSURE_DEFAULT };
+let userExposure = readExposureOverride() ?? LIGHTMAP_EXPOSURE_DEFAULT;
+let mapExposureScale = 1.0;
+const exposureUniform = { value: userExposure };
 
 /** 光照项 gamma（shadow-lift）。 */
 const lightGammaUniform = { value: readGammaOverride() ?? LIGHTING_PRESENTATION_DEFAULTS.lightGamma };
@@ -149,7 +151,16 @@ export function setExposure(value: number): void {
 	// 否则面板构造时的 `sendAllPrefs → onSyncExposure(config.lighting.exposure)`
 	// 会把注入值立刻冲回 `LIGHTMAP_EXPOSURE_DEFAULT`，使 A/B 各档落在同一帧。
 	if (readExposureOverride() !== null) return;
-	exposureUniform.value = value;
+	userExposure = value;
+	exposureUniform.value = userExposure * mapExposureScale;
+}
+
+/** 地图级 `env_tonemap_controller` 曝光倍率（换图重置为 1.0；与用户曝光滑块相乘）。 */
+export function setMapExposureScale(scale: number): void {
+	if (!Number.isFinite(scale) || scale <= 0) return;
+	if (readExposureOverride() !== null) return;
+	mapExposureScale = Math.min(2.0, Math.max(0.25, scale));
+	exposureUniform.value = userExposure * mapExposureScale;
 }
 
 /** 出帧 A/B 覆盖值（`window.__vbspAmbientScale`）。 */

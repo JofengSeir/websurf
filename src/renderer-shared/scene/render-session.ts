@@ -1,6 +1,7 @@
 /** 三端唯一的渲染会话：GLB 字节 → 可渲染场景 → 每帧绘制。 */
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { resetWindowImposterTextures } from '../shader/window-imposter.js';
 import {
   createRenderer,
   getRendererContextAttrs,
@@ -54,6 +55,7 @@ import {
 	setSpotLights,
 	setDLights,
 	type LightingMode,
+  setMapExposureScale,
 } from '../shader/lightmap-shader.js';
 import { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 import { collectTextureScrolls, updateTextureScrolls, type TextureScrollEntry } from '../shader/texture-scroll.js';
@@ -206,6 +208,69 @@ const NOOP_MARK = (): void => {};
 const EMPTY_TIMES: Record<string, number> = {};
 
 /** 三端唯一的渲染会话。 */
+/** 从 `entityIoJson` 解析 `env_tonemap_controller` 的 `SetAutoExposureMin/Max` 并折算地图曝光倍率。 */
+function tonemapExposureScaleFromEntityIo(entityIoJson: string | null | undefined): {
+  scale: number;
+  min: number | null;
+  max: number | null;
+} {
+  if (!entityIoJson) return { scale: 1.0, min: null, max: null };
+  let entText = entityIoJson;
+  try {
+    const parsed = JSON.parse(entityIoJson) as { entities_text?: unknown };
+    if (typeof parsed?.entities_text === 'string') entText = parsed.entities_text;
+  } catch {
+    // 已经是纯实体文本
+  }
+  const blocks = entText.match(/\{[^{}]*\}/g);
+  if (!blocks) return { scale: 1.0, min: null, max: null };
+
+  const tonemapTargets = new Set<string>();
+  const autoMinVals: number[] = [];
+  const autoMaxVals: number[] = [];
+  const rawOutputs: Array<{ target: string; input: string; param: string }> = [];
+
+  for (const b of blocks) {
+    const clsMatch = /"classname"\s+"([^"]+)"/i.exec(b);
+    if (!clsMatch) continue;
+    const cls = clsMatch[1].toLowerCase();
+    if (cls === 'env_tonemap_controller') {
+      const nameMatch = /"targetname"\s+"([^"]+)"/i.exec(b);
+      if (nameMatch) tonemapTargets.add(nameMatch[1].toLowerCase());
+    } else if (cls === 'logic_auto') {
+      const re = /"OnMapSpawn"\s+"([^"]+)"/gi;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(b)) !== null) {
+        const sep = m[1].includes('\u001b') ? '\u001b' : ',';
+        const parts = m[1].split(sep);
+        if (parts.length >= 3) {
+          rawOutputs.push({
+            target: parts[0].trim().toLowerCase(),
+            input: parts[1].trim().toLowerCase(),
+            param: parts[2].trim(),
+          });
+        }
+      }
+    }
+  }
+
+  if (tonemapTargets.size === 0) return { scale: 1.0, min: null, max: null };
+  for (const out of rawOutputs) {
+    if (!tonemapTargets.has(out.target)) continue;
+    const v = Number.parseFloat(out.param);
+    if (!Number.isFinite(v) || v <= 0) continue;
+    if (out.input === 'setautoexposuremin') autoMinVals.push(v);
+    else if (out.input === 'setautoexposuremax') autoMaxVals.push(v);
+  }
+
+  const maxVal = autoMaxVals.length > 0 ? autoMaxVals[0] : null;
+  const minVal = autoMinVals.length > 0 ? autoMinVals[0] : null;
+  if (maxVal === null || maxVal >= 1.0) return { scale: 1.0, min: minVal, max: maxVal };
+  const rawScale = minVal !== null && minVal > 0 ? Math.sqrt(minVal * maxVal) : maxVal;
+  const scale = Math.min(1.0, Math.max(0.35, rawScale));
+  return { scale, min: minVal, max: maxVal };
+}
+
 export class RenderSession {
   readonly app: RenderSessionApp;
   readonly renderer: THREE.WebGLRenderer;
@@ -496,6 +561,13 @@ export class RenderSession {
     // 关闭时 pending 为 null：mark / exclude / collect / 矩阵冻结豁免全都不执行，行为与旧版一致。
     // 只在 loadScene 入口解析一次 entityIoJson，同时喂给动态实体筛查与 setupSceneExtras。
     const entityBlocks = input.entityIoJson ? parseEntityIoBlocks(input.entityIoJson) : null;
+    const tonemap = tonemapExposureScaleFromEntityIo(input.entityIoJson);
+    setMapExposureScale(tonemap.scale);
+    if (tonemap.scale !== 1.0) {
+      console.info(
+        `[${this.app}][tonemap] env_tonemap_controller AutoExposure [${tonemap.min ?? '-'}, ${tonemap.max ?? '-'}] → 地图曝光倍率 ${tonemap.scale.toFixed(2)}x`,
+      );
+    }
     const dynamicGroupsOn = (globalThis as Record<string, unknown>).__vbspDynamicEntityGroups !== false;
     this.pendingDynamicEntityIndices = dynamicGroupsOn && entityBlocks
       ? parseDynamicEntityIndices(entityBlocks)
@@ -864,6 +936,8 @@ export class RenderSession {
   /** 换图/卸载：释放根、天空组、环境与渲染列表；renderer/scene/camera 本身复用。 */
   disposeScene(): void {
     this.clearGpuFences();
+    setMapExposureScale(1.0);
+    resetWindowImposterTextures();
     // 滚动贴图是旧根的贴图对象，disposeScene 后不能再推进（会写已释放的贴图）。
     this.textureScrolls = [];
     // pivot 是旧根的子树（mesh 已被 disposeObject 释放），清空引用即可。
