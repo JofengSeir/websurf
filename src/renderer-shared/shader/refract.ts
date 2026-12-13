@@ -171,7 +171,7 @@ void main() {
 		vec2 screenUv = gl_FragCoord.xy / max(uRefrScreen, vec2(1.0));
 		float disp = isFlowing
 			? clamp(uAmount, 0.02, 0.25) * 0.45
-			: clamp(uAmount, 0.02, 1.0) * 0.055;
+			: clamp(uAmount, 0.02, 1.0) * 0.095;
 		vec2 refrUv = clamp(screenUv + slope * disp, vec2(0.002), vec2(0.998));
 		vec3 refrRaw = texture2D(uRefrTex, refrUv).rgb;
 		if (uBlur > 0.5) {
@@ -199,17 +199,28 @@ void main() {
 			}
 			outAlpha = clamp(0.78 + crest * 0.14 + fres * 0.10, 0.68, 0.96);
 		} else {
-			float bgLum = clamp(dot(refrLin, vec3(0.299, 0.587, 0.114)), 0.05, 0.55);
-			float envScale = 0.12 + bgLum * 0.55;
-			float ridge = smoothstep(0.08, 0.30, crest);
-			float fineGlint = pow(clamp(abs(slope.x) * 2.2 + abs(slope.y) * 1.4, 0.0, 1.0), 2.2);
-			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
-			vec3 lightH = normalize(V + vec3(0.20, 0.85, 0.35));
-			float spec = pow(max(dot(Nw, lightH), 0.0), 28.0) * 0.30;
-			vec3 iceSheen = vec3(0.50, 0.72, 0.85) * envScale;
-			outColor = refrLin * vec3(0.80, 0.92, 1.0);
-			outColor += iceSheen * (fres * 0.55 + edgeRim * 0.35 + ridge * 0.40 + fineGlint * 0.50);
-			outColor += vec3(0.75, 0.90, 0.98) * spec * envScale;
+			// 静态冰晶/折射玻璃：直接保留 VMT $refracttint (uTint) 与 $envmaptint (uEnvTint)，
+			// 用清透核心 + 菲涅尔真实环境反射 + 双层锐利晶面高光替代旧版偏灰雾面遮罩。
+			float iceFres = 0.02 + 0.98 * pow(1.0 - ndv, 4.2);
+			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.6);
+			float bgLum = clamp(dot(refrLin, vec3(0.299, 0.587, 0.114)), 0.04, 0.80);
+			float caveLight = 0.38 + bgLum * 0.62;
+			vec3 L1 = normalize(vec3(0.25, 0.88, 0.40));
+			vec3 L2 = normalize(vec3(-0.45, 0.65, -0.60));
+			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 120.0) * 0.85
+				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 96.0) * 0.40;
+			float specBroad = pow(max(dot(Nw, normalize(V + L1)), 0.0), 28.0) * 0.16;
+			float facetSparkle = pow(clamp(crest, 0.0, 1.0), 2.4) * (0.14 + 0.35 * iceFres);
+			vec3 crystalTint = mix(vec3(0.86, 0.95, 1.0), uTint, 0.35);
+			// 核心几乎不压暗，仅在厚边缘/掠射角微弱吸收，透出清晰折射背景
+			outColor = refrLin * mix(vec3(1.0), vec3(0.90, 0.96, 1.0), iceFres * 0.35);
+			if (uHasEnv > 0.5) {
+				vec3 rVec = reflect(-V, Nw);
+				vec3 envCol = textureCube(uEnvMap, rVec).rgb * uEnvTint;
+				outColor += envCol * (0.08 + iceFres * 0.82) * caveLight;
+			}
+			outColor += crystalTint * (edgeRim * 0.28 + facetSparkle * 0.32) * caveLight;
+			outColor += mix(vec3(0.92, 0.97, 1.0), crystalTint, 0.25) * (specSharp + specBroad) * caveLight;
 			outAlpha = 1.0;
 		}
 	} else {
@@ -218,20 +229,24 @@ void main() {
 			outColor = baseFlow * uTint;
 			outAlpha = clamp(0.32 + crest * 0.24 + fres * 0.32, 0.26, 0.88);
 		} else {
-			// 高速/跳过折射 RT 时的静态冰晶回退：不再采样跨房间的陈旧 RT，保留半透明冰面质感。
-			float ridge = smoothstep(0.08, 0.30, crest);
-			float fineGlint = pow(clamp(abs(slope.x) * 2.2 + abs(slope.y) * 1.4, 0.0, 1.0), 2.2);
-			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
-			vec3 lightH = normalize(V + vec3(0.20, 0.85, 0.35));
-			float spec = pow(max(dot(Nw, lightH), 0.0), 28.0) * 0.28;
-			vec3 iceBase = mix(vec3(0.20, 0.32, 0.42), vec3(0.46, 0.64, 0.78), fres * 0.55 + ridge * 0.35);
-			vec3 iceSheen = vec3(0.52, 0.74, 0.88) * (fres * 0.55 + edgeRim * 0.35 + ridge * 0.40 + fineGlint * 0.45);
-			outColor = iceBase * uTint + iceSheen + vec3(0.75, 0.90, 0.98) * spec;
+			// 高速/跳过折射 RT 时的静态冰晶回退：清透核心 + 菲涅尔边缘反光 + 锐利晶面高光。
+			float iceFres = 0.02 + 0.98 * pow(1.0 - ndv, 4.2);
+			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.6);
+			vec3 L1 = normalize(vec3(0.25, 0.88, 0.40));
+			vec3 L2 = normalize(vec3(-0.45, 0.65, -0.60));
+			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 120.0) * 0.85
+				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 96.0) * 0.40;
+			float specBroad = pow(max(dot(Nw, normalize(V + L1)), 0.0), 28.0) * 0.18;
+			float facetSparkle = pow(clamp(crest, 0.0, 1.0), 2.4) * (0.16 + 0.35 * iceFres);
+			vec3 crystalTint = mix(vec3(0.86, 0.95, 1.0), uTint, 0.35);
+			vec3 iceBase = mix(vec3(0.16, 0.26, 0.36), vec3(0.50, 0.68, 0.82), iceFres * 0.65 + edgeRim * 0.35);
+			outColor = iceBase * uTint + crystalTint * (edgeRim * 0.30 + facetSparkle * 0.32)
+				+ mix(vec3(0.92, 0.97, 1.0), crystalTint, 0.25) * (specSharp + specBroad);
 			if (uHasEnv > 0.5) {
 				vec3 rVec = reflect(-V, Nw);
-				outColor += textureCube(uEnvMap, rVec).rgb * uEnvTint * fres * 0.35;
+				outColor += textureCube(uEnvMap, rVec).rgb * uEnvTint * (0.10 + iceFres * 0.65);
 			}
-			outAlpha = clamp(0.30 + fres * 0.36 + ridge * 0.16 + fineGlint * 0.12, 0.26, 0.78);
+			outAlpha = clamp(0.14 + iceFres * 0.46 + edgeRim * 0.18 + specSharp * 0.25, 0.12, 0.72);
 		}
 	}
 
@@ -248,17 +263,19 @@ function makeRefractMaterial(
 	const shared = getSharedRefractionUniforms();
 	const normalTex = typeof ex.normalTex === 'number' ? (normalTexByIndex.get(ex.normalTex) ?? null) : null;
 	const envMap = getReflectionEnvMap();
+	const scrollX = ex.scroll?.[0] ?? 0;
+	const scrollY = ex.scroll?.[1] ?? 0;
+	const isStaticModel = Math.hypot(scrollX, scrollY) <= 1e-4 && hasVertNormal;
+	const hasExplicitEnv = Boolean(ex.envmapTint);
+	const wantsEnv = hasExplicitEnv || isStaticModel;
 	const envTint = Array.isArray(ex.envmapTint) && ex.envmapTint.length >= 3
 		? new THREE.Vector3(ex.envmapTint[0], ex.envmapTint[1], ex.envmapTint[2])
-		: new THREE.Vector3(0.5, 0.5, 0.5);
+		: (isStaticModel ? new THREE.Vector3(0.38, 0.46, 0.54) : new THREE.Vector3(0.5, 0.5, 0.5));
 	const tint = Array.isArray(ex.refractTint) && ex.refractTint.length >= 3
 		? new THREE.Vector3(ex.refractTint[0], ex.refractTint[1], ex.refractTint[2])
 		: new THREE.Vector3(1, 1, 1);
 	const timeU = { value: 0 };
 	activeTimeUniforms.push(timeU);
-	const scrollX = ex.scroll?.[0] ?? 0;
-	const scrollY = ex.scroll?.[1] ?? 0;
-	const isStaticModel = Math.hypot(scrollX, scrollY) <= 1e-4 && hasVertNormal;
 	const defines: Record<string, string> = {};
 	if (hasVertNormal) defines.USE_VERT_NORMAL = '';
 
@@ -271,7 +288,7 @@ function makeRefractMaterial(
 			uRefrOn: shared.refrOn,
 			uRefrScreen: shared.refrScreen,
 			uEnvMap: { value: envMap },
-			uHasEnv: { value: envMap && ex.envmapTint ? 1 : 0 },
+			uHasEnv: { value: envMap && wantsEnv ? 1 : 0 },
 			uEnvTint: { value: envTint },
 			uTint: { value: tint },
 			uAmount: { value: typeof ex.refractAmount === 'number' ? ex.refractAmount : 0.085 },
@@ -292,7 +309,7 @@ function makeRefractMaterial(
 	// 在换图时递归释放（连同它的贴图槽位），否则每次换图都会在显存里留下旧材质与贴图。
 	(mat.userData as Record<string, unknown>).__vbspReplacedMaterial = src;
 	(mat as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject = true;
-	activeEnvMaterials.push({ mat, wantsEnv: Boolean(ex.envmapTint) });
+	activeEnvMaterials.push({ mat, wantsEnv });
 	return mat;
 }
 

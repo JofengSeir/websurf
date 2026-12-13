@@ -177,7 +177,10 @@ export function applyBumpToMaterial(
 			'\tfloat vbspBumpNdotV = clamp(abs(dot(vbspWorldN, vbspBumpV)), 0.0, 1.0);',
 			'\tfloat vbspBumpFres = 0.04 + 0.96 * pow(1.0 - vbspBumpNdotV, 4.0);',
 			'\tif (vbspBumpTranslucent > 0.5) {',
-			'\t\tdiffuseColor.a = clamp(diffuseColor.a * mix(0.55, 1.18, smoothstep(0.04, 0.52, vbspBumpFres)), 0.10, 0.96);',
+			'\t\tfloat vbspBaseA = diffuseColor.a;',
+			'\t\tfloat vbspClearA = min(vbspBaseA * 0.55, 0.14 + vbspBaseA * 0.12);',
+			'\t\tfloat vbspGrazeA = min(vbspBaseA * 0.85, 0.36 + vbspBaseA * 0.14);',
+			'\t\tdiffuseColor.a = clamp(mix(vbspClearA, vbspGrazeA, smoothstep(0.04, 0.55, vbspBumpFres)), 0.0, 0.54);',
 			'\t}',
 		].join('\n');
 
@@ -197,7 +200,7 @@ export function applyBumpToMaterial(
 		const envPrep = [
 			'\tfloat vbspEnvMask = vbspBumpMaskMode > 1.5 ? vbspBumpSample.a : (vbspBumpMaskMode > 0.5 ? diffuseColor.a : 1.0);',
 			...(isWvt ? ['\tvbspEnvMask *= vbspBumpWvt;'] : []),
-			'\tfloat vbspEnvScale = mix(0.40, 1.55, vbspBumpFres) * vbspEnvMask;',
+			'\tfloat vbspEnvScale = (vbspBumpTranslucent > 0.5 ? mix(0.60, 2.50, vbspBumpFres) : mix(0.40, 1.55, vbspBumpFres)) * vbspEnvMask;',
 			'\tvec3 vbspReflect3D = reflect(-vbspBumpV, vbspWorldN);',
 			'\tvec3 vbspReflect = normalize(mix(vReflect, vbspReflect3D, clamp(vbspBumpStrength * 1.4, 0.0, 1.0)));',
 		].join('\n');
@@ -219,6 +222,96 @@ export function applyBumpToMaterial(
 					'\tenvColor.rgb *= vbspEnvScale;\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
 				);
 		}
+
+		if (isTranslucentEnv && frag.includes('#include <opaque_fragment>')) {
+			const glassSpec = [
+				'\tvec3 vbspGlassH1 = normalize(vbspBumpV + normalize(vec3(0.28, 0.86, 0.42)));',
+				'\tvec3 vbspGlassH2 = normalize(vbspBumpV + normalize(vec3(-0.40, 0.72, -0.55)));',
+				'\tfloat vbspGlassSpec = pow(abs(dot(vbspWorldN, vbspGlassH1)), 88.0) * 0.65 + pow(abs(dot(vbspWorldN, vbspGlassH2)), 64.0) * 0.28;',
+				'\toutgoingLight += vec3(0.88, 0.95, 1.0) * vbspGlassSpec * (0.35 + 0.95 * vbspBumpFres);',
+			].join('\n');
+			frag = frag.replace('#include <opaque_fragment>', glassSpec + '\n\t#include <opaque_fragment>');
+		}
+
+		shader.fragmentShader = frag;
+	};
+	material.needsUpdate = true;
+}
+
+const GLASS_NAME_RE = /glass|ice|crystal|window|ramp|panel|plex/i;
+
+/** 无 `$bumpmap` 的半透明玻璃/冰面材质：降低正面乳白不透明度，补充菲涅尔环境反射与清脆玻璃高光。 */
+function applyTranslucentGlassToMaterial(material: THREE.Material): void {
+	if (patched.has(material)) return;
+	patched.add(material);
+	registerInjection(material, 'glass-fresnel', '1');
+
+	const previous = material.onBeforeCompile;
+	material.onBeforeCompile = (shader, renderer) => {
+		if (typeof previous === 'function') previous.call(material, shader, renderer);
+
+		const mapAnchor = '#include <map_fragment>';
+		const opaqueAnchor = '#include <opaque_fragment>';
+		if (!shader.fragmentShader.includes(opaqueAnchor)) return;
+
+		if (!shader.vertexShader.includes('vbspGlassWPos')) {
+			shader.vertexShader = shader.vertexShader
+				.replace('#include <common>', 'varying vec3 vbspGlassWPos;\n#include <common>')
+				.replace(
+					'#include <project_vertex>',
+					'#include <project_vertex>\n\tvbspGlassWPos = (modelMatrix * vec4(transformed, 1.0)).xyz;',
+				);
+		}
+
+		let frag = shader.fragmentShader.replace(
+			'#include <common>',
+			'varying vec3 vbspGlassWPos;\n#include <common>',
+		);
+
+		const glassPrep = [
+			'\tvec3 vbspGlassGeoN = cross(dFdx(vbspGlassWPos), dFdy(vbspGlassWPos));',
+			'\tfloat vbspGlassNLen = length(vbspGlassGeoN);',
+			'\tvec3 vbspGlassN = vbspGlassNLen > 1e-8 ? vbspGlassGeoN / vbspGlassNLen : vec3(0.0, 1.0, 0.0);',
+			'\tvec3 vbspGlassV = normalize(cameraPosition - vbspGlassWPos);',
+			'\tfloat vbspGlassNdotV = clamp(abs(dot(vbspGlassN, vbspGlassV)), 0.0, 1.0);',
+			'\tfloat vbspGlassFres = 0.04 + 0.96 * pow(1.0 - vbspGlassNdotV, 4.0);',
+			'\tfloat vbspGlassBaseA = diffuseColor.a;',
+			'\tfloat vbspGlassClearA = min(vbspGlassBaseA * 0.55, 0.14 + vbspGlassBaseA * 0.12);',
+			'\tfloat vbspGlassGrazeA = min(vbspGlassBaseA * 0.85, 0.36 + vbspGlassBaseA * 0.14);',
+			'\tdiffuseColor.a = clamp(mix(vbspGlassClearA, vbspGlassGrazeA, smoothstep(0.04, 0.55, vbspGlassFres)), 0.0, 0.54);',
+		].join('\n');
+
+		if (frag.includes(mapAnchor)) {
+			frag = frag.replace(mapAnchor, mapAnchor + '\n' + glassPrep);
+		} else if (frag.includes('#include <envmap_fragment>')) {
+			frag = frag.replace('#include <envmap_fragment>', glassPrep + '\n\t#include <envmap_fragment>');
+		} else if (frag.includes('vec3 reflectVec = vReflect;')) {
+			frag = frag.replace('vec3 reflectVec = vReflect;', glassPrep + '\n\tvec3 reflectVec = vReflect;');
+		} else {
+			frag = frag.replace(opaqueAnchor, glassPrep + '\n\t' + opaqueAnchor);
+		}
+
+		const envChunk = (THREE.ShaderChunk as unknown as Record<string, string>).envmap_fragment ?? '';
+		if (frag.includes('#include <envmap_fragment>') && envChunk.includes('#ifdef ENVMAP_BLENDING_MULTIPLY')) {
+			const inlined = envChunk.replace(
+				'#ifdef ENVMAP_BLENDING_MULTIPLY',
+				'\tenvColor.rgb *= mix(0.60, 2.50, vbspGlassFres);\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
+			);
+			frag = frag.replace('#include <envmap_fragment>', inlined);
+		} else if (frag.includes('#ifdef ENVMAP_BLENDING_MULTIPLY')) {
+			frag = frag.replace(
+				'#ifdef ENVMAP_BLENDING_MULTIPLY',
+				'\tenvColor.rgb *= mix(0.60, 2.50, vbspGlassFres);\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
+			);
+		}
+
+		const glassSpec = [
+			'\tvec3 vbspGlassH1 = normalize(vbspGlassV + normalize(vec3(0.28, 0.86, 0.42)));',
+			'\tvec3 vbspGlassH2 = normalize(vbspGlassV + normalize(vec3(-0.40, 0.72, -0.55)));',
+			'\tfloat vbspGlassSpec = pow(abs(dot(vbspGlassN, vbspGlassH1)), 88.0) * 0.65 + pow(abs(dot(vbspGlassN, vbspGlassH2)), 64.0) * 0.28;',
+			'\toutgoingLight += vec3(0.88, 0.95, 1.0) * vbspGlassSpec * (0.35 + 0.95 * vbspGlassFres);',
+		].join('\n');
+		frag = frag.replace(opaqueAnchor, glassSpec + '\n\t' + opaqueAnchor);
 
 		shader.fragmentShader = frag;
 	};
@@ -256,19 +349,32 @@ export function applyBumpShaders(root: THREE.Object3D): number {
 		for (const material of materialsOf(mesh)) seen.add(material);
 	});
 	let applied = 0;
+	let glassApplied = 0;
 	for (const material of seen) {
 		if ((material as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject === true) continue;
 		if ((material as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject === true) continue;
-		if (!(material as THREE.MeshBasicMaterial).map) continue;
 		const ud = (material.userData ?? {}) as Record<string, unknown>;
-		if (!(material as THREE.MeshBasicMaterial).envMap && !ud.vbsp_envmap) continue;
-		const bump = bumpForMaterial(material);
-		if (!bump) continue;
-		applyBumpToMaterial(material, bump, strengthOverride() ?? DEFAULT_STRENGTH);
-		applied++;
+		const hasEnv = Boolean((material as THREE.MeshBasicMaterial).envMap || ud.vbsp_envmap);
+		const isTranslucentGlass =
+			material.transparent === true &&
+			material.blending !== THREE.AdditiveBlending &&
+			material.polygonOffset !== true &&
+			(hasEnv || GLASS_NAME_RE.test(material.name ?? ''));
+		if ((material as THREE.MeshBasicMaterial).map && hasEnv) {
+			const bump = bumpForMaterial(material);
+			if (bump) {
+				applyBumpToMaterial(material, bump, strengthOverride() ?? DEFAULT_STRENGTH);
+				applied++;
+				continue;
+			}
+		}
+		if (isTranslucentGlass) {
+			applyTranslucentGlassToMaterial(material);
+			glassApplied++;
+		}
 	}
-	if (applied > 0) {
-		console.info(`[bumpmap] 法线扰动注入：${applied} 个材质`);
+	if (applied > 0 || glassApplied > 0) {
+		console.info(`[bumpmap] 法线扰动注入：${applied} 个材质，清透玻璃菲涅尔：${glassApplied} 个材质`);
 	}
 	return applied;
 }
