@@ -345,7 +345,7 @@ function flipChangedClusters(
     const slot = locateCluster(inc.clusterKeys, changed[ci]);
     if (slot < 0) continue;
     const uEnd = inc.clusterUnitOffsets[slot + 1];
-    for (let k = inc.clusterUnitOffsets[slot]; k < uEnd; k++) {
+    for (let k: number = inc.clusterUnitOffsets[slot]; k < uEnd; k++) {
       const u = inc.clusterUnitIds[k];
       if (inc.unitMarks[u] === epoch) continue;
       inc.unitMarks[u] = epoch;
