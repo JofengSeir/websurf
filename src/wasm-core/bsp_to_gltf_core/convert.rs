@@ -1020,10 +1020,13 @@ fn push_bsp_face_bsp(
     // 非位移面恒 0；**所有面都写**（哪怕恒 0）——同一 mesh 里属性集必须一致，否则下游合并失败。
     let blend_alphas: Vec<f32> = face.vertex_blend_alphas().collect();
 
-    let vertices = face.vertex_positions().map(move |pos| BspVertexData {
-        position: map_coords(pos),
-        uv: texture.uv(pos),
-    });
+    let vertices = face
+        .vertex_positions()
+        .zip(face.vertex_uv_positions())
+        .map(move |(pos, uv_pos)| BspVertexData {
+            position: map_coords(pos),
+            uv: texture.uv(uv_pos),
+        });
 
     let vertex_data = vertices.flat_map(cast::<_, [u8; size_of::<BspVertexData>()]>);
     buffer.extend(vertex_data);

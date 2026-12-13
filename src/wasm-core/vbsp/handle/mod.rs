@@ -389,6 +389,16 @@ impl<'a> Handle<'a, Face> {
             .unwrap_or_else(|| Either::Right(self.triangulate().flatten()))
     }
 
+    /// 与 `vertex_positions()` **逐项对齐**的贴图 UV 投影基准位置：
+    /// 位移面取未位移的细分基准面位置（按起源 SDK `builddisp.cpp` 口径，主贴图 UV 由四角基准面
+    /// 双线性插值决定，避免曲化位移面用位移后坐标投影产生拉伸与接缝错位）；普通面与 `vertex_positions()` 相同。
+    pub fn vertex_uv_positions(&self) -> impl Iterator<Item = Vector> + 'a {
+        self.displacement()
+            .map(|displacement| displacement.triangulated_base_vertices())
+            .map(Either::Left)
+            .unwrap_or_else(|| Either::Right(self.triangulate().flatten()))
+    }
+
     /// 与 `vertex_positions()` **逐项对齐**的 `WorldVertexTransition` 混合权重（0..1，越大越
     /// 偏向 `$basetexture2`）：位移面按细分网格取 `DisplacementVertex.alpha / 255`；其余面恒 0
     /// （brush 面的混合权重本仓无数据来源 ⇒ 只用第一贴图，与现状一致）。
@@ -632,6 +642,16 @@ impl<'a> Handle<'a, DisplacementInfo> {
     /// 与 `vertex_positions()` 逐项对齐的细分三角形顶点位置序列。
     pub fn triangulated_displaced_vertices(&self) -> impl Iterator<Item = Vector> + 'a {
         let vertices: Vec<_> = self.displaced_vertices().collect();
+        let side = 2usize.pow(self.power.max(0) as u32) + 1;
+        self.tessellated_grid()
+            .into_iter()
+            .filter_map(move |(gx, gy)| vertices.get(gx * side + gy).copied())
+    }
+
+    /// 与 `triangulated_displaced_vertices()` **同序**的未位移基准网格顶点位置序列，
+    /// 供主贴图 UV 投影使用（与 Source `builddisp.cpp` 四角双线性 UV 一致）。
+    pub fn triangulated_base_vertices(&self) -> impl Iterator<Item = Vector> + 'a {
+        let vertices: Vec<_> = self.subdivided_face().collect();
         let side = 2usize.pow(self.power.max(0) as u32) + 1;
         self.tessellated_grid()
             .into_iter()
