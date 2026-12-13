@@ -1514,7 +1514,6 @@ pub(crate) fn load_material_bsp(
         }
     };
 
-    let translucent = material.translucent();
     let glass = material.surface_prop() == Some("glass");
     // `$alphatest` 给了数但没给参考值 / 参考值越界时，`vmt_parser` 返还的
     // `alpha_test_reference` 落在 [0,1] 之外。glTF 的 `alphaCutoff` 是 [0,1] 的
@@ -1524,6 +1523,7 @@ pub(crate) fn load_material_bsp(
     let alpha_test = material
         .alpha_test()
         .map(|reference| if reference >= 1.0 || reference <= 0.0 { 0.5 } else { reference });
+    let translucent = material.translucent() || (alpha_test.is_none() && parse_dollar_flag(&vdf, "$decal"));
 
     // `$alpha`（[0,1]，1 = 完全不透明）：直接取 VMT 的解析值。
     // `vmt-parser 0.2.1` 的 `Material::alpha()` 对未声明的键返还 1.0、对不支持的着色器

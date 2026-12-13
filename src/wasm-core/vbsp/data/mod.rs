@@ -1049,6 +1049,35 @@ impl Angles {
 
 /// 本文件唯一的 `#[cfg(test)]` 模块；其余 5 个 `#[test]` 直接写在模块作用域（同样只在 test
 /// 配置下编译）。
+/// BSP `LUMP_OVERLAYS`（lump 45，`doverlay_t`，固定 352 字节）：地图中的 `info_overlay` 贴花。
+#[derive(Debug, Clone, BinRead)]
+pub struct Overlay {
+    pub id: i32,
+    pub tex_info: i16,
+    /// 低 14 位为 `face_count`（`0..=64`），高 2 位为 `render_order`（`0..=3`）。
+    pub face_count_and_render_order: u16,
+    pub ofaces: [i32; 64],
+    pub u: [f32; 2],
+    pub v: [f32; 2],
+    /// 4 个角点在 overlay 局部 `(basis_u, basis_v)` 平面上的 `(x, y)` 坐标；
+    /// `uv_points[0..3][2]` 存放 `basis_u` 向量，`uv_points[3][2]` 非零表示 `basis_v` 取反。
+    pub uv_points: [[f32; 3]; 4],
+    pub origin: [f32; 3],
+    pub basis_normal: [f32; 3],
+}
+
+impl Overlay {
+    #[inline]
+    pub fn face_count(&self) -> usize {
+        ((self.face_count_and_render_order & 0x3FFF) as usize).min(64)
+    }
+
+    #[inline]
+    pub fn render_order(&self) -> u8 {
+        ((self.face_count_and_render_order >> 14) & 0x3) as u8
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

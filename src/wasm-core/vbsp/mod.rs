@@ -356,6 +356,7 @@ pub struct Bsp {
     /// 只在"选了 HDR 光照**且**本表非空"时用它，且要求两张面表条目数相等，否则显式报错
     /// ——否则 `light_offset` 会错位，读出来的每面光照都落在错误的位置。
     pub faces_hdr: Vec<Face>,
+    pub overlays: Vec<Overlay>,
     /// 光照 lump（`LumpType::Lighting` / `LumpType::LightingHdr` 二选一）；两条都空时为 `None`。
     pub lighting: Option<LightingLump>,
     /// `ORIGINAL_FACES`(27) 面表（BSP 切分前的原始面）。
@@ -488,6 +489,10 @@ impl Bsp {
         let faces_hdr = bsp_file
             .lump_reader(LumpType::FacesHdr)?
             .read_vec(|r| r.read())?;
+        let overlays = bsp_file
+            .lump_reader(LumpType::Overlays)
+            .and_then(|mut r| r.read_vec(|r| r.read()))
+            .unwrap_or_default();
         // 光照 lump 择一：先取 HDR 字节，非空即采用；为空再看 LDR，LDR 也空则 lighting 为 None。
         // get_lump 已按 ident 做过 LZMA 解压，所以这里判的是解压后长度（不是目录项 dir_length），
         // 也不与 LDR 比长短。两条 lump 的目录项同时留档，使"选了哪条、那条压没压缩"可直接读出。
@@ -614,6 +619,7 @@ impl Bsp {
             surface_edges,
             faces,
             faces_hdr,
+            overlays,
             lighting,
             original_faces,
             vis_data,
@@ -1130,6 +1136,7 @@ mod tests {
             surface_edges: Vec::new(),
             faces: Vec::new(),
             faces_hdr: Vec::new(),
+            overlays: Vec::new(),
             lighting: None,
             original_faces: Vec::new(),
             vis_data: VisData::default(),

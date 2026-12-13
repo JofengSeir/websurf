@@ -43,8 +43,8 @@ use crate::model_integrator::ModelIntegrator;
 use crate::bsp_to_gltf_core::lightmap::{self, LightmapAtlas};
 
 /// lightmap 导出上下文：图集 + 它在 GLB `textures` 里的索引。
-struct LightmapExport {
-    atlas: LightmapAtlas,
+pub(super) struct LightmapExport {
+    pub(super) atlas: LightmapAtlas,
     texture_index: u32,
 }
 
@@ -135,6 +135,19 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
             lightmap.as_ref(),
         );
         root.nodes.push(node);
+    }
+
+    if let Some(overlay_node) = crate::bsp_to_gltf_core::overlays::push_bsp_overlays_bsp(
+        &mut buffer,
+        &mut root,
+        &mut index_cache,
+        &bsp,
+        &options,
+        &mut missing_resources,
+        Some(texture_collector.clone()),
+        lightmap.as_ref(),
+    ) {
+        root.nodes.push(overlay_node);
     }
 
     // #2：BSP 水面 top/bottom 厚度写进材质 extras（只加数据，不改渲染）。
@@ -254,6 +267,19 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
             lightmap.as_ref(),
         );
         root.nodes.push(node);
+    }
+
+    if let Some(overlay_node) = crate::bsp_to_gltf_core::overlays::push_bsp_overlays_bsp(
+        &mut buffer,
+        &mut root,
+        &mut index_cache,
+        &bsp,
+        &options,
+        &mut missing_resources,
+        Some(texture_collector.clone()),
+        lightmap.as_ref(),
+    ) {
+        root.nodes.push(overlay_node);
     }
 
     // #2：BSP 水面 top/bottom 厚度写进材质 extras（只加数据，不改渲染）。
