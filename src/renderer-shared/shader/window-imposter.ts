@@ -1,6 +1,7 @@
 /** Source `WindowImposter` 假天空盒着色器：单次 cubemap 视线方向采样，零额外 Pass。 */
 import * as THREE from 'three';
-import { decodeGltfImageBitmap, sliceStripToCubeTexture, type GltfImageParserLike } from '../environment/local-cubemaps.js';
+import { decodeGltfImageBitmap, type GltfImageParserLike } from '../environment/local-cubemaps.js';
+import { create2dCanvas } from '../render/canvas-compat.js';
 
 interface WindowImposterMeta {
   img: number;
@@ -56,7 +57,7 @@ export async function collectWindowImposterTextures(
     try {
       const rawImg = await decodeGltfImageBitmap(parser, imgIdx);
       if (!rawImg) continue;
-      const cubeTex = sliceStripToCubeTexture(rawImg, size);
+      const cubeTex = sliceRawStripToCubeTexture(rawImg, size);
       rawImg.close();
       if (!cubeTex) continue;
       imposterTextures.set(imgIdx, cubeTex);
@@ -69,6 +70,29 @@ export async function collectWindowImposterTextures(
     console.info(`[window-imposter] 已加载 ${loaded} 张假天空盒 cubemap`);
   }
   return loaded;
+}
+
+/** 原始 6 面条带（`[+X,-X,+Y,-Y,+Z,-Z]`，零面内旋转）切进 CubeTexture，与 Valve `WindowImposter` D3D/WebGL `texCUBE` 口径严格一致。 */
+function sliceRawStripToCubeTexture(img: CanvasImageSource, size: number): THREE.CubeTexture | null {
+  if (!Number.isFinite(size) || size <= 0) return null;
+  const faces: (HTMLCanvasElement | OffscreenCanvas)[] = [];
+  for (let slot = 0; slot < 6; slot++) {
+    const canvas = create2dCanvas(size, size);
+    const ctx = canvas.getContext('2d') as
+      | CanvasRenderingContext2D
+      | OffscreenCanvasRenderingContext2D
+      | null;
+    if (!ctx) return null;
+    ctx.drawImage(img, slot * size, 0, size, size, 0, 0, size, size);
+    faces.push(canvas);
+  }
+  const tex = new THREE.CubeTexture(faces);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.generateMipmaps = true;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 const VERT_SHADER = /* glsl */ `
@@ -84,8 +108,11 @@ const FRAG_SHADER = /* glsl */ `
 uniform samplerCube tEnvMap;
 varying vec3 vWorldDir;
 void main() {
+  // WebSurf 世界坐标 = (src.x, src.z, -src.y) ⇒ 反推 Source Z-up 视线方向 (wx, -wz, wy)，
+  // 直接喂给原始 [px,nx,py,ny,pz,nz] VTF cubemap，与 Source windowimposter_ps20.fxc 完全等价。
   vec3 dir = normalize(vWorldDir);
-  vec4 texel = textureCube(tEnvMap, vec3(-dir.x, dir.y, dir.z));
+  vec3 srcDir = vec3(dir.x, -dir.z, dir.y);
+  vec4 texel = textureCube(tEnvMap, srcDir);
   gl_FragColor = vec4(texel.rgb, 1.0);
   #include <colorspace_fragment>
 }

@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
+import { getMapExposureScale } from '../../shader/lightmap/state.js';
 
 /** 一条绳段（含宽度与贴图平铺倍率）。 */
 export interface RopeSegment {
@@ -370,9 +371,18 @@ export class Ropes {
       geom.setIndex(bucket.indices);
       const spec = bucket.spec;
       const isTranslucent = spec.translucent || spec.additive;
+      const tint = new THREE.Color().setRGB(
+        spec.color[0],
+        spec.color[1],
+        spec.color[2],
+        THREE.SRGBColorSpace,
+      );
+      if (spec.color[0] < 0.99 || spec.color[1] < 0.99 || spec.color[2] < 0.99) {
+        tint.multiplyScalar(Math.max(0.45, Math.min(1.0, getMapExposureScale() * 0.9)));
+      }
       const mat = new THREE.MeshBasicMaterial({
         map: spec.texture,
-        color: new THREE.Color(spec.color[0], spec.color[1], spec.color[2]),
+        color: tint,
         side: THREE.DoubleSide,
         alphaTest: spec.alphaTest > 0 ? spec.alphaTest : 0,
         transparent: isTranslucent,

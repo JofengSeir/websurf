@@ -139,10 +139,27 @@ fn decode_cubemap_strip(vtf_bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
 
 /// 通用 cubemap VTF 解码：允许更大源分辨率（如 `WindowImposter` 的 1024×1024 HDR cubemap），
 /// 当源边长超过 `cap_out_size` 时用箱式 2× 下采样到不超过 `cap_out_size`（保证横向条带 `6*W <= 4096`）。
+pub(crate) fn decode_cubemap_strip_raw(
+    vtf_bytes: &[u8],
+    max_src_size: usize,
+    cap_out_size: usize,
+) -> Option<(u32, Vec<u8>)> {
+    decode_cubemap_strip_inner(vtf_bytes, max_src_size, cap_out_size, false)
+}
+
 pub(crate) fn decode_cubemap_strip_capped(
     vtf_bytes: &[u8],
     max_src_size: usize,
     cap_out_size: usize,
+) -> Option<(u32, Vec<u8>)> {
+    decode_cubemap_strip_inner(vtf_bytes, max_src_size, cap_out_size, true)
+}
+
+fn decode_cubemap_strip_inner(
+    vtf_bytes: &[u8],
+    max_src_size: usize,
+    cap_out_size: usize,
+    permute_to_yup: bool,
 ) -> Option<(u32, Vec<u8>)> {
     let vtf = VTF::read(vtf_bytes).ok()?;
     let hdr = &vtf.header;
@@ -213,7 +230,12 @@ pub(crate) fn decode_cubemap_strip_capped(
 
     let strip_w = out_w * 6;
     let mut strip = vec![0u8; strip_w * out_w * 4];
-    for (slot, &src_face) in SOURCE_TO_THREE_FACE.iter().enumerate() {
+    let order: [usize; 6] = if permute_to_yup {
+        SOURCE_TO_THREE_FACE
+    } else {
+        [0, 1, 2, 3, 4, 5]
+    };
+    for (slot, &src_face) in order.iter().enumerate() {
         let src = &faces[src_face];
         for row in 0..out_w {
             let src_off = row * out_w * 4;

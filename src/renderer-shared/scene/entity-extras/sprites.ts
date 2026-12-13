@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
 import { BillboardQuadBatch, billboardBasisOf, type BillboardBasis } from './billboard-batch.js';
 import { parseEntityColor } from './colors.js';
+import { getMapExposureScale } from '../../shader/lightmap/state.js';
 import { spriteStartsVisible } from './entity-state.js';
 import { makeGlowTexture } from './textures.js';
 
@@ -55,6 +56,8 @@ export function collectSpriteEntities(blocks: EntityBlockRecords): SpriteEntity[
     const hdrRaw = Number.parseFloat(block['hdrcolorscale'] ?? block['HDRColorScale'] ?? '');
     const hdrScale = Number.isFinite(hdrRaw) && hdrRaw > 0 ? Math.min(2.0, Math.max(0.2, hdrRaw)) : 1;
     if (hdrScale !== 1) color.multiplyScalar(hdrScale);
+    const mapExp = getMapExposureScale();
+    if (mapExp < 0.99) color.multiplyScalar(mapExp);
     // Source Z-up → 引擎 Y-up：world = (src.y, src.z, src.x)。
     out.push({
       entityIndex,

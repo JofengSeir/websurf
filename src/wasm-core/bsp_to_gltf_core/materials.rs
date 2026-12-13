@@ -1814,7 +1814,7 @@ fn load_window_imposter_material(
     let strip_png = envmap_path.as_deref().and_then(|env_name| {
         let vtf_bytes = find_vtf_bytes(env_name, bsp).ok()?;
         let (size, strip_rgba) =
-            crate::bsp_to_gltf_core::cubemaps::decode_cubemap_strip_capped(&vtf_bytes, 2048, 512)?;
+            crate::bsp_to_gltf_core::cubemaps::decode_cubemap_strip_raw(&vtf_bytes, 2048, 512)?;
         let mut png_buf = Vec::new();
         let enc = image::codecs::png::PngEncoder::new(&mut png_buf);
         use image::ImageEncoder;
