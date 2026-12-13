@@ -7,7 +7,7 @@
 用 `.github/ISSUE_TEMPLATE/` 的模板（Bug 报告 / 功能请求 / 其他）提交，并注明：
 
 - **所属工程**：`apps/debug` / `apps/game` / `apps/viewer` / 共享层 `src/`；
-- **运行模式**：SAB 共享内存（HTTP + COOP/COEP，由 `src/scripts/serve.mjs` 注入；旧脚本 `serve.py` 等价）或消息回退；
+- **运行模式**：默认主线程单权威（物理与渲染同帧同源）；`apps/game` 打开可选 Render Worker（`__vbspRenderWorkerOn`）时需要 SAB —— COOP/COEP 由 `src/scripts/serve.mjs` 注入（旧脚本 `serve.py` 等价），无隔离环境自动回退主线程；
 - **复现步骤与环境**：浏览器版本、操作系统、所用地图/录像文件，必要时附 Node 与 Rust 版本。
 
 ## 2. 改代码

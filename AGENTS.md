@@ -66,7 +66,7 @@ npm run build:dist             # 打包 dist/（single 或 --multi）
 npm run dev                    # 起本地服务（Node serve.mjs；debug 8080 / game 8090 / viewer 8100）
 ```
 
-> **release wasm 需要 Binaryen `wasm-opt`**（四个 `Cargo.toml` 均为 `wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]`，体积约 −22%）：把 `bin/wasm-opt[.exe]` 放在 `.wasm-pack-cache/binaryen-version_133/` 下，或加入 `PATH`；`verify.mjs` 会递归查找并自动前置（找不到时构建前直接报错并给出放置路径）。
+> **release wasm 需要 Binaryen `wasm-opt`**（四个 `Cargo.toml` 均为 `wasm-opt = ["-Os", "--enable-bulk-memory", "--enable-nontrapping-float-to-int", "--enable-sign-ext", "--enable-mutable-globals"]`，体积约 −22%）：把 `bin/wasm-opt[.exe]` 放在 `.wasm-pack-cache/binaryen-version_133/` 下，或加入 `PATH`；`verify.mjs` 会递归查找并自动前置（找不到时构建前直接报错，并提示放入 `.wasm-pack-cache` 或 `PATH`）。
 
 > 静态服务是 `src/scripts/serve.mjs`（Node，不依赖系统 Python）；`src/scripts/tools/serve.py` 只为旧脚本兼容。打包模板 `dist/serve.mjs` 同样带 COOP/COEP 响应头。
 
@@ -85,9 +85,9 @@ cargo +stable-x86_64-pc-windows-msvc test -p websurf-wasm-core
 
 > **禁止**为了在 `gnu` 下强行通过而修改 `~/.cargo/registry` 里的 crate 源码（例如 `windows-sys` / `windows-link`）。
 >
-> `websurf-phys` 的调试专用导出由 `phys-debug` feature 门控（D-134a：12 个 `debug_*` / `set_state_ex` / `state_full_json` 等只在带该 feature 时编入；`debug_line_trace` 无条件保留，三端契约仍在）。`src/wasm-bindings` 的 `debug-tools` feature 会启用 `websurf-phys?/phys-debug`，因此 `verify:rust` / CI 对 `websurf-wasm-core` 跑两遍：默认与 `--features phys-debug`。
+> `websurf-phys` 的调试专用导出由 `phys-debug` feature 门控（D-134a：12 个 `debug_*` / `set_state_ex` / `state_full_json` 等只在带该 feature 时编入；`debug_line_trace` 无条件保留，三端契约仍在）。`src/wasm-bindings` 的 `debug-tools` feature 会启用 `websurf-phys?/phys-debug`，因此 `verify:rust` / CI 对 `websurf-phys` 跑两遍：默认与 `--features phys-debug`（`websurf-wasm-core` 只跑默认一遍）。
 >
-> 碰撞世界载荷有两种编码（D-135）：JSON 两件套与 WSBW 二进制块（`src/phys/world_bin.rs`，magic `WSBW` / version 1）。二进制解析失败要显式退回 JSON（worker 侧已有回退并打日志），`world-builder.ts` 的 `colliderEncoding` 保持「成对不变量」；协议版本见下条 `WORKER_PROTOCOL`。
+> 碰撞世界载荷有两种编码（D-135）：JSON 两件套与 WSBW 二进制块（`src/phys/world_bin.rs`，magic `WSBW` / version 1）。二进制导出失败或缺导出时要显式退回 JSON 两件套（worker 侧 `world-builder.ts` 已有回退并打日志），`world-builder.ts` 的 `colliderEncoding` 保持「成对不变量」；协议版本见下条 `WORKER_PROTOCOL`。
 
 > 仓库只有一个 Cargo workspace（根 `Cargo.toml`，6 个成员：`websurf-phys` / `websurf-wasm-core` / `websurf-wasm-bindings` / `websurf-debug-wasm` / `websurf-game-wasm` / `websurf-viewer-wasm`，D-133 收口）：`cargo` 一律在仓库根跑、用 `-p <包名>` 选成员，仓库只有根 `Cargo.lock` 与根 `target/`；三端 wasm 仍由 `apps/<app>` 的 `npm run build:wasm` 触发（wasm-pack 在成员目录内只编该成员，产物名由 `--out-name` 固定）。
 

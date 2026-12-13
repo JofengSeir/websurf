@@ -42,9 +42,9 @@ npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端
 | `apps/<app>/dev.cmd` | **全链条**：工具链自检 → 回收旧服务端口（`dev-port`）→ 依赖 → 同步共享 web 资产 → 强制重编译 WASM 与 TS → API 契约检查 → **本窗口前台**起 dev 服务 → 等待 200 后再打开浏览器；Ctrl+C 停服后可回车原地重启 | debug 8080 / game 8090 / viewer 8100 |
 | `apps/<app>/build.cmd` | **重编译并打包**：工具链自检 → 依赖 → WASM → 契约检查 → TS → `dist/`；参数 `single`（默认，可直接双击）或 `multi`（需 HTTP 服务） | — |
 | `apps/<app>/start.cmd` | **只启动**，不做任何构建：服务已打包的 `dist/`（缺 `dist/` 会提示先跑 `build.cmd`）；优先用生成物 `dist\play.cmd`，否则用 `console-run.mjs` + `node ../../src/scripts/serve.mjs` 直接服务 `dist\`；两条路都是本窗口前台、可原地重启 | debug 8081 / game 8091 / viewer 8101 |
-| `apps/<app>/stop.cmd` | **停止本工程服务**：按端口（dev + start）只回收自己的服务（带 `.tmp/dev-server-<port>.pid` 的 `node serve.mjs`，或旧版 `python serve.py`），不误伤同端口外部进程；可选参数指定单端口。dev/start 服务都跑在自己的启动窗口里（Ctrl+C 或关窗即停），本脚本用于从任意窗口按端口精确回收 | debug 8080+8081 / game 8090+8091 / viewer 8100+8101 |
+| `apps/<app>/stop.cmd` | **停止本工程服务**：按端口（dev + start）只回收自己的服务（带 pid 文件、PID 与监听者一致的 `node serve.mjs`——dev 版在仓库 `.tmp/`，dist 版在各自 `dist/`；或旧版 `python serve.py`），不误伤同端口外部进程；可选参数指定单端口。dev/start 服务都跑在自己的启动窗口里（Ctrl+C 或关窗即停），本脚本用于从任意窗口按端口精确回收 | debug 8080+8081 / game 8090+8091 / viewer 8100+8101 |
 
-> **启动窗口行为（三端统一）**：dev.cmd、start.cmd 与打包后的 `dist/play.cmd` 都在**双击打开的这个窗口里前台**起服务，不再另开最小化窗口。服务停止（Ctrl+C 或自己退出）后窗口不关，菜单提示「Enter 原地重启 / Q 退出」；重启前会回收端口。dev.cmd / start.cmd 走 `console-run.mjs` supervisor，Ctrl+C 直接干净停服并出菜单；`dist/play.cmd` 是纯 batch 循环，Ctrl+C 时 batch 可能顺带问「终止批处理操作吗(Y/N)?」，答 **N** 即可保留菜单（答 Y 关闭本窗口，服务也已停）。两种路径退出菜单后 cmd 都可能再问一次 Y/N，答 N 或 Y 都已无服务可停。共用实现是 `src/scripts/console-run.mjs`（supervisor：起服务、就绪后开浏览器、捕获 Ctrl+C 后等子进程退出、菜单重启），`build:dist` 会把它一起打进 `dist/`。
+> **启动窗口行为（三端统一）**：dev.cmd、start.cmd 与打包后的 `dist/play.cmd` 都在**双击打开的这个窗口里前台**起服务，不再另开最小化窗口。服务停止（Ctrl+C 或自己退出）后窗口不关，菜单提示「Enter 原地重启 / Q 退出」；重启前会回收端口。dev.cmd / start.cmd 与 `dist/play.cmd` 都走 `console-run.mjs` supervisor，Ctrl+C 直接干净停服并出菜单，不会再弹 cmd 的「终止批处理操作吗(Y/N)?」。共用实现是 `src/scripts/console-run.mjs`（supervisor：起服务、就绪后开浏览器、捕获 Ctrl+C 后等子进程退出、菜单重启），`build:dist` 会把它一起打进 `dist/`。
 
 ### 1.3 静态服务
 
@@ -53,10 +53,10 @@ npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端
 | 要素 | 位置 / 规则 |
 |---|---|
 | 端口 / 服务根 | `argv[1]` 端口（默认 8080，`serve.mjs:39`）；`argv[2]` 服务根（默认当前目录，`serve.mjs:40`） |
-| COOP/COEP | 所有响应带 `Cross-Origin-Opener-Policy: same-origin` / `Cross-Origin-Embedder-Policy: require-corp`（`serve.mjs:93-94`），页面拿到跨源隔离后才能用 `SharedArrayBuffer` |
-| CORS + 禁缓存 | 所有响应带 `Access-Control-Allow-Origin: *`（`serve.mjs:92`）与 `Cache-Control: no-store`（`serve.mjs:95`；产物是固定文件名、无内容 hash，禁缓存避免页面拿到旧 JS/WASM） |
-| MIME | `.wasm` → `application/wasm`、`.bsp` → `application/octet-stream`、`.js`/`.mjs` → `text/javascript` 等（`serve.mjs:51-89`） |
-| PID 文件 | 启动时写 `.tmp/dev-server-<port>.pid`（`serve.mjs:178-180`），供 `dev-port.mjs` / `stop.cmd` 精确回收自己的服务 |
+| COOP/COEP | 所有响应带 `Cross-Origin-Opener-Policy: same-origin` / `Cross-Origin-Embedder-Policy: require-corp`（`serve.mjs:94-95`），页面拿到跨源隔离后才能用 `SharedArrayBuffer` |
+| CORS + 禁缓存 | 所有响应带 `Access-Control-Allow-Origin: *`（`serve.mjs:93`）与 `Cache-Control: no-store`（`serve.mjs:96`；产物是固定文件名、无内容 hash，禁缓存避免页面拿到旧 JS/WASM） |
+| MIME | `.wasm` → `application/wasm`、`.bsp` → `application/octet-stream`、`.js`/`.mjs` → `text/javascript` 等（`serve.mjs:52-90`） |
+| PID 文件 | 启动时写 `.tmp/dev-server-<port>.pid`（`serve.mjs:181-183`），供 `dev-port.mjs` / `stop.cmd` 精确回收自己的服务 |
 | 目录 | 目录自动补 `/`（301）并按 `index.html` 返回；无 `index.html` 返回 404（不生成目录列表） |
 
 ## 2. 文档导航
