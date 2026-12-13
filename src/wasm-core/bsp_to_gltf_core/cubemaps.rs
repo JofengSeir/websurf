@@ -117,12 +117,13 @@ fn decode_cubemap_face(fmt: &ImageFormat, bytes: &[u8], w: usize, h: usize) -> O
                 let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
                 let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
                 let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
-                let a = f16_to_f32(u16::from_le_bytes([px[6], px[7]]));
+                // Source HDR cubemap（Rgba16161616f）的 A 通道通常未用且为 0.0；
+                // cubemap 恒为不透明，必须强制 A=255，否则浏览器 Canvas 2D drawImage 会按 alpha=0 把整张天空盒画成纯黑。
                 out.extend_from_slice(&[
                     hdr_to_srgb_u8(r),
                     hdr_to_srgb_u8(g),
                     hdr_to_srgb_u8(b),
-                    (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                    255,
                 ]);
             }
             Some(out)
@@ -219,6 +220,10 @@ pub(crate) fn decode_cubemap_strip_capped(
             let dst_off = (row * strip_w + slot * out_w) * 4;
             strip[dst_off..dst_off + out_w * 4].copy_from_slice(&src[src_off..src_off + out_w * 4]);
         }
+    }
+    // 所有 cubemap 面均恒为不透明，统一把 A 通道置 255（避免 DXT5/RGBA8888/FP16 的 0 alpha 在 drawImage 切片时变纯黑）。
+    for px in strip.chunks_exact_mut(4) {
+        px[3] = 255;
     }
     Some((out_w as u32, strip))
 }

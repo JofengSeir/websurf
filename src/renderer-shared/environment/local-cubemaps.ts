@@ -35,7 +35,7 @@ export async function decodeGltfImageBitmap(
 	const ab = (await parser.getDependency('bufferView', bvIndex)) as ArrayBuffer | null;
 	if (!ab) return null;
 	const blob = new Blob([ab], { type: imgDef?.mimeType || 'image/png' });
-	return createImageBitmap(blob);
+	return createImageBitmap(blob, { premultiplyAlpha: 'none' });
 }
 
 /** 极面（槽 2=py, 3=ny）顺时针 90° 旋转圈数，与 `skybox.ts` 保持同一约定。 */
