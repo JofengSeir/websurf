@@ -63,6 +63,8 @@ pub struct VmtInfo {
     pub envmap_tint: Option<[f32; 3]>,
     /// `[$envmapcontrast, $envmapsaturation]`（缺省 `[0.0, 1.0]`），仅当 VMT 声明任一项时有值。
     pub envmap_params: Option<[f32; 2]>,
+    /// Source `$phong 1` 参数：`[boost, exponent, tintR, tintG, tintB]`；`None` = 未启用 `$phong`。
+    pub phong: Option<[f32; 5]>,
     pub detail: Option<String>,
     pub detail_scale: f32,
     pub detail_blend_factor: f32,
@@ -158,6 +160,10 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     let mut envmap_tint: Option<[f32; 3]> = None;
     let mut envmap_contrast: Option<f32> = None;
     let mut envmap_saturation: Option<f32> = None;
+    let mut phong = false;
+    let mut phong_boost: Option<f32> = None;
+    let mut phong_exponent: Option<f32> = None;
+    let mut phong_tint: Option<[f32; 3]> = None;
 
     // 行尾必须按 `\r` / `\n` **都切**：`str::lines()` 只认 `\n`，孤立 CR 会把相邻两行
     // 并成一行，于是 `toks[0]` 变成前一行的键 ⇒ 取不到 `$basetexture`。本文件用
@@ -312,6 +318,34 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
                     info.envmap_mask = Some(1);
                 }
             }
+            "$phong" => {
+                if val.parse::<f32>().map(|v| v > 0.0).unwrap_or(val != "0" && !val.is_empty()) {
+                    phong = true;
+                }
+            }
+            "$phongboost" => {
+                if let Ok(v) = val.parse::<f32>() {
+                    if v.is_finite() {
+                        phong_boost = Some(v.clamp(0.05, 8.0));
+                    }
+                }
+            }
+            "$phongexponent" => {
+                if let Ok(v) = val.parse::<f32>() {
+                    if v.is_finite() {
+                        phong_exponent = Some(v.clamp(2.0, 256.0));
+                    }
+                }
+            }
+            "$phongtint" => {
+                if let Some(t) = parse_tint3(val) {
+                    phong_tint = Some([
+                        t[0].clamp(0.0, 3.0),
+                        t[1].clamp(0.0, 3.0),
+                        t[2].clamp(0.0, 3.0),
+                    ]);
+                }
+            }
             "include" => {
                 if info.include.is_none() {
                     let v = val.replace('\\', "/");
@@ -342,6 +376,16 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
         info.envmap_params = Some([
             envmap_contrast.unwrap_or(0.0),
             envmap_saturation.unwrap_or(1.0),
+        ]);
+    }
+    if phong {
+        let tint = phong_tint.unwrap_or([1.0, 1.0, 1.0]);
+        info.phong = Some([
+            phong_boost.unwrap_or(1.0),
+            phong_exponent.unwrap_or(16.0),
+            tint[0],
+            tint[1],
+            tint[2],
         ]);
     }
     // 优先级：Blend 压过 Mask；两者都无才是 Opaque

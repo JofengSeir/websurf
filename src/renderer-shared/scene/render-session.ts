@@ -85,6 +85,8 @@ import { collectParticleEntities, parseEntityIoBlocks, ParticleSystems, type Ent
 import {
   emptyEntityExtrasStats,
   EntityExtras,
+  parseEntityVolumeBoxes,
+  type DustVolumeBox,
   type EntityExtrasStats,
   collectRopeMaterials,
   type RopeTextureSpec,
@@ -561,6 +563,7 @@ export class RenderSession {
     // 关闭时 pending 为 null：mark / exclude / collect / 矩阵冻结豁免全都不执行，行为与旧版一致。
     // 只在 loadScene 入口解析一次 entityIoJson，同时喂给动态实体筛查与 setupSceneExtras。
     const entityBlocks = input.entityIoJson ? parseEntityIoBlocks(input.entityIoJson) : null;
+    const entityVolumeBoxes = input.entityIoJson ? parseEntityVolumeBoxes(input.entityIoJson) : undefined;
     const tonemap = tonemapExposureScaleFromEntityIo(input.entityIoJson);
     setMapExposureScale(tonemap.scale);
     if (tonemap.scale !== 1.0) {
@@ -799,7 +802,7 @@ export class RenderSession {
     // 必须早于 `precompileScene`，且先推一拍 `update`——粒子的网格/材质是在第一次
     // update 里才建出来的；晚于预编译就会在首帧现编 program（debug 实测单帧 84ms）。
     const ropeMaterials = await collectRopeMaterials(asm.gltf);
-    this.setupSceneExtras(entityBlocks, ropeMaterials);
+    this.setupSceneExtras(entityBlocks, ropeMaterials, entityVolumeBoxes);
 
     // 预编译必须在 scene.add(root) 之后：早于它编译的是空场景（game/debug 旧注释的同一约束）。
     precompileScene(this.renderer, this.scene, this.camera);
@@ -1014,7 +1017,11 @@ export class RenderSession {
   }
 
   /** 装配 `env_laser` 光束、PCF 粒子与地图资产实体图元（实体 lump 的副产物），并先推一拍 `update`。 */
-  private setupSceneExtras(entityBlocks?: EntityBlockRecords | null, ropeMaterials?: Map<string, RopeTextureSpec>): void {
+  private setupSceneExtras(
+    entityBlocks?: EntityBlockRecords | null,
+    ropeMaterials?: Map<string, RopeTextureSpec>,
+    volumeBoxes?: Map<number, DustVolumeBox>,
+  ): void {
     this.disposeSceneExtras();
     if (!entityBlocks || entityBlocks.length === 0) return;
     try {
@@ -1058,6 +1065,7 @@ export class RenderSession {
               console.warn(`[${this.app}][extras] ${label} 装配失败（跳过该类）：`, err);
             },
             ropeMaterials,
+            volumeBoxes,
           );
       if (this.entityExtras) {
         this.scene.add(this.entityExtras.root);
@@ -1079,7 +1087,7 @@ export class RenderSession {
       console.info(
         `[${this.app}][extras] env_laser ${beams.length} 条 / PCF 粒子 ${entities.length} 组 / ` +
           `资产实体 sprite ${extrasStats?.sprite ?? 0} · worldtext ${extrasStats?.worldtext ?? 0} · ` +
-          `rope ${extrasStats?.rope ?? 0} · beam ${extrasStats?.beam ?? 0} ` +
+          `rope ${extrasStats?.rope ?? 0} · beam ${extrasStats?.beam ?? 0} · dustmotes ${extrasStats?.dustmotes ?? 0} ` +
           `（新增 draws ${extrasStats?.draws ?? 0}）已挂入场景`,
       );
     } catch (err) {
@@ -1485,7 +1493,7 @@ export class RenderSession {
         if (this.particleSystems) this.particleSystems.update(animDt, this.camera);
         // 资产实体图元（sprite/文字/beam）是屏幕朝向的：相机一动就要重写四边形顶点。
         if (this.entityExtras) {
-          this.entityExtras.update(this.camera, activePvs);
+          this.entityExtras.update(this.camera, activePvs, animDt);
         }
       }
     }

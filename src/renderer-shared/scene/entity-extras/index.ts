@@ -6,6 +6,8 @@ import type { EntityBlockRecords } from '../particles.js';
 import { Beams, collectBeamEntities } from './beams.js';
 import { collectRopeChains, collectRopeMaterials, Ropes, type RopeCollectResult, type RopeTextureSpec } from './ropes.js';
 export { collectRopeMaterials, type RopeTextureSpec };
+import { collectDustMoteVolumes, DustMotes, parseEntityVolumeBoxes, type DustVolumeBox } from './dustmotes.js';
+export { parseEntityVolumeBoxes, type DustVolumeBox };
 import { collectSpriteEntities, SpriteGlows } from './sprites.js';
 import { collectWorldTextEntities, WorldTexts } from './worldtext.js';
 
@@ -19,7 +21,9 @@ export interface EntityExtrasStats {
   rope: number;
   /** `env_beam` 实体数。 */
   beam: number;
-  /** 新增的 draw call 数（四类各最多 1，合计 0-4）。 */
+  /** `func_dustmotes` 体积数。 */
+  dustmotes: number;
+  /** 新增的 draw call 数。 */
   draws: number;
   /** 绳索链数。 */
   ropeChains: number;
@@ -29,7 +33,7 @@ export interface EntityExtrasStats {
 
 /** 零统计（没有资产实体 / A/B 关闭时写入 `globalThis`）。每次返回新对象，避免被外部改写共享实例。 */
 export function emptyEntityExtrasStats(): EntityExtrasStats {
-  return { sprite: 0, worldtext: 0, rope: 0, beam: 0, draws: 0, ropeChains: 0, ropeSegments: 0 };
+  return { sprite: 0, worldtext: 0, rope: 0, beam: 0, dustmotes: 0, draws: 0, ropeChains: 0, ropeSegments: 0 };
 }
 
 /** 四类子图元的装配产物（null = 该类没有实体或装配失败）。 */
@@ -38,6 +42,7 @@ interface EntityExtrasParts {
   worldTexts: WorldTexts | null;
   ropes: Ropes | null;
   beams: Beams | null;
+  dustMotes: DustMotes | null;
 }
 
 /** 采集到的实体计数（构造 `EntityExtras` 前已经确定，用于统计口）。 */
@@ -46,6 +51,7 @@ interface EntityExtrasCounts {
   worldtext: number;
   rope: number;
   beam: number;
+  dustmotes: number;
   ropeChains: number;
   ropeSegments: number;
 }
@@ -64,6 +70,7 @@ export class EntityExtras {
   private readonly worldTexts: WorldTexts | null;
   private readonly ropes: Ropes | null;
   private readonly beams: Beams | null;
+  private readonly dustMotes: DustMotes | null;
 
   private constructor(parts: EntityExtrasParts, counts: EntityExtrasCounts) {
     this.root = new THREE.Group();
@@ -72,20 +79,24 @@ export class EntityExtras {
     this.worldTexts = parts.worldTexts;
     this.ropes = parts.ropes;
     this.beams = parts.beams;
+    this.dustMotes = parts.dustMotes;
     if (parts.sprites) this.root.add(parts.sprites.root);
     if (parts.worldTexts) this.root.add(parts.worldTexts.root);
     if (parts.ropes) this.root.add(parts.ropes.root);
     if (parts.beams) this.root.add(parts.beams.root);
+    if (parts.dustMotes) this.root.add(parts.dustMotes.root);
     this.stats = {
       sprite: counts.sprite,
       worldtext: counts.worldtext,
       rope: counts.rope,
       beam: counts.beam,
+      dustmotes: counts.dustmotes,
       draws:
         (parts.sprites ? parts.sprites.draws : 0) +
         (parts.worldTexts ? parts.worldTexts.draws : 0) +
         (parts.ropes ? parts.ropes.draws : 0) +
-        (parts.beams ? parts.beams.draws : 0),
+        (parts.beams ? parts.beams.draws : 0) +
+        (parts.dustMotes ? parts.dustMotes.draws : 0),
       ropeChains: counts.ropeChains,
       ropeSegments: counts.ropeSegments,
     };
@@ -96,6 +107,7 @@ export class EntityExtras {
     blocks: EntityBlockRecords,
     onWarn?: (label: string, err: unknown) => void,
     ropeMaterials?: Map<string, RopeTextureSpec>,
+    volumeBoxes?: Map<number, DustVolumeBox>,
   ): EntityExtras | null {
     if (blocks.length === 0) return null;
     const attempt = <T>(label: string, build: () => T): T | null => {
@@ -116,11 +128,13 @@ export class EntityExtras {
         segmentCount: 0,
       };
     const beamEntities = attempt('env_beam', () => collectBeamEntities(blocks)) ?? [];
+    const dustMoteVolumes = attempt('func_dustmotes', () => collectDustMoteVolumes(blocks, volumeBoxes)) ?? [];
     const total =
       spriteEntities.length +
       worldTextEntities.length +
       ropeResult.entityCount +
-      beamEntities.length;
+      beamEntities.length +
+      dustMoteVolumes.length;
     // 零实体：不建任何 three 对象/贴图（无这些实体的旧地图零新增对象、零新增 draw）。
     if (total === 0) return null;
 
@@ -138,14 +152,17 @@ export class EntityExtras {
         : null;
     const beams =
       beamEntities.length > 0 ? attempt('env_beam build', () => new Beams(beamEntities)) : null;
+    const dustMotes =
+      dustMoteVolumes.length > 0 ? attempt('func_dustmotes build', () => new DustMotes(dustMoteVolumes)) : null;
 
     return new EntityExtras(
-      { sprites, worldTexts, ropes, beams },
+      { sprites, worldTexts, ropes, beams, dustMotes },
       {
         sprite: spriteEntities.length,
         worldtext: worldTextEntities.length,
         rope: ropeResult.entityCount,
         beam: beamEntities.length,
+        dustmotes: dustMoteVolumes.length,
         ropeChains: ropeResult.chains.length,
         ropeSegments: ropes ? ropes.segmentCount : ropeResult.segmentCount,
       },
@@ -168,10 +185,11 @@ export class EntityExtras {
   }
 
   /** 每帧推进：sprite / 文字 / 光束都是屏幕朝向的，按相机矩阵重写四边形顶点，并按 PVS 隐藏不可见房间图元。 */
-  update(camera: THREE.Camera, pvs: EntityExtrasPvs | null = null): void {
+  update(camera: THREE.Camera, pvs: EntityExtrasPvs | null = null, dt = 1 / 64): void {
     this.sprites?.update(camera, pvs);
     this.worldTexts?.update(camera);
     this.beams?.update(camera, pvs);
+    this.dustMotes?.update(camera, pvs, dt);
   }
 
   /** 释放几何/材质/贴图；幂等。 */
@@ -180,6 +198,7 @@ export class EntityExtras {
     this.worldTexts?.dispose();
     this.ropes?.dispose();
     this.beams?.dispose();
+    this.dustMotes?.dispose();
     this.root.clear();
   }
 }

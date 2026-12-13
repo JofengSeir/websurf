@@ -149,6 +149,7 @@ pub struct InMemoryResources {
     pub material_bumpmap: std::collections::HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：键指向 `textures` 里的 `$bumpmap` PNG；`push_material` 据此推贴图并把纹理下标写进 extras `vbsp_bumpmap`
     pub material_envmap: std::collections::HashMap<String, [f32; 3]>,
     pub material_envmap_params: std::collections::HashMap<String, [f32; 2]>,
+    pub material_phong: std::collections::HashMap<String, [f32; 5]>,
     pub material_detail_tex: std::collections::HashMap<String, String>,
     pub material_detail: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::DetailParams>,
     pub material_envmap_mask: std::collections::HashMap<String, u8>,
@@ -827,6 +828,9 @@ impl ModelIntegrator {
             }
             if let Some(ep) = self.in_memory.material_envmap_params.get(&material_name) {
                 ex.insert("vbsp_envmap_params".into(), serde_json::json!(ep));
+            }
+            if let Some(p) = self.in_memory.material_phong.get(&material_name) {
+                ex.insert("vbsp_phong".into(), serde_json::json!(p));
             }
             if let Some(w) = self.in_memory.material_water.get(&material_name) {
                 ex.insert(

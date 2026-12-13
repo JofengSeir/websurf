@@ -105,7 +105,19 @@ export function applyBumpToMaterial(
 	const rawEp = ud.vbsp_envmap_params;
 	const envContrast = Array.isArray(rawEp) && typeof rawEp[0] === 'number' ? rawEp[0] : 0.0;
 	const envSat = Array.isArray(rawEp) && typeof rawEp[1] === 'number' ? rawEp[1] : 1.0;
-	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}|c${envContrast.toFixed(2)}|v3`;
+	const isSsBump = ud.vbsp_ssbump === true;
+	const rawPhong = ud.vbsp_phong;
+	const hasPhong =
+		!isTranslucentEnv &&
+		Array.isArray(rawPhong) &&
+		rawPhong.length >= 5 &&
+		rawPhong.every((v) => typeof v === 'number' && Number.isFinite(v));
+	const phongBoost = hasPhong ? (rawPhong as number[])[0] : 0.0;
+	const phongExp = hasPhong ? (rawPhong as number[])[1] : 16.0;
+	const phongTint = hasPhong
+		? new THREE.Vector3((rawPhong as number[])[2], (rawPhong as number[])[3], (rawPhong as number[])[4])
+		: null;
+	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}|c${envContrast.toFixed(2)}|s${isSsBump ? 1 : 0}|p${hasPhong ? 1 : 0}|v4`;
 	registerInjection(material, 'bumpmap', tag);
 
 	const previous = material.onBeforeCompile;
@@ -135,6 +147,10 @@ export function applyBumpToMaterial(
 		shader.uniforms.vbspBumpTranslucent = { value: isTranslucentEnv ? 1 : 0 };
 		shader.uniforms.vbspEnvContrast = { value: envContrast };
 		shader.uniforms.vbspEnvSat = { value: envSat };
+		if (hasPhong && phongTint) {
+			shader.uniforms.vbspPhongParams = { value: new THREE.Vector2(phongBoost, phongExp) };
+			shader.uniforms.vbspPhongTint = { value: phongTint };
+		}
 
 		// 顶点传递世界坐标供片元 dFdx/dFdy 求切线空间与 Fresnel 视线方向
 		if (!shader.vertexShader.includes('vbspBumpWPos')) {
@@ -155,12 +171,10 @@ export function applyBumpToMaterial(
 			'uniform float vbspBumpTranslucent;',
 			'uniform float vbspEnvContrast;',
 			'uniform float vbspEnvSat;',
-			'vec3 vbspPerturbNormal(vec3 wPos, vec2 uvCoord, vec3 tangentN) {',
+			...(hasPhong ? ['uniform vec2 vbspPhongParams;', 'uniform vec3 vbspPhongTint;'] : []),
+			'vec3 vbspPerturbNormal(vec3 wPos, vec2 uvCoord, vec3 N, vec3 tangentN) {',
 			'	vec3 dPdx = dFdx(wPos);',
 			'	vec3 dPdy = dFdy(wPos);',
-			'	vec3 geoN = cross(dPdx, dPdy);',
-			'	float geoLen = length(geoN);',
-			'	vec3 N = geoLen > 1e-8 ? geoN / geoLen : vec3(0.0, 1.0, 0.0);',
 			'	vec2 duv1 = dFdx(uvCoord);',
 			'	vec2 duv2 = dFdy(uvCoord);',
 			'	vec3 dp2perp = cross(dPdy, N);',
@@ -176,12 +190,15 @@ export function applyBumpToMaterial(
 
 		const isWvt = shader.fragmentShader.includes('vbspBlend');
 		const detailLines = [
+			'\tvec3 vbspRawGeoN = cross(dFdx(vbspBumpWPos), dFdy(vbspBumpWPos));',
+			'\tfloat vbspGeoNLen = length(vbspRawGeoN);',
+			'\tvec3 vbspGeoN = vbspGeoNLen > 1e-8 ? vbspRawGeoN / vbspGeoNLen : vec3(0.0, 1.0, 0.0);',
 			'\tvec4 vbspBumpSample = texture2D(vbspBumpTex, ' + uv + ');',
 			'\tvec2 vbspBumpXy = vbspBumpSample.xy * 2.0 - 1.0;',
 			...(isWvt ? ['\tfloat vbspBumpWvt = 1.0 - clamp(vbspBlend, 0.0, 1.0);'] : []),
 			'\tfloat vbspEffStrength = vbspBumpTranslucent > 0.5 ? vbspBumpStrength * 1.55 : vbspBumpStrength;',
 			'\tvec3 vbspTangentN = normalize(vec3(vbspBumpXy * vbspEffStrength' + (isWvt ? ' * vbspBumpWvt' : '') + ', sqrt(max(0.05, 1.0 - dot(vbspBumpXy, vbspBumpXy)))));',
-			'\tvec3 vbspWorldN = vbspPerturbNormal(vbspBumpWPos, ' + uv + ', vbspTangentN);',
+			'\tvec3 vbspWorldN = vbspPerturbNormal(vbspBumpWPos, ' + uv + ', vbspGeoN, vbspTangentN);',
 			'\tvec3 vbspBumpV = normalize(cameraPosition - vbspBumpWPos);',
 			'\tfloat vbspBumpNdotV = clamp(abs(dot(vbspWorldN, vbspBumpV)), 0.0, 1.0);',
 			'\tfloat vbspBumpFres = 0.04 + 0.96 * pow(1.0 - vbspBumpNdotV, 4.0);',
@@ -249,6 +266,31 @@ export function applyBumpToMaterial(
 				'\toutgoingLight += vec3(0.88, 0.94, 1.0) * vbspGlassSpec * (0.28 + 0.75 * vbspBumpFres);',
 			].join('\n');
 			frag = frag.replace('#include <opaque_fragment>', glassSpec + '\n\t#include <opaque_fragment>');
+		} else if (!isTranslucentEnv && frag.includes('#include <opaque_fragment>')) {
+			// 不透明材质的法线微浮雕调制：仅对法线偏离几何面的凹凸边缘做零均值明暗强化，保持全局曝光稳定
+			const reliefLines = isSsBump
+				? [
+						'\tfloat vbspSsLum = dot(vbspBumpSample.rgb, vec3(0.3333));',
+						'\tfloat vbspRelief = clamp(mix(1.0, vbspSsLum * 1.45, vbspBumpDetail * 0.48), 0.72, 1.24);',
+						'\toutgoingLight *= vbspRelief;',
+					]
+				: [
+						'\tvec3 vbspKeyDir = normalize(vec3(0.30, 0.86, 0.41));',
+						'\tvec3 vbspFillDir = normalize(vec3(-0.45, 0.55, -0.70));',
+						'\tfloat vbspDelta = (dot(vbspWorldN, vbspKeyDir) - dot(vbspGeoN, vbspKeyDir)) * 0.72 + (dot(vbspWorldN, vbspFillDir) - dot(vbspGeoN, vbspFillDir)) * 0.28;',
+						'\tfloat vbspRelief = clamp(1.0 + vbspDelta * vbspBumpDetail * 0.95, 0.70, 1.32);',
+						'\toutgoingLight *= vbspRelief;',
+					];
+			if (hasPhong) {
+				reliefLines.push(
+					'\tvec3 vbspPhongH = normalize(vbspBumpV + normalize(vec3(0.28, 0.86, 0.42)));',
+					'\tfloat vbspPhongSpec = pow(max(dot(vbspWorldN, vbspPhongH), 0.0), vbspPhongParams.y);',
+					'\tfloat vbspPhongLuma = clamp(dot(outgoingLight, vec3(0.299, 0.587, 0.114)), 0.0, 1.6);',
+					'\tfloat vbspPhongFres = 0.08 + 0.92 * pow(1.0 - vbspBumpNdotV, 3.5);',
+					'\toutgoingLight += vbspPhongTint * (vbspPhongSpec * 0.42 + vbspPhongFres * 0.07) * vbspPhongParams.x * vbspPhongLuma;',
+				);
+			}
+			frag = frag.replace('#include <opaque_fragment>', reliefLines.join('\n') + '\n\t#include <opaque_fragment>');
 		}
 
 		shader.fragmentShader = frag;
@@ -416,7 +458,12 @@ export function applyBumpShaders(root: THREE.Object3D): number {
 			material.blending !== THREE.AdditiveBlending &&
 			material.polygonOffset !== true &&
 			(hasEnv || GLASS_NAME_RE.test(material.name ?? ''));
-		if ((material as THREE.MeshBasicMaterial).map && hasEnv) {
+		const isWvtSsBump = ud.vbsp_ssbump === true && ud.vbsp_basetexture2 != null;
+		if (
+			(material as THREE.MeshBasicMaterial).map &&
+			material.blending !== THREE.AdditiveBlending &&
+			(hasEnv || !isWvtSsBump)
+		) {
 			const bump = bumpForMaterial(material);
 			if (bump) {
 				applyBumpToMaterial(material, bump, strengthOverride() ?? DEFAULT_STRENGTH);

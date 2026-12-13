@@ -133,6 +133,7 @@ fn export_glb_impl(
         material_nocull: materials.nocull,
         material_envmap: materials.envmap_tints,
         material_envmap_params: materials.envmap_params,
+        material_phong: materials.phong,
         material_bumpmap: materials.bumpmaps,
         material_detail_tex: materials.detail_textures,
         material_detail: materials.details,

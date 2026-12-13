@@ -599,6 +599,7 @@ impl BspProcessor {
                 material_nocull: std::collections::HashSet::new(),
                 material_envmap: std::collections::HashMap::new(),
                 material_envmap_params: std::collections::HashMap::new(),
+                material_phong: std::collections::HashMap::new(),
                 material_bumpmap: std::collections::HashMap::new(),
                 material_detail_tex: std::collections::HashMap::new(),
                 material_detail: std::collections::HashMap::new(),
