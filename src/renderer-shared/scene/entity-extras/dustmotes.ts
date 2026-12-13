@@ -12,7 +12,7 @@ import { makeGlowTexture } from './textures.js';
 const DUST_RENDER_ORDER = 12;
 /** 全图微尘总粒子上限（1 次 draw call，锁定 320fps 预算）。 */
 const MAX_TOTAL_MOTES = 384;
-const MAX_PER_VOLUME = 40;
+const MAX_PER_VOLUME = 128;
 const MIN_PER_VOLUME = 6;
 /** 加法混合下压低单颗亮度，避免 4 个重叠体积在拱门处洗白。 */
 const ADDITIVE_GAIN = 0.34;
@@ -238,15 +238,17 @@ export class DustMotes {
         const life = vol.lifetimeMin + (vol.lifetimeMax - vol.lifetimeMin) * rng();
         const size = vol.sizeMin + (vol.sizeMax - vol.sizeMin) * rng();
         const spd = vol.frozen ? 0 : vol.speedMax * (0.25 + 0.75 * rng());
+        // Source c_func_dust.cpp 口径：func_dustmotes 粒子为三维各向同性随机漂移，不强加向上浮力。
         const theta = rng() * Math.PI * 2;
-        const vyFactor = 0.2 + 0.6 * rng();
+        const uz = rng() * 2 - 1;
+        const rHoriz = Math.sqrt(Math.max(0, 1 - uz * uz));
         particles.push({
           u0: rng(),
           v0: rng(),
           w0: rng(),
-          vx: Math.cos(theta) * spd * 0.65,
-          vy: vyFactor * spd * 0.75,
-          vz: Math.sin(theta) * spd * 0.65,
+          vx: Math.cos(theta) * rHoriz * spd,
+          vy: uz * spd,
+          vz: Math.sin(theta) * rHoriz * spd,
           halfSize: size * 0.5,
           life,
           phase0: rng(),

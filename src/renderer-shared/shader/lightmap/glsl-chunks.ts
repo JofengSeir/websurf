@@ -77,9 +77,9 @@ const ENVMAP_MODULATED = (termExpr: string): string =>
 		'\t\tvec4 envColor = vec4( 0.0 );',
 		'\t#endif',
 		'\t#ifdef ENVMAP_BLENDING_MULTIPLY',
-		'\t\toutgoingLight = mix( outgoingLight, outgoingLight * envColor.xyz, specularStrength * reflectivity * ' +
+		'\t\toutgoingLight = mix( outgoingLight, outgoingLight * envColor.xyz, clamp( specularStrength * reflectivity * ' +
 			termExpr +
-			' );',
+			', 0.0, 1.0 ) );',
 		'\t#elif defined( ENVMAP_BLENDING_ADD )',
 		'\t\toutgoingLight += envColor.xyz * specularStrength * reflectivity * ' + termExpr + ';',
 		'\t#endif',

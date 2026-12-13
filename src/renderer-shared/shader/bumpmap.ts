@@ -435,7 +435,31 @@ export function applyBumpShaders(root: THREE.Object3D): number {
 					bound = m.clone();
 					bound.onBeforeCompile = m.onBeforeCompile;
 					bound.customProgramCacheKey = m.customProgramCacheKey;
-					(bound as THREE.MeshBasicMaterial).envMap = localCm.texture;
+					const bm = bound as THREE.MeshBasicMaterial;
+					bm.envMap = localCm.texture;
+					// applyBumpShaders 在天空盒 setReflectionEnvMap 之前执行时，原材质可能尚未配置 AddOperation/reflectivity；
+					// 若保留 Three.js 默认 MultiplyOperation + reflectivity=1.0，会在高光照区触发 mix() 越界外推产生红/黄/黑反色斑。
+					bm.combine = THREE.AddOperation;
+					const ov = (globalThis as { __vbspEnvMapAll?: unknown }).__vbspEnvMapAll;
+					const rawEnv = ud.vbsp_envmap;
+					const tintVec =
+						Array.isArray(rawEnv) && rawEnv.length >= 3
+							? [Number(rawEnv[0]), Number(rawEnv[1]), Number(rawEnv[2])]
+							: null;
+					const tint =
+						typeof ov === 'number'
+							? ov
+							: tintVec
+								? (tintVec[0] + tintVec[1] + tintVec[2]) / 3
+								: null;
+					if (tint !== null && Number.isFinite(tint)) {
+						bm.reflectivity = Math.max(0, Math.min(0.5, tint * 0.35));
+					} else if ((m as THREE.MeshBasicMaterial).combine !== THREE.AddOperation) {
+						bm.reflectivity = Math.min(bm.reflectivity, 0.35);
+					}
+					if (tintVec) {
+						(bound.userData as Record<string, unknown>).__vbspEnvTint = tintVec;
+					}
 					bound.needsUpdate = true;
 					clonedByKey.set(key, bound);
 				}

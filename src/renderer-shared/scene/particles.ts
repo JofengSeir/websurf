@@ -212,9 +212,44 @@ const ALCH_PROFILES: Record<string, AlchProfile> = {
   },
 };
 
-/** 其余辉光效果（snow 仍是近似值，等参数表再替换）。 */
-const GLOW_PROFILES: Record<string, { size: number; color: number; count: number }> = {
-  tendies_snow01: { size: 14, color: 0xffffff, count: 12 },
+interface GlowBoxFallSpec {
+  /** Y-up 水平发射半宽（X/Z）与下落垂直跨度（HU）。 */
+  halfX: number;
+  halfZ: number;
+  fallHeight: number;
+  speedMin: number;
+  speedMax: number;
+  sizeMin: number;
+  sizeMax: number;
+  alphaMin: number;
+  alphaMax: number;
+}
+
+interface GlowProfile {
+  size: number;
+  color: number;
+  count: number;
+  boxFall?: GlowBoxFallSpec;
+}
+
+/** 其余辉光/降雪效果（`tendies_snow01` 参数取自内嵌 `tendies_particles.pcf` 实测值）。 */
+const GLOW_PROFILES: Record<string, GlowProfile> = {
+  tendies_snow01: {
+    size: 24,
+    color: 0xffffff,
+    count: 256,
+    boxFall: {
+      halfX: 4096,
+      halfZ: 512,
+      fallHeight: 6000,
+      speedMin: 256,
+      speedMax: 512,
+      sizeMin: 16,
+      sizeMax: 32,
+      alphaMin: 55 / 255,
+      alphaMax: 180 / 255,
+    },
+  },
 };
 
 /** 一个 rope 粒子（发射时刻、位置、速度）。 */
@@ -985,6 +1020,8 @@ interface GlowCluster {
   phases: number[];
   drift: number[];
   sizeScales: number[];
+  alphas: number[];
+  fallHeight: number;
   color: THREE.Color;
   slots: number[];
   count: number;
@@ -1565,25 +1602,42 @@ export class ParticleSystems {
     return owned ? !this.suppressed.has(entityIndex) : null;
   }
 
-  /** 辉光簇（`tendies_snow01` 类）改成描述符：每帧按相机基向量写进共享的 sprite 批（原来每个光点一个 `THREE.Sprite` = 1 draw）。随机数调用顺序与原实现一致。 */
-  private buildGlow(entity: ParticleEntity, glow: { size: number; color: number; count: number }, firstSlot: number): GlowCluster {
+  /** 辉光/降雪簇改成描述符：每帧按相机基向量写进共享的 sprite 批（0 额外 draw call）。 */
+  private buildGlow(entity: ParticleEntity, glow: GlowProfile, firstSlot: number): GlowCluster {
     const basePositions: THREE.Vector3[] = [];
     const phases: number[] = [];
     const drift: number[] = [];
     const sizeScales: number[] = [];
+    const alphas: number[] = [];
     const slots: number[] = [];
+    const bf = glow.boxFall;
     for (let i = 0; i < glow.count; i++) {
-      const offset = new THREE.Vector3(
-        (Math.random() - 0.5) * glow.size * 0.8,
-        Math.random() * glow.size * 1.4,
-        (Math.random() - 0.5) * glow.size * 0.8,
-      );
-      const base = new THREE.Vector3(entity.origin[0], entity.origin[1], entity.origin[2]).add(offset);
-      basePositions.push(base);
-      sizeScales.push(glow.size * (0.5 + Math.random() * 0.7));
-      slots.push(firstSlot + i);
-      phases.push(Math.random() * Math.PI * 2);
-      drift.push(8 + Math.random() * 18);
+      if (bf) {
+        const base = new THREE.Vector3(
+          entity.origin[0] + (Math.random() * 2 - 1) * bf.halfX,
+          entity.origin[1],
+          entity.origin[2] + (Math.random() * 2 - 1) * bf.halfZ,
+        );
+        basePositions.push(base);
+        sizeScales.push(bf.sizeMin + Math.random() * (bf.sizeMax - bf.sizeMin));
+        alphas.push(bf.alphaMin + Math.random() * (bf.alphaMax - bf.alphaMin));
+        slots.push(firstSlot + i);
+        phases.push(Math.random());
+        drift.push(bf.speedMin + Math.random() * (bf.speedMax - bf.speedMin));
+      } else {
+        const offset = new THREE.Vector3(
+          (Math.random() - 0.5) * glow.size * 0.8,
+          Math.random() * glow.size * 1.4,
+          (Math.random() - 0.5) * glow.size * 0.8,
+        );
+        const base = new THREE.Vector3(entity.origin[0], entity.origin[1], entity.origin[2]).add(offset);
+        basePositions.push(base);
+        sizeScales.push(glow.size * (0.5 + Math.random() * 0.7));
+        alphas.push(0.32);
+        slots.push(firstSlot + i);
+        phases.push(Math.random() * Math.PI * 2);
+        drift.push(8 + Math.random() * 18);
+      }
     }
     return {
       ownerIndex: entity.entityIndex ?? -1,
@@ -1591,6 +1645,8 @@ export class ParticleSystems {
       phases,
       drift,
       sizeScales,
+      alphas,
+      fallHeight: bf ? bf.fallHeight : 0,
       // SpriteMaterial.color 会按 SRGB→线性转换；THREE.Color 构造同源，逐像素等价。
       color: new THREE.Color(glow.color),
       slots,
@@ -1672,6 +1728,36 @@ export class ParticleSystems {
       cluster.elapsed += dt;
       for (let i = 0; i < cluster.count; i++) {
         const base = cluster.basePositions[i];
+        if (cluster.fallHeight > 0) {
+          // 盒体降雪模式：沿 -Y 连续下落并按寿命 0→0.5 淡入、0.5→1.0 淡出
+          const fallH = cluster.fallHeight;
+          const prog = (cluster.phases[i] + (cluster.elapsed * cluster.drift[i]) / fallH) % 1;
+          const px = base.x + Math.sin(cluster.elapsed * 0.6 + cluster.phases[i] * 6.283) * 28;
+          const py = base.y - prog * fallH;
+          const pz = base.z + Math.cos(cluster.elapsed * 0.5 + cluster.phases[i] * 6.283) * 20;
+          const dx = px - camera.position.x;
+          const dy = py - camera.position.y;
+          const dz = pz - camera.position.z;
+          const reach = maxDist + cluster.sizeScales[i];
+          if (dx * dx + dy * dy + dz * dz > reach * reach) {
+            this.spriteBatch.collapseAt(cluster.slots[i]);
+            continue;
+          }
+          const fade = prog < 0.5 ? prog * 2 : (1 - prog) * 2;
+          this.spriteBatch.billboardAt(
+            cluster.slots[i],
+            px,
+            py,
+            pz,
+            cluster.sizeScales[i],
+            this.basis,
+            cluster.color.r,
+            cluster.color.g,
+            cluster.color.b,
+            cluster.alphas[i] * fade,
+          );
+          continue;
+        }
         const dx = base.x - camera.position.x;
         const dy = base.y - camera.position.y;
         const dz = base.z - camera.position.z;
