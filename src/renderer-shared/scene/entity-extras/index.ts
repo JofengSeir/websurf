@@ -107,7 +107,7 @@ export class EntityExtras {
       }
     };
 
-    const spriteEntities = attempt('env_sprite', () => collectSpriteEntities(blocks)) ?? [];
+    const spriteEntities = attempt('env_sprite', () => collectSpriteEntities(blocks, ropeMaterials)) ?? [];
     const worldTextEntities = attempt('point_worldtext', () => collectWorldTextEntities(blocks)) ?? [];
     const ropeResult: RopeCollectResult =
       attempt('move_rope/keyframe_rope', () => collectRopeChains(blocks)) ?? {
@@ -126,7 +126,7 @@ export class EntityExtras {
 
     const sprites =
       spriteEntities.length > 0
-        ? attempt('env_sprite build', () => new SpriteGlows(spriteEntities))
+        ? attempt('env_sprite build', () => new SpriteGlows(spriteEntities, ropeMaterials))
         : null;
     const worldTexts =
       worldTextEntities.length > 0

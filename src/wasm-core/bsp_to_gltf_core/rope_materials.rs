@@ -45,14 +45,21 @@ fn is_default_cable(norm: &str) -> bool {
     norm.is_empty() || norm.starts_with("cable/cable") || norm.starts_with("cable/rope")
 }
 
-/// 从原始实体 lump 文本提取所有 `move_rope` / `keyframe_rope` 的自定义 `RopeMaterial` 名称。
+fn is_custom_sprite_model(norm: &str) -> bool {
+    !norm.is_empty() && !norm.starts_with("sprites/") && !norm.ends_with(".spr")
+}
+
+/// 从原始实体 lump 文本提取所有 `move_rope` / `keyframe_rope` 的自定义 `RopeMaterial`，
+/// 以及 `env_sprite` / `env_sprite_clientside` 的非 `sprites/*` 自定义 VMT 名称。
 fn collect_rope_material_names(ent_raw: &str) -> Vec<String> {
     let mut set = BTreeSet::new();
     for block in ent_raw.split('}') {
         let Some(start) = block.find('{') else { continue };
         let body = &block[start + 1..];
         let mut is_rope = false;
-        let mut mat: Option<String> = None;
+        let mut is_sprite = false;
+        let mut rope_mat: Option<String> = None;
+        let mut sprite_mat: Option<String> = None;
         for line in body.split(['\n', '\r']) {
             let mut quotes = line.split('"');
             let _ = quotes.next();
@@ -62,16 +69,29 @@ fn collect_rope_material_names(ent_raw: &str) -> Vec<String> {
             if k.eq_ignore_ascii_case("classname") {
                 if v.eq_ignore_ascii_case("move_rope") || v.eq_ignore_ascii_case("keyframe_rope") {
                     is_rope = true;
+                } else if v.eq_ignore_ascii_case("env_sprite")
+                    || v.eq_ignore_ascii_case("env_sprite_clientside")
+                {
+                    is_sprite = true;
                 }
             } else if k.eq_ignore_ascii_case("ropematerial") {
                 let norm = normalize_mat_name(v);
                 if !is_default_cable(&norm) {
-                    mat = Some(norm);
+                    rope_mat = Some(norm);
+                }
+            } else if k.eq_ignore_ascii_case("model") {
+                let norm = normalize_mat_name(v);
+                if is_custom_sprite_model(&norm) {
+                    sprite_mat = Some(norm);
                 }
             }
         }
         if is_rope {
-            if let Some(m) = mat {
+            if let Some(m) = rope_mat {
+                set.insert(m);
+            }
+        } else if is_sprite {
+            if let Some(m) = sprite_mat {
                 set.insert(m);
             }
         }

@@ -48,7 +48,7 @@ export class BillboardQuadBatch {
   /** 上一帧 end 时上传过的 live 数量；color/uv 是常量，只在数量变化时重传。 */
   private lastEndLive = -1;
 
-  constructor(texture: THREE.Texture, capacity: number, renderOrder: number, blend: BillboardBlend) {
+  constructor(texture: THREE.Texture, capacity: number, renderOrder: number, blend: BillboardBlend, alphaTest = 0) {
     this.capacity = Math.max(1, Math.floor(capacity));
     const quads = this.capacity;
     this.positions = new Float32Array(quads * 12);
@@ -76,12 +76,14 @@ export class BillboardQuadBatch {
     geometry.setIndex(indices);
     geometry.setDrawRange(0, quads * 6);
     this.geometry = geometry;
+    const isAlphaTest = alphaTest > 0 && blend !== 'additive';
     const material = new THREE.MeshBasicMaterial({
       map: texture,
       vertexColors: true,
-      transparent: true,
+      transparent: !isAlphaTest,
+      alphaTest: isAlphaTest ? alphaTest : 0,
       blending: blend === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
-      depthWrite: false,
+      depthWrite: isAlphaTest,
       // 屏幕朝向 quad 的绕序在极端视角下可能翻面；两种混合方式下双面与单面等价。
       side: THREE.DoubleSide,
       fog: false,

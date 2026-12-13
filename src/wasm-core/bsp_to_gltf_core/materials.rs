@@ -548,10 +548,46 @@ fn parse_shader_name(vdf: &str) -> Option<String> {
 /// 数值，只收能解析成 `f32` 的那些。少于 3 个数返回 `None`；每个通道 clamp 到
 /// 0–255 后四舍五入，alpha 恒为 255。
 /// 不处理嵌套块，也不解析 `$color` 以外的基色写法。
+/// 在 VMT 小写文本里查找 `$key`（同时兼容带引号 `"$key"` 与无引号 `$key`），
+/// 返回键名末尾（紧接其后的字节下标），严格检查词边界避免 `$basetexture` 误命中 `$basetexture2`。
+fn find_dollar_key_end(lower: &str, key: &str) -> Option<usize> {
+    let bare = key.trim().trim_matches('"');
+    if bare.is_empty() {
+        return None;
+    }
+    let bytes = lower.as_bytes();
+    let mut offset = 0usize;
+    while let Some(rel) = lower[offset..].find(bare) {
+        let start = offset + rel;
+        let end = start + bare.len();
+        let quoted_left = start > 0 && bytes[start - 1] == b'"';
+        let quoted_right = end < bytes.len() && bytes[end] == b'"';
+        if quoted_left && quoted_right {
+            let before_ok = start < 2
+                || matches!(bytes[start - 2], b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}');
+            let after_ok = end + 1 >= bytes.len()
+                || matches!(bytes[end + 1], b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'{' | b'}');
+            if before_ok && after_ok {
+                return Some(end + 1);
+            }
+        } else if !quoted_left && !quoted_right {
+            let before_ok = start == 0
+                || matches!(bytes[start - 1], b' ' | b'\t' | b'\r' | b'\n' | b'{' | b'}');
+            let after_ok = end >= bytes.len()
+                || matches!(bytes[end], b' ' | b'\t' | b'\r' | b'\n' | b'"' | b'{' | b'}');
+            if before_ok && after_ok {
+                return Some(end);
+            }
+        }
+        offset = end;
+    }
+    None
+}
+
 fn parse_dollar_color(vdf: &str) -> Option<[u8; 4]> {
     let lower = vdf.to_ascii_lowercase();
-    let at = lower.find("\"$color\"")?;
-    let rest = &vdf[at + "\"$color\"".len()..];
+    let after = find_dollar_key_end(&lower, "\"$color\"")?;
+    let rest = &vdf[after..];
     let open = rest.find('{')?;
     let close = rest[open..].find('}')? + open;
     let nums: Vec<f32> = rest[open + 1..close]
@@ -577,19 +613,28 @@ fn parse_dollar_color(vdf: &str) -> Option<[u8; 4]> {
 /// 值不是「引号开头」时返回 `None`（例如键后面直接换行、或值没加引号）：宁可漏判成
 /// 无反射，也不要把下一个键的键名当成值。
 fn parse_dollar_value<'a>(vdf: &'a str, lower: &str, key: &str) -> Option<&'a str> {
-    let at = lower.find(key)?;
-    let rest = &vdf[at + key.len()..];
+    let after = find_dollar_key_end(lower, key)?;
+    let rest = &vdf[after..];
     let t = rest.trim_start();
-    if !t.starts_with('"') {
-        return None;
-    }
-    let s = &t[1..];
-    let close = s.find('"')?;
-    let out = s[..close].trim();
-    if out.is_empty() {
-        None
+    if let Some(s) = t.strip_prefix('"') {
+        let close = s.find('"')?;
+        let out = s[..close].trim();
+        if out.is_empty() {
+            None
+        } else {
+            Some(out)
+        }
     } else {
-        Some(out)
+        // Source VMT 也允许无引号单 token 值（如 `$envmap env_cubemap`、`$ssbump 1`、`$detailscale 1.9`）
+        let end = t
+            .find(|c: char| c.is_whitespace() || c == '}' || c == '{' || c == '"')
+            .unwrap_or(t.len());
+        let out = t[..end].trim();
+        if out.is_empty() || out.starts_with('$') || out.starts_with('%') {
+            None
+        } else {
+            Some(out)
+        }
     }
 }
 
@@ -766,8 +811,8 @@ fn parse_dollar_f32(vdf: &str, lower: &str, key: &str) -> Option<f32> {
             return Some(n);
         }
     }
-    let at = lower.find(key)?;
-    let rest = vdf[at + key.len()..].trim_start();
+    let after = find_dollar_key_end(lower, key)?;
+    let rest = vdf[after..].trim_start();
     let end = rest
         .find(|c: char| c.is_whitespace() || c == ',' || c == '}' || c == '{' || c == '"')
         .unwrap_or(rest.len());
@@ -1742,17 +1787,8 @@ fn has_decode_arm(f: crate::texture_utils::image::ImageFormat) -> bool {
 /// 扫描方式与 [`parse_dollar_color`] 同一套：在**小写副本**里定位 `"$basetexture2"`，再按同一
 /// 字节偏移切原文，取紧随其后的第一对引号内的值。只做扁平扫描，不处理注释与嵌套块。
 fn parse_dollar_basetexture2(vdf: &str) -> Option<String> {
-    let lower = vdf.to_ascii_lowercase();
-    let key = "\"$basetexture2\"";
-    let at = lower.find(key)?;
-    let rest = &vdf[at + key.len()..];
-    let open = rest.find('"')?;
-    let close = rest[open + 1..].find('"')? + open + 1;
-    let value = rest[open + 1..close].trim();
-    if value.is_empty() {
-        return None;
-    }
-    Some(value.to_string())
+    let (cleaned, lower) = strip_comments_and_nested(vdf);
+    parse_dollar_value(&cleaned, &lower, "\"$basetexture2\"").map(str::to_string)
 }
 
 /// 加载 `$basetexture2` 指向的 VTF，供 `MaterialData::basetexture2` 使用。
