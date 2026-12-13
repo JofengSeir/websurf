@@ -1,6 +1,6 @@
 /** Source `WindowImposter` 假天空盒着色器：单次 cubemap 视线方向采样，零额外 Pass。 */
 import * as THREE from 'three';
-import { sliceStripToCubeTexture } from '../environment/local-cubemaps.js';
+import { decodeGltfImageBitmap, sliceStripToCubeTexture, type GltfImageParserLike } from '../environment/local-cubemaps.js';
 
 interface WindowImposterMeta {
   img: number;
@@ -8,7 +8,7 @@ interface WindowImposterMeta {
 }
 
 interface GltfLike {
-  parser?: { getDependency(type: string, index: number): Promise<unknown> };
+  parser?: GltfImageParserLike;
 }
 
 const imposterTextures = new Map<number, THREE.CubeTexture>();
@@ -54,14 +54,15 @@ export async function collectWindowImposterTextures(
   let loaded = 0;
   for (const [imgIdx, size] of needed.entries()) {
     try {
-      const rawImg = (await parser.getDependency('image', imgIdx)) as CanvasImageSource | null;
+      const rawImg = await decodeGltfImageBitmap(parser, imgIdx);
       if (!rawImg) continue;
       const cubeTex = sliceStripToCubeTexture(rawImg, size);
+      rawImg.close();
       if (!cubeTex) continue;
       imposterTextures.set(imgIdx, cubeTex);
       loaded++;
-    } catch {
-      // 单张解码失败不影响其余场景
+    } catch (err) {
+      console.warn(`[window-imposter] cubemap 解码失败 (img=${imgIdx}):`, err);
     }
   }
   if (loaded > 0) {

@@ -56,7 +56,10 @@ interface RopeMaterialEntryJson {
 interface GltfLike {
   asset?: { extras?: { vbsp_rope_materials?: unknown } };
   parser?: {
-    json?: { asset?: { extras?: { vbsp_rope_materials?: unknown } } };
+    json?: {
+      asset?: { extras?: { vbsp_rope_materials?: unknown } };
+      images?: Array<{ bufferView?: number; mimeType?: string }>;
+    };
     getDependency(type: string, index: number): Promise<unknown>;
   };
 }
@@ -117,9 +120,14 @@ export async function collectRopeMaterials(
     const item = raw as RopeMaterialEntryJson | null;
     if (!item || typeof item.name !== 'string' || typeof item.img !== 'number') continue;
     try {
-      const img = (await parser.getDependency('image', item.img)) as CanvasImageSource | null;
-      if (!img) continue;
+      const imgDef = parser.json?.images?.[item.img];
+      const bvIndex = imgDef?.bufferView;
+      if (typeof bvIndex !== 'number') continue;
+      const ab = (await parser.getDependency('bufferView', bvIndex)) as ArrayBuffer | null;
+      if (!ab) continue;
+      const img = await createImageBitmap(new Blob([ab], { type: imgDef?.mimeType || 'image/png' }));
       const tex = new THREE.Texture(img as TexImageSource);
+      tex.flipY = false;
       tex.colorSpace = THREE.SRGBColorSpace;
       tex.wrapS = THREE.RepeatWrapping;
       tex.wrapT = THREE.RepeatWrapping;
@@ -290,7 +298,7 @@ export class Ropes {
             bucket.positions.push(x, y + halfH, z, x, y - halfH, z);
             if (rot90) {
               const uAlong = along * Math.max(0.25, Math.abs(spec.scale[0]));
-              bucket.uvs.push(uAlong, 1.0, uAlong, 0.0);
+              bucket.uvs.push(uAlong, 0.0, uAlong, 1.0);
             } else {
               const vAlong = along * Math.max(0.25, Math.abs(spec.scale[1]));
               bucket.uvs.push(0.0, vAlong, 1.0, vAlong);

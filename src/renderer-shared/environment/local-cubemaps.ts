@@ -14,9 +14,28 @@ interface LocalCubemapRecord {
 	texture: THREE.CubeTexture;
 }
 
+export interface GltfImageParserLike {
+	json?: { images?: Array<{ bufferView?: number; mimeType?: string }> };
+	getDependency(type: string, index: number): Promise<unknown>;
+}
+
 interface GltfLike {
 	asset?: { extras?: { vbsp_cubemaps?: unknown } };
-	parser?: { getDependency(type: string, index: number): Promise<unknown> };
+	parser?: GltfImageParserLike;
+}
+
+/** 从 GLB `images[imgIndex]` 的 `bufferView` 解码 `ImageBitmap`（绕开 Three.js `getDependency('image')` 的递归栈溢出）。 */
+export async function decodeGltfImageBitmap(
+	parser: GltfImageParserLike,
+	imgIndex: number,
+): Promise<ImageBitmap | null> {
+	const imgDef = parser.json?.images?.[imgIndex];
+	const bvIndex = imgDef?.bufferView;
+	if (typeof bvIndex !== 'number') return null;
+	const ab = (await parser.getDependency('bufferView', bvIndex)) as ArrayBuffer | null;
+	if (!ab) return null;
+	const blob = new Blob([ab], { type: imgDef?.mimeType || 'image/png' });
+	return createImageBitmap(blob);
 }
 
 /** 极面（槽 2=py, 3=ny）顺时针 90° 旋转圈数，与 `skybox.ts` 保持同一约定。 */
@@ -76,9 +95,10 @@ export async function collectLocalCubemaps(
 		const item = rawList[i] as CubemapEntryJson | null;
 		if (!item || typeof item.img !== 'number' || typeof item.size !== 'number') continue;
 		try {
-			const rawImg = (await parser.getDependency('image', item.img)) as CanvasImageSource | null;
+			const rawImg = await decodeGltfImageBitmap(parser, item.img);
 			if (!rawImg) continue;
 			const texture = sliceStripToCubeTexture(rawImg, item.size);
+			rawImg.close();
 			if (!texture) continue;
 			let pos: THREE.Vector3 | null = null;
 			if (Array.isArray(item.pos) && item.pos.length >= 3) {
