@@ -1873,7 +1873,7 @@ fn decode_vtf_image(vtf_data: &[u8]) -> Result<DynamicImage, Error> {
     if let Ok(vtf) = crate::texture_utils::from_bytes(vtf_data) {
         if matches!(
             vtf.highres_image.format,
-            F::Bgr888 | F::Rgb565 | F::Rgba16161616f
+            F::Bgr888 | F::Bgra8888 | F::Abgr8888 | F::Argb8888 | F::Rgb565 | F::Rgba16161616f
         ) {
             if let Ok(img) = vtf.highres_image.decode(0) {
                 return Ok(DynamicImage::ImageRgba8(img.into_rgba8()));
