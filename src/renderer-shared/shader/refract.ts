@@ -205,23 +205,23 @@ void main() {
 			}
 			outAlpha = clamp(0.78 + crest * 0.14 + fres * 0.10, 0.68, 0.96);
 		} else {
-			// Source Refract 冰晶：以纯 3D 棱镜折射为主体，边缘仅按陡峭 Fresnel 叠加去饱和银灰反射，避免过亮发青。
-			float iceFres = 0.04 + 0.96 * pow(1.0 - ndv, 3.6);
-			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.8);
+			// Source Refract 冰晶：纯 3D 棱镜折射核心 + 清冷灰蓝陡峭 Fresnel 反射，通透不发灰也不过艳。
+			float iceFres = 0.05 + 0.95 * pow(1.0 - ndv, 3.2);
+			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
 			vec3 L1 = normalize(vec3(0.25, 0.88, 0.40));
 			vec3 L2 = normalize(vec3(-0.45, 0.65, -0.60));
-			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 128.0) * 0.34
-				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 96.0) * 0.16;
+			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 128.0) * 0.45
+				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 96.0) * 0.20;
 			outColor = refrLin;
 			if (uHasEnv > 0.5) {
 				vec3 rVec = reflect(-V, Nw);
 				vec3 envLin = pow(max(textureCube(uEnvMap, rVec).rgb, vec3(0.0)), vec3(2.2));
 				float envLuma = dot(envLin, vec3(0.299, 0.587, 0.114));
-				vec3 envCool = mix(vec3(envLuma), envLin, 0.42);
-				vec3 envPunch = mix(envCool, envCool * envCool * 1.25, 0.40) * uEnvTint;
-				outColor += envPunch * (0.04 + iceFres * 0.34);
+				vec3 envCool = mix(vec3(envLuma), envLin, 0.62) * vec3(0.88, 0.95, 1.0);
+				vec3 envPunch = mix(envCool, envCool * envCool * 1.32, 0.38) * uEnvTint;
+				outColor += envPunch * (0.06 + iceFres * 0.52);
 			}
-			outColor += vec3(0.92, 0.95, 0.98) * (edgeRim * 0.12 + specSharp);
+			outColor += vec3(0.88, 0.94, 1.0) * (edgeRim * 0.16 + specSharp);
 			outAlpha = 1.0;
 		}
 	} else {

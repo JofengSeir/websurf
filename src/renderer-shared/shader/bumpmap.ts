@@ -105,7 +105,7 @@ export function applyBumpToMaterial(
 	const rawEp = ud.vbsp_envmap_params;
 	const envContrast = Array.isArray(rawEp) && typeof rawEp[0] === 'number' ? rawEp[0] : 0.0;
 	const envSat = Array.isArray(rawEp) && typeof rawEp[1] === 'number' ? rawEp[1] : 1.0;
-	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}|c${envContrast.toFixed(2)}|v2`;
+	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}|c${envContrast.toFixed(2)}|v3`;
 	registerInjection(material, 'bumpmap', tag);
 
 	const previous = material.onBeforeCompile;
@@ -190,11 +190,11 @@ export function applyBumpToMaterial(
 			'\t\t// 还原粗糙磨砂玻璃颗粒感，同时适度收住冷蓝基色避免过艳过亮',
 			'\t\tfloat vbspFrostRough = clamp(length(vbspBumpXy), 0.0, 1.0);',
 			'\t\tfloat vbspBaseLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));',
-			'\t\tdiffuseColor.rgb = mix(vec3(vbspBaseLuma), diffuseColor.rgb, 0.72) * clamp(0.80 + vbspFrostGrain * 0.24 + vbspFrostRough * 0.08, 0.60, 1.02);',
+			'\t\tdiffuseColor.rgb = mix(vec3(vbspBaseLuma), diffuseColor.rgb, 0.80) * clamp(1.00 + vbspFrostGrain * 0.22 + vbspFrostRough * 0.08, 0.78, 1.18);',
 			'\t\tfloat vbspBaseA = diffuseColor.a;',
-			'\t\tfloat vbspClearA = vbspBaseA * 0.64;',
-			'\t\tfloat vbspGrazeA = min(vbspBaseA * 0.95, 0.78);',
-			'\t\tdiffuseColor.a = clamp(mix(vbspClearA, vbspGrazeA, smoothstep(0.05, 0.62, vbspBumpFres)), 0.0, 0.78);',
+			'\t\tfloat vbspClearA = vbspBaseA * 0.96;',
+			'\t\tfloat vbspGrazeA = min(vbspBaseA * 1.12, 0.84);',
+			'\t\tdiffuseColor.a = clamp(mix(vbspClearA, vbspGrazeA, smoothstep(0.05, 0.65, vbspBumpFres)), 0.0, 0.84);',
 			'\t}',
 		].join('\n');
 
@@ -215,7 +215,7 @@ export function applyBumpToMaterial(
 			'\tfloat vbspEnvMask = vbspBumpMaskMode > 1.5 ? vbspBumpSample.a : (vbspBumpMaskMode > 0.5 ? diffuseColor.a : 1.0);',
 			...(isWvt ? ['\tvbspEnvMask *= vbspBumpWvt;'] : []),
 			'\tfloat vbspFrostEnvMod = vbspBumpTranslucent > 0.5 ? clamp(0.76 + vbspFrostGrain * 0.55, 0.42, 1.25) : 1.0;',
-			'\tfloat vbspEnvScale = (vbspBumpTranslucent > 0.5 ? mix(0.42, 1.38, vbspBumpFres) * vbspFrostEnvMod : mix(0.40, 1.55, vbspBumpFres)) * vbspEnvMask;',
+			'\tfloat vbspEnvScale = (vbspBumpTranslucent > 0.5 ? mix(0.88, 1.65, vbspBumpFres) * vbspFrostEnvMod : mix(0.40, 1.55, vbspBumpFres)) * vbspEnvMask;',
 			'\tvec3 vbspReflect3D = reflect(-vbspBumpV, vbspWorldN);',
 			'\tvec3 vbspReflect = normalize(mix(vReflect, vbspReflect3D, clamp(vbspEffStrength * 1.35, 0.0, 1.0)));',
 		].join('\n');
@@ -223,7 +223,7 @@ export function applyBumpToMaterial(
 		const envToneAdjust = [
 			'\tvec3 vbspEnvCol = envColor.rgb;',
 			'\tif (vbspEnvContrast > 0.001) { vbspEnvCol = mix(vbspEnvCol, vbspEnvCol * vbspEnvCol, vbspEnvContrast); }',
-			'\tfloat vbspEffSat = vbspBumpTranslucent > 0.5 ? vbspEnvSat * 0.72 : vbspEnvSat;',
+			'\tfloat vbspEffSat = vbspBumpTranslucent > 0.5 ? vbspEnvSat * 0.82 : vbspEnvSat;',
 			'\tif (abs(vbspEffSat - 1.0) > 0.001) { float vbspEnvLuma = dot(vbspEnvCol, vec3(0.299, 0.587, 0.114)); vbspEnvCol = mix(vec3(vbspEnvLuma), vbspEnvCol, vbspEffSat); }',
 			// 单通道交给内置 envmap_fragment 按 reflectivity 叠加，避免半透明玻璃双倍叠亮过曝
 			'\tenvColor.rgb = vbspEnvCol * vbspEnvScale;',
@@ -245,8 +245,8 @@ export function applyBumpToMaterial(
 			const glassSpec = [
 				'\tvec3 vbspGlassH1 = normalize(vbspBumpV + normalize(vec3(0.28, 0.86, 0.42)));',
 				'\tvec3 vbspGlassH2 = normalize(vbspBumpV + normalize(vec3(-0.40, 0.72, -0.55)));',
-				'\tfloat vbspGlassSpec = pow(abs(dot(vbspWorldN, vbspGlassH1)), 96.0) * 0.20 + pow(abs(dot(vbspWorldN, vbspGlassH2)), 72.0) * 0.09;',
-				'\toutgoingLight += vec3(0.90, 0.94, 0.98) * vbspGlassSpec * (0.25 + 0.75 * vbspBumpFres);',
+				'\tfloat vbspGlassSpec = pow(abs(dot(vbspWorldN, vbspGlassH1)), 96.0) * 0.24 + pow(abs(dot(vbspWorldN, vbspGlassH2)), 72.0) * 0.11;',
+				'\toutgoingLight += vec3(0.88, 0.94, 1.0) * vbspGlassSpec * (0.28 + 0.75 * vbspBumpFres);',
 			].join('\n');
 			frag = frag.replace('#include <opaque_fragment>', glassSpec + '\n\t#include <opaque_fragment>');
 		}
