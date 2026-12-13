@@ -179,16 +179,24 @@ void main() {
 			refrOffset = viewN * (clamp(uAmount, 0.02, 1.0) * 0.19);
 		}
 		vec2 refrUv = clamp(screenUv + refrOffset, vec2(0.002), vec2(0.998));
-		vec3 refrRaw = texture2D(uRefrTex, refrUv).rgb;
-		if (uBlur > 0.5) {
-			float blurRadius = isFlowing ? 2.0 : 0.6;
-			vec2 stepUv = vec2(blurRadius / max(uRefrScreen.x, 1.0), blurRadius / max(uRefrScreen.y, 1.0));
-			vec3 blurSum = refrRaw
-				+ texture2D(uRefrTex, clamp(refrUv + vec2(stepUv.x, 0.0), vec2(0.002), vec2(0.998))).rgb
-				+ texture2D(uRefrTex, clamp(refrUv - vec2(stepUv.x, 0.0), vec2(0.002), vec2(0.998))).rgb
-				+ texture2D(uRefrTex, clamp(refrUv + vec2(0.0, stepUv.y), vec2(0.002), vec2(0.998))).rgb
-				+ texture2D(uRefrTex, clamp(refrUv - vec2(0.0, stepUv.y), vec2(0.002), vec2(0.998))).rgb;
-			refrRaw = blurSum * 0.2;
+		vec3 refrRaw;
+		if (isFlowing) {
+			refrRaw = texture2D(uRefrTex, refrUv).rgb;
+			if (uBlur > 0.5) {
+				vec2 stepUv = vec2(2.0 / max(uRefrScreen.x, 1.0), 2.0 / max(uRefrScreen.y, 1.0));
+				vec3 blurSum = refrRaw
+					+ texture2D(uRefrTex, clamp(refrUv + vec2(stepUv.x, 0.0), vec2(0.002), vec2(0.998))).rgb
+					+ texture2D(uRefrTex, clamp(refrUv - vec2(stepUv.x, 0.0), vec2(0.002), vec2(0.998))).rgb
+					+ texture2D(uRefrTex, clamp(refrUv + vec2(0.0, stepUv.y), vec2(0.002), vec2(0.998))).rgb
+					+ texture2D(uRefrTex, clamp(refrUv - vec2(0.0, stepUv.y), vec2(0.002), vec2(0.998))).rgb;
+				refrRaw = blurSum * 0.2;
+			}
+		} else {
+			// 静态冰晶去模糊并做极微弱色散（3 次采样，比 5 次模糊更省且晶莹锐利）
+			float rCh = texture2D(uRefrTex, clamp(screenUv + refrOffset * 0.97, vec2(0.002), vec2(0.998))).r;
+			float gCh = texture2D(uRefrTex, refrUv).g;
+			float bCh = texture2D(uRefrTex, clamp(screenUv + refrOffset * 1.03, vec2(0.002), vec2(0.998))).b;
+			refrRaw = vec3(rCh, gCh, bCh);
 		}
 		vec3 refrLin = pow(max(refrRaw, vec3(0.0)), vec3(2.2)) * uTint;
 
@@ -205,23 +213,24 @@ void main() {
 			}
 			outAlpha = clamp(0.78 + crest * 0.14 + fres * 0.10, 0.68, 0.96);
 		} else {
-			// Source Refract 冰晶：纯 3D 棱镜折射核心 + 清冷灰蓝陡峭 Fresnel 反射，通透不发灰也不过艳。
-			float iceFres = 0.05 + 0.95 * pow(1.0 - ndv, 3.2);
-			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.4);
+			// 透明冰块光学模型：清澈锐利折射（极轻微冰蓝吸收）+ 无色纯白电介质 Fresnel 反射与锐利镜面高光。
+			float iceFres = 0.03 + 0.97 * pow(1.0 - ndv, 3.8);
+			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 4.0);
 			vec3 L1 = normalize(vec3(0.25, 0.88, 0.40));
 			vec3 L2 = normalize(vec3(-0.45, 0.65, -0.60));
-			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 128.0) * 0.45
-				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 96.0) * 0.20;
-			outColor = refrLin;
+			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 180.0) * 0.65
+				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 110.0) * 0.26;
+			// 仅在折射吸收里保留一丝若有似无的冰蓝，不给反射与高光染色
+			outColor = refrLin * mix(vec3(1.0), vec3(0.94, 0.975, 1.0), 0.35 + 0.35 * iceFres);
 			if (uHasEnv > 0.5) {
 				vec3 rVec = reflect(-V, Nw);
 				vec3 envLin = pow(max(textureCube(uEnvMap, rVec).rgb, vec3(0.0)), vec3(2.2));
 				float envLuma = dot(envLin, vec3(0.299, 0.587, 0.114));
-				vec3 envCool = mix(vec3(envLuma), envLin, 0.62) * vec3(0.88, 0.95, 1.0);
-				vec3 envPunch = mix(envCool, envCool * envCool * 1.32, 0.38) * uEnvTint;
-				outColor += envPunch * (0.06 + iceFres * 0.52);
+				vec3 envClear = mix(vec3(envLuma), envLin, 0.35);
+				vec3 envPunch = mix(envClear, envClear * envClear * 1.35, 0.32) * uEnvTint;
+				outColor += envPunch * (0.03 + iceFres * 0.48);
 			}
-			outColor += vec3(0.88, 0.94, 1.0) * (edgeRim * 0.16 + specSharp);
+			outColor += vec3(0.95, 0.98, 1.0) * (edgeRim * 0.14) + vec3(0.99, 0.995, 1.0) * specSharp;
 			outAlpha = 1.0;
 		}
 	} else {
