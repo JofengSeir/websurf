@@ -1,10 +1,10 @@
-/** `move_rope` / `keyframe_rope` 的绳索（`NextKey` 链 + `Slack` 下垂）。 */
+/** `move_rope` / `keyframe_rope` 的绳索（`NextKey` 链 + `Slack` 下垂 + 自定义 `RopeMaterial` 丝带贴图）。 */
 
 import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
 
-/** 一条 1 HU 宽（WebGL 线宽）绳段。 */
+/** 一条绳段（含宽度与贴图平铺倍率）。 */
 export interface RopeSegment {
   start: THREE.Vector3;
   end: THREE.Vector3;
@@ -12,6 +12,10 @@ export interface RopeSegment {
   slack: number;
   /** `RopeMaterial` 原文。 */
   material: string;
+  /** `Width` 键（Source 单位，缺省 2）。 */
+  width: number;
+  /** `TextureScale` 键（贴图沿绳长平铺倍率，缺省 1）。 */
+  textureScale: number;
 }
 
 /** 一条 `NextKey` 链（相邻点之间各一段）。 */
@@ -27,6 +31,33 @@ export interface RopeCollectResult {
   segmentCount: number;
 }
 
+/** 从 GLB `asset.extras.vbsp_rope_materials` 解码后的绳索自定义材质。 */
+export interface RopeTextureSpec {
+  texture: THREE.Texture;
+  alphaTest: number;
+  translucent: boolean;
+  additive: boolean;
+  color: [number, number, number];
+  rotateDeg: number;
+  scale: [number, number];
+}
+
+interface RopeMaterialEntryJson {
+  name?: string;
+  img?: number;
+  alphaTest?: number;
+  translucent?: boolean;
+  additive?: boolean;
+  color?: [number, number, number];
+  rotateDeg?: number;
+  scale?: [number, number];
+}
+
+interface GltfLike {
+  asset?: { extras?: { vbsp_rope_materials?: unknown } };
+  parser?: { getDependency(type: string, index: number): Promise<unknown> };
+}
+
 /** 防病态数据：链最多走这么多跳。 */
 const MAX_CHAIN_HOPS = 64;
 /** 每段采样点数 = clamp(span / 48, 8, 64)。 */
@@ -35,26 +66,80 @@ const MIN_SAMPLES = 8;
 const MAX_SAMPLES = 64;
 
 interface RopeEntity {
-  /** 在实体块数组里的下标。 */
   index: number;
   block: Record<string, string>;
   origin: THREE.Vector3;
 }
 
-function parseSlack(raw: string | undefined): number {
-  if (!raw) return 0;
+/** 大小写不敏感读实体键（Source 地图同时存在 `Slack`/`slack`、`RopeMaterial`/`ropematerial`）。 */
+function propCI(block: Record<string, string>, lowerKey: string): string | undefined {
+  if (lowerKey in block) return block[lowerKey];
+  for (const k of Object.keys(block)) {
+    if (k.toLowerCase() === lowerKey) return block[k];
+  }
+  return undefined;
+}
+
+function parsePositiveFloat(raw: string | undefined, fallback: number): number {
+  if (!raw) return fallback;
   const value = Number.parseFloat(raw);
-  return Number.isFinite(value) && value > 0 ? value : 0;
+  return Number.isFinite(value) && value > 0 ? value : fallback;
+}
+
+function normalizeRopeMaterialKey(raw: string): string {
+  return raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase().replace(/\.vmt$/, '');
+}
+
+/** 从 GLB 解码全部自定义 `RopeMaterial` 贴图（如串灯 `stringlight`、剪纸拉花 `kkorangebanner`）。 */
+export async function collectRopeMaterials(
+  gltf: unknown,
+): Promise<Map<string, RopeTextureSpec>> {
+  const result = new Map<string, RopeTextureSpec>();
+  const g = gltf as GltfLike | null;
+  const rawList = g?.asset?.extras?.vbsp_rope_materials;
+  const parser = g?.parser;
+  if (!Array.isArray(rawList) || rawList.length === 0 || !parser) return result;
+
+  for (const raw of rawList) {
+    const item = raw as RopeMaterialEntryJson | null;
+    if (!item || typeof item.name !== 'string' || typeof item.img !== 'number') continue;
+    try {
+      const img = (await parser.getDependency('image', item.img)) as CanvasImageSource | null;
+      if (!img) continue;
+      const tex = new THREE.Texture(img as TexImageSource);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.needsUpdate = true;
+      const col = Array.isArray(item.color) && item.color.length >= 3
+        ? ([item.color[0], item.color[1], item.color[2]] as [number, number, number])
+        : ([1, 1, 1] as [number, number, number]);
+      const sc = Array.isArray(item.scale) && item.scale.length >= 2
+        ? ([item.scale[0], item.scale[1]] as [number, number])
+        : ([1, 1] as [number, number]);
+      result.set(normalizeRopeMaterialKey(item.name), {
+        texture: tex,
+        alphaTest: typeof item.alphaTest === 'number' && item.alphaTest > 0 ? item.alphaTest : 0,
+        translucent: item.translucent === true,
+        additive: item.additive === true,
+        color: col,
+        rotateDeg: typeof item.rotateDeg === 'number' && Number.isFinite(item.rotateDeg) ? item.rotateDeg : 0,
+        scale: sc,
+      });
+    } catch {
+      // 单条绳索材质解码失败不影响其余绳索
+    }
+  }
+  return result;
 }
 
 /** 收集 `NextKey` 链；悬空/自指/超跳数都就地截断。 */
 export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult {
   const entities: RopeEntity[] = [];
-  /** `targetname` → `entities` 下标（同名取第一个）。 */
   const byTarget = new Map<string, number>();
   for (let index = 0; index < blocks.length; index++) {
     const block = blocks[index];
-    const cls = block['classname'];
+    const cls = (block['classname'] ?? '').toLowerCase();
     if (cls !== 'move_rope' && cls !== 'keyframe_rope') continue;
     const src = parseVec3(block['origin'], [0, 0, 0]);
     const localIndex = entities.length;
@@ -64,7 +149,7 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
       // Source Z-up → 引擎 Y-up：world = (src.y, src.z, src.x)。
       origin: new THREE.Vector3(src[1], src[2], src[0]),
     });
-    const name = (block['targetname'] ?? '').trim();
+    const name = (propCI(block, 'targetname') ?? '').trim();
     if (name.length > 0 && !byTarget.has(name)) byTarget.set(name, localIndex);
   }
 
@@ -72,16 +157,15 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
   const used = new Set<number>();
   let segmentCount = 0;
   for (let start = 0; start < entities.length; start++) {
-    if (entities[start].block['classname'] !== 'move_rope') continue;
+    if ((entities[start].block['classname'] ?? '').toLowerCase() !== 'move_rope') continue;
     const chain: RopeChain = { segments: [] };
     const visited = new Set<number>([start]);
     used.add(start);
     let current = entities[start];
     for (let hop = 0; hop < MAX_CHAIN_HOPS; hop++) {
-      const nextName = (current.block['NextKey'] ?? '').trim();
+      const nextName = (propCI(current.block, 'nextkey') ?? '').trim();
       if (nextName.length === 0) break;
       const nextIndex = byTarget.get(nextName);
-      // 悬空 target（本图 "keyframe"）/自指/环：就地截止，不造伪绳段。
       if (nextIndex === undefined || visited.has(nextIndex)) break;
       visited.add(nextIndex);
       used.add(nextIndex);
@@ -89,8 +173,10 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
       chain.segments.push({
         start: current.origin.clone(),
         end: next.origin.clone(),
-        slack: parseSlack(current.block['Slack']),
-        material: (current.block['RopeMaterial'] ?? '').trim(),
+        slack: parsePositiveFloat(propCI(current.block, 'slack'), 0),
+        material: (propCI(current.block, 'ropematerial') ?? '').trim(),
+        width: parsePositiveFloat(propCI(current.block, 'width'), 2),
+        textureScale: parsePositiveFloat(propCI(current.block, 'texturescale'), 1),
       });
       current = next;
     }
@@ -104,27 +190,40 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
 
 /** 绳段颜色（线性空间）：`cable/cable` 深棕、`cable/rope2` 浅棕。 */
 function ropeColor(material: string): THREE.Color {
-  const key = material.toLowerCase().replace(/\.vmt$/, '');
+  const key = normalizeRopeMaterialKey(material);
   if (key.includes('rope2')) return new THREE.Color(0xa8834f);
   if (key.includes('cable')) return new THREE.Color(0x7a5a3c);
   return new THREE.Color(0x8a7a64);
 }
 
-/** 一整类绳索：所有链/段合成一个 `LineSegments`，1 次 draw（静态，无需每帧更新）。 */
+/** 一整类绳索：普通细线合为一个 `LineSegments`；自定义贴图绳索（串灯/剪纸拉花）按材质合并成垂挂丝带 `Mesh`。 */
 export class Ropes {
   readonly root = new THREE.Group();
   readonly chains: number;
-  /** 实际画出的绳段数（退化段被跳过）。 */
   readonly segmentCount: number;
-  private readonly geometry: THREE.BufferGeometry | null;
-  private readonly material: THREE.LineBasicMaterial | null;
+  private readonly lineGeometry: THREE.BufferGeometry | null;
+  private readonly lineMaterial: THREE.LineBasicMaterial | null;
+  private readonly ribbonGeometries: THREE.BufferGeometry[] = [];
+  private readonly ribbonMaterials: THREE.MeshBasicMaterial[] = [];
+  private readonly ownedTextures: THREE.Texture[] = [];
 
-  constructor(chains: RopeChain[]) {
+  constructor(chains: RopeChain[], ropeMaterials?: Map<string, RopeTextureSpec>) {
     this.chains = chains.length;
     this.root.name = 'entity-ropes';
-    const positions: number[] = [];
-    const colors: number[] = [];
+    const linePositions: number[] = [];
+    const lineColors: number[] = [];
+    const ribbonBuckets = new Map<
+      string,
+      { spec: RopeTextureSpec; positions: number[]; uvs: number[]; indices: number[] }
+    >();
     let segmentCount = 0;
+
+    if (ropeMaterials) {
+      for (const spec of ropeMaterials.values()) {
+        this.ownedTextures.push(spec.texture);
+      }
+    }
+
     for (const chain of chains) {
       for (const segment of chain.segments) {
         const span = segment.start.distanceTo(segment.end);
@@ -133,8 +232,59 @@ export class Ropes {
           MAX_SAMPLES,
           Math.max(MIN_SAMPLES, Math.round(span / SAMPLE_STEP_HU)),
         );
-        // 悬链线近似的下垂量（二次抛物线中点下垂量 = sag）。
         const sag = Math.sqrt(Math.max(0, segment.slack) * span * 0.375);
+        const matKey = normalizeRopeMaterialKey(segment.material);
+        const spec = ropeMaterials?.get(matKey);
+
+        if (spec) {
+          let bucket = ribbonBuckets.get(matKey);
+          if (!bucket) {
+            bucket = { spec, positions: [], uvs: [], indices: [] };
+            ribbonBuckets.set(matKey, bucket);
+          }
+          const halfH = Math.max(1, segment.width) * 0.5;
+          const tileLen = Math.max(4, segment.width * segment.textureScale);
+          const rot90 = Math.abs(Math.round(spec.rotateDeg / 90)) % 2 === 1;
+          const baseVertex = bucket.positions.length / 3;
+          let cumDist = 0;
+          let prevX = 0;
+          let prevY = 0;
+          let prevZ = 0;
+          for (let sample = 0; sample <= samples; sample++) {
+            const t = sample / samples;
+            const x = segment.start.x + (segment.end.x - segment.start.x) * t;
+            const y =
+              segment.start.y +
+              (segment.end.y - segment.start.y) * t -
+              4 * sag * t * (1 - t);
+            const z = segment.start.z + (segment.end.z - segment.start.z) * t;
+            if (sample > 0) {
+              cumDist += Math.hypot(x - prevX, y - prevY, z - prevZ);
+            }
+            prevX = x;
+            prevY = y;
+            prevZ = z;
+            const along = cumDist / tileLen;
+            bucket.positions.push(x, y + halfH, z, x, y - halfH, z);
+            if (rot90) {
+              const uAlong = along * Math.max(0.25, Math.abs(spec.scale[0]));
+              bucket.uvs.push(uAlong, 1.0, uAlong, 0.0);
+            } else {
+              const vAlong = along * Math.max(0.25, Math.abs(spec.scale[1]));
+              bucket.uvs.push(0.0, vAlong, 1.0, vAlong);
+            }
+            if (sample > 0) {
+              const i0 = baseVertex + (sample - 1) * 2;
+              const i1 = i0 + 1;
+              const i2 = i0 + 2;
+              const i3 = i0 + 3;
+              bucket.indices.push(i0, i1, i2, i2, i1, i3);
+            }
+          }
+          segmentCount++;
+          continue;
+        }
+
         const color = ropeColor(segment.material);
         let prevX = 0;
         let prevY = 0;
@@ -148,8 +298,8 @@ export class Ropes {
             4 * sag * t * (1 - t);
           const z = segment.start.z + (segment.end.z - segment.start.z) * t;
           if (sample > 0) {
-            positions.push(prevX, prevY, prevZ, x, y, z);
-            colors.push(color.r, color.g, color.b, color.r, color.g, color.b);
+            linePositions.push(prevX, prevY, prevZ, x, y, z);
+            lineColors.push(color.r, color.g, color.b, color.r, color.g, color.b);
           }
           prevX = x;
           prevY = y;
@@ -159,36 +309,71 @@ export class Ropes {
       }
     }
     this.segmentCount = segmentCount;
-    if (positions.length === 0) {
-      this.geometry = null;
-      this.material = null;
-      return;
+
+    if (linePositions.length > 0) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
+      geometry.setAttribute('color', new THREE.Float32BufferAttribute(lineColors, 3));
+      const material = new THREE.LineBasicMaterial({
+        vertexColors: true,
+        transparent: false,
+        depthWrite: true,
+        fog: false,
+        toneMapped: false,
+      });
+      this.lineGeometry = geometry;
+      this.lineMaterial = material;
+      const lines = new THREE.LineSegments(geometry, material);
+      lines.frustumCulled = false;
+      lines.userData.vbspNoCull = true;
+      this.root.add(lines);
+    } else {
+      this.lineGeometry = null;
+      this.lineMaterial = null;
     }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-    geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    const material = new THREE.LineBasicMaterial({
-      vertexColors: true,
-      transparent: false,
-      depthWrite: true,
-      fog: false,
-      toneMapped: false,
-    });
-    this.geometry = geometry;
-    this.material = material;
-    const lines = new THREE.LineSegments(geometry, material);
-    lines.frustumCulled = false;
-    lines.userData.vbspNoCull = true;
-    this.root.add(lines);
+
+    for (const [matKey, bucket] of ribbonBuckets.entries()) {
+      if (bucket.indices.length === 0) continue;
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.Float32BufferAttribute(bucket.positions, 3));
+      geom.setAttribute('uv', new THREE.Float32BufferAttribute(bucket.uvs, 2));
+      geom.setIndex(bucket.indices);
+      const spec = bucket.spec;
+      const isTranslucent = spec.translucent || spec.additive;
+      const mat = new THREE.MeshBasicMaterial({
+        map: spec.texture,
+        color: new THREE.Color(spec.color[0], spec.color[1], spec.color[2]),
+        side: THREE.DoubleSide,
+        alphaTest: spec.alphaTest > 0 ? spec.alphaTest : 0,
+        transparent: isTranslucent,
+        depthWrite: !isTranslucent,
+        blending: spec.additive ? THREE.AdditiveBlending : THREE.NormalBlending,
+        fog: false,
+        toneMapped: false,
+      });
+      mat.name = `rope-ribbon:${matKey}`;
+      this.ribbonGeometries.push(geom);
+      this.ribbonMaterials.push(mat);
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.frustumCulled = false;
+      mesh.userData.vbspNoCull = true;
+      this.root.add(mesh);
+    }
   }
 
   get draws(): number {
-    return this.geometry ? 1 : 0;
+    return (this.lineGeometry ? 1 : 0) + this.ribbonGeometries.length;
   }
 
   dispose(): void {
-    this.geometry?.dispose();
-    this.material?.dispose();
+    this.lineGeometry?.dispose();
+    this.lineMaterial?.dispose();
+    for (const g of this.ribbonGeometries) g.dispose();
+    for (const m of this.ribbonMaterials) m.dispose();
+    for (const t of this.ownedTextures) t.dispose();
+    this.ribbonGeometries.length = 0;
+    this.ribbonMaterials.length = 0;
+    this.ownedTextures.length = 0;
     this.root.clear();
   }
 }

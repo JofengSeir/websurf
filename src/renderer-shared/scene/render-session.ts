@@ -84,6 +84,8 @@ import {
   emptyEntityExtrasStats,
   EntityExtras,
   type EntityExtrasStats,
+  collectRopeMaterials,
+  type RopeTextureSpec,
 } from './entity-extras/index.js';
 import type { PoseScope } from '../camera/pose-entry.js';
 import {
@@ -724,7 +726,8 @@ export class RenderSession {
     // 场景扩展（env_laser / PCF 粒子）：实体 lump 的副产物，三端统一在这里装配。
     // 必须早于 `precompileScene`，且先推一拍 `update`——粒子的网格/材质是在第一次
     // update 里才建出来的；晚于预编译就会在首帧现编 program（debug 实测单帧 84ms）。
-    this.setupSceneExtras(entityBlocks);
+    const ropeMaterials = await collectRopeMaterials(asm.gltf);
+    this.setupSceneExtras(entityBlocks, ropeMaterials);
 
     // 预编译必须在 scene.add(root) 之后：早于它编译的是空场景（game/debug 旧注释的同一约束）。
     precompileScene(this.renderer, this.scene, this.camera);
@@ -937,7 +940,7 @@ export class RenderSession {
   }
 
   /** 装配 `env_laser` 光束、PCF 粒子与地图资产实体图元（实体 lump 的副产物），并先推一拍 `update`。 */
-  private setupSceneExtras(entityBlocks?: EntityBlockRecords | null): void {
+  private setupSceneExtras(entityBlocks?: EntityBlockRecords | null, ropeMaterials?: Map<string, RopeTextureSpec>): void {
     this.disposeSceneExtras();
     if (!entityBlocks || entityBlocks.length === 0) return;
     try {
@@ -975,9 +978,13 @@ export class RenderSession {
         (globalThis as { __vbspEntityExtrasOff?: boolean }).__vbspEntityExtrasOff === true;
       this.entityExtras = extrasOff
         ? null
-        : EntityExtras.fromBlocks(entityBlocks, (label, err) => {
-            console.warn(`[${this.app}][extras] ${label} 装配失败（跳过该类）：`, err);
-          });
+        : EntityExtras.fromBlocks(
+            entityBlocks,
+            (label, err) => {
+              console.warn(`[${this.app}][extras] ${label} 装配失败（跳过该类）：`, err);
+            },
+            ropeMaterials,
+          );
       if (this.entityExtras) {
         this.scene.add(this.entityExtras.root);
         // 与激光/粒子同口径：挂上场景后先推一拍，让预编译与整帧预热都能覆盖其材质。

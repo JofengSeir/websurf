@@ -4,7 +4,8 @@ import * as THREE from 'three';
 
 import type { EntityBlockRecords } from '../particles.js';
 import { Beams, collectBeamEntities } from './beams.js';
-import { collectRopeChains, Ropes, type RopeCollectResult } from './ropes.js';
+import { collectRopeChains, collectRopeMaterials, Ropes, type RopeCollectResult, type RopeTextureSpec } from './ropes.js';
+export { collectRopeMaterials, type RopeTextureSpec };
 import { collectSpriteEntities, SpriteGlows } from './sprites.js';
 import { collectWorldTextEntities, WorldTexts } from './worldtext.js';
 
@@ -94,6 +95,7 @@ export class EntityExtras {
   static fromBlocks(
     blocks: EntityBlockRecords,
     onWarn?: (label: string, err: unknown) => void,
+    ropeMaterials?: Map<string, RopeTextureSpec>,
   ): EntityExtras | null {
     if (blocks.length === 0) return null;
     const attempt = <T>(label: string, build: () => T): T | null => {
@@ -132,7 +134,7 @@ export class EntityExtras {
         : null;
     const ropes =
       ropeResult.chains.length > 0
-        ? attempt('move_rope build', () => new Ropes(ropeResult.chains))
+        ? attempt('move_rope build', () => new Ropes(ropeResult.chains, ropeMaterials))
         : null;
     const beams =
       beamEntities.length > 0 ? attempt('env_beam build', () => new Beams(beamEntities)) : null;

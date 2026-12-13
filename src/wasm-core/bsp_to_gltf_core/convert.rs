@@ -174,6 +174,7 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
     }];
 
     let cubemaps = crate::bsp_to_gltf_core::cubemaps::collect_and_push_cubemaps(bsp, &mut buffer, &mut root);
+    let rope_materials = crate::bsp_to_gltf_core::rope_materials::collect_and_push_rope_materials(bsp, &mut buffer, &mut root);
 
     root.buffers.push(Buffer {
         byte_length: USize64(buffer.len() as u64),
@@ -188,6 +189,7 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
     // （否则 GLB 头里的 JSON 长度与实际字节数不符）
     let json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
+    let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
 
@@ -303,6 +305,7 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
     }];
 
     let cubemaps = crate::bsp_to_gltf_core::cubemaps::collect_and_push_cubemaps(bsp, &mut buffer, &mut root);
+    let rope_materials = crate::bsp_to_gltf_core::rope_materials::collect_and_push_rope_materials(bsp, &mut buffer, &mut root);
 
     root.buffers.push(Buffer {
         byte_length: USize64(buffer.len() as u64),
@@ -324,6 +327,7 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
     // 写入 lightmap 契约（放在光照注入之后，保证最终字节里含这些字段）
     json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
     json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
+    json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
     
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
