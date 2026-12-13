@@ -292,37 +292,11 @@ fn build_overlay_geometry(
         }
     }
 
-    // 兜底：若目标面为空或未裁出三角形，直接按 overlay 四角点输出一个微偏四边形。
-    if out_verts.is_empty() {
-        let mut wp = [[0.0f32; 3]; 4];
-        for k in 0..4 {
-            let p = add3(
-                add3(ov.origin, scale3(bu, corners[k][0])),
-                add3(scale3(bv, corners[k][1]), scale3(bn, bias)),
-            );
-            wp[k] = p;
-        }
-        let n_quad = cross3(sub3(wp[1], wp[0]), sub3(wp[2], wp[0]));
-        let idxs: [usize; 6] = if dot3(n_quad, bn) >= 0.0 {
-            [0, 1, 2, 0, 2, 3]
-        } else {
-            [0, 2, 1, 0, 3, 2]
-        };
-        let fallback_face = if primary_face >= 0 {
-            primary_face
-        } else {
-            ov.ofaces.first().copied().unwrap_or(0).max(0)
-        };
-        for idx in idxs {
-            out_verts.push(BspVertexData {
-                position: map_coords(wp[idx]),
-                uv: corner_uvs[idx],
-            });
-            out_lms.push([0.0, 0.0]);
-            out_faces.push(fallback_face as f32);
-        }
-        primary_face = fallback_face;
-        any_lightmap = false;
+    // 与 Source 引擎 `COverlayMgr::CreateOverlayFragments` 一致：
+    // 若目标面列表为空、目标面均不可见（如 nodraw/已删刷子）或裁剪后未落出任何三角形，
+    // 则该 overlay 不应渲染，避免在空中凭空生成无光照的悬浮薄片墙。
+    if out_verts.len() < 3 {
+        return None;
     }
 
     Some((out_verts, out_lms, out_faces, primary_face.max(0), any_lightmap))
