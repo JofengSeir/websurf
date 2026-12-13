@@ -119,7 +119,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
     skyFog.near = skyFogParams.start / skyParams.scale;
     skyFog.far = skyFogParams.end / skyParams.scale;
     scene.fog = skyFog;
-    setActiveFogMaxDensity(skyFogParams.maxDensity);
+    setActiveFogMaxDensity(skyFogParams.maxDensity ?? 1);
   } else {
     scene.fog = null;
     setActiveFogMaxDensity(1);

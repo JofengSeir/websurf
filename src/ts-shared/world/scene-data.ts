@@ -32,7 +32,7 @@ export interface SceneDataMessage {
   skyCamera?: {
     origin: [number, number, number];
     scale: number;
-    fog?: { enable: boolean; color: number; start: number; end: number } | null;
+    fog?: { enable: boolean; color: number; start: number; end: number; maxDensity?: number } | null;
   } | null;
   /** Source 实体 I/O 无损数据（`buildWorldBundle` 的 `entityIoJson`）。 */
   entityIoJson?: string;

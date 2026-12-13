@@ -8,7 +8,7 @@ export interface SkyFogParams {
 	start: number;
 	end: number;
 	/** 天空盒雾密度上限（`sky_camera` 的 `fogmaxdensity`，0..1；缺省 1 = 不加限）。 */
-	maxDensity: number;
+	maxDensity?: number;
 }
 
 /** `sky_camera` 换算出的参数（origin 已按导出轴约定转成 Three 坐标）。 */
