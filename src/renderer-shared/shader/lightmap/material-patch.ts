@@ -787,6 +787,22 @@ function applyVertexLightingShader(mat: THREE.MeshBasicMaterial): void {
 	mat.needsUpdate = true;
 }
 
+export interface AmbientCubeUniform {
+	value: THREE.Vector3[];
+}
+
+/**
+ * 材质 → 可变 leaf ambient cube uniform 映射（WeakMap 而非 `mat.userData`）：
+ * Three.js 的 `mat.clone()` 会对 `userData` 执行 `JSON.parse(JSON.stringify(...))`，
+ * 把 `THREE.Vector3[]` 退化成无 `.set()` 方法的纯对象，导致 `DynamicAmbientTracker.update`
+ * 在动态实体移动时逐帧抛出 `TypeError: u.value[j].set is not a function`。
+ */
+const ambCubeUniformByMat = new WeakMap<THREE.Material, AmbientCubeUniform>();
+
+export function getAmbientCubeUniform(mat: THREE.Material): AmbientCubeUniform | undefined {
+	return ambCubeUniformByMat.get(mat);
+}
+
 /** prop 静态光照：leaf ambient cube（6 面线性 RGB）按法线平方加权乘入 fullbright 材质。 */
 function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial): void {
 	// cube 写在 node extras 上（`src/wasm-core/model_integrator/mod.rs` 里把 `ambient_cube` 写成 `extras.ambientCube` 的那一段），而 mul
@@ -807,7 +823,7 @@ function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial): 
 		),
 	};
 	// 暴露可变 uniform 向量数组：动态实体移出室内后由 DynamicAmbientTracker 平滑原地更新，免重编译。
-	(mat.userData as Record<string, unknown>).__vbspAmbCubeUniform = uniformValue;
+	ambCubeUniformByMat.set(mat, uniformValue);
 	mat.onBeforeCompile = (shader) => {
 		shader.uniforms.vbspAmbCube = uniformValue;
 		shader.uniforms.vbspExposure = exposureUniform; registerInjectedMaterial(mat); registerInjection(mat, 'ambient-cube', String(fogMaxDensity));

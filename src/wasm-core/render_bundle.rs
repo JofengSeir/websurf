@@ -778,6 +778,47 @@ pub fn model_classnames(bsp: &vbsp::Bsp) -> Vec<Option<String>> {
     m
 }
 
+/// 模型下标 → 该 `*N` 子模型在物理层是否**永久无碰撞**（worldspawn `model[0]` 为 `false`）。
+///
+/// 以下三类子模型均返回 `true`（物理碰撞导出直接跳过，不影响渲染可见性）：
+/// 1. **孤立子模型**：没有任何实体引用 `model="*N"`（EntSpy / Stripper 等编辑实体 lump 删掉触发器
+///    实体后残留的 `*N` 模型）；Source 引擎中只有实体调用 `SetModel("*N")` 才会装入物理世界。
+/// 2. **无碰撞实体类**：[`entity_is_non_solid`] 命中（`trigger_*` / `func_illusionary` / `func_buyzone` 等）。
+/// 3. **`func_brush` 且 `Solidity == 1`（Never Solid）**：视觉仍可见，但物理层永不实心。
+pub fn model_is_non_solid(bsp: &vbsp::Bsp) -> Vec<bool> {
+    let mut non_solid = vec![true; bsp.models.len()];
+    if !non_solid.is_empty() {
+        non_solid[0] = false;
+    }
+    let mut seen = vec![false; bsp.models.len()];
+    for ent in bsp.entities.iter() {
+        let Ok(model_raw) = ent.prop("model") else {
+            continue;
+        };
+        if !model_raw.starts_with('*') {
+            continue;
+        }
+        let Ok(mi) = model_raw[1..].parse::<usize>() else {
+            continue;
+        };
+        if mi == 0 || mi >= non_solid.len() || seen[mi] {
+            continue; // 跳过 worldspawn 与重复引用（与 model_classnames 同口径：首个实体优先）
+        }
+        seen[mi] = true;
+        let Ok(cls) = ent.prop("classname") else {
+            continue;
+        };
+        let never_solid_brush = cls == "func_brush"
+            && ent
+                .prop("solidity")
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                == Some(1);
+        non_solid[mi] = entity_is_non_solid(cls) || never_solid_brush;
+    }
+    non_solid
+}
+
 /// brush → 模型索引映射（遍历 model.head_node 收集）；worldspawn 与无归属 brush 为 None。
 pub fn brush_model_indices(bsp: &vbsp::Bsp) -> Vec<Option<usize>> {
     let mut map: Vec<Option<usize>> = vec![None; bsp.brushes.len()];

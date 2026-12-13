@@ -1,10 +1,9 @@
 /** 动态实体的实时 BSP leaf ambient cube 采样追踪器（节流 + 平滑插值，零热路径分配）。 */
 import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
+import { getAmbientCubeUniform, type AmbientCubeUniform } from '../shader/lightmap/material-patch.js';
 
-interface AmbCubeUniform {
-	value: THREE.Vector3[];
-}
+type AmbCubeUniform = AmbientCubeUniform;
 
 interface TrackedEntityAmbient {
 	entityIndex: number;
@@ -45,8 +44,14 @@ export class DynamicAmbientTracker {
 				if (!mesh.isMesh) return;
 				const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
 				for (const mat of mats) {
-					const u = (mat?.userData as { __vbspAmbCubeUniform?: AmbCubeUniform } | undefined)?.__vbspAmbCubeUniform;
-					if (u && Array.isArray(u.value) && u.value.length === 6) {
+					if (!mat) continue;
+					const u = getAmbientCubeUniform(mat);
+					if (
+						u
+						&& Array.isArray(u.value)
+						&& u.value.length === 6
+						&& u.value.every((v) => v && typeof v.set === 'function')
+					) {
 						uniformSet.add(u);
 					}
 				}

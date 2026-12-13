@@ -10,7 +10,7 @@ use websurf_wasm_core::{bsp_to_gltf_core, model_integrator, pakfile_models, phyf
 use websurf_wasm_core::render_bundle::{
     aabb_volume, brush_entity_indices, brush_model_indices, build_brush_model_origins,
     build_vmt_stem_index, collect_light_entities, collect_pakfile_models_bundle,
-    entity_is_non_solid, entity_start_solid, load_vmdl, model_classnames,
+    entity_is_non_solid, entity_start_solid, load_vmdl, model_classnames, model_is_non_solid,
     resolve_pakfile_materials, ColliderFilter, PakfileModels, VhvLog,
 };
 use model_integrator::{ExportOptions, InMemoryModel, InMemoryResources, ModelIntegrator};
@@ -381,7 +381,7 @@ pub(crate) fn extract_brushes_planes(
     // 无碰撞实体（trigger_* / func_illusionary 等）的 brush 不导出为碰撞体，
     // 否则玩家会在触发区域撞到不可见的空气墙。
     let brush_models = brush_model_indices(bsp);
-    let model_classes = model_classnames(bsp);
+    let model_non_solid = model_is_non_solid(bsp);
     // 运行期碰撞开关：brush → 所属实体下标（-1=worldspawn），实体 → 出生时是否实心。
     // 初始关的实体 brush（func_wall_toggle START_OFF / func_brush StartDisabled）
     // 导出 `start_solid=false`，物理侧建世界后这些碰撞体不参与查询。
@@ -405,12 +405,10 @@ pub(crate) fn extract_brushes_planes(
         if !is_solid && !is_ladder {
             skip_branch!(skipped_non_player_solid);
         }
-        // 无碰撞实体 brush 过滤：trigger_* / func_illusionary 等不产生碰撞体
+        // 无碰撞子模型过滤：孤立子模型（无实体引用）、trigger_* / func_illusionary 等、func_brush(solidity=1)
         if let Some(mi) = brush_models.get(brush_idx).copied().flatten() {
-            if let Some(cls) = model_classes.get(mi).and_then(|c| c.as_deref()) {
-                if entity_is_non_solid(cls) {
-                    skip_branch!(skipped_non_player_solid);
-                }
+            if model_non_solid.get(mi).copied().unwrap_or(true) {
+                skip_branch!(skipped_non_player_solid);
             }
         }
         if !filter.include_ladder && is_ladder {
@@ -426,6 +424,8 @@ pub(crate) fn extract_brushes_planes(
         let mut bsp_bevels: Vec<bool> = Vec::new();
         let mut is_sky = false;
         let mut is_nodraw = false;
+        let mut has_texinfo = false;
+        let mut all_trigger = true;
         let start = brush.brush_side as usize;
         let count = brush.num_brush_sides as usize;
         for i in 0..count {
@@ -439,6 +439,10 @@ pub(crate) fn extract_brushes_planes(
             }
             if side.texture_info >= 0 {
                 if let Some(ti) = bsp.textures_info.get(side.texture_info as usize) {
+                    has_texinfo = true;
+                    if !ti.flags.contains(vbsp::TextureFlags::TRIGGER) {
+                        all_trigger = false;
+                    }
                     if !is_sky && ti.flags.intersects(sky_flags) {
                         is_sky = true;
                     }
@@ -449,6 +453,10 @@ pub(crate) fn extract_brushes_planes(
             }
         }
 
+        // 全表面均为 SURF_TRIGGER（TOOLS/TOOLSTRIGGER）的触发器刷子（含误留 worldspawn 的残留触发器）不产生固体碰撞
+        if has_texinfo && all_trigger {
+            skip_branch!(skipped_non_player_solid);
+        }
         if filter.skip_sky && is_sky {
             skip_branch!(skipped_sky);
         }

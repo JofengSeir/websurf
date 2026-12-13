@@ -12,7 +12,7 @@ use websurf_wasm_core::{bsp_to_gltf_core, model_integrator, pakfile_models, phyf
 use websurf_wasm_core::render_bundle::{
     aabb_volume, brush_entity_indices, brush_model_indices, build_brush_model_origins,
     build_vmt_stem_index, collect_light_entities, collect_pakfile_models_bundle,
-    entity_is_non_solid, entity_start_solid, load_vmdl, model_classnames,
+    entity_is_non_solid, entity_start_solid, load_vmdl, model_classnames, model_is_non_solid,
     resolve_pakfile_materials, ColliderFilter, PakfileModels, VhvLog,
 };
 use model_integrator::{ExportOptions, InMemoryModel, InMemoryResources, ModelIntegrator};
@@ -152,10 +152,12 @@ impl BspProcessor {
             fn collect_planes_and_flags<'a>(
                 bsp: &'a vbsp::Bsp,
                 brush: &Brush,
-            ) -> (Vec<&'a Plane>, bool /*is_sky*/, bool /*is_nodraw*/) {
+            ) -> (Vec<&'a Plane>, bool /*is_sky*/, bool /*is_nodraw*/, bool /*is_all_trigger*/) {
                 let mut planes = Vec::new();
                 let mut is_sky = false;
                 let mut is_nodraw = false;
+                let mut has_texinfo = false;
+                let mut all_trigger = true;
                 let sky_flags = vbsp::TextureFlags::SKY | vbsp::TextureFlags::SKY2D;
                 let start = brush.brush_side as usize;
                 let count = brush.num_brush_sides as usize;
@@ -173,6 +175,10 @@ impl BspProcessor {
                     // 检查 texture_flags（未命中时检查，短路优化）
                     if side.texture_info >= 0 {
                         if let Some(ti) = bsp.textures_info.get(side.texture_info as usize) {
+                            has_texinfo = true;
+                            if !ti.flags.contains(vbsp::TextureFlags::TRIGGER) {
+                                all_trigger = false;
+                            }
                             if !is_sky && ti.flags.intersects(sky_flags) {
                                 is_sky = true;
                             }
@@ -182,7 +188,7 @@ impl BspProcessor {
                         }
                     }
                 }
-                (planes, is_sky, is_nodraw)
+                (planes, is_sky, is_nodraw, has_texinfo && all_trigger)
             }
 
             // 计算 brush 顶点：三平面组合求交 + 过滤
@@ -338,7 +344,7 @@ impl BspProcessor {
             // 【修复】无碰撞实体（trigger_* / func_illusionary 等）的 brush 不导出为碰撞体，
             // 否则玩家会在触发区域踩到透明空气墙（用户实测）。
             let brush_models = brush_model_indices(bsp);
-            let model_classes = model_classnames(bsp);
+            let model_non_solid = model_is_non_solid(bsp);
             // 调试：跳过原因统计
             let mut skip_no_solid_ladder = 0;
             let mut skip_filter_ladder = 0;
@@ -371,13 +377,11 @@ impl BspProcessor {
                     skip_no_solid_ladder += 1;
                     continue;
                 }
-                // 无碰撞实体 brush 过滤：trigger_* / func_illusionary 等不产生碰撞体
+                // 无碰撞子模型过滤：孤立子模型（无实体引用）、trigger_* / func_illusionary 等、func_brush(solidity=1)
                 if let Some(mi) = brush_models.get(brush_idx).copied().flatten() {
-                    if let Some(cls) = model_classes.get(mi).and_then(|c| c.as_deref()) {
-                        if entity_is_non_solid(cls) {
-                            skipped += 1;
-                            continue;
-                        }
+                    if model_non_solid.get(mi).copied().unwrap_or(true) {
+                        skipped += 1;
+                        continue;
                     }
                 }
                 // 应用过滤参数
@@ -391,8 +395,13 @@ impl BspProcessor {
                     skip_filter_solid += 1;
                     continue;
                 }
-                // 单次遍历收集 planes + sky/nodraw 标志
-                let (planes, is_sky, is_nodraw) = collect_planes_and_flags(bsp, brush);
+                // 单次遍历收集 planes + sky/nodraw/trigger 标志
+                let (planes, is_sky, is_nodraw, is_all_trigger) = collect_planes_and_flags(bsp, brush);
+                if is_all_trigger {
+                    skipped += 1;
+                    skip_no_solid_ladder += 1;
+                    continue;
+                }
                 // 【修复】实体模型 brush 的 planes 是局部坐标——平移模型 origin 到世界位置，
                 // 否则碰撞体全部堆在模型原点（"大量不可见碰撞箱堆积在 0,0,0"）。
                 let origin = brush_model_origins[brush_idx];
