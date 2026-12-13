@@ -272,6 +272,8 @@ pub struct MaterialData {
     /// 渲染端据 `extras.vbsp_wireframe` 置 `material.wireframe`
     /// （`src/renderer-shared/shader/lightmap-shader.ts` 的 `copyMaterialRenderState`）。
     pub wireframe: bool,
+    /// `UnlitGeneric` / `UnlitTwoTexture` / `WindowImposter`：不吃烘焙 lightmap，走全亮。
+    pub unlit: bool,
     pub texture_absent: bool,
     pub basetexture2: Option<TextureData>,
     pub blend_modulate: Option<TextureData>,
@@ -304,6 +306,7 @@ impl Default for MaterialData {
             texture_scroll: None,
             transform: None,
             wireframe: false,
+            unlit: false,
             texture_absent: false,
             basetexture2: None,
             blend_modulate: None,
@@ -1343,6 +1346,12 @@ pub(crate) fn load_material_bsp(
                 wireframe: parse_shader_name(&vdf)
                     .map(|s| s.eq_ignore_ascii_case("wireframe"))
                     .unwrap_or(false),
+                unlit: parse_shader_name(&vdf)
+                    .map(|s| {
+                        s.eq_ignore_ascii_case("unlitgeneric")
+                            || s.eq_ignore_ascii_case("unlittwotexture")
+                    })
+                    .unwrap_or(false),
                 // `vmt_parser` 不认这个着色器 ⇒ 整条 typped 通路都走不到，
                 // 但 VMT 文本里写的 `$envmap` 仍然算数（否则这类玻璃一律零反射）。
                 envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
@@ -1552,6 +1561,13 @@ pub(crate) fn load_material_bsp(
         transform,
         envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
         wireframe: false,
+        unlit: matches!(material, vmt_parser::material::Material::UnlitGeneric(_))
+            || parse_shader_name(&vdf)
+                .map(|s| {
+                    s.eq_ignore_ascii_case("unlitgeneric")
+                        || s.eq_ignore_ascii_case("unlittwotexture")
+                })
+                .unwrap_or(false),
         // 有 `$basetexture` 的材质不是水面（`Water` 着色器走上面的无 basetexture 分支）。
         water: None,
         refract: None,
@@ -1810,6 +1826,7 @@ fn load_window_imposter_material(
     MaterialData {
         name: name.to_string(),
         path: vmt_path,
+        unlit: true,
         window_imposter: strip_png,
         ..MaterialData::default()
     }

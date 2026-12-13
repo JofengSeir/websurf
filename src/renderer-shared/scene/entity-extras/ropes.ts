@@ -55,7 +55,10 @@ interface RopeMaterialEntryJson {
 
 interface GltfLike {
   asset?: { extras?: { vbsp_rope_materials?: unknown } };
-  parser?: { getDependency(type: string, index: number): Promise<unknown> };
+  parser?: {
+    json?: { asset?: { extras?: { vbsp_rope_materials?: unknown } } };
+    getDependency(type: string, index: number): Promise<unknown>;
+  };
 }
 
 /** 防病态数据：链最多走这么多跳。 */
@@ -87,7 +90,13 @@ function parsePositiveFloat(raw: string | undefined, fallback: number): number {
 }
 
 function normalizeRopeMaterialKey(raw: string): string {
-  return raw.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase().replace(/\.vmt$/, '');
+  return raw
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/^\/+|\/+$/g, '')
+    .toLowerCase()
+    .replace(/^materials\//, '')
+    .replace(/\.vmt$/, '');
 }
 
 /** 从 GLB 解码全部自定义 `RopeMaterial` 贴图（如串灯 `stringlight`、剪纸拉花 `kkorangebanner`）。 */
@@ -96,9 +105,13 @@ export async function collectRopeMaterials(
 ): Promise<Map<string, RopeTextureSpec>> {
   const result = new Map<string, RopeTextureSpec>();
   const g = gltf as GltfLike | null;
-  const rawList = g?.asset?.extras?.vbsp_rope_materials;
+  const rawList =
+    g?.asset?.extras?.vbsp_rope_materials ?? g?.parser?.json?.asset?.extras?.vbsp_rope_materials;
   const parser = g?.parser;
-  if (!Array.isArray(rawList) || rawList.length === 0 || !parser) return result;
+  if (!Array.isArray(rawList) || rawList.length === 0 || !parser) {
+    console.info('[ropes] GLB 未携带自定义绳索材质 (vbsp_rope_materials)');
+    return result;
+  }
 
   for (const raw of rawList) {
     const item = raw as RopeMaterialEntryJson | null;
@@ -126,9 +139,12 @@ export async function collectRopeMaterials(
         rotateDeg: typeof item.rotateDeg === 'number' && Number.isFinite(item.rotateDeg) ? item.rotateDeg : 0,
         scale: sc,
       });
-    } catch {
-      // 单条绳索材质解码失败不影响其余绳索
+    } catch (err) {
+      console.warn(`[ropes] 绳索材质解码失败 (${item.name}):`, err);
     }
+  }
+  if (result.size > 0) {
+    console.info(`[ropes] 已加载 ${result.size} 种自定义绳索材质:`, [...result.keys()]);
   }
   return result;
 }
@@ -155,6 +171,7 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
 
   const chains: RopeChain[] = [];
   const used = new Set<number>();
+  const emittedEdges = new Set<string>();
   let segmentCount = 0;
   for (let start = 0; start < entities.length; start++) {
     if ((entities[start].block['classname'] ?? '').toLowerCase() !== 'move_rope') continue;
@@ -162,11 +179,15 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
     const visited = new Set<number>([start]);
     used.add(start);
     let current = entities[start];
+    let currentIdx = start;
     for (let hop = 0; hop < MAX_CHAIN_HOPS; hop++) {
       const nextName = (propCI(current.block, 'nextkey') ?? '').trim();
       if (nextName.length === 0) break;
       const nextIndex = byTarget.get(nextName);
       if (nextIndex === undefined || visited.has(nextIndex)) break;
+      const edgeKey = `${currentIdx}->${nextIndex}`;
+      if (emittedEdges.has(edgeKey)) break;
+      emittedEdges.add(edgeKey);
       visited.add(nextIndex);
       used.add(nextIndex);
       const next = entities[nextIndex];
@@ -179,6 +200,7 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
         textureScale: parsePositiveFloat(propCI(current.block, 'texturescale'), 1),
       });
       current = next;
+      currentIdx = nextIndex;
     }
     if (chain.segments.length > 0) {
       chains.push(chain);

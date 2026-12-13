@@ -413,6 +413,8 @@ pub fn push_material(
             // 不透明滚动面（roller / 传送带）与不透明玻璃/冰面都只靠这两项表达，必须进 extras。
             // （`$envmap` 仍受下面 `wants_envmap` 类型门控，不因放宽外层条件复活岩雪反射。）
             || material.texture_scroll.is_some()
+            || material.window_imposter.is_some()
+            || material.unlit
             || (wants_envmap && material.envmap_tint.is_some())
         {
             let mut ex = serde_json::Map::new();
@@ -436,6 +438,9 @@ pub fn push_material(
                 ex.insert("vbsp_translucent".into(), serde_json::json!(true));
             }
             // `$additive`（加色混合）：`project_tendies/tendies_endsmoke` 这类烟幕/光晕面。
+            if material.unlit {
+                ex.insert("unlit".into(), serde_json::json!(true));
+            }
             if material.additive {
                 ex.insert("vbsp_additive".into(), serde_json::json!(true));
                 if material.vertexalpha {

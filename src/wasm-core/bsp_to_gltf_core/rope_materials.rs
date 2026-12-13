@@ -32,6 +32,9 @@ fn normalize_mat_name(raw: &str) -> String {
     while s.starts_with('/') {
         s.remove(0);
     }
+    if let Some(stripped) = s.strip_prefix("materials/") {
+        s = stripped.to_string();
+    }
     if let Some(stripped) = s.strip_suffix(".vmt") {
         s = stripped.to_string();
     }
@@ -214,11 +217,22 @@ fn parse_rope_vmt(vdf: &str) -> ParsedRopeVmt {
 }
 
 fn find_pack_file(bsp: &Bsp, rel_no_ext: &str, ext: &str) -> Option<Vec<u8>> {
-    let clean = rel_no_ext.trim_start_matches('/').trim_end_matches(ext);
+    let norm = rel_no_ext.trim().replace('\\', "/");
+    let mut clean = norm.trim_start_matches('/');
+    if clean.get(..10).map_or(false, |s| s.eq_ignore_ascii_case("materials/")) {
+        clean = &clean[10..];
+    }
+    if let Some(cut) = clean.len().checked_sub(ext.len()) {
+        if clean.get(cut..).map_or(false, |s| s.eq_ignore_ascii_case(ext)) {
+            clean = &clean[..cut];
+        }
+    }
+    let lower = clean.to_lowercase();
     let candidates = [
         format!("materials/{clean}{ext}"),
-        format!("materials/{}{ext}", clean.to_lowercase()),
+        format!("materials/{lower}{ext}"),
         format!("materials/{}{ext}", clean.to_uppercase()),
+        format!("materials\\{}{ext}", lower.replace('/', "\\")),
     ];
     for path in &candidates {
         if let Ok(Some(bytes)) = bsp.pack.get(path) {
@@ -251,10 +265,9 @@ pub fn collect_and_push_rope_materials(
         let Some(vmt_bytes) = find_pack_file(bsp, &name, ".vmt") else {
             continue;
         };
-        let Ok(vdf) = String::from_utf8(vmt_bytes) else {
-            continue;
-        };
-        let parsed = parse_rope_vmt(&vdf);
+        let vdf_owned = String::from_utf8_lossy(&vmt_bytes);
+        let vdf = vdf_owned.trim_start_matches('\u{feff}');
+        let parsed = parse_rope_vmt(vdf);
         let Some(ref base_tex) = parsed.basetexture else {
             continue;
         };

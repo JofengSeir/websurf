@@ -163,6 +163,11 @@ export function setMapExposureScale(scale: number): void {
 	exposureUniform.value = userExposure * mapExposureScale;
 }
 
+/** 读取当前地图级 `env_tonemap_controller` 曝光倍率（供不吃 lightmap 的加色自发光材质同步衰减）。 */
+export function getMapExposureScale(): number {
+	return mapExposureScale;
+}
+
 /** 出帧 A/B 覆盖值（`window.__vbspAmbientScale`）。 */
 function readAmbientScaleOverride(): number | null {
 	const g = globalThis as { __vbspAmbientScale?: unknown };

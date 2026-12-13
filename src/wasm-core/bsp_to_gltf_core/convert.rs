@@ -266,11 +266,11 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
         if let Err(e) = integrator.add_models_to_gltf(&mut root, &mut buffer) {
             eprintln!("警告: 模型处理失败: {:?}", e);
             // 构建 BSP-only 结果
-            return build_export_result(root, buffer, missing_resources, texture_collector, lightmap.as_ref());
+            return build_export_result(bsp, root, buffer, missing_resources, texture_collector, lightmap.as_ref());
         }
     } else {
         // 没有模型，构建 BSP-only 结果
-        return build_export_result(root, buffer, missing_resources, texture_collector, lightmap.as_ref());
+        return build_export_result(bsp, root, buffer, missing_resources, texture_collector, lightmap.as_ref());
     }
 
     // 3. 构建根节点
@@ -357,8 +357,9 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
 
 /// 构建导出结果
 fn build_export_result(
+    bsp: &Bsp,
     root: Root,
-    buffer: Vec<u8>,
+    mut buffer: Vec<u8>,
     missing_resources: Vec<MissingResource>,
     texture_collector: std::rc::Rc<std::cell::RefCell<crate::bsp_to_gltf_core::materials::TextureCollector>>,
     lightmap: Option<&LightmapExport>,
@@ -396,6 +397,9 @@ fn build_export_result(
         nodes: vec![Index::new(root_index as u32)],
     }];
 
+    let cubemaps = crate::bsp_to_gltf_core::cubemaps::collect_and_push_cubemaps(bsp, &mut buffer, &mut new_root);
+    let rope_materials = crate::bsp_to_gltf_core::rope_materials::collect_and_push_rope_materials(bsp, &mut buffer, &mut new_root);
+
     new_root.buffers.push(Buffer {
         byte_length: USize64(buffer.len() as u64),
         extensions: Default::default(),
@@ -406,12 +410,12 @@ fn build_export_result(
 
     // 生成 GLB 文件
     let json_string = json::serialize::to_string(&new_root).expect("Serialization error");
-    // BSP-only 路径同样写入 lightmap 契约
+    // BSP-only 路径同样写入 lightmap / cubemaps / rope_materials 契约
     let json_string = apply_lightmap_json(json_string, lightmap)?;
+    let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
+    let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
-
-    let mut buffer = buffer;
     pad_byte_vector(&mut buffer);
     let glb = Glb {
         header: gltf::binary::Header {

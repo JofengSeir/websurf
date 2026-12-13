@@ -39,6 +39,7 @@ import {
   registerInjectedMaterial,
   vhvGainUniform,
   vhvLinearUniform,
+	getMapExposureScale,
 } from './state.js';
 
 // A/B 开关（排查用）：`globalThis.__vbspOutputGamma22 === false` ⇒ 保留 three 的分段 sRGB。
@@ -311,6 +312,14 @@ export function applyLightmapToMeshes(
 		if (!geom) return;
 
 		// 第 1 级逐顶点烘焙：先消掉条带之间的光照跳变（否则 Gouraud 会画成硬边）。只对带该属性的几何生效；无属性时零开销。逐顶点光照去接缝统一在合并之后做（见 render-session 的 mergeMain）：
+
+		// `extras.unlit === true`（Source `UnlitGeneric` / `UnlitTwoTexture` / `WindowImposter`）：
+		// 即使世界面带有 lightmap UV 也不得吃烘焙光照，避免 90° 盒体接缝产生明暗硬切。
+		if (isUnlit(mesh)) {
+			noLightmapRouted++;
+			routeFullbright(mesh);
+			return;
+		}
 
 		// `extras.hasLightmap === false` 表示该图元只有中性占位 UV，不得施加 lightmap。
 		const hlGeom = (geom.userData as { hasLightmap?: unknown } | undefined)?.hasLightmap;
@@ -689,9 +698,12 @@ function copyMaterialRenderState(src: THREE.Material | undefined, dst: THREE.Mes
 		dst.blending = THREE.AdditiveBlending;
 		dst.depthWrite = false;
 		// 仅当同时声明 `$vertexalpha 1`（如 boreas 8 层位移烟幕，BSP 导出无顶点 alpha）时压到 0.10 避免叠白；
-		// 普通 `$additive 1`（发光蝴蝶翅膀、香料颗粒等）保持原不透明度。
+		// 普通 `$additive 1`（发光蝴蝶翅膀、香料颗粒等）按地图 tonemap 曝光衰减，避免双面叠层过曝发黄。
 		if ((src.userData as { vbsp_vertexalpha?: boolean } | undefined)?.vbsp_vertexalpha) {
 			dst.opacity = 0.10;
+		} else {
+			const addGain = Math.max(0.45, Math.min(0.85, getMapExposureScale() * 0.85));
+			dst.opacity = Math.min(dst.opacity, addGain);
 		}
 	}
 	if (typeof s.polygonOffset === 'boolean') dst.polygonOffset = s.polygonOffset;
