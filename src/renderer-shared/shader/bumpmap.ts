@@ -105,11 +105,7 @@ export function applyBumpToMaterial(
 	const rawEp = ud.vbsp_envmap_params;
 	const envContrast = Array.isArray(rawEp) && typeof rawEp[0] === 'number' ? rawEp[0] : 0.0;
 	const envSat = Array.isArray(rawEp) && typeof rawEp[1] === 'number' ? rawEp[1] : 1.0;
-	const rawTint = ud.vbsp_envmap;
-	const envTintVec = Array.isArray(rawTint) && rawTint.length >= 3
-		? new THREE.Vector3(Number(rawTint[0]) || 0, Number(rawTint[1]) || 0, Number(rawTint[2]) || 0)
-		: new THREE.Vector3(0.6, 0.6, 0.6);
-	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}|c${envContrast.toFixed(2)}`;
+	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}|c${envContrast.toFixed(2)}|v2`;
 	registerInjection(material, 'bumpmap', tag);
 
 	const previous = material.onBeforeCompile;
@@ -139,7 +135,6 @@ export function applyBumpToMaterial(
 		shader.uniforms.vbspBumpTranslucent = { value: isTranslucentEnv ? 1 : 0 };
 		shader.uniforms.vbspEnvContrast = { value: envContrast };
 		shader.uniforms.vbspEnvSat = { value: envSat };
-		shader.uniforms.vbspEnvTintVec = { value: envTintVec };
 
 		// 顶点传递世界坐标供片元 dFdx/dFdy 求切线空间与 Fresnel 视线方向
 		if (!shader.vertexShader.includes('vbspBumpWPos')) {
@@ -160,7 +155,6 @@ export function applyBumpToMaterial(
 			'uniform float vbspBumpTranslucent;',
 			'uniform float vbspEnvContrast;',
 			'uniform float vbspEnvSat;',
-			'uniform vec3 vbspEnvTintVec;',
 			'vec3 vbspPerturbNormal(vec3 wPos, vec2 uvCoord, vec3 tangentN) {',
 			'	vec3 dPdx = dFdx(wPos);',
 			'	vec3 dPdy = dFdy(wPos);',
@@ -185,17 +179,22 @@ export function applyBumpToMaterial(
 			'\tvec4 vbspBumpSample = texture2D(vbspBumpTex, ' + uv + ');',
 			'\tvec2 vbspBumpXy = vbspBumpSample.xy * 2.0 - 1.0;',
 			...(isWvt ? ['\tfloat vbspBumpWvt = 1.0 - clamp(vbspBlend, 0.0, 1.0);'] : []),
-			'\tvec3 vbspTangentN = normalize(vec3(vbspBumpXy * vbspBumpStrength' + (isWvt ? ' * vbspBumpWvt' : '') + ', sqrt(max(0.05, 1.0 - dot(vbspBumpXy, vbspBumpXy)))));',
+			'\tfloat vbspEffStrength = vbspBumpTranslucent > 0.5 ? vbspBumpStrength * 1.55 : vbspBumpStrength;',
+			'\tvec3 vbspTangentN = normalize(vec3(vbspBumpXy * vbspEffStrength' + (isWvt ? ' * vbspBumpWvt' : '') + ', sqrt(max(0.05, 1.0 - dot(vbspBumpXy, vbspBumpXy)))));',
 			'\tvec3 vbspWorldN = vbspPerturbNormal(vbspBumpWPos, ' + uv + ', vbspTangentN);',
 			'\tvec3 vbspBumpV = normalize(cameraPosition - vbspBumpWPos);',
 			'\tfloat vbspBumpNdotV = clamp(abs(dot(vbspWorldN, vbspBumpV)), 0.0, 1.0);',
 			'\tfloat vbspBumpFres = 0.04 + 0.96 * pow(1.0 - vbspBumpNdotV, 4.0);',
+			'\tfloat vbspFrostGrain = dot(vbspBumpXy, vec2(0.75, 0.65));',
 			'\tif (vbspBumpTranslucent > 0.5) {',
-			'\t\t// 保留 VTF 冰蓝磨砂玻璃通透度（正面清透、掠射角自然增厚，不再过度压薄发暗）',
+			'\t\t// 还原粗糙磨砂玻璃颗粒感，同时适度收住冷蓝基色避免过艳过亮',
+			'\t\tfloat vbspFrostRough = clamp(length(vbspBumpXy), 0.0, 1.0);',
+			'\t\tfloat vbspBaseLuma = dot(diffuseColor.rgb, vec3(0.299, 0.587, 0.114));',
+			'\t\tdiffuseColor.rgb = mix(vec3(vbspBaseLuma), diffuseColor.rgb, 0.72) * clamp(0.80 + vbspFrostGrain * 0.24 + vbspFrostRough * 0.08, 0.60, 1.02);',
 			'\t\tfloat vbspBaseA = diffuseColor.a;',
-			'\t\tfloat vbspClearA = vbspBaseA * 0.72;',
-			'\t\tfloat vbspGrazeA = min(vbspBaseA * 1.02, 0.82);',
-			'\t\tdiffuseColor.a = clamp(mix(vbspClearA, vbspGrazeA, smoothstep(0.05, 0.60, vbspBumpFres)), 0.0, 0.82);',
+			'\t\tfloat vbspClearA = vbspBaseA * 0.64;',
+			'\t\tfloat vbspGrazeA = min(vbspBaseA * 0.95, 0.78);',
+			'\t\tdiffuseColor.a = clamp(mix(vbspClearA, vbspGrazeA, smoothstep(0.05, 0.62, vbspBumpFres)), 0.0, 0.78);',
 			'\t}',
 		].join('\n');
 
@@ -215,18 +214,19 @@ export function applyBumpToMaterial(
 		const envPrep = [
 			'\tfloat vbspEnvMask = vbspBumpMaskMode > 1.5 ? vbspBumpSample.a : (vbspBumpMaskMode > 0.5 ? diffuseColor.a : 1.0);',
 			...(isWvt ? ['\tvbspEnvMask *= vbspBumpWvt;'] : []),
-			'\tfloat vbspEnvScale = (vbspBumpTranslucent > 0.5 ? mix(0.60, 2.50, vbspBumpFres) : mix(0.40, 1.55, vbspBumpFres)) * vbspEnvMask;',
+			'\tfloat vbspFrostEnvMod = vbspBumpTranslucent > 0.5 ? clamp(0.76 + vbspFrostGrain * 0.55, 0.42, 1.25) : 1.0;',
+			'\tfloat vbspEnvScale = (vbspBumpTranslucent > 0.5 ? mix(0.42, 1.38, vbspBumpFres) * vbspFrostEnvMod : mix(0.40, 1.55, vbspBumpFres)) * vbspEnvMask;',
 			'\tvec3 vbspReflect3D = reflect(-vbspBumpV, vbspWorldN);',
-			'\tvec3 vbspReflect = normalize(mix(vReflect, vbspReflect3D, clamp(vbspBumpStrength * 1.4, 0.0, 1.0)));',
+			'\tvec3 vbspReflect = normalize(mix(vReflect, vbspReflect3D, clamp(vbspEffStrength * 1.35, 0.0, 1.0)));',
 		].join('\n');
 
 		const envToneAdjust = [
 			'\tvec3 vbspEnvCol = envColor.rgb;',
 			'\tif (vbspEnvContrast > 0.001) { vbspEnvCol = mix(vbspEnvCol, vbspEnvCol * vbspEnvCol, vbspEnvContrast); }',
-			'\tif (abs(vbspEnvSat - 1.0) > 0.001) { float vbspEnvLuma = dot(vbspEnvCol, vec3(0.299, 0.587, 0.114)); vbspEnvCol = mix(vec3(vbspEnvLuma), vbspEnvCol, vbspEnvSat); }',
+			'\tfloat vbspEffSat = vbspBumpTranslucent > 0.5 ? vbspEnvSat * 0.72 : vbspEnvSat;',
+			'\tif (abs(vbspEffSat - 1.0) > 0.001) { float vbspEnvLuma = dot(vbspEnvCol, vec3(0.299, 0.587, 0.114)); vbspEnvCol = mix(vec3(vbspEnvLuma), vbspEnvCol, vbspEffSat); }',
+			// 单通道交给内置 envmap_fragment 按 reflectivity 叠加，避免半透明玻璃双倍叠亮过曝
 			'\tenvColor.rgb = vbspEnvCol * vbspEnvScale;',
-			// 半透明玻璃/冰面（如 ice_transparent）：Source 的 $envmap 反射不受暗部顶点光照二次压黑，按真实 $envmaptint 叠加
-			...(isTranslucentEnv ? ['\toutgoingLight += vbspEnvCol * vbspEnvTintVec * (0.32 + 0.78 * vbspBumpFres) * vbspEnvMask;'] : []),
 			'\t#ifdef ENVMAP_BLENDING_MULTIPLY',
 		].join('\n');
 		if (frag.includes('#include <envmap_fragment>') && envChunk.includes('vReflect')) {
@@ -245,8 +245,8 @@ export function applyBumpToMaterial(
 			const glassSpec = [
 				'\tvec3 vbspGlassH1 = normalize(vbspBumpV + normalize(vec3(0.28, 0.86, 0.42)));',
 				'\tvec3 vbspGlassH2 = normalize(vbspBumpV + normalize(vec3(-0.40, 0.72, -0.55)));',
-				'\tfloat vbspGlassSpec = pow(abs(dot(vbspWorldN, vbspGlassH1)), 88.0) * 0.65 + pow(abs(dot(vbspWorldN, vbspGlassH2)), 64.0) * 0.28;',
-				'\toutgoingLight += vec3(0.88, 0.95, 1.0) * vbspGlassSpec * (0.35 + 0.95 * vbspBumpFres);',
+				'\tfloat vbspGlassSpec = pow(abs(dot(vbspWorldN, vbspGlassH1)), 96.0) * 0.20 + pow(abs(dot(vbspWorldN, vbspGlassH2)), 72.0) * 0.09;',
+				'\toutgoingLight += vec3(0.90, 0.94, 0.98) * vbspGlassSpec * (0.25 + 0.75 * vbspBumpFres);',
 			].join('\n');
 			frag = frag.replace('#include <opaque_fragment>', glassSpec + '\n\t#include <opaque_fragment>');
 		}
