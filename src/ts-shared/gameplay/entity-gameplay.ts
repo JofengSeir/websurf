@@ -231,6 +231,9 @@ export class EntityGameplay {
   /** 用户设置项 `physics.maxHorizontalSpeed`（null = 关闭，只跟随地图）。 */
   private userSpeedCap: number | null = null;
   private jumpHeight: number | null = null;
+  private speedModScale = 1;
+  private speedModSuppressJump = false;
+  private gravityScale = 1;
   /** 已镜像给权威侧的玩家名与 filter 开关（`null` = 还没同步过）。 */
   private playerNamePushed: string | null = null;
   private teleportFilterPushed: boolean | null = null;
@@ -318,6 +321,17 @@ export class EntityGameplay {
     this.options.getPhys()?.set_max_horizontal_speed?.(this.speedCap);
   }
 
+  /** 将 `player_speedmod` 的移速倍率落到物理参数（run/walk/crouch 同比例缩放）。 */
+  private pushSpeedModToPhys(phys: GameplayPhysLike | null): void {
+    if (!phys?.set_params) return;
+    const s = this.speedModScale;
+    phys.set_params(JSON.stringify({
+      run_speed: 250 * s,
+      walk_speed: 130 * s,
+      crouch_speed: 85 * s,
+    }));
+  }
+
   /** 更新起跳高度默认值（HU）：面板 `jumpSpeed` 应用时由宿主端按 `jumpSpeed²/(2·gravity)` 重算后调用。 */
   setDefaultJumpHeight(height: number): void {
     if (!Number.isFinite(height) || height <= 0) return;
@@ -361,6 +375,9 @@ export class EntityGameplay {
     this.entitySystem?.dispose();
     // 换图/重装实体前先清空上一张图的运行期镜像与地图级覆盖： `attachEntitySystem` 内会同步执行实体 `spawn`
     this.jumpHeight = null;
+    this.speedModScale = 1;
+    this.speedModSuppressJump = false;
+    this.gravityScale = 1;
     // 换图后地图 `sv_maxvelocity` 会重新下发；这里只清地图值，用户设置项（userSpeedCap）保留。
     this.mapSpeedCap = null;
     this.brushSolid.clear();
@@ -450,6 +467,12 @@ export class EntityGameplay {
           // `updateAutohopZoneJump` 用当前基线重发；玩家名/filter 也要重新推。
           this.jumpHeight = null;
           this.pushSpeedCapToPhys();
+          if (Math.abs(this.speedModScale - 1) > 1e-6) {
+            this.pushSpeedModToPhys(phys);
+          }
+          if (Math.abs(this.gravityScale - 1) > 1e-6) {
+            phys.set_params?.(JSON.stringify({ gravity: Math.max(0, 800 * this.gravityScale) }));
+          }
           this.playerNamePushed = null;
           this.teleportFilterPushed = null;
           // brush 开关镜像重放：`load` 时物理实例还不存在（见 loadScene →
@@ -559,6 +582,28 @@ export class EntityGameplay {
     } else if (event.kind === 'entity:baseVelocity') {
       const v = velocityFromEvent(event);
       if (v) this.applyPlayerVelocity(v, 'set');
+    } else if (event.kind === 'entity:gravity') {
+      const g = Number.parseFloat(event.detail ?? '');
+      if (Number.isFinite(g)) {
+        this.gravityScale = Math.max(0, g);
+        this.options.getPhys()?.set_params?.(JSON.stringify({ gravity: Math.max(0, 800 * this.gravityScale) }));
+      }
+    } else if (event.kind === 'entity:speedmod') {
+      const parts = (event.detail ?? '').split(':');
+      const speed = Number.parseFloat(parts[0] ?? '1');
+      const suppressJump = parts[1] === 'true';
+      if (Number.isFinite(speed) && speed > 0) {
+        this.speedModScale = speed;
+        this.speedModSuppressJump = suppressJump;
+        const phys = this.options.getPhys();
+        this.pushSpeedModToPhys(phys);
+        if (phys) {
+          const targetJump = suppressJump ? 0 : this.defaultJumpHeight;
+          this.jumpHeight = targetJump;
+          phys.set_jump_height?.(targetJump);
+          this.options.onJumpHeightChange?.(targetJump);
+        }
+      }
     } else if (event.kind === 'servercommand') {
       // 地图脚本的 `servercommand`（logic_auto OnMapSpawn 等）：目前只认速度上限 `sv_maxvelocity`——surf 图靠它把满速抬到 3500/10000。
       this.applyServerCommand(event.detail ?? '');
@@ -704,7 +749,9 @@ export class EntityGameplay {
         break;
       }
     }
-    const target = inside ? Math.max(this.defaultJumpHeight, AUTOHOP_ZONE_JUMP_HEIGHT) : this.defaultJumpHeight;
+    const target = this.speedModSuppressJump
+      ? 0
+      : (inside ? Math.max(this.defaultJumpHeight, AUTOHOP_ZONE_JUMP_HEIGHT) : this.defaultJumpHeight);
     if (this.jumpHeight !== null && Math.abs(this.jumpHeight - target) < JUMP_HEIGHT_EPS) return;
     this.jumpHeight = target;
     phys.set_jump_height?.(target);

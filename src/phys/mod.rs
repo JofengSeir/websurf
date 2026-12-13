@@ -686,12 +686,23 @@ impl PhysWorld {
                 // 身体高度（站立 72 / 蹲伏蹲箱高）——A 路径身体线段判定
                 self.player.maxs()[1],
             ) {
-                self.event = Some(PhysEvent::Teleport {
-                    targetname: dest.targetname.clone(),
-                    origin: dest.origin,
-                    yaw: dest.yaw,
-                });
-                self.apply_teleport(&dest.origin, dest.yaw);
+                if dest.preserve_vel_and_angles {
+                    self.event = Some(PhysEvent::Teleport {
+                        targetname: dest.targetname.clone(),
+                        origin: dest.origin,
+                        yaw: self.player.yaw,
+                    });
+                    self.player.origin = dest.origin;
+                    self.player.prev_origin = dest.origin;
+                    self.player.on_ground = false;
+                } else {
+                    self.event = Some(PhysEvent::Teleport {
+                        targetname: dest.targetname.clone(),
+                        origin: dest.origin,
+                        yaw: dest.yaw,
+                    });
+                    self.apply_teleport(&dest.origin, dest.yaw);
+                }
                 self.teleport.on_teleported();
                 // 不重置冷却：check 命中时已置 0.5 s，保留它可避免「落点仍在触发区内」
                 // 时每 tick 重复传送（surf_666 起点回卷点的实测症状）。
@@ -997,7 +1008,7 @@ impl PhysWorld {
     /// 只影响**之后**的起跳初速，不改当前速度/位置/姿态；`<= 0` 或非有限值忽略。
     /// 不在种子面里（`set_state_ex` / `state_full_json` 不携带）——它属于宿主配置，世界重建后由宿主重放。
     pub fn set_jump_height(&mut self, height: f64) {
-        if height.is_finite() && height > 0.0 {
+        if height.is_finite() && height >= 0.0 {
             self.params.jump_height = height;
         }
     }

@@ -84,6 +84,8 @@ pub struct TeleportDestination {
     pub origin: V3,
     /// 换算后的 yaw（度，`[0, 360)`，0 = 朝 −Z），来源是 JSON 的 `angles[1]`。
     pub yaw: f64,
+    /// `trigger_teleport_relative` 语义：只平移位置，保留玩家速度与视角朝向。
+    pub preserve_vel_and_angles: bool,
 }
 
 /// 传送触发器（`triggers[]` 的一项）：一条 = 模型的一个 brush 区域。
@@ -132,6 +134,8 @@ pub struct TeleportTrigger {
     /// 是否已进入过该区域。**没有任何判定读它**：写入点只有 `from_json` 的初值 false、
     /// `on_teleported` 的统一清零、以及种子面 `seed_trigger_inside`。
     pub inside: bool,
+    /// `trigger_teleport_relative` 的相对位移（Y-up，HU）；`Some` 时不查 `dest_index`。
+    pub teleport_offset: Option<V3>,
 }
 
 /// 一张地图的全部 trigger / destination，加一个共享的冷却计时器。
@@ -200,6 +204,8 @@ impl TeleportManager {
             /// 名门控是否取反（filter 实体 `Negated` 键）；缺省 false。
             #[serde(default)]
             filter_negated: bool,
+            #[serde(default)]
+            teleport_offset: Option<[f64; 3]>,
         }
         #[derive(serde::Deserialize)]
         struct WasmTeleportReport {
@@ -217,6 +223,7 @@ impl TeleportManager {
                 targetname: t.targetname.clone(),
                 origin: t.origin,
                 yaw: bsp_yaw_to_cs_yaw(t.angles[1]),
+                preserve_vel_and_angles: false,
             });
         }
         // 值必须是数组下标（enumerate 得到），不能用 d.index —— 那是 BSP 实体原始编号，
@@ -258,6 +265,7 @@ impl TeleportManager {
                 filter_name: t.filter_name.clone(),
                 filter_negated: t.filter_negated,
                 inside: false,
+                teleport_offset: t.teleport_offset,
             });
         }
 
@@ -370,20 +378,30 @@ impl TeleportManager {
             if t.spawnflags != 0 && (t.spawnflags & 0x01) == 0 && (t.spawnflags & 0x40) == 0 {
                 continue;
             }
-            if t.dest_index < 0 {
-                continue; // 孤儿触发器
-            }
-            if (t.dest_index as usize) >= self.destinations.len() {
-                continue; // 越界防御（dest_by_name 已用数组下标，正常不会触发）
+            let is_relative = t.teleport_offset.is_some();
+            if !is_relative {
+                if t.dest_index < 0 {
+                    continue; // 孤儿触发器
+                }
+                if (t.dest_index as usize) >= self.destinations.len() {
+                    continue; // 越界防御（dest_by_name 已用数组下标，正常不会触发）
+                }
             }
             // A 路径：整条身体线段与凸包相交（gap 只在"落地 + 斜面"时生效）
-            if in_trigger_zone(pos, body_top, t, grounded) {
-                self.cooldown = TRIGGER_COOLDOWN;
-                return self.destinations.get(t.dest_index as usize).cloned();
-            }
             // B 路径：落地才探测脚底下方（落地是启用条件，不是触发事件本身）
-            if grounded && probe_below_foot(pos, t) {
+            let hit = in_trigger_zone(pos, body_top, t, grounded)
+                || (grounded && probe_below_foot(pos, t));
+            if hit {
                 self.cooldown = TRIGGER_COOLDOWN;
+                if let Some(off) = t.teleport_offset {
+                    return Some(TeleportDestination {
+                        index: t.index,
+                        targetname: String::from("relative"),
+                        origin: [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]],
+                        yaw: 0.0,
+                        preserve_vel_and_angles: true,
+                    });
+                }
                 return self.destinations.get(t.dest_index as usize).cloned();
             }
         }

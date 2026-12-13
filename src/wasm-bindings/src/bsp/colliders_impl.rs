@@ -62,6 +62,8 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         filter_negated: bool,
         origin_raw: String,
         model_raw: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        teleport_offset: Option<[f32; 3]>,
     }
 
     #[derive(serde::Serialize)]
@@ -288,10 +290,20 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
             || classname == "trigger_teleport_random"
             || classname == "trigger_teleport_relative"
         {
-            let Ok(target) = ent.prop("target") else {
-                continue;
+            let is_relative = classname == "trigger_teleport_relative";
+            let teleport_offset = if is_relative {
+                ent.prop("teleportoffset")
+                    .ok()
+                    .and_then(parse_vec3)
+                    .map(rotate_yup)
+            } else {
+                None
             };
-            let target = target.to_string();
+            let target = match ent.prop("target") {
+                Ok(t) => t.to_string(),
+                Err(_) if is_relative && teleport_offset.is_some() => String::new(),
+                Err(_) => continue,
+            };
             let origin_raw = ent.prop("origin").unwrap_or("").to_string();
             let origin = parse_vec3(&origin_raw).unwrap_or([0.0, 0.0, 0.0]);
             let model_raw = ent.prop("model").ok().map(|s| s.to_string());
@@ -418,6 +430,7 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                     filter_negated,
                     origin_raw,
                     model_raw,
+                    teleport_offset,
                 });
             } else {
                 // 每个 brush 区域生成一个 trigger 条目（共享 target/origin/标志位）
@@ -442,6 +455,7 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                         filter_negated,
                         origin_raw: origin_raw.clone(),
                         model_raw: model_raw.clone(),
+                        teleport_offset,
                     });
                 }
             }

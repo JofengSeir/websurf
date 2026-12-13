@@ -507,7 +507,17 @@ export const BaseEntityClass: EntityClass = {
     { name: 'globalname', type: 'string', defaultValue: '' },
     { name: 'rendercolor', type: 'color32' },
     { name: 'renderamt', type: 'int', defaultValue: 255 },
-    { name: 'gravity', type: 'float', defaultValue: 1 },
+    {
+      name: 'gravity',
+      type: 'float',
+      defaultValue: 1,
+      apply: (entity, raw) => {
+        if (!entity.isPlayer()) return;
+        const g = Number.parseFloat(raw);
+        if (!Number.isFinite(g)) return;
+        entity.runtime.host.setPlayerGravity?.(g);
+      },
+    },
     { name: 'health', type: 'int', defaultValue: 0 },
     { name: 'StartDisabled', type: 'bool', defaultValue: false },
     {

@@ -54,6 +54,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     addVelocity: (v) => effect('entity:addVelocity', JSON.stringify(v), { x: v[0], y: v[1], z: v[2] }),
     baseVelocity: (v) => effect('entity:baseVelocity', JSON.stringify(v), v ? { x: v[0], y: v[1], z: v[2] } : undefined),
     gravity: (v) => effect('entity:gravity', String(v)),
+    speedMod: (speed, suppressJump) => effect('entity:speedmod', `${speed}:${suppressJump}`),
     damage: (amount, type) => effect('entity:damage', `${amount}/${type}`),
     removePlayer: () => effect('entity:removePlayer', ''),
     gameText: (message) => effect('game_text', message),

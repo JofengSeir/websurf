@@ -167,10 +167,28 @@ const PLAIN_MISC = [
   'func_precipitation_blocker', 'math_colorblind',
 ];
 
+/** `player_speedmod`：`ModifySpeed` 改玩家移速倍率，`spawnflags & 4`（`SF_SPEEDMOD_SUPPRESS_JUMP`）在速率非 1 时禁用跳跃。 */
+const PlayerSpeedModClass: EntityClassDef = {
+  name: 'player_speedmod',
+  base: 'point',
+  inputs: [
+    {
+      name: 'ModifySpeed',
+      type: FIELD_FLOAT,
+      handler: (e, d) => {
+        const raw = d.value.float();
+        const speed = Number.isFinite(raw) && raw > 0 ? raw : 1;
+        const suppressJump = (e.spawnflags & 4) !== 0 && Math.abs(speed - 1) > 1e-6;
+        e.runtime.host.setPlayerSpeedMod?.(speed, suppressJump);
+      },
+    },
+  ],
+};
+
 export function registerMiscClasses(): void {
   for (const cls of [
     GameTextClass, EnvFadeClass, PointServerCommandClass,
-    PointClientCommandClass, AmbientGenericClass,
+    PointClientCommandClass, AmbientGenericClass, PlayerSpeedModClass,
   ]) registerClass(cls);
   for (const name of POINT_TARGETS) registerClass({ name, base: 'point' });
   for (const name of PLAIN_MISC) registerClass({ name, base: 'point' });

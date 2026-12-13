@@ -869,7 +869,7 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
 /// 顺序上本函数在 `player_tick` 的 `if p.on_ground` 分支判断**之前**执行，所以起跳当帧走的
 /// 是 `air_move`（不吃地面摩擦）。
 fn check_jump(p: &mut Player, params: &PhysParams) {
-    if !p.on_ground {
+    if !p.on_ground || params.jump_height <= 0.0 {
         return;
     }
     if !p.input.jump {
@@ -892,7 +892,7 @@ fn check_jump(p: &mut Player, params: &PhysParams) {
     }
 
     // 初速由 jump_height 反推（v² / 2g = jump_height），直接覆盖 y 分量而非叠加
-    let jump_velocity = (2.0 * params.gravity * params.jump_height).sqrt();
+    let jump_velocity = (2.0 * params.gravity.max(0.0) * params.jump_height).sqrt();
     p.velocity[1] = jump_velocity;
     p.on_ground = false;
     p.has_jumped_before = true;

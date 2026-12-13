@@ -86,6 +86,8 @@ export interface EntityHost {
   setBrushRotation?(entityIndex: number, angles: Vec3): void;
   /** `trigger_gravity` 改玩家重力倍数；不实现时该 trigger 只记录状态。 */
   setPlayerGravity?(value: number): void;
+  /** `player_speedmod` 的 ModifySpeed 速率倍率与禁跳（`spawnflags & 4`）开关。 */
+  setPlayerSpeedMod?(speed: number, suppressJump: boolean): void;
   /** `env_sprite` 的 ShowSprite / HideSprite / ToggleSprite（`Sprite.cpp:590-602`）。 */
   setSpriteVisible?(entityIndex: number, visible: boolean): void;
   /** `info_particle_system` 的 Start / Stop（`particle_system.cpp:117-118`）。 */

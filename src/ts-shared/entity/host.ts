@@ -8,6 +8,7 @@ export interface EntityEffectSink {
   addVelocity?(delta: Vec3): void;
   baseVelocity?(value: Vec3 | null): void;
   gravity?(value: number): void;
+  speedMod?(speed: number, suppressJump: boolean): void;
   damage?(amount: number, damageType: number): void;
   removePlayer?(): void;
   gameText?(message: string, params: Record<string, string | number>): void;
@@ -48,6 +49,7 @@ export function createObservingHost(
     addPlayerVelocity: (delta) => sink.addVelocity?.(delta),
     setPlayerBaseVelocity: (value) => sink.baseVelocity?.(value),
     setPlayerGravity: (value) => sink.gravity?.(value),
+    setPlayerSpeedMod: (speed, suppressJump) => sink.speedMod?.(speed, suppressJump),
     damagePlayer: (amount, damageType) => sink.damage?.(amount, damageType),
     removePlayer: () => sink.removePlayer?.(),
     showGameText: (message, params) => sink.gameText?.(message, params),
