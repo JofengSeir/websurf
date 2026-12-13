@@ -26,6 +26,8 @@ pub enum DxtFormat {
     Dxt1OneBitAlpha = 2,
     Dxt3 = 3,
     Dxt5 = 5,
+    /// 未压缩 RGBA8 完整自定义 mipmap 链（保留如 `ofrenda2.vtf` 等按距离渐隐的手工 mipmap）。
+    Rgba8 = 6,
 }
 
 impl DxtFormat {
@@ -35,12 +37,16 @@ impl DxtFormat {
         match self {
             DxtFormat::Dxt1 | DxtFormat::Dxt1OneBitAlpha => 8,
             DxtFormat::Dxt3 | DxtFormat::Dxt5 => 16,
+            DxtFormat::Rgba8 => 4,
         }
     }
 
     /// 指定宽高的单层 mip 字节数。
     #[inline]
     pub fn mip_byte_size(self, w: u32, h: u32) -> usize {
+        if self == DxtFormat::Rgba8 {
+            return (w.max(1) as usize) * (h.max(1) as usize) * 4;
+        }
         let bx = (w.max(1) + 3) / 4;
         let by = (h.max(1) + 3) / 4;
         (bx as usize) * (by as usize) * self.block_bytes()
@@ -60,7 +66,7 @@ impl DxtFormat {
         match self {
             DxtFormat::Dxt1 | DxtFormat::Dxt1OneBitAlpha => Format::Bc1,
             DxtFormat::Dxt3 => Format::Bc2,
-            DxtFormat::Dxt5 => Format::Bc3,
+            DxtFormat::Dxt5 | DxtFormat::Rgba8 => Format::Bc3,
         }
     }
 }
@@ -113,6 +119,17 @@ impl DxtTexture {
         if total == 0 {
             return false;
         }
+        if self.format == DxtFormat::Rgba8 {
+            if mip0.len() < total * 4 {
+                return false;
+            }
+            let holes = mip0
+                .chunks_exact(4)
+                .take(total)
+                .filter(|px| px[3] < HOLE_ALPHA)
+                .count();
+            return holes as f32 >= total as f32 * MIN_RATIO;
+        }
         let bx = (w + 3) / 4;
         let by = (h + 3) / 4;
         let bsize = self.format.block_bytes();
@@ -127,7 +144,7 @@ impl DxtTexture {
                 let px_limit = (w - gx * 4).min(4);
                 let blk = &mip0[(gy * bx + gx) * bsize..];
                 match self.format {
-                    DxtFormat::Dxt1 => {}
+                    DxtFormat::Dxt1 | DxtFormat::Rgba8 => {}
                     DxtFormat::Dxt1OneBitAlpha => {
                         let c0 = u16::from_le_bytes([blk[0], blk[1]]);
                         let c1 = u16::from_le_bytes([blk[2], blk[3]]);
@@ -216,6 +233,9 @@ impl DxtTexture {
         let mw = (self.width as u32 >> chosen).max(1);
         let mh = (self.height as u32 >> chosen).max(1);
         let mip_bytes = &self.mips[chosen];
+        if self.format == DxtFormat::Rgba8 {
+            return ImageBuffer::from_raw(mw, mh, mip_bytes.to_vec()).map(DynamicImage::ImageRgba8);
+        }
         let mut rgba = vec![0u8; (mw as usize) * (mh as usize) * 4];
         self.format
             .texpresso_format()
@@ -228,9 +248,168 @@ impl DxtTexture {
 ///
 /// 不满足 WebGL2 S3TC 直通条件（非 DXT、cubemap、体纹理、宽高非 4 的倍数、截断数据）时返回 `None`，
 /// 由调用方无缝回退既有 PNG 解码链路。
+fn decode_uncompressed_mip_to_rgba(
+    fmt: ImageFormat,
+    raw: &[u8],
+    mw: u32,
+    mh: u32,
+) -> Option<Vec<u8>> {
+    let n = (mw as usize).checked_mul(mh as usize)?;
+    match fmt {
+        ImageFormat::Rgba8888 => (raw.len() == n * 4).then(|| raw.to_vec()),
+        ImageFormat::Bgra8888 => {
+            if raw.len() != n * 4 {
+                return None;
+            }
+            let mut out = raw.to_vec();
+            for px in out.chunks_exact_mut(4) {
+                px.swap(0, 2);
+            }
+            Some(out)
+        }
+        ImageFormat::Abgr8888 => {
+            if raw.len() != n * 4 {
+                return None;
+            }
+            let mut out = raw.to_vec();
+            for px in out.chunks_exact_mut(4) {
+                px.reverse();
+            }
+            Some(out)
+        }
+        ImageFormat::Argb8888 => {
+            if raw.len() != n * 4 {
+                return None;
+            }
+            let mut out = raw.to_vec();
+            for px in out.chunks_exact_mut(4) {
+                px.rotate_left(1);
+            }
+            Some(out)
+        }
+        ImageFormat::Rgb888 => {
+            if raw.len() != n * 3 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(n * 4);
+            for px in raw.chunks_exact(3) {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            Some(out)
+        }
+        ImageFormat::Bgr888 => {
+            if raw.len() != n * 3 {
+                return None;
+            }
+            let mut out = Vec::with_capacity(n * 4);
+            for px in raw.chunks_exact(3) {
+                out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+            Some(out)
+        }
+        _ => None,
+    }
+}
+
+fn avg_rgb_alpha(rgba: &[u8]) -> (f32, f32) {
+    let px_count = rgba.len() / 4;
+    if px_count == 0 {
+        return (0.0, 0.0);
+    }
+    let step = (px_count / 4096).max(1);
+    let mut sum_rgb = 0u64;
+    let mut sum_a = 0u64;
+    let mut samples = 0u64;
+    let mut idx = 0usize;
+    while idx < px_count {
+        let base = idx * 4;
+        sum_rgb += rgba[base] as u64 + rgba[base + 1] as u64 + rgba[base + 2] as u64;
+        sum_a += rgba[base + 3] as u64;
+        samples += 1;
+        idx += step;
+    }
+    if samples == 0 {
+        return (0.0, 0.0);
+    }
+    (
+        sum_rgb as f32 / (3.0 * samples as f32),
+        sum_a as f32 / samples as f32,
+    )
+}
+
+/// 检测未压缩 VTF 是否包含手工制作的渐隐/变化 mipmap（如 `ofrenda2.vtf` 低级 mip alpha 归零）。
+/// 仅在确认存在明显跨层变化时才打包完整 RGBA8 mip 链，避免普通未压缩贴图膨胀。
+fn extract_custom_mip_rgba(vtf: &crate::texture_utils::vtf::VTF<'_>) -> Option<DxtTexture> {
+    if (vtf.header.flags & VTF_FLAG_ENVMAP) != 0 || vtf.header.depth > 1 || vtf.header.frames < 1 {
+        return None;
+    }
+    let fmt = vtf.highres_image.format;
+    if !matches!(
+        fmt,
+        ImageFormat::Rgba8888
+            | ImageFormat::Bgra8888
+            | ImageFormat::Abgr8888
+            | ImageFormat::Argb8888
+            | ImageFormat::Rgb888
+            | ImageFormat::Bgr888
+    ) {
+        return None;
+    }
+    let w = vtf.highres_image.width;
+    let h = vtf.highres_image.height;
+    if w < 16 || h < 16 || !w.is_power_of_two() || !h.is_power_of_two() {
+        return None;
+    }
+    let max_dim = (w as u32).max(h as u32);
+    let full_mips = (32 - max_dim.leading_zeros()) as usize;
+    let available = vtf.header.mipmap_count as usize;
+    if available < full_mips || full_mips < 4 || full_mips > u8::MAX as usize {
+        return None;
+    }
+
+    let raw0 = vtf.highres_image.get_mip_bytes(0, 0).ok()?;
+    let mip0 = decode_uncompressed_mip_to_rgba(fmt, raw0, w as u32, h as u32)?;
+    let mw3 = (w as u32 >> 3).max(1);
+    let mh3 = (h as u32 >> 3).max(1);
+    let raw3 = vtf.highres_image.get_mip_bytes(0, 3).ok()?;
+    let mip3 = decode_uncompressed_mip_to_rgba(fmt, raw3, mw3, mh3)?;
+
+    let (rgb0, a0) = avg_rgb_alpha(&mip0);
+    let (rgb3, a3) = avg_rgb_alpha(&mip3);
+    let alpha_diverges =
+        (a0 > 4.0 && a3 < a0 * 0.45) || (a3 > 4.0 && a0 < a3 * 0.45) || (a0 - a3).abs() > 25.0;
+    let rgb_diverges = (rgb0 > 8.0 && rgb3 < rgb0 * 0.45) || (rgb3 > 8.0 && rgb0 < rgb3 * 0.45);
+    if !alpha_diverges && !rgb_diverges {
+        return None;
+    }
+
+    let mut mips = Vec::with_capacity(full_mips);
+    mips.push(mip0);
+    for m in 1..full_mips {
+        if m == 3 {
+            mips.push(mip3.clone());
+            continue;
+        }
+        let mw = (w as u32 >> m).max(1);
+        let mh = (h as u32 >> m).max(1);
+        let raw = vtf.highres_image.get_mip_bytes(0, m as u32).ok()?;
+        let rgba = decode_uncompressed_mip_to_rgba(fmt, raw, mw, mh)?;
+        mips.push(rgba);
+    }
+
+    Some(DxtTexture {
+        width: w,
+        height: h,
+        format: DxtFormat::Rgba8,
+        mips,
+    })
+}
+
 pub fn extract_vtf_dxt(vtf_bytes: &[u8]) -> Option<DxtTexture> {
     let vtf = crate::texture_utils::from_bytes(vtf_bytes).ok()?;
-    let format = DxtFormat::from_vtf(vtf.highres_image.format)?;
+    let Some(format) = DxtFormat::from_vtf(vtf.highres_image.format) else {
+        return extract_custom_mip_rgba(&vtf);
+    };
 
     if (vtf.header.flags & VTF_FLAG_ENVMAP) != 0 || vtf.header.depth > 1 || vtf.header.frames < 1 {
         return None;

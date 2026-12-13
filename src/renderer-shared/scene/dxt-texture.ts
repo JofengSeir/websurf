@@ -5,7 +5,7 @@ import type { GLTFLoader, GLTFParser } from 'three/examples/jsm/loaders/GLTFLoad
 export const VDXT_MIME = 'application/x-vbsp-dxt';
 export const VDXT_HEADER_BYTES = 16;
 
-export type VdxtFormat = 1 | 2 | 3 | 5;
+export type VdxtFormat = 1 | 2 | 3 | 5 | 6;
 
 export interface DxtCapabilities {
   s3tc: boolean;
@@ -54,6 +54,9 @@ function blockBytesForFormat(format: VdxtFormat): number {
 }
 
 function mipByteSize(format: VdxtFormat, w: number, h: number): number {
+  if (format === 6) {
+    return Math.max(1, w) * Math.max(1, h) * 4;
+  }
   const bx = (Math.max(1, w) + 3) >> 2;
   const by = (Math.max(1, h) + 3) >> 2;
   return bx * by * blockBytesForFormat(format);
@@ -82,7 +85,7 @@ export function parseVdxtBuffer(
   const rawFormat = view.getUint8(8);
   const mipCount = view.getUint8(9);
   if (width < 4 || height < 4 || mipCount < 1) return null;
-  if (rawFormat !== 1 && rawFormat !== 2 && rawFormat !== 3 && rawFormat !== 5) return null;
+  if (rawFormat !== 1 && rawFormat !== 2 && rawFormat !== 3 && rawFormat !== 5 && rawFormat !== 6) return null;
   const format = rawFormat as VdxtFormat;
 
   const owned = new Uint8Array(byteLength);
@@ -219,6 +222,26 @@ export function createDxtTexture(
   parsed: ParsedVdxt,
   caps: DxtCapabilities,
 ): { texture: THREE.Texture; isCompressed: boolean } {
+  if (parsed.format === 6) {
+    const tex = new THREE.DataTexture(
+      parsed.mipmaps[0].data,
+      parsed.width,
+      parsed.height,
+      THREE.RGBAFormat,
+    );
+    tex.mipmaps = parsed.mipmaps as unknown as ImageData[];
+    tex.minFilter = parsed.mipmaps.length > 1 ? THREE.LinearMipmapLinearFilter : THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    tex.flipY = false;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    if (parsed.mipmaps.length > 1 && (caps.maxAnisotropy ?? 1) > 1) {
+      tex.anisotropy = Math.max(1, Math.min(8, caps.maxAnisotropy ?? 1));
+    }
+    tex.needsUpdate = true;
+    return { texture: tex, isCompressed: false };
+  }
   if (caps.s3tc && caps.s3tcSrgb) {
     const threeFmt: THREE.CompressedPixelFormat =
       parsed.format === 1
@@ -371,7 +394,7 @@ export function registerVbspDxtPlugin(loader: GLTFLoader, caps: DxtCapabilities)
             if (sampler.minFilter && VDXT_WEBGL_FILTERS[sampler.minFilter]) {
               const f = VDXT_WEBGL_FILTERS[sampler.minFilter] as THREE.MinificationTextureFilter;
               texture.minFilter =
-                isCompressed && parsed.mipmaps.length === 1
+                (isCompressed || parsed.format === 6) && parsed.mipmaps.length === 1
                   ? f === THREE.NearestFilter
                     ? THREE.NearestFilter
                     : THREE.LinearFilter
