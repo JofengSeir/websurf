@@ -329,10 +329,11 @@ pub fn push_material(
         (false, true) => AlphaMode::Mask,
         _ => AlphaMode::Opaque,
     };
-    // 只在 `Opaque` 上补判，`Blend` / `Mask` 保持前一步给定的模式：
-    // 走 `Opaque` 时 `alpha_cutoff` 为 `None`，贴图 alpha 不产生任何裁切。
+    // 只在「缺失 VMT 的回退材质」（`material.path.is_empty()`）且为 `Opaque` 上补判 MASK：
+    // 真实 VMT 若未声明 `$translucent` / `$alphatest`，Source 严格忽略 `$basetexture` 的 alpha 通道
+    // （常用于 `$basealphaenvmapmask` 或如 `paperbag.vmt` / `paperbagcut.vmt` 共享同一张带镂空 alpha 的贴图）。
     let alpha_mode = match alpha_mode {
-        AlphaMode::Opaque if texture_has_holes => AlphaMode::Mask,
+        AlphaMode::Opaque if texture_has_holes && material.path.is_empty() => AlphaMode::Mask,
         other => other,
     };
     // 只有 `Mask` 才写入 `alpha_cutoff`；`alpha_test` 缺值（含上面补判成 MASK）时填 0.5。
