@@ -1,29 +1,48 @@
-/** 逐三角形 PVS 过滤（不拆 mesh）。 */
+/** 逐原子单元（BSP face / 位移面 / 合并子模型）PVS 过滤（不拆 mesh）。 */
 import * as THREE from 'three';
 import { MERGE_SOURCE_TABLE_KEY, type MergeSourceTable } from './scene-optimizer.js';
 
-/** 装载期求几何法线的临时向量（`normalSideCluster` 无 `normal` 属性时用）。 */
+/** 装载期求几何法线与长边采样的临时向量。 */
 const scratchA = new THREE.Vector3();
 const scratchB = new THREE.Vector3();
+const scratchC = new THREE.Vector3();
+const scratchE1 = new THREE.Vector3();
+const scratchE2 = new THREE.Vector3();
+const scratchP = new THREE.Vector3();
+const scratchN = new THREE.Vector3();
 
-/** 只用到这两个查询，避免把 PvsManager 的实现类型拖进来。 */
+/** 长边内插采样阈值（HU）：边长超过该值时沿边补采中间点，防止跨多 visleaf 的大三角因质心落入不可见簇被误剔。 */
+const LONG_EDGE_STEP = 256;
+const LONG_EDGE_STEP_SQ = LONG_EDGE_STEP * LONG_EDGE_STEP;
+const LONG_EDGE_MAX_SAMPLES = 8;
+
+/** 只用到这些查询，避免把 PvsManager 的实现类型拖进来。 */
 export interface PvsFilterQuery {
   getFaceCluster(face: number): number;
+  /** 遍历 `LUMP_LEAFFACES` 中引用该 face 的全部非固体 cluster（缺省时回退 `getFaceCluster`）。 */
+  forEachFaceCluster?(face: number, fn: (cluster: number) => void): void;
   isVisible(clusterId: number): boolean;
-  /** 没有 `_vbsp_face` 的块退回「三角形重心 + 法线偏移」采样。 */
+  /** 几何采样：按世界坐标查所在 leaf 的 cluster。 */
   getClusterAt?(pos: { x: number; y: number; z: number }): number;
   /** 当前可见集的稠密位图（下标 = cluster，1 = 可见；`PvsManager.visibleRow`）。 */
   visibleRow?(): Uint8Array | null;
   readonly visibleRowVersion?: number;
 }
 
-/** 每块记：三角形 → cluster（两个来源）、原始 index 备份、输出 index、分组归属。 */
+/** 每块记：三角形 → 原子单元（BSP face / 合并子模型）、单元 → cluster CSR、原始 index 备份、输出 index、分组归属。 */
 interface ClusterIndexState {
-  triClusters: Uint16Array;
-  /** 沿面法线采样得到的 cluster（面真正朝向的房间），0xffff = 采不到。 */
-  triClustersN: Uint16Array;
-  /** 沿反法线采样得到的 cluster（面的背面房间），0xffff = 采不到。 */
-  triClustersN2: Uint16Array;
+  /** 三角形总数。 */
+  tris: number;
+  /** 原子单元总数（同一 `_vbsp_face` 或同一 `MergeSourceTable` 子模型共享一个单元）。 */
+  unitCount: number;
+  /** 每个三角形所属的原子单元下标。 */
+  triUnit: Uint32Array;
+  /** CSR：单元 u 关联的 cluster 位于 `unitClusterIds[unitClusterOffsets[u]..unitClusterOffsets[u+1])`。 */
+  unitClusterOffsets: Uint32Array;
+  unitClusterIds: Uint16Array;
+  /** CSR：单元 u 包含的三角形位于 `unitTriIds[unitTriOffsets[u]..unitTriOffsets[u+1])`。 */
+  unitTriOffsets: Uint32Array;
+  unitTriIds: Uint32Array;
   origIndex: Uint32Array;
   outIndex: Uint32Array;
   attr: THREE.BufferAttribute;
@@ -33,7 +52,7 @@ interface ClusterIndexState {
   lastCluster: number;
   /** 上次重建后可见三角形数。 */
   visTris: number;
-  /** 该块用到的 cluster 去重表（装载期生成）。运行期用「可见签名」判断要不要重建：签名只由这些 cluster 的可见位决定，签名不变 ⇒ 选中的三角形不变 ⇒ 跳过重建。 */
+  /** 该块用到的 cluster 去重表（装载期生成）。运行期用「可见签名」判断要不要重建。 */
   clusters: Uint16Array;
   /** 上次重建时的可见签名（FNV-1a）；0 = 还没算过。 */
   sig: number;
@@ -43,7 +62,7 @@ interface ClusterIndexState {
   rowVersion: number;
 }
 
-/** 单 group 块的增量重建状态：cluster → 三角形倒排 + 输出缓冲里的位置索引。 */
+/** 单 group 块的增量重建状态：cluster → 原子单元倒排 + 输出缓冲里的位置索引。 */
 interface IncrementalState {
   /** outIndex 里每个位置放的三角形序号。 */
   posOfTri: Int32Array;
@@ -51,11 +70,11 @@ interface IncrementalState {
   slotTri: Int32Array;
   /** 该块用到的 cluster，升序（只用来二分「本帧翻位」的那几个 cluster）。 */
   clusterKeys: Uint16Array;
-  /** CSR 倒排：clusterKeys[i] 的三角形在 triIds[offsets[i]..offsets[i+1])。 */
-  offsets: Uint32Array;
-  triIds: Uint32Array;
-  /** 每帧按 epoch 去重（同一三角形可能被多个 cluster 命中）。 */
-  marks: Uint32Array;
+  /** CSR 倒排：clusterKeys[i] 关联的单元在 `clusterUnitIds[clusterUnitOffsets[i]..clusterUnitOffsets[i+1])`。 */
+  clusterUnitOffsets: Uint32Array;
+  clusterUnitIds: Uint32Array;
+  /** 每帧按 epoch 去重（同一单元可能被多个翻位 cluster 命中）。 */
+  unitMarks: Uint32Array;
   /** 该块的单 group materialIndex（重建 groups 时用）。 */
   materialIndex: number;
 }
@@ -70,15 +89,13 @@ export interface ClusterIndexStats {
 }
 
 // 可见行差分缓存（每个 renderer 进程一份）
-// PVS 可见行只在相机换 cluster 时变。这里保存上一帧的可见行快照，把「本帧翻位的 cluster」
-// 摊成一个小数组；增量块只处理这些 cluster 对应的三角形，而不是全块重排。
 let lastRow: Uint8Array | null = null;
 /** 行版本号：每次可见行变化 +1（增量块按「上次更新时的版本」判断差分是否连续）。 */
 let rowVersion = 0;
 let lastSeenPvs: PvsFilterQuery | null = null;
 let lastSeenRowVer = -1;
 const clusterRebuildDiag = { rebuilt: 0, skipped: 0, flipped: 0, total: 0, ms: 0, pvsRow: 0 };
-/** 自上次快照以来翻位的 cluster（升序不保证；增量块内部按需二分）。 */
+/** 自上次快照以来翻位的 cluster。 */
 const pendingChanged: number[] = [];
 /** 本帧临时收集翻位 cluster 的复用缓冲，避免每帧分配。 */
 const scratchChanged: number[] = [];
@@ -88,6 +105,8 @@ let pendingFull = true;
 let flipEpoch = 0;
 /** 装载期建倒排用的 cluster→局部下标临时表（65536 项，建完复位，避免每块 256KB 常驻）。 */
 const probeIndex = new Int32Array(0x10000).fill(-1);
+/** 多 group 全量重建时复用的每单元可见性暂存表。 */
+let scratchUnitVis = new Uint8Array(0);
 
 /** 更新可见行快照并计算差分。必须在 applyClusterIndex 的每帧开头调用一次。 */
 function refreshRowDiff(row: Uint8Array | null, pvs: PvsFilterQuery): void {
@@ -107,7 +126,6 @@ function refreshRowDiff(row: Uint8Array | null, pvs: PvsFilterQuery): void {
     lastRow !== null &&
     lastRow.length === row.length
   ) {
-    // 保持 pendingChanged / pendingFull 不变，确保 rowVersion-1 -> rowVersion 期间从 LOD_FAR 进入 LOD_NEAR 的块仍能拿到差分。
     return;
   }
   if (!lastRow || lastRow.length !== row.length || lastSeenPvs !== pvs) {
@@ -153,36 +171,35 @@ function locateCluster(keys: Uint16Array, id: number): number {
   return -1;
 }
 
-/** 单个三角形在当前可见行下是否要画（三来源任一可见；已做子模型继承，仍为 0xffff 说明纯虚空，直接剔除）。 */
-function triVisible(
+/** 单个原子单元在当前可见行下是否要画（关联的任一 cluster 可见即整单元可见；空集合说明纯虚空，直接剔除）。 */
+function unitVisible(
   st: ClusterIndexState,
-  t: number,
+  u: number,
   row: Uint8Array | null,
   pvs: PvsFilterQuery,
 ): boolean {
-  const ca = st.triClusters[t];
-  const cn = st.triClustersN[t];
-  const cn2 = st.triClustersN2[t];
+  const start = st.unitClusterOffsets[u];
+  const end = st.unitClusterOffsets[u + 1];
+  const ids = st.unitClusterIds;
   if (row) {
-    return (
-      (ca !== 0xffff && ca < row.length && row[ca] === 1) ||
-      (cn !== 0xffff && cn < row.length && row[cn] === 1) ||
-      (cn2 !== 0xffff && cn2 < row.length && row[cn2] === 1)
-    );
+    for (let i = start; i < end; i++) {
+      const c = ids[i];
+      if (c < row.length && row[c] === 1) return true;
+    }
+    return false;
   }
-  return (
-    (ca !== 0xffff && pvs.isVisible(ca)) ||
-    (cn !== 0xffff && pvs.isVisible(cn)) ||
-    (cn2 !== 0xffff && pvs.isVisible(cn2))
-  );
+  for (let i = start; i < end; i++) {
+    if (pvs.isVisible(ids[i])) return true;
+  }
+  return false;
 }
 
-/** 装载期：给单 group 块建「cluster → 三角形」倒排（扫描计数 + 前缀和填充）。 */
+/** 装载期：给单 group 块建「cluster → 原子单元」倒排。 */
 function buildIncremental(
   tris: number,
-  triClusters: Uint16Array,
-  triClustersN: Uint16Array,
-  triClustersN2: Uint16Array,
+  unitCount: number,
+  unitClusterOffsets: Uint32Array,
+  unitClusterIds: Uint16Array,
   clusters: Uint16Array,
   materialIndex: number,
 ): IncrementalState {
@@ -191,29 +208,25 @@ function buildIncremental(
   const k = clusterKeys.length;
   for (let i = 0; i < k; i++) probeIndex[clusterKeys[i]] = i;
   const counts = new Uint32Array(k);
-  const addCount = (id: number): void => {
-    if (id === 0xffff) return;
-    const idx = probeIndex[id];
-    if (idx >= 0) counts[idx]++;
-  };
-  for (let t = 0; t < tris; t++) {
-    addCount(triClusters[t]);
-    addCount(triClustersN[t]);
-    addCount(triClustersN2[t]);
+  for (let u = 0; u < unitCount; u++) {
+    const start = unitClusterOffsets[u];
+    const end = unitClusterOffsets[u + 1];
+    for (let i = start; i < end; i++) {
+      const idx = probeIndex[unitClusterIds[i]];
+      if (idx >= 0) counts[idx]++;
+    }
   }
-  const offsets = new Uint32Array(k + 1);
-  for (let i = 0; i < k; i++) offsets[i + 1] = offsets[i] + counts[i];
-  const triIds = new Uint32Array(offsets[k]);
-  const cursor = offsets.slice(0, k);
-  const addTri = (id: number, t: number): void => {
-    if (id === 0xffff) return;
-    const idx = probeIndex[id];
-    if (idx >= 0) triIds[cursor[idx]++] = t;
-  };
-  for (let t = 0; t < tris; t++) {
-    addTri(triClusters[t], t);
-    addTri(triClustersN[t], t);
-    addTri(triClustersN2[t], t);
+  const clusterUnitOffsets = new Uint32Array(k + 1);
+  for (let i = 0; i < k; i++) clusterUnitOffsets[i + 1] = clusterUnitOffsets[i] + counts[i];
+  const clusterUnitIds = new Uint32Array(clusterUnitOffsets[k]);
+  const cursor = clusterUnitOffsets.slice(0, k);
+  for (let u = 0; u < unitCount; u++) {
+    const start = unitClusterOffsets[u];
+    const end = unitClusterOffsets[u + 1];
+    for (let i = start; i < end; i++) {
+      const idx = probeIndex[unitClusterIds[i]];
+      if (idx >= 0) clusterUnitIds[cursor[idx]++] = u;
+    }
   }
   for (let i = 0; i < k; i++) probeIndex[clusterKeys[i]] = -1;
   const posOfTri = new Int32Array(tris);
@@ -222,7 +235,15 @@ function buildIncremental(
     posOfTri[t] = t;
     slotTri[t] = t;
   }
-  return { posOfTri, slotTri, clusterKeys, offsets, triIds, marks: new Uint32Array(tris), materialIndex };
+  return {
+    posOfTri,
+    slotTri,
+    clusterKeys,
+    clusterUnitOffsets,
+    clusterUnitIds,
+    unitMarks: new Uint32Array(unitCount),
+    materialIndex,
+  };
 }
 
 /** 增量：把三角形插到可见前缀末尾。 */
@@ -275,20 +296,24 @@ function rebuildIncrementalFull(
 ): void {
   const inc = st.incremental;
   if (!inc) return;
-  const tris = st.triClusters.length;
-  const { origIndex, outIndex } = st;
+  const { origIndex, outIndex, unitCount, unitTriOffsets, unitTriIds } = st;
   inc.posOfTri.fill(-1);
   inc.slotTri.fill(-1);
   let n = 0;
-  for (let t = 0; t < tris; t++) {
-    if (!triVisible(st, t, row, pvs)) continue;
-    const s = t * 3;
-    outIndex[n * 3] = origIndex[s];
-    outIndex[n * 3 + 1] = origIndex[s + 1];
-    outIndex[n * 3 + 2] = origIndex[s + 2];
-    inc.posOfTri[t] = n;
-    inc.slotTri[n] = t;
-    n++;
+  for (let u = 0; u < unitCount; u++) {
+    if (!unitVisible(st, u, row, pvs)) continue;
+    const tStart = unitTriOffsets[u];
+    const tEnd = unitTriOffsets[u + 1];
+    for (let ti = tStart; ti < tEnd; ti++) {
+      const t = unitTriIds[ti];
+      const s = t * 3;
+      outIndex[n * 3] = origIndex[s];
+      outIndex[n * 3 + 1] = origIndex[s + 1];
+      outIndex[n * 3 + 2] = origIndex[s + 2];
+      inc.posOfTri[t] = n;
+      inc.slotTri[n] = t;
+      n++;
+    }
   }
   st.visTris = n;
 }
@@ -300,7 +325,7 @@ interface FlipResult {
   changedDrawRange: boolean;
 }
 
-/** 增量：只翻本帧变了的 cluster 名下的三角形，并记录 outIndex 实际被改写的最小/最大槽位。 */
+/** 增量：只翻本帧变了的 cluster 名下的原子单元，并记录 outIndex 实际被改写的最小/最大槽位。 */
 function flipChangedClusters(
   st: ClusterIndexState,
   row: Uint8Array | null,
@@ -310,7 +335,7 @@ function flipChangedClusters(
 ): FlipResult {
   const inc = st.incremental;
   if (!inc) return { dirty: false, minPos: 0, maxPos: -1, changedDrawRange: false };
-  const { origIndex, outIndex } = st;
+  const { origIndex, outIndex, unitTriOffsets, unitTriIds } = st;
   const prevVisTris = st.visTris;
   let visTris = prevVisTris;
   let dirty = false;
@@ -319,29 +344,33 @@ function flipChangedClusters(
   for (let ci = 0; ci < changed.length; ci++) {
     const slot = locateCluster(inc.clusterKeys, changed[ci]);
     if (slot < 0) continue;
-    const end = inc.offsets[slot + 1];
-    for (let k: number = inc.offsets[slot]; k < end; k++) {
-      const t = inc.triIds[k];
-      if (inc.marks[t] === epoch) continue;
-      inc.marks[t] = epoch;
-      const on = triVisible(st, t, row, pvs);
-      const pos = inc.posOfTri[t];
-      if (on) {
-        if (pos < 0) {
-          const writePos = visTris;
-          visTris = insertTri(inc, outIndex, origIndex, t, visTris);
-          dirty = true;
-          if (writePos < minPos) minPos = writePos;
-          if (writePos > maxPos) maxPos = writePos;
-        }
-      } else if (pos >= 0) {
-        const last = visTris - 1;
-        visTris = removeTri(inc, outIndex, t, visTris);
-        // 只有删除的不是末尾元素时才会把末尾元素搬到 pos 位置；末尾删除只需缩 drawRange。
-        if (pos !== last) {
-          dirty = true;
-          if (pos < minPos) minPos = pos;
-          if (pos > maxPos) maxPos = pos;
+    const uEnd = inc.clusterUnitOffsets[slot + 1];
+    for (let k = inc.clusterUnitOffsets[slot]; k < uEnd; k++) {
+      const u = inc.clusterUnitIds[k];
+      if (inc.unitMarks[u] === epoch) continue;
+      inc.unitMarks[u] = epoch;
+      const on = unitVisible(st, u, row, pvs);
+      const tStart = unitTriOffsets[u];
+      const tEnd = unitTriOffsets[u + 1];
+      for (let ti = tStart; ti < tEnd; ti++) {
+        const t = unitTriIds[ti];
+        const pos = inc.posOfTri[t];
+        if (on) {
+          if (pos < 0) {
+            const writePos = visTris;
+            visTris = insertTri(inc, outIndex, origIndex, t, visTris);
+            dirty = true;
+            if (writePos < minPos) minPos = writePos;
+            if (writePos > maxPos) maxPos = writePos;
+          }
+        } else if (pos >= 0) {
+          const last = visTris - 1;
+          visTris = removeTri(inc, outIndex, t, visTris);
+          if (pos !== last) {
+            dirty = true;
+            if (pos < minPos) minPos = pos;
+            if (pos > maxPos) maxPos = pos;
+          }
         }
       }
     }
@@ -350,51 +379,54 @@ function flipChangedClusters(
   return { dirty, minPos, maxPos, changedDrawRange: visTris !== prevVisTris };
 }
 
-/** 沿面法线取「这张面朝向的那个房间」的 cluster。 */
-function normalSideCluster(
-  index: THREE.BufferAttribute | null,
-  pos: THREE.BufferAttribute,
-  nrm: THREE.BufferAttribute | null,
-  mw: THREE.Matrix4,
-  t: number,
+/** 沿指定偏移序列在一点附近采首个非固体 cluster。 */
+function probeOffsets(
+  x: number,
+  y: number,
+  z: number,
+  nx: number,
+  ny: number,
+  nz: number,
+  offsets: readonly number[],
   get: (p: { x: number; y: number; z: number }) => number,
-  v: THREE.Vector3,
-  n: THREE.Vector3,
-  flip = false,
 ): number {
-  let cx = 0, cy = 0, cz = 0;
-  for (let k = 0; k < 3; k++) {
-    const vi = index ? index.getX(t * 3 + k) : t * 3 + k;
-    v.fromBufferAttribute(pos, vi).applyMatrix4(mw);
-    cx += v.x; cy += v.y; cz += v.z;
-  }
-  cx /= 3; cy /= 3; cz /= 3;
-  n.set(0, 1, 0);
-  if (nrm) {
-    const vi = index ? index.getX(t * 3) : t * 3;
-    n.fromBufferAttribute(nrm, vi).transformDirection(mw);
-    if (n.lengthSq() < 1e-6) n.set(0, 1, 0); else n.normalize();
-  } else {
-    // 合并后的世界块大多没有 `normal`（它们是无光照的 BasicMaterial）。不能默认朝上：
-    // 竖直墙面沿 +Y 偏 8/32 HU 会落进实体或天花，normalSide 永远采不到房间，三角形就只能
-    // 靠 `faceClusters`（可能记的是楼下/隔壁那间）判定 ⇒ 贴在眼前仍被剔除。
-    const ia = index ? index.getX(t * 3) : t * 3;
-    const ib = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-    const ic = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-    scratchA.fromBufferAttribute(pos, ia).applyMatrix4(mw);
-    scratchB.fromBufferAttribute(pos, ib).applyMatrix4(mw);
-    v.fromBufferAttribute(pos, ic).applyMatrix4(mw);
-    n.crossVectors(scratchB.sub(scratchA), v.sub(scratchA));
-    if (n.lengthSq() < 1e-12) n.set(0, 1, 0); else n.normalize();
-  }
-  // `flip` = 取背面的房间：厚墙/大面板两侧常常各属一个房间，只记一侧会在另一侧看穿。
-  if (flip) n.negate();
-  for (const off of [8, 32, 0, -8, -32]) {
-    v.set(cx + n.x * off, cy + n.y * off, cz + n.z * off);
-    const r = get(v);
-    if (r >= 0) return r;
+  for (let i = 0; i < offsets.length; i++) {
+    const off = offsets[i];
+    scratchP.set(x + nx * off, y + ny * off, z + nz * off);
+    const c = get(scratchP);
+    if (c >= 0) return c;
   }
   return -1;
+}
+
+const FRONT_OFFSETS = [8, 32, 0, -8, -32] as const;
+const BACK_OFFSETS = [-8, -32, 0, 8, 32] as const;
+const VERT_OFFSETS = [4, -4, 0] as const;
+const EDGE_OFFSETS = [8, -8, 0] as const;
+const FALLBACK_OFFSETS = [0, 8, -8, 32, -32, 96, -96] as const;
+
+/** 沿长边内部按步长补采 cluster（仅边长 > 256 HU 时触发）。 */
+function sampleLongEdge(
+  a: THREE.Vector3,
+  b: THREE.Vector3,
+  nx: number,
+  ny: number,
+  nz: number,
+  get: (p: { x: number; y: number; z: number }) => number,
+  out: Set<number>,
+): void {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const dz = b.z - a.z;
+  const lenSq = dx * dx + dy * dy + dz * dz;
+  if (lenSq <= LONG_EDGE_STEP_SQ) return;
+  const steps = Math.min(LONG_EDGE_MAX_SAMPLES, Math.floor(Math.sqrt(lenSq) / LONG_EDGE_STEP));
+  const inv = 1 / (steps + 1);
+  for (let s = 1; s <= steps; s++) {
+    const f = s * inv;
+    const c = probeOffsets(a.x + dx * f, a.y + dy * f, a.z + dz * f, nx, ny, nz, EDGE_OFFSETS, get);
+    if (c >= 0 && c < 0xffff) out.add(c);
+  }
 }
 
 /** `_vbsp_face` 顶点属性 → face 号 → cluster。没有该属性时放弃（不猜）。 */
@@ -410,7 +442,7 @@ function isSortedPerFace(mesh: THREE.Mesh): boolean {
   return list.some((m) => (m as THREE.Material | undefined)?.transparent === true);
 }
 
-/** 装载期：给跨 cluster 的块建立逐三角形 cluster 表。 */
+/** 装载期：给跨 cluster 的块建立「原子单元（BSP face / 位移面 / 合并子模型）→ cluster 集合」索引。 */
 export function prepareClusterIndex(
   items: readonly { mesh: THREE.Mesh; clusterIds: number[] }[],
   pvs: PvsFilterQuery,
@@ -430,155 +462,254 @@ export function prepareClusterIndex(
     const existing = (mesh.userData as { clusterIndex?: ClusterIndexState }).clusterIndex;
     if (existing) {
       stats.prepared++;
-      stats.tris += existing.triClusters.length;
+      stats.tris += existing.tris;
       continue;
     }
     const index = geom.index;
     const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
     if (!pos) { why('pos'); continue; }
     if (isSortedPerFace(mesh)) { why('transparent'); continue; }
-    // 合并块大多是非索引几何（mergeGeometries 对无索引输入直接返回无索引结果）——
-    // 这里统一按三角形序号处理：非索引时顶点顺序就是三角形顺序，`t*3` 即首顶点。
     const tris = Math.floor((index ? index.count : pos.count) / 3);
     if (tris < minTris) { why('small'); continue; }
     const faces = faceAttrOf(geom);
     // 单 cluster 的块没有泄漏面，不需要过滤（省下重建开销）。
     if (item.clusterIds.length < 2) { why('onecluster'); continue; }
 
-    const triClusters = new Uint16Array(tris);
-    const triClustersN = new Uint16Array(tris);
-    const triClustersN2 = new Uint16Array(tris);
-    triClustersN.fill(0xffff);
-    triClustersN2.fill(0xffff);
-    const origIndex = new Uint32Array(tris * 3);
-    const nrm = geom.getAttribute('normal') as THREE.BufferAttribute | undefined;
-    const mw = mesh.matrixWorld;
     const get = pvs.getClusterAt ? pvs.getClusterAt.bind(pvs) : null;
-    const v = new THREE.Vector3();
-    const n = new THREE.Vector3();
-    let unmapped = 0;
-    if (faces) {
-      for (let t = 0; t < tris; t++) {
-        const vi = index ? index.getX(t * 3) : t * 3;
-        const face = faces.getX(vi);
-        const c = pvs.getFaceCluster(face);
-        triClusters[t] = c < 0 ? 0xffff : c;
-        for (let k = 0; k < 3; k++) origIndex[t * 3 + k] = index ? index.getX(t * 3 + k) : t * 3 + k;
-        // 第二个来源：面朝向的那个房间（`faceClusters` 只是「引用过这张面的第一个 leaf」）。
-        const cn = get ? normalSideCluster(index, pos, nrm ?? null, mw, t, get, v, n) : -1;
-        if (cn >= 0) triClustersN[t] = cn;
-        // 背面房间：厚墙/大面板两侧各属一间时，站在背面这一侧不能因为正面房间不可见就被剔。
-        const cn2 = get ? normalSideCluster(index, pos, nrm ?? null, mw, t, get, v, n, true) : -1;
-        if (cn2 >= 0) triClustersN2[t] = cn2;
-        if (c < 0 && cn < 0) unmapped++;
-      }
-    } else if (get) {
-      // 没有 face 属性（合并时没带过来的那批块）：退回几何采样。
-      // 沿面法线双向偏移取样，才能跨过共面墙进到房间中心；只取重心会大面积落进实体。
-      for (let t = 0; t < tris; t++) {
-        let cx = 0, cy = 0, cz = 0;
-        for (let k = 0; k < 3; k++) {
-          const vi = index ? index.getX(t * 3 + k) : t * 3 + k;
-          origIndex[t * 3 + k] = vi;
-          v.fromBufferAttribute(pos, vi).applyMatrix4(mw);
-          cx += v.x; cy += v.y; cz += v.z;
-        }
-        cx /= 3; cy /= 3; cz /= 3;
-        n.set(0, 1, 0);
-        if (nrm) {
-          const vi = index ? index.getX(t * 3) : t * 3;
-          n.fromBufferAttribute(nrm, vi).transformDirection(mw);
-          if (n.lengthSq() < 1e-6) n.set(0, 1, 0); else n.normalize();
-        } else {
-          // 合并块没有 normal 属性：用三角形叉积，不能默认朝上（竖直面会全落进天花/实体）。
-          const ia = index ? index.getX(t * 3) : t * 3;
-          const ib = index ? index.getX(t * 3 + 1) : t * 3 + 1;
-          const ic = index ? index.getX(t * 3 + 2) : t * 3 + 2;
-          scratchA.fromBufferAttribute(pos, ia).applyMatrix4(mw);
-          scratchB.fromBufferAttribute(pos, ib).applyMatrix4(mw);
-          v.fromBufferAttribute(pos, ic).applyMatrix4(mw);
-          n.crossVectors(scratchB.sub(scratchA), v.sub(scratchA));
-          if (n.lengthSq() < 1e-12) n.set(0, 1, 0); else n.normalize();
-        }
-        // 先在重心试，再沿 ±法线 8/32/96 HU 试：墙内侧是实体，外侧才是房间。
-        const sample = (x: number, y: number, z: number): number => {
-          for (const off of [0, 8, -8, 32, -32, 96, -96]) {
-            v.set(x + n.x * off, y + n.y * off, z + n.z * off);
-            const rr = get(v);
-            if (rr >= 0) return rr;
-          }
-          return -1;
-        };
-        const c0 = sample(cx, cy, cz);
-        // 只取重心会把这个大面判成「最近的那间房」。再沿 ±法线各取一个远样本，
-        // 三个来源任一可见就画（对应有 face 属性的块的三来源判据）。
-        const c1 = sample(cx + n.x * 96, cy + n.y * 96, cz + n.z * 96);
-        const c2 = sample(cx - n.x * 96, cy - n.y * 96, cz - n.z * 96);
-        if (c0 < 0 && c1 < 0 && c2 < 0) unmapped++;
-        triClusters[t] = c0 < 0 ? 0xffff : c0;
-        triClustersN[t] = c1 < 0 ? 0xffff : c1;
-        triClustersN2[t] = c2 < 0 ? 0xffff : c2;
-      }
-    } else {
+    if (!faces && !get) {
       why('noface');
       continue;
     }
-    // 子模型继承：同一源子模型内（如伸出地板进虚空的 s2_pillbig 柱底），部分三角形落进 -1 虚空时
-    // 继承同子模型内其余有效三角形的 cluster，既不漏到别的关卡，飞到该关卡时也不会缺底面。
+
+    const origIndex = new Uint32Array(tris * 3);
+    for (let t = 0; t < tris; t++) {
+      const s = t * 3;
+      origIndex[s] = index ? index.getX(s) : s;
+      origIndex[s + 1] = index ? index.getX(s + 1) : s + 1;
+      origIndex[s + 2] = index ? index.getX(s + 2) : s + 2;
+    }
+
     const mergeTable = geom.userData?.[MERGE_SOURCE_TABLE_KEY] as MergeSourceTable | undefined;
-    const subRanges =
+    const subRanges: readonly (readonly [number, number])[] =
       mergeTable && mergeTable.ranges.length > 0
         ? mergeTable.ranges.map((r) => [
             Math.max(0, Math.floor(r.start / 3)),
             Math.min(tris, Math.floor((r.start + r.count) / 3)),
           ] as const)
         : ([[0, tris]] as const);
-    for (const [from, to] of subRanges) {
-      if (to <= from) continue;
-      let c0 = 0xffff;
-      let c1 = 0xffff;
-      let c2 = 0xffff;
-      let hasUnknown = false;
-      for (let t = from; t < to; t++) {
-        const a = triClusters[t];
-        const b = triClustersN[t];
-        const c = triClustersN2[t];
-        if (a === 0xffff && b === 0xffff && c === 0xffff) {
-          hasUnknown = true;
-          continue;
-        }
-        for (const vCl of [a, b, c]) {
-          if (vCl === 0xffff) continue;
-          if (c0 === 0xffff) c0 = vCl;
-          else if (c1 === 0xffff && vCl !== c0) c1 = vCl;
-          else if (c2 === 0xffff && vCl !== c0 && vCl !== c1) c2 = vCl;
+
+    // 1) 把三角形归组为原子可见单元：
+    //    - 有 `_vbsp_face`：同一 BSP face（含同一位移面的全部 128 个三角、同一 brush/func_detail 面）为一个单元，
+    //      符合 Source 引擎按 face / CDispInfo 整体判可见的语义，绝不在位移面或大面上抠洞。
+    //    - 无 `_vbsp_face` 但有合并来源表（如合并的 prop_static）：同一来源子模型为一个单元，不把单个道具拦腰切开。
+    //    - 其余无来源表的块：退回逐三角单元。
+    const triUnit = new Uint32Array(tris);
+    const unitFaceIds: number[] = [];
+    let unitCount = 0;
+    if (faces) {
+      const faceToUnit = new Map<number, number>();
+      for (let t = 0; t < tris; t++) {
+        const faceId = faces.getX(origIndex[t * 3]);
+        if (faceId >= 0) {
+          let u = faceToUnit.get(faceId);
+          if (u === undefined) {
+            u = unitCount++;
+            faceToUnit.set(faceId, u);
+            unitFaceIds.push(faceId);
+          }
+          triUnit[t] = u;
+        } else {
+          const u = unitCount++;
+          unitFaceIds.push(-1);
+          triUnit[t] = u;
         }
       }
-      if (hasUnknown && c0 !== 0xffff) {
+    } else if (mergeTable && mergeTable.ranges.length > 0) {
+      triUnit.fill(0xffffffff);
+      for (const [from, to] of subRanges) {
+        if (to <= from) continue;
+        const u = unitCount++;
+        unitFaceIds.push(-1);
+        for (let t = from; t < to; t++) triUnit[t] = u;
+      }
+      for (let t = 0; t < tris; t++) {
+        if (triUnit[t] === 0xffffffff) {
+          triUnit[t] = unitCount++;
+          unitFaceIds.push(-1);
+        }
+      }
+    } else {
+      unitCount = tris;
+      for (let t = 0; t < tris; t++) {
+        triUnit[t] = t;
+        unitFaceIds.push(-1);
+      }
+    }
+
+    // 整块只有一个原子单元（例如单个未合并位移面或单个 prop_static）：整块可见性与块级完全等价，无需拆分索引。
+    if (unitCount <= 1) {
+      why('oneunit');
+      continue;
+    }
+
+    // 2) 为每个原子单元收集全部 cluster（LUMP_LEAFFACES 完整列表 + 质心/顶点/长边采样并集）。
+    const unitSets: Set<number>[] = Array.from({ length: unitCount }, () => new Set<number>());
+    if (faces) {
+      for (let u = 0; u < unitCount; u++) {
+        const fid = unitFaceIds[u];
+        if (fid < 0) continue;
+        const set = unitSets[u];
+        if (pvs.forEachFaceCluster) {
+          pvs.forEachFaceCluster(fid, (c) => {
+            if (c >= 0 && c < 0xffff) set.add(c);
+          });
+        } else {
+          const c = pvs.getFaceCluster(fid);
+          if (c >= 0 && c < 0xffff) set.add(c);
+        }
+      }
+    }
+
+    if (get) {
+      const nrm = geom.getAttribute('normal') as THREE.BufferAttribute | undefined;
+      const mw = mesh.matrixWorld;
+      const vertUnitMark = new Int32Array(pos.count);
+      const hasFaces = faces !== null;
+      for (let t = 0; t < tris; t++) {
+        const u = triUnit[t];
+        const set = unitSets[u];
+        const s = t * 3;
+        const ia = origIndex[s];
+        const ib = origIndex[s + 1];
+        const ic = origIndex[s + 2];
+        scratchA.fromBufferAttribute(pos, ia).applyMatrix4(mw);
+        scratchB.fromBufferAttribute(pos, ib).applyMatrix4(mw);
+        scratchC.fromBufferAttribute(pos, ic).applyMatrix4(mw);
+
+        scratchN.set(0, 1, 0);
+        if (nrm) {
+          scratchN.fromBufferAttribute(nrm, ia).transformDirection(mw);
+          if (scratchN.lengthSq() < 1e-6) scratchN.set(0, 1, 0);
+          else scratchN.normalize();
+        } else {
+          scratchE1.subVectors(scratchB, scratchA);
+          scratchE2.subVectors(scratchC, scratchA);
+          scratchN.crossVectors(scratchE1, scratchE2);
+          if (scratchN.lengthSq() < 1e-12) scratchN.set(0, 1, 0);
+          else scratchN.normalize();
+        }
+        const nx = scratchN.x;
+        const ny = scratchN.y;
+        const nz = scratchN.z;
+
+        const cx = (scratchA.x + scratchB.x + scratchC.x) / 3;
+        const cy = (scratchA.y + scratchB.y + scratchC.y) / 3;
+        const cz = (scratchA.z + scratchB.z + scratchC.z) / 3;
+
+        if (hasFaces) {
+          const cn = probeOffsets(cx, cy, cz, nx, ny, nz, FRONT_OFFSETS, get);
+          if (cn >= 0 && cn < 0xffff) set.add(cn);
+          const cn2 = probeOffsets(cx, cy, cz, nx, ny, nz, BACK_OFFSETS, get);
+          if (cn2 >= 0 && cn2 < 0xffff) set.add(cn2);
+        } else {
+          const c0 = probeOffsets(cx, cy, cz, nx, ny, nz, FALLBACK_OFFSETS, get);
+          if (c0 >= 0 && c0 < 0xffff) set.add(c0);
+          const c1 = probeOffsets(cx + nx * 96, cy + ny * 96, cz + nz * 96, nx, ny, nz, FALLBACK_OFFSETS, get);
+          if (c1 >= 0 && c1 < 0xffff) set.add(c1);
+          const c2 = probeOffsets(cx - nx * 96, cy - ny * 96, cz - nz * 96, nx, ny, nz, FALLBACK_OFFSETS, get);
+          if (c2 >= 0 && c2 < 0xffff) set.add(c2);
+        }
+
+        // 顶点采样（按 (vertex, unit) 去重）：确保跨多 visleaf 的位移面与大三角拿到端点的 cluster。
+        const mark = u + 1;
+        if (vertUnitMark[ia] !== mark) {
+          vertUnitMark[ia] = mark;
+          const cv = probeOffsets(scratchA.x, scratchA.y, scratchA.z, nx, ny, nz, VERT_OFFSETS, get);
+          if (cv >= 0 && cv < 0xffff) set.add(cv);
+        }
+        if (vertUnitMark[ib] !== mark) {
+          vertUnitMark[ib] = mark;
+          const cv = probeOffsets(scratchB.x, scratchB.y, scratchB.z, nx, ny, nz, VERT_OFFSETS, get);
+          if (cv >= 0 && cv < 0xffff) set.add(cv);
+        }
+        if (vertUnitMark[ic] !== mark) {
+          vertUnitMark[ic] = mark;
+          const cv = probeOffsets(scratchC.x, scratchC.y, scratchC.z, nx, ny, nz, VERT_OFFSETS, get);
+          if (cv >= 0 && cv < 0xffff) set.add(cv);
+        }
+
+        // 长边中段补采：巨型墙面/滑坡三角（>256 HU）中段穿过可见走廊时也能被正确纳入。
+        sampleLongEdge(scratchA, scratchB, nx, ny, nz, get, set);
+        sampleLongEdge(scratchB, scratchC, nx, ny, nz, get, set);
+        sampleLongEdge(scratchC, scratchA, nx, ny, nz, get, set);
+      }
+    }
+
+    // 3) 子模型继承：同一源子模型内部分单元落进虚空（集合为空）时，继承同子模型内其余有效单元的 cluster。
+    for (const [from, to] of subRanges) {
+      if (to <= from) continue;
+      let hasEmpty = false;
+      const inherited: number[] = [];
+      const seen = new Set<number>();
+      for (let t = from; t < to; t++) {
+        const s = unitSets[triUnit[t]];
+        if (s.size === 0) {
+          hasEmpty = true;
+        } else if (inherited.length < 8) {
+          for (const c of s) {
+            if (!seen.has(c)) {
+              seen.add(c);
+              inherited.push(c);
+              if (inherited.length >= 8) break;
+            }
+          }
+        }
+      }
+      if (hasEmpty && inherited.length > 0) {
         for (let t = from; t < to; t++) {
-          if (triClusters[t] === 0xffff && triClustersN[t] === 0xffff && triClustersN2[t] === 0xffff) {
-            triClusters[t] = c0;
-            triClustersN[t] = c1;
-            triClustersN2[t] = c2;
-            unmapped--;
+          const s = unitSets[triUnit[t]];
+          if (s.size === 0) {
+            for (let i = 0; i < inherited.length; i++) s.add(inherited[i]);
           }
         }
       }
     }
-    // 一半以上三角形定不到位 ⇒ 这张脸的映射不可信，宁可整块按老办法（块级）处理。
-    if (unmapped > tris * 0.5) { stats.skipped++; continue; }
 
-    // 本块用到的 cluster 去重表：运行期「可见签名」只需遍历这张小表（几十个 id），
-    // 不用逐三角形重算一遍可见性，就能判断上次写进去的 index 是否仍然正确。
-    const uniq = new Set<number>();
+    // 一半以上三角形定不到位 ⇒ 映射不可信，宁可整块按块级处理。
+    let unmappedTris = 0;
     for (let t = 0; t < tris; t++) {
-      const a = triClusters[t];
-      if (a !== 0xffff) uniq.add(a);
-      const b = triClustersN[t];
-      if (b !== 0xffff) uniq.add(b);
-      const c2 = triClustersN2[t];
-      if (c2 !== 0xffff) uniq.add(c2);
+      if (unitSets[triUnit[t]].size === 0) unmappedTris++;
     }
+    if (unmappedTris > tris * 0.5) {
+      stats.skipped++;
+      continue;
+    }
+
+    // 4) 压成紧凑 CSR：unit → clusters、unit → tris、全局去重 clusters。
+    const unitClusterOffsets = new Uint32Array(unitCount + 1);
+    const uniq = new Set<number>();
+    for (let u = 0; u < unitCount; u++) {
+      const s = unitSets[u];
+      unitClusterOffsets[u + 1] = unitClusterOffsets[u] + s.size;
+      for (const c of s) uniq.add(c);
+    }
+    const unitClusterIds = new Uint16Array(unitClusterOffsets[unitCount]);
+    for (let u = 0; u < unitCount; u++) {
+      let k = unitClusterOffsets[u];
+      for (const c of unitSets[u]) unitClusterIds[k++] = c;
+    }
+
+    const unitTriCounts = new Uint32Array(unitCount);
+    for (let t = 0; t < tris; t++) unitTriCounts[triUnit[t]]++;
+    const unitTriOffsets = new Uint32Array(unitCount + 1);
+    for (let u = 0; u < unitCount; u++) unitTriOffsets[u + 1] = unitTriOffsets[u] + unitTriCounts[u];
+    const unitTriIds = new Uint32Array(tris);
+    const triCursor = unitTriOffsets.slice(0, unitCount);
+    for (let t = 0; t < tris; t++) {
+      const u = triUnit[t];
+      unitTriIds[triCursor[u]++] = t;
+    }
+
     const clusters = new Uint16Array(uniq.size);
     let ci = 0;
     for (const c of uniq) clusters[ci++] = c;
@@ -587,7 +718,6 @@ export function prepareClusterIndex(
     const rawGroups = geom.groups.length > 0 ? geom.groups : [{ start: 0, count: index ? index.count : pos.count, materialIndex: 0 }];
     const groups: { materialIndex: number; tris: Uint32Array }[] = [];
     for (const g of rawGroups) {
-      // group 的 start/count 是 index 单元；换算成三角形序号并夹到合法范围。
       const from = Math.max(0, Math.floor(g.start / 3));
       const to = Math.min(tris, Math.floor((g.start + g.count) / 3));
       if (to <= from) continue;
@@ -602,14 +732,28 @@ export function prepareClusterIndex(
     const attr = new THREE.BufferAttribute(outIndex, 1);
     attr.setUsage(THREE.DynamicDrawUsage);
     geom.setIndex(attr);
-    // 单 group 且覆盖全部三角形的块走增量路径；多 group 块保留全量重排（group 顺序语义复杂）。
     const singleGroup = groups.length === 1 && groups[0].tris.length === tris;
     const incremental = singleGroup
-      ? buildIncremental(tris, triClusters, triClustersN, triClustersN2, clusters, groups[0].materialIndex)
+      ? buildIncremental(tris, unitCount, unitClusterOffsets, unitClusterIds, clusters, groups[0].materialIndex)
       : undefined;
     (mesh.userData as { clusterIndex?: ClusterIndexState }).clusterIndex = {
-      triClusters, triClustersN, triClustersN2, origIndex, outIndex, attr, groups, lastCluster: -1, visTris: tris,
-      clusters, sig: 0, incremental, rowVersion: -1,
+      tris,
+      unitCount,
+      triUnit,
+      unitClusterOffsets,
+      unitClusterIds,
+      unitTriOffsets,
+      unitTriIds,
+      origIndex,
+      outIndex,
+      attr,
+      groups,
+      lastCluster: -1,
+      visTris: tris,
+      clusters,
+      sig: 0,
+      incremental,
+      rowVersion: -1,
     };
     stats.prepared++;
     stats.tris += tris;
@@ -643,8 +787,6 @@ function queueIndexUpload(attr: THREE.BufferAttribute, start: number, count: num
       attr.addUpdateRange(clampedStart, clampedEnd - clampedStart);
     }
   }
-  // ⚠️ 这一行同时递增 BufferAttribute.version；NearPlaneController 直接读取不可变的
-  // clusterIndex.origIndex（不看 geom.index.version），因此 PVS 原地重排索引不会触发 TriGrid 重建。
   attr.needsUpdate = true;
 }
 
@@ -658,16 +800,12 @@ export function applyClusterIndex(
   let rebuilt = 0;
   let skipped = 0;
   let flipped = 0;
-  // 稠密可见位图（下标 = cluster）：360 万次 `Set.has` 换成按下标读 Uint8Array。
-  // 无 PVS / 尚未 update 时返回 null，退回原来的 `isVisible` 路径。
   const row = pvs.visibleRow ? pvs.visibleRow() : null;
-  // 每帧更新一次可见行快照 + 差分（换房间时真正翻位的 cluster 通常只有几十个）。
   refreshRowDiff(row, pvs);
   const epoch = ++flipEpoch;
   for (const item of items) {
     const st = (item.mesh.userData as { clusterIndex?: ClusterIndexState }).clusterIndex;
     if (!st) continue;
-    // 距离场外的远景块暂不重建也不上传，等进入视距后再补齐。
     if (item.mesh.userData.lodLevel === 2) {
       skipped++;
       continue;
@@ -676,9 +814,6 @@ export function applyClusterIndex(
     const geom = item.mesh.geometry;
     const inc = st.incremental;
     if (inc) {
-      // 增量块：①行没变 ⇒ 上次写进去的 index 仍然正确，只更新 lastCluster；
-      // ②行变了且本块状态正好停在上一版行上 ⇒ 只翻本帧变了的 cluster；
-      // ③其余（首次/行长度变化/状态落后多版）⇒ 全量重建一次兜底。
       if (row && st.lastCluster !== -1 && st.rowVersion === rowVersion) {
         st.lastCluster = camCluster;
         skipped++;
@@ -702,13 +837,9 @@ export function applyClusterIndex(
       st.lastCluster = camCluster;
       st.rowVersion = rowVersion;
       geom.setDrawRange(0, st.visTris * 3);
-      // 距离场优先：`visibility-controller` 已把场外块标成 LOD_FAR，这里不能把它重新点亮。
       item.mesh.visible = st.visTris > 0 && item.mesh.userData.lodLevel === 0;
       continue;
     }
-    // 多 group 块：保留原来的「块可见签名」快路径 + 全量重排。
-    // 快路径：本块用到的 cluster 可见性没变 ⇒ 上次写进 index 的三组三角形集合仍然是正确的，
-    // 直接跳过（换房间时绝大多数块都属于这一类；全量重排 123 万三角实测 15–25ms）。
     if (row && st.lastCluster !== -1 && st.clusters.length > 0) {
       let sig = 0x811c9dc5;
       const cl = st.clusters;
@@ -726,27 +857,20 @@ export function applyClusterIndex(
       }
       st.sig = sig;
     }
-    const { triClusters, triClustersN, triClustersN2, origIndex, outIndex, attr, groups } = st;
+    if (scratchUnitVis.length < st.unitCount) {
+      scratchUnitVis = new Uint8Array(st.unitCount);
+    }
+    for (let u = 0; u < st.unitCount; u++) {
+      scratchUnitVis[u] = unitVisible(st, u, row, pvs) ? 1 : 0;
+    }
+    const { triUnit, origIndex, outIndex, attr, groups } = st;
     let n = 0;
     geom.clearGroups();
     for (const g of groups) {
       const start = n;
       for (let i = 0; i < g.tris.length; i++) {
         const t = g.tris[i];
-        // 两个来源任一可见就画：face 引用映射可能是「楼下/隔壁的房间」，法线采样才是面朝向的房间。
-        const ca = triClusters[t];
-        const cn = triClustersN[t];
-        const cn2 = triClustersN2[t];
-        // 已做子模型继承，仍为全 0xffff 说明该子模型完全在虚空里，不再放行。
-        const on = row
-          ? (ca !== 0xffff && ca < row.length && row[ca] === 1) ||
-            (cn !== 0xffff && cn < row.length && row[cn] === 1) ||
-            (cn2 !== 0xffff && cn2 < row.length && row[cn2] === 1)
-          : (ca !== 0xffff && pvs.isVisible(ca)) ||
-            (cn !== 0xffff && pvs.isVisible(cn)) ||
-            (cn2 !== 0xffff && pvs.isVisible(cn2));
-        // 两个来源都定不到位（墙外/虚空/地图外壳的重复道具）才剔——「悬空尖刺」正是这一类。
-        if (on) {
+        if (scratchUnitVis[triUnit[t]] === 1) {
           const s = t * 3;
           outIndex[n++] = origIndex[s];
           outIndex[n++] = origIndex[s + 1];
@@ -762,11 +886,9 @@ export function applyClusterIndex(
       queueIndexUpload(attr, 0, n);
     }
     geom.setDrawRange(0, n);
-    // 距离场优先：`visibility-controller` 已把场外块标成 LOD_FAR，这里不能把它重新点亮。
     item.mesh.visible = st.visTris > 0 && item.mesh.userData.lodLevel === 0;
     rebuilt++;
   }
-  // 诊断：换房间那一下到底重排了多少块、跳过了多少块、花了多少毫秒（飞行回放调参用）。
   clusterRebuildDiag.rebuilt = rebuilt;
   clusterRebuildDiag.skipped = skipped;
   clusterRebuildDiag.flipped = flipped;
@@ -777,7 +899,7 @@ export function applyClusterIndex(
   return rebuilt;
 }
 
-/** 关掉 PVS 时把逐三角形 index 还原成原始全量。 */
+/** 关掉 PVS 时把逐单元 index 还原成原始全量。 */
 export function restoreClusterIndex(items: readonly { mesh: THREE.Mesh }[]): number {
   let restored = 0;
   for (const item of items) {
@@ -788,9 +910,8 @@ export function restoreClusterIndex(items: readonly { mesh: THREE.Mesh }[]): num
     if (st.lastCluster === -1 && st.visTris === total / 3) continue;
     st.outIndex.set(st.origIndex);
     if (st.incremental) {
-      // 增量状态复位：identity 顺序 = 全部三角形都可见（与 outIndex 全量一致）。
       const inc = st.incremental;
-      const tris = st.triClusters.length;
+      const tris = st.tris;
       for (let t = 0; t < tris; t++) {
         inc.posOfTri[t] = t;
         inc.slotTri[t] = t;
@@ -808,7 +929,6 @@ export function restoreClusterIndex(items: readonly { mesh: THREE.Mesh }[]): num
     st.attr.needsUpdate = true;
     st.visTris = total / 3;
     st.lastCluster = -1;
-    // 行版本/签名复位：下次开 PVS 不能把「关之前的行」误当成当前行。
     st.rowVersion = -1;
     st.sig = 0;
     geom.setDrawRange(0, total);

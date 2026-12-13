@@ -521,6 +521,10 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         nodes: Vec<PvsNode>,
         leaves: Vec<PvsLeaf>,
         face_clusters: Vec<i32>,
+        /// 完整 LUMP_LEAFFACES 的 face → 多 cluster CSR 偏移表（长度 = faces.len() + 1）。
+        face_cluster_offsets: Vec<u32>,
+        /// 完整 LUMP_LEAFFACES 的 face → 多 cluster CSR 数据表（与 face_cluster_offsets 配套）。
+        face_cluster_ids: Vec<i32>,
         pvs_bits_base64: String,
         cluster_count: u32,
         bytes_per_row: usize,
@@ -566,12 +570,14 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         })
         .collect();
 
-    // ---- 3. 建立 face → cluster 映射（取第一个非固体 cluster）----
+    // ---- 3. 建立 face → cluster 映射（保留完整 LUMP_LEAFFACES 多簇 CSR，同时兼容首簇 face_clusters）----
     let mut face_clusters = vec![-1i32; bsp.faces.len()];
+    let mut face_multi: Vec<Vec<i32>> = vec![Vec::new(); bsp.faces.len()];
     for leaf in bsp.leaves.iter() {
         if leaf.cluster < 0 {
             continue; // 固体 leaf（cluster < 0）不参与 face → cluster 映射
         }
+        let cl = leaf.cluster as i32;
         let start = leaf.first_leaf_face as usize;
         let count = leaf.leaf_face_count as usize;
         if start + count > bsp.leaf_faces.len() {
@@ -579,10 +585,23 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         }
         for fi in start..(start + count) {
             let face_idx = bsp.leaf_faces[fi].face as usize;
-            if face_idx < face_clusters.len() && face_clusters[face_idx] < 0 {
-                face_clusters[face_idx] = leaf.cluster as i32;
+            if face_idx < face_clusters.len() {
+                if face_clusters[face_idx] < 0 {
+                    face_clusters[face_idx] = cl;
+                }
+                let list = &mut face_multi[face_idx];
+                if !list.contains(&cl) {
+                    list.push(cl);
+                }
             }
         }
+    }
+    let mut face_cluster_offsets = Vec::with_capacity(bsp.faces.len() + 1);
+    let mut face_cluster_ids = Vec::new();
+    face_cluster_offsets.push(0u32);
+    for list in &face_multi {
+        face_cluster_ids.extend_from_slice(list);
+        face_cluster_offsets.push(face_cluster_ids.len() as u32);
     }
 
     // ---- 4. 预解码 PVS 位图 ----
@@ -653,6 +672,8 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         nodes,
         leaves,
         face_clusters,
+        face_cluster_offsets,
+        face_cluster_ids,
         pvs_bits_base64,
         cluster_count,
         bytes_per_row,

@@ -5,6 +5,7 @@ import * as THREE from 'three';
 export interface TransparentPvsQuery {
   isVisible(clusterId: number): boolean;
   getClusterAt(pos: { x: number; y: number; z: number }): number;
+  forEachFaceCluster?(face: number, fn: (cluster: number) => void): void;
 }
 
 /** 半透明逐面排序的比较：距离大在前；距离相等时下标小的在前。 */
@@ -348,8 +349,9 @@ type FaceSortCache = {
   lastSortCamY: number;
   lastSortCamZ: number;
   dists: Float64Array;
-  triClustersA: Int32Array | null;
-  triClustersB: Int32Array | null;
+  triUnit: Uint32Array | null;
+  unitClusterOffsets: Uint32Array | null;
+  unitClusterIds: Int32Array | null;
   prevIdx: Uint32Array | null;
   /** 复用 scratch（长度随三角形数固定），逐面排序每帧 0 分配。 */
   order: Int32Array;
@@ -526,8 +528,9 @@ export class TransparentSorter {
         lastSortCamY: Number.NaN,
         lastSortCamZ: Number.NaN,
         dists: new Float64Array(triCount),
-        triClustersA: null,
-        triClustersB: null,
+        triUnit: null,
+        unitClusterOffsets: null,
+        unitClusterIds: null,
         prevIdx: null,
         order: new Int32Array(triCount),
         orderTmp: new Int32Array(triCount),
@@ -540,50 +543,100 @@ export class TransparentSorter {
     }
     const c = cache;
     const triCount = c.triCount;
-    if (pvs && (!c.triClustersA || !c.triClustersB)) {
-      const tcA = new Int32Array(triCount).fill(-1);
-      const tcB = new Int32Array(triCount).fill(-1);
+    if (pvs && (!c.triUnit || !c.unitClusterOffsets || !c.unitClusterIds)) {
+      const faceAttr = geom.getAttribute('_vbsp_face');
+      const faces = faceAttr instanceof THREE.BufferAttribute ? faceAttr : null;
+      const triUnit = new Uint32Array(triCount);
+      const unitFaceIds: number[] = [];
+      let unitCount = 0;
+      if (faces) {
+        const faceToUnit = new Map<number, number>();
+        for (let i = 0; i < triCount; i++) {
+          const fid = faces.getX(c.triA[i]);
+          if (fid >= 0) {
+            let u = faceToUnit.get(fid);
+            if (u === undefined) {
+              u = unitCount++;
+              faceToUnit.set(fid, u);
+              unitFaceIds.push(fid);
+            }
+            triUnit[i] = u;
+          } else {
+            triUnit[i] = unitCount++;
+            unitFaceIds.push(-1);
+          }
+        }
+      } else {
+        unitCount = triCount;
+        for (let i = 0; i < triCount; i++) {
+          triUnit[i] = i;
+          unitFaceIds.push(-1);
+        }
+      }
+      const unitSets: Set<number>[] = Array.from({ length: unitCount }, () => new Set<number>());
+      if (faces && pvs.forEachFaceCluster) {
+        for (let u = 0; u < unitCount; u++) {
+          const fid = unitFaceIds[u];
+          if (fid < 0) continue;
+          const set = unitSets[u];
+          pvs.forEachFaceCluster(fid, (cl) => {
+            if (cl >= 0) set.add(cl);
+          });
+        }
+      }
       const mw = mesh.matrixWorld;
       const va = this.pvsTmpA;
       const vb = this.pvsTmpB;
       const vc = this.pvsTmpC;
       const vn = this.pvsTmpN;
       const vp = this.pvsTmpP;
+      const probeAdd = (x: number, y: number, z: number, hasN: boolean, offs: readonly number[], out: Set<number>): void => {
+        for (let k = 0; k < offs.length; k++) {
+          const off = offs[k];
+          if (off !== 0 && !hasN) continue;
+          vp.set(x + vn.x * off, y + vn.y * off, z + vn.z * off);
+          const cl = pvs.getClusterAt(vp);
+          if (cl >= 0) {
+            out.add(cl);
+            return;
+          }
+        }
+      };
+      const frontOffs = [0, 8, 32] as const;
+      const backOffs = [-8, -32] as const;
+      const vertOffs = [4, -4, 0] as const;
       for (let i = 0; i < triCount; i++) {
+        const set = unitSets[triUnit[i]];
         va.fromBufferAttribute(pos, c.triA[i]).applyMatrix4(mw);
         vb.fromBufferAttribute(pos, c.triB[i]).applyMatrix4(mw);
         vc.fromBufferAttribute(pos, c.triC[i]).applyMatrix4(mw);
-        const cx = (va.x + vb.x + vc.x) / 3;
-        const cy = (va.y + vb.y + vc.y) / 3;
-        const cz = (va.z + vb.z + vc.z) / 3;
-        vp.set(cx, cy, cz);
-        const centerCl = pvs.getClusterAt(vp);
+        const ax = va.x, ay = va.y, az = va.z;
+        const bx = vb.x, by = vb.y, bz = vb.z;
+        const cx2 = vc.x, cy2 = vc.y, cz2 = vc.z;
+        const cx = (ax + bx + cx2) / 3;
+        const cy = (ay + by + cy2) / 3;
+        const cz = (az + bz + cz2) / 3;
         vb.sub(va);
         vc.sub(va);
         vn.crossVectors(vb, vc);
         const hasNorm = vn.lengthSq() >= 1e-12;
         if (hasNorm) vn.normalize();
-        let clA = centerCl;
-        if (clA < 0 && hasNorm) {
-          for (const off of [8, 32]) {
-            vp.set(cx + vn.x * off, cy + vn.y * off, cz + vn.z * off);
-            clA = pvs.getClusterAt(vp);
-            if (clA >= 0) break;
-          }
-        }
-        let clB = -1;
-        if (hasNorm) {
-          for (const off of [-8, -32]) {
-            vp.set(cx + vn.x * off, cy + vn.y * off, cz + vn.z * off);
-            clB = pvs.getClusterAt(vp);
-            if (clB >= 0) break;
-          }
-        }
-        tcA[i] = clA;
-        tcB[i] = clB;
+        probeAdd(cx, cy, cz, hasNorm, frontOffs, set);
+        probeAdd(cx, cy, cz, hasNorm, backOffs, set);
+        probeAdd(ax, ay, az, hasNorm, vertOffs, set);
+        probeAdd(bx, by, bz, hasNorm, vertOffs, set);
+        probeAdd(cx2, cy2, cz2, hasNorm, vertOffs, set);
       }
-      c.triClustersA = tcA;
-      c.triClustersB = tcB;
+      const offsets = new Uint32Array(unitCount + 1);
+      for (let u = 0; u < unitCount; u++) offsets[u + 1] = offsets[u] + unitSets[u].size;
+      const ids = new Int32Array(offsets[unitCount]);
+      for (let u = 0; u < unitCount; u++) {
+        let k = offsets[u];
+        for (const cl of unitSets[u]) ids[k++] = cl;
+      }
+      c.triUnit = triUnit;
+      c.unitClusterOffsets = offsets;
+      c.unitClusterIds = ids;
     }
     return { cache: c, idx };
   }
@@ -619,14 +672,23 @@ export class TransparentSorter {
         let cursor = groupsEmpty ? 0 : geom.groups[gi].start;
         while (ti < triCount && c.triGroup[ti] === gi) {
           let hidden = false;
-          if (pvs !== null && c.triClustersA !== null && c.triClustersB !== null) {
+          if (pvs !== null && c.triUnit !== null && c.unitClusterOffsets !== null && c.unitClusterIds !== null) {
             if (cullAll) {
               hidden = true;
             } else {
-              const ca = c.triClustersA[ti];
-              const cb = c.triClustersB[ti];
-              const hasAny = ca >= 0 || cb >= 0;
-              hidden = hasAny && !(ca >= 0 && pvs.isVisible(ca)) && !(cb >= 0 && pvs.isVisible(cb));
+              const u = c.triUnit[ti];
+              const start = c.unitClusterOffsets[u];
+              const end = c.unitClusterOffsets[u + 1];
+              if (end > start) {
+                let anyVis = false;
+                for (let ci = start; ci < end; ci++) {
+                  if (pvs.isVisible(c.unitClusterIds[ci])) {
+                    anyVis = true;
+                    break;
+                  }
+                }
+                hidden = !anyVis;
+              }
             }
           }
           const ia = c.triA[ti];
@@ -764,14 +826,23 @@ export class TransparentSorter {
       for (let j = offsets[gi]; j < end; j++) {
         const ti = bucketSorted[j];
         let hidden = false;
-        if (pvs !== null && c.triClustersA !== null && c.triClustersB !== null) {
+        if (pvs !== null && c.triUnit !== null && c.unitClusterOffsets !== null && c.unitClusterIds !== null) {
           if (cullAll) {
             hidden = true;
           } else {
-            const ca = c.triClustersA[ti];
-            const cb = c.triClustersB[ti];
-            const hasAny = ca >= 0 || cb >= 0;
-            hidden = hasAny && !(ca >= 0 && pvs.isVisible(ca)) && !(cb >= 0 && pvs.isVisible(cb));
+            const u = c.triUnit[ti];
+            const start = c.unitClusterOffsets[u];
+            const end = c.unitClusterOffsets[u + 1];
+            if (end > start) {
+              let anyVis = false;
+              for (let ci = start; ci < end; ci++) {
+                if (pvs.isVisible(c.unitClusterIds[ci])) {
+                  anyVis = true;
+                  break;
+                }
+              }
+              hidden = !anyVis;
+            }
           }
         }
         const ia = c.triA[ti];

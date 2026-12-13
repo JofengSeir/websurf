@@ -58,8 +58,11 @@ export class PvsManager {
   private readonly nodes: WasmPvsNode[];
   /** 叶子列表（原始 BSP 顺序；`findLeaf` 的返回值直接作下标）。 */
   private readonly leaves: WasmPvsLeaf[];
-  /** face → cluster 映射（只被 `getFaceCluster` 读；该方法是零调用点成员）。 */
+  /** face → cluster 映射（首非固体簇）。 */
   private readonly faceClusters: number[];
+  /** 完整 LUMP_LEAFFACES 的 face → 多 cluster CSR 表（缺失时回退单簇 `faceClusters`）。 */
+  private readonly faceClusterOffsets: Uint32Array | null;
+  private readonly faceClusterIds: Int32Array | null;
   /** 解码后的 PVS 位图；`hasPvs` 为 false 时是长度 0 的空数组（此时不会被读）。 */
   private readonly pvsBits: Uint8Array;
   /** 每 leaf 25B（valid + 6×RGBExp32）的紧凑环境光表；缺省或长度不符时为 null。 */
@@ -97,6 +100,17 @@ export class PvsManager {
     this.nodes = data.nodes;
     this.leaves = data.leaves;
     this.faceClusters = data.faceClusters;
+    if (
+      Array.isArray(data.faceClusterOffsets) &&
+      Array.isArray(data.faceClusterIds) &&
+      data.faceClusterOffsets.length >= this.faceClusters.length + 1
+    ) {
+      this.faceClusterOffsets = Uint32Array.from(data.faceClusterOffsets);
+      this.faceClusterIds = Int32Array.from(data.faceClusterIds);
+    } else {
+      this.faceClusterOffsets = null;
+      this.faceClusterIds = null;
+    }
     this.clusterCount = data.clusterCount;
     this.bytesPerRow = data.bytesPerRow;
     this.hasPvs = data.clusterCount > 0 && data.pvsBitsBase64.length > 0;
@@ -371,12 +385,32 @@ export class PvsManager {
     return row;
   }
 
-  /** 查 face 所属的 cluster（静态映射，与相机位置无关）。 */
+  /** 查 face 所属的首个 cluster（静态映射，与相机位置无关）。 */
   getFaceCluster(faceIndex: number): number {
     if (faceIndex < 0 || faceIndex >= this.faceClusters.length) {
       return -1;
     }
     return this.faceClusters[faceIndex];
+  }
+
+  /** 遍历 `LUMP_LEAFFACES` 中引用该 face 的全部非固体 cluster（零分配；旧数据无 CSR 时回退单簇）。 */
+  forEachFaceCluster(faceIndex: number, fn: (cluster: number) => void): void {
+    if (faceIndex < 0) return;
+    const offsets = this.faceClusterOffsets;
+    const ids = this.faceClusterIds;
+    if (offsets && ids && faceIndex + 1 < offsets.length) {
+      const start = offsets[faceIndex];
+      const end = Math.min(offsets[faceIndex + 1], ids.length);
+      for (let i = start; i < end; i++) {
+        const c = ids[i];
+        if (c >= 0) fn(c);
+      }
+      return;
+    }
+    if (faceIndex < this.faceClusters.length) {
+      const c = this.faceClusters[faceIndex];
+      if (c >= 0) fn(c);
+    }
   }
 
   /** 诊断：某个 cluster 覆盖的空间范围（由同 cluster 的 leaf AABB 合并而来）。 */

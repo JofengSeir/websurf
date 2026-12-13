@@ -51,9 +51,31 @@ export interface PvsQuery extends PvsSampler {
 /** 采样面（只依赖「点 → cluster」）：装载期归属判定与相机定位都走它。 */
 export interface PvsSampler {
   getClusterAt(p: { x: number; y: number; z: number }): number;
+  /** 遍历 `LUMP_LEAFFACES` 中引用该 face 的全部非固体 cluster（可选）。 */
+  forEachFaceCluster?(face: number, fn: (cluster: number) => void): void;
   getFlatBspTree?(): FlatBspTree | null;
   /** 采样器是否持有可用 PVS 数据（`PvsManager.enabled`：`clusterCount > 0` 且位图非空）。 */
   readonly enabled?: boolean;
+}
+
+/** 把几何 `_vbsp_face` 属性对应的完整 `LUMP_LEAFFACES` cluster 并入集合（相邻顶点同面跳过，零额外分配）。 */
+function mergeFaceAttrClusters(
+  geom: THREE.BufferGeometry | undefined,
+  pvs: PvsSampler,
+  out: Set<number>,
+): void {
+  if (!geom || !pvs.forEachFaceCluster) return;
+  const faces = geom.getAttribute('_vbsp_face');
+  if (!(faces instanceof THREE.BufferAttribute) || faces.count === 0) return;
+  let lastFace = -2;
+  for (let i = 0; i < faces.count; i++) {
+    const f = faces.getX(i);
+    if (f === lastFace || f < 0) continue;
+    lastFace = f;
+    pvs.forEachFaceCluster(f, (c) => {
+      if (c >= 0) out.add(c);
+    });
+  }
 }
 
 export interface VisibilityItem {
@@ -442,6 +464,7 @@ export class VisibilityController {
           }
         }
       }
+      mergeFaceAttrClusters(geom, pvs, set);
       item.clusterIds = [...set];
       item.clusterGeom = (item.mesh.geometry as THREE.BufferGeometry | undefined)?.uuid ?? '';
       item.pvsVisRowVer = -1;
@@ -629,8 +652,15 @@ export class VisibilityController {
     for (const br of batchResults) {
       for (const r of br.results) {
         const item = this.items[r.itemIndex];
-        item.clusterIds = r.clusterIds;
-        item.clusterGeom = (item.mesh.geometry as THREE.BufferGeometry | undefined)?.uuid ?? '';
+        const geom = item.mesh.geometry as THREE.BufferGeometry | undefined;
+        if (pvs.forEachFaceCluster && geom?.getAttribute('_vbsp_face')) {
+          const set = new Set<number>(r.clusterIds);
+          mergeFaceAttrClusters(geom, pvs, set);
+          item.clusterIds = [...set];
+        } else {
+          item.clusterIds = r.clusterIds;
+        }
+        item.clusterGeom = geom?.uuid ?? '';
         item.pvsVisRowVer = -1;
         if (item.clusterIds.length > 0) mapped++;
       }
