@@ -226,9 +226,76 @@ impl<'a> VTFImage<'a> {
                 }
                 self.image_from_buffer(rgba, DynamicImage::ImageRgba8)
             }
+            // `Rgb565`：2 字节/像素小端 u16（bit11-15=R5、bit5-10=G6、bit0-4=B5）。
+            ImageFormat::Rgb565 => {
+                let n = self.width as usize * self.height as usize;
+                let mut rgb = Vec::with_capacity(n * 3);
+                for px in bytes.chunks_exact(2).take(n) {
+                    let v = u16::from_le_bytes([px[0], px[1]]);
+                    let r5 = ((v >> 11) & 0x1F) as u8;
+                    let g6 = ((v >> 5) & 0x3F) as u8;
+                    let b5 = (v & 0x1F) as u8;
+                    rgb.push((r5 << 3) | (r5 >> 2));
+                    rgb.push((g6 << 2) | (g6 >> 4));
+                    rgb.push((b5 << 3) | (b5 >> 2));
+                }
+                self.image_from_buffer(rgb, DynamicImage::ImageRgb8)
+            }
+            // `Rgba16161616f`：8 字节/像素（4 × IEEE 754 binary16 浮点 HDR），经 ACES Filmic + γ2.2 映射成 sRGB RGBA8。
+            ImageFormat::Rgba16161616f => {
+                let n = self.width as usize * self.height as usize;
+                let mut rgba = Vec::with_capacity(n * 4);
+                for px in bytes.chunks_exact(8).take(n) {
+                    let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                    let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                    let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+                    let a = f16_to_f32(u16::from_le_bytes([px[6], px[7]]));
+                    rgba.push(hdr_to_srgb_u8(r));
+                    rgba.push(hdr_to_srgb_u8(g));
+                    rgba.push(hdr_to_srgb_u8(b));
+                    rgba.push((a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                }
+                self.image_from_buffer(rgba, DynamicImage::ImageRgba8)
+            }
             _ => Err(Error::UnsupportedImageFormat(self.format)),
         }
     }
+}
+
+/// IEEE 754 binary16（半精度浮点）转 `f32`（用于 `Rgba16161616f` HDR 贴图与 cubemap）。
+pub(crate) fn f16_to_f32(bits: u16) -> f32 {
+    let sign = ((bits & 0x8000) as u32) << 16;
+    let exp = ((bits >> 10) & 0x1F) as u32;
+    let mant = (bits & 0x03FF) as u32;
+    let f32_bits = if exp == 0 {
+        if mant == 0 {
+            sign
+        } else {
+            let mut m = mant;
+            let mut e: i32 = -14;
+            while (m & 0x0400) == 0 {
+                m <<= 1;
+                e -= 1;
+            }
+            m &= 0x03FF;
+            sign | (((e + 127) as u32) << 23) | (m << 13)
+        }
+    } else if exp == 31 {
+        sign | 0x7F80_0000 | (mant << 13)
+    } else {
+        sign | ((exp + 112) << 23) | (mant << 13)
+    };
+    f32::from_bits(f32_bits)
+}
+
+/// 线性 HDR 分量 → sRGB 8-bit（ACES Filmic 柔和压制高光同时保住中灰与暗部，避免天空云层硬截断）。
+pub(crate) fn hdr_to_srgb_u8(v: f32) -> u8 {
+    if !v.is_finite() || v <= 0.0 {
+        return 0;
+    }
+    let mapped = ((v * (2.51 * v + 0.03)) / (v * (2.43 * v + 0.59) + 0.14)).clamp(0.0, 1.0);
+    let srgb = mapped.powf(1.0 / 2.2);
+    (srgb * 255.0 + 0.5).clamp(0.0, 255.0) as u8
 }
 
 /// 就地交换 3 字节/像素缓冲里每像素的 `[0]` 与 `[2]`（B ↔ R）。

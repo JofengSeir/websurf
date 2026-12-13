@@ -5,7 +5,7 @@
 //! GLB 二进制缓冲，并把坐标与图像索引注入 `asset.extras.vbsp_cubemaps`，供渲染端按最近邻绑定局部反射。
 use crate::bsp_to_gltf_core::convert::{map_coords, pad_byte_vector};
 use crate::bsp_to_gltf_core::Error;
-use crate::texture_utils::image::ImageFormat;
+use crate::texture_utils::image::{f16_to_f32, hdr_to_srgb_u8, ImageFormat};
 use crate::texture_utils::vtf::VTF;
 use crate::vbsp::Bsp;
 use gltf::json as gltf_json;
@@ -81,12 +81,68 @@ fn decode_cubemap_face(fmt: &ImageFormat, bytes: &[u8], w: usize, h: usize) -> O
             }
             Some(out)
         }
+        ImageFormat::Rgb888 if bytes.len() == w * h * 3 => {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for px in bytes.chunks_exact(3) {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            Some(out)
+        }
+        ImageFormat::Bgr888 if bytes.len() == w * h * 3 => {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for px in bytes.chunks_exact(3) {
+                out.extend_from_slice(&[px[2], px[1], px[0], 255]);
+            }
+            Some(out)
+        }
+        ImageFormat::Rgb565 if bytes.len() == w * h * 2 => {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for px in bytes.chunks_exact(2) {
+                let v = u16::from_le_bytes([px[0], px[1]]);
+                let r5 = ((v >> 11) & 0x1F) as u8;
+                let g6 = ((v >> 5) & 0x3F) as u8;
+                let b5 = (v & 0x1F) as u8;
+                out.extend_from_slice(&[
+                    (r5 << 3) | (r5 >> 2),
+                    (g6 << 2) | (g6 >> 4),
+                    (b5 << 3) | (b5 >> 2),
+                    255,
+                ]);
+            }
+            Some(out)
+        }
+        ImageFormat::Rgba16161616f if bytes.len() == w * h * 8 => {
+            let mut out = Vec::with_capacity(w * h * 4);
+            for px in bytes.chunks_exact(8) {
+                let r = f16_to_f32(u16::from_le_bytes([px[0], px[1]]));
+                let g = f16_to_f32(u16::from_le_bytes([px[2], px[3]]));
+                let b = f16_to_f32(u16::from_le_bytes([px[4], px[5]]));
+                let a = f16_to_f32(u16::from_le_bytes([px[6], px[7]]));
+                out.extend_from_slice(&[
+                    hdr_to_srgb_u8(r),
+                    hdr_to_srgb_u8(g),
+                    hdr_to_srgb_u8(b),
+                    (a.clamp(0.0, 1.0) * 255.0 + 0.5) as u8,
+                ]);
+            }
+            Some(out)
+        }
         _ => None,
     }
 }
 
-/// 把一张 LDR cubemap VTF 解码成 `6*W × H` RGBA8 横向条带（Three.js `[px,nx,py,ny,pz,nz]` 顺序）。
+/// 把一张 cubemap VTF 解码成 `6*W × H` RGBA8 横向条带（Three.js `[px,nx,py,ny,pz,nz]` 顺序）。
 fn decode_cubemap_strip(vtf_bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
+    decode_cubemap_strip_capped(vtf_bytes, 256, 256)
+}
+
+/// 通用 cubemap VTF 解码：允许更大源分辨率（如 `WindowImposter` 的 1024×1024 HDR cubemap），
+/// 当源边长超过 `cap_out_size` 时用箱式 2× 下采样到不超过 `cap_out_size`（保证横向条带 `6*W <= 4096`）。
+pub(crate) fn decode_cubemap_strip_capped(
+    vtf_bytes: &[u8],
+    max_src_size: usize,
+    cap_out_size: usize,
+) -> Option<(u32, Vec<u8>)> {
     let vtf = VTF::read(vtf_bytes).ok()?;
     let hdr = &vtf.header;
     if (hdr.flags & VTF_FLAG_ENVMAP) == 0 {
@@ -94,7 +150,7 @@ fn decode_cubemap_strip(vtf_bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
     }
     let w = hdr.width as usize;
     let h = hdr.height as usize;
-    if w == 0 || w != h || w > 256 {
+    if w == 0 || w != h || w > max_src_size {
         return None;
     }
     let fmt = &hdr.highres_image_format;
@@ -128,17 +184,43 @@ fn decode_cubemap_strip(vtf_bytes: &[u8]) -> Option<(u32, Vec<u8>)> {
         faces.push(decode_cubemap_face(fmt, slice, w, h)?);
     }
 
-    let strip_w = w * 6;
-    let mut strip = vec![0u8; strip_w * h * 4];
+    let mut out_w = w;
+    while out_w > cap_out_size && out_w % 2 == 0 {
+        let next = out_w / 2;
+        for face in &mut faces {
+            let mut down = vec![0u8; next * next * 4];
+            for y in 0..next {
+                for x in 0..next {
+                    let i00 = ((y * 2) * out_w + (x * 2)) * 4;
+                    let i10 = i00 + 4;
+                    let i01 = ((y * 2 + 1) * out_w + (x * 2)) * 4;
+                    let i11 = i01 + 4;
+                    let dst = (y * next + x) * 4;
+                    for c in 0..4 {
+                        let sum = face[i00 + c] as u16
+                            + face[i10 + c] as u16
+                            + face[i01 + c] as u16
+                            + face[i11 + c] as u16;
+                        down[dst + c] = ((sum + 2) / 4) as u8;
+                    }
+                }
+            }
+            *face = down;
+        }
+        out_w = next;
+    }
+
+    let strip_w = out_w * 6;
+    let mut strip = vec![0u8; strip_w * out_w * 4];
     for (slot, &src_face) in SOURCE_TO_THREE_FACE.iter().enumerate() {
         let src = &faces[src_face];
-        for row in 0..h {
-            let src_off = row * w * 4;
-            let dst_off = (row * strip_w + slot * w) * 4;
-            strip[dst_off..dst_off + w * 4].copy_from_slice(&src[src_off..src_off + w * 4]);
+        for row in 0..out_w {
+            let src_off = row * out_w * 4;
+            let dst_off = (row * strip_w + slot * out_w) * 4;
+            strip[dst_off..dst_off + out_w * 4].copy_from_slice(&src[src_off..src_off + out_w * 4]);
         }
     }
-    Some((w as u32, strip))
+    Some((out_w as u32, strip))
 }
 
 /// 扫描 BSP pakfile 内嵌的 LDR cubemap，将 PNG 条带写入 GLB buffer 并返回元数据列表。

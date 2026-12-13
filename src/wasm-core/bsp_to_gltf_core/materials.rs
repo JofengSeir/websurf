@@ -1556,9 +1556,7 @@ fn load_texture_payload_bsp(
         }
     }
 
-    let crate_try = vtf::vtf::VTF::read(&vtf_data)
-        .and_then(|vtf| Ok(DynamicImage::ImageRgba8(vtf.highres_image.decode(0)?.into_rgba8())));
-    let image = crate_try.or_else(|e| decode_vtf_by_texture_utils(&vtf_data, e))?;
+    let image = decode_vtf_image(&vtf_data)?;
 
     if options.texture_scale != 1.0 {
         Ok(TexturePayload::Image(image.resize(
@@ -1600,9 +1598,7 @@ fn load_texture_bsp(
     // 两条 VTF 解码路径一致性（T-419）：外部 `vtf` crate 与 `texture_utils` 是两套独立实现，对
     // `Ia88` / `Bgra4444` 判定不一致（**crate 能读表头、decode 才报错**）。`and_then` 覆盖到解码，
     // 故 **crate 优先、失败退本仓**；`into_rgba8()` 重建精确容器（crate 的 Rgb8 变体多 25% 容量会 panic）。
-    let crate_try = vtf::vtf::VTF::read(&vtf_data)
-        .and_then(|vtf| Ok(DynamicImage::ImageRgba8(vtf.highres_image.decode(0)?.into_rgba8())));
-    let image = crate_try.or_else(|e| decode_vtf_by_texture_utils(&vtf_data, e))?;
+    let image = decode_vtf_image(&vtf_data)?;
 
     if options.texture_scale != 1.0 {
         Ok(image.resize(
@@ -1693,6 +1689,8 @@ fn has_decode_arm(f: crate::texture_utils::image::ImageFormat) -> bool {
             | F::Bgra4444
             | F::I8
             | F::Uv88
+            | F::Rgb565
+            | F::Rgba16161616f
     )
 }
 
@@ -1735,6 +1733,26 @@ fn load_second_texture(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option
 /// `texture_utils::Error` 没实现到本模块 `Error` 的 `From`，故两处都显式转 `Error::Other`。
 /// crate 的 `Ok` 分支仍走 `into_rgba8()`：它对该类未压缩格式会返回「Rgb8 变体 + 多 25% 容量」的
 /// 容器，PNG 编码按 `color()` 算期望长度会触发断言 panic。
+/// 统一 VTF 解码入口：对外部 `vtf` crate 存在通道序缺陷或缺失的格式
+/// （`Bgr888` 不交换 B↔R 会导致红橙反蓝；`Rgb565` / `Rgba16161616f` 走本仓实现）优先走本仓 `texture_utils`，
+/// 其余格式仍保持 crate 优先、失败回落 `texture_utils`。
+fn decode_vtf_image(vtf_data: &[u8]) -> Result<DynamicImage, Error> {
+    use crate::texture_utils::image::ImageFormat as F;
+    if let Ok(vtf) = crate::texture_utils::from_bytes(vtf_data) {
+        if matches!(
+            vtf.highres_image.format,
+            F::Bgr888 | F::Rgb565 | F::Rgba16161616f
+        ) {
+            if let Ok(img) = vtf.highres_image.decode(0) {
+                return Ok(DynamicImage::ImageRgba8(img.into_rgba8()));
+            }
+        }
+    }
+    let crate_try = vtf::vtf::VTF::read(vtf_data)
+        .and_then(|vtf| Ok(DynamicImage::ImageRgba8(vtf.highres_image.decode(0)?.into_rgba8())));
+    crate_try.or_else(|e| decode_vtf_by_texture_utils(vtf_data, e))
+}
+
 fn decode_vtf_by_texture_utils<E: std::fmt::Debug>(
     vtf_data: &[u8],
     crate_err: E,
