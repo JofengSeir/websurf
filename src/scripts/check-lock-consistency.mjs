@@ -238,6 +238,9 @@ const WASM_SIZE_TOLERANCE = 0.03;
  *  - fns：`pkg/*.d.ts` 的 `export function` 名集；
  *  - wasmExports：`WebAssembly.Module.exports` 名集，剔除 `memory` 与 `__*`（wasm-bindgen
  *    内部脚手架，随工具链版本可能变化，不属于契约面）。
+ *  2026-12-13 合并 ckpt-0..19 链后补登：ckpt-4（3af749ae）新增零对象热路径
+ *  tick_into / state_into（player-presentation.ts 已接线），debug/game 各 +2 个原始 wasm
+ *  导出（physworld_tick_into / physworld_state_into），fns 与 viewer 导出面不变。
  *  改这里 = 改导出面契约：必须显式说明原因，不要为了过门禁而改基线。 */
 const PKG_EXPORT_BASELINE = {
   debug: {
@@ -265,8 +268,8 @@ const PKG_EXPORT_BASELINE = {
       'physworld_set_jump_height', 'physworld_set_max_horizontal_speed', 'physworld_set_noclip', 'physworld_set_params',
       'physworld_set_push_velocity', 'physworld_set_spawn_points', 'physworld_set_state', 'physworld_set_state_ex',
       'physworld_set_teleport_enabled', 'physworld_set_teleport_filter_enabled', 'physworld_set_teleport_player_name', 'physworld_set_velocity',
-      'physworld_state', 'physworld_state_full_json', 'physworld_take_event',
-      'physworld_teleport_enabled', 'physworld_teleport_to', 'physworld_teleport_to_spawn', 'physworld_tick',
+      'physworld_state', 'physworld_state_full_json', 'physworld_state_into', 'physworld_take_event',
+      'physworld_teleport_enabled', 'physworld_teleport_to', 'physworld_teleport_to_spawn', 'physworld_tick', 'physworld_tick_into',
       'start',
     ],
   },
@@ -290,10 +293,10 @@ const PKG_EXPORT_BASELINE = {
       'physworld_set_max_horizontal_speed', 'physworld_set_noclip', 'physworld_set_params', 'physworld_set_push_velocity',
       'physworld_set_spawn_points', 'physworld_set_state', 'physworld_set_teleport_enabled',
       'physworld_set_teleport_filter_enabled',
-      'physworld_set_teleport_player_name', 'physworld_set_velocity', 'physworld_state',
+      'physworld_set_teleport_player_name', 'physworld_set_velocity', 'physworld_state', 'physworld_state_into',
       'physworld_take_event', 'physworld_teleport_enabled',
       'physworld_teleport_to',
-      'physworld_teleport_to_spawn', 'physworld_tick',
+      'physworld_teleport_to_spawn', 'physworld_tick', 'physworld_tick_into',
     ],
   },
   viewer: {
