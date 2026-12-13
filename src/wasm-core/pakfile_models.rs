@@ -53,6 +53,10 @@ pub struct VmtInfo {
     /// 自发光 / 无光照：着色器名以 `unlit` 开头（不区分大小写），或 `$selfillum` 取到
     /// 非 `"0"` 的非空值。消费方据此让材质走全亮（不吃 lightmap / ambient cube）。
     pub unlit: bool,
+    /// 加色混合（`$additive 1`）：渲染端据此置 `THREE.AdditiveBlending`（黑底透明发光）。
+    pub additive: bool,
+    /// 双面渲染（`$nocull 1`）：蝴蝶翅膀、薄片植物等单面几何背面可见。
+    pub nocull: bool,
     /// `$envmap` 存在时的反射强度：取自 `$envmaptint`（缺省 `[1,1,1]`）。
     /// 消费方据此给材质挂环境反射（`env_cubemap` 的近似）；`None` = 该材质未声明 `$envmap`。
     pub bumpmap: Option<String>, // `$bumpmap` 的值（同上归一化：`\`→`/`、去首尾 `/` 与 `.vtf` 后缀）；None = 该材质未声明 `$bumpmap`（T-627/P8 用它取法线贴图）
@@ -210,6 +214,16 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             "$selfillum" => {
                 if val != "0" && !val.is_empty() {
                     unlit = true;
+                }
+            }
+            "$additive" => {
+                if val != "0" && !val.is_empty() {
+                    info.additive = true;
+                }
+            }
+            "$nocull" => {
+                if val != "0" && !val.is_empty() {
+                    info.nocull = true;
                 }
             }
             "$envmap" => {

@@ -688,8 +688,11 @@ function copyMaterialRenderState(src: THREE.Material | undefined, dst: THREE.Mes
 		dst.transparent = true;
 		dst.blending = THREE.AdditiveBlending;
 		dst.depthWrite = false;
-		// Source 的 `$vertexalpha 1` 会让烟幕按顶点 alpha 淡出；我们的 BSP 导出还没有顶点色的 alpha 通道，8 层位移面叠在一起会把柱心加到纯白。
-		dst.opacity = 0.10;
+		// 仅当同时声明 `$vertexalpha 1`（如 boreas 8 层位移烟幕，BSP 导出无顶点 alpha）时压到 0.10 避免叠白；
+		// 普通 `$additive 1`（发光蝴蝶翅膀、香料颗粒等）保持原不透明度。
+		if ((src.userData as { vbsp_vertexalpha?: boolean } | undefined)?.vbsp_vertexalpha) {
+			dst.opacity = 0.10;
+		}
 	}
 	if (typeof s.polygonOffset === 'boolean') dst.polygonOffset = s.polygonOffset;
 	if (typeof s.polygonOffsetFactor === 'number') dst.polygonOffsetFactor = s.polygonOffsetFactor;

@@ -142,6 +142,8 @@ pub struct InMemoryResources {
     /// （`src/renderer-shared/shader/lightmap-shader.ts` 的 `routeFullbright`）。
     /// 来源是 `pakfile_models::parse_vmt`：着色器名以 `unlit` 开头，或 `$selfillum` 取非 `0` 的非空值。
     pub material_unlit: std::collections::HashSet<String>,
+    pub material_additive: std::collections::HashSet<String>,
+    pub material_nocull: std::collections::HashSet<String>,
     /// `材质名 → $envmaptint`（仅 `$envmap` 材质）：写进材质 extras 的 `vbsp_envmap`，
     /// 渲染端据此挂 env_cubemap 近似反射。
     pub material_bumpmap: std::collections::HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：键指向 `textures` 里的 `$bumpmap` PNG；`push_material` 据此推贴图并把纹理下标写进 extras `vbsp_bumpmap`
@@ -716,13 +718,15 @@ impl ModelIntegrator {
             // 逐次重推 —— 实测 surf_666：materials 319→1112、images 200→738、bin 140→494 MB。
             // 键覆盖一切会改变材质产物的输入：材质名 + alpha 模式 + unlit 标注。
             let unlit = self.in_memory.material_unlit.contains(&material_name);
+            let additive = self.in_memory.material_additive.contains(&material_name);
+            let nocull = self.in_memory.material_nocull.contains(&material_name);
             let alpha_key = self
                 .in_memory
                 .material_alpha_mode
                 .get(&material_name)
                 .copied()
                 .unwrap_or(0u8);
-            let cache_key = format!("{material_name}|{alpha_key}|{unlit}");
+            let cache_key = format!("{material_name}|{alpha_key}|{unlit}|{additive}|{nocull}");
             if let Some(&idx) = self.material_cache.borrow().get(&cache_key) {
                 return Some(Index::new(idx));
             }
@@ -775,12 +779,17 @@ impl ModelIntegrator {
                 ),
                 2 => (
                     gltf::json::validation::Checked::Valid(gltf::json::material::AlphaMode::Mask),
-                    false,
+                    nocull,
                     Some(gltf::json::material::AlphaCutoff(0.5)),
+                ),
+                _ if additive => (
+                    gltf::json::validation::Checked::Valid(gltf::json::material::AlphaMode::Blend),
+                    true,
+                    None,
                 ),
                 _ => (
                     gltf::json::validation::Checked::Valid(gltf::json::material::AlphaMode::Opaque),
-                    false,
+                    nocull,
                     None,
                 ),
             };
@@ -808,6 +817,9 @@ impl ModelIntegrator {
             // 避免在阴影里被顶点光照压成纯黑。
             if unlit {
                 ex.insert("unlit".into(), serde_json::json!(true));
+            }
+            if additive {
+                ex.insert("vbsp_additive".into(), serde_json::json!(true));
             }
             // `$envmap` 材质：把 `$envmaptint` 交给渲染端（`material.userData.vbsp_envmap`）。
             if let Some(t) = self.in_memory.material_envmap.get(&material_name) {

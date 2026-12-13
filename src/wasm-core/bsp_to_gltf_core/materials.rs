@@ -242,6 +242,8 @@ pub struct MaterialData {
     /// 的烟幕面 —— 按普通 alpha 混合会画成「一堵白墙」。`push_material` 写进
     /// `extras.vbsp_additive`，渲染端据此置 `THREE.AdditiveBlending`。
     pub additive: bool,
+    /// VMT 原文里的 `$vertexalpha 1`（用于区分需要压低透明度的多叠层烟幕 vs 普通全亮 `$additive 1`）。
+    pub vertexalpha: bool,
     /// `TextureScroll` proxy 的滚动速率（UV 周期/秒，`[u, v]`）。
     ///
     /// Source 语义（`game/client/texturescrollmaterialproxy.cpp`）：
@@ -294,6 +296,7 @@ impl Default for MaterialData {
             translucent: false,
             no_cull: false,
             additive: false,
+            vertexalpha: false,
             texture_scroll: None,
             transform: None,
             wireframe: false,
@@ -590,14 +593,25 @@ fn parse_dollar_value<'a>(vdf: &'a str, lower: &str, key: &str) -> Option<&'a st
 /// （它只认 `$translucent` / `$nocull` / `$alpha` / `$alphatest`），而这两个键正是
 /// 「烟幕/光晕」类材质与普通半透明面的区别所在。
 fn parse_dollar_flag(vdf: &str, key: &str) -> bool {
-    let lower = vdf.to_ascii_lowercase();
-    match parse_dollar_value(vdf, &lower, key) {
-        Some(v) => {
-            let v = v.trim();
-            !v.is_empty() && v != "0"
+    let target = key.trim().trim_matches('"').to_ascii_lowercase();
+    for raw in vdf.split(['\n', '\r']) {
+        let line = match raw.find("//") {
+            Some(i) => &raw[..i],
+            None => raw,
         }
-        None => false,
+        .trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(k) = parts.next() else { continue };
+        if k.trim_matches('"').eq_ignore_ascii_case(&target) {
+            let Some(v) = parts.next() else { continue };
+            let v = v.trim_matches('"').trim();
+            return !v.is_empty() && v != "0";
+        }
     }
+    false
 }
 
 /// 读 Source `TextureScroll` proxy 的滚动速率（UV 周期/秒，`[u, v]`）。
@@ -1323,7 +1337,8 @@ pub(crate) fn load_material_bsp(
                 // 但 VMT 文本里写的 `$envmap` 仍然算数（否则这类玻璃一律零反射）。
                 envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
                 // 加色混合（烟幕/光晕类 UnlitGeneric 常用）：文本扫描，`vmt_parser` 不解析。
-                additive: parse_dollar_flag(&vdf, "\"$additive\""),
+                additive: parse_dollar_flag(&vdf, "$additive"),
+                vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
                 texture_scroll: parse_texture_scroll(&vdf),
                 ..MaterialData::default()
             });
@@ -1520,7 +1535,8 @@ pub(crate) fn load_material_bsp(
         // 加色混合：`vmt_parser 0.2.1` 的 UnlitGeneric 不解析 `$additive`，按原文扫。
         // 典型用例 `project_tendies/tendies_endsmoke`：Source 里是加法滚动的烟幕，
         // 按普通 alpha 混合会画成一堵白墙（boreas 光柱旁那根白柱）。
-        additive: parse_dollar_flag(&vdf, "\"$additive\""),
+        additive: parse_dollar_flag(&vdf, "$additive"),
+        vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
         texture_scroll,
         transform,
         envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),

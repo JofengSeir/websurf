@@ -438,6 +438,9 @@ pub fn push_material(
             // `$additive`（加色混合）：`project_tendies/tendies_endsmoke` 这类烟幕/光晕面。
             if material.additive {
                 ex.insert("vbsp_additive".into(), serde_json::json!(true));
+                if material.vertexalpha {
+                    ex.insert("vbsp_vertexalpha".into(), serde_json::json!(true));
+                }
             }
             // `TextureScroll` proxy（UV 周期/秒，`[u, v]`）：Source 的滚动烟幕。
             // 渲染端每帧把 `u*dt` / `v*dt` 累加到贴图 offset（`texture-scroll.ts`）。

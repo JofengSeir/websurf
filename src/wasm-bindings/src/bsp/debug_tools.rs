@@ -595,6 +595,8 @@ impl BspProcessor {
                 textures,
                 material_alpha_mode: std::collections::HashMap::new(),
                 material_unlit: std::collections::HashSet::new(),
+                material_additive: std::collections::HashSet::new(),
+                material_nocull: std::collections::HashSet::new(),
                 material_envmap: std::collections::HashMap::new(),
                 material_envmap_params: std::collections::HashMap::new(),
                 material_bumpmap: std::collections::HashMap::new(),

@@ -57,6 +57,10 @@ pub struct PakMaterials {
     /// 自发光 / 无光照材质名集合（`$selfillum` / `UnlitGeneric`）：`InMemoryResources.material_unlit`
     /// 的输入（共享层用 `extras.unlit` 标记这类图元；缺失会让自发光 prop 被当受光材质处理）。
     pub unlit: HashSet<String>,
+    /// 加色混合材质名集合（`$additive 1`）。
+    pub additive: HashSet<String>,
+    /// 双面渲染材质名集合（`$nocull 1`）。
+    pub nocull: HashSet<String>,
     /// `材质名 → $envmaptint`（仅 `$envmap` 材质）：渲染端据此挂 env_cubemap 近似反射。
     pub bumpmaps: HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：值形如 `<材质名>#bump`，指向 `textures` 里解出的 `$bumpmap` PNG；材质 extras 只记这个键
     pub envmap_tints: HashMap<String, [f32; 3]>,
@@ -427,6 +431,12 @@ pub fn resolve_pakfile_materials(
                         if !info.unlit {
                             info.unlit = base_info.unlit;
                         }
+                        if !info.additive {
+                            info.additive = base_info.additive;
+                        }
+                        if !info.nocull {
+                            info.nocull = base_info.nocull;
+                        }
                         if info.bumpmap.is_none() {
                             info.bumpmap = base_info.bumpmap;
                         }
@@ -446,6 +456,12 @@ pub fn resolve_pakfile_materials(
             out.alpha_modes.insert(tex.name.clone(), info.alpha_mode);
             if info.unlit {
                 out.unlit.insert(tex.name.clone());
+            }
+            if info.additive {
+                out.additive.insert(tex.name.clone());
+            }
+            if info.nocull {
+                out.nocull.insert(tex.name.clone());
             }
             if let Some(t) = info.envmap_tint {
                 out.envmap_tints.insert(tex.name.clone(), t);
