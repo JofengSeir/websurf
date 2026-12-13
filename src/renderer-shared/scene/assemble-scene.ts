@@ -216,6 +216,7 @@ function tintTexturelessWater(root: THREE.Object3D): number {
 function applyEntityRenderColors(root: THREE.Object3D): number {
   const tint = new THREE.Color();
   let tinted = 0;
+  const toHide: THREE.Object3D[] = [];
   root.traverse((obj) => {
     const ud = obj.userData as {
       vbsp_render_color?: number[];
@@ -229,10 +230,10 @@ function applyEntityRenderColors(root: THREE.Object3D): number {
     const validAmt = typeof amt === 'number' && amt < 255 ? amt : null;
     if (!validRgb && mode === undefined && validAmt === null) return;
 
-    // Source `rendermode 10` = kRenderNone（Don't Render）：直接隐藏该 brush 实体
+    // Source `rendermode 10` = kRenderNone（Don't Render）：移除出场景树，
+    // 防止下游 `mergeMain` 忽略 `visible=false` 将隐形刷误合批进静态块。
     if (mode === 10) {
-      obj.visible = false;
-      (obj.userData as Record<string, unknown>).vbsp_hidden_entity = true;
+      toHide.push(obj);
       return;
     }
 
@@ -277,6 +278,9 @@ function applyEntityRenderColors(root: THREE.Object3D): number {
       tinted++;
     });
   });
+  for (const hidden of toHide) {
+    hidden.removeFromParent();
+  }
   return tinted;
 }
 

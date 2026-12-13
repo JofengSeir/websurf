@@ -576,8 +576,10 @@ struct BspModelExport<'a> {
     render_mode: Option<u8>,
     /// Source `renderamt`（0–255；小于 255 时写入节点 extras `vbsp_render_amt`）。
     render_amt: Option<u8>,
-    /// 实体初始旋转四元数（来自非零 `angles "pitch yaw roll"`，写入 glTF `Node.rotation`）。
-    angles: Option<[f32; 4]>,
+    /// 实体原始非零 `angles`（`[pitch, yaw, roll]` 度）；仅保留进 extras `vbsp_angles`，
+    /// **绝不**写进 glTF `Node.rotation`（VBSP 已把 brush 朝向烘焙进顶点，`func_door`/
+    /// `func_movelinear`/`func_button` 的 `angles` 是移动方向 `SetMoveDir` 而非网格旋转）。
+    angles: Option<[f32; 3]>,
     /// `Some` = brush 实体节点（`brush_<index>`）；`None` = 世界模型节点（`bsp`）。
     entity: Option<BrushEntityExport>,
 }
@@ -616,7 +618,7 @@ fn entity_render_amt(raw: &crate::vbsp::RawEntity<'_>) -> u8 {
 }
 
 /// `angles`（`"pitch yaw roll"`，度）容错解析；全零或非法返回 `None`。
-fn entity_angles_quat(raw: &crate::vbsp::RawEntity<'_>) -> Option<[f32; 4]> {
+fn entity_angles_raw(raw: &crate::vbsp::RawEntity<'_>) -> Option<[f32; 3]> {
     let text = entity_prop(raw, "angles")?.trim();
     let mut it = text.split_whitespace();
     let pitch = it.next()?.parse::<f32>().ok()?;
@@ -628,7 +630,7 @@ fn entity_angles_quat(raw: &crate::vbsp::RawEntity<'_>) -> Option<[f32; 4]> {
     if pitch.abs() < 1e-4 && yaw.abs() < 1e-4 && roll.abs() < 1e-4 {
         return None;
     }
-    Some(crate::model_integrator::angles_to_quat(pitch, yaw, roll))
+    Some([pitch, yaw, roll])
 }
 
 /// 非空实体名（`targetname` / `parentname`）：空串视为没写，避免 extras 里出现 `""`。
@@ -739,6 +741,11 @@ fn collect_brush_entity<'a>(
     let color = entity_color(raw);
     let mode = entity_render_mode(raw);
     let amt = entity_render_amt(raw);
+    // Source `rendermode 10` = kRenderNone（Don't Render）：无 targetname 的静态隐形刷
+    // 永不可能被 I/O 切回可见，直接跳过导出，避免被下游合批器误合并成可见静态几何。
+    if mode == 10 && entity.targetname.is_none() {
+        return None;
+    }
     let has_non_white = color[0] != 255 || color[1] != 255 || color[2] != 255;
     let tint = if has_non_white || mode != 0 || amt < 255 {
         Some(color)
@@ -752,7 +759,7 @@ fn collect_brush_entity<'a>(
         rot: None,
         render_mode: (mode != 0).then_some(mode),
         render_amt: (amt < 255).then_some(amt),
-        angles: entity_angles_quat(raw),
+        angles: entity_angles_raw(raw),
         entity: Some(entity),
     })
 }
@@ -910,7 +917,7 @@ fn push_bsp_model_bsp(
     // `vbsp_render_mode`（缺键为 0）；成功走 `rot` 分支的实体这里传 `None`。
     render_mode: Option<u8>,
     render_amt: Option<u8>,
-    angles: Option<[f32; 4]>,
+    angles: Option<[f32; 3]>,
     options: &ConvertOptions,
     missing_resources: &mut Vec<MissingResource>,
     texture_collector: Option<std::rc::Rc<std::cell::RefCell<crate::bsp_to_gltf_core::materials::TextureCollector>>>,
@@ -1009,6 +1016,9 @@ fn push_bsp_model_bsp(
     if let Some(render_amt) = render_amt {
         extra_fields.push(format!(r#""vbsp_render_amt":{}"#, render_amt));
     }
+    if let Some([p, y, r]) = angles {
+        extra_fields.push(format!(r#""vbsp_angles":[{},{},{}]"#, p, y, r));
+    }
     let node_extras = if extra_fields.is_empty() {
         None
     } else {
@@ -1030,7 +1040,7 @@ fn push_bsp_model_bsp(
         matrix: None,
         mesh: Some(Index::new(mesh_index)),
         name: Some(node_name),
-        rotation: angles.map(UnitQuaternion),
+        rotation: None,
         scale: None,
         translation: Some(map_coords(offset)),
         skin: None,
