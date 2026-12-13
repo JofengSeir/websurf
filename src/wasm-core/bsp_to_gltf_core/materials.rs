@@ -244,6 +244,9 @@ pub struct MaterialData {
     pub additive: bool,
     /// VMT 原文里的 `$vertexalpha 1`（用于区分需要压低透明度的多叠层烟幕 vs 普通全亮 `$additive 1`）。
     pub vertexalpha: bool,
+    /// Source `WindowImposter` 假天空盒：`Some((face_size, png_strip_bytes))`，
+    /// 渲染端按视线方向 `normalize(worldPos - cameraPos)` 采样该 6 面 cubemap。
+    pub window_imposter: Option<(u32, Vec<u8>)>,
     /// `TextureScroll` proxy 的滚动速率（UV 周期/秒，`[u, v]`）。
     ///
     /// Source 语义（`game/client/texturescrollmaterialproxy.cpp`）：
@@ -297,6 +300,7 @@ impl Default for MaterialData {
             no_cull: false,
             additive: false,
             vertexalpha: false,
+            window_imposter: None,
             texture_scroll: None,
             transform: None,
             wireframe: false,
@@ -1324,6 +1328,12 @@ pub(crate) fn load_material_bsp(
             {
                 return Ok(load_refract_material(name, vmt_path, &vdf, bsp, options));
             }
+            if parse_shader_name(&vdf)
+                .map(|s| s.eq_ignore_ascii_case("windowimposter"))
+                .unwrap_or(false)
+            {
+                return Ok(load_window_imposter_material(name, vmt_path, &vdf, bsp));
+            }
             // 处理不支持的材质类型
             println!("Unsupported material type: {:?}", e);
             return Ok(MaterialData {
@@ -1752,6 +1762,58 @@ fn load_second_texture(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option
 /// 统一 VTF 解码入口：对外部 `vtf` crate 存在通道序缺陷或缺失的格式
 /// （`Bgr888` 不交换 B↔R 会导致红橙反蓝；`Rgb565` / `Rgba16161616f` 走本仓实现）优先走本仓 `texture_utils`，
 /// 其余格式仍保持 crate 优先、失败回落 `texture_utils`。
+/// 解析 Source `WindowImposter` 假天空盒材质（如 `fakeskybox/mrmoon/mr_moon`、`fakeskybox/sepiasky`）：
+/// 从 VMT 读取 `$envmap` 指定的 6 面 cubemap VTF，解码为横向 PNG 条带供渲染端按视线方向采样。
+fn load_window_imposter_material(
+    name: &str,
+    vmt_path: String,
+    vdf: &str,
+    bsp: &Bsp,
+) -> MaterialData {
+    let mut envmap_path: Option<String> = None;
+    for raw in vdf.split(['\n', '\r']) {
+        let line = match raw.find("//") {
+            Some(i) => &raw[..i],
+            None => raw,
+        }
+        .trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(k) = parts.next() else { continue };
+        if k.trim_matches('"').eq_ignore_ascii_case("$envmap") {
+            if let Some(rest) = line.get(k.len()..) {
+                let v = rest.trim().trim_matches('"').replace('\\', "/");
+                let v = v.trim_matches('/').to_string();
+                if !v.is_empty() && !v.eq_ignore_ascii_case("env_cubemap") {
+                    envmap_path = Some(v);
+                    break;
+                }
+            }
+        }
+    }
+
+    let strip_png = envmap_path.as_deref().and_then(|env_name| {
+        let vtf_bytes = find_vtf_bytes(env_name, bsp).ok()?;
+        let (size, strip_rgba) =
+            crate::bsp_to_gltf_core::cubemaps::decode_cubemap_strip_capped(&vtf_bytes, 2048, 512)?;
+        let mut png_buf = Vec::new();
+        let enc = image::codecs::png::PngEncoder::new(&mut png_buf);
+        use image::ImageEncoder;
+        enc.write_image(&strip_rgba, size * 6, size, image::ColorType::Rgba8)
+            .ok()?;
+        Some((size, png_buf))
+    });
+
+    MaterialData {
+        name: name.to_string(),
+        path: vmt_path,
+        window_imposter: strip_png,
+        ..MaterialData::default()
+    }
+}
+
 fn decode_vtf_image(vtf_data: &[u8]) -> Result<DynamicImage, Error> {
     use crate::texture_utils::image::ImageFormat as F;
     if let Ok(vtf) = crate::texture_utils::from_bytes(vtf_data) {

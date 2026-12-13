@@ -12,6 +12,10 @@ import { applyWorldTransitionShaders, collectWorldTransitionTextures } from '../
 import { applyBumpShaders, collectBumpTextures } from '../shader/bumpmap.js';
 import { applyDetailShaders, collectDetailTextures } from '../shader/detail.js';
 import { applyRefractShaders, collectRefractTextures } from '../shader/refract.js';
+import {
+  applyWindowImposterShaders,
+  collectWindowImposterTextures,
+} from '../shader/window-imposter.js';
 import { collectLocalCubemaps } from '../environment/local-cubemaps.js';
 import { applyWaterShaders } from '../shader/water.js';
 import { registerRefractMesh, unregisterRefractMesh } from '../shader/water/refract-underwater.js';
@@ -290,6 +294,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   await collectDetailTextures(gltf, mapRoot, maxAniso);
   await collectLocalCubemaps(gltf, mapRoot);
   await collectRefractTextures(gltf, mapRoot, maxAniso);
+  await collectWindowImposterTextures(gltf, mapRoot);
   __mark('bumpTextures');
   opts.onRootReady?.(mapRoot, gltf);
 
@@ -347,6 +352,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   applyDetailShaders(root);
   // Refract / 水面材质整槽替换：必须在合并之后，也要早于 bump。
   applyRefractShaders(root);
+  applyWindowImposterShaders(root);
   const seededRiver = seedRiverWater(root);
   applyWaterShaders(root);
   tintTexturelessWater(root);

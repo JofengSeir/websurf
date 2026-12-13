@@ -25,7 +25,7 @@ const POLE_TURNS_CW: Record<number, number> = { 2: 1, 3: 3 };
 let localCubemaps: LocalCubemapRecord[] = [];
 let defaultLocalCubemap: LocalCubemapRecord | null = null;
 
-function sliceStripToCubeTexture(
+export function sliceStripToCubeTexture(
 	img: CanvasImageSource,
 	size: number,
 ): THREE.CubeTexture | null {

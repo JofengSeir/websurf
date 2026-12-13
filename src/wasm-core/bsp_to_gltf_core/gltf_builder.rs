@@ -442,6 +442,36 @@ pub fn push_material(
                     ex.insert("vbsp_vertexalpha".into(), serde_json::json!(true));
                 }
             }
+            if let Some((size, ref png_bytes)) = material.window_imposter {
+                let byte_offset = buffer.len() as u64;
+                buffer.extend_from_slice(png_bytes);
+                pad_byte_vector(buffer);
+                let view_idx = gltf.buffer_views.len() as u32;
+                gltf.buffer_views.push(View {
+                    buffer: Index::new(0),
+                    byte_length: USize64(png_bytes.len() as u64),
+                    byte_offset: Some(USize64(byte_offset)),
+                    byte_stride: None,
+                    target: None,
+                    name: Some(format!("window_imposter_{}", material.name)),
+                    extensions: None,
+                    extras: Default::default(),
+                });
+                let img_idx = gltf.images.len() as u32;
+                gltf.images.push(Image {
+                    buffer_view: Some(Index::new(view_idx)),
+                    mime_type: Some(MimeType("image/png".into())),
+                    name: Some(format!("window_imposter_{}", material.name)),
+                    uri: None,
+                    extensions: None,
+                    extras: Default::default(),
+                });
+                ex.insert("unlit".into(), serde_json::json!(true));
+                ex.insert(
+                    "vbsp_window_imposter".into(),
+                    serde_json::json!({ "img": img_idx, "size": size }),
+                );
+            }
             // `TextureScroll` proxy（UV 周期/秒，`[u, v]`）：Source 的滚动烟幕。
             // 渲染端每帧把 `u*dt` / `v*dt` 累加到贴图 offset（`texture-scroll.ts`）。
             if let Some([u, v]) = material.texture_scroll {
