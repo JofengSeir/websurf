@@ -173,6 +173,8 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
         nodes: vec![Index::new(root_index as u32)],
     }];
 
+    let cubemaps = crate::bsp_to_gltf_core::cubemaps::collect_and_push_cubemaps(bsp, &mut buffer, &mut root);
+
     root.buffers.push(Buffer {
         byte_length: USize64(buffer.len() as u64),
         extensions: Default::default(),
@@ -185,6 +187,7 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
     // BSP-only 路径同样写入 lightmap 契约；必须在用 json_string.len() 推 header 长度之前
     // （否则 GLB 头里的 JSON 长度与实际字节数不符）
     let json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
+    let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
 
@@ -299,6 +302,8 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
         nodes: vec![Index::new(root_index as u32)],
     }];
 
+    let cubemaps = crate::bsp_to_gltf_core::cubemaps::collect_and_push_cubemaps(bsp, &mut buffer, &mut root);
+
     root.buffers.push(Buffer {
         byte_length: USize64(buffer.len() as u64),
         extensions: Default::default(),
@@ -318,6 +323,7 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
 
     // 写入 lightmap 契约（放在光照注入之后，保证最终字节里含这些字段）
     json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
+    json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);

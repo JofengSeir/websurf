@@ -77,6 +77,7 @@ import { resetWorldTransitionTextures } from '../shader/world-transition.js';
 import { resetBumpTextures } from '../shader/bumpmap.js';
 import { resetDetailTextures } from '../shader/detail.js';
 import { advanceRefractAnimation, resetRefractTextures } from '../shader/refract.js';
+import { resetLocalCubemaps } from '../environment/local-cubemaps.js';
 import { collectLaserBeams, LaserBeams, raycastSolidFraction } from './lasers.js';
 import { collectParticleEntities, parseEntityIoBlocks, ParticleSystems, type EntityBlockRecords } from './particles.js';
 import {
@@ -897,6 +898,7 @@ export class RenderSession {
     resetBumpTextures();
     resetDetailTextures();
     resetRefractTextures();
+    resetLocalCubemaps();
     this.sorter.clear();
     // 近平面的滞回状态（上一帧是否已有网格）跨图沿用会让新图首帧跳过 TriGrid 预建。
     this.nearPlane.invalidateCache();

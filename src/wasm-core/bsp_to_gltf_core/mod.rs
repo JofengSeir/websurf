@@ -38,6 +38,7 @@
 #![allow(dead_code)]
 
 mod convert;
+pub(crate) mod cubemaps;
 mod gltf_builder;
 pub mod lightmap;
 pub(crate) mod materials;

@@ -60,6 +60,7 @@ pub struct PakMaterials {
     /// `材质名 → $envmaptint`（仅 `$envmap` 材质）：渲染端据此挂 env_cubemap 近似反射。
     pub bumpmaps: HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：值形如 `<材质名>#bump`，指向 `textures` 里解出的 `$bumpmap` PNG；材质 extras 只记这个键
     pub envmap_tints: HashMap<String, [f32; 3]>,
+    pub envmap_params: HashMap<String, [f32; 2]>,
     pub detail_textures: HashMap<String, String>,
     pub details: HashMap<String, crate::bsp_to_gltf_core::materials::DetailParams>,
     pub envmap_masks: HashMap<String, u8>,
@@ -423,6 +424,21 @@ pub fn resolve_pakfile_materials(
                         if info.alpha_mode == 0 {
                             info.alpha_mode = base_info.alpha_mode;
                         }
+                        if !info.unlit {
+                            info.unlit = base_info.unlit;
+                        }
+                        if info.bumpmap.is_none() {
+                            info.bumpmap = base_info.bumpmap;
+                        }
+                        if info.envmap_tint.is_none() {
+                            info.envmap_tint = base_info.envmap_tint;
+                        }
+                        if info.envmap_params.is_none() {
+                            info.envmap_params = base_info.envmap_params;
+                        }
+                        if info.envmap_mask.is_none() {
+                            info.envmap_mask = base_info.envmap_mask;
+                        }
                     }
                 }
             }
@@ -433,6 +449,9 @@ pub fn resolve_pakfile_materials(
             }
             if let Some(t) = info.envmap_tint {
                 out.envmap_tints.insert(tex.name.clone(), t);
+            }
+            if let Some(ep) = info.envmap_params {
+                out.envmap_params.insert(tex.name.clone(), ep);
             }
             if let Some(mask) = info.envmap_mask {
                 out.envmap_masks.insert(tex.name.clone(), mask);

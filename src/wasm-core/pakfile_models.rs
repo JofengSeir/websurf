@@ -57,6 +57,8 @@ pub struct VmtInfo {
     /// 消费方据此给材质挂环境反射（`env_cubemap` 的近似）；`None` = 该材质未声明 `$envmap`。
     pub bumpmap: Option<String>, // `$bumpmap` 的值（同上归一化：`\`→`/`、去首尾 `/` 与 `.vtf` 后缀）；None = 该材质未声明 `$bumpmap`（T-627/P8 用它取法线贴图）
     pub envmap_tint: Option<[f32; 3]>,
+    /// `[$envmapcontrast, $envmapsaturation]`（缺省 `[0.0, 1.0]`），仅当 VMT 声明任一项时有值。
+    pub envmap_params: Option<[f32; 2]>,
     pub detail: Option<String>,
     pub detail_scale: f32,
     pub detail_blend_factor: f32,
@@ -150,6 +152,8 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     let mut is_refract = false;
     let mut envmap = false;
     let mut envmap_tint: Option<[f32; 3]> = None;
+    let mut envmap_contrast: Option<f32> = None;
+    let mut envmap_saturation: Option<f32> = None;
 
     // 行尾必须按 `\r` / `\n` **都切**：`str::lines()` 只认 `\n`，孤立 CR 会把相邻两行
     // 并成一行，于是 `toks[0]` 变成前一行的键 ⇒ 取不到 `$basetexture`。本文件用
@@ -216,6 +220,20 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             "$envmaptint" => {
                 if let Some(t) = parse_tint3(val) {
                     envmap_tint = Some(t);
+                }
+            }
+            "$envmapcontrast" => {
+                if let Ok(v) = val.parse::<f32>() {
+                    if v.is_finite() {
+                        envmap_contrast = Some(v.clamp(0.0, 1.0));
+                    }
+                }
+            }
+            "$envmapsaturation" => {
+                if let Ok(v) = val.parse::<f32>() {
+                    if v.is_finite() {
+                        envmap_saturation = Some(v.clamp(0.0, 2.0));
+                    }
                 }
             }
             "$bumpmap" => {
@@ -306,6 +324,12 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     } else {
         None
     };
+    if envmap && (envmap_contrast.is_some() || envmap_saturation.is_some()) {
+        info.envmap_params = Some([
+            envmap_contrast.unwrap_or(0.0),
+            envmap_saturation.unwrap_or(1.0),
+        ]);
+    }
     // 优先级：Blend 压过 Mask；两者都无才是 Opaque
     info.alpha_mode = if translucent {
         1

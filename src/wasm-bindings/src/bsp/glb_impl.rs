@@ -130,6 +130,7 @@ fn export_glb_impl(
         material_alpha_mode: materials.alpha_modes,
         material_unlit: materials.unlit,
         material_envmap: materials.envmap_tints,
+        material_envmap_params: materials.envmap_params,
         material_bumpmap: materials.bumpmaps,
         material_detail_tex: materials.detail_textures,
         material_detail: materials.details,

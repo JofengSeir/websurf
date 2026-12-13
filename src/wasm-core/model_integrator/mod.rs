@@ -146,6 +146,7 @@ pub struct InMemoryResources {
     /// 渲染端据此挂 env_cubemap 近似反射。
     pub material_bumpmap: std::collections::HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：键指向 `textures` 里的 `$bumpmap` PNG；`push_material` 据此推贴图并把纹理下标写进 extras `vbsp_bumpmap`
     pub material_envmap: std::collections::HashMap<String, [f32; 3]>,
+    pub material_envmap_params: std::collections::HashMap<String, [f32; 2]>,
     pub material_detail_tex: std::collections::HashMap<String, String>,
     pub material_detail: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::DetailParams>,
     pub material_envmap_mask: std::collections::HashMap<String, u8>,
@@ -803,9 +804,17 @@ impl ModelIntegrator {
             //
             // 世界面（brush face）不受影响：材质由 `bsp_to_gltf_core` 另建，不走本函数。
             let mut ex = serde_json::Map::new();
+            // 恢复 Source `UnlitGeneric` / `$selfillum` 语义（如坡体内部冰霜层 `ice01`），
+            // 避免在阴影里被顶点光照压成纯黑。
+            if unlit {
+                ex.insert("unlit".into(), serde_json::json!(true));
+            }
             // `$envmap` 材质：把 `$envmaptint` 交给渲染端（`material.userData.vbsp_envmap`）。
             if let Some(t) = self.in_memory.material_envmap.get(&material_name) {
                 ex.insert("vbsp_envmap".into(), serde_json::json!(t));
+            }
+            if let Some(ep) = self.in_memory.material_envmap_params.get(&material_name) {
+                ex.insert("vbsp_envmap_params".into(), serde_json::json!(ep));
             }
             if let Some(w) = self.in_memory.material_water.get(&material_name) {
                 ex.insert(

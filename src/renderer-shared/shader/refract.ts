@@ -1,6 +1,7 @@
 /** Source `Refract` 着色器通用渲染实现（瀑布 / 河流 / 折射玻璃）。 */
 import * as THREE from 'three';
 import { getReflectionEnvMap } from './lightmap/state.js';
+import { computeMeshWorldCenter, findNearestLocalCubemap } from '../environment/local-cubemaps.js';
 import { getSharedRefractionUniforms, registerRefractMesh } from './water/refract-underwater.js';
 
 const REFRACT_KEY = 'vbsp_refract';
@@ -17,7 +18,7 @@ interface RefractExtras {
 
 const normalTexByIndex = new Map<number, THREE.Texture>();
 const activeTimeUniforms: Array<{ value: number }> = [];
-const activeEnvMaterials: Array<{ mat: THREE.ShaderMaterial; wantsEnv: boolean }> = [];
+const activeEnvMaterials: Array<{ mat: THREE.ShaderMaterial; wantsEnv: boolean; hasLocalEnv: boolean }> = [];
 
 interface TextureDependencyParser {
 	getDependency(type: string, index: number): Promise<unknown>;
@@ -169,10 +170,15 @@ void main() {
 	float outAlpha;
 	if (uRefrOn > 0.5) {
 		vec2 screenUv = gl_FragCoord.xy / max(uRefrScreen, vec2(1.0));
-		float disp = isFlowing
-			? clamp(uAmount, 0.02, 0.25) * 0.45
-			: clamp(uAmount, 0.02, 1.0) * 0.095;
-		vec2 refrUv = clamp(screenUv + slope * disp, vec2(0.002), vec2(0.998));
+		vec2 refrOffset;
+		if (isFlowing) {
+			refrOffset = slope * (clamp(uAmount, 0.02, 0.25) * 0.45);
+		} else {
+			// Source Refract：按视图空间 3D 扰动法线做立体棱镜折射（而非仅用 2D 法线贴图斜率）
+			vec2 viewN = (viewMatrix * vec4(Nw, 0.0)).xy;
+			refrOffset = viewN * (clamp(uAmount, 0.02, 1.0) * 0.14);
+		}
+		vec2 refrUv = clamp(screenUv + refrOffset, vec2(0.002), vec2(0.998));
 		vec3 refrRaw = texture2D(uRefrTex, refrUv).rgb;
 		if (uBlur > 0.5) {
 			float blurRadius = isFlowing ? 2.0 : 1.0;
@@ -199,28 +205,23 @@ void main() {
 			}
 			outAlpha = clamp(0.78 + crest * 0.14 + fres * 0.10, 0.68, 0.96);
 		} else {
-			// 静态冰晶/折射玻璃：直接保留 VMT $refracttint (uTint) 与 $envmaptint (uEnvTint)，
-			// 用清透核心 + 菲涅尔真实环境反射 + 双层锐利晶面高光替代旧版偏灰雾面遮罩。
-			float iceFres = 0.02 + 0.98 * pow(1.0 - ndv, 4.2);
-			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.6);
-			float bgLum = clamp(dot(refrLin, vec3(0.299, 0.587, 0.114)), 0.04, 0.80);
-			float caveLight = 0.38 + bgLum * 0.62;
+			// Source Refract 冰晶/折射玻璃：3D 棱镜折射 + 满强度局部 env_cubemap 高对比反射。
+			float iceFres = 0.16 + 0.84 * pow(1.0 - ndv, 2.2);
+			float edgeRim = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 3.0);
 			vec3 L1 = normalize(vec3(0.25, 0.88, 0.40));
 			vec3 L2 = normalize(vec3(-0.45, 0.65, -0.60));
-			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 120.0) * 0.85
-				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 96.0) * 0.40;
-			float specBroad = pow(max(dot(Nw, normalize(V + L1)), 0.0), 28.0) * 0.16;
-			float facetSparkle = pow(clamp(crest, 0.0, 1.0), 2.4) * (0.14 + 0.35 * iceFres);
-			vec3 crystalTint = mix(vec3(0.86, 0.95, 1.0), uTint, 0.35);
-			// 核心几乎不压暗，仅在厚边缘/掠射角微弱吸收，透出清晰折射背景
-			outColor = refrLin * mix(vec3(1.0), vec3(0.90, 0.96, 1.0), iceFres * 0.35);
+			float specSharp = pow(max(dot(Nw, normalize(V + L1)), 0.0), 120.0) * 0.75
+				+ pow(max(dot(Nw, normalize(V + L2)), 0.0), 96.0) * 0.35;
+			outColor = refrLin;
 			if (uHasEnv > 0.5) {
 				vec3 rVec = reflect(-V, Nw);
-				vec3 envCol = textureCube(uEnvMap, rVec).rgb * uEnvTint;
-				outColor += envCol * (0.08 + iceFres * 0.82) * caveLight;
+				vec3 envLin = pow(max(textureCube(uEnvMap, rVec).rgb, vec3(0.0)), vec3(2.2));
+				// 保留局部 cubemap 的高反差明暗（亮雪洞口 + 暗洞岩壁）
+				vec3 envPunch = mix(envLin, envLin * envLin * 1.45, 0.35) * uEnvTint;
+				outColor = mix(outColor, envPunch, clamp(iceFres * 0.72, 0.12, 0.86));
+				outColor += envPunch * (0.18 + iceFres * 0.42);
 			}
-			outColor += crystalTint * (edgeRim * 0.28 + facetSparkle * 0.32) * caveLight;
-			outColor += mix(vec3(0.92, 0.97, 1.0), crystalTint, 0.25) * (specSharp + specBroad) * caveLight;
+			outColor += mix(vec3(0.88, 0.96, 1.0), uTint, 0.35) * (edgeRim * 0.22 + specSharp);
 			outAlpha = 1.0;
 		}
 	} else {
@@ -259,10 +260,11 @@ function makeRefractMaterial(
 	src: THREE.Material,
 	ex: RefractExtras,
 	hasVertNormal: boolean,
+	localEnvMap: THREE.CubeTexture | null,
 ): THREE.ShaderMaterial {
 	const shared = getSharedRefractionUniforms();
 	const normalTex = typeof ex.normalTex === 'number' ? (normalTexByIndex.get(ex.normalTex) ?? null) : null;
-	const envMap = getReflectionEnvMap();
+	const envMap = localEnvMap ?? getReflectionEnvMap();
 	const scrollX = ex.scroll?.[0] ?? 0;
 	const scrollY = ex.scroll?.[1] ?? 0;
 	const isStaticModel = Math.hypot(scrollX, scrollY) <= 1e-4 && hasVertNormal;
@@ -309,7 +311,7 @@ function makeRefractMaterial(
 	// 在换图时递归释放（连同它的贴图槽位），否则每次换图都会在显存里留下旧材质与贴图。
 	(mat.userData as Record<string, unknown>).__vbspReplacedMaterial = src;
 	(mat as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject = true;
-	activeEnvMaterials.push({ mat, wantsEnv });
+	activeEnvMaterials.push({ mat, wantsEnv, hasLocalEnv: localEnvMap !== null });
 	return mat;
 }
 
@@ -323,7 +325,7 @@ export function advanceRefractAnimation(): void {
 	if (env) {
 		for (let i = 0; i < activeEnvMaterials.length; i++) {
 			const entry = activeEnvMaterials[i];
-			if (entry.wantsEnv && entry.mat.uniforms.uEnvMap.value !== env) {
+			if (entry.wantsEnv && !entry.hasLocalEnv && entry.mat.uniforms.uEnvMap.value !== env) {
 				entry.mat.uniforms.uEnvMap.value = env;
 				entry.mat.uniforms.uHasEnv.value = 1;
 			}
@@ -352,6 +354,7 @@ export function applyRefractShaders(root: THREE.Object3D): number {
 		const mats = refractMaterialsOf(mesh);
 		const hasNorm = hasNormAttr(mesh);
 		let hasRefract = false;
+		let meshCenter: THREE.Vector3 | null = null;
 		for (let i = 0; i < mats.length; i++) {
 			const m = mats[i];
 			if (!m) continue;
@@ -361,10 +364,12 @@ export function applyRefractShaders(root: THREE.Object3D): number {
 			}
 			const ex = readRefractExtras(m);
 			if (!ex) continue;
-			const key = `${m.uuid}|n${hasNorm ? 1 : 0}`;
+			if (!meshCenter) meshCenter = computeMeshWorldCenter(mesh);
+			const localCm = findNearestLocalCubemap(meshCenter);
+			const key = `${m.uuid}|n${hasNorm ? 1 : 0}|cm${localCm?.id ?? -1}`;
 			let repl = replacements.get(key);
 			if (!repl) {
-				repl = makeRefractMaterial(m, ex, hasNorm);
+				repl = makeRefractMaterial(m, ex, hasNorm, localCm?.texture ?? null);
 				replacements.set(key, repl);
 			}
 			if (Array.isArray(mesh.material)) mesh.material[i] = repl;

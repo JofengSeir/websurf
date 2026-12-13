@@ -12,6 +12,7 @@ import { applyWorldTransitionShaders, collectWorldTransitionTextures } from '../
 import { applyBumpShaders, collectBumpTextures } from '../shader/bumpmap.js';
 import { applyDetailShaders, collectDetailTextures } from '../shader/detail.js';
 import { applyRefractShaders, collectRefractTextures } from '../shader/refract.js';
+import { collectLocalCubemaps } from '../environment/local-cubemaps.js';
 import { applyWaterShaders } from '../shader/water.js';
 import { registerRefractMesh, unregisterRefractMesh } from '../shader/water/refract-underwater.js';
 import { mergeWaterSurfaces } from './water-merge.js';
@@ -287,6 +288,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   // 但第一贴图实例被沿用，所以要在建材质之前把贴图实例取到手。
   await collectBumpTextures(gltf, mapRoot, maxAniso);
   await collectDetailTextures(gltf, mapRoot, maxAniso);
+  await collectLocalCubemaps(gltf, mapRoot);
   await collectRefractTextures(gltf, mapRoot, maxAniso);
   __mark('bumpTextures');
   opts.onRootReady?.(mapRoot, gltf);

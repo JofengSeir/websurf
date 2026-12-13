@@ -1,6 +1,7 @@
 /** `$bumpmap`（法线贴图）渲染端注入 —— 冰面/岩石/金属的凹凸高光与 Fresnel 质感。 */
 import * as THREE from 'three';
 import { registerInjection } from './injection-registry.js';
+import { computeMeshWorldCenter, findNearestLocalCubemap, hasLocalCubemaps } from '../environment/local-cubemaps.js';
 
 const BUMP_TEXTURE_KEY = 'vbsp_bumpmap';
 const bumpByTexIndex = new Map<number, THREE.Texture>();
@@ -101,7 +102,14 @@ export function applyBumpToMaterial(
 		material.transparent === true &&
 		material.blending !== THREE.AdditiveBlending &&
 		Boolean((material as THREE.MeshBasicMaterial).envMap || ud.vbsp_envmap);
-	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}`;
+	const rawEp = ud.vbsp_envmap_params;
+	const envContrast = Array.isArray(rawEp) && typeof rawEp[0] === 'number' ? rawEp[0] : 0.0;
+	const envSat = Array.isArray(rawEp) && typeof rawEp[1] === 'number' ? rawEp[1] : 1.0;
+	const rawTint = ud.vbsp_envmap;
+	const envTintVec = Array.isArray(rawTint) && rawTint.length >= 3
+		? new THREE.Vector3(Number(rawTint[0]) || 0, Number(rawTint[1]) || 0, Number(rawTint[2]) || 0)
+		: new THREE.Vector3(0.6, 0.6, 0.6);
+	const tag = `${strength.toFixed(3)}|m${maskMode}|t${isTranslucentEnv ? 1 : 0}|c${envContrast.toFixed(2)}`;
 	registerInjection(material, 'bumpmap', tag);
 
 	const previous = material.onBeforeCompile;
@@ -129,6 +137,9 @@ export function applyBumpToMaterial(
 		shader.uniforms.vbspBumpDetail = { value: detailOverride() ?? DEFAULT_DETAIL };
 		shader.uniforms.vbspBumpMaskMode = { value: maskMode };
 		shader.uniforms.vbspBumpTranslucent = { value: isTranslucentEnv ? 1 : 0 };
+		shader.uniforms.vbspEnvContrast = { value: envContrast };
+		shader.uniforms.vbspEnvSat = { value: envSat };
+		shader.uniforms.vbspEnvTintVec = { value: envTintVec };
 
 		// 顶点传递世界坐标供片元 dFdx/dFdy 求切线空间与 Fresnel 视线方向
 		if (!shader.vertexShader.includes('vbspBumpWPos')) {
@@ -147,6 +158,9 @@ export function applyBumpToMaterial(
 			'uniform float vbspBumpDetail;',
 			'uniform float vbspBumpMaskMode;',
 			'uniform float vbspBumpTranslucent;',
+			'uniform float vbspEnvContrast;',
+			'uniform float vbspEnvSat;',
+			'uniform vec3 vbspEnvTintVec;',
 			'vec3 vbspPerturbNormal(vec3 wPos, vec2 uvCoord, vec3 tangentN) {',
 			'	vec3 dPdx = dFdx(wPos);',
 			'	vec3 dPdy = dFdy(wPos);',
@@ -177,10 +191,11 @@ export function applyBumpToMaterial(
 			'\tfloat vbspBumpNdotV = clamp(abs(dot(vbspWorldN, vbspBumpV)), 0.0, 1.0);',
 			'\tfloat vbspBumpFres = 0.04 + 0.96 * pow(1.0 - vbspBumpNdotV, 4.0);',
 			'\tif (vbspBumpTranslucent > 0.5) {',
+			'\t\t// 保留 VTF 冰蓝磨砂玻璃通透度（正面清透、掠射角自然增厚，不再过度压薄发暗）',
 			'\t\tfloat vbspBaseA = diffuseColor.a;',
-			'\t\tfloat vbspClearA = min(vbspBaseA * 0.55, 0.14 + vbspBaseA * 0.12);',
-			'\t\tfloat vbspGrazeA = min(vbspBaseA * 0.85, 0.36 + vbspBaseA * 0.14);',
-			'\t\tdiffuseColor.a = clamp(mix(vbspClearA, vbspGrazeA, smoothstep(0.04, 0.55, vbspBumpFres)), 0.0, 0.54);',
+			'\t\tfloat vbspClearA = vbspBaseA * 0.72;',
+			'\t\tfloat vbspGrazeA = min(vbspBaseA * 1.02, 0.82);',
+			'\t\tdiffuseColor.a = clamp(mix(vbspClearA, vbspGrazeA, smoothstep(0.05, 0.60, vbspBumpFres)), 0.0, 0.82);',
 			'\t}',
 		].join('\n');
 
@@ -205,22 +220,25 @@ export function applyBumpToMaterial(
 			'\tvec3 vbspReflect = normalize(mix(vReflect, vbspReflect3D, clamp(vbspBumpStrength * 1.4, 0.0, 1.0)));',
 		].join('\n');
 
+		const envToneAdjust = [
+			'\tvec3 vbspEnvCol = envColor.rgb;',
+			'\tif (vbspEnvContrast > 0.001) { vbspEnvCol = mix(vbspEnvCol, vbspEnvCol * vbspEnvCol, vbspEnvContrast); }',
+			'\tif (abs(vbspEnvSat - 1.0) > 0.001) { float vbspEnvLuma = dot(vbspEnvCol, vec3(0.299, 0.587, 0.114)); vbspEnvCol = mix(vec3(vbspEnvLuma), vbspEnvCol, vbspEnvSat); }',
+			'\tenvColor.rgb = vbspEnvCol * vbspEnvScale;',
+			// 半透明玻璃/冰面（如 ice_transparent）：Source 的 $envmap 反射不受暗部顶点光照二次压黑，按真实 $envmaptint 叠加
+			...(isTranslucentEnv ? ['\toutgoingLight += vbspEnvCol * vbspEnvTintVec * (0.32 + 0.78 * vbspBumpFres) * vbspEnvMask;'] : []),
+			'\t#ifdef ENVMAP_BLENDING_MULTIPLY',
+		].join('\n');
 		if (frag.includes('#include <envmap_fragment>') && envChunk.includes('vReflect')) {
 			const inlined = envChunk
 				.replace(/vReflect/g, 'vbspReflect')
-				.replace(
-					'#ifdef ENVMAP_BLENDING_MULTIPLY',
-					'\tenvColor.rgb *= vbspEnvScale;\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
-				);
+				.replace('#ifdef ENVMAP_BLENDING_MULTIPLY', envToneAdjust);
 			const block = ['#ifdef USE_ENVMAP', envPrep, '#endif', inlined].join('\n');
 			frag = frag.replace('#include <envmap_fragment>', block);
 		} else if (frag.includes('vec3 reflectVec = vReflect;')) {
 			frag = frag
 				.replace('vec3 reflectVec = vReflect;', envPrep + '\n\tvec3 reflectVec = vbspReflect;')
-				.replace(
-					'#ifdef ENVMAP_BLENDING_MULTIPLY',
-					'\tenvColor.rgb *= vbspEnvScale;\n\t#ifdef ENVMAP_BLENDING_MULTIPLY',
-				);
+				.replace('#ifdef ENVMAP_BLENDING_MULTIPLY', envToneAdjust);
 		}
 
 		if (isTranslucentEnv && frag.includes('#include <opaque_fragment>')) {
@@ -276,9 +294,9 @@ function applyTranslucentGlassToMaterial(material: THREE.Material): void {
 			'\tfloat vbspGlassNdotV = clamp(abs(dot(vbspGlassN, vbspGlassV)), 0.0, 1.0);',
 			'\tfloat vbspGlassFres = 0.04 + 0.96 * pow(1.0 - vbspGlassNdotV, 4.0);',
 			'\tfloat vbspGlassBaseA = diffuseColor.a;',
-			'\tfloat vbspGlassClearA = min(vbspGlassBaseA * 0.55, 0.14 + vbspGlassBaseA * 0.12);',
-			'\tfloat vbspGlassGrazeA = min(vbspGlassBaseA * 0.85, 0.36 + vbspGlassBaseA * 0.14);',
-			'\tdiffuseColor.a = clamp(mix(vbspGlassClearA, vbspGlassGrazeA, smoothstep(0.04, 0.55, vbspGlassFres)), 0.0, 0.54);',
+			'\tfloat vbspGlassClearA = vbspGlassBaseA * 0.72;',
+			'\tfloat vbspGlassGrazeA = min(vbspGlassBaseA * 1.02, 0.82);',
+			'\tdiffuseColor.a = clamp(mix(vbspGlassClearA, vbspGlassGrazeA, smoothstep(0.05, 0.60, vbspGlassFres)), 0.0, 0.82);',
 		].join('\n');
 
 		if (frag.includes(mapAnchor)) {
@@ -342,6 +360,44 @@ export function resetBumpTextures(): void {
 
 export function applyBumpShaders(root: THREE.Object3D): number {
 	if ((globalThis as { __vbspBumpOff?: unknown }).__vbspBumpOff === true) return 0;
+	// 若地图内嵌局部 env_cubemap，先按网格世界中心就近绑定局部 cubemap（同材质跨房间时按 cubemap ID 克隆分桶）
+	if (hasLocalCubemaps()) {
+		const clonedByKey = new Map<string, THREE.Material>();
+		const center = new THREE.Vector3();
+		root.traverse((obj) => {
+			const mesh = obj as THREE.Mesh;
+			if (!mesh.isMesh) return;
+			const mats = materialsOf(mesh);
+			let computed = false;
+			let localCm: { id: number; texture: THREE.CubeTexture } | null = null;
+			for (let i = 0; i < mats.length; i++) {
+				const m = mats[i];
+				if (!m) continue;
+				if ((m as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject === true) continue;
+				if ((m as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject === true) continue;
+				const ud = (m.userData ?? {}) as Record<string, unknown>;
+				if (!(m as THREE.MeshBasicMaterial).envMap && !ud.vbsp_envmap) continue;
+				if (!computed) {
+					computeMeshWorldCenter(mesh, center);
+					localCm = findNearestLocalCubemap(center);
+					computed = true;
+				}
+				if (!localCm) continue;
+				const key = `${m.uuid}|cm${localCm.id}`;
+				let bound = clonedByKey.get(key);
+				if (!bound) {
+					bound = m.clone();
+					bound.onBeforeCompile = m.onBeforeCompile;
+					bound.customProgramCacheKey = m.customProgramCacheKey;
+					(bound as THREE.MeshBasicMaterial).envMap = localCm.texture;
+					bound.needsUpdate = true;
+					clonedByKey.set(key, bound);
+				}
+				if (Array.isArray(mesh.material)) mesh.material[i] = bound;
+				else mesh.material = bound;
+			}
+		});
+	}
 	const seen = new Set<THREE.Material>();
 	root.traverse((obj) => {
 		const mesh = obj as THREE.Mesh;
