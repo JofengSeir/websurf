@@ -1362,7 +1362,7 @@ fn apply_water_thickness(root: &mut Root, models: &[BspModelExport<'_>]) {
 #[derive(Copy, Clone, Debug, Default, Zeroable, Pod)]
 #[repr(C)]
 pub struct BspVertexData {
-    position: [f32; 3],
-    uv: [f32; 2],
+    pub(super) position: [f32; 3],
+    pub(super) uv: [f32; 2],
 }
 
