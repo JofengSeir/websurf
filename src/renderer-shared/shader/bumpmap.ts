@@ -268,18 +268,22 @@ export function applyBumpToMaterial(
 			frag = frag.replace('#include <opaque_fragment>', glassSpec + '\n\t#include <opaque_fragment>');
 		} else if (!isTranslucentEnv && frag.includes('#include <opaque_fragment>')) {
 			// 不透明材质的法线微浮雕调制：仅对法线偏离几何面的凹凸边缘做零均值明暗强化，保持全局曝光稳定
+			// 若 world-transition 已注入 vbspSsBumpTex，则不再重复叠 ssbump（避免与 WVT 同名变量冲突或双倍加深）
+			const hasWvtSsBump = frag.includes('vbspSsBumpTex');
 			const reliefLines = isSsBump
-				? [
-						'\tfloat vbspSsLum = dot(vbspBumpSample.rgb, vec3(0.3333));',
-						'\tfloat vbspRelief = clamp(mix(1.0, vbspSsLum * 1.45, vbspBumpDetail * 0.48), 0.72, 1.24);',
-						'\toutgoingLight *= vbspRelief;',
-					]
+				? hasWvtSsBump
+					? []
+					: [
+							'\tfloat vbspBumpSsLum = dot(vbspBumpSample.rgb, vec3(0.3333));',
+							'\tfloat vbspBumpRelief = clamp(mix(1.0, vbspBumpSsLum * 1.45, vbspBumpDetail * 0.48), 0.72, 1.24);',
+							'\toutgoingLight *= vbspBumpRelief;',
+						]
 				: [
 						'\tvec3 vbspKeyDir = normalize(vec3(0.30, 0.86, 0.41));',
 						'\tvec3 vbspFillDir = normalize(vec3(-0.45, 0.55, -0.70));',
 						'\tfloat vbspDelta = (dot(vbspWorldN, vbspKeyDir) - dot(vbspGeoN, vbspKeyDir)) * 0.72 + (dot(vbspWorldN, vbspFillDir) - dot(vbspGeoN, vbspFillDir)) * 0.28;',
-						'\tfloat vbspRelief = clamp(1.0 + vbspDelta * vbspBumpDetail * 0.95, 0.70, 1.32);',
-						'\toutgoingLight *= vbspRelief;',
+						'\tfloat vbspBumpRelief = clamp(1.0 + vbspDelta * vbspBumpDetail * 0.95, 0.70, 1.32);',
+						'\toutgoingLight *= vbspBumpRelief;',
 					];
 			if (hasPhong) {
 				reliefLines.push(
