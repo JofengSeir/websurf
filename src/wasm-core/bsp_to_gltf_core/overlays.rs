@@ -7,13 +7,15 @@
 //! 3. 沿三角形法线偏移 `0.5 + render_order * 0.25` HU 防止 Z-fighting，同时继承目标面的
 //!    lightmap UV（`TEXCOORD_1`）与 `_VBSP_FACE`（自动随宿主面参与 PVS 剔除）。
 
-use std::collections::BTreeMap;
 use std::mem::size_of;
 
-use bytemuck::cast;
+use bytemuck::cast_slice;
 use gltf::json as gltf_json;
-use gltf_json::validation::USize64;
-use gltf_json::{Index, Node, Root};
+use gltf_json::accessor::{ComponentType, GenericComponentType, Type};
+use gltf_json::buffer::{Stride, Target, View};
+use gltf_json::mesh::{Mode, Primitive, Semantic};
+use gltf_json::validation::{Checked::Valid, USize64};
+use gltf_json::{Accessor, Index, Material, Node, Root};
 
 use crate::bsp_to_gltf_core::convert::{map_coords, BspVertexData, LightmapExport};
 use crate::bsp_to_gltf_core::gltf_builder::{push_or_get_material_bsp, GltfIndexCache};
@@ -25,6 +27,138 @@ struct ClipVert {
     pos: [f32; 3],
     uv2d: [f32; 2],
     lm: [f32; 2],
+}
+
+/// 两种贴花各自选择投射面，共用三角化和 GLB 顶点布局。
+#[derive(Default)]
+struct DecalGeometry {
+    vertices: Vec<BspVertexData>,
+    lightmap_uvs: Vec<[f32; 2]>,
+    face_ids: Vec<f32>,
+    primary_face: Option<i32>,
+    has_lightmap: bool,
+}
+
+impl DecalGeometry {
+    fn append_polygon(
+        &mut self,
+        poly: &[ClipVert],
+        offset: [f32; 3],
+        corners: [[f32; 2]; 4],
+        corner_uvs: [[f32; 2]; 4],
+        face_id: f32,
+    ) {
+        for edge in poly[1..].windows(2) {
+            for cv in [poly[0], edge[0], edge[1]] {
+                self.vertices.push(BspVertexData {
+                    position: map_coords(add3(cv.pos, offset)),
+                    uv: map_2d_to_tex_uv(cv.uv2d, corners, corner_uvs),
+                });
+                self.lightmap_uvs.push(cv.lm);
+                self.face_ids.push(face_id);
+            }
+        }
+    }
+
+    fn into_primitive(
+        mut self,
+        buffer: &mut Vec<u8>,
+        gltf: &mut Root,
+        cache: &GltfIndexCache,
+        material: Option<Index<Material>>,
+    ) -> Primitive {
+        let transform = material.and_then(|i| cache.material_transform(i));
+        let mut min = [f32::MAX; 3];
+        let mut max = [f32::MIN; 3];
+        for v in &mut self.vertices {
+            if let Some(tf) = transform {
+                v.uv = tf.apply(v.uv);
+            }
+            for a in 0..3 {
+                if v.position[a] < min[a] { min[a] = v.position[a]; }
+                if v.position[a] > max[a] { max[a] = v.position[a]; }
+            }
+        }
+
+        // POSITION 与 TEXCOORD_0 交错存储，其余属性各占一个连续区段。
+        let count = self.vertices.len();
+        let mut view = |bytes: &[u8], byte_stride| {
+            let index = Index::new(gltf.buffer_views.len() as u32);
+            gltf.buffer_views.push(View {
+                buffer: Index::new(0),
+                byte_length: USize64(bytes.len() as u64),
+                byte_offset: Some(USize64(buffer.len() as u64)),
+                byte_stride,
+                extensions: None,
+                extras: None,
+                name: None,
+                target: Some(Valid(Target::ArrayBuffer)),
+            });
+            buffer.extend_from_slice(bytes);
+            index
+        };
+        let mut accessor = |view, offset, kind, min, max| {
+            let index = Index::new(gltf.accessors.len() as u32);
+            gltf.accessors.push(Accessor {
+                buffer_view: Some(view),
+                byte_offset: Some(USize64(offset)),
+                count: USize64(count as u64),
+                component_type: Valid(GenericComponentType(ComponentType::F32)),
+                extensions: None,
+                extras: None,
+                type_: Valid(kind),
+                min,
+                max,
+                name: None,
+                normalized: false,
+                sparse: None,
+            });
+            index
+        };
+        let vertices = view(cast_slice(&self.vertices), Some(Stride(size_of::<BspVertexData>())));
+        let positions = accessor(vertices, 0, Type::Vec3, Some(min.to_vec().into()), Some(max.to_vec().into()));
+        let uvs = accessor(vertices, size_of::<[f32; 3]>() as u64, Type::Vec2, None, None);
+        let lightmap = accessor(view(cast_slice(&self.lightmap_uvs), None), 0, Type::Vec2, None, None);
+        let blend = accessor(view(&vec![0; count * size_of::<f32>()], None), 0, Type::Scalar, None, None);
+        let faces = accessor(view(cast_slice(&self.face_ids), None), 0, Type::Scalar, None, None);
+        Primitive {
+            attributes: [
+                (Valid(Semantic::Positions), positions),
+                (Valid(Semantic::TexCoords(0)), uvs),
+                (Valid(Semantic::TexCoords(1)), lightmap),
+                (Valid(Semantic::Extras("VBSP_BLEND".into())), blend),
+                (Valid(Semantic::Extras("VBSP_FACE".into())), faces),
+            ].into(),
+            extensions: None,
+            extras: serde_json::value::RawValue::from_string(format!(
+                r#"{{"faceIndex":{},"hasLightmap":{}}}"#,
+                self.primary_face.unwrap_or(0), self.has_lightmap
+            )).ok(),
+            indices: None,
+            material,
+            mode: Valid(Mode::Triangles),
+            targets: None,
+        }
+    }
+}
+
+fn decal_node(gltf: &mut Root, name: &str, primitives: Vec<Primitive>) -> Option<Node> {
+    if primitives.is_empty() {
+        return None;
+    }
+    let mesh = Index::new(gltf.meshes.len() as u32);
+    gltf.meshes.push(gltf_json::Mesh {
+        extensions: None,
+        extras: None,
+        name: Some(name.to_owned()),
+        primitives,
+        weights: None,
+    });
+    Some(Node {
+        mesh: Some(mesh),
+        name: Some(name.to_owned()),
+        ..Default::default()
+    })
 }
 
 #[inline]
@@ -160,7 +294,7 @@ fn build_overlay_geometry(
     bsp: &Bsp,
     ov: &Overlay,
     lightmap: Option<&LightmapExport>,
-) -> Option<(Vec<BspVertexData>, Vec<[f32; 2]>, Vec<f32>, i32, bool)> {
+) -> Option<DecalGeometry> {
     let bn = normalize3(ov.basis_normal)?;
     let raw_bu = [ov.uv_points[0][2], ov.uv_points[1][2], ov.uv_points[2][2]];
     let bu = normalize3(raw_bu).or_else(|| {
@@ -196,11 +330,7 @@ fn build_overlay_geometry(
     let clip_sign = if area2 >= 0.0 { 1.0 } else { -1.0 };
     let bias = 0.5 + (ov.render_order() as f32) * 0.25;
 
-    let mut out_verts: Vec<BspVertexData> = Vec::new();
-    let mut out_lms: Vec<[f32; 2]> = Vec::new();
-    let mut out_faces: Vec<f32> = Vec::new();
-    let mut primary_face: i32 = -1;
-    let mut any_lightmap = false;
+    let mut geometry = DecalGeometry::default();
 
     let face_count = ov.face_count();
     for &fi in &ov.ofaces[..face_count] {
@@ -216,15 +346,13 @@ fn build_overlay_geometry(
         let Some(tex) = face.texture() else {
             continue;
         };
-        if primary_face < 0 {
-            primary_face = fi;
-        }
+        geometry.primary_face.get_or_insert(fi);
 
         let lm_region = lightmap.and_then(|exp| exp.atlas.regions.get(fi as usize).copied().flatten());
         let positions: Vec<[f32; 3]> = face.vertex_positions().map(Into::into).collect();
         let lms: Vec<[f32; 2]> = match (lightmap, lm_region) {
             (Some(exp), Some(region)) => {
-                any_lightmap = true;
+                geometry.has_lightmap = true;
                 let texinfo: &crate::vbsp::TextureInfo = &tex;
                 let vbsp_face: &crate::vbsp::Face = &face;
                 let mut grid = face.vertex_grid_uv();
@@ -271,35 +399,14 @@ fn build_overlay_geometry(
             if poly.len() < 3 {
                 continue;
             }
-            let push_cv = |cv: ClipVert,
-                           out_verts: &mut Vec<BspVertexData>,
-                           out_lms: &mut Vec<[f32; 2]>,
-                           out_faces: &mut Vec<f32>| {
-                let displaced = add3(cv.pos, scale3(tn, bias));
-                let uv = map_2d_to_tex_uv(cv.uv2d, corners, corner_uvs);
-                out_verts.push(BspVertexData {
-                    position: map_coords(displaced),
-                    uv,
-                });
-                out_lms.push(cv.lm);
-                out_faces.push(fi as f32);
-            };
-            for k in 1..(poly.len() - 1) {
-                push_cv(poly[0], &mut out_verts, &mut out_lms, &mut out_faces);
-                push_cv(poly[k], &mut out_verts, &mut out_lms, &mut out_faces);
-                push_cv(poly[k + 1], &mut out_verts, &mut out_lms, &mut out_faces);
-            }
+            geometry.append_polygon(&poly, scale3(tn, bias), corners, corner_uvs, fi as f32);
         }
     }
 
     // 与 Source 引擎 `COverlayMgr::CreateOverlayFragments` 一致：
     // 若目标面列表为空、目标面均不可见（如 nodraw/已删刷子）或裁剪后未落出任何三角形，
     // 则该 overlay 不应渲染，避免在空中凭空生成无光照的悬浮薄片墙。
-    if out_verts.len() < 3 {
-        return None;
-    }
-
-    Some((out_verts, out_lms, out_faces, primary_face.max(0), any_lightmap))
+    (!geometry.vertices.is_empty()).then_some(geometry)
 }
 
 /// 将 BSP 中的全部 `info_overlay` 贴花构建为单个 GLB 节点（按 overlay 逐图元，属性集与世界面完全一致）。
@@ -328,15 +435,11 @@ pub(super) fn push_bsp_overlays_bsp(
         if mat_name.is_empty() {
             continue;
         }
-        let Some((mut verts, lms, face_ids, primary_face, has_lightmap)) =
+        let Some(geometry) =
             build_overlay_geometry(bsp, ov, lightmap)
         else {
             continue;
         };
-        let vertex_count = verts.len() as u64;
-        if vertex_count < 3 {
-            continue;
-        }
 
         let material_index = if options.textures {
             Some(push_or_get_material_bsp(
@@ -352,247 +455,9 @@ pub(super) fn push_bsp_overlays_bsp(
         } else {
             None
         };
-        if let Some(tf) = material_index.and_then(|idx| index_cache.material_transform(idx)) {
-            for v in &mut verts {
-                v.uv = tf.apply(v.uv);
-            }
-        }
-
-        let mut min = [f32::MAX; 3];
-        let mut max = [f32::MIN; 3];
-        for v in &verts {
-            for a in 0..3 {
-                if v.position[a] < min[a] {
-                    min[a] = v.position[a];
-                }
-                if v.position[a] > max[a] {
-                    max[a] = v.position[a];
-                }
-            }
-        }
-
-        let buffer_start = buffer.len() as u64;
-        for v in &verts {
-            buffer.extend_from_slice(&cast::<BspVertexData, [u8; size_of::<BspVertexData>()]>(*v));
-        }
-        let vertex_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - buffer_start),
-            byte_offset: Some(USize64(buffer_start)),
-            byte_stride: Some(gltf_json::buffer::Stride(size_of::<BspVertexData>())),
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-
-        let accessor_start = gltf.accessors.len() as u32;
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(vertex_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Vec3),
-            min: Some(gltf_json::Value::from(min.to_vec())),
-            max: Some(gltf_json::Value::from(max.to_vec())),
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(vertex_view),
-            byte_offset: Some(USize64(size_of::<[f32; 3]>() as u64)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Vec2),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        // TEXCOORD_1 (lightmap UV)
-        let lm_start = buffer.len() as u64;
-        buffer.extend_from_slice(bytemuck::cast_slice::<[f32; 2], u8>(&lms));
-        let lm_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - lm_start),
-            byte_offset: Some(USize64(lm_start)),
-            byte_stride: None,
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(lm_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Vec2),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        // _VBSP_BLEND (恒 0)
-        let blends = vec![0.0f32; vertex_count as usize];
-        let blend_start = buffer.len() as u64;
-        buffer.extend_from_slice(bytemuck::cast_slice::<f32, u8>(&blends));
-        let blend_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - blend_start),
-            byte_offset: Some(USize64(blend_start)),
-            byte_stride: None,
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-        let blend_accessor = Index::new(gltf.accessors.len() as u32);
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(blend_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Scalar),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        // _VBSP_FACE
-        let face_start = buffer.len() as u64;
-        buffer.extend_from_slice(bytemuck::cast_slice::<f32, u8>(&face_ids));
-        let face_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - face_start),
-            byte_offset: Some(USize64(face_start)),
-            byte_stride: None,
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-        let face_accessor = Index::new(gltf.accessors.len() as u32);
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(face_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Scalar),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        let mut attributes = BTreeMap::new();
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Positions),
-            Index::new(accessor_start),
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::TexCoords(0)),
-            Index::new(accessor_start + 1),
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::TexCoords(1)),
-            Index::new(accessor_start + 2),
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Extras(
-                "VBSP_BLEND".into(),
-            )),
-            blend_accessor,
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Extras(
-                "VBSP_FACE".into(),
-            )),
-            face_accessor,
-        );
-
-        primitives.push(gltf_json::mesh::Primitive {
-            attributes,
-            extensions: Default::default(),
-            extras: serde_json::value::RawValue::from_string(format!(
-                r#"{{"faceIndex":{},"hasLightmap":{}}}"#,
-                primary_face, has_lightmap
-            ))
-            .ok(),
-            indices: None,
-            material: material_index,
-            mode: gltf_json::validation::Checked::Valid(gltf_json::mesh::Mode::Triangles),
-            targets: None,
-        });
+        primitives.push(geometry.into_primitive(buffer, gltf, index_cache, material_index));
     }
-
-    if primitives.is_empty() {
-        return None;
-    }
-
-    let mesh_index = gltf.meshes.len() as u32;
-    gltf.meshes.push(gltf_json::Mesh {
-        extensions: Default::default(),
-        extras: Default::default(),
-        name: Some("Overlays".to_string()),
-        primitives,
-        weights: None,
-    });
-
-    Some(Node {
-        camera: None,
-        children: None,
-        extensions: Default::default(),
-        extras: Default::default(),
-        matrix: None,
-        mesh: Some(Index::new(mesh_index)),
-        name: Some("Overlays".to_string()),
-        rotation: None,
-        scale: None,
-        translation: None,
-        skin: None,
-        weights: None,
-    })
+    decal_node(gltf, "Overlays", primitives)
 }
 
 struct WorldFaceBounds {
@@ -620,7 +485,7 @@ fn build_infodecal_geometry(
     height_hu: f32,
     world_faces: &[WorldFaceBounds],
     lightmap: Option<&LightmapExport>,
-) -> Option<(Vec<BspVertexData>, Vec<[f32; 2]>, Vec<f32>, i32, bool)> {
+) -> Option<DecalGeometry> {
     let hw = (width_hu * 0.5).max(1.0);
     let hh = (height_hu * 0.5).max(1.0);
     let search_r = hw.max(hh) + 24.0;
@@ -698,11 +563,7 @@ fn build_infodecal_geometry(
     let clip_sign = if area2 >= 0.0 { 1.0 } else { -1.0 };
     let bias = 0.55f32;
 
-    let mut out_verts: Vec<BspVertexData> = Vec::new();
-    let mut out_lms: Vec<[f32; 2]> = Vec::new();
-    let mut out_faces: Vec<f32> = Vec::new();
-    let mut primary_face: i32 = -1;
-    let mut any_lightmap = false;
+    let mut geometry = DecalGeometry::default();
 
     for fi in candidate_faces {
         let Some(face) = bsp.face(fi) else { continue };
@@ -761,37 +622,13 @@ fn build_infodecal_geometry(
             if poly.len() < 3 {
                 continue;
             }
-            if primary_face < 0 {
-                primary_face = fi as i32;
-            }
-            if face_has_lm {
-                any_lightmap = true;
-            }
-            let push_cv = |cv: ClipVert,
-                           out_verts: &mut Vec<BspVertexData>,
-                           out_lms: &mut Vec<[f32; 2]>,
-                           out_faces: &mut Vec<f32>| {
-                let displaced = add3(cv.pos, scale3(tn, bias));
-                let uv = map_2d_to_tex_uv(cv.uv2d, corners, corner_uvs);
-                out_verts.push(BspVertexData {
-                    position: map_coords(displaced),
-                    uv,
-                });
-                out_lms.push(cv.lm);
-                out_faces.push(fi as f32);
-            };
-            for k in 1..(poly.len() - 1) {
-                push_cv(poly[0], &mut out_verts, &mut out_lms, &mut out_faces);
-                push_cv(poly[k], &mut out_verts, &mut out_lms, &mut out_faces);
-                push_cv(poly[k + 1], &mut out_verts, &mut out_lms, &mut out_faces);
-            }
+            geometry.primary_face.get_or_insert(fi as i32);
+            geometry.has_lightmap |= face_has_lm;
+            geometry.append_polygon(&poly, scale3(tn, bias), corners, corner_uvs, fi as f32);
         }
     }
 
-    if out_verts.len() < 3 {
-        return None;
-    }
-    Some((out_verts, out_lms, out_faces, primary_face.max(0), any_lightmap))
+    (!geometry.vertices.is_empty()).then_some(geometry)
 }
 
 /// 将 BSP 实体表中的 `infodecal` 投射到相邻世界面并导出为单个 `"Decals"` GLB 节点。
@@ -854,15 +691,11 @@ pub(super) fn push_bsp_infodecals_bsp(
     let mut primitives = Vec::new();
     for (origin, mat_name) in decals {
         let (w_hu, h_hu) = crate::bsp_to_gltf_core::materials::read_decal_size_bsp(bsp, &mat_name);
-        let Some((mut verts, lms, face_ids, primary_face, has_lightmap)) =
+        let Some(geometry) =
             build_infodecal_geometry(bsp, origin, w_hu, h_hu, &world_faces, lightmap)
         else {
             continue;
         };
-        let vertex_count = verts.len() as u64;
-        if vertex_count < 3 {
-            continue;
-        }
 
         let material_index = if options.textures {
             Some(push_or_get_material_bsp(
@@ -878,238 +711,7 @@ pub(super) fn push_bsp_infodecals_bsp(
         } else {
             None
         };
-        if let Some(tf) = material_index.and_then(|idx| index_cache.material_transform(idx)) {
-            for v in &mut verts {
-                v.uv = tf.apply(v.uv);
-            }
-        }
-
-        let mut min = [f32::MAX; 3];
-        let mut max = [f32::MIN; 3];
-        for v in &verts {
-            for a in 0..3 {
-                if v.position[a] < min[a] { min[a] = v.position[a]; }
-                if v.position[a] > max[a] { max[a] = v.position[a]; }
-            }
-        }
-
-        let buffer_start = buffer.len() as u64;
-        for v in &verts {
-            buffer.extend_from_slice(&cast::<BspVertexData, [u8; size_of::<BspVertexData>()]>(*v));
-        }
-        let vertex_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - buffer_start),
-            byte_offset: Some(USize64(buffer_start)),
-            byte_stride: Some(gltf_json::buffer::Stride(size_of::<BspVertexData>())),
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-
-        let accessor_start = gltf.accessors.len() as u32;
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(vertex_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Vec3),
-            min: Some(gltf_json::Value::from(min.to_vec())),
-            max: Some(gltf_json::Value::from(max.to_vec())),
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(vertex_view),
-            byte_offset: Some(USize64(size_of::<[f32; 3]>() as u64)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Vec2),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        let lm_start = buffer.len() as u64;
-        buffer.extend_from_slice(bytemuck::cast_slice::<[f32; 2], u8>(&lms));
-        let lm_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - lm_start),
-            byte_offset: Some(USize64(lm_start)),
-            byte_stride: None,
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(lm_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Vec2),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        let blends = vec![0.0f32; vertex_count as usize];
-        let blend_start = buffer.len() as u64;
-        buffer.extend_from_slice(bytemuck::cast_slice::<f32, u8>(&blends));
-        let blend_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - blend_start),
-            byte_offset: Some(USize64(blend_start)),
-            byte_stride: None,
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-        let blend_accessor = Index::new(gltf.accessors.len() as u32);
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(blend_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Scalar),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        let face_start = buffer.len() as u64;
-        buffer.extend_from_slice(bytemuck::cast_slice::<f32, u8>(&face_ids));
-        let face_view = Index::new(gltf.buffer_views.len() as u32);
-        gltf.buffer_views.push(gltf_json::buffer::View {
-            buffer: Index::new(0),
-            byte_length: USize64(buffer.len() as u64 - face_start),
-            byte_offset: Some(USize64(face_start)),
-            byte_stride: None,
-            extensions: Default::default(),
-            extras: Default::default(),
-            name: None,
-            target: Some(gltf_json::validation::Checked::Valid(
-                gltf_json::buffer::Target::ArrayBuffer,
-            )),
-        });
-        let face_accessor = Index::new(gltf.accessors.len() as u32);
-        gltf.accessors.push(gltf_json::Accessor {
-            buffer_view: Some(face_view),
-            byte_offset: Some(USize64(0)),
-            count: USize64(vertex_count),
-            component_type: gltf_json::validation::Checked::Valid(
-                gltf_json::accessor::GenericComponentType(gltf_json::accessor::ComponentType::F32),
-            ),
-            extensions: Default::default(),
-            extras: Default::default(),
-            type_: gltf_json::validation::Checked::Valid(gltf_json::accessor::Type::Scalar),
-            min: None,
-            max: None,
-            name: None,
-            normalized: false,
-            sparse: None,
-        });
-
-        let mut attributes = BTreeMap::new();
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Positions),
-            Index::new(accessor_start),
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::TexCoords(0)),
-            Index::new(accessor_start + 1),
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::TexCoords(1)),
-            Index::new(accessor_start + 2),
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Extras(
-                "VBSP_BLEND".into(),
-            )),
-            blend_accessor,
-        );
-        attributes.insert(
-            gltf_json::validation::Checked::Valid(gltf_json::mesh::Semantic::Extras(
-                "VBSP_FACE".into(),
-            )),
-            face_accessor,
-        );
-
-        primitives.push(gltf_json::mesh::Primitive {
-            attributes,
-            extensions: Default::default(),
-            extras: serde_json::value::RawValue::from_string(format!(
-                r#"{{"faceIndex":{},"hasLightmap":{}}}"#,
-                primary_face, has_lightmap
-            ))
-            .ok(),
-            indices: None,
-            material: material_index,
-            mode: gltf_json::validation::Checked::Valid(gltf_json::mesh::Mode::Triangles),
-            targets: None,
-        });
+        primitives.push(geometry.into_primitive(buffer, gltf, index_cache, material_index));
     }
-
-    if primitives.is_empty() {
-        return None;
-    }
-
-    let mesh_index = gltf.meshes.len() as u32;
-    gltf.meshes.push(gltf_json::Mesh {
-        extensions: Default::default(),
-        extras: Default::default(),
-        name: Some("Decals".to_string()),
-        primitives,
-        weights: None,
-    });
-
-    Some(Node {
-        camera: None,
-        children: None,
-        extensions: Default::default(),
-        extras: Default::default(),
-        matrix: None,
-        mesh: Some(Index::new(mesh_index)),
-        name: Some("Decals".to_string()),
-        rotation: None,
-        scale: None,
-        translation: None,
-        skin: None,
-        weights: None,
-    })
+    decal_node(gltf, "Decals", primitives)
 }

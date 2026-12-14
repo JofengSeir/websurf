@@ -503,7 +503,7 @@ mod tests {
         assert_eq!(rgba_pixels(argb), vec![[10, 20, 30, 40]]);
     }
 
-    /// Ia88 / I8 / Uv88 / Bgra4444：合成 1x1 帧的近似解码结果。
+    /// 合成 1x1 帧的解码结果。
     #[test]
     fn synthetic_frames_decode_to_expected_rgba() {
         assert_eq!(
@@ -522,6 +522,10 @@ mod tests {
         assert_eq!(
             rgba_pixels(image_view(ImageFormat::Bgra4444, 1, 1, &[0x00, 0xFF]).decode(0).unwrap()),
             vec![[255, 0, 0, 255]]
+        );
+        assert_eq!(
+            rgba_pixels(image_view(ImageFormat::Rgb565, 1, 1, &[0xE0, 0x07]).decode(0).unwrap()),
+            vec![[0, 255, 0, 255]]
         );
     }
 
@@ -574,10 +578,10 @@ mod tests {
             Err(Error::UnsupportedImageFormat(ImageFormat::P8))
         ));
 
-        let view = image_view(ImageFormat::Rgb565, 1, 1, &[0u8; 2]);
+        let view = image_view(ImageFormat::A8, 1, 1, &[0u8; 1]);
         assert!(matches!(
             view.decode(0),
-            Err(Error::UnsupportedImageFormat(ImageFormat::Rgb565))
+            Err(Error::UnsupportedImageFormat(ImageFormat::A8))
         ));
     }
 
