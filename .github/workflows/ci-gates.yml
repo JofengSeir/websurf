@@ -158,6 +158,9 @@ jobs:
       - name: architecture gates (no src->apps imports, no forwarding shells, wired debug controls, single-source kernels)
         run: node src/scripts/check-architecture.mjs
 
+      - name: App profiles and debug coverage
+        run: node src/scripts/check-app-profiles.mjs
+
   # ── 三端 TS 类型检查（tsc/esbuild 由仓库根 node_modules 提供；根 npm ci 一次装齐 workspaces）──
   ts-typecheck:
     name: three-end TS typecheck

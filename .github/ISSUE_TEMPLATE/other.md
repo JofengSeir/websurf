@@ -8,5 +8,5 @@ assignees: ''
 
 请描述你的问题。
 
-- 所属工程（debug / game / viewer / 共享层 src/，如适用）：
-- 环境（浏览器及版本 / 操作系统）：
+- 入口（game / viewer / debug，使用 debug 时请注明顶栏模式）
+- 浏览器版本和操作系统

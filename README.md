@@ -1,81 +1,85 @@
 # WebSurf
 
-浏览器里跑 Counter-Strike: Source 风格的 **surf（滑翔）** 地图：物理由 Rust 编译成 wasm，渲染用 Three.js，输入与记录 / 录像回放走同一套确定性链路。
+在浏览器里玩 Counter-Strike: Source 风格的滑翔地图，或用自由相机看路线、回放记录和录像。地图与回放文件在本地解析，无需账号。项目使用 Rust / WebAssembly 和 Three.js。
 
-纯前端——**无后端、无账号、不上传数据**；地图与记录 / 录像由用户从本地选择，在浏览器内解析（安全说明见 [SECURITY.md](SECURITY.md)）。
+## 选哪个入口
 
-## 1. 快速开始
-
-### 1.1 命令行（以 `apps/debug` 为例）
-
-三端是仓库根 **npm workspaces** 的成员（根 `package.json` 的 `workspaces: ["apps/*"]`）；依赖与 `package-lock.json` 统一在仓库根（`three@0.187.0` 单实例、TypeScript/esbuild 等工具链），共享 TS 基座 [tsconfig.base.json](tsconfig.base.json)，以及仓库级一键验证与开发脚本。三端共享层（`src/ts-shared/`、`src/renderer-shared/`、`src/replay/`、`src/debug-tools/`、`src/enhance/` 等）在根统一编译，各 `apps/<app>` 只保留入口与平台差异：
-
-```bash
-npm ci                 # ① 仓库根装一次：npm workspaces 装齐三端 + 共享层 three@0.187.0 单实例 + 工具链
-npm run hooks:install  # ② 首次克隆安装 D-124 pre-commit 机械防线
-cd apps/debug
-npm run build:wasm     # ③ wasm-pack → .tmp/wasm-out/debug，再由 copy-wasm-pkg.mjs 拷入 pkg/ 与 web/
-npm run build:ts       # ④ typecheck + esbuild 打包 worker.js 与 app.js（game 另有 render-worker.js）
-npm run dev            # ⑤ 起本地服务：node ../../src/scripts/serve.mjs 8080 .
-```
-
-仓库根目录常用一键脚本（跨 Shell，红灯即停）：
-
-```bash
-npm run verify:arch    # L1：静态架构与契约门禁（含 check-architecture，全并行 <1s）
-npm run verify:gates   # L1 + L2：全部门禁 + TS 共享内核单测
-npm run verify:fast    # L1 + L2 + 三端 typecheck
-npm run verify:rust    # websurf-phys + websurf-wasm-core 宿主机单测（Windows 自动切 msvc）
-npm run verify:ts      # 三端 build:ts（含 worker.js）+ L1/L2 + 共享产物指纹
-npm run verify:full    # 全量：rust + 三端 build:wasm + check:api + ts + 锁/导出/GLB 门禁
-npm run dev:check      # 三端产物完整性 / mtime 过期 STALE 提醒 / 端口占用自检
-```
-
-静态服务只依赖 Node（`src/scripts/serve.mjs`，不再需要系统 Python）。`apps/game`、`apps/viewer` 同构（端口 8090 / 8100）；三端共享同一份根依赖，只需在仓库根 `npm ci` 一次，之后在各 `apps/<app>` 下 `npm run build` / `npm run dev`。
-
-> **构建版本**：三端 `web/app.js`、`apps/game/web/render-worker.js` 与 `dist/` 打包都会注入 `RENDER_REV`（格式为打包本地时间 ISO 8601 + 时区偏移 + 短哈希，git 默认缩写，如 `2026-12-10T03:30:12+08:00-c6998fa9`；工作树脏时追加 `-dirty-6hex`）。debug/game/viewer 的 `REV` 按钮显示该串并可点击复制，用来一眼判断浏览器是否还在跑旧包。
-
-### 1.2 Windows 双击入口（三工程同名四件）
-
-| 入口 | 做什么 | 端口 |
+| 想做什么 | 入口 | 本地开发地址 |
 |---|---|---|
-| `apps/<app>/dev.cmd` | **全链条**：工具链自检 → 回收旧服务端口（`dev-port`）→ 依赖 → 同步共享 web 资产 → 强制重编译 WASM 与 TS → API 契约检查 → **本窗口前台**起 dev 服务 → 等待 200 后再打开浏览器；Ctrl+C 停服后可回车原地重启 | debug 8080 / game 8090 / viewer 8100 |
-| `apps/<app>/build.cmd` | **重编译并打包**：工具链自检 → 依赖 → WASM → 契约检查 → TS → `dist/`；参数 `single`（默认，可直接双击）或 `multi`（需 HTTP 服务） | — |
-| `apps/<app>/start.cmd` | **只启动**，不做任何构建：服务已打包的 `dist/`（缺 `dist/` 会提示先跑 `build.cmd`）；优先用生成物 `dist\play.cmd`，否则用 `console-run.mjs` + `node ../../src/scripts/serve.mjs` 直接服务 `dist\`；两条路都是本窗口前台、可原地重启 | debug 8081 / game 8091 / viewer 8101 |
-| `apps/<app>/stop.cmd` | **停止本工程服务**：按端口（dev + start）只回收自己的服务（带 pid 文件、PID 与监听者一致的 `node serve.mjs`——dev 版在仓库 `.tmp/`，dist 版在各自 `dist/`；或旧版 `python serve.py`），不误伤同端口外部进程；可选参数指定单端口。dev/start 服务都跑在自己的启动窗口里（Ctrl+C 或关窗即停），本脚本用于从任意窗口按端口精确回收 | debug 8080+8081 / game 8090+8091 / viewer 8100+8101 |
+| 跑图、穿墙探路、反复练一段斜坡 | **game** | [8090/web/](http://127.0.0.1:8090/web/) |
+| 自由飞行、看记录或跟随录像中的玩家 | **viewer** | [8100/web/](http://127.0.0.1:8100/web/) |
+| 调物理、查碰撞和渲染、复现另两端的问题 | **debug** | [8080/web/](http://127.0.0.1:8080/web/) |
 
-> **启动窗口行为（三端统一）**：dev.cmd、start.cmd 与打包后的 `dist/play.cmd` 都在**双击打开的这个窗口里前台**起服务，不再另开最小化窗口。服务停止（Ctrl+C 或自己退出）后窗口不关，菜单提示「Enter 原地重启 / Q 退出」；重启前会回收端口。dev.cmd / start.cmd 与 `dist/play.cmd` 都走 `console-run.mjs` supervisor，Ctrl+C 直接干净停服并出菜单，不会再弹 cmd 的「终止批处理操作吗(Y/N)?」。共用实现是 `src/scripts/console-run.mjs`（supervisor：起服务、就绪后开浏览器、捕获 Ctrl+C 后等子进程退出、菜单重启），`build:dist` 会把它一起打进 `dist/`。
+本地地址在[启动对应工程](#从源码启动)后可用。自备 `.bsp` 地图。看回放时，先打开对应的地图，再导入文件。
 
-### 1.3 静态服务
+### 用 game 练一段路线
 
-三端 dev/start 链统一用 `src/scripts/serve.mjs`（Node，无系统 Python 依赖）；`build:dist` 生成的本地包含四件启动器（`serve.mjs` / `console-run.mjs` / `play.cmd` / `play.sh`），`dist/serve.mjs` 同样按正确 MIME 提供文件并注入 COOP/COEP 响应头，使本地预览首屏即启用 `SharedArrayBuffer`。`src/scripts/tools/serve.py` 保留给旧脚本与外部工具调用，语义等价。
+点击「加载地图」，选好地图后点画面锁定鼠标。用 `WASD` 移动、空格跳跃、`R` 重生。按 `M` 打开面板，可以调飞行速度、改键或从列表读取更早的存点。
 
-| 要素 | 位置 / 规则 |
+| 按键 | 操作 |
 |---|---|
-| 端口 / 服务根 | `argv[1]` 端口（默认 8080，`serve.mjs:39`）；`argv[2]` 服务根（默认当前目录，`serve.mjs:40`） |
-| COOP/COEP | 所有响应带 `Cross-Origin-Opener-Policy: same-origin` / `Cross-Origin-Embedder-Policy: require-corp`（`serve.mjs:94-95`），页面拿到跨源隔离后才能用 `SharedArrayBuffer` |
-| CORS + 禁缓存 | 所有响应带 `Access-Control-Allow-Origin: *`（`serve.mjs:93`）与 `Cache-Control: no-store`（`serve.mjs:96`；产物是固定文件名、无内容 hash，禁缓存避免页面拿到旧 JS/WASM） |
-| MIME | `.wasm` → `application/wasm`、`.bsp` → `application/octet-stream`、`.js`/`.mjs` → `text/javascript` 等（`serve.mjs:52-90`） |
-| PID 文件 | 启动时写 `.tmp/dev-server-<port>.pid`（`serve.mjs:181-183`），供 `dev-port.mjs` / `stop.cmd` 精确回收自己的服务 |
-| 目录 | 目录自动补 `/`（301）并按 `index.html` 返回；无 `index.html` 返回 404（不生成目录列表） |
+| `V` | 开关穿墙飞行（noclip）。飞到目标路段上方的空旷处再按一次，就地恢复重力和碰撞。 |
+| `X` | 保存当前位置、朝向和速度。每张地图保留最近 50 个存点。 |
+| `C` | 按住回到最近存点并定身，松开后按存点速度继续。 |
+| `Z` | 立即读取最近存点，直接继续。 |
 
-## 2. 文档导航
+例如，滑入斜坡前按 `X`，失误后按住 `C` 看清路线，再松开重试。game 把存点保存在浏览器本地。下次用同一浏览器、同一地址打开同名地图，仍可读取存点。
 
-| 想做什么 | 看哪里 |
+debug 玩法也支持这组操作。`X`、`C`、`Z` 是保留键。`V` 可以改绑。若旧键位已占用 `V`，到「按键」里为「穿墙飞行」添加新键。
+
+### 用 viewer 看回放
+
+点击「导入记录 / 录像」或将文件拖入窗口。Shavit `.replay` 和 KSF `.rec` 进入「记录」页，Source `.dem` 进入「录像」页。按 `K` 播放或暂停。在底部时间轴上拖动定位，用「播放速度」下拉框选倍速（0.1× 到 16×）。
+
+只看地图时，点画面锁定鼠标，`WASD` 自由飞行，`Shift` 加速，`Esc` 解锁。按 `H` 切换纯净画面。viewer 使用自由相机或回放相机，没有玩家碰撞和练习存点。
+
+### 用 debug 复现问题
+
+在顶栏选择运行模式，也可以把参数加在 debug 地址末尾，例如 `http://127.0.0.1:8080/web/?mode=viewer`。
+
+| 顶栏选项 | debug 地址参数 | 用途 |
+|---|---|---|
+| 完整调试 · 玩法 | 默认或 `?mode=debug` | 调物理参数，检查碰撞、实体和轨迹，录制输入 |
+| 完整调试 · 观察与回放 | `?mode=observe` | 在地图或回放中检查相机与画面 |
+| 模拟 game | `?mode=game` | 从 game 的默认设置开始，复现玩法与练习问题 |
+| 模拟 viewer | `?mode=viewer` | 按 viewer 的操作导入、定位和跟随 |
+
+**模拟时要保留现场，点「展开调试工具」。** 展开和收起都沿用当前会话。看录像时可以先暂停，再检查当前帧和跟随对象。
+
+切换模式会重新加载页面。两种模拟都不读取独立 game 或 viewer 的个人偏好。模拟中的设置和练习存点只在当前页有效，刷新、切换模式或「重开模拟」都会清空临时数据。
+
+### 三端画面设置
+
+| 入口 | 可直接调节的渲染项 |
 |---|---|
-| 报告问题 / 改动流程与提交规范 | [CONTRIBUTING.md](CONTRIBUTING.md) |
-| Agent 作业规范（规则 / 提交流程 / 记忆） | [AGENTS.md](AGENTS.md) |
-| 环境陷阱（Windows 作业：长输出截断、生成物、行尾、离线工具链） | [AGENTS.md](AGENTS.md) §4.5 |
-| 多卡委派与跨模型接力规范（按需读） | DSH 全局 skill `multi-agent-handoff`（不在本仓库） |
-| 漏洞报告与安全事实 | [SECURITY.md](SECURITY.md) |
+| 完整 debug | 26 项，包括近裁面缩放、渲染距离、雾和光照排查项 |
+| game | 3 项，垂直视野、曝光、纹理画质 |
+| viewer | 4 项，在 game 的三项基础上增加光照模式 |
 
-> 过程文档与项目状态（`docs/`、TODO.md、OWNER.md）只在本机保留，不入库。
+按[共享渲染规格](src/renderer-shared/config/render-panel-spec.ts)的设置 ID 计数，滑块与数字框合算一项。性能预设、飞行参数和 HUD 另计。在 game 按 `M` 打开「性能优化」即可选择预设。
 
-## 3. 第三方组件与许可
+game 按引擎和地图规则运行物理。需要调重力、加速或碰撞箱时，使用 debug 的「完整调试 · 玩法」。
 
-- [@unsurf/cs-movement](https://github.com/unsurf/cs-movement) —— 移动物理引擎（已修改），Apache-2.0，见 `src/phys/NOTICE`
-- [vmdl](https://codeberg.org/icewind/vmdl) —— Source 模型解析（vendored，已修改），MIT，见 `src/vendor/vmdl/LICENSE`
-- [rust-lzma](https://github.com/meh/rust-lzma) —— LZMA 解压（vendored，已修改），WTFPL，声明见 `src/vendor/lzma/Cargo.toml`
-- [three.js](https://threejs.org/) —— 3D 渲染，MIT
+## 从源码启动
 
-本仓库：[MIT](LICENSE) © 2026 WebSurf contributors。
+准备 Node.js（CI 用 22）、npm、Rust、`wasm32-unknown-unknown` 目标、`wasm-pack` 和 Binaryen 的 `wasm-opt`。将命令行工具加入 `PATH`。在仓库根执行，以下以 game 为例。
+
+```sh
+npm ci
+npm run hooks:install
+npm run build --workspace apps/game
+npm run dev --workspace apps/game
+```
+
+前两条在首次克隆时运行一次。启动其他入口时，把后两条里的 `apps/game` 换成 `apps/debug` 或 `apps/viewer`，再打开上表中的地址。`dev` 提供静态服务，改完代码后需重新构建。
+
+Windows 也可以双击对应工程的 `dev.cmd`，它会重建并打开浏览器。打包、验证与问题反馈见[贡献指南](CONTRIBUTING.md)。仓库作业规则见 [AGENTS.md](AGENTS.md)，漏洞报告见[安全政策](SECURITY.md)。
+
+## 第三方组件与许可
+
+- [@unsurf/cs-movement](https://github.com/unsurf/cs-movement) — 移动物理引擎（已修改），Apache-2.0，见 [NOTICE](src/phys/NOTICE)
+- [vmdl](https://codeberg.org/icewind/vmdl) — Source 模型解析（已修改），MIT，见 [LICENSE](src/vendor/vmdl/LICENSE)
+- [rust-lzma](https://github.com/meh/rust-lzma) — LZMA 解压（已修改），WTFPL，见 [Cargo.toml](src/vendor/lzma/Cargo.toml)
+- [three.js](https://threejs.org/) — 3D 渲染，MIT
+
+WebSurf 采用 [MIT 许可](LICENSE) © 2026 WebSurf contributors。

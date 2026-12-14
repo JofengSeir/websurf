@@ -18,13 +18,16 @@ Fixes #(issue number)
 - [ ] debug（`apps/debug`）
 - [ ] game（`apps/game`）
 - [ ] viewer（`apps/viewer`）
-- [ ] 共享层（`src/`，三个工程均受影响——需契约校验通过）
+- [ ] 共享层（`src/`，请同时勾选实际受影响的工程）
 
-## 测试
+涉及功能或设置时，说明 debug 复现模式与操作步骤、game / viewer 新增或收回的开放项、旧偏好或存点如何处理。
 
-- [ ] 改 TS / 配置 / 脚本：`npm run verify:fast` 或 `npm run verify:ts` 通过
-- [ ] 改 Rust / 物理 / WASM：`npm run verify:rust` 与 `npm run verify:full`（含三端 `build:wasm`、`check:api`、锁/导出基线与 GLB 一致性）通过
-- [ ] 本地启动开发服冒烟无异常（`npm run dev:check` 确认无缺失/过期产物）
+## 测试（按改动选择，注明结果和跳过项）
+
+- [ ] TS / 配置 / 脚本通过 `npm run verify:fast` 或 `npm run verify:ts`，涉及打包边界时用后者
+- [ ] Rust / 物理 / WASM 通过 `npm run verify:full`（含 `verify:rust` 的宿主单测和三端 API 检查）
+- [ ] 已用 `npm run dev:check` 检查本地产物和端口
+- [ ] 已在浏览器中验证相关入口和操作
 - [ ] 分支为 `dev`（非直接提交 `main`），`.githooks/pre-commit` 机械检查通过
 
 ## 截图（可选）

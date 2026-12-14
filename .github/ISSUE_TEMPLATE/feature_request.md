@@ -10,11 +10,12 @@ assignees: ''
 
 描述遇到的问题。
 
-**适用工程**
+**希望在哪些入口使用**（可多选）
 
-- [ ] debug（`apps/debug`） / [ ] game（`apps/game`） / [ ] viewer（`apps/viewer`） / [ ] 共享层（`src/`）
-
-（注：`test` 验证工程已退役，不再作为选项；三端工程见 `README.md`。）
+- [ ] game · 游玩与练习
+- [ ] viewer · 看图与回放
+- [ ] debug · 玩法调试
+- [ ] debug · 观察与回放调试
 
 **你希望实现的解决方案**
 
