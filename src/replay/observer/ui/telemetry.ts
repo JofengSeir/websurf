@@ -1,7 +1,7 @@
 /** 回放遥测 HUD：速度读数（`#telemetry`）+ 按键簇（`#timeline` 右列）。 */
 
-import { el } from '../../../../src/replay/support/dom.js';
-import type { Sample } from '../../../../src/replay/types.js'; import { horizontalSpeed } from '../../../../src/replay/sampling.js';
+import { el } from '../../support/dom.js';
+import type { Sample } from '../../types.js'; import { horizontalSpeed } from '../../sampling.js';
 
 /** Source IN_* 按键位（`KEYS` 逐项消费；按位口径与 `Clip.buttons` 一致，值写在行尾）。 */
 const IN_JUMP = 1 << 1; // 2

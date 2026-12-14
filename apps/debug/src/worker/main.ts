@@ -3,12 +3,14 @@
 /// <reference lib="webworker" />
 
 import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync } from '../../pkg/websurf_wasm.js';
+import { handleReplayImport } from '../../../../src/replay/worker-handler.js';
 import {
   handleBspLoadMessage,
   type BspLoadWorkerRequest,
 } from '../../../../src/ts-shared/app/bsp-worker-handler.js';
 
 self.onmessage = (e: MessageEvent) => {
+  if (e.data?.type === 'import') return void handleReplayImport(e.data);
   const data = e.data as { type?: string } | null;
   if (data?.type === 'bsp-load') {
     void handleBspLoadMessage(

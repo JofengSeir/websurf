@@ -1,9 +1,10 @@
 /** 可配置键位表：action → `KeyboardEvent.code[]`（每个动作可绑定多个 code）。 */
 
 import type { KeyState } from './keyboard.js';
+import { preferences } from '../app/profile.js';
 
 /** 可绑定的动作（`KeyState` 的字段，wheelJump 除外——滚轮专用，不在此配置）。 */
-export type BindableAction = Exclude<keyof KeyState, 'wheelJump'>;
+export type BindableAction = Exclude<keyof KeyState, 'wheelJump'> | 'noclip';
 
 /** 动作 → 可读名（面板显示）。 */
 export const ACTION_LABELS: Record<BindableAction, string> = {
@@ -17,6 +18,7 @@ export const ACTION_LABELS: Record<BindableAction, string> = {
   reset: '重生',
   yawLeft: '左转视角',
   yawRight: '右转视角',
+  noclip: '穿墙飞行',
 };
 
 /** 默认键位（动作 → code[]；每个动作都给了至少一个 code）。 */
@@ -31,24 +33,28 @@ export const DEFAULT_KEYMAP: Record<BindableAction, string[]> = {
   reset: ['KeyR'],
   yawLeft: ['KeyQ'],
   yawRight: ['KeyE'],
+  noclip: ['KeyV'],
 };
 
 /** localStorage 存储键。 */
-const STORAGE_KEY = 'websurf-game.keymap.v1';
+const STORAGE_KEY = (globalThis as { __VBSP_APP__?: string }).__VBSP_APP__ === 'debug'
+  ? 'websurf-debug.keymap.v1' : 'websurf-game.keymap.v1';
 
 /** 读取持久化键位：缺省或无有效字段时返回默认表的深拷贝。逐动作合并——存储里有数组的动作照用（允许空数组，即用户把该动作的键全删了 = 禁用该动作），缺字段或字段不是数组的动作保留默认值。 */
 export function loadKeymap(): Record<BindableAction, string[]> {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = preferences().getItem(STORAGE_KEY);
     if (!raw) return structuredClone(DEFAULT_KEYMAP);
     const parsed = JSON.parse(raw) as Partial<Record<BindableAction, string[]>>;
     const merged = structuredClone(DEFAULT_KEYMAP);
     for (const action of Object.keys(DEFAULT_KEYMAP) as BindableAction[]) {
       // 允许空数组（用户把某个动作的键全删了 = 禁用该动作）。
       if (Array.isArray(parsed[action])) {
-        merged[action] = parsed[action]!;
+        merged[action] = parsed[action]!.filter(c => typeof c === 'string' && isBindableCode(c));
       }
     }
+    // 旧档中 V 已被其他动作占用时，保留原绑定。
+    if (!parsed.noclip && Object.entries(merged).some(([a, keys]) => a !== 'noclip' && keys.includes('KeyV'))) merged.noclip = [];
     return merged;
   } catch {
     return structuredClone(DEFAULT_KEYMAP);
@@ -58,7 +64,7 @@ export function loadKeymap(): Record<BindableAction, string[]> {
 /** 整表写回 localStorage；写入抛异常（配额 / 隐私模式）时静默忽略。 */
 export function saveKeymap(keymap: Record<BindableAction, string[]>): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(keymap));
+    preferences().setItem(STORAGE_KEY, JSON.stringify(keymap));
   } catch {
     // 忽略（隐私模式等）
   }
@@ -67,7 +73,7 @@ export function saveKeymap(keymap: Record<BindableAction, string[]>): void {
 /** 清除持久化并返回默认表的深拷贝（面板「恢复默认」用）。 */
 export function resetKeymap(): Record<BindableAction, string[]> {
   try {
-    localStorage.removeItem(STORAGE_KEY);
+    preferences().removeItem(STORAGE_KEY);
   } catch {
     // 忽略
   }

@@ -5,7 +5,7 @@
  * 本文件只声明本工程的 pkg 名（`websurf_viewer_wasm`）与契约清单。
  *
  * 清单只有 `BspProcessor` + `initSync`：viewer 的 `src` 对 pkg 的全部导入就是
- * `apps/viewer/src/core/bsp.ts` 里那一行 `import { BspProcessor, initSync } from ...`。
+ * `apps/viewer/src/app.ts` 里那一行 `import { BspProcessor, initSync } from ...`。
  * 清单取自**实际消费面**，而非与其他工程对齐——多列未使用的 API 会让契约失去含义。
  * 反向断言由 `assertTsImportsCoveredByExports` 完成：源码新增导入而清单未跟上时本检查失败。
  *
@@ -41,7 +41,7 @@ const metaFields = assertStructFieldsMatchInterface({
   // 且同名有 glb-lite / viewer-export 两个变体，须按 viewer 实际启用的 feature 选定。
   rustPath: join(ROOT, 'crates', 'wasm', 'src', 'lib.rs'),
   structName: 'BspMetadata',
-  tsPath: join(ROOT, 'src', 'core', 'bsp.ts'),
+  tsPath: join(ROOT, '../../src/replay/observer/core/bsp.ts'),
   interfaceName: 'BspMeta',
   cfgFeature: 'viewer-export',
   crateRoots: { websurf_wasm_bindings: join(ROOT, '..', '..', 'src', 'wasm-bindings', 'src') },

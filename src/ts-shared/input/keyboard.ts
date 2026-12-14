@@ -49,7 +49,7 @@ function buildCodeMap(keymap: Record<BindableAction, string[]>): Map<string, Bin
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   const tag = target.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return true;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true;
   return target.isContentEditable;
 }
 
@@ -76,6 +76,7 @@ export class KeyboardInput {
   private readonly requireEnabled: boolean;
   private enabled: boolean;
   private keymapListener: (() => void) | null = null;
+  onToggleNoclip?: () => void;
   private stateChangeListener: ((mask: number) => void) | null = null;
 
   constructor(keymapOrOpts?: Record<BindableAction, string[]> | KeyboardInputOptions) {
@@ -104,6 +105,7 @@ export class KeyboardInput {
   }
 
   setKeymap(keymap: Record<BindableAction, string[]>): void {
+    this.reset();
     this.codeMap = buildCodeMap(keymap);
     this.keymapListener?.();
   }
@@ -120,6 +122,10 @@ export class KeyboardInput {
       return;
     }
     const action = this.codeMap.get(e.code);
+    if (action === 'noclip') {
+      if (!e.repeat && !e.altKey && !e.metaKey && !isEditableTarget(e.target)) this.onToggleNoclip?.();
+      return;
+    }
     if (action) {
       const changed = !this.state[action];
       this.state[action] = true;
@@ -131,6 +137,7 @@ export class KeyboardInput {
   private handleKeyUp = (e: KeyboardEvent): void => {
     if (this.requireEnabled && !this.enabled) return;
     const action = this.codeMap.get(e.code);
+    if (action === 'noclip') return;
     if (action) {
       const changed = this.state[action];
       this.state[action] = false;

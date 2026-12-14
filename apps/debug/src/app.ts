@@ -5,7 +5,10 @@ import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
 import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
 import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
 import { createHealthLogger, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
-import { SavePointStore, SAVEPOINT_MAX, type SavePoint } from '../../../src/ts-shared/gameplay/savepoint.js';
+import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
+import { loadKeymap, codeLabel } from '../../../src/ts-shared/input/keymap.js';
+import { mode, observing, preferences, simulating } from '../../../src/ts-shared/app/profile.js';
+import { installModeBar } from './mode-bar.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
@@ -20,7 +23,7 @@ import type { InputReplayMeta } from '../../../src/debug-tools/input-recorder.js
 import { createConfig, applyConfigPatch } from './config.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { loadDefaultTexturePack } from './default-pack.js';
-import { ensureMainWasm, mainWasmUrl } from './main-wasm.js';
+import { ensureMainWasm, mainWasmUrl, mosaic_decode } from './main-wasm.js';
 // 主线程侧的 WASM 入口：BSP 解析与 MTZ 解压（与 Worker 各自的 wasm 模块实例）
 import { BspProcessor, decode_vtf_to_png, decompress_mtz } from '../pkg/websurf_wasm.js';
 import type { RuntimeConfig } from './config.js';
@@ -65,9 +68,18 @@ import type { CustomTeleport } from './world/custom-teleports.js';
 // 物理参数映射（渲染物理 + 输入录制 meta 共用同一份实现）
 import { buildDebugPredictionParams } from './physics/prediction-params.js';
 import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshness.js';
+import { startObserver } from '../../../src/replay/observer/app.js';
 
 // 部署新鲜度自检：线上页面检测到新部署时提示并默认强制刷新；本地占位符下自动 no-op。
-installDeployFreshness();
+if (observing) {
+	document.getElementById('playStyles')?.remove();
+	startObserver({ ready: ensureMainWasm, BspProcessor, decode_vtf_to_png, decompress_mtz, mosaic_decode }, true, simulating);
+} else {
+	installDeployFreshness();
+}
+installModeBar();
+
+if (!observing) {
 
 // 全局状态
 
@@ -223,7 +235,7 @@ const dom = {
 	errorEl: document.getElementById('error') as HTMLElement | null,
 } as const;
 
-const keyboard = new KeyboardInput();
+const keyboard = new KeyboardInput({ keymap: loadKeymap(), requireEnabled: mode === 'game' });
 const mouseBuffer = new MouseBuffer();
 const pointerLock = new PointerLockController();
 
@@ -265,7 +277,7 @@ let sceneDeathY: number | null = null;
 
 // 自定义传送点的 localStorage 分组键（当前地图名）
 let teleportMapName = '';
-const savePointStore = new SavePointStore();
+let practice: ReturnType<typeof bindPractice>;
 let uiVhvLinear = false;
 /** 最近一次加载的 BSP 文件（__wsInput.reloadForTest 重建世界用；诊断入口）。 */
 let lastBspFile: File | null = null;
@@ -385,6 +397,14 @@ async function main(): Promise<void> {
 	// 3. 绑定输入（以下均为端层：DOM/面板/回放/输入循环）
 	bindInput(dom.canvas);
 	loadUiPrefs();
+	practice = bindPractice({
+		config, keyboard, host: rendererMain, status: setStatus,
+		canPlay: () => sceneReady && pointerLock.isLocked() && !inputReplaying,
+		onSpeed: noclipSpeed => inputBridge?.sendConfig('input', { noclipSpeed }),
+		onChange: () => { saveUiPrefs(); syncKeyHints(); },
+	});
+	keyboard.onKeymapChange(syncKeyHints);
+	syncKeyHints();
 	// 恢复当前端的性能预设与单项开关。
 	applyOptimizeFlags();
 	setupRenderPanel();
@@ -444,7 +464,7 @@ async function onSceneReadyUi(
 		'success',
 	);
 	// 缺失材质纹理：与默认纹理包比对后列出，等待用户确认
-	void showMissingTextures(msg.missingTextures);
+	if (!simulating) void showMissingTextures(msg.missingTextures);
 	// 动态设置视距剔除滑块范围（真实值由主线程 LOD 计算；控件本身进入地图前已可用）。
 	if (diag) {
 		const distance = readRenderPrefs().culling.distance;
@@ -472,7 +492,7 @@ async function onSceneReadyUi(
 	{
 		const readFlag = (k: string): boolean => {
 			try {
-				return globalThis.localStorage?.getItem(k) !== '0';
+				return preferences().getItem(k) !== '0';
 			} catch {
 				return true;
 			}
@@ -557,19 +577,33 @@ async function showMissingTextures(missing: string[] | undefined): Promise<void>
 // HUD（主线程本地采样，无跨线回传）
 
 /** 主 HUD 统计行：固定结构行防换行抖动，计算/呈现双指标读 simClockStats + localFps。 */
+const keyHints = document.getElementById('practiceKeys');
+const hintActions = ['yawLeft', 'forward', 'yawRight', 'left', 'backward', 'right', 'duck', 'jump'] as const;
+function syncKeyHints(): void {
+	if (!keyHints) return;
+	keyHints.hidden = !config.hud.showKeys;
+	const map = loadKeymap();
+	keyHints.replaceChildren(...hintActions.map(action => {
+		const el = document.createElement('kbd');
+		el.textContent = codeLabel(map[action][0] ?? '—');
+		return el;
+	}));
+}
+
 function updateStatsUI(): void {
 	if (!dom.statsEl) return;
 	const st = rendererMain?.getCurrentState();
 	if (!st) return;
-	const lateral = Math.hypot(st.vel.x, st.vel.z);
+	const { main, second } = speedReadout(st.vel, config.hud.speedMode);
+	const speed = config.hud.showSpeed ? ` · ${main}${second ? ' / ' + second : ''} u/s` : '';
 	const stateLabel = (st as { onLadder?: boolean }).onLadder ? '梯子' : st.onGround ? '地面' : '空中';
 	const cam = rendererMain?.getCameraPose() ?? null;
 	const angText = cam ? `${cam.yawDeg.toFixed(1)}, ${cam.pitchDeg.toFixed(1)}` : '—';
 	const camPosText = cam ? `${cam.pos[0].toFixed(0)}, ${cam.pos[1].toFixed(0)}, ${cam.pos[2].toFixed(0)}` : '—';
 	const computeText = formatComputeHudText(rendererMain?.simClockStats ?? null, localFps);
 	dom.statsEl.innerHTML =
-		`<div class="hud-row"><span class="hud-k">帧率</span><span class="hud-v">${computeText}</span></div>` +
-		`<div class="hud-row"><span class="hud-k">移动</span><span class="hud-v hud-split"><span>${stateLabel} · ${lateral.toFixed(0)} u/s</span><span class="hud-sub">朝向 ${angText}</span></span></div>` +
+		(config.hud.showFps ? `<div class="hud-row"><span class="hud-k">帧率</span><span class="hud-v">${computeText}</span></div>` : '') +
+		`<div class="hud-row"><span class="hud-k">移动</span><span class="hud-v hud-split"><span>${stateLabel}${speed}</span><span class="hud-sub">朝向 ${angText}</span></span></div>` +
 		`<div class="hud-row"><span class="hud-k">位置</span><span class="hud-v">${st.pos.x.toFixed(0)}, ${st.pos.y.toFixed(0)}, ${st.pos.z.toFixed(0)}</span></div>` +
 		`<div class="hud-row"><span class="hud-k">相机</span><span class="hud-v">${camPosText}</span></div>`;
 	if (dom.planeInfoEl) {
@@ -1145,24 +1179,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 	// G 键：打开/关闭准星所指可交互实体的关联浮层（连锁信息不随 F 弹出）。
 	window.addEventListener('keydown', (event) => {
-		if (event.code === 'KeyX' && !event.repeat && pointerLock.isLocked() && sceneReady && rendererMain) {
-		const full = rendererMain.getFullState();
-		const point: SavePoint = { ...full, t: performance.now() };
-		const list = savePointStore.add(point);
-		setStatus(`已存点（${list.length}/${SAVEPOINT_MAX}） @ (${full.x.toFixed(0)}, ${full.y.toFixed(0)}, ${full.z.toFixed(0)})`, 'success');
-		return;
-	}
-	if (event.code === 'KeyZ' && !event.repeat && pointerLock.isLocked() && sceneReady && rendererMain) {
-		const sp = savePointStore.latest();
-		if (!sp) {
-			setStatus('无存点（X 键可存点，Z 键读点）', 'error');
-		} else {
-			rendererMain.loadSavepoint(sp);
-			setStatus(`已读点 @ (${sp.x.toFixed(0)}, ${sp.y.toFixed(0)}, ${sp.z.toFixed(0)})`, 'success');
-		}
-		return;
-	}
-	if (event.code !== 'KeyG' || event.repeat || !pointerLock.isLocked()) return;
+		if (event.code !== 'KeyG' || event.repeat || !pointerLock.isLocked() || document.body.classList.contains('product-view')) return;
 		const target = event.target as Element | null;
 		if (target && typeof target.closest === 'function' && target.closest('input, textarea, select')) return;
 		rendererMain?.chainPressed();
@@ -1214,6 +1231,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 	// Pointer Lock 状态变化
 	pointerLock.onLockChange((locked) => {
+		if (mode === 'game') keyboard.setEnabled(locked);
 		mouseDelta.resetRawLatch();
 		mouseBuffer.onLockChange(locked);
 		keyboard.reset();
@@ -1222,9 +1240,15 @@ function bindInput(canvas: HTMLCanvasElement): void {
 		rendererMain?.clearPendingInput();
 		// 准星 F/G 提示只在锁定时显示（未锁定状态下 F/G 也不响应）；
 		// 关联浮层在解锁后保留，并允许鼠标操作列表（浮层底部有状态提示）。
-		rendererMain?.setInteractHintsEnabled(locked);
+		const productView = document.body.classList.contains('product-view');
+		rendererMain?.setInteractHintsEnabled(locked && !productView);
 		if (locked) {
-			setStatus('Pointer Lock 已锁定。WASD 移动，鼠标视角，F 使用，G 关联，ESC 退出。', '');
+			setStatus(
+				document.body.classList.contains('product-view')
+					? 'Pointer Lock 已锁定。WASD 移动，鼠标视角，F 使用，ESC 退出。'
+					: 'Pointer Lock 已锁定。WASD 移动，鼠标视角，F 使用，G 关联，ESC 退出。',
+				'',
+			);
 		} else {
 			setStatus('Pointer Lock 已解锁。关联浮层可用鼠标操作，ESC 逐层收起；点击画布重新锁定。', '');
 		}
@@ -1282,7 +1306,7 @@ function collectUiPrefs(): Record<string, unknown> {
 /** 保存面板偏好到 localStorage，并同步光照模式与纹理画质到共享渲染档。 */
 function saveUiPrefs(): void {
 	try {
-		localStorage.setItem(UI_PREFS_KEY, JSON.stringify(collectUiPrefs()));
+		preferences().setItem(UI_PREFS_KEY, JSON.stringify(collectUiPrefs()));
 		writeRenderPrefs({
 			textureQuality: config.texture.quality,
 			lighting: { mode: config.lighting.mode ?? 'baked' },
@@ -1295,7 +1319,7 @@ function saveUiPrefs(): void {
 /** 加载面板偏好 → 合并到 config + 控件同步 + 双端发送。版本不匹配时：丢弃旧持久化（新默认值生效）并立即以新默认写回。 */
 function loadUiPrefs(): void {
 	try {
-		const raw = localStorage.getItem(UI_PREFS_KEY);
+		const raw = preferences().getItem(UI_PREFS_KEY);
 		if (!raw) {
 			const rp = readRenderPrefs();
 			config.texture.quality = rp.textureQuality;
@@ -1360,7 +1384,16 @@ function setupRenderPanel(): void {
 			if (item.pref === 'camera.fov') rendererMain?.setFov(Number(value));
 		},
 		onScheduleRebuild: () => scheduleMapReload(),
-		onResetAll: () => {
+		onResetAll: (limited) => {
+			if (limited === 'game') {
+				const rp = defaultRenderPrefs();
+				writeRenderPrefs({ textureQuality: rp.textureQuality });
+				applyConfigPatch(config, 'texture', { quality: rp.textureQuality });
+				rendererMain?.applyConfigPatch('texture', { quality: rp.textureQuality });
+				dom.textureQualityRadios.forEach((r) => { r.checked = r.value === rp.textureQuality; });
+				saveUiPrefs();
+				return;
+			}
 			const rp = defaultRenderPrefs();
 			writeRenderPrefs({ culling: rp.culling });
 			applyConfigPatch(config, 'lighting', { mode: rp.lighting.mode });
@@ -1381,6 +1414,7 @@ function setupRenderPanel(): void {
 	});
 	const mainHandle = buildRenderPanel(host, {
 		...baseApi,
+		simulate: mode === 'game' ? 'game' : undefined,
 		hasMap: () => teleportMapName !== '',
 		groups: ['光照', '材质与法线', '剔除与相机', '雾'],
 	});
@@ -1491,14 +1525,6 @@ function bindUI(): void {
 		e.preventDefault();
 		if (!/\.bsp$/i.test(file.name)) return;
 		void handleBspFile(file);
-	});
-
-	// 物理模式：physics/noclip（立即生效）
-	dom.physicsModeSelect?.addEventListener('change', (e) => {
-		const mode = (e.target as HTMLSelectElement).value as 'noclip' | 'physics';
-		applyConfigPatch(config, 'physics', { mode });
-		inputBridge?.sendConfig('physics', { mode });
-		rendererMain?.setPredictionNoclip(mode === 'noclip');
 	});
 
 	// 碰撞来源（加载地图时生效；切换后需重新加载）
@@ -2053,7 +2079,7 @@ async function handleBspFile(file: File): Promise<void> {
 	rendererMain?.disposeScene();
 	sceneReady = false;
 	teleportMapName = file.name;
-	savePointStore.load(file.name);
+	practice.loadMap(file.name);
 	renderPanelHandle?.sync(); // 顶部「未载入地图」状态行随之收起
 	// 换地图重置出生点传送去重（新地图选相同索引也应生效）
 	lastTeleportIdx = -1;
@@ -2748,6 +2774,9 @@ function startInputLoop(): void {
 				// 按键位掩码；每帧喂主线程物理。未锁定（面板打开）时强制 0：
 				// 双保险防 ESC 前后按键状态残留（与 game startInputLoop 同法）
 				const keys = keyboard.getState();
+				if (keyHints && !keyHints.hidden) {
+					for (let i = 0; i < hintActions.length; i++) keyHints.children[i]?.classList.toggle('on', keys[hintActions[i]]);
+				}
 				const mask = pointerLock.isLocked() ? keysToMask(keys) : 0;
 				// 滚轮跳：仅锁定时并入本帧输入（消费一次即清）
 				const maskWithWheel = pointerLock.isLocked() && wheelJumpPending ? mask | KEY_MASK.wheelJump : mask;
@@ -2850,3 +2879,4 @@ void main();
 
 // 关闭确认兜底（Ctrl+W 防误关）浏览器不允许页面用 keydown preventDefault 拦截 Ctrl+W 这类浏览器快捷键，但 beforeunload 可以：标签页关闭 / 刷新 / 离开前弹原生确认框
 installCloseGuard(() => ({ hasMap: teleportMapName !== '' }), flushPhysicsPrefsSave);
+}

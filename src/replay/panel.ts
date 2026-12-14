@@ -1,3 +1,4 @@
+import { preferences } from '../ts-shared/app/profile.js';
 /** 记录面板（右侧「记录」标签页）：导入、坐标映射切换、轨迹列表、调整工具四段。 */
 
 import { buttonRow, checkField, el, foldBox, noteLine, numField, section } from './support/dom.js';
@@ -163,10 +164,10 @@ export class ReplayPanel {
   /** 读持久化规则：没有存档时顺手清掉旧版键并保留内置默认规则；有存档时只在「`version === 2` 且两个映射字段都取合法字面量」时才采用，否则整个存档被忽略（`transform` 不做校验，按存档原样取）。 */
   private loadRule(): void {
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
+      const raw = preferences().getItem(STORAGE_KEY);
       if (!raw) {
         // 旧版 v1 键已随 JSON 通道移除：清掉，避免误导
-        localStorage.removeItem('websurf-viewer.replay-rule.v1');
+        preferences().removeItem('websurf-viewer.replay-rule.v1');
         return;
       }
       const parsed = JSON.parse(raw) as Partial<RuleConfig>;
@@ -191,7 +192,7 @@ export class ReplayPanel {
   /** 写回持久化规则；写失败（如隐私模式）时静默忽略。 */
   private saveRule(): void {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(this.rule));
+      preferences().setItem(STORAGE_KEY, JSON.stringify(this.rule));
     } catch {
       /* 隐私模式下写不了，忽略 */
     }

@@ -206,9 +206,9 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
       if (nextName.length === 0) break;
       const nextIndex = byTarget.get(nextName);
       if (nextIndex === undefined || visited.has(nextIndex)) break;
-      const edgeKey = `${currentIdx}->${nextIndex}`;
-      if (emittedEdges.has(edgeKey)) break;
-      emittedEdges.add(edgeKey);
+      const ropeEdgeKey = `${currentIdx}->${nextIndex}`;
+      if (emittedEdges.has(ropeEdgeKey)) break;
+      emittedEdges.add(ropeEdgeKey);
       visited.add(nextIndex);
       used.add(nextIndex);
       const next = entities[nextIndex];

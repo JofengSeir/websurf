@@ -48,7 +48,6 @@ const RE_RECORD_CN2 = /([0-9]+(?::[0-9]+)?(?:\.[0-9]+)?)\s*(?:秒|s)\s*(?:内)?\
 const RE_RECORD_CN_DONE = /(完成了|完成|通关了|通关|过关了)/;
 const RE_RECORD_EN =
   /(?:finished|completed|cleared|beat)\b.{0,32}?(?:in|with(?:\s+a)?\s+time\s+of|time\s*[:：]?)\s*([0-9]+(?::[0-9]+)?(?:\.[0-9]+)?)/i;
-const RE_RECORD_EN_DONE = /(finished|completed|cleared|beat)/i;
 /** `(SR: +0.045 | PB: +0.045 )` / `排名: 1/1` —— 过关记录特有的追加读数（兜底判据）。 */
 const RE_RECORD_EXTRA = /(\(\s*SR\s*:|排名\s*:|P?B\s*:\s*[+-])/;
 

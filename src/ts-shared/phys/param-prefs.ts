@@ -1,4 +1,5 @@
 /** 物理面板参数的持久化（localStorage）。 */
+import { preferences } from '../app/profile.js';
 
 /** localStorage 键前缀；完整键 = 前缀 + app。 */
 export const PHYSICS_PREFS_KEY_PREFIX = 'vbsp:physicsPrefs:';
@@ -17,13 +18,7 @@ export function physicsPrefsKey(app: string): string {
   return `${PHYSICS_PREFS_KEY_PREFIX}${app}`;
 }
 
-function storage(): Storage | null {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage;
-  } catch {
-    return null;
-  }
-}
+const storage = preferences;
 
 function isAllowedValue(value: unknown): value is PhysicsParamValue {
   return typeof value === 'boolean' || (typeof value === 'number' && Number.isFinite(value));

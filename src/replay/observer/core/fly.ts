@@ -5,12 +5,11 @@ import {
   DEG2RAD,
   EYE_STAND,
   FLY_SPEED,
-  FLY_SPEED_FAST,
   MOUSE_MAX_DELTA,
   MOUSE_SENS,
   PITCH_LIMIT,
-} from '../../../../src/replay/support/constants.js';
-import type { Pose } from '../../../../src/replay/support/pose.js';
+} from '../../support/constants.js';
+import type { Pose } from '../../support/pose.js';
 
 /** requestPointerLock 运行时签名（现代 Chromium 支持 options 并返回 Promise）。 */
 type RequestPointerLockFn = (options?: { unadjustedMovement?: boolean }) => Promise<void> | void;

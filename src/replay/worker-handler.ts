@@ -22,14 +22,8 @@ function post(msg: ParseResponse, transfer?: Transferable[]): void {
   if (transfer) ctx.postMessage(msg, transfer); else ctx.postMessage(msg);
 }
 
-/** Worker 入口：只挂 `onmessage`，不 await `handle`——异常已在 `handle` 内转成 `'error'` 响应。 */
-ctx.onmessage = (e: MessageEvent) => {
-  const req = e.data as ParseRequest;
-  void handle(req);
-};
-
 /** 单条请求的全流程：取文件（`req.file` 或缓存）→ 魔数嗅探 → 取字节并缓存 → 原生解析 →生成 `Clip` → 带 transfer 列表回 `'done'`；任一步抛错都收敛为 `'error'` 响应。 */
-async function handle(req: ParseRequest): Promise<void> {
+export async function handleReplayImport(req: ParseRequest): Promise<void> {
   const { id } = req;
   try {
     const file = req.file ?? cachedNativeFile;

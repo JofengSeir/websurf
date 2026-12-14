@@ -2,7 +2,9 @@
 
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { COMPUTE_CAP_DEFAULT } from '../../../src/ts-shared/app/compute-cap.js';
-import { OPTIMIZE_DEFAULTS, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { OPTIMIZE_DEFAULTS, productOptimize, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { mode } from '../../../src/ts-shared/app/profile.js';
+import { HUD_DEFAULTS, type SpeedMode } from '../../../src/ts-shared/gameplay/practice.js';
 
 export interface PhysicsConfig {
   mode: 'noclip' | 'physics';
@@ -93,6 +95,10 @@ export interface CrosshairConfig {
 }
 
 export interface HudConfig {
+  speedMode: SpeedMode;
+  showSpeed: boolean;
+  showKeys: boolean;
+  showFps: boolean;
   /** 显示右上角 HUD（控制 `hudEl` 的 display）。Worker 侧无读取点。 */
   visible: boolean;
   /** 是否显示中心准星（切换 `crosshairEl` 的 hidden 类）。 */
@@ -215,6 +221,8 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     noclipSpeed: 800,
   },
   hud: {
+    ...HUD_DEFAULTS,
+    showKeys: mode === 'game',
     visible: true,
     showCrosshair: true,
     crosshair: {
@@ -240,7 +248,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     showPlaneInfo: false,
   },
   // 「优化处理」默认全关（唯一来源：共享模块 `OPTIMIZE_DEFAULTS`），面板勾选后才生效。
-  optimize: { ...OPTIMIZE_DEFAULTS },
+  optimize: mode === 'game' ? productOptimize('game') : { ...OPTIMIZE_DEFAULTS },
   texture: {
     quality: 'original',
   },

@@ -1,4 +1,6 @@
 /** 三端渲染呈现档的唯一来源。 */
+import { preferences, simulating, observing } from '../../ts-shared/app/profile.js';
+import { renderItemsFor } from './render-panel-spec.js';
 import {
   LIGHTING_PRESENTATION_DEFAULTS,
   setExposure,
@@ -50,6 +52,7 @@ export function renderPrefsScope(): string {
 
 /** 本端的存储键（`vbsp:renderPrefs:<scope>`）。 */
 export function renderPrefsKey(): string {
+  if (observing) return RENDER_PREFS_KEY_PREFIX + 'debug-observe';
   return RENDER_PREFS_KEY_PREFIX + renderPrefsScope();
 }
 
@@ -258,9 +261,11 @@ function putCache(p: RenderPrefs): void {
 /** 立刻落盘（迁移这类一次性写入走它，避免「写完就关页面」丢掉）。 */
 function writeRawNow(p: RenderPrefs): void {
   putCache(p);
-  if (typeof localStorage === 'undefined') return;
   try {
-    localStorage.setItem(renderPrefsKey(), JSON.stringify(p));
+    const scope = renderPrefsScope();
+    const raw = readRaw(renderPrefsKey()) as Partial<RenderPrefs> | null;
+    const stored = raw?.version === RENDER_PREFS_VERSION ? normalize(raw) : defaultRenderPrefs();
+    preferences().setItem(renderPrefsKey(), JSON.stringify(projectRenderPrefs(scope, p, stored)));
   } catch (err) {
     console.warn('[render-prefs] 保存失败:', err);
   }
@@ -273,14 +278,15 @@ export function seedRenderPrefsCache(p: RenderPrefs): void {
 
 /** 合并落盘：180ms 内的连续写入只落最后一次。 */
 export function flushRenderPrefs(): void {
-  if (flushTimer !== null) { clearTimeout(flushTimer); flushTimer = null; }
+  if (flushTimer === null) return;
+  clearTimeout(flushTimer);
+  flushTimer = null;
   if (cachePrefs) writeRawNow(cachePrefs);
 }
 
 function readRaw(key: string): unknown {
-  if (typeof localStorage === 'undefined') return null;
   try {
-    const raw = localStorage.getItem(key);
+    const raw = preferences().getItem(key);
     return raw ? (JSON.parse(raw) as unknown) : null;
   } catch (err) {
     console.warn('[render-prefs] 读取 ' + key + ' 失败:', err);
@@ -302,7 +308,7 @@ if (typeof globalThis.addEventListener === 'function') {
   });
   globalThis.addEventListener('storage', (e) => {
     const ev = e as { key?: string | null };
-    if (ev.key === null || ev.key === undefined || ev.key === renderPrefsKey()) {
+    if (!simulating && (ev.key === null || ev.key === undefined || ev.key === renderPrefsKey())) {
       cacheKey = null;
       cachePrefs = null;
       cachedFpPrefs = null;
@@ -374,6 +380,22 @@ function migrateGamePanelPrefs(): RenderPrefs | null {
   return prefs;
 }
 
+/** 加载时只覆盖开放项；保存时把未开放项留在旧档中，便于回退。只在缓存边界执行。 */
+export function projectRenderPrefs(scope: string, source: RenderPrefs, base = defaultRenderPrefs()): RenderPrefs {
+  if (scope !== 'game' && scope !== 'viewer') return source;
+  for (const item of renderItemsFor(scope)) {
+    if (!item.pref) continue;
+    let value = readPrefsPath(source, item.pref);
+    if (typeof value === 'number') value = Math.max(item.min ?? -Infinity, Math.min(item.max ?? Infinity, value));
+    const patch = prefsPathPatch(item.pref, value);
+    if (patch.textureQuality) base.textureQuality = patch.textureQuality;
+    for (const section of ['camera', 'lighting', 'culling', 'extras', 'present'] as const) {
+      if (patch[section]) Object.assign(base[section], patch[section]);
+    }
+  }
+  return base;
+}
+
 function loadStored(): RenderPrefs {
   const cached = cacheFor();
   if (cached) return cached; // 内存缓存优先：拖动中的最新值不必等落盘
@@ -385,6 +407,7 @@ function loadStored(): RenderPrefs {
     if (raw) console.warn('[render-prefs] 存档版本 ' + String(raw.version) + ' ≠ ' + RENDER_PREFS_VERSION + '，改用默认档');
     p = migrateLegacy() ?? defaultRenderPrefs();
   }
+  p = projectRenderPrefs(renderPrefsScope(), p);
   putCache(p);
   return p;
 }
@@ -491,7 +514,7 @@ export function readRenderPrefs(): RenderPrefs {
 /** 写入（逐段合并）并返回落盘后的完整档；调用方只有代表用户写入的那一端（game 面板 / debug 画质档）。 */
 export function writeRenderPrefs(patch: RenderPrefsPatch): RenderPrefs {
   const cur = loadStored(); // 深链覆盖不落盘：写入一律以存档档为基准
-  const next = normalize({
+  const next = projectRenderPrefs(renderPrefsScope(), normalize({
     ...cur,
     ...patch,
     lighting: { ...cur.lighting, ...(patch.lighting ?? {}) },
@@ -500,7 +523,7 @@ export function writeRenderPrefs(patch: RenderPrefsPatch): RenderPrefs {
     extras: { ...cur.extras, ...(patch.extras ?? {}) },
     present: { ...cur.present, ...(patch.present ?? {}) },
     debug: { ...cur.debug, ...(patch.debug ?? {}) },
-  });
+  }));
   if (patch.present !== undefined) writeRawNow(next);
   else writeRaw(next);
   return next;

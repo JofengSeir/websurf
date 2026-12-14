@@ -1,3 +1,4 @@
+import { preferences } from '../../../../src/ts-shared/app/profile.js';
 /** WebSurf debug 工程的主线程渲染器 `RendererMain`：一帧内做的事固定为「推进本地物理 → 相机同步 → LOD/可见性剔除 → 雾与可视化（碰撞箱、触发器、准星射线）→ draw call」。 */
 
 import { installPoseEntry, cameraPoseOf, yawPitchRadOf } from '../../../../src/renderer-shared/camera/pose-entry.js';
@@ -21,11 +22,10 @@ import {
   createPlayerPresentation,
   type PlayerPresentation,
 } from '../../../../src/ts-shared/app/player-presentation.js';
-import { createSimClock, type SimClock, type SimClockStats } from '../../../../src/ts-shared/app/sim-clock.js';
+import { createSimClock, type SimClockStats } from '../../../../src/ts-shared/app/sim-clock.js';
 import {
   RendererMainBase,
   buildPhysWorldData,
-  computeCameraPhaseAlpha,
   type CameraState,
   type RendererWorldData,
 } from '../../../../src/ts-shared/app/renderer-main-base.js';
@@ -92,7 +92,7 @@ const OPTIMIZE_SCENE_ENABLED = true;
 /** 读取会话级调试开关（localStorage；`'1'` 真 / `'0'` 假，缺省用 fallback）。 */
 function readLocalDebugFlag(key: string, fallback: boolean): boolean {
   try {
-    const v = globalThis.localStorage?.getItem(key);
+    const v = preferences().getItem(key);
     if (v === '1') return true;
     if (v === '0') return false;
   } catch {
@@ -184,16 +184,11 @@ export class RendererMain extends RendererMainBase {
   private predReady = false;
   /** noclip 标记（`setPredictionNoclip` 写入并透传 Rust `set_noclip`）：为真时 `tick` 跳过近平面探测。 */
   private noclipActive = false;
-  // 视觉线（计算步频率）与物理线（physics.tickRate）分离
-  /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
   private readonly pacer = new FramePacer({ renderMode: 'main' });
-  /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
-  /** `currPhysState` 对应的墙钟毫秒（插值分母/停摆判断使用）。 */
   /** 上一份物理状态是否处于 poseHold（释放后需强制重建相机样本）。 */
   private wasPoseHeld = false;
   /** 本地物理步序号（pathRecorder 的 tick 线去重键；传送/重生也不归零）。 */
   private tickSeq = 0;
-  /** 主线程单权威物理的固定步长累加器（秒）：simClock 按 computeRateCap 泵，物理只在累计时间 ≥ 1/physics.tickRate 时步进，余量留到下一次，避免 1000Hz 计算改变 64tick 手感。 */
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun: { run: boolean; dtOverride?: number | null; stepTimebase?: boolean } = {
     run: true,
@@ -203,13 +198,8 @@ export class RendererMain extends RendererMainBase {
   /** 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、输入采样、推进物理步、消费物理事件、读状态、摆相机、推进实体运行期。 */
   private presentation: PlayerPresentation | null = null;
 
-  /** 计算频率上限（Hz）：固定步长模拟时钟的目标频率。 */
-
   /** 物理固定步长（Hz，48–128）：面板 `tickRate` 经 InputBridge 写入，D2 起由呈现循环按此累积步进。 */
   private physicsTickRate = 66;
-
-  /** 固定步长模拟时钟（共享 `sim-clock`）：把「模拟」从 rAF 解耦——rAF 只负责渲染，时钟以 `1/computeRateCap` 固定步长驱动物理/呈现循环。 */
-  private simClock: SimClock | null = null;
 
   // 速度突降诊断（排查「区域内速度被清零」）
   /** 物理段每个阶段后采样一次速度/位置；发现「水平速度从 >150 一步掉到 <40% 且掉了 >100」就把这一跳记进 `globalThis.__vbspDropDiag`（最多 200 条，含阶段名与调用栈）。 */
@@ -338,9 +328,7 @@ export class RendererMain extends RendererMainBase {
         },
         afterTick: (now, _dt) => {
           this.diagVelocity('tick', now);
-          // afterTick 只做只读诊断采样、从不改写 predPhys：返回 false 让共享呈现循环
-          // 复用本步 `phys.tick` 已取到的状态，跳过重复 `phys.state`（P6）。
-          return false;
+          return this.applyPracticeHold();
         },
         onPhysEvent: (event) => {
           const ev = event as RenderPhysEvent;
@@ -401,23 +389,7 @@ export class RendererMain extends RendererMainBase {
             this.cameraPrev = null;
             this.cameraCur = null;
           }
-          const next = this.takeCameraSlot();
-          next.x = st.posX;
-          next.y = st.posY + st.eyeHeight;
-          next.z = st.posZ;
-          next.yaw = st.yaw;
-          next.pitch = st.pitch;
-          const prev = this.cameraCur;
-          const snapped = !prev || !this.viewInitialized || this.shouldSnapCamera(prev, next, now);
-          this.cameraPrev2 = snapped ? next : (this.cameraPrev ?? prev);
-          this.cameraPrev = snapped ? next : prev;
-          this.cameraCur = next;
-          this.cameraCurAtMs = now;
-          if (!this.viewInitialized || snapped) {
-            this.viewYaw = next.yaw;
-            this.viewPitch = next.pitch;
-            this.viewInitialized = true;
-          }
+          this.recordCameraSample(st, now);
         },
       },
     });
@@ -458,7 +430,7 @@ export class RendererMain extends RendererMainBase {
     const dy = this.viewDy;
     this.viewDx = 0;
     this.viewDy = 0;
-    if (this.viewInitialized && !this.poseHold) {
+    if (this.viewInitialized && !this.isPoseHeld()) {
       const pitchLimit = this.config?.input.pitchLimit ?? 89;
       this.viewYaw -= dx * M_YAW;
       this.viewPitch = Math.max(-pitchLimit, Math.min(pitchLimit, this.viewPitch - dy * M_YAW));
@@ -466,9 +438,8 @@ export class RendererMain extends RendererMainBase {
     this.updateCamera(now, overshootSec);
   }
 
-  /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs - overshootSec`）。 */
   protected override isPoseHeld(): boolean {
-    return this.poseHold !== null;
+    return this.poseHold !== null || super.isPoseHeld();
   }
 
   private setupGameplay(entityIoJson?: string): void {
@@ -505,41 +476,11 @@ export class RendererMain extends RendererMainBase {
       this.cameraCur = null;
       return;
     }
-    const cur = this.cameraCur;
-    if (!cur) return;
-    const prev = this.cameraPrev;
-    const yaw = this.viewInitialized ? this.viewYaw : cur.yaw;
-    const pitch = this.viewInitialized ? this.viewPitch : cur.pitch;
-    let px = cur.x;
-    let py = cur.y;
-    let pz = cur.z;
-    if (prev && this.simClock?.running) {
-      const stepSec = 1 / this.physicsTickHz();
-      const clockRemSec = this.simClock.pendingMs / 1000;
-      const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
-      if (Number.isFinite(rawPhaseSec)) {
-        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec);
-        const from = signed < 0 ? (this.cameraPrev2 ?? prev) : prev;
-        const to = signed < 0 ? prev : cur;
-        const alpha = signed < 0 ? 1 + signed : signed;
-        px = alpha === 1 ? to.x : from.x + (to.x - from.x) * alpha;
-        py = alpha === 1 ? to.y : from.y + (to.y - from.y) * alpha;
-        pz = alpha === 1 ? to.z : from.z + (to.z - from.z) * alpha;
-      }
-    }
-    // 1000Hz 计算步里位姿常与上一次相同：跳过重复的 yaw/pitch/position 同步与 needsRender 置位。
-    const yawRad = yaw * DEG2RAD;
-    const pitchRad = pitch * DEG2RAD;
-    const last = this.lastCamPose;
-    if (last.x === px && last.y === py && last.z === pz && last.yaw === yawRad && last.pitch === pitchRad) return;
-    cc.setYawPitch(yawRad, pitchRad, false);
+    if (!this.sampleCameraPose(this.physicsTickHz(), overshootSec)) return;
+    const pose = this.lastCamPose;
+    cc.setYawPitch(pose.yaw, pose.pitch, false);
     cc.update();
-    cc.setPosition(px, py, pz);
-    last.x = px;
-    last.y = py;
-    last.z = pz;
-    last.yaw = yawRad;
-    last.pitch = pitchRad;
+    cc.setPosition(pose.x, pose.y, pose.z);
     this.needsRender = true;
   }
 
@@ -727,6 +668,7 @@ export class RendererMain extends RendererMainBase {
     this.stepGated = false;
     this.stepQuota = 0;
     this.poseHold = null;
+    this.holdPoint = null;
     this.pendingDx = 0;
     this.pendingDy = 0;
     this.pendingKeys = 0;
@@ -845,8 +787,8 @@ export class RendererMain extends RendererMainBase {
     this.pushTriggerDebugVisible = showPush;
     this.otherTriggerDebugVisible = showOther;
     try {
-      globalThis.localStorage?.setItem('vbsp:debug:pushTriggers', showPush ? '1' : '0');
-      globalThis.localStorage?.setItem('vbsp:debug:otherTriggers', showOther ? '1' : '0');
+      preferences().setItem('vbsp:debug:pushTriggers', showPush ? '1' : '0');
+      preferences().setItem('vbsp:debug:otherTriggers', showOther ? '1' : '0');
     } catch {
       /* 隐私模式 / 无 localStorage：只影响下次启动的初值 */
     }

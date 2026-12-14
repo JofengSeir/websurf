@@ -3870,6 +3870,9 @@ const {
 const {
   RENDER_PANEL_SPEC,
   RENDER_PANEL_GROUPS,
+  MANUAL_RENDER,
+  PRODUCT_RENDER,
+  renderItemsFor,
   panelItemsFor,
   panelGroupsFor,
 } = await loadTsBundle('src/renderer-shared/config/render-panel-spec.ts', 'render-panel-spec');
@@ -4071,7 +4074,6 @@ test('render-panel-spec: 每项 pref 都能在默认档解析且类型与控件�
   assert.ok(RENDER_PANEL_GROUPS.length >= 5);
   const groups = new Set(RENDER_PANEL_GROUPS);
   const ids = new Set();
-  const apps = ['debug', 'viewer', 'game'];
   let withPref = 0;
   for (const item of RENDER_PANEL_SPEC) {
     assert.equal(ids.has(item.id), false, 'id 不得重复: ' + item.id);
@@ -4079,7 +4081,6 @@ test('render-panel-spec: 每项 pref 都能在默认档解析且类型与控件�
     assert.ok(groups.has(item.group), item.id + ' 分组合法');
     assert.ok(['live', 'reload', 'rebuild'].includes(item.apply), item.id + ' 生效方式合法');
     assert.ok(item.label.length > 0 && item.title.length > 0, item.id + ' 文案非空');
-    assert.ok(item.apps.length > 0 && item.apps.every((a) => apps.includes(a)), item.id + ' apps 合法');
     assert.notEqual(Boolean(item.pref), Boolean(item.global), item.id + ' pref/global 必须二选一');
     if (item.pref) {
       withPref++;
@@ -4111,16 +4112,83 @@ test('render-panel-spec: 每项 pref 都能在默认档解析且类型与控件�
     }
   }
   assert.ok(withPref >= 15, '大多数项落渲染档（实际 ' + withPref + '）');
-  // panelItemsFor / panelGroupsFor 过滤与顺序
-  const debugItems = panelItemsFor('debug');
-  assert.ok(debugItems.length > 0);
-  assert.ok(debugItems.every((i) => i.apps.includes('debug')));
-  assert.deepEqual(debugItems, RENDER_PANEL_SPEC.filter((i) => i.apps.includes('debug')), '按表内顺序返回');
-  const viewerGroups = panelGroupsFor('viewer');
-  assert.ok(viewerGroups.length > 0);
-  assert.ok(viewerGroups.every((g) => RENDER_PANEL_SPEC.some((i) => i.group === g && i.apps.includes('viewer'))), '空组不返回');
-  assert.deepEqual(viewerGroups, RENDER_PANEL_GROUPS.filter((g) => viewerGroups.includes(g)), '分组顺序遵循 RENDER_PANEL_GROUPS');
-  assert.equal(panelItemsFor('game').length > 0, true, 'game 也有精简项');
+  for (const app of ['debug', 'game', 'viewer']) {
+    const generated = panelItemsFor(app);
+    const actual = [...generated.map(i => i.id), ...Object.keys(MANUAL_RENDER[app])];
+    const expected = app === 'debug' ? [...ids] : PRODUCT_RENDER[app];
+    assert.equal(new Set(actual).size, actual.length, `${app} 控件重复`);
+    assert.deepEqual(actual.sort(), [...expected].sort(), `${app} 缺少控件或引用未知配置`);
+    assert.deepEqual(panelGroupsFor(app), RENDER_PANEL_GROUPS.filter(g => generated.some(i => i.group === g)));
+    for (const id of actual) assert.ok(renderItemsFor('debug').some(i => i.id === id), `${app} 独有 ${id}`);
+  }
+  assert.ok(panelItemsFor('debug').some(i => i.pref === 'extras.nearPlaneScale'));
+});
+
+test('精简端读取旧档只开放指定画面设置，写回时保留未开放项', async () => {
+  const { projectRenderPrefs } = await loadTsBundle('src/renderer-shared/config/render-prefs.ts', 'product-render');
+  const previous = defaultRenderPrefs();
+  previous.lighting.mode = 'texture';
+  previous.camera.fov = 92;
+  previous.extras.nearPlaneScale = 3;
+  previous.culling.pvs = false;
+  previous.debug.bumpOff = true;
+  for (const product of ['game', 'viewer']) {
+    const effective = projectRenderPrefs(product, previous);
+    assert.equal(effective.lighting.mode, product === 'game' ? 'baked' : 'texture');
+    assert.equal(effective.camera.fov, 92);
+    assert.equal(effective.extras.nearPlaneScale, 1);
+    assert.equal(effective.culling.pvs, true);
+    assert.equal(effective.debug.bumpOff, false);
+    effective.camera.fov = 83;
+    const saved = projectRenderPrefs(product, effective, structuredClone(previous));
+    assert.deepEqual(saved, { ...previous, camera: { fov: 83 } });
+  }
+});
+
+test('game 旧面板恢复个人操作偏好，但不覆盖模拟参数、碰撞箱或单项优化', async () => {
+  const { restoreControls } = await loadTsBundle('apps/game/src/panel/panel-controller.ts', 'game-controls');
+  const { createConfig } = await loadTsBundle('apps/game/src/config.ts', 'game-config');
+  const current = createConfig();
+  restoreControls(current, {
+    input: { noclipSpeed: 1200, sensitivity: 2.5 }, hud: { speedMode: 'total', showKeys: false },
+    physics: { gravity: 200, mode: 'noclip' }, player: { halfWidth: 1 }, optimize: { skipWaterRt: true },
+  });
+  const base = createConfig();
+  assert.deepEqual(current.physics, base.physics);
+  assert.deepEqual(current.player, base.player);
+  assert.deepEqual(current.optimize, base.optimize);
+  assert.equal(current.input.noclipSpeed, 1200);
+  assert.equal(current.input.sensitivity, 2.5);
+  assert.equal(current.hud.speedMode, 'total');
+  assert.equal(current.hud.showKeys, false);
+});
+
+test('练习读点恢复速度，按住期间换图不回写旧图位置', async () => {
+  const { Practice, speedReadout } = await loadTsBundle('src/ts-shared/gameplay/practice.ts', 'practice-session');
+  const v = { x: 3, y: -12, z: 4 };
+  assert.deepEqual(speedReadout(v, 'lateral'), { main: '5', second: '' });
+  assert.deepEqual(speedReadout(v, 'lateral-vertical'), { main: '5', second: '12' });
+  assert.deepEqual(speedReadout(v, 'total'), { main: '13', second: '' });
+  const state = { ...v, vx: 81, vy: -20, vz: 36, yaw: 18, pitch: -2, onGround: false };
+  const restored = [];
+  let held;
+  const session = new Practice({ getFullState: () => state, setHoldPoint: p => { held = p; }, loadSavepoint: p => restored.push(p) });
+  session.loadMap('practice-a');
+  assert.equal(session.hold(), false);
+  assert.equal(session.save(), true);
+  assert.ok(session.hold());
+  assert.equal(session.save(), false);
+  assert.equal(session.points.all().length, 1);
+  assert.equal(held.x, state.x);
+  session.release();
+  assert.equal(restored[0].vx, 81);
+  assert.equal(restored[0].vy, -20);
+  session.hold();
+  session.loadMap('practice-b');
+  session.release();
+  assert.equal(held, null);
+  assert.equal(restored.length, 1);
+  assert.equal(session.hold(), false);
 });
 
 test('render-prefs: 旧档保留画质与视野，移除旧呈递策略并归一光照分量', async (t) => {
@@ -4144,6 +4212,8 @@ test('render-prefs: 旧档保留画质与视野，移除旧呈递策略并归一
   assert.equal(prefs.textureQuality, 'mini');
   assert.deepEqual(prefs.present, { antialias: true });
   assert.deepEqual(prefs.debug, { ...RENDER_DEBUG_DEFAULTS, lightView: 'lightmap' });
+  mod.flushRenderPrefs();
+  assert.equal(stored, JSON.stringify(legacy), '没有修改时，页面隐藏或退出不能覆写原档');
   mod.writeRenderPrefs({ debug: { lightView: 'albedo' } });
   mod.flushRenderPrefs();
   assert.deepEqual(JSON.parse(stored).debug, { ...RENDER_DEBUG_DEFAULTS, lightView: 'albedo' });
@@ -6971,7 +7041,28 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
 });
 
 
-const { computeCameraPhaseAlpha } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
+const { computeCameraPhaseAlpha, RendererMainBase } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
+
+test('相机回溯只影响眼位，物理旧角度不覆盖最新转向，传送时贴齐', () => {
+  const camera = new RendererMainBase();
+  camera.simClock = { running: true, pendingMs: 0 };
+  const sample = (posX, now) => camera.recordCameraSample({ posX, posY: 8, posZ: 0, eyeHeight: 64, yaw: 0, pitch: 0 }, now);
+  sample(0, 0);
+  sample(10, 16);
+  camera.viewYaw = 90;
+  camera.viewPitch = -45;
+  sample(20, 32);
+  camera.physicsAccumulator = 1 / 128;
+  assert.ok(camera.sampleCameraPose(64, 0));
+  assert.deepEqual(camera.lastCamPose, { x: 15, y: 72, z: 0, yaw: Math.PI / 2, pitch: -Math.PI / 4 });
+  assert.ok(camera.sampleCameraPose(64, 1 / 64));
+  assert.equal(camera.lastCamPose.x, 5);
+  assert.equal(camera.lastCamPose.yaw, Math.PI / 2);
+  sample(500, 48);
+  camera.sampleCameraPose(64, 1 / 64);
+  assert.equal(camera.lastCamPose.x, 500);
+  assert.equal(camera.lastCamPose.yaw, 0);
+});
 
 test('相机回溯跨物理步时位移连续，唤醒抖动不改变匀速运动', () => {
   const step = 1 / 66;

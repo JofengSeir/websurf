@@ -83,7 +83,7 @@ function parseModules(text, app) {
     const p = l.slice(3).trim();
     if (!/[./]/.test(p) || p.length > 220) continue;
     if (/^[A-Za-z0-9_$-]+$/.test(p)) continue;
-    if (!/\.(ts|js|mjs|cjs|json)$/.test(p) && !p.startsWith('pkg/')) continue;
+    if (!/\.(ts|js|mjs|cjs|json|html|css)$/.test(p) && !p.startsWith('pkg/')) continue;
     marks.push({ i, p });
   }
   const mods = new Map();
@@ -137,6 +137,9 @@ if (uninjected.length) {
 // ── 2) 判据常量（现状由 .tmp/gates2/probe.mjs 取证，EVIDENCE 记录）───────────
 const REQUIRED = {
   'debug/app': [
+    'src/replay/observer/app.ts',
+    'src/replay/session.ts',
+    'src/ts-shared/gameplay/practice.ts',
     'src/renderer-shared/scene/render-session.ts',
     'src/renderer-shared/environment/post-fx.ts',
     'src/renderer-shared/shader/water.ts',
@@ -146,8 +149,9 @@ const REQUIRED = {
     'src/renderer-shared/scene/particles.ts',
     'src/ts-shared/app/config-sync.ts',
   ],
-  'debug/worker': ['src/ts-shared/app/bsp-worker-handler.ts'],
+  'debug/worker': ['src/ts-shared/app/bsp-worker-handler.ts', 'src/replay/worker-handler.ts'],
   'game/app': [
+    'src/ts-shared/gameplay/practice.ts',
     'src/renderer-shared/scene/render-session.ts',
     'src/renderer-shared/environment/post-fx.ts',
     'src/renderer-shared/shader/water.ts',
@@ -159,6 +163,8 @@ const REQUIRED = {
   ],
   'game/worker': ['src/ts-shared/app/bsp-worker-handler.ts'],
   'viewer/app': [
+    'src/replay/observer/app.ts',
+    'src/replay/session.ts',
     'src/renderer-shared/scene/render-session.ts',
     'src/renderer-shared/environment/post-fx.ts',
     'src/renderer-shared/shader/water.ts',
@@ -166,7 +172,7 @@ const REQUIRED = {
     'src/renderer-shared/scene/lasers.ts',
     'src/renderer-shared/scene/particles.ts',
   ],
-  'viewer/worker': ['src/renderer-shared/config/render-prefs.ts'],
+  'viewer/worker': ['src/renderer-shared/config/render-prefs.ts', 'src/replay/worker-handler.ts'],
 };
 
 /** 三端 app.js 必须一致的共享渲染/数据核心。 */
@@ -194,29 +200,19 @@ const CORE_MODULES = [
  */
 const NUMERIC_RENAME_ALLOW = new Set([
   // CORE 三端 app.js
-  'src/renderer-shared/scene/assemble-scene.ts',
-  'src/renderer-shared/scene/visibility-controller.ts',
-  'src/renderer-shared/scene/lasers.ts',
   'src/renderer-shared/scene/particles.ts',
-  'src/renderer-shared/shader/water.ts',
-  'src/renderer-shared/environment/post-fx.ts',
-  'src/renderer-shared/environment/scene-environment.ts',
-  'src/renderer-shared/camera/near-plane.ts',
-  'src/ts-shared/entity/classes/triggers.ts',
-  // 仅 debug/game app.js 对比里出现数字重命名的模块
-  'src/renderer-shared/render/create-renderer.ts',
-  'src/renderer-shared/shader/bumpmap.ts',
-  'src/ts-shared/phys/map-cvars.ts',
+  // debug 同时装入观察会话，el、section、num 等名字被 esbuild 加数字后缀。
+  'src/ts-shared/gameplay/practice.ts',
+  'src/ts-shared/app/dom-helpers.ts',
+  'src/ts-shared/app/config-sync.ts',
+  'src/renderer-shared/environment/fog-controller.ts',
+  'src/ts-shared/entity/start-solid.ts',
+  'src/renderer-shared/config/render-prefs.ts',
   // G 键关联 UI 重做（interact-ui/entity-chain 等 debug 新模块）改变 debug bundle
   // 顶层命名空间，esbuild 对这两个共享模块内的局部标识符也加了数字后缀；
   // 归一化后 debug/game 文本逐字相同（同一份源码、同一套导出），非实现分叉。
   'src/renderer-shared/config/render-panel-ui.ts',
   'src/ts-shared/entity/variant.ts',
-  // P2-2a 把 renderMirrorPlane / renderRefraction 拆进独立子模块后，esbuild 顶层命名空间
-  // 变化使这两个模块内的 renderer 参数在 debug/game 分别取 renderer / renderer2；
-  // 数字后缀归一化后逐字相同，同一份源码、同一套导出，非实现分叉。
-  'src/renderer-shared/shader/water/planar-reflect.ts',
-  'src/renderer-shared/shader/water/refract-underwater.ts',
   'src/ts-shared/entity/classes/brush.ts',
 ]);
 
@@ -226,13 +222,10 @@ const NUMERIC_RENAME_ALLOW = new Set([
  */
 const KNOWN_CONTENT_DIFF_ALLOW = new Map([
   ['src/ts-shared/wasm/loader.ts', 'debug 走内嵌 wasm（__VBSP_WASM_B64__）分支，产物级条件差异'],
-  ['src/renderer-shared/config/render-prefs.ts', 'debug 多 applyRenderDebugSwitches 调试开关（已登记差异）'],
   ['src/renderer-shared/camera/pose-entry.ts', 'debug 多 poseHold 注入点（回放/飞行相机）'],
-  ['src/renderer-shared/environment/render-sky-pass.ts', 'debug 多调试层参数（产物级条件差异）'],
   // v2 增强插件落地后 debug bundle 顶层命名空间变化，esbuild 把解构别名从
   // `distance`（game）改成 `distance2`（debug）；语义相同，非实现分叉。
   ['src/renderer-shared/scene/rot-buttons.ts', 'esbuild 顶层重命名导致解构别名 distance2/distance 差异（语义相同）'],
-  ['src/ts-shared/input/keymap.ts', 'debug 仅引用默认键位子集，game 完整引用改键面板与持久化导出（esbuild 摇树裁剪差异）'],
 ]);
 
 /** 允许只出现在个别端 app.js 的共享模块（白名单，出现新的独有模块即分叉）。 */
@@ -264,12 +257,19 @@ const FORBIDDEN_IN_VIEWER = [
  */
 const LINE_COUNT_ALLOW = new Map([
   ['src/ts-shared/wasm/loader.ts', { maxRatio: 1.4, reason: 'debug 内嵌 wasm 分支只在 debug 产物展开' }],
-  ['src/ts-shared/input/keymap.ts', { maxRatio: 6.5, reason: 'debug 仅引用子集导出，game 完整引用改键面板与持久化（esbuild 摇树裁剪所致）' }],
 ]);
 const LINE_WARN_RATIO = 1.15;
 const LINE_FAIL_RATIO = 2.0;
 
 // ── 3) 必需指纹 ─────────────────────────────────────────────────────────────
+for (const [key, artifact] of Object.entries(art)) {
+  if (!key.startsWith('game/') && !key.startsWith('viewer/')) continue;
+  for (const path of artifact.mods.keys()) {
+    if (path.startsWith('src/debug-tools/') || (key.startsWith('game/') && path.startsWith('src/replay/'))) {
+      fail(`${key}: 误打包 ${path}`);
+    }
+  }
+}
 for (const [k, modules] of Object.entries(REQUIRED)) {
   const a = art[k];
   if (!a) continue; // 缺失已在上方记 violation

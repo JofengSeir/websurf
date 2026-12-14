@@ -20,12 +20,10 @@ import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../.
 import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities, type SkyCameraParams } from '../../../src/renderer-shared/environment/miniature-sky.js';
 import { RendererMain } from './renderer/renderer-main.js';
 import { PanelController } from './panel/panel-controller.js';
-import { SavePointStore, SAVEPOINT_MAX, type SavePoint } from '../../../src/ts-shared/gameplay/savepoint.js';
+import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
 import { readRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js';
-import { buildRenderPanel, createRenderPanelApi, type RenderPanelValue } from '../../../src/renderer-shared/config/render-panel-ui.js';
+import { buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
-import { setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
-import type { RenderPanelItem } from '../../../src/renderer-shared/config/render-panel-spec.js';
 import {
   createAppRuntime,
   type AppHooks,
@@ -37,6 +35,10 @@ import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshn
 // 部署新鲜度自检：线上页面检测到新部署时提示并默认强制刷新；本地占位符下自动 no-op。
 installDeployFreshness();
 
+export type { BindableAction };
+startGame();
+
+function startGame(): void {
 const config: RuntimeConfig = createConfig();
 
 const dom = {
@@ -61,12 +63,8 @@ const dom = {
 } as const;
 
 const keyboard = new KeyboardInput(loadKeymap());
-// 面板改键入口：KeyboardInput 实例挂到 globalThis.__keyboardInput，面板提交键位时取它调 setKeymap
-(globalThis as unknown as { __keyboardInput?: KeyboardInput }).__keyboardInput = keyboard;
-
 // 键位表变更 → 立即刷新左下角按键簇标签；HUD 与面板读同一份 loadKeymap
 keyboard.onKeymapChange(() => syncKeyHudLabels());
-export type { BindableAction };
 const mouseBuffer = new MouseBuffer();
 const pointerLock = new PointerLockController();
 
@@ -91,10 +89,7 @@ let speedUpdateAt = 0;
 let wheelJumpPending = false;
 /** 当前地图名（handleLoadBsp 去掉 .bsp 后缀写入；SavePointStore 以它为持久化键）。 */
 let currentMapName = '';
-/** 存点存储：X 存点、C 定身、面板列表三处共用；按地图持久化，容量 SAVEPOINT_MAX。 */
-const savePointStore = new SavePointStore();
-/** 按住 C 期间的冻结存点；非空即处于定身态，keyup 交给 endHoldPoint 释放。 */
-let holdPoint: SavePoint | null = null;
+let practice: ReturnType<typeof bindPractice>;
 
 /** P2 Step2：game 薄入口——通道判定/renderMode/wasm 注入/桥接/渲染器+通用回调骨架/ init·start/主线程 wasm 预热全部走共享 createAppRuntime（9 步固定序见 runtime 文件头）。 */
 async function main(): Promise<void> {
@@ -145,8 +140,14 @@ async function main(): Promise<void> {
   // 启动段：此时世界未建，与物理相关的段先暂存（既有行为，不在此修）
   syncFullConfig();
 
-  // 4. 面板（参数变更实时同步主线程物理；构造与回调见 createPanel）
-  panel = createPanel(bridge);
+  // 面板和共享练习动作在初始偏好加载后接线。
+  panel = new PanelController(config, bridge, renderer, () => pointerLock.isLocked(), () => practice.cancelRecording());
+  practice = bindPractice({
+    config, keyboard, host: renderer, status: setStatus,
+    canPlay: () => sceneReady && pointerLock.isLocked(),
+    onSpeed: noclipSpeed => bridge?.sendConfig('input', { noclipSpeed }),
+    onChange: () => panel?.save(),
+  });
   initPanelMeta();
   renderer.syncRenderPrefs(readRenderPrefs());
   renderer.setOptimizeFlags(config.optimize);
@@ -162,7 +163,7 @@ async function main(): Promise<void> {
   startInputLoop();
 }
 
-/** 渲染归属解析：三端统一默认走主线程直通渲染（`HTMLCanvasElement` + `desynchronized: true` + `alpha: false`）。 */
+/** 默认主线程渲染，WebGL 上下文参数由共享呈递设置控制。 */
 function resolveRenderMode(): 'main' | 'worker' {
   const g = globalThis as { __vbspRenderWorkerOn?: boolean };
   if (g.__vbspRenderWorkerOn !== true) return 'main';
@@ -206,54 +207,6 @@ function createGameHooks(
       pendingDeathY = deathY;
     },
   };
-}
-
-/** 面板构造（回调与旧 main 完全一致；从薄入口抽出以保持 main <50 行）。 */
-function createPanel(bridgeImpl: InputBridge): PanelController {
-  return new PanelController(
-    config,
-    bridgeImpl,
-    () => pointerLock.isLocked(),
-    (params) => renderer?.setPredictionParams(params),
-    (hw, sh, dh) => renderer?.setPredictionHull(hw, sh, dh),
-    (active) => renderer?.setPredictionNoclip(active),
-    (quality) => void renderer?.applyTextureQuality(quality),
-    (fov) => renderer?.setFov(fov),
-    (dist) => renderer?.setRenderDistance(dist),
-    (exposure) => renderer?.applyLighting({ exposure }),
-    (gamma) => renderer?.applyLighting({ lightGamma: gamma }),
-    (scale) => renderer?.applyLighting({ ambientScale: scale }),
-    (mode) => renderer?.setLightingMode(mode),
-    (i) => {
-      const list = savePointStore.delete(i);
-      panel?.renderSavePoints(list);
-    },
-    (i) => {
-      const list = savePointStore.all();
-      const sp = list[i];
-      if (sp && renderer) {
-        renderer.loadSavepoint(sp);
-        setStatus(`已读点 #${i + 1} @ (${sp.x.toFixed(0)}, ${sp.y.toFixed(0)}, ${sp.z.toFixed(0)})`, 'success');
-      }
-    },
-    // task-95：计算频率上限（physics.computeRateCap，独立于物理步长 tickRate）：主线程
-    // 计算时钟按它泵帧，并在计算步内按 tickRate 做固定物理步进。
-    // HUD「计算 xxxHz / 呈现 xxxfps」读模拟时钟统计（未接线时传 null 即显示 —）。
-    (hz) => renderer?.setComputeRateCap(hz),
-    () => renderer?.simClockStats ?? null,
-    // 优化处理（config.optimize）：交给共享渲染层运行时开关
-    // （src/renderer-shared/config/optimize-flags.ts 的 setOptimizeFlags）。
-    // 启动时由 PanelController.sendAllPrefs 按 vbsp:panelPrefs 恢复一次，之后每次勾选再应用一次。
-    (flags) => renderer?.setOptimizeFlags(flags),
-    // 横向限速（physics.maxHorizontalSpeed，0=关闭）→ 共享宿主 EntityGameplay.setUserSpeedCap
-    // （生效值 = min(地图 sv_maxvelocity, 用户值)）。
-    (cap) => renderer?.setHorizontalSpeedCap(cap),
-    () => {
-      savePointStore.clear();
-      panel?.renderSavePoints([]);
-      setStatus('已清空当前地图存点', 'success');
-    },
-  );
 }
 
 function bindInput(): void {
@@ -300,25 +253,6 @@ function bindInput(): void {
     p.then((ok) => {
       if (!ok) setStatus('锁定失败，请再次点击画布（确保焦点在页面内）', 'error');
     });
-  });
-
-  // 存点 / 读点快捷键（用户定调）：X 存点；C 按住 = 定在存点（速度 0），
-  // 松开 = 恢复存点速度。独立于 KeyState（不参与物理输入），仅锁定状态下响应。
-  window.addEventListener('keydown', (e) => {
-    if (!pointerLock.isLocked()) return;
-    if (e.code === 'KeyX') {
-      e.preventDefault();
-      savePoint();
-    } else if (e.code === 'KeyC' && !holdPoint) {
-      e.preventDefault();
-      startHoldPoint();
-    }
-  });
-  window.addEventListener('keyup', (e) => {
-    if (e.code === 'KeyC' && holdPoint) {
-      e.preventDefault();
-      endHoldPoint();
-    }
   });
 
   pointerLock.onLockChange((locked) => {
@@ -569,13 +503,8 @@ function ensureSpeedHudNodes(el: HTMLElement): SpeedHudNodes {
 function updateSpeedHud(): void {
   if (!renderer || !dom.statsEl) return;
   const v = renderer.getCurrentVel();
-  const lateral = Math.hypot(v.x, v.z);
-  const vertical = Math.abs(v.y);
-  const total = Math.hypot(v.x, v.y, v.z);
   const mode = config.hud.speedMode;
-  // 主数字：lateral / total；lateral-vertical 模式再把竖直速度作为次数字（其余模式隐藏）。
-  const mainText = (mode === 'lateral' || mode === 'lateral-vertical' ? lateral : total).toFixed(0);
-  const secondText = mode === 'lateral-vertical' ? vertical.toFixed(0) : '';
+  const { main: mainText, second: secondText } = speedReadout(v, mode);
   const key = `${mode}|${mainText}|${secondText}`;
   if (key === lastSpeedKey) return;
   lastSpeedKey = key;
@@ -627,7 +556,7 @@ function updateKeyHud(state: KeyState): void {
   const mask = keysToMask(state);
   if (mask === keyHudMask) return;
   keyHudMask = mask;
-  for (const [action, el] of keyHudEls) el.classList.toggle('on', state[action] === true);
+  for (const [action, el] of keyHudEls) el.classList.toggle('on', action !== 'noclip' && state[action] === true);
 }
 
 /** 主线程加载 BSP（物理与渲染均在主线程；BSP 解析可经短生命周期 Loader Worker）。 */
@@ -661,14 +590,12 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
     dom.panelMapName.title = currentMapName;
   }
   renderPanelHandle?.sync(); // 顶部「未载入地图」状态行随之收起
-  savePointStore.load(currentMapName);
-  panel?.renderSavePoints(savePointStore.all());
-  // 读取地图后退出面板，改用加载进度覆盖层
-  panel?.hide();
+  sceneReady = false;
+  practice.loadMap(currentMapName);
+  panel?.hide(true);
   // 主线程 wasm 就绪（BspProcessor / decompress_mtz 都来自该模块；失败即无法解析，报错并中止）
   await mainWasmReady.catch((e) => { console.error('[app] 主线程 wasm 初始化失败，无法解析地图：', e); setStatus('主线程 wasm 初始化失败，无法加载地图（详见控制台）', 'error'); throw e; });
   renderer.disposeScene();
-  sceneReady = false;
   setStatus(`正在加载 ${fileName}（后台 Worker 解析 BSP）...`, '');
   showLoading(fileName);
   await new Promise((r) => setTimeout(r, 0)); // 让 UI 先更新（解析耗时较长）
@@ -756,6 +683,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
     renderer.setSpawnPoints(bundle.spawnList);
     // 参数同步（主线程物理 + 面板/输入；含灵敏度，防操作分叉）
     syncFullConfig();
+    renderer.setPredictionNoclip(config.physics.mode === 'noclip');
 
     sceneReady = true;
     setStatus(
@@ -790,37 +718,6 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
   }
 }
 
-/** X 键存点：采样当前完整状态（位置/朝向/速度/着地）入列表并持久化。 */
-function savePoint(): void {
-  if (!sceneReady || !renderer) return;
-  const s = renderer.getFullState();
-  const point: SavePoint = { ...s, t: performance.now() };
-  const list = savePointStore.add(point);
-  panel?.renderSavePoints(list);
-  setStatus(`已存点（${list.length}/${SAVEPOINT_MAX}） @ (${s.x.toFixed(0)}, ${s.y.toFixed(0)}, ${s.z.toFixed(0)})`, 'success');
-}
-
-/** C 键按住：定在最近存点（每帧冻结——位置/朝向=存点、速度=0；空中悬停/地面站定）。 */
-function startHoldPoint(): void {
-  if (!sceneReady || !renderer) return;
-  const sp = savePointStore.latest();
-  if (!sp) {
-    setStatus('无存点（X 键可存点）', 'error');
-    return;
-  }
-  holdPoint = sp;
-  renderer.setHoldPoint(sp);
-  setStatus('已定在存点（松开 C 恢复速度）', 'success');
-}
-
-/** C 键松开：解除冻结并恢复存点速度。 */
-function endHoldPoint(): void {
-  if (!holdPoint || !renderer) return;
-  renderer.releaseHoldPoint(holdPoint);
-  holdPoint = null;
-  setStatus('已恢复存点速度', 'success');
-}
-
 function syncFullConfig(): void {
   if (!bridge || !configSync) return;
   // V8/P2：锁定模式下强制 tickRate=64（防面板/外部消息绕过）——保留在 sync 前（旧行为）
@@ -834,8 +731,6 @@ function syncFullConfig(): void {
 /** 权威健康消息缓冲（面板「权威健康」控制台；最新在顶，限 30 条）。 */
 const healthLogger = createHealthLogger(30);
 const pushHealthLog = (msg: string) => healthLogger.push(msg);
-const healthClearBtn = document.getElementById('health-clear');
-healthClearBtn?.addEventListener('click', () => healthLogger.clear());
 function setStatus(msg: string, cls: 'success' | 'error' | ''): void {
   setStatusBadge(dom.statusEl, msg, cls);
 }
@@ -875,16 +770,6 @@ function setError(msg: string): void {
   console.error(`[app] ${msg}`);
 }
 
-// 更多画面项
-// 控件来自共享规格表；game 只显示本页还没有的项（规格表里 apps 含 game 的那些）。
-/** 面板写档后同步回 config：本页原生控件保存时是拿 \`config.lighting\` 整体覆盖，不同步会被旧值顶掉。 */
-function mirrorRenderPrefToConfig(item: RenderPanelItem, value: RenderPanelValue): void {
-  if (!item.pref) return;
-  if (item.pref.startsWith('lighting.')) {
-    (config.lighting as unknown as Record<string, unknown>)[item.pref.slice('lighting.'.length)] = value;
-  }
-}
-
 /** 共享面板句柄（载图后调 sync 刷新顶部「未载图」状态行）。 */
 let renderPanelHandle: { sync: () => void } | null = null;
 
@@ -894,7 +779,11 @@ function setupRenderPanel(): void {
   const baseApi = createRenderPanelApi({
     app: 'game',
     onPrefApplied(item, value, prefs) {
-      mirrorRenderPrefToConfig(item, value);
+      if (item.pref === 'camera.fov') renderer?.setFov(Number(value));
+      if (item.pref === 'textureQuality') {
+        config.texture.quality = prefs.textureQuality;
+        void renderer?.applyTextureQuality(prefs.textureQuality);
+      }
       renderer?.syncRenderPrefs(prefs);
     },
     onScheduleRebuild: () => scheduleMapReload(),
@@ -930,3 +819,4 @@ void main();
 
 // 关闭确认兜底（Ctrl+W 防误关）浏览器不允许页面用 keydown preventDefault 拦截 Ctrl+W 这类浏览器快捷键，但 beforeunload 可以：标签页关闭 / 刷新 / 离开前弹原生确认框
 installCloseGuard(() => ({ hasMap: currentMapName !== '' }));
+}

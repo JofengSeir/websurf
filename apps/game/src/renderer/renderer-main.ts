@@ -37,19 +37,16 @@ import {
   createPlayerPresentation,
   type PlayerPresentation,
 } from '../../../../src/ts-shared/app/player-presentation.js';
-import { createSimClock, type SimClock, type SimClockStats } from '../../../../src/ts-shared/app/sim-clock.js';
+import { createSimClock, type SimClockStats } from '../../../../src/ts-shared/app/sim-clock.js';
 import {
   RendererMainBase,
   buildPhysWorldData,
-  computeCameraPhaseAlpha,
-  type CameraState,
   type RendererWorldData,
 } from '../../../../src/ts-shared/app/renderer-main-base.js';
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import { Variant } from '../../../../src/ts-shared/entity/variant.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
 
-const DEG2RAD = Math.PI / 180;
 /** 视觉俯仰钳制（度）：与 Rust `player::PITCH_CLAMP`（89）一致。 */
 const VIEW_PITCH_CLAMP = 89;
 
@@ -76,42 +73,19 @@ export class RendererMain extends RendererMainBase {
   private predPhys: PhysWorld | null = null;
   /** 主线程物理是否就绪（`tick` 的物理分支由它把关）。 */
   private predReady = false;
-  /** 按住 C 读点时的冻结目标（非空即冻结中：`tick` 每帧把物理写回该位姿并把速度清零）。 */
-  private holdPoint: {
-    x: number; y: number; z: number;
-    yaw: number; pitch: number;
-    onGround: boolean;
-  } | null = null;
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun = { run: true };
   private readonly _planSkip = { run: false };
   /** 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、喂输入给主线程物理、消费物理事件、读状态、摆相机、推进实体运行期——与 debug 共用同一份序列。 */
   private presentation: PlayerPresentation | null = null;
 
-  /** 计算频率上限（Hz）：固定步长模拟时钟每秒泵多少次「计算步」，主线程两种权威模式都用它。 */
   private lastEntityIoJson: string | undefined = undefined;
-
-  // 视觉线（计算步频率）与物理线（physics.tickRate）分离
-  /** 上上一步物理的眼位（供 vsync 回溯插值用）。 */
-  /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
-  /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
   private readonly pacer: FramePacer;
-  /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
-
-  /** 固定步长模拟时钟（共享 `sim-clock`）：把「计算」从 rAF 解耦——rAF 只负责渲染，时钟以 `1/computeRateCap` 泵计算步。 */
-  private simClock: SimClock | null = null;
-
-  /** 主线程单权威物理的固定步长累加器（秒）：simClock 按 computeRateCap 泵，物理只在累计时间 ≥ 1/physics.tickRate 时步进，余量留到下一次，避免 1000Hz 计算改变 64tick 手感。 */
 
   /** 待跑一次的注入生效性统计（`applyLightmap` 施加成功时置位、`tick` 在首帧 `renderer.render` 之后消费一次）。 */
   private pendingInjectReport = false;
   /** 注入生效性统计是否已跑（幂等保护，跨地图由 `disposeScene` 复位）。 */
   private injectReported = false;
-
-  // Source 实体运行期（共享宿主）
-  /** 实体副作用宿主（`src/ts-shared/gameplay/entity-gameplay.ts`）：装配 `EntitySystem`、把实体 I/O 落到渲染物理线并转发给权威 Worker、维护跳跃增幅区与玩家名门控。 */
-
-  /** 默认跳高（HU）：由 config 的 `jumpSpeed²/(2·gravity)` 反推（与共享 `params.ts` 同式），「跳跃增幅区」离开时用这个值把跳高压回去；未 init 前保持 Rust 默认 57。 */
 
   private readonly renderMode: 'main' | 'worker';
   private renderWorker: Worker | null = null;
@@ -159,16 +133,7 @@ export class RendererMain extends RendererMainBase {
       hooks: {
         beginFrame: () => (this.predReady && this.predPhys !== null ? this._planRun : this._planSkip),
         beforeTick: () => {},
-        afterTick: () => {
-          // 冻结分支：把物理写回存点位姿（位置/朝向 = 存点，速度 = 0，着地 = 存点值），
-          // 悬停到解除（`releaseHoldPoint`）。
-          if (this.holdPoint) {
-            const h = this.holdPoint;
-            this.predPhys?.set_state(h.x, h.y, h.z, h.yaw, h.pitch, 0, 0, 0, h.onGround);
-            return true;
-          }
-          return false;
-        },
+        afterTick: () => this.applyPracticeHold(),
         onPhysEvent: (event) => {
           const ev = event as { kind?: string } | null;
           if (ev && (ev.kind === 'teleport' || ev.kind === 'death')) {
@@ -176,32 +141,7 @@ export class RendererMain extends RendererMainBase {
           }
         },
         applyCamera: (st) => {
-          if (!this.camera) return;
-          const next = this.takeCameraSlot();
-          next.x = st.posX;
-          next.y = st.posY + st.eyeHeight;
-          next.z = st.posZ;
-          next.yaw = st.yaw;
-          next.pitch = st.pitch;
-          const now = performance.now();
-          const prev = this.cameraCur;
-          const snapped = !prev || this.shouldSnapCamera(prev, next, now);
-          if (snapped) {
-            this.cameraPrev2 = next;
-            this.cameraPrev = next;
-          } else {
-            this.cameraPrev2 = this.cameraPrev ?? prev;
-            this.cameraPrev = prev;
-          }
-          this.cameraCur = next;
-          this.cameraCurAtMs = now;
-          // 仅在首次初始化、定身冻结或位姿突变（传送/重生/读点）时从物理 state 对齐视角，
-          // 正常转动不拿 64tick 物理步的旧角度覆盖高频 stepVisual 视角（防止顶角回弹）。
-          if (!this.viewInitialized || this.holdPoint !== null || snapped) {
-            this.viewYaw = next.yaw;
-            this.viewPitch = next.pitch;
-            this.viewInitialized = true;
-          }
+          if (this.camera) this.recordCameraSample(st, performance.now());
         },
       },
     });
@@ -695,37 +635,12 @@ export class RendererMain extends RendererMainBase {
     }
   }
 
-  /** 按住 C 读点：登记冻结目标；此后 `tick` 每帧把物理写回该位姿并把速度归零（空中悬停、地面站定）。只写本类字段，不立即改物理；解除见 `releaseHoldPoint`。 */
-  setHoldPoint(sp: {
-    x: number; y: number; z: number;
-    yaw: number; pitch: number;
-    onGround: boolean;
-  }): void {
-    this.holdPoint = sp;
-  }
-
-  /** 松开 C：清冻结目标，并按存点全量恢复（含速度与权威同步，见 `loadSavepoint`）。 */
-  releaseHoldPoint(sp: {
-    x: number; y: number; z: number;
-    yaw: number; pitch: number;
-    vx: number; vy: number; vz: number;
-    onGround: boolean;
-  }): void {
-    this.holdPoint = null;
-    this.loadSavepoint(sp);
-  }
-
   /** 绑定后的 rAF 回调（`start` 与 `tick` 都把它交给 rAF，避免每次 bind 产生新函数）。 */
   private readonly boundTick = this.tick.bind(this);
 
   /** 基座 `setSpawnPoints` / `getCurrentVel` 的物理实例入口（字段名各端历史不同，基座只认接口）。 */
   protected getPredictionPhys(): PhysWorld | null {
     return this.predPhys;
-  }
-
-  /** 把当前/上一步相机位姿插值到当前精确仿真相位（`physicsAccumulator + simClock.pendingMs - overshootSec`）。 */
-  protected override isPoseHeld(): boolean {
-    return this.holdPoint !== null;
   }
 
   private setupGameplay(entityIoJson?: string): void {
@@ -739,43 +654,12 @@ export class RendererMain extends RendererMainBase {
   }
 
   protected override updateCamera(_now: number, overshootSec = 0): void {
-    const cur = this.cameraCur;
     const cam = this.camera;
-    if (!cur || !cam) return;
-    const prev = this.cameraPrev;
-    const yaw = this.viewInitialized ? this.viewYaw : cur.yaw;
-    const pitch = this.viewInitialized ? this.viewPitch : cur.pitch;
-    let px = cur.x;
-    let py = cur.y;
-    let pz = cur.z;
-
-    if (prev && this.simClock?.running) {
-      const stepSec = 1 / this.physicsTickHz();
-      const clockRemSec = this.simClock.pendingMs / 1000;
-      const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
-      if (Number.isFinite(rawPhaseSec)) {
-        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec);
-        const from = signed < 0 ? (this.cameraPrev2 ?? prev) : prev;
-        const to = signed < 0 ? prev : cur;
-        const alpha = signed < 0 ? 1 + signed : signed;
-        px = alpha === 1 ? to.x : from.x + (to.x - from.x) * alpha;
-        py = alpha === 1 ? to.y : from.y + (to.y - from.y) * alpha;
-        pz = alpha === 1 ? to.z : from.z + (to.z - from.z) * alpha;
-      }
-    }
-
-    // worker 模式 1000Hz 下位姿常与上一次相同：跳过重复的 position/rotation 写入与四元数重算。
-    const yawRad = yaw * DEG2RAD;
-    const pitchRad = pitch * DEG2RAD;
-    const last = this.lastCamPose;
-    if (last.x !== px || last.y !== py || last.z !== pz || last.yaw !== yawRad || last.pitch !== pitchRad) {
-      cam.position.set(px, py, pz);
-      cam.rotation.set(pitchRad, yawRad, 0, 'YXZ');
-      last.x = px;
-      last.y = py;
-      last.z = pz;
-      last.yaw = yawRad;
-      last.pitch = pitchRad;
+    if (!cam || !this.cameraCur) return;
+    if (this.sampleCameraPose(this.physicsTickHz(), overshootSec)) {
+      const pose = this.lastCamPose;
+      cam.position.set(pose.x, pose.y, pose.z);
+      cam.rotation.set(pose.pitch, pose.yaw, 0, 'YXZ');
     }
     // 无锁双环路：worker 自驱动 rAF 直接从 SAB 读最新位姿并插值，零 postMessage 乒乓。
     this.syncPoseToSab();

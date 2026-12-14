@@ -1,7 +1,7 @@
 /** Source 引擎演示录像（`.dem`）的顶层解析：文件头 + 消息链 + 逐帧玩家轨迹。 */
 
 import { BitReader } from './bits.js';
-import { currentTickRef, type DemoServerInfo, type EntityProps, NetContext, parsePacket, resetUserinfoTimeline, userinfoTimeline, type DemoParseStats } from './net.js';
+import { currentTickRef, type DemoServerInfo, type EntityProps, NetContext, parsePacket, resetUserinfoTimeline, type DemoParseStats } from './net.js';
 import { readDataTables, type DataTables } from './tables.js';
 
 /** 共享 UTF-8 解码器：`decode` 不带 stream 时无状态，可安全复用；名字条目 / 聊天解码在加载与名称时间线里被调很多次，避免每次新建。 */
@@ -573,29 +573,6 @@ function isSteamGuidLike(s: string): boolean {
 /** 单条 `player_info_s` 的字节数（`name[32] + userID + steamID[32] + extra + friendsID + friendsName[32] + 三个 1 字节标志 + customFile[4] + filesDownloaded + moreExtra`）—— 与签入期槽 0 实测的 132 一致。 */
 const RECORD_BYTES = 132;
 
-/** 从 `player_info_s` 的 `name[32]` 里取出干净的名字。 */
-function cleanPlayerName(raw: string, offsetAlt: string): string {
-  const pick = (s: string): string => {
-    let best = '';
-    let cur = '';
-    for (const ch of s) {
-      const c = ch.codePointAt(0)!;
-      const printable = c >= 0x20 && c !== 0x7f;
-      if (printable) {
-        cur += ch;
-        if (cur.length > best.length) best = cur;
-      } else {
-        cur = '';
-      }
-    }
-    return best.trim();
-  };
-  const a = pick(raw);
-  const b = pick(offsetAlt);
-  // 取更长的那个可打印段；并列时用原偏移（不做无谓改动）
-  return b.length > a.length ? b : a;
-}
-
 export function readPlayerNames(tables: DemoStringTable[]): Map<number, string> {
   // 复用 readPlayerInfos（同一份数据、同一套 132 字节切分规则），避免两处逻辑漂移。
   const out = new Map<number, string>();
@@ -814,7 +791,7 @@ function normAngle(a: number): number {
 /** 位姿采样：把当前 tick 的实体位姿追加到轨迹上。 */
 export function samplePlayers(
   ctx: NetContext,
-  dt: DataTables,
+  _dt: DataTables,
   tick: number,
   tracks: PlayerTrack[],
   diag?: PlayerSampleDiag,

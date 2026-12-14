@@ -1,8 +1,8 @@
 /** 地图信息面板 + 出生点导航（右侧「地图」标签页的内容，挂在 `#pane-map` 下）。 */
 
-import { el, foldBox, section } from '../../../../src/replay/support/dom.js';
+import { el, foldBox, section } from '../../support/dom.js';
 import { spawnPointAng } from '../core/spawn.js';
-import type { Pose } from '../../../../src/replay/support/pose.js';
+import type { Pose } from '../../support/pose.js';
 import type { BspLoadResult } from '../core/bsp.js';
 
 export interface WorldBox {
@@ -123,7 +123,7 @@ export class MapPanel {
       const o = sp.origin ?? [];
       const pos: [number, number, number] = [o[0] ?? 0, o[1] ?? 0, o[2] ?? 0];
       this.spawns.push({
-        name: `${i === primaryIndex ? '★ ' : ''}#${i} ${sp.classname}（${n(pos[0])}, ${n(pos[1])}, ${n(pos[2])}）`,
+        name: `${i === primaryIndex ? '★ ' : ''}#${i} ${sp.classname}（${formatCoordinate(pos[0])}, ${formatCoordinate(pos[1])}, ${formatCoordinate(pos[2])}）`,
         pos,
       });
 
@@ -133,8 +133,8 @@ export class MapPanel {
       const star = i === primaryIndex ? '★ ' : '';
       const cls = el('span', 'cls', `${star}#${i} ${sp.classname}`);
       cls.title =
-        `${star}#${i} ${sp.classname}（${n(o[0])}, ${n(o[1])}, ${n(o[2])}）` +
-        `　yaw ${n(vyaw)}° pitch ${n(vpitch)}°（viewer 约定）`;
+        `${star}#${i} ${sp.classname}（${formatCoordinate(o[0])}, ${formatCoordinate(o[1])}, ${formatCoordinate(o[2])}）` +
+        `　yaw ${formatCoordinate(vyaw)}° pitch ${formatCoordinate(vpitch)}°（viewer 约定）`;
       item.appendChild(cls);
 
       const btn = el('button', undefined, '跳转', { type: 'button' });
@@ -152,6 +152,6 @@ export class MapPanel {
   }
 }
 
-function n(v: number): string {
+function formatCoordinate(v: number): string {
   return Number.isFinite(v) ? v.toFixed(1) : '—';
 }

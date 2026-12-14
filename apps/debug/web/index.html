@@ -12,6 +12,17 @@
   <meta name="websurf-deploy-id" content="__DEPLOY_ID__" />
   <title>WebSurf-debug</title>
   <style>
+    .mode-bar { display: flex; align-items: center; gap: 6px; flex: none; font: 12px system-ui, 'Microsoft YaHei', sans-serif; }
+    .mode-bar button, .mode-bar select { border: 1px solid #4a453f; border-radius: 2px; background: #1a1917; color: #e3e0da; font: inherit; padding: 2px 7px; cursor: pointer; min-height: 24px; }
+    .mode-bar select, .mode-bar button:hover { color: #d9973f; }
+    .mode-bar span { color: #a39c91; }
+    .debug-observer .mode-bar { position: fixed; left: 0; right: 0; top: 0; height: 32px; padding: 0 10px; background: #1a1917; border-bottom: 1px solid #302d2a; z-index: 100; }
+    .debug-observer #app { top: 32px; }
+    .product-view .diagnostic-only, .product-view #cullStats, .product-view #gameStats,
+    .product-view #stats .hud-row:nth-last-child(-n+2), .product-view #stats .hud-sub { display: none !important; }
+    @media(max-width: 720px) { .mode-bar span, #topbar .tb-map, #topbar .tb-rev { display: none; } }
+  </style>
+  <style id="playStyles">
     /* ============================================================
      * WebSurf-debug — 页面样式（内联单块；构建契约：本工程 KEEP_SINGLE
      * 不含外置 styles.css，故样式必须留在页面里，见 scripts/build-dist.mjs）。
@@ -949,6 +960,22 @@
     .opt-preset-strip button.active {
       color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 600;
     }
+    #practiceKeys, #noclipBadge { position: absolute; left: 12px; bottom: 60px; pointer-events: none; }
+    #practiceKeys:not([hidden]) { display: flex; gap: 3px; }
+    #practiceKeys kbd, #noclipBadge { padding: 4px 7px; background: var(--panel-trans); border: 1px solid var(--border-strong); font-family: var(--mono); }
+    #practiceKeys .on, #noclipBadge { color: var(--accent); border-color: currentColor; }
+    #noclipBadge { bottom: 94px; }
+    #noclipToggle::after { content: '已关闭'; }
+    #noclipToggle.active::after { content: '已开启'; color: var(--accent); }
+    .practice-row, .savepoint-row, .key-row { display: flex; gap: 5px; align-items: center; margin: 6px 0; }
+    .practice-row > :first-child, .savepoint-row span, .key-row .kkeys { flex: 1; }
+    .savepoint-row span, .practice-note { color: var(--muted); font-size: 11px; line-height: 1.65; }
+    .key-row .kname { width: 70px; }
+    .key-row .kkeys { display: flex; flex-wrap: wrap; gap: 3px; }
+    .key-row button, .savepoint-row button { padding: 3px 5px; }
+    .key-row .recording, #keyRecHint { color: var(--accent); }
+    #keyRecHint:not(.show) { display: none; }
+    #keyRecHint { position: sticky; top: 0; padding: 8px; background: var(--bg); }
 </style>
 </head>
 <body>
@@ -985,7 +1012,16 @@
               </select>
               <button id="respawnBtn" disabled title="传回当前选中出生点">重生</button>
             </div>
-            <div class="acc-divider">
+            <div class="practice-row"><label for="noclipToggle">穿墙飞行 <kbd id="noclipKey">V</kbd></label><button type="button" id="noclipToggle" aria-label="穿墙飞行"></button></div>
+            <div class="ctrl-grid">
+              <label for="noclipSpeed">飞行速度</label>
+              <input type="range" id="noclipSpeed" min="200" max="3000" />
+              <div class="val"><input class="param-num" type="number" id="noclipSpeedNum" min="200" max="3000" /></div>
+            </div>
+            <div class="practice-row"><span>练习存点</span><button type="button" id="savepointClearBtn" disabled>清空</button></div>
+            <div class="practice-note">X 存点 · Z 读点 · 按住 C 定身，松开恢复速度</div>
+            <div id="savepointList"></div>
+            <div class="acc-divider diagnostic-only">
               <div class="acc-section-title">自定义传送点</div>
               <div class="btn-row">
                 <button id="capturePosBtn" disabled title="保存当前玩家位置为传送点">保存当前位置</button>
@@ -1011,6 +1047,19 @@
           </div>
         </details>
 
+        <details>
+          <summary>按键与练习显示</summary>
+          <div class="acc-body">
+            <div class="practice-row"><label for="speedMode">速度模式</label><select id="speedMode"></select></div>
+            <div class="practice-row">
+              <label><input type="checkbox" id="showSpeed" />速度</label>
+              <label><input type="checkbox" id="showKeys" />按键簇</label>
+              <label><input type="checkbox" id="showFps" />帧率</label>
+            </div>
+            <div class="practice-row"><span>自定义按键</span><button type="button" id="keyReset">恢复默认键位</button></div>
+            <div id="keyRecHint"></div><div id="keyList"></div>
+          </div>
+        </details>
         <!-- 02 操作与视角 -->
         <details open>
           <summary>操作与视角</summary>
@@ -1024,9 +1073,12 @@
               <input type="range" id="yawBindSpeed" min="0" max="720" step="1" value="210" />
               <div class="val"><input type="number" id="yawBindSpeedNum" class="param-num" min="0" max="720" step="any" value="210" /></div>
 
+              <div class="diagnostic-only" style="display:contents">
               <label title="相机俯仰角限制（度）：越接近 90° 越接近完全俯视/仰视">俯仰角限制</label>
               <input type="range" id="pitchLimit" min="10" max="89" step="1" value="89" />
               <div class="val"><input type="number" id="pitchLimitNum" class="param-num" min="10" max="89" step="any" value="89" /></div>
+              </div>
+
             </div>
           </div>
         </details>
@@ -1038,18 +1090,21 @@
             <div class="ctrl-grid">
               <div class="ctrl-full acc-section-title">基础画面</div>
 
+              <div class="diagnostic-only" style="display:contents">
               <label title="预烘焙 = 每像素采 lightmap + 逐顶点/ambient cube 烘焙光照；纯纹理 = 只上漫反射贴图（每帧光照开销最小，适合排查移动掉帧）">光照模式</label>
               <div class="ctrl-radio-group ctrl-full">
                 <label class="ctrl-radio" title="采光照图集与烘焙光照"><input type="radio" name="lightingMode" value="baked" checked /><span>预烘焙</span></label>
                 <label class="ctrl-radio" title="只上漫反射贴图（即时生效）"><input type="radio" name="lightingMode" value="texture" /><span>纯纹理</span></label>
               </div>
 
+              </div>
               <label title="纹理画质：原始 = VTF 解码原图；压缩 = mosaic 字节码还原的低清纹理（切换即时生效）">纹理画质</label>
               <div class="ctrl-radio-group ctrl-full">
                 <label class="ctrl-radio"><input type="radio" name="textureQuality" value="original" checked /><span>原始纹理</span></label>
                 <label class="ctrl-radio"><input type="radio" name="textureQuality" value="mini" /><span>压缩低清</span></label>
               </div>
 
+              <div class="diagnostic-only" style="display:contents">
               <div class="ctrl-checkbox-row ctrl-full">
                 <input type="checkbox" id="vhvLinearChk" />
                 <label for="vhvLinearChk" title="只作用于 prop 逐顶点烘焙项（.vhv）：关闭=pow(v,2.2) 线性光；开启=Source 伽马空间直乘（即时生效）">vhv 线性（去伽马）</label>
@@ -1061,6 +1116,8 @@
               <label title="视距上限（HU），0 表示自动">视距上限</label>
               <input type="range" id="cullDistance" min="0" max="200000" step="1" value="0" />
               <div class="val"><input type="number" id="cullDistanceNum" class="param-num" min="0" max="200000" step="any" value="0" /></div>
+              </div>
+
             </div>
 
             <div class="ctrl-grid rp-host acc-divider" id="renderPanel"></div>
@@ -1074,6 +1131,7 @@
                 <button type="button" data-preset="quality" title="关闭降级与前瞻，全特效直出">满血</button>
               </div>
 
+              <div class="diagnostic-only" style="display:contents">
               <div class="ctrl-full acc-section-title" style="margin-top:4px;">智能前瞻（默认开启 · 动静自适应）</div>
 
               <div class="ctrl-checkbox-row ctrl-full">
@@ -1102,12 +1160,14 @@
                 <input type="checkbox" id="optSkipDecorEffects" />
                 <label for="optSkipDecorEffects" title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束</label>
               </div>
+              </div>
+
             </div>
           </div>
         </details>
 
         <!-- 04 物理与体型 -->
-        <details>
+        <details class="diagnostic-only">
           <summary>物理与体型</summary>
           <div class="acc-body">
             <div class="ctrl-grid">
@@ -1171,7 +1231,7 @@
         </details>
 
         <!-- 05 调试线框 -->
-        <details>
+        <details class="diagnostic-only">
           <summary>调试线框</summary>
           <div class="acc-body">
             <div class="ctrl-grid">
@@ -1243,6 +1303,7 @@
           <summary>HUD 与准星</summary>
           <div class="acc-body">
             <div class="ctrl-grid">
+              <div class="diagnostic-only" style="display:contents">
               <div class="ctrl-full acc-section-title">HUD</div>
 
               <div class="ctrl-checkbox-row ctrl-full">
@@ -1255,12 +1316,14 @@
               </div>
 
               <div class="ctrl-full acc-divider"></div>
+              </div>
               <div class="ctrl-full acc-section-title">准星</div>
 
               <div class="ctrl-checkbox-row ctrl-full">
                 <input type="checkbox" id="showCrosshair" checked />
                 <label for="showCrosshair">显示准星</label>
               </div>
+              <div class="diagnostic-only" style="display:contents">
               <label title="准星颜色">颜色</label>
               <input type="color" id="chColor" value="#4ade80" />
               <div></div>
@@ -1281,12 +1344,14 @@
                 <input type="checkbox" id="chDot" />
                 <label for="chDot" title="中心圆点">中心点</label>
               </div>
+              </div>
+
             </div>
           </div>
         </details>
 
         <!-- 07 渲染排查（A/B） -->
-        <details>
+        <details class="diagnostic-only">
           <summary>渲染排查（A/B）</summary>
           <div class="acc-body">
             <p class="hint" style="margin-top:0;margin-bottom:8px;">以下排查项随本端档保存，修改后需重新加载地图。</p>
@@ -1295,7 +1360,7 @@
         </details>
 
         <!-- 08 录制与复播 -->
-        <details>
+        <details class="diagnostic-only">
           <summary>录制与复播</summary>
           <div class="acc-body">
             <div class="ctrl-grid">
@@ -1382,7 +1447,7 @@
         </details>
 
         <!-- 09 实验插件 -->
-        <details>
+        <details class="diagnostic-only">
           <summary>实验插件</summary>
           <div class="acc-body">
             <div class="ctrl-grid">
@@ -1416,7 +1481,7 @@
         </details>
 
         <!-- 10 诊断与元数据 -->
-        <details>
+        <details class="diagnostic-only">
           <summary>诊断与元数据</summary>
           <div class="acc-body">
             <div class="acc-section-title">地图元数据</div>
@@ -1437,6 +1502,8 @@
       <!-- 预览区 -->
       <div id="previewArea">
         <canvas id="preview" tabindex="0"></canvas>
+        <div id="practiceKeys" hidden></div>
+        <div id="noclipBadge" hidden></div>
         <div id="crosshair">
           <div class="ch-line ch-t"></div>
           <div class="ch-line ch-b"></div>
@@ -1462,7 +1529,7 @@
           <div id="planeInfo" class="hud-sec hidden"></div>
         </div>
         <div id="hints">
-          点击画布锁定鼠标 / WASD 移动 / Space 跳跃 / Ctrl 蹲下 / F 使用 / G 关联 / Esc 退出
+          点击画布锁定鼠标 / WASD 移动 / Space 跳跃 / Ctrl 蹲下 / F 使用<span class="diagnostic-only"> / G 关联</span> / Esc 退出
         </div>
 
         <!-- 可交互实体 UI：准星 F/G 提示 + G 关联浮层 + 完整信息抽屉 -->

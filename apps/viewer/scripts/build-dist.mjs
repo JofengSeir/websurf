@@ -10,8 +10,8 @@
  *
  * 公共产物（两种模式都写）：`.nojekyll`、`serve.mjs`（内联生成）、`play.cmd` / `play.sh`、`console-run.mjs`（内联生成：前台起服务 + Ctrl+C 后原地重启），
  * 以及存在时的 `assets/maps/surf_null_4.replay` 示例录像。
- * single 侧额外：`index.html` / `app.js` / `styles.css`；
- * multi 侧额外：`index.html` / `app.js` / `worker.js` / `styles.css` /
+ * single 侧额外：`index.html` / `app.js`；
+ * multi 侧额外：`index.html` / `app.js` / `worker.js` /
  * `websurf_viewer_wasm_bg.wasm` / `wasm-embedded.js` / `coi-serviceworker.js`。
  *
  * 重建策略：先 `cleanDist` 清空 dist，写完再用 `cleanStale` 删掉不在保留清单里的残留，
@@ -58,7 +58,6 @@ const KEEP_SINGLE = [
   'console-run.mjs',
   'index.html',
   'app.js',
-  'styles.css',
 ];
 const KEEP_MULTI = [
   ...KEEP_SINGLE.filter((f) => f !== 'index.html' && f !== 'app.js'),
@@ -107,11 +106,10 @@ async function rebuildDist() {
 
   if (multi) {
     // ── multi：web/ 的 ESM 产物 + 外置 wasm + 内嵌回退副本 ────
-    console.log('[multi] 复制 web/ 产物（app.js/worker.js/styles.css/index.html）…');
+    console.log('[multi] 复制 web/ 产物（app.js/worker.js/index.html）…');
     await copyFile(join(viewerRoot, 'web/index.html'), join(dist, 'index.html'));
     await copyFile(join(viewerRoot, 'web/app.js'), join(dist, 'app.js'));
     await copyFile(join(viewerRoot, 'web/worker.js'), join(dist, 'worker.js'));
-    await copyFile(join(viewerRoot, 'web/styles.css'), join(dist, 'styles.css'));
     console.log('[multi] 复制外置 WASM …');
     const wasmMulti = join(dist, 'websurf_viewer_wasm_bg.wasm');
     await copyFile(join(viewerRoot, 'web/websurf_viewer_wasm_bg.wasm'), wasmMulti);
@@ -137,7 +135,6 @@ async function rebuildDist() {
       './wasm-embedded.js',
       './textures.mtz',
       './vmts.json',
-      './styles.css',
       './coi-serviceworker.js',
     ].filter((f) => existsSync(join(dist, f.slice(2)))); // 仅存在的文件（去掉 './' 前缀）
 
@@ -194,7 +191,7 @@ async function rebuildDist() {
     options: { logLevel: 'warning' },
   });
 
-  console.log('[single] 写入 dist/（classic index.html + 内嵌 app.js + styles.css）…');
+  console.log('[single] 写入 dist/（classic index.html + 内嵌 app.js）…');
   await writeEmbeddedPreamble({
     distDir: dist,
     appCode,
@@ -210,7 +207,6 @@ async function rebuildDist() {
   if (!rewritten) {
     console.warn('[WARN] web/index.html 未命中 module script 特征串，dist/index.html 可能仍是 module script。');
   }
-  await copyFile(join(viewerRoot, 'web/styles.css'), join(dist, 'styles.css'));
 
   await cleanStale(dist, KEEP_SINGLE);
 }

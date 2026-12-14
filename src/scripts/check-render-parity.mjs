@@ -112,7 +112,7 @@ const ASSEMBLY = [
     // 实体宿主的三处合法位置：viewer 观察模式（无物理）、共享 EntityGameplay（debug/game），
     // 以及 attach.ts 里的定义本体。共享层第二个「自己再挂一套」的文件会因此被拦下。
     files: [
-      'apps/viewer/src/app.ts',
+      'src/replay/observer/app.ts',
       'src/ts-shared/gameplay/entity-gameplay.ts',
       'src/ts-shared/entity/attach.ts',
     ],
@@ -134,7 +134,7 @@ const ALIAS_SENSITIVE = new Set([
 
 /** 三端渲染入口（必须引用共享 RenderSession）。 */
 const ENTRY_FILES = [
-  'apps/viewer/src/core/scene.ts',
+  'src/replay/observer/core/scene.ts',
   'apps/game/src/renderer/renderer-main.ts',
   'apps/debug/src/renderer/renderer-main.ts',
 ];
@@ -307,8 +307,8 @@ const SHARED_LAYER_RE = /^src\/(ts-shared|renderer-shared)\//;
 
 /** 收集 apps 下各端 src 的所有 TS 文件（已剥注释、保留行号）。 */
 const files = [];
-for (const app of APPS) {
-  const src = join(ROOT, app, 'src');
+for (const scope of [...APPS.map(app => `${app}/src`), 'src/replay/observer']) {
+  const src = join(ROOT, scope);
   if (!existsSync(src)) continue;
   for (const abs of walk(src)) {
     const rel = relative(ROOT, abs).replace(/\\/g, '/');

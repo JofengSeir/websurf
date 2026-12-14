@@ -145,7 +145,6 @@ export function readSendTables(r: BitReader): Map<string, SendTable> {
 /** 读取类别表（`dem_datatables` 载荷的后半段）。 */
 export function readServerClasses(r: BitReader): ServerClass[] {
   const numClasses = r.u(16);
-  const classIdBits = classIdBitsFor(numClasses);
   const classes: ServerClass[] = [];
   for (let i = 0; i < numClasses; i++) {
     const id = r.u(16);

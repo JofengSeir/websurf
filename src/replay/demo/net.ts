@@ -61,17 +61,12 @@ const MAX_DECAL_INDEX_BITS = 9;
 const MAX_EVENT_BITS = 9;
 const EVENT_INDEX_BITS = 8;
 const MAX_SOUND_INDEX_BITS = 14;
-const MAX_SOUND_INDEX_BITS_OLD = 13;
 const DELTASIZE_BITS = 20;
 const SP_MODEL_INDEX_BITS = 11;
 /** 字符串表数量上限对应的表号位宽：`log2(MAX_TABLES)` = 5。 */
 const MAX_TABLES = 32;
-/** 字符串表条目 userdata 的最大位宽（引擎 `MAX_USERDATA_BITS`）。 */
-const MAX_USERDATA_BITS = 14;
 /** 留档的文本消息条数上限（`NetContext.chat`）。 */
 const CHAT_LINE_LIMIT = 4000;
-/** 单条字符串表更新最多读取的条目数（数据段另有位长上限，这里只是防御性上限）。 */
-const MAX_UPDATE_ENTRIES = 512;
 
 /** 一条实体的属性快照（属性名 → 值）。 */
 /** 实体号越界警告的逐条上限；超过只累加 `DemoParseStats.entityOverflow`（见越界分支注释）。 */
@@ -705,9 +700,6 @@ function readUpdateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
         `        原始位（${from} 起，表号在偏移 ${updateStart - from}）：${s}`,
     );
   }
-  // 更新条目只带数据、不带键：`userinfo` 这类表的键在签入时已建好，之后每次变动的只是 `player_info_s` 数据本身。
-  const entryBits = qLog2(maxEntries);
-  let last = -1;
   // 诊断：在数据段内扫「位偏移 0..64」，找第一个能解出可打印 32 字节名的偏移。
   // 判据不含臆测：`player_info_s` 的 `name[32]` 在偏移 0，必须是可打印 ASCII 且以 NUL 结尾。
   if (ctx.trace && name === 'userinfo' && ctx.updateTraced < 8) {
@@ -763,7 +755,7 @@ function readUpdateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
 /** 字符串表条目流（引擎 `CNetworkStringTable::WriteUpdate` 的等价读取）： 1 位「下标是否连续」：1 → 下标 = 上一条 + 1。 */
 function readStringTableEntries(
   r: BitReader,
-  dataBits: number,
+  _dataBits: number,
   numEntries: number,
   table: Map<number, { key: string; value: Uint8Array | null }>,
   maxEntries: number,
@@ -779,19 +771,13 @@ function readStringTableEntries(
   const history: string[] = [];
   let lastEntry = -1;
   for (let i = 0; i < numEntries && !r.overflowed; i++) {
-    // 诊断：逐步记录本条条目在流里的位置，供与载荷总长做闭合校验（各步消耗之和应约等于
-    // 载荷位数）—— 这比猜字段语义更能定位是哪一步读飞。
-    const pEntry = r.pos;
     const index = r.bit() === 1 ? lastEntry + 1 : entryBits > 0 ? r.u(entryBits) : 0;
     lastEntry = index;
-    const pIndex = r.pos;
     let key = '';
-    let reuse = -1;
     if (r.bit() === 1) {
       if (r.bit() === 1) {
         const best = r.u(5);
         const sub = r.u(5);
-        reuse = best;
         const base = best < history.length ? history[best].slice(0, sub) : '';
         key = base + r.str();
       } else {
@@ -800,7 +786,6 @@ function readStringTableEntries(
       history.push(key);
       if (history.length > 32) history.shift();
     }
-    const pText = r.pos;
     if (extraBeforeValue > 0) r.u(extraBeforeValue);
     let value: Uint8Array | null = null;
     let len = -1;

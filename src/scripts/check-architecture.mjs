@@ -83,6 +83,8 @@ if (existsSync(debugHtmlPath)) {
     ...walkTs(join(REPO, 'src/debug-tools')),
     ...walkTs(join(REPO, 'src/enhance')),
     ...walkTs(join(REPO, 'src/ts-shared/app')),
+    ...walkTs(join(REPO, 'src/ts-shared/gameplay')),
+    ...walkTs(join(REPO, 'src/ts-shared/input')),
   ];
   const corpus = searchFiles.map((f) => readFileSync(f, 'utf8')).join('\n');
   for (const id of controlIds) {

@@ -1,3 +1,4 @@
+import { preferences } from '../ts-shared/app/profile.js';
 /** debug 端的「增强插件宿主」：可选能力的总开关 + 生命周期管理。 */
 import {
   ENHANCE_FLAGS,
@@ -69,9 +70,9 @@ export interface EnhanceConsoleApi {
 }
 
 /** 安全取 localStorage：隐私模式 / 沙箱环境下可能抛错，按「无存储」处理。 */
-function safeStorage(): Storage | null {
+function safeStorage(): ReturnType<typeof preferences> | null {
   try {
-    return globalThis.localStorage ?? null;
+    return preferences();
   } catch {
     return null;
   }

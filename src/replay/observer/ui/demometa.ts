@@ -1,8 +1,8 @@
 /** 录像信息条（底部 dock 上层的录像会话专属展示位）：`.dem` 里那些只有 Source 录像才有的事实——服务器身份 / 天空盒 / 协议号 / 事件与自定义消息 / 实体流规模 / 字符串表 / 包走读。 */
 
-import { el } from '../../../../src/replay/support/dom.js';
-import type { DemoParseResult } from '../../../../src/replay/demo/demo.js';
-import { NetMsgType } from '../../../../src/replay/demo/net.js';
+import { el } from '../../support/dom.js';
+import type { DemoParseResult } from '../../demo/demo.js';
+import { NetMsgType } from '../../demo/net.js';
 
 /** 一条录像信息条的输入（由录像看板在解析完成后推入）。 */
 export interface DemoMetaInfo {

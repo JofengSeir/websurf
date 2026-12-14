@@ -1,4 +1,5 @@
 /** 存点（SavePoint）：按地图持久化的点位存档。 */
+import { preferences } from '../app/profile.js';
 
 /** 存点数据（渲染物理 `state` 的字段 + 时间戳；读点时按它 `set_state` 完整恢复）。 */
 export interface SavePoint {
@@ -41,7 +42,7 @@ export class SavePointStore {
     this.list = [];
     if (!this.map) return this.list;
     try {
-      const raw = localStorage.getItem(STORAGE_PREFIX + this.map);
+      const raw = preferences().getItem(STORAGE_PREFIX + this.map);
       if (raw) {
         const parsed = JSON.parse(raw) as SavePoint[];
         if (Array.isArray(parsed)) {
@@ -99,7 +100,7 @@ export class SavePointStore {
   private persist(): void {
     try {
       if (!this.map) return;
-      localStorage.setItem(STORAGE_PREFIX + this.map, JSON.stringify(this.list));
+      preferences().setItem(STORAGE_PREFIX + this.map, JSON.stringify(this.list));
     } catch (err) {
       console.error('[savepoint] 写入失败:', err);
     }

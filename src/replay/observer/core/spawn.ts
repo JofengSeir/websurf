@@ -1,5 +1,5 @@
 /** 出生点解析与初始视角回退（viewer 消费端的单点实现）。 */
-import { bspYawToCsYaw } from '../../../../src/replay/support/pose.js';
+import { bspYawToCsYaw } from '../../support/pose.js';
 import type { SpawnPoint } from './bsp.js';
 
 /** 结构化 bbox（与 `apps/viewer/src/ui/mapinfo.ts` 的 `WorldBox` 同形；core 不反向依赖 ui）。 */

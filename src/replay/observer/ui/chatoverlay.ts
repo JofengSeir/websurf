@@ -1,6 +1,6 @@
 /** 画面左下角的对话浮层：把「此刻正在发生的对话」贴到视口上（owner 定稿）。 */
 
-import { el } from '../../../../src/replay/support/dom.js';
+import { el } from '../../support/dom.js';
 
 /** 浮层里的一条对话：`t` = 会话内秒（与时间轴同一口径），`text` = 已解码文本。 */
 export interface ChatLine {
@@ -25,8 +25,6 @@ export function visibleChat(lines: readonly ChatLine[], now: number): ChatLine[]
 export class ChatOverlay {
   /** 已渲染的条目（按时间升序，与 DOM 子元素一一对应）。 */
   private lines: ChatLine[] = [];
-  /** 当前时间（秒）；由帧循环推进。 */
-  private now = 0;
   /** 上一次测到的 dock 高度（用来把浮层抬到 dock 之上；只在变化时写样式）。 */
   private dockH = -1;
 
@@ -40,7 +38,6 @@ export class ChatOverlay {
   set(lines: readonly ChatLine[] | null): void {
     this.lines = lines ? [...lines].sort((a, b) => a.t - b.t) : [];
     this.root.replaceChildren();
-    this.now = 0;
   }
 
   /** 显示 / 隐藏。记录（`.replay`）会话上场时隐藏（它没有对话数据），数据留着 ⇒ 切回录像页立刻恢复（不必重新解析）。 */
@@ -50,7 +47,6 @@ export class ChatOverlay {
 
   /** 按当前播放头刷新（帧循环每帧调用）。只在该显示的那几条变了的时候动 DOM：新增的追加到末尾（底部）、过期的加淡出类后移除、被挤掉的用更快的淡出。 */
   update(now: number): void {
-    this.now = now;
     // 浮层踩着 dock 高度：dock 高度随会话内容变（信息条 / 按键簇），变了才写样式
     if (this.dock) {
       const h = Math.round(this.dock.getBoundingClientRect().height);

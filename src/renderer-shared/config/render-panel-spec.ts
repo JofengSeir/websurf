@@ -33,21 +33,16 @@ export interface RenderPanelItem {
   /** 落到 globalThis 的键（`__vbspLightFloor` …）；不落档。 */
   global?: string;
   apply: RenderPanelApply;
-  /** 哪些端显示这一项。 */
-  apps: readonly RenderPanelApp[];
   /** 读数单位后缀（debug/game 落在读数位、viewer 跟在数字框后）；无单位留空。 */
   unit?: string;
   /** 额外说明（UI 上以小字显示；例如「debug 需重新加载地图」）。 */
   note?: string;
 }
 
-const ALL: readonly RenderPanelApp[] = ['debug', 'viewer', 'game'];
-const D: readonly RenderPanelApp[] = ['debug'];
-
 /** 排查开关组的统一说明。 */
 const SWITCH_NOTE = '已随 debug 本端档保存（刷新后仍是这个值）；材质编译时读取 ⇒ 改完需重新加载地图';
 
-export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
+export const RENDER_PANEL_SPEC = [
   // 光照
   {
     id: 'mode',
@@ -61,8 +56,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     ],
     pref: 'lighting.mode',
     apply: 'live',
-    // 只有 viewer 从这里生成控件：debug 的「光照模式」单选与 game 的光照模式组已手写，重复会造成同项两控
-    apps: ['viewer'],
   },
   {
     id: 'exposure',
@@ -75,8 +68,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'lighting.exposure',
     apply: 'live',
-    // game 面板已有同名控件（走它自己的 config 写档 + setter），面板里不再重复
-    apps: ['debug', 'viewer'],
   },
   {
     id: 'lightGamma',
@@ -89,8 +80,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'lighting.lightGamma',
     apply: 'live',
-    // game 面板已有同名控件（走它自己的 config 写档 + setter），面板里不再重复
-    apps: ['debug', 'viewer'],
   },
   {
     id: 'ambientScale',
@@ -103,8 +92,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'lighting.ambientScale',
     apply: 'live',
-    // game 面板已有同名控件（走它自己的 config 写档 + setter），面板里不再重复
-    apps: ['debug', 'viewer'],
   },
   {
     id: 'lightFloor',
@@ -117,7 +104,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'extras.lightFloor',
     apply: 'live',
-    apps: ALL,
   },
   {
     id: 'propCubeGain',
@@ -130,8 +116,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'extras.propCubeGain',
     apply: 'rebuild',
-    // 引擎标定项：game 玩家端不暴露，避免误触触发整图重载
-    apps: ['debug', 'viewer'],
     note: '需重新加载地图',
   },
   // 材质与法线
@@ -147,8 +131,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     ],
     pref: 'textureQuality',
     apply: 'live',
-    // 同上：debug「纹理画质」单选、game「画质档」已手写
-    apps: ['viewer'],
   },
   {
     id: 'bumpStrength',
@@ -161,7 +143,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'extras.bumpStrength',
     apply: 'rebuild',
-    apps: ALL,
     note: '需重新加载地图',
   },
   {
@@ -175,7 +156,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'extras.bumpDetail',
     apply: 'rebuild',
-    apps: ALL,
     note: '需重新加载地图',
   },
   // 剔除与相机
@@ -191,8 +171,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     pref: 'culling.distance',
     unit: 'HU',
     apply: 'live',
-    // 同上：debug「视距上限」、game「渲染距离」已手写
-    apps: ['viewer'],
   },
   {
     id: 'pvs',
@@ -202,7 +180,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'culling.pvs',
     apply: 'live',
-    apps: ALL,
   },
   {
     id: 'pvsCullAll',
@@ -212,7 +189,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     global: '__vbspPvsCullAll',
     apply: 'live',
-    apps: D,
   },
   {
     id: 'fov',
@@ -226,8 +202,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     pref: 'camera.fov',
     unit: '°',
     apply: 'live',
-    // game 面板已有「视野 FOV」，不重复
-    apps: ['debug', 'viewer'],
   },
   {
     id: 'nearPlaneScale',
@@ -241,7 +215,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     pref: 'extras.nearPlaneScale',
     unit: '×',
     apply: 'live',
-    apps: ['viewer'],
   },
   // 雾
   {
@@ -255,7 +228,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.01,
     pref: 'extras.fogMaxDensity',
     apply: 'live',
-    apps: ALL,
   },
   {
     id: 'fogScale',
@@ -268,7 +240,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     step: 0.05,
     pref: 'extras.fogScale',
     apply: 'live',
-    apps: ALL,
   },
   {
     id: 'presentAntialias',
@@ -278,7 +249,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'present.antialias',
     apply: 'reload',
-    apps: ALL,
     note: '需刷新页面生效',
   },
   // debug 排查项
@@ -301,7 +271,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     ).map(([value, label]) => ({ value, label })),
     pref: 'debug.lightmapStage',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -312,7 +281,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'debug.outputGamma22',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -323,7 +291,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'debug.vertexLightingOff',
     apply: 'rebuild',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -334,7 +301,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'debug.bumpOff',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -345,7 +311,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'debug.worldTransitionOff',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -356,7 +321,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'debug.envMapAll',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -372,7 +336,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     ],
     pref: 'debug.lightView',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -383,7 +346,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'debug.texLinear',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
   {
@@ -394,17 +356,32 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'tags',
     pref: 'debug.fullbrightNames',
     apply: 'reload',
-    apps: D,
     note: SWITCH_NOTE,
   },
-];
+] as const satisfies readonly RenderPanelItem[];
 
-/** 某端要显示的项（按表内顺序）。 */
-export function panelItemsFor(app: RenderPanelApp): readonly RenderPanelItem[] {
-  return RENDER_PANEL_SPEC.filter((i) => i.apps.includes(app));
+export type RenderId = typeof RENDER_PANEL_SPEC[number]['id'];
+
+// 产品逐项选用。新增规格自动进入 debug，手写入口只影响控件生成。
+export const PRODUCT_RENDER: Record<'game' | 'viewer', readonly RenderId[]> = {
+  game: ['fov', 'exposure', 'textureQuality'],
+  viewer: ['fov', 'exposure', 'textureQuality', 'mode'],
+};
+export const MANUAL_RENDER: Record<RenderPanelApp, Partial<Record<RenderId, string>>> = {
+  debug: { mode: 'lightingMode', textureQuality: 'textureQuality', cullDistance: 'cullDistance' },
+  game: {},
+  viewer: {},
+};
+
+export function renderItemsFor(app: RenderPanelApp): readonly RenderPanelItem[] {
+  return RENDER_PANEL_SPEC.filter(item => app === 'debug' || PRODUCT_RENDER[app].includes(item.id));
 }
 
-/** 某端要显示的分组（空组不返回）。 */
+export function panelItemsFor(app: RenderPanelApp): readonly RenderPanelItem[] {
+  return renderItemsFor(app).filter(item => !Object.hasOwn(MANUAL_RENDER[app], item.id));
+}
+
 export function panelGroupsFor(app: RenderPanelApp): readonly RenderPanelGroup[] {
-  return RENDER_PANEL_GROUPS.filter((g) => RENDER_PANEL_SPEC.some((i) => i.group === g && i.apps.includes(app)));
+  const items = panelItemsFor(app);
+  return RENDER_PANEL_GROUPS.filter(g => items.some(item => item.group === g));
 }

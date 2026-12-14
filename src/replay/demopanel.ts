@@ -313,8 +313,6 @@ export interface DemoPanelOptions {
 /** Source 把实体号 1..64 留给玩家槽位；更大的实体号是地图物件 / NPC，不是「人物视角」。 */
 const MAX_PLAYER_ENTITY = 64;
 
-/** 花名册「算得上一条可用视角」的最小采样帧数。低于它的轨迹切过去看不出动作，不该当作可选视角。口径与 `presenceWindows` / `fastestAt` 一致（后者用 2，此处用 50）。 */
-const ROSTER_MIN_SAMPLES = 50;
 
 /** 文件大小的可读写法（看板右上角那一格）：小于 1 MB 用 KB，否则 MB（一位小数）。只服务于展示，不参与任何解析判断。 */
 function fmtSize(bytes: number): string {
@@ -437,7 +435,6 @@ export class DemoPanel {
 
   /** 按人物记住「tick 点已关闭」的实体号（默认全部显示 ⇒ 只记关闭的那些）。 */
   private readonly tickOff = new Set<number>();
-  private readonly root: HTMLElement;
   private readonly input: HTMLInputElement;
   private readonly meta: HTMLElement;
   private readonly track: HTMLElement;
@@ -463,8 +460,6 @@ export class DemoPanel {
   /** 全程总 tick 数（进度条的刻度基准；currentTick 也按同一 tick 口径）。 */
   private totalTicks = 1;
   private selected = -1;
-  /** 最近一次载入的文件：重复载入（例如换文件）时按它重来。 */
-  private lastFile: File | null = null;
   /** 最近一次解析耗时（毫秒）—— 看板上如实报出来，用户据此判断这份录像「重不重」。 */
   private parseMs = 0;
   /** 载入后不变的中间结果缓存（`load` 起始处清空）。 */
@@ -489,7 +484,6 @@ export class DemoPanel {
 
   constructor(root: HTMLElement, opts: DemoPanelOptions = {}) {
     this.opts = opts;
-    this.root = root;
     root.innerHTML = `
       <div class="sec sec-load">
         <div class="sec-title">载入与看板</div>
@@ -544,7 +538,6 @@ export class DemoPanel {
     this.result = null;
     this.rows = [];
     this.selected = -1;
-    this.lastFile = null;
     this.parseMs = 0;
     this.duration = 0;
     this.totalTicks = 0;
@@ -583,7 +576,6 @@ export class DemoPanel {
     // 之前只清缓存不清结果/DOM，第二份的解析与第一份的结果叠在一起（内存与 UI 都受影响）。
     // 清空放在这里，两条入口（拖放 / 文件框）就都走同一条路径。
     this.reset();
-    this.lastFile = file;
     // 换文件即作废所有「载入后不变」的缓存（它们全是从上一份 `result` 里算出来的）
     this.presenceCache = null;
     this.sessionsCache = null;
@@ -1200,10 +1192,6 @@ export class DemoPanel {
           '" data-level="' + this.esc(rec.level) +
           '" data-dur="' + rec.durationSec + '"'
         : '';
-      const jumpTitle = rec
-        ? '跳到这一跑开始前 5 秒：播报 ' + this.fmtClock(sec) + ' − 用时 ' + rec.durationSec.toFixed(3) +
-          ' 秒 − 5 秒缓冲 = ' + this.fmtClock(to) + (rec.level ? '（' + this.esc(rec.level) + '）' : '')
-        : '';
       // 标区间按钮（定稿）：标签 = 符号 + 记录开始时间（与行首灰色时间同口径）；
       // 点击 = 把这一跑标进进度条 并跳到它的起点。名字里不再出现「扣减」（那只是 owner 解释需求用的词），
       // 早先 tooltip 还写着「从观看时长里扣掉」—— 那是一句没有实现的承诺（全仓没有观看时长记账）。
@@ -1673,7 +1661,6 @@ export class DemoPanel {
     // 渲染主体一律走 `v`；`i` / `row` 两个名字保持原样，只为让下面那段模板不必重排
     const i = { slot: v.slot, entityIndex: v.entity, userId: v.userId, guid: v.guid, isBot: v.isBot, name: v.name };
     const row = { facts: v.facts, track: v.track, span: null };
-    const kind = i.isBot ? '服务器机器人' : i.guid ? '真人' : '真伪未知';
     // 取舍：看板上只留「看录像时要判断的几件事」——身份（真人还是脚本）、在场区间、队伍 / 生命、位姿有没有采到。
     const facts = row.facts;
     // 在场 = 这个身份自己的区间：`spans` 按起点升序且已并段，首段起点与末段终点就是这一行的时间范围。

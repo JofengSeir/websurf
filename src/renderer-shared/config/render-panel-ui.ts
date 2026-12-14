@@ -1,7 +1,9 @@
 /** 渲染面板的通用 DOM 构建器：把 `render-panel-spec.ts` 的规格表渲染成各端自己的面板结构。 */
 import {
-  panelGroupsFor,
+  RENDER_PANEL_GROUPS,
   panelItemsFor,
+  renderItemsFor,
+  PRODUCT_RENDER,
   type RenderPanelApp,
   type RenderPanelGroup,
   type RenderPanelItem,
@@ -22,6 +24,9 @@ export type RenderPanelValue = number | boolean | string;
 
 export interface RenderPanelApi {
   app: RenderPanelApp;
+  /** 观察宿主没有手写项，debug 在这里可操作完整规格。 */
+  inspectViewer?: boolean;
+  simulate?: 'game' | 'viewer';
   /** 读当前值（未落档项从 globalThis / 运行时读取）。 */
   read(item: RenderPanelItem): RenderPanelValue;
   /** 写值：调用方负责落档或写 globalThis。 */
@@ -31,7 +36,7 @@ export interface RenderPanelApi {
   /** 写完之后要不要提示「需重新加载地图 / 刷新页面」（由调用方按 apply 决定）。 */
   afterWrite?(item: RenderPanelItem): void;
   /** 点击「全部恢复默认」后的额外回调（如同步端点手写控件）。 */
-  onResetAll?(): void;
+  onResetAll?(limited?: 'game' | 'viewer'): void;
   /** 当前是否已载入地图（三端各自的「当前地图名非空」）。给了就在面板顶部渲染一行状态：没载图时明说「以下改动会在下次加载地图后生效」，而不是让用户改了没反应还以为坏了（面板通路要交代清楚）。 */
   hasMap?(): boolean;
   /** 可选：只渲染指定的分组（如 debug 端拆成日常画面与 A/B 排查两个宿主）。 */
@@ -421,14 +426,12 @@ function buildToggleRow(item: RenderPanelItem, skin: RenderPanelSkin, api: Rende
 }
 
 function groupsFor(api: RenderPanelApi): readonly RenderPanelGroup[] {
-  const all = panelGroupsFor(api.app);
-  if (!api.groups) return all;
-  const allow = new Set(api.groups);
-  return all.filter((g) => allow.has(g));
+  const items = itemsFor(api);
+  return RENDER_PANEL_GROUPS.filter((g) => items.some((i) => i.group === g));
 }
 
 function itemsFor(api: RenderPanelApi): readonly RenderPanelItem[] {
-  const all = panelItemsFor(api.app);
+  const all = api.inspectViewer ? renderItemsFor('debug') : panelItemsFor(api.app);
   if (!api.groups) return all;
   const allow = new Set(api.groups);
   return all.filter((i) => allow.has(i.group));
@@ -516,7 +519,16 @@ export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync
     } else {
       host.append(title);
     }
-    for (const item of items) body.append(...buildItem(item, skin, api, sync));
+    const visible = (item: RenderPanelItem) => !api.simulate || PRODUCT_RENDER[api.simulate].some(id => id === item.id);
+    if (!items.some(visible)) (skin.groupWrapClass ? body.parentElement! : title).classList.add('diagnostic-only');
+    for (const item of items) {
+      const nodes = buildItem(item, skin, api, sync);
+      for (const node of nodes) {
+        node.dataset.renderId = item.id;
+        if (!visible(item)) node.classList.add('diagnostic-only');
+      }
+      body.append(...nodes);
+    }
   }
   // 面板级复位：本面板所有项一次性回到默认（tab 内也要有一个全局重置）
   const all = document.createElement('button');
@@ -525,8 +537,11 @@ export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync
   all.textContent = '全部恢复默认';
   all.title = '把本面板所有项恢复为默认值';
   all.addEventListener('click', () => {
-    for (const item of itemsFor(api)) api.reset(item);
-    api.onResetAll?.();
+    const limited = api.simulate && document.body.classList.contains('product-view');
+    for (const item of itemsFor(api)) {
+      if (!limited || PRODUCT_RENDER[api.simulate!].some(id => id === item.id)) api.reset(item);
+    }
+    api.onResetAll?.(limited ? api.simulate : undefined);
     sync();
   });
   host.append(all);
@@ -545,7 +560,7 @@ export interface CreateRenderPanelApiOptions {
   onPrefApplied?: (item: RenderPanelItem, value: RenderPanelValue, prefs: RenderPrefs) => void;
   /** 当 item.apply === 'rebuild' 时触发的地图重建回调。 */
   onScheduleRebuild?: () => void;
-  onResetAll?: () => void;
+  onResetAll?: (limited?: 'game' | 'viewer') => void;
 }
 
 /** 三端统一的 RenderPanelApi 工厂：收敛原本在 debug / game / viewer 各自重复的 read / write / reset / afterWrite（含 applyRenderPrefs 与 rebuild 提示）。 */

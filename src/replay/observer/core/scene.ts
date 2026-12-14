@@ -1,16 +1,16 @@
 /** ViewerScene：viewer 端的薄壳——只保留 viewer 特有功能（自由飞行、回放轨道挂载、拾取/量测用的 `worldBox`），渲染装配与每帧绘制全部委托共享 `RenderSession`。 */
 import * as THREE from 'three';
-import type { MapFogParams } from '../../../../src/renderer-shared/environment/render-sky-pass.js';
-import type { SkyCameraParams } from '../../../../src/renderer-shared/environment/miniature-sky.js';
+import type { MapFogParams } from '../../../renderer-shared/environment/render-sky-pass.js';
+import type { SkyCameraParams } from '../../../renderer-shared/environment/miniature-sky.js';
 import {
   RenderSession,
   type RenderSceneResult,
-} from '../../../../src/renderer-shared/scene/render-session.js';
-import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
-import { readRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
-import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
-import { mosaic_decode } from './bsp.js';
-import { BG_COLOR } from '../../../../src/replay/support/constants.js';
+} from '../../../renderer-shared/scene/render-session.js';
+import { FramePacer, installPacingDiag } from '../../../renderer-shared/render/frame-pacer.js';
+import { readRenderPrefs } from '../../../renderer-shared/config/render-prefs.js';
+import type { LightingMode } from '../../../renderer-shared/shader/lightmap-shader.js';
+import type { ObserverBindings } from './bsp.js';
+import { BG_COLOR } from '../../support/constants.js';
 
 /** viewer 端换图时那份天空/雾/PVS/画质清单（与 `core/bsp.ts` 的装载结果同形）。 */
 export interface ViewerMapSky {
@@ -27,7 +27,7 @@ export class ViewerScene {
   private readonly session: RenderSession;
   private readonly pacer = new FramePacer({ renderMode: 'main' });
 
-  constructor(canvas: HTMLCanvasElement) {
+  constructor(canvas: HTMLCanvasElement, decode: ObserverBindings['mosaic_decode']) {
     this.session = new RenderSession({
       canvas,
       width: canvas.clientWidth,
@@ -35,7 +35,7 @@ export class ViewerScene {
       dpr: window.devicePixelRatio,
       app: 'viewer',
       backgroundColor: BG_COLOR,
-      mosaic: { decode: mosaic_decode },
+      mosaic: { decode },
       viewportSource: 'full-window',
     });
     (globalThis as unknown as { __vbspTextureQuality?: (q: 'original' | 'mini') => Promise<void> }).__vbspTextureQuality =

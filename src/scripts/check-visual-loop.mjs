@@ -30,8 +30,8 @@ const ROOT = resolve(arg('--root', process.cwd()));
 
 const GAME = 'apps/game/src/renderer/renderer-main.ts';
 const DEBUG = 'apps/debug/src/renderer/renderer-main.ts';
-const VIEWER_FLY = 'apps/viewer/src/core/fly.ts';
-const VIEWER_APP = 'apps/viewer/src/app.ts';
+const VIEWER_FLY = 'src/replay/observer/core/fly.ts';
+const VIEWER_APP = 'src/replay/observer/app.ts';
 
 /** 把注释与字符串内容抹成空格，只留下可判读的代码标识符。 */
 function codeOnly(source) {

@@ -1,3 +1,4 @@
+import { preferences } from '../../../../src/ts-shared/app/profile.js';
 /** 自定义传送点的数据层（侧边栏面板用）：按地图名分组保存玩家当前位置或手输坐标，之后一键传送回去。 */
 
 /** 单个自定义传送点。 */
@@ -28,7 +29,7 @@ function makeId(): string {
 /** 读取某地图的传送点列表。键不存在、JSON 解析失败或顶层不是数组时返回空数组；条目逐条过滤，只保留 `id` 为字符串且 `pos` 为长度 3 数组的对象（其余字段不校验）。 */
 export function loadCustomTeleports(mapName: string): CustomTeleport[] {
 	try {
-		const raw = localStorage.getItem(STORAGE_PREFIX + mapName);
+		const raw = preferences().getItem(STORAGE_PREFIX + mapName);
 		if (!raw) return [];
 		const arr = JSON.parse(raw) as unknown;
 		if (!Array.isArray(arr)) return [];
@@ -49,7 +50,7 @@ export function loadCustomTeleports(mapName: string): CustomTeleport[] {
 /** 覆盖写入某地图的传送点列表；返回是否真的落盘（写失败打 `console.error` 并返回 `false`，不再静默）。 */
 export function saveCustomTeleports(mapName: string, list: CustomTeleport[]): boolean {
 	try {
-		localStorage.setItem(STORAGE_PREFIX + mapName, JSON.stringify(list)); return true;
+		preferences().setItem(STORAGE_PREFIX + mapName, JSON.stringify(list)); return true;
 	} catch (err) {
 		console.error('[custom-teleports] 写入失败（如配额用尽）:', err); return false;
 	}
@@ -83,7 +84,7 @@ export function removeCustomTeleport(mapName: string, id: string): CustomTelepor
 /** 删除某地图的整条存储键（含删除失败时静默）。 */
 export function clearCustomTeleports(mapName: string): void {
 	try {
-		localStorage.removeItem(STORAGE_PREFIX + mapName);
+		preferences().removeItem(STORAGE_PREFIX + mapName);
 	} catch {
 		// 删除失败时静默
 	}

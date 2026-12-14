@@ -18,6 +18,7 @@
     "../../src/ts-shared/**/*.ts",
     "../../src/renderer-shared/**/*.ts",
     "../../src/enhance/**/*.ts",
+    "../../src/replay/observer/assets.d.ts",
     "../../src/debug-tools/**/*.ts"
   ],
   "exclude": ["node_modules", "pkg", "crates"]

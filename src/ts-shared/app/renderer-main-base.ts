@@ -5,6 +5,8 @@ import {
   COMPUTE_CAP_MAX,
   COMPUTE_CAP_MIN,
 } from './compute-cap.js';
+import type { PredictionPhysState } from './player-presentation.js';
+import type { SimClock } from './sim-clock.js';
 import { EntityGameplay } from '../gameplay/entity-gameplay.js';
 import type { EntitySystemStats } from '../entity/entity-system.js';
 import type { RawPlayerState } from '../entity/host.js';
@@ -13,6 +15,8 @@ import type { LightingMode } from '../../renderer-shared/shader/lightmap-shader.
 import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
 import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
 import type { RenderEntityCmd } from '../../renderer-shared/render/render-sab.js';
+
+const DEG2RAD = Math.PI / 180;
 
 /** 相机插值样本（眼位 + 物理 yaw/pitch，单位度）。 */
 export interface CameraState {
@@ -149,7 +153,8 @@ export abstract class RendererMainBase {
   protected cameraCur: CameraState | null = null;
   /** `cameraCur` 对应的墙钟毫秒（停摆判断使用）。 */
   protected cameraCurAtMs = 0;
-  /** 固定步长物理累计剩余秒数（`updateCamera` 插值相位使用）。 */
+  /** 计算时钟余量与物理累计余量共同决定眼位插值相位。 */
+  protected simClock: SimClock | null = null;
   protected physicsAccumulator = 0;
 
   /** 计算/呈现循环频率上限（Hz）。 */
@@ -169,9 +174,23 @@ export abstract class RendererMainBase {
   /** 子类实现：按当前相机状态刷新渲染相机。 */
   protected abstract updateCamera(now: number): void;
 
-  /** 子类覆盖：当前是否处于位姿锁定/冻结态（debug: `poseHold`，game: `holdPoint`）。 */
+  protected holdPoint: Omit<PlayerFullState, 'vx' | 'vy' | 'vz'> | null = null;
+
+  setHoldPoint(point: PlayerFullState | null): void {
+    this.holdPoint = point;
+    if (point) this.loadSavepoint({ ...point, vx: 0, vy: 0, vz: 0 });
+  }
+
+  /** 返回 true 时通知呈现循环重新采样本步状态。 */
+  protected applyPracticeHold(): boolean {
+    const h = this.holdPoint;
+    if (!h) return false;
+    this.getPredictionPhys()?.set_state(h.x, h.y, h.z, h.yaw, h.pitch, 0, 0, 0, h.onGround);
+    return true;
+  }
+
   protected isPoseHeld(): boolean {
-    return false;
+    return this.holdPoint !== null;
   }
 
   /** 取一个当前未被 `cameraCur` / `cameraPrev` 引用的位姿槽位（原地复写，零分配）。 3 槽里最多 2 个被引用，必有可用槽；若引用关系异常则回落到 0 号槽。 */
@@ -194,6 +213,58 @@ export abstract class RendererMainBase {
     return now - this.cameraCurAtMs > 200;
   }
 
+  /** 轮转物理眼位历史。正常步进保留视觉线的最新朝向，避免被较旧的物理角度覆盖。 */
+  protected recordCameraSample(st: PredictionPhysState, now: number, forceSnap = false): void {
+    const next = this.takeCameraSlot();
+    next.x = st.posX;
+    next.y = st.posY + st.eyeHeight;
+    next.z = st.posZ;
+    next.yaw = st.yaw;
+    next.pitch = st.pitch;
+    const prev = this.cameraCur;
+    const snap = forceSnap || !prev || !this.viewInitialized || this.shouldSnapCamera(prev, next, now);
+    this.cameraPrev2 = snap ? next : (this.cameraPrev ?? prev);
+    this.cameraPrev = snap ? next : prev;
+    this.cameraCur = next;
+    this.cameraCurAtMs = now;
+    if (snap || this.isPoseHeld()) {
+      this.viewYaw = next.yaw;
+      this.viewPitch = next.pitch;
+      this.viewInitialized = true;
+    }
+  }
+
+  /** 仅对位置插值。相位早于上一步时回溯一个区间，转向始终用最新视觉角度。 */
+  protected sampleCameraPose(tickHz: number, overshootSec: number): boolean {
+    const cur = this.cameraCur;
+    if (!cur) return false;
+    const prev = this.cameraPrev;
+    let x = cur.x, y = cur.y, z = cur.z;
+    if (prev && this.simClock?.running) {
+      const step = 1 / tickHz;
+      const phase = this.physicsAccumulator + this.simClock.pendingMs / 1000 - overshootSec;
+      if (Number.isFinite(phase)) {
+        const signed = computeCameraPhaseAlpha(phase, step);
+        const from = signed < 0 ? (this.cameraPrev2 ?? prev) : prev;
+        const to = signed < 0 ? prev : cur;
+        const alpha = signed < 0 ? 1 + signed : signed;
+        x = alpha === 1 ? to.x : from.x + (to.x - from.x) * alpha;
+        y = alpha === 1 ? to.y : from.y + (to.y - from.y) * alpha;
+        z = alpha === 1 ? to.z : from.z + (to.z - from.z) * alpha;
+      }
+    }
+    const yaw = (this.viewInitialized ? this.viewYaw : cur.yaw) * DEG2RAD;
+    const pitch = (this.viewInitialized ? this.viewPitch : cur.pitch) * DEG2RAD;
+    const last = this.lastCamPose;
+    if (last.x === x && last.y === y && last.z === z && last.yaw === yaw && last.pitch === pitch) return false;
+    last.x = x;
+    last.y = y;
+    last.z = z;
+    last.yaw = yaw;
+    last.pitch = pitch;
+    return true;
+  }
+
   /** 把相机立刻贴齐当前物理位置与视角（传送/重生/回退等突变后调用）。 */
   protected snapCamera(): void {
     this.viewDx = 0;
@@ -202,23 +273,7 @@ export abstract class RendererMainBase {
     const phys = this.getPredictionPhys();
     if (phys && !this.isPoseHeld()) {
       const now = performance.now();
-      const st = phys.state() as {
-        posX: number; posY: number; posZ: number;
-        yaw: number; pitch: number; eyeHeight: number;
-      };
-      const next = this.takeCameraSlot();
-      next.x = st.posX;
-      next.y = st.posY + st.eyeHeight;
-      next.z = st.posZ;
-      next.yaw = st.yaw;
-      next.pitch = st.pitch;
-      this.cameraPrev2 = next;
-      this.cameraPrev = next;
-      this.cameraCur = next;
-      this.cameraCurAtMs = now;
-      this.viewYaw = next.yaw;
-      this.viewPitch = next.pitch;
-      this.viewInitialized = true;
+      this.recordCameraSample(phys.state() as PredictionPhysState, now, true);
       this.updateCamera(now);
       return;
     }

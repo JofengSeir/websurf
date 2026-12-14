@@ -51,7 +51,6 @@ export function trackToClip(
   // tick 间隔由文件头的「播放时长 / 总 tick 数」推出（头部不直接记 tick 率）
   const tickInterval =
     result.header.playbackTicks > 0 ? result.header.playbackTime / result.header.playbackTicks : 1 / 66;
-  const t0 = samples[0].tick;
 
   const t = new Float64Array(n);
   const pos = new Float32Array(n * 3);

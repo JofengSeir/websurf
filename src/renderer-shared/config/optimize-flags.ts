@@ -73,6 +73,13 @@ export function matchOptimizePreset(flags: Readonly<OptimizeFlags>): OptimizePre
   return null;
 }
 
+/** 精简端只恢复完整预设，旧档里的自定义开关组合回落到产品默认值。 */
+export function productOptimize(product: 'game' | 'viewer', saved?: unknown): OptimizeFlags {
+  const preset = saved && typeof saved === 'object' ? matchOptimizePreset(saved as OptimizeFlags) : null;
+  const id = preset ?? (product === 'game' ? 'competitive' : 'balanced');
+  return { ...OPTIMIZE_PRESETS.find(p => p.id === id)!.flags };
+}
+
 let current: OptimizeFlags = { ...OPTIMIZE_DEFAULTS };
 
 /** 仅合并仍支持的布尔开关，旧存档不能复活已移除的调度路径。 */

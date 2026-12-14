@@ -774,7 +774,14 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 #panel .row:hover .rp-reset, #panel .rp-reset:focus-visible { opacity: 1; }
 #panel .rp-reset:hover { color: var(--accent); border-color: var(--accent); }
 #panel .row > .rp-toggle-reset { grid-column: 2; grid-row: 1; justify-self: end; }
-#panel .rp-reset-all { display: none; }
+#panel .rp-reset-all { margin: 12px 0 0; padding: 5px 10px; color: var(--muted); border: 1px solid var(--border-strong); background: transparent; border-radius: 4px; cursor: pointer; }
+#panel .rp-reset-all:hover { color: var(--accent); border-color: currentColor; }
+#panel .side { min-width: 0; }
+#panel .sf-rev { min-width: 0; max-width: 100%; }
+#panel .sf-rev code { min-width: 0; text-overflow: ellipsis; overflow: hidden; }
+#noclipBadge { position: absolute; top: 50px; left: 12px; padding: 5px 10px; background: var(--panel-trans); color: var(--accent); border-left: 2px solid currentColor; pointer-events: none; }
+#panel .key-delete { margin-left: -5px; padding: 3px 5px; color: var(--muted); }
+#panel .key-delete:hover { color: var(--err); }
 #panel .rp-mapstate {
   margin: 14px 0 0; padding: 8px 12px; font-size: 12px; line-height: 1.5; color: var(--warn);
   background: rgba(212, 178, 106, 0.08); border: 1px solid rgba(212, 178, 106, 0.4); border-radius: var(--r-ctl);

@@ -7,6 +7,7 @@ export const APPS = ['debug', 'game', 'viewer'];
 
 /** L1：纯源码静态架构与契约门禁（毫秒级、零副作用、可全并行）。 */
 export const L1_STATIC_GATES = [
+  { id: 'profiles', kind: 'node', label: 'App capability profiles', args: ['src/scripts/check-app-profiles.mjs'] },
   { id: 'arch', kind: 'node', label: 'Architecture invariants (check-architecture.mjs)', args: ['src/scripts/check-architecture.mjs'] },
   { id: 'render-parity', kind: 'node', label: 'Render parity gate (check-render-parity.mjs)', args: ['src/scripts/check-render-parity.mjs'] },
   { id: 'visual-loop', kind: 'node', label: 'Visual loop contract (check-visual-loop.mjs)', args: ['src/scripts/check-visual-loop.mjs'] },
