@@ -3638,6 +3638,40 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
   assert.equal(tel.farPlane, 300000);
 });
 
+test('frame-pacer: 320 → 60 → 320 Hz 切屏恢复晚采样，连续卡顿不增加等待', async (t) => {
+  const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer-switch');
+  const pacer = new FramePacer({ renderMode: 'main', supportsLatent: true });
+  const savedMode = globalThis.__vbspLowLatencyMode;
+  t.after(() => {
+    pacer.cancelPending();
+    if (savedMode === undefined) delete globalThis.__vbspLowLatencyMode;
+    else globalThis.__vbspLowLatencyMode = savedMode;
+  });
+  globalThis.__vbspLowLatencyMode = 'latent';
+  let now = 1;
+  const frame = (dt) => {
+    now += dt;
+    pacer.beginRaf(now, now);
+    pacer.dispatch({ canRun: () => true, submitMain: () => true }, now);
+    pacer.cancelPending();
+    return pacer.snapshot();
+  };
+  for (let i = 0; i < 32; i++) frame(1000 / 320);
+  for (const dt of [16, 80, 180, 166, 166, 166, 12, 22, 15, 16, 600, 17, 16, 3.125]) {
+    const s = frame(dt);
+    assert.equal(s.lowRefreshDisplay, false, `不稳定的 ${dt}ms 间隔不应触发切屏`);
+    assert.equal(s.lastLatentDelayMs, 0);
+  }
+  frame(16.6);
+  frame(16.8);
+  const low = frame(16.7);
+  assert.equal(low.lowRefreshDisplay, true);
+  assert.ok(low.lastLatentDelayMs > 0, '持续低刷应重新获得晚采样预算');
+  for (const dt of [3.125, 6.25, 3.125]) frame(dt);
+  assert.equal(pacer.isLowRefresh, false);
+  assert.equal(pacer.snapshot().lastLatentDelayMs, 0);
+});
+
 test('frame-pacer: 320Hz 旁路、60Hz worker latent 安全延时与峰值回退', async () => {
   const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer');
   // 1) 320Hz 高刷：永远返回 mode='off'，立即提交
