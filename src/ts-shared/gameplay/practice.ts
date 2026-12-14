@@ -129,7 +129,17 @@ export function bindPractice(opts: PracticeOptions) {
     badge.textContent = `穿墙飞行 · ${key}`;
   };
   syncKeys();
-  const cancelRecording = bindKeyEditor(keyboard, syncKeys);
+  const keyEditor = bindKeyEditor(keyboard, syncKeys);
+  const cancelRecording = keyEditor.cancel;
+  const syncControls = () => {
+    syncMode();
+    speed.value = num.value = String(config.input.noclipSpeed);
+    speedMode.value = config.hud.speedMode;
+    for (const key of ['showSpeed', 'showKeys', 'showFps'] as const) {
+      get<HTMLInputElement>(key).checked = config.hud[key];
+    }
+    syncKeys();
+  };
   const list = get('savepointList');
   const clear = get<HTMLButtonElement>('savepointClearBtn');
   const refresh = () => {
@@ -139,19 +149,26 @@ export function bindPractice(opts: PracticeOptions) {
     points.forEach((point, index) => {
       const row = document.createElement('div');
       row.className = 'savepoint-row';
+      const idx = document.createElement('span');
+      idx.className = 'sp-idx';
+      idx.textContent = `#${index + 1}`;
       const position = document.createElement('span');
       position.className = 'sp-pos';
-      position.textContent = `#${index + 1} (${[point.x, point.y, point.z].map(Math.round).join(', ')}) · ${Math.round(Math.hypot(point.vx, point.vy, point.vz))} u/s`;
-      row.append(position);
-      const button = (text: string, action: () => void) => {
+      position.textContent = `(${[point.x, point.y, point.z].map(Math.round).join(', ')})`;
+      const vel = document.createElement('span');
+      vel.className = 'sp-vel';
+      vel.textContent = `${Math.round(Math.hypot(point.vx, point.vy, point.vz))} u/s`;
+      row.append(idx, position, vel);
+      const button = (text: string, cls: string, action: () => void) => {
         const el = document.createElement('button');
-        el.className = 'small';
+        el.type = 'button';
+        el.className = cls;
         el.textContent = text;
         el.addEventListener('click', action);
         row.append(el);
       };
-      button('读点', () => { practice.release(); host.loadSavepoint(point); status(`已读点 #${index + 1}`, 'success'); });
-      button('删除', () => { practice.points.delete(index); refresh(); });
+      button('读点', 'small', () => { practice.release(); host.loadSavepoint(point); status(`已读点 #${index + 1}`, 'success'); });
+      button('删除', 'small danger', () => { practice.points.delete(index); refresh(); });
       list.append(row);
     });
   };
@@ -178,5 +195,5 @@ export function bindPractice(opts: PracticeOptions) {
     if (!document.pointerLockElement) practice.release();
     else cancelRecording();
   });
-  return { cancelRecording, loadMap(name: string) { practice.loadMap(name); refresh(); } };
+  return { cancelRecording, loadMap(name: string) { practice.loadMap(name); refresh(); }, resetKeys: keyEditor.reset, syncControls };
 }

@@ -42,7 +42,7 @@
   <div id="hud">
     <div id="stats">0</div>
     <!-- task-95：双指标「计算 xxxHz / 呈现 xxxfps」；计算侧读 rendererMain.simClockStats（未接线显示 —） -->
-    <div id="computeStats" style="font-size:12px;color:#8fb3c7;margin-top:2px;">—</div>
+    <div id="computeStats">—</div>
   </div>
 
     <!-- 按键簇：结构与 data-action 在此，grid 位置见 web/styles.css 的 #keys .tm-key-* 规则；
@@ -108,6 +108,7 @@
         </div>
         <!-- 构建信息：地图名 + 构建版本（RENDER_REV，点击复制），用来一眼识别「浏览器还在跑旧包」 -->
         <div class="side-foot">
+          <button type="button" class="sf-reset" id="resetAllSettings" title="将全部设置（画面、按键、鼠标、准星、性能）恢复为默认值">重置全部设置</button>
           <div class="sf-row"><span class="sf-k">地图</span><span class="sf-v" id="panelMapName">未载入</span></div>
           <button type="button" class="sf-rev" id="panelBuildRev" title="构建版本（点击复制）">
             <span class="sf-k">REV</span><code class="sf-v" id="panelBuildRevText">dev</code>
@@ -127,15 +128,19 @@
           <input type="file" id="bspFile" accept=".bsp" />
           <button id="loadMapBtn" class="map-btn"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M9 4.2 3.6 6v13.8L9 18l6 1.8 5.4-1.8V4.2L15 6 9 4.2Z"/><path d="M9 4.2V18M15 6v13.8"/></svg></span>加载地图</button>
           <h4>出生点</h4>
-          <div class="row"><label>选择出生点</label>
-            <select id="spawnSelect" disabled></select>
-            <button class="small" id="respawnBtn" disabled>重生</button></div>
+          <div class="card-group">
+            <div class="row"><label>选择出生点</label>
+              <select id="spawnSelect" disabled></select>
+              <button class="small" id="respawnBtn" type="button" disabled>重生</button></div>
+          </div>
           <h4>穿墙飞行</h4>
-          <div class="row"><label for="noclipToggle">穿墙开关 <kbd id="noclipKey">V</kbd></label>
-            <button class="small toggle-btn" id="noclipToggle" type="button" aria-label="穿墙飞行"></button></div>
-          <div class="row"><label for="noclipSpeed">飞行速度</label>
-            <input type="range" id="noclipSpeed" min="200" max="3000" step="1" value="800" />
-            <div class="val"><input id="noclipSpeedNum" type="number" min="200" max="3000" value="800" /><span class="unit">u/s</span></div></div>
+          <div class="card-group">
+            <div class="row"><label for="noclipToggle">穿墙开关 <kbd id="noclipKey">V</kbd></label>
+              <button class="small toggle-btn" id="noclipToggle" type="button" aria-label="穿墙飞行"></button></div>
+            <div class="row"><label for="noclipSpeed">飞行速度</label>
+              <input type="range" id="noclipSpeed" min="200" max="3000" step="1" value="800" />
+              <div class="val"><input id="noclipSpeedNum" type="number" min="200" max="3000" value="800" /><span class="unit">u/s</span></div></div>
+          </div>
           <div class="sec-head-row">
             <h4>存点</h4>
             <button class="small danger" id="savepointClearBtn" type="button" disabled title="清空当前地图全部存点">清空</button>
@@ -147,55 +152,97 @@
         <!-- 按键 -->
         <div class="mod-pane" data-pane="keys">
           <div class="pane-head">
-            <div class="pane-head-main"><div class="pane-title">自定义按键</div><div class="pane-desc">点击键位重新录制 · 悬停键位点 ✕ 删除 · 本地持久化</div></div>
+            <div class="pane-head-main"><div class="pane-title">自定义按键</div><div class="pane-desc">点击键位重新录制 · 点 × 移除 · 本地持久化</div></div>
             <div class="pane-acts"><button class="small pane-reset" id="keyReset" type="button" title="恢复全部默认键位">恢复默认键位</button></div>
           </div>
           <div id="keyRecHint" class="key-rec-hint">按下一个键来绑定…（Esc 取消）</div>
-          <div id="keyList"></div>
+          <div class="card-group"><div id="keyList"></div></div>
         </div>
 
         <!-- 鼠标 / 键盘视角 -->
         <div class="mod-pane" data-pane="look">
           <div class="pane-head">
             <div class="pane-head-main"><div class="pane-title">鼠标与视角</div><div class="pane-desc">鼠标灵敏度与键盘转向速度</div></div>
-            <div class="pane-acts"></div>
+            <div class="pane-acts"><button class="small pane-reset" id="lookReset" type="button" title="把本页设置恢复为默认值">恢复默认</button></div>
           </div>
           <h4>鼠标</h4>
-          <div class="row"><label>灵敏度</label>
-            <input type="range" id="sensitivity" min="0.1" max="5" step="0.01" value="1.5" />
-            <div class="val"><input id="sensitivityNum" type="number" value="1.5" /></div></div>
+          <div class="card-group">
+            <div class="row"><label>灵敏度</label>
+              <input type="range" id="sensitivity" min="0.1" max="5" step="0.01" value="1.5" />
+              <div class="val"><input id="sensitivityNum" type="number" value="1.5" /></div></div>
+          </div>
           <h4>键盘视角</h4>
-          <div class="row"><label>Q / E 旋转</label>
-            <input type="range" id="yawBindSpeed" min="0" max="720" step="1" value="210" />
-            <div class="val"><input id="yawBindSpeedNum" type="number" value="210" /><span class="unit">°/s</span></div></div>
+          <div class="card-group">
+            <div class="row"><label>Q / E 旋转</label>
+              <input type="range" id="yawBindSpeed" min="0" max="720" step="1" value="210" />
+              <div class="val"><input id="yawBindSpeedNum" type="number" value="210" /><span class="unit">°/s</span></div></div>
+          </div>
         </div>
 
         <!-- 显示 -->
         <div class="mod-pane" data-pane="display">
           <div class="pane-head">
-            <div class="pane-head-main"><div class="pane-title">显示</div><div class="pane-desc">视野、亮度、画质与 HUD</div></div>
-            <div class="pane-acts"></div>
+            <div class="pane-head-main"><div class="pane-title">显示</div><div class="pane-desc">视野、亮度、画质、HUD、准星与高级画面</div></div>
+            <div class="pane-acts"><button class="small pane-reset" id="displayReset" type="button" title="把本页设置恢复为默认值">恢复默认</button></div>
           </div>
-          <div id="renderPanel"></div>
+          <h4>基础画面</h4>
+          <div class="card-group">
+            <div id="renderPanel"></div>
+          </div>
           <h4>界面 HUD</h4>
-          <div class="row"><label>速度面板模式</label>
-            <select id="speedMode"></select></div>
-          <div class="row"><label>显示速度读数</label>
-            <input type="checkbox" id="showSpeed" checked /></div>
-          <div class="row"><label>显示左下按键簇</label>
-            <input type="checkbox" id="showKeys" checked /></div>
-          <div class="row"><label>显示左上帧率</label>
-            <input type="checkbox" id="showFps" checked /></div>
+          <div class="card-group">
+            <div class="row"><label>速度面板模式</label>
+              <select id="speedMode"></select></div>
+            <div class="row"><label>显示速度读数</label>
+              <input type="checkbox" id="showSpeed" checked /></div>
+            <div class="row"><label>显示左下按键簇</label>
+              <input type="checkbox" id="showKeys" checked /></div>
+            <div class="row"><label>显示左上帧率</label>
+              <input type="checkbox" id="showFps" checked /></div>
+          </div>
           <h4>准星</h4>
-          <div class="row"><label>显示准星</label>
-            <input type="checkbox" id="showCrosshair" checked /></div>
+          <div class="card-group">
+            <div class="ch-stage" id="crosshairStage" aria-hidden="true">
+              <div id="crosshairPreview">
+                <div class="ch-line ch-t"></div>
+                <div class="ch-line ch-b"></div>
+                <div class="ch-line ch-l"></div>
+                <div class="ch-line ch-r"></div>
+                <div class="ch-dot"></div>
+              </div>
+            </div>
+            <div class="row"><label>显示准星</label>
+              <input type="checkbox" id="showCrosshair" checked /></div>
+            <div class="row"><label>颜色</label>
+              <input type="color" id="chColor" value="#4ade80" /></div>
+            <div class="row"><label>线长</label>
+              <input type="range" id="chSize" min="1" max="20" step="1" value="6" />
+              <div class="val"><input id="chSizeNum" type="number" min="1" max="20" value="6" /><span class="unit">px</span></div></div>
+            <div class="row"><label>粗细</label>
+              <input type="range" id="chThickness" min="1" max="8" step="1" value="2" />
+              <div class="val"><input id="chThicknessNum" type="number" min="1" max="8" value="2" /><span class="unit">px</span></div></div>
+            <div class="row"><label>中心间隙</label>
+              <input type="range" id="chGap" min="0" max="16" step="1" value="4" />
+              <div class="val"><input id="chGapNum" type="number" min="0" max="16" value="4" /><span class="unit">px</span></div></div>
+            <div class="row"><label>描边</label>
+              <input type="checkbox" id="chOutline" checked /></div>
+            <div class="row"><label>中心点</label>
+              <input type="checkbox" id="chDot" /></div>
+          </div>
+
+          <details class="adv-fold" id="displayAdvFold">
+            <summary>高级画面设置</summary>
+            <div class="adv-fold-body">
+              <div id="renderAdvPanel"></div>
+            </div>
+          </details>
         </div>
 
         <!-- 性能优化：一键预设。键名与共享层 optimize-flags.ts 一致 -->
         <div class="mod-pane" data-pane="optimize">
           <div class="pane-head">
-            <div class="pane-head-main"><div class="pane-title">性能优化</div><div class="pane-desc">按场景选择画面与性能的平衡</div></div>
-            <div class="pane-acts"></div>
+            <div class="pane-head-main"><div class="pane-title">性能优化</div><div class="pane-desc">一键切换性能预设，或单独调整画面效果与计算帧率</div></div>
+            <div class="pane-acts"><button class="small pane-reset" id="optimizeReset" type="button" title="把本页设置恢复为默认值">恢复默认</button></div>
           </div>
           <div class="opt-presets" id="optimizePresets">
             <button class="opt-preset-btn" type="button" data-preset="balanced">
@@ -210,6 +257,28 @@
               <span class="opt-preset-name">满血画质</span>
               <span class="opt-preset-desc">关闭降级与前瞻，全特效直出</span>
             </button>
+          </div>
+          <h4>智能前瞻（默认开启 · 动静自适应）</h4>
+          <div class="card-group">
+            <div class="row row-wide"><label title="静止满画质，进重载区/高速甩弯前主动让路">PVS 前瞻与高速急转自动保帧<small>静止满画质，进重载区/高速甩弯前主动让路</small></label>
+              <input type="checkbox" id="predictiveBudget" checked /></div>
+          </div>
+          <h4>竞速精简（主动关闭 · 稳帧优先）</h4>
+          <div class="card-group">
+            <div class="row row-wide"><label title="关闭实时水下折射与 512² 平面镜像 RT，仅保留基础水体着色">简化水体（关闭实时折射/镜像）<small>关闭水下折射与 512² 平面镜像 RT</small></label>
+              <input type="checkbox" id="skipWaterRt" /></div>
+            <div class="row row-wide"><label title="主动跳过整条泛光后处理链（深度预渲 + 光效缓冲 + 模糊叠加）">关闭泛光后处理<small>去掉光效软晕，省深度预渲与模糊 pass</small></label>
+              <input type="checkbox" id="skipBloom" /></div>
+            <div class="row row-wide"><label title="跳过 3D 微缩天空盒 pass，仅保留 2D 天空背景">关闭 3D 天空盒<small>仅保留 2D 天空背景，省远景山体绘制</small></label>
+              <input type="checkbox" id="skip3dSkybox" /></div>
+            <div class="row row-wide"><label title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束<small>隐藏粒子/激光/聚光束/标牌，不涉玩法实体</small></label>
+              <input type="checkbox" id="skipDecorEffects" /></div>
+          </div>
+          <h4>计算帧率</h4>
+          <div class="card-group">
+            <div class="row" id="computeRateCapRow"><label title="模拟时钟泵频；物理仍按固定 66Hz 步进">计算频率上限</label>
+              <input type="range" id="computeRateCap" min="48" max="2000" step="1" value="1000" />
+              <div class="val"><input id="computeRateCapNum" type="number" min="48" max="2000" value="1000" /><span class="unit">Hz</span></div></div>
           </div>
         </div>
       </div>

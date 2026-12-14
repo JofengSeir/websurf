@@ -1,5 +1,5 @@
 /** 三端渲染呈现档的唯一来源。 */
-import { preferences, simulating, observing } from '../../ts-shared/app/profile.js';
+import { preferences, simulating } from '../../ts-shared/app/profile.js';
 import { renderItemsFor } from './render-panel-spec.js';
 import {
   LIGHTING_PRESENTATION_DEFAULTS,
@@ -52,7 +52,6 @@ export function renderPrefsScope(): string {
 
 /** 本端的存储键（`vbsp:renderPrefs:<scope>`）。 */
 export function renderPrefsKey(): string {
-  if (observing) return RENDER_PREFS_KEY_PREFIX + 'debug-observe';
   return RENDER_PREFS_KEY_PREFIX + renderPrefsScope();
 }
 

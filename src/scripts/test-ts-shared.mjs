@@ -4128,16 +4128,22 @@ test('精简端读取旧档只开放指定画面设置，写回时保留未开�
   const { projectRenderPrefs } = await loadTsBundle('src/renderer-shared/config/render-prefs.ts', 'product-render');
   const previous = defaultRenderPrefs();
   previous.lighting.mode = 'texture';
+  previous.lighting.lightGamma = 1.6;
+  previous.lighting.ambientScale = 1.4;
   previous.camera.fov = 92;
   previous.extras.nearPlaneScale = 3;
   previous.culling.pvs = false;
+  previous.present.antialias = true;
   previous.debug.bumpOff = true;
   for (const product of ['game', 'viewer']) {
     const effective = projectRenderPrefs(product, previous);
     assert.equal(effective.lighting.mode, product === 'game' ? 'baked' : 'texture');
+    assert.equal(effective.lighting.lightGamma, product === 'game' ? 1.6 : 1);
+    assert.equal(effective.lighting.ambientScale, product === 'game' ? 1.4 : 1);
     assert.equal(effective.camera.fov, 92);
     assert.equal(effective.extras.nearPlaneScale, 1);
     assert.equal(effective.culling.pvs, true);
+    assert.equal(effective.present.antialias, product === 'game');
     assert.equal(effective.debug.bumpOff, false);
     effective.camera.fov = 83;
     const saved = projectRenderPrefs(product, effective, structuredClone(previous));
@@ -4145,22 +4151,31 @@ test('精简端读取旧档只开放指定画面设置，写回时保留未开�
   }
 });
 
-test('game 旧面板恢复个人操作偏好，但不覆盖模拟参数、碰撞箱或单项优化', async () => {
+test('game 旧面板恢复个人操作偏好、准星、性能开关与计算帧率上限，但不覆盖物理/体型', async () => {
   const { restoreControls } = await loadTsBundle('apps/game/src/panel/panel-controller.ts', 'game-controls');
   const { createConfig } = await loadTsBundle('apps/game/src/config.ts', 'game-config');
   const current = createConfig();
   restoreControls(current, {
-    input: { noclipSpeed: 1200, sensitivity: 2.5 }, hud: { speedMode: 'total', showKeys: false },
-    physics: { gravity: 200, mode: 'noclip' }, player: { halfWidth: 1 }, optimize: { skipWaterRt: true },
+    input: { noclipSpeed: 1200, sensitivity: 2.5 },
+    hud: { speedMode: 'total', showKeys: false, crosshair: { color: '#ff00aa', size: 10, dot: true } },
+    physics: { gravity: 200, mode: 'noclip', computeRateCap: 500 },
+    player: { halfWidth: 1 },
+    optimize: { skipWaterRt: true },
   });
   const base = createConfig();
-  assert.deepEqual(current.physics, base.physics);
+  assert.equal(current.physics.gravity, base.physics.gravity);
+  assert.equal(current.physics.mode, base.physics.mode);
+  assert.equal(current.physics.computeRateCap, 500);
   assert.deepEqual(current.player, base.player);
-  assert.deepEqual(current.optimize, base.optimize);
+  assert.equal(current.optimize.skipWaterRt, true);
+  assert.equal(current.optimize.skipBloom, base.optimize.skipBloom);
   assert.equal(current.input.noclipSpeed, 1200);
   assert.equal(current.input.sensitivity, 2.5);
   assert.equal(current.hud.speedMode, 'total');
   assert.equal(current.hud.showKeys, false);
+  assert.equal(current.hud.crosshair.color, '#ff00aa');
+  assert.equal(current.hud.crosshair.size, 10);
+  assert.equal(current.hud.crosshair.dot, true);
 });
 
 test('练习读点恢复速度，按住期间换图不回写旧图位置', async () => {
@@ -7042,6 +7057,20 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
 
 
 const { computeCameraPhaseAlpha, RendererMainBase } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
+const { vFovToHFov, hFovToVFov, formatAspectRatio } = await loadTsBundle('src/renderer-shared/config/render-panel-ui.ts', 'render-panel-ui-fov');
+
+test('render-panel-ui: 水平/垂直 FOV 按画布比例双向换算与比例格式化', () => {
+  assert.ok(Math.abs(vFovToHFov(73.74, 4 / 3) - 90) < 0.02);
+  assert.ok(Math.abs(vFovToHFov(73.74, 16 / 9) - 106.26) < 0.02);
+  assert.ok(Math.abs(hFovToVFov(90, 4 / 3) - 73.74) < 0.02);
+  assert.ok(Math.abs(hFovToVFov(106.26, 16 / 9) - 73.74) < 0.02);
+  assert.ok(Math.abs(hFovToVFov(vFovToHFov(82.5, 21 / 9), 21 / 9) - 82.5) < 1e-9);
+  assert.equal(formatAspectRatio(16 / 9), '16:9');
+  assert.equal(formatAspectRatio(4 / 3), '4:3');
+  assert.equal(formatAspectRatio(21 / 9), '21:9');
+  assert.equal(formatAspectRatio(1.5), '3:2');
+  assert.equal(formatAspectRatio(1.85), '1.85:1');
+});
 
 test('相机回溯只影响眼位，物理旧角度不覆盖最新转向，传送时贴齐', () => {
   const camera = new RendererMainBase();

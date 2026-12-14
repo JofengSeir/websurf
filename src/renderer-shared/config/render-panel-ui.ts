@@ -4,6 +4,7 @@ import {
   panelItemsFor,
   renderItemsFor,
   PRODUCT_RENDER,
+  type RenderId,
   type RenderPanelApp,
   type RenderPanelGroup,
   type RenderPanelItem,
@@ -37,6 +38,9 @@ export interface RenderPanelApi {
   afterWrite?(item: RenderPanelItem): void;
   /** 点击「全部恢复默认」后的额外回调（如同步端点手写控件）。 */
   onResetAll?(limited?: 'game' | 'viewer'): void;
+  ids?: readonly RenderId[];
+  hideResetAll?: boolean;
+  hideGroupTitles?: boolean;
   /** 当前是否已载入地图（三端各自的「当前地图名非空」）。给了就在面板顶部渲染一行状态：没载图时明说「以下改动会在下次加载地图后生效」，而不是让用户改了没反应还以为坏了（面板通路要交代清楚）。 */
   hasMap?(): boolean;
   /** 可选：只渲染指定的分组（如 debug 端拆成日常画面与 A/B 排查两个宿主）。 */
@@ -166,6 +170,104 @@ const SKINS: Record<RenderPanelApp, RenderPanelSkin> = {
 /** 行内控件的 id（`rp-<item.id>`；数字输入是 `rp-<item.id>-num`）。 */
 export const renderPanelControlId = (item: RenderPanelItem): string => 'rp-' + item.id;
 
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+
+/** 垂直 FOV（度）按画布宽高比换算为水平 FOV（度）。 */
+export function vFovToHFov(vFovDeg: number, aspect: number): number {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+  const clampedV = Math.min(179, Math.max(1, Number.isFinite(vFovDeg) ? vFovDeg : 73.74));
+  return 2 * Math.atan(Math.tan((clampedV * DEG_TO_RAD) / 2) * safeAspect) * RAD_TO_DEG;
+}
+
+/** 水平 FOV（度）按画布宽高比换算为垂直 FOV（度）。 */
+export function hFovToVFov(hFovDeg: number, aspect: number): number {
+  const safeAspect = Number.isFinite(aspect) && aspect > 0 ? aspect : 16 / 9;
+  const clampedH = Math.min(179, Math.max(1, Number.isFinite(hFovDeg) ? hFovDeg : 90));
+  return 2 * Math.atan(Math.tan((clampedH * DEG_TO_RAD) / 2) / safeAspect) * RAD_TO_DEG;
+}
+
+/** 将宽高比格式化为简洁标签（常见比例直接显示 16:9 / 4:3 / 21:9 等）。 */
+export function formatAspectRatio(aspect: number): string {
+  if (!Number.isFinite(aspect) || aspect <= 0) return '16:9';
+  const common: ReadonlyArray<readonly [number, string]> = [
+    [16 / 9, '16:9'],
+    [16 / 10, '16:10'],
+    [4 / 3, '4:3'],
+    [21 / 9, '21:9'],
+    [32 / 9, '32:9'],
+    [3 / 2, '3:2'],
+    [5 / 4, '5:4'],
+    [1, '1:1'],
+  ];
+  for (const [ratio, label] of common) {
+    if (Math.abs(aspect - ratio) < 0.02) return label;
+  }
+  return `${aspect.toFixed(2)}:1`;
+}
+
+function currentViewportAspect(): number {
+  if (typeof document !== 'undefined') {
+    const canvas = document.querySelector<HTMLCanvasElement>('canvas#preview, canvas#game');
+    if (canvas && canvas.clientWidth > 0 && canvas.clientHeight > 0) {
+      return canvas.clientWidth / canvas.clientHeight;
+    }
+  }
+  if (typeof window !== 'undefined' && window.innerWidth > 0 && window.innerHeight > 0) {
+    return window.innerWidth / window.innerHeight;
+  }
+  return 16 / 9;
+}
+
+/** 两步确认按钮（免原生 confirm）：首次点击进入 3.5 秒确认态，再次点击执行并短暂反馈。 */
+export function bindTwoStepReset(
+  btn: HTMLButtonElement | null,
+  opts: { idleText: string; confirmText?: string; doneText?: string; onConfirm: () => void },
+): void {
+  if (!btn) return;
+  const confirmText = opts.confirmText ?? '确认重置?';
+  const doneText = opts.doneText ?? '已重置 ✓';
+  let armed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let doneTimer: ReturnType<typeof setTimeout> | null = null;
+  const disarm = () => {
+    armed = false;
+    if (timer !== null) { clearTimeout(timer); timer = null; }
+    btn.classList.remove('confirming');
+    if (!btn.classList.contains('done')) btn.textContent = opts.idleText;
+  };
+  btn.textContent = opts.idleText;
+  btn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    if (!armed) {
+      if (doneTimer !== null) { clearTimeout(doneTimer); doneTimer = null; }
+      btn.classList.remove('done');
+      armed = true;
+      btn.classList.add('confirming');
+      btn.textContent = confirmText;
+      timer = setTimeout(disarm, 3500);
+      return;
+    }
+    disarm();
+    opts.onConfirm();
+    btn.classList.add('done');
+    btn.textContent = doneText;
+    doneTimer = setTimeout(() => {
+      doneTimer = null;
+      btn.classList.remove('done');
+      btn.textContent = opts.idleText;
+    }, 1400);
+  });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('click', (ev) => {
+      if (armed && ev.target !== btn && !btn.contains(ev.target as Node)) disarm();
+    });
+  }
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', disarm);
+  }
+}
+
 const noteTextOf = (item: RenderPanelItem): string =>
   item.note ?? (item.apply === 'reload' ? '需刷新页面生效' : '需重新加载地图生效');
 
@@ -248,13 +350,7 @@ function makeNumber(item: RenderPanelItem, skin: RenderPanelSkin, api: RenderPan
     wrap.append(u);
     return wrap;
   }
-  num.addEventListener('change', () => {
-    const v = Number(num.value);
-    if (!Number.isFinite(v)) return;
-    api.write(item, v);
-    api.afterWrite?.(item);
-    onChange();
-  });
+  num.addEventListener('change', () => commitNumber(num, item, api, onChange));
   return num;
 }
 
@@ -411,8 +507,17 @@ function buildToggleRow(item: RenderPanelItem, skin: RenderPanelSkin, api: Rende
   if (label instanceof HTMLLabelElement) label.htmlFor = id;
   label.textContent = item.label;
   // 顺序按各端原生行来（game 必须「标注在前」：它的 checkbox 被钉在第 3 列，input 在前会把标注挤到下一行）
-  if (skin.checkInputFirst) row.append(box, label);
-  else row.append(label, box);
+  if (skin.checkInputFirst) {
+    row.append(box, label);
+  } else if (skin.wrapLabel) {
+    const cell = document.createElement('div');
+    cell.className = 'rp-label';
+    cell.append(label, makeReset(item, skin, api, onChange));
+    row.append(cell, box);
+    return row;
+  } else {
+    row.append(label, box);
+  }
   // 每个可改项都要有独立复位（默认按钮设置不全）
   if (skin.wrapLabel) {
     const cell = document.createElement('span');
@@ -431,10 +536,16 @@ function groupsFor(api: RenderPanelApi): readonly RenderPanelGroup[] {
 }
 
 function itemsFor(api: RenderPanelApi): readonly RenderPanelItem[] {
-  const all = api.inspectViewer ? renderItemsFor('debug') : panelItemsFor(api.app);
-  if (!api.groups) return all;
-  const allow = new Set(api.groups);
-  return all.filter((i) => allow.has(i.group));
+  let all = api.inspectViewer ? renderItemsFor('debug') : panelItemsFor(api.app);
+  if (api.groups) {
+    const allow = new Set(api.groups);
+    all = all.filter((i) => allow.has(i.group));
+  }
+  if (api.ids) {
+    const allow = new Set<string>(api.ids);
+    all = all.filter((i) => allow.has(i.id));
+  }
+  return all;
 }
 
 function buildItem(item: RenderPanelItem, skin: RenderPanelSkin, api: RenderPanelApi, onChange: () => void): HTMLElement[] {
@@ -448,6 +559,96 @@ function buildItem(item: RenderPanelItem, skin: RenderPanelSkin, api: RenderPane
       return [row];
     }
     return [row, note];
+  }
+
+  if (item.id === 'fov') {
+    const control = makeControl(item, skin, api, onChange);
+    const aspectPill = document.createElement(skin.variant === 'row' && skin.wrapLabel ? 'div' : 'span');
+    aspectPill.className = 'rp-fov-aspect';
+    aspectPill.id = 'rp-fov-aspect';
+    aspectPill.title = '当前画布宽高比（水平与垂直 FOV 按此比例实时联动）';
+    aspectPill.textContent = formatAspectRatio(currentViewportAspect());
+
+    const linkRow = document.createElement('div');
+    linkRow.className = skin.variant === 'grid' ? 'rp-fov-link ctrl-full' : 'rp-fov-link';
+
+    const makeFovBox = (axisText: string, inputId: string) => {
+      const box = document.createElement('label');
+      box.className = 'rp-fov-box';
+      const axis = document.createElement('span');
+      axis.className = 'rp-fov-axis';
+      axis.textContent = axisText;
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.id = inputId;
+      input.className = skin.numberClass;
+      input.step = String(item.step ?? 0.01);
+      const unit = document.createElement('span');
+      unit.className = skin.unitClass;
+      unit.textContent = item.unit ?? '°';
+      box.append(axis, input, unit);
+      return { box, input };
+    };
+
+    const { box: hBox, input: hInput } = makeFovBox('水平', renderPanelControlId(item) + '-hfov');
+    hInput.title = '水平视野角 (hFOV)：修改后按当前画布比例联动缩放垂直视野';
+
+    const chain = document.createElement('span');
+    chain.className = 'rp-fov-chain';
+    chain.title = '水平与垂直视野按当前画布比例联动锁定，修改任一项即可整体缩放且画面不拉伸';
+    chain.setAttribute('aria-hidden', 'true');
+    chain.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>';
+
+    const { box: vBox, input: vInput } = makeFovBox('垂直', renderPanelControlId(item) + '-num');
+    vInput.min = String(item.min ?? 20);
+    vInput.max = String(item.max ?? 150);
+    vInput.title = '垂直视野角 (vFOV)：修改后按当前画布比例联动缩放水平视野';
+
+    vInput.addEventListener('input', () => markValidity(vInput, item));
+    vInput.addEventListener('change', () => commitNumber(vInput, item, api, onChange));
+
+    hInput.addEventListener('input', () => {
+      const raw = hInput.value.trim();
+      const h = Number(raw);
+      const aspect = currentViewportAspect();
+      const minH = vFovToHFov(item.min ?? 20, aspect);
+      const maxH = Math.min(178, vFovToHFov(item.max ?? 150, aspect));
+      const bad = raw === '' || !Number.isFinite(h) || h < minH - 0.05 || h > maxH + 0.05;
+      hInput.classList.toggle('rp-invalid', bad);
+    });
+    hInput.addEventListener('change', () => {
+      const h = Number(hInput.value);
+      if (!Number.isFinite(h)) { onChange(); return; }
+      const aspect = currentViewportAspect();
+      const vRaw = hFovToVFov(h, aspect);
+      const min = item.min ?? 20;
+      const max = item.max ?? 150;
+      const clamped = snapToStep(Math.min(max, Math.max(min, vRaw)), item.step, min);
+      hInput.classList.remove('rp-invalid');
+      api.write(item, clamped);
+      api.afterWrite?.(item);
+      onChange();
+    });
+
+    linkRow.append(hBox, chain, vBox);
+
+    if (skin.variant === 'grid') {
+      const out: HTMLElement[] = [makeLabel(item, skin, api, onChange), control, aspectPill, linkRow];
+      if (showNote) out.push(makeNote(item, skin));
+      return out;
+    }
+    const row = document.createElement('div');
+    row.className = skin.rowClass + ' rp-fov-row';
+    row.append(makeLabel(item, skin, api, onChange), control, aspectPill);
+    if (!skin.wrapLabel) {
+      row.append(makeReset(item, skin, api, onChange));
+      const out: HTMLElement[] = [row, linkRow];
+      if (showNote) out.push(makeNote(item, skin));
+      return out;
+    }
+    row.append(linkRow);
+    if (showNote && skin.noteInRow) row.append(makeNote(item, skin));
+    return [row];
   }
 
   const control = makeControl(item, skin, api, onChange);
@@ -485,11 +686,18 @@ export function syncRenderPanel(host: HTMLElement, api: RenderPanelApi): void {
       (el as HTMLInputElement & { __rpTags?: () => void }).__rpTags?.();
     }
     if (num && num !== focused) num.value = String(v);
+    if (item.id === 'fov') {
+      const aspect = currentViewportAspect();
+      const aspectEl = host.querySelector<HTMLElement>('#rp-fov-aspect');
+      if (aspectEl) aspectEl.textContent = formatAspectRatio(aspect);
+      const hfov = host.querySelector<HTMLInputElement>('#' + CSS.escape(renderPanelControlId(item) + '-hfov'));
+      if (hfov && hfov !== focused) hfov.value = String(Number(vFovToHFov(Number(v), aspect).toFixed(2)));
+    }
   }
 }
 
 /** 构建面板：按 `panelGroupsFor(app)` 逐组、按该端 skin 的结构生成 DOM 挂到 `host` 下。每次控件变动都会先写值、再回写显示（数值输入与滑块同步）。 */
-export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync: () => void } {
+export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync: () => void; resetAll: () => void } {
   host.textContent = '';
   const skin = SKINS[api.app];
   // 顶部状态行（只有调用方给了 hasMap 才渲染；载图后由调用方再调 sync 刷新）
@@ -516,7 +724,7 @@ export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync
       body.className = skin.groupBodyClass;
       sec.append(title, body);
       host.append(sec);
-    } else {
+    } else if (!api.hideGroupTitles) {
       host.append(title);
     }
     const visible = (item: RenderPanelItem) => !api.simulate || PRODUCT_RENDER[api.simulate].some(id => id === item.id);
@@ -531,22 +739,41 @@ export function buildRenderPanel(host: HTMLElement, api: RenderPanelApi): { sync
     }
   }
   // 面板级复位：本面板所有项一次性回到默认（tab 内也要有一个全局重置）
-  const all = document.createElement('button');
-  all.type = 'button';
-  all.className = 'rp-reset-all';
-  all.textContent = '全部恢复默认';
-  all.title = '把本面板所有项恢复为默认值';
-  all.addEventListener('click', () => {
+  const resetAll = () => {
     const limited = api.simulate && document.body.classList.contains('product-view');
     for (const item of itemsFor(api)) {
       if (!limited || PRODUCT_RENDER[api.simulate!].some(id => id === item.id)) api.reset(item);
     }
     api.onResetAll?.(limited ? api.simulate : undefined);
     sync();
-  });
-  host.append(all);
+  };
+  if (!api.hideResetAll) {
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'rp-reset-all';
+    all.textContent = '全部恢复默认';
+    all.title = '把本面板所有项恢复为默认值';
+    all.addEventListener('click', resetAll);
+    host.append(all);
+  }
+  const prevCleanup = (host as HTMLElement & { __rpResizeCleanup?: () => void }).__rpResizeCleanup;
+  prevCleanup?.();
+  if (host.querySelector('#rp-fov-hfov') && typeof window !== 'undefined') {
+    const onResize = () => sync();
+    let ro: ResizeObserver | null = null;
+    const canvas = typeof document !== 'undefined' ? document.querySelector<HTMLCanvasElement>('canvas#preview, canvas#game') : null;
+    if (canvas && typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(onResize);
+      ro.observe(canvas);
+    }
+    window.addEventListener('resize', onResize);
+    (host as HTMLElement & { __rpResizeCleanup?: () => void }).__rpResizeCleanup = () => {
+      ro?.disconnect();
+      window.removeEventListener('resize', onResize);
+    };
+  }
   sync();
-  return { sync };
+  return { sync, resetAll };
 }
 
 export interface CreateRenderPanelApiOptions {
@@ -561,6 +788,9 @@ export interface CreateRenderPanelApiOptions {
   /** 当 item.apply === 'rebuild' 时触发的地图重建回调。 */
   onScheduleRebuild?: () => void;
   onResetAll?: (limited?: 'game' | 'viewer') => void;
+  ids?: readonly RenderId[];
+  hideResetAll?: boolean;
+  hideGroupTitles?: boolean;
 }
 
 /** 三端统一的 RenderPanelApi 工厂：收敛原本在 debug / game / viewer 各自重复的 read / write / reset / afterWrite（含 applyRenderPrefs 与 rebuild 提示）。 */
@@ -579,6 +809,9 @@ export function createRenderPanelApi(opts: CreateRenderPanelApiOptions): RenderP
     groups: opts.groups,
     hideItemNotes: opts.hideItemNotes,
     onResetAll: opts.onResetAll,
+    ids: opts.ids,
+    hideResetAll: opts.hideResetAll,
+    hideGroupTitles: opts.hideGroupTitles,
     read(item) {
       if (allowGlobal && item.global) {
         return Boolean((globalThis as Record<string, unknown>)[item.global]);

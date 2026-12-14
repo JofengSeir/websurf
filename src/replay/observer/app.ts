@@ -31,7 +31,7 @@ import { ReplaySession } from '../session.js';
 import type { SessionKind } from '../session.js';
 import { looksLikeShavitReplay, SHAVIT_SNIFF_BYTES } from '../shavit-replay.js';
 import { defaultRule, unionBbox } from '../types.js';
-import { buildRenderPanel, createRenderPanelApi } from '../../renderer-shared/config/render-panel-ui.js';
+import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../renderer-shared/config/render-panel-ui.js';
 import { applyRenderDebugSwitches, readRenderPrefs } from '../../renderer-shared/config/render-prefs.js';
 import {
   productOptimize,
@@ -1121,7 +1121,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   }
 
   /** 共享面板句柄（载图后调 sync 刷新顶部「未载图」状态行）。 */
-  let displayPanelHandle: { sync: () => void } | null = null;
+  let displayPanelHandle: { sync: () => void; resetAll: () => void } | null = null;
 
   function setupDisplayPanel(): void {
     const host = document.getElementById('pane-display');
@@ -1275,7 +1275,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       return { sync };
     };
 
-    bindFlySlider(
+    const flySpeedSlider = bindFlySlider(
       'viewerFlySpeed',
       '飞行速度',
       100,
@@ -1289,7 +1289,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       },
       FLY_SPEED,
     );
-    bindFlySlider(
+    const mouseSensSlider = bindFlySlider(
       'viewerMouseSens',
       '鼠标灵敏度',
       0.1,
@@ -1303,6 +1303,21 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       },
       1,
     );
+
+    const resetViewerDisplayPrefs = (): void => {
+      prefs.optimize = productOptimize('viewer');
+      prefs.flySpeed = FLY_SPEED;
+      prefs.mouseSensScale = 1;
+      document.body.classList.remove('cinema-mode');
+      cinemaBtn.classList.remove('active');
+      setOptimizeFlags(prefs.optimize);
+      fly.flySpeed = FLY_SPEED;
+      fly.mouseSensScale = 1;
+      writeViewerPrefs(prefs);
+      syncOptUi();
+      flySpeedSlider.sync();
+      mouseSensSlider.sync();
+    };
 
     // 共享画面设置
     const rpHost = el('div');
@@ -1321,8 +1336,18 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         if (item.pref === 'textureQuality') void s?.applyTextureQuality(value === 'mini' ? 'mini' : 'original');
       },
       onScheduleRebuild: () => scheduleMapReload(),
+      onResetAll: () => resetViewerDisplayPrefs(),
     });
     displayPanelHandle = buildRenderPanel(rpHost, { ...api, inspectViewer: inspect, simulate: simulate ? 'viewer' : undefined });
+    bindTwoStepReset(document.getElementById('viewerResetAll') as HTMLButtonElement | null, {
+      idleText: '全部重置',
+      confirmText: '确认重置?',
+      doneText: '已重置 ✓',
+      onConfirm: () => {
+        displayPanelHandle?.resetAll();
+        hud.flashStatus('已重置全部显示与相机设置', 3000);
+      },
+    });
   }
 
   setupDisplayPanel();

@@ -14,8 +14,7 @@ assignees: ''
 
 - [ ] game
 - [ ] viewer
-- [ ] debug · 完整调试 · 玩法
-- [ ] debug · 完整调试 · 观察与回放
+- [ ] debug · 完整调试
 - [ ] debug · 模拟 game
 - [ ] debug · 模拟 viewer
 

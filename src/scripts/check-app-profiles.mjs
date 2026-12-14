@@ -13,10 +13,18 @@ const debug = read('apps/debug/src/app.ts');
 const practice = read('src/ts-shared/gameplay/practice.ts');
 const editor = read('src/ts-shared/input/key-editor.ts');
 const observer = read('src/replay/observer/app.ts');
-const common = ['bspFile', 'spawnSelect', 'respawnBtn', 'yawBindSpeed', 'yawBindSpeedNum', 'showCrosshair'];
+const common = [
+  'bspFile', 'spawnSelect', 'respawnBtn', 'yawBindSpeed', 'yawBindSpeedNum', 'showCrosshair',
+  'chColor', 'chSize', 'chSizeNum', 'chThickness', 'chThicknessNum', 'chGap', 'chGapNum', 'chOutline', 'chDot',
+  'computeRateCap', 'computeRateCapNum', 'resetAllSettings',
+];
 const training = ['noclipToggle', 'noclipSpeed', 'noclipSpeedNum', 'savepointClearBtn', 'keyReset', 'speedMode', 'showSpeed', 'showKeys', 'showFps'];
 // 非业务入口（布局、选择文件、版本）和 debug 已有的异名控件。
-const gameChrome = ['panelClose', 'panelBuildRev', 'loadMapBtn', 'sensitivity', 'sensitivityNum'];
+const gameChrome = [
+  'panelClose', 'panelBuildRev', 'loadMapBtn', 'sensitivity', 'sensitivityNum',
+  'predictiveBudget', 'skipWaterRt', 'skipBloom', 'skip3dSkybox', 'skipDecorEffects',
+  'lookReset', 'displayReset', 'optimizeReset',
+];
 const controls = html => [...html.matchAll(/<(?:button|select|input|textarea)\b[^>]*>/gi)].map(([tag]) =>
   tag.match(/\b(?:id|data-preset|data-tab)=["']([^"']+)["']/)?.[1] ?? tag);
 const presets = ['balanced', 'competitive', 'quality'];

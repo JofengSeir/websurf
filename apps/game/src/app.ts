@@ -141,7 +141,17 @@ async function main(): Promise<void> {
   syncFullConfig();
 
   // 面板和共享练习动作在初始偏好加载后接线。
-  panel = new PanelController(config, bridge, renderer, () => pointerLock.isLocked(), () => practice.cancelRecording());
+  panel = new PanelController(
+    config,
+    bridge,
+    renderer,
+    () => pointerLock.isLocked(),
+    () => practice.cancelRecording(),
+    () => renderPanelHandle?.resetAll(),
+    () => practice.resetKeys(),
+    () => practice.syncControls(),
+    (msg) => setStatus(msg, 'success'),
+  );
   practice = bindPractice({
     config, keyboard, host: renderer, status: setStatus,
     canPlay: () => sceneReady && pointerLock.isLocked(),
@@ -771,7 +781,7 @@ function setError(msg: string): void {
 }
 
 /** 共享面板句柄（载图后调 sync 刷新顶部「未载图」状态行）。 */
-let renderPanelHandle: { sync: () => void } | null = null;
+let renderPanelHandle: { sync: () => void; resetAll: () => void } | null = null;
 
 function setupRenderPanel(): void {
   const host = document.getElementById('renderPanel');
@@ -788,10 +798,26 @@ function setupRenderPanel(): void {
     },
     onScheduleRebuild: () => scheduleMapReload(),
   });
-  renderPanelHandle = buildRenderPanel(host, {
+  const mainPanel = buildRenderPanel(host, {
     ...baseApi,
+    ids: ['fov', 'exposure', 'textureQuality', 'presentAntialias'],
     hasMap: () => currentMapName !== '',
+    hideResetAll: true,
+    hideGroupTitles: true,
   });
+  const advHost = document.getElementById('renderAdvPanel');
+  const advPanel = advHost
+    ? buildRenderPanel(advHost, {
+        ...baseApi,
+        ids: ['lightGamma', 'ambientScale'],
+        hideResetAll: true,
+    hideGroupTitles: true,
+      })
+    : null;
+  renderPanelHandle = {
+    sync: () => { mainPanel.sync(); advPanel?.sync(); },
+    resetAll: () => { mainPanel.resetAll(); advPanel?.resetAll(); },
+  };
 }
 
 let revCopyTimer: number | null = null;

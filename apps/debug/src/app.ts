@@ -35,10 +35,10 @@ import type {
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { createAppRuntime, type AppHooks } from '../../../src/ts-shared/app/app-runtime.js';
 import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/config-sync.js';
-import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
+import { COMPUTE_CAP_DEFAULT, COMPUTE_CAP_MAX, COMPUTE_CAP_MIN, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
 
 import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
-import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
+import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js'; import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags（定义见共享模块头注释）
 import { OPTIMIZE_PRESETS, mergeOptimizeFlags, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
@@ -197,6 +197,8 @@ const dom = {
 	optSkip3dSkyboxChk: document.getElementById('optSkip3dSkybox') as HTMLInputElement | null,
 	optSkipDecorEffectsChk: document.getElementById('optSkipDecorEffects') as HTMLInputElement | null,
 	optPredictiveBudgetChk: document.getElementById('optPredictiveBudget') as HTMLInputElement | null,
+	computeRateCapRange: document.getElementById('computeRateCap') as HTMLInputElement | null,
+	computeRateCapNum: document.getElementById('computeRateCapNum') as HTMLInputElement | null,
 	// 「增强插件（实验）」区：默认全关；勾选 → EnhanceHost.setEnabled → 动态 import 插件
 	enhRuntimeTeleportChk: document.getElementById('enhRuntimeTeleport') as HTMLInputElement | null,
 	enhPropAppearanceChk: document.getElementById('enhPropAppearance') as HTMLInputElement | null,
@@ -586,6 +588,7 @@ function syncKeyHints(): void {
 	keyHints.replaceChildren(...hintActions.map(action => {
 		const el = document.createElement('kbd');
 		el.textContent = codeLabel(map[action][0] ?? '—');
+		el.classList.toggle('off', map[action].length === 0);
 		return el;
 	}));
 }
@@ -1371,7 +1374,7 @@ function applyOptimizeFlags(): void {
 
 /** 装配共享渲染面板：读值 / 写值 / 复位 / 写后施加。 */
 /** 共享面板句柄（载图后调 sync 刷新顶部「未载图」状态行）。 */
-let renderPanelHandle: { sync: () => void } | null = null;
+let renderPanelHandle: { sync: () => void; resetAll: (limitedGame?: boolean) => void } | null = null;
 
 function setupRenderPanel(): void {
 	const host = document.getElementById('renderPanel');
@@ -1431,6 +1434,10 @@ function setupRenderPanel(): void {
 			mainHandle.sync();
 			debugHandle?.sync();
 		},
+		resetAll: (limitedGame = false) => {
+			mainHandle.resetAll();
+			if (!limitedGame) debugHandle?.resetAll();
+		},
 	};
 }
 
@@ -1474,13 +1481,32 @@ function syncPrefsControls(): void {
 		if (el) el.checked = val;
 	};
 	setNum('mouseSens', config.input.sensitivity);
+	setNum('mouseSensNum', config.input.sensitivity);
 	setNum('yawBindSpeed', config.input.yawBindSpeed);
+	setNum('yawBindSpeedNum', config.input.yawBindSpeed);
 	setNum('pitchLimit', config.input.pitchLimit);
+	setNum('pitchLimitNum', config.input.pitchLimit);
+	setNum('noclipSpeed', config.input.noclipSpeed);
+	setNum('noclipSpeedNum', config.input.noclipSpeed);
+	setNum('computeRateCap', config.physics.computeRateCap);
+	setNum('computeRateCapNum', config.physics.computeRateCap);
 	const distance = readRenderPrefs().culling.distance;
 	setNum('cullDistance', distance);
 	setNum('cullDistanceNum', distance);
 	setChk('showSolids', config.debug.showSolids);
+	setChk('showBevel', config.debug.showBevel);
+	setChk('showPhyBevel', config.debug.showPhyBevel);
 	setChk('showTriggers', config.debug.showTriggers);
+	setChk('showPhy', config.debug.showPhy);
+	setChk('showVis', config.debug.showVis);
+	setNum('brushViewDistance', config.debug.brushViewDistance);
+	setNum('brushViewDistanceNum', config.debug.brushViewDistance);
+	setNum('triggerViewDistance', config.debug.triggerViewDistance);
+	setNum('triggerViewDistanceNum', config.debug.triggerViewDistance);
+	setNum('phyViewDistance', config.debug.phyViewDistance);
+	setNum('phyViewDistanceNum', config.debug.phyViewDistance);
+	setNum('visViewDistance', config.debug.visViewDistance);
+	setNum('visViewDistanceNum', config.debug.visViewDistance);
 	setChk('showPlaneInfo', config.debug.showPlaneInfo);
 	// 「优化处理」：config（默认/落盘恢复值）→ 复选框
 	setChk('optSkipWaterRt', config.optimize.skipWaterRt);
@@ -1493,8 +1519,11 @@ function syncPrefsControls(): void {
 	if (dom.showCrosshairChk) dom.showCrosshairChk.checked = config.hud.showCrosshair;
 	if (dom.chColor) dom.chColor.value = config.hud.crosshair.color;
 	setNum('chSize', config.hud.crosshair.size);
+	setNum('chSizeNum', config.hud.crosshair.size);
 	setNum('chThickness', config.hud.crosshair.thickness);
+	setNum('chThicknessNum', config.hud.crosshair.thickness);
 	setNum('chGap', config.hud.crosshair.gap);
+	setNum('chGapNum', config.hud.crosshair.gap);
 	if (dom.chOutlineChk) dom.chOutlineChk.checked = config.hud.crosshair.outline;
 	if (dom.chDotChk) dom.chDotChk.checked = config.hud.crosshair.dot;
 	if (dom.hudEl) dom.hudEl.style.display = config.hud.visible ? '' : 'none';
@@ -1941,6 +1970,57 @@ function bindUI(): void {
 	document.getElementById('collapseAllAccBtn')?.addEventListener('click', () => {
 		document.querySelectorAll<HTMLDetailsElement>('#sidebar > details').forEach((d) => { d.open = false; });
 	});
+	bindTwoStepReset(document.getElementById('resetAllSettings') as HTMLButtonElement | null, {
+		idleText: '全部重置',
+		confirmText: '确认重置?',
+		doneText: '已重置 ✓',
+		onConfirm: () => {
+			const limitedGame = mode === 'game' && document.body.classList.contains('product-view');
+			const def = createConfig();
+			renderPanelHandle?.resetAll(limitedGame);
+			applyConfigPatch(config, 'input', {
+				sensitivity: def.input.sensitivity,
+				yawBindSpeed: def.input.yawBindSpeed,
+				noclipSpeed: def.input.noclipSpeed,
+				...(limitedGame ? {} : { pitchLimit: def.input.pitchLimit }),
+			});
+			rendererMain?.applyConfigPatch('input', { ...config.input });
+			inputBridge?.sendConfig('input', { ...config.input });
+			applyConfigPatch(config, 'hud', {
+				showCrosshair: def.hud.showCrosshair,
+				crosshair: def.hud.crosshair,
+				speedMode: def.hud.speedMode,
+				showSpeed: def.hud.showSpeed,
+				showKeys: def.hud.showKeys,
+				showFps: def.hud.showFps,
+				...(limitedGame ? {} : { visible: def.hud.visible }),
+			});
+			if (!limitedGame) {
+				applyConfigPatch(config, 'debug', { ...def.debug });
+				rendererMain?.applyConfigPatch('debug', { ...config.debug });
+				if (dom.pvsRegionsChk) dom.pvsRegionsChk.checked = false;
+				clearPhysicsPrefs();
+				inputBridge?.sendResetPhysicsParam();
+				inputBridge?.sendResetHull();
+				restoreDefaultComputeCap();
+				config.physics.maxHorizontalSpeed = PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed;
+				rendererMain?.setHorizontalSpeedCap(PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed);
+			} else {
+				config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
+				rendererMain?.setComputeRateCap(COMPUTE_CAP_DEFAULT);
+				inputBridge?.sendSetPhysicsParam('computeRateCap', COMPUTE_CAP_DEFAULT);
+			}
+			applyConfigPatch(config, 'optimize', { ...def.optimize });
+			applyOptimizeFlags();
+			practice?.resetKeys();
+			practice?.syncControls();
+			applyCrosshairStyle();
+			syncPrefsControls();
+			syncKeyHints();
+			saveUiPrefs();
+			setStatus('已重置全部设置到默认值', 'success');
+		},
+	});
 
 	// 「优化处理」：5 项开关与 3 档预设双向联动（勾选 → config.optimize → 共享运行时开关 + 落盘）。
 	// 唯一施加口是 setOptimizeFlags：water.ts / post-fx.ts 每帧读 optimizeFlag 即时生效，
@@ -1976,6 +2056,18 @@ function bindUI(): void {
 	dom.optPredictiveBudgetChk?.addEventListener('change', (e) => {
 		applyOptimizePatch({ predictiveBudget: (e.target as HTMLInputElement).checked });
 	});
+	const applyComputeCapControl = (raw: number): void => {
+		if (!Number.isFinite(raw)) return;
+		const v = Math.min(COMPUTE_CAP_MAX, Math.max(COMPUTE_CAP_MIN, Math.round(raw)));
+		computeCapUserTouched = true;
+		config.physics.computeRateCap = v;
+		if (dom.computeRateCapRange) dom.computeRateCapRange.value = String(v);
+		if (dom.computeRateCapNum && document.activeElement !== dom.computeRateCapNum) dom.computeRateCapNum.value = String(v);
+		rendererMain?.setComputeRateCap(v);
+		inputBridge?.sendSetPhysicsParam('computeRateCap', v);
+	};
+	dom.computeRateCapRange?.addEventListener('input', () => applyComputeCapControl(dom.computeRateCapRange!.valueAsNumber));
+	dom.computeRateCapNum?.addEventListener('change', () => applyComputeCapControl(dom.computeRateCapNum!.valueAsNumber));
 
 	// 「增强插件（实验）」：默认全关；勾选 → EnhanceHost.setEnabled（落盘 + 动态 import + 订阅实体事件）。
 	// 与「优化处理」不同，这里没有每帧读的共享 flag：关闭时插件根本没加载，事件 sink 为 null。
@@ -2652,6 +2744,8 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 			if (p.name === 'computeRateCap' && typeof p.value === 'number') {
 				config.physics.computeRateCap = p.value;
 				rendererMain?.setComputeRateCap(p.value);
+				if (dom.computeRateCapRange) dom.computeRateCapRange.value = String(p.value);
+				if (dom.computeRateCapNum && document.activeElement !== dom.computeRateCapNum) dom.computeRateCapNum.value = String(p.value);
 			}
 			// 横向限速同理：回填时镜像到共享宿主（生效值 = min(地图, 用户)，0 = 关闭）。
 			if (p.name === 'maxHorizontalSpeed' && typeof p.value === 'number') {

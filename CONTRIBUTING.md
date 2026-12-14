@@ -16,11 +16,11 @@
 
 ## 修改功能
 
-按 [AGENTS.md §2.3](AGENTS.md#23-三端功能归属) 查找共享实现和 debug 入口。改回放倍速时，档位在 [timeline.ts](src/replay/timeline.ts) 的 `SPEEDS`，播放进度由 [player.ts](src/replay/player.ts) 推进。在 debug 观察和 viewer 分别核对同一段回放的实际进度。
+按 [AGENTS.md §2.3](AGENTS.md#23-三端功能归属) 查找共享实现和 debug 入口。改回放倍速时，档位在 [timeline.ts](src/replay/timeline.ts) 的 `SPEEDS`，播放进度由 [player.ts](src/replay/player.ts) 推进。在 debug「模拟 viewer」（展开调试工具）和 viewer 分别核对同一段回放的实际进度。
 
 要开放一个现有渲染项，先到 [render-panel-spec.ts](src/renderer-shared/config/render-panel-spec.ts) 确认设置 ID，再检查下列环节。
 
-1. `renderItemsFor` 给出本端全部开放项。`panelItemsFor` 扣除 `MANUAL_RENDER` 中的手写项后才生成控件。比如 debug 玩法的光照模式已手写，观察模式用共享面板生成。
+1. `renderItemsFor` 给出本端全部开放项。`panelItemsFor` 扣除 `MANUAL_RENDER` 中的手写项后才生成控件。比如 debug 的光照模式已手写，viewer 用共享面板生成。
 2. 如果需求明确指定目标端，在 `PRODUCT_RENDER` 的对应列表选用该 ID。核对分组、读写、复位及实际生效时机。`PRODUCT_RENDER` 只控制渲染规格表，练习和回放各有自己的共享入口。
 3. 在根运行 `node src/scripts/check-app-profiles.mjs` 查看三端 ID 和数量。静态扫描能查到缺失入口和未登记控件。再操作一次目标功能，确认它能改变实际结果。
 
@@ -28,10 +28,10 @@
 
 | 数据 | 现有行为 |
 |---|---|
-| [渲染偏好](src/renderer-shared/config/render-prefs.ts) | game 和 viewer 从本端存档只应用开放项。保存时，在同版本的有效旧档上更新开放项。比如改视野后，旧档的近裁面缩放仍保留，正常加载时用默认缩放。完整 debug 的玩法和观察分别存档。 |
+| [渲染偏好](src/renderer-shared/config/render-prefs.ts) | game 和 viewer 从本端存档只应用开放项。保存时，在同版本的有效旧档上更新开放项。比如改视野后，旧档的近裁面缩放仍保留，正常加载时用默认缩放。 |
 | 诊断链接 | `?prefs=default` 或 `?prefs=<base64(JSON)>` 优先于存档，可临时覆盖未开放的渲染项。该覆盖本身不写入存档。测试普通存档时先去掉 `prefs`。 |
-| [game 操作偏好](apps/game/src/panel/panel-controller.ts) | 优先读 `vbsp:gameControls:v1`。缺少时从 `__version` 为 2 的 `vbsp:panelPrefs` 恢复灵敏度、转向速度、穿墙速度和 HUD。旧物理参数、穿墙开关状态和碰撞箱不生效。新设置写入新键，旧面板档保留。 |
-| [性能预设](src/renderer-shared/config/optimize-flags.ts) | game 和 viewer 只恢复匹配完整预设的组合。旧自定义组合在 game 回到「竞速极速」，在 viewer 回到「默认平衡」。 |
+| [game 操作偏好](apps/game/src/panel/panel-controller.ts) | 优先读 `vbsp:gameControls:v1`。缺少时从 `__version` 为 2 的 `vbsp:panelPrefs` 恢复灵敏度、转向速度、穿墙速度、HUD、准星自定义、性能开关与计算频率上限。旧物理参数、穿墙开关状态和碰撞箱不生效。新设置写入新键，旧面板档保留。 |
+| [性能预设](src/renderer-shared/config/optimize-flags.ts) | game 保留自定义开关组合（默认基准为「竞速极速」）；viewer 只恢复匹配完整预设的组合（默认「默认平衡」）。 |
 
 ## 构建与排查
 

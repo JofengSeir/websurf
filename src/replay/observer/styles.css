@@ -107,7 +107,8 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 }
 .hud-line { line-height: 1.7; font-size: 11.5px; }
 #pose { font-family: var(--mono); font-size: 11px; color: var(--text); font-variant-numeric: tabular-nums; }
-#bspStatus, #replayStatus { color: var(--muted); }
+#bspStatus, #replayStatus, #computeStats { color: var(--muted); }
+#computeStats { font-family: var(--mono); font-size: 11px; font-variant-numeric: tabular-nums; }
 #bspStatus:empty, #replayStatus:empty { display: none; }
 
 /* ── 右上角工具条 #topbar：帮助与面板两个 .iconbtn；两个隐藏文件框（#bspFile 地图、
@@ -233,11 +234,19 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 }
 /* 侧栏统一页脚：左侧留出服务孔（bottom:13px left:12px）位，右侧展示点击复制的 RENDER_REV */
 #sidebarFoot {
-  flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px;
+  flex: none; display: flex; align-items: center; justify-content: space-between; gap: 8px;
   min-height: 31px; padding: 5px 12px 5px 26px;
   border-top: 1px solid var(--border);
   background: rgba(16, 16, 18, 0.35);
 }
+.sb-reset {
+  padding: 2px 8px; font-family: inherit; font-size: 11px; color: var(--muted);
+  background: transparent; border: 1px solid var(--border-strong); border-radius: 0;
+  cursor: pointer; white-space: nowrap;
+}
+.sb-reset:hover { color: var(--err); border-color: var(--err); background: rgba(224, 85, 72, 0.1); }
+.sb-reset.confirming { color: var(--strip-light); background: var(--err); border-color: var(--err); font-weight: 600; }
+.sb-reset.done { color: var(--ok); border-color: var(--ok); }
 .sb-rev {
   display: inline-flex; align-items: baseline; gap: 6px; max-width: 100%;
   padding: 2px 6px; background: transparent; border: 1px solid transparent;
@@ -309,7 +318,13 @@ select.field-select {
   appearance: none; -webkit-appearance: none;
 }
 select.field-select:focus { border-color: var(--text); }
-.field-num { max-width: 96px; flex: 0 0 auto; }
+.field-num {
+  max-width: 96px; flex: 0 0 auto; text-align: right;
+  font-family: var(--mono); font-variant-numeric: tabular-nums;
+  -moz-appearance: textfield; appearance: textfield;
+}
+.field-num::-webkit-outer-spin-button,
+.field-num::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
 .field-check { gap: 6px; cursor: pointer; }
 .field-check .field-label { min-width: 0; }
 .field-check input {
@@ -1226,8 +1241,26 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
 /* ── 显示页签的渲染设置行（rp-*）：沿用本页既有元件（.sec / .sec-title / .sec-body / .field /
       .field-label / .field-input.field-num / .note.note-info / .btn.small，见 styles.css:249-313），
       只补本页原先没有的三样：滑块、复位按钮、数值单位。标注列定宽 96px、长标注列内换行，不挤压滑块。── */
-.rp-mapstate { font-size: 11.5px; color: var(--muted); line-height: 1.5; margin: 0 0 8px; }
-.rp-field .field-label { flex: 0 0 96px; line-height: 1.35; }
+.rp-mapstate {
+  font-size: 11.5px; color: var(--warn); line-height: 1.5; margin: 0 0 8px;
+  padding: 6px 9px; border: 1px solid var(--border); border-left: 2px solid var(--warn);
+  background: rgba(224, 149, 92, 0.07);
+}
+.rp-mapstate:empty { display: none; }
+.rp-field.field-check .field-label { flex: 1; min-width: 0; }
+.rp-reset-all {
+  width: 100%; margin-top: 8px; padding: 5px 10px;
+  font-family: inherit; font-size: 12px; color: var(--muted);
+  background: transparent; border: 1px solid var(--border-strong); border-radius: 0;
+  cursor: pointer;
+}
+.rp-reset-all:hover {
+  color: var(--text); border-color: var(--text);
+  background: rgba(232, 232, 228, 0.06); box-shadow: inset 2px 0 0 var(--text);
+}
+.rp-field { gap: 6px; }
+.rp-field .field-label { flex: 0 0 82px; font-size: 11.5px; line-height: 1.35; }
+.rp-field select.field-select { flex: 1; min-width: 0; }
 .rp-field input[type="range"].field-range {
   flex: 1; min-width: 0; height: 15px;
   appearance: none; -webkit-appearance: none; background: transparent; cursor: pointer;
@@ -1242,8 +1275,27 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
   width: 3px; height: 13px; background: var(--text); border: 0; border-radius: 0;
 }
 .rp-field .rp-value { display: flex; align-items: baseline; gap: 3px; flex: 0 0 auto; }
-.rp-field .rp-value input { width: 64px; }
-.rp-reset.btn.small { flex: none; padding: 2px 6px; font-size: 11px; }
+.rp-field .rp-value input { width: 54px; padding: 2px 5px; font-size: 11.5px; }
+.rp-reset.btn.small { flex: none; padding: 2px 5px; font-size: 10.5px; }
+.rp-fov-aspect {
+  padding: 1px 6px; font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+  background: var(--bg); border: 1px solid var(--border); flex: none;
+}
+.rp-fov-link {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: 6px; align-items: center; margin-left: 88px;
+}
+.rp-fov-box {
+  display: flex; align-items: center; gap: 4px; min-width: 0;
+  padding: 2px 6px; background: var(--bg); border: 1px solid var(--border);
+}
+.rp-fov-box:focus-within { border-color: var(--accent); }
+.rp-fov-axis { font-size: 10.5px; color: var(--muted); flex: none; }
+.rp-fov-box input.field-num {
+  flex: 1; width: 100%; max-width: none; min-width: 0; border: 0; padding: 0;
+  background: transparent; font-size: 11.5px;
+}
+.rp-fov-chain { display: inline-flex; align-items: center; justify-content: center; color: var(--accent); padding: 0 2px; }
 /* 输入中的非法值（越界/非数字）：沿用本页 .invalid 的语义，只标色不改值 */
 .rp-field .field-input.rp-invalid { border-color: var(--err); }
 .rp-unit { color: var(--muted); font-size: 11.5px; flex: none; }

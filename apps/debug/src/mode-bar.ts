@@ -6,7 +6,7 @@ export function installModeBar(): void {
   bar.className = 'mode-bar';
   const select = document.createElement('select');
   select.setAttribute('aria-label', '运行模式');
-  for (const [id, label] of Object.entries({ debug: '完整调试 · 玩法', observe: '完整调试 · 观察与回放', game: '模拟 game', viewer: '模拟 viewer' })) {
+  for (const [id, label] of Object.entries({ debug: '完整调试', game: '模拟 game', viewer: '模拟 viewer' })) {
     select.add(new Option(label, id));
   }
   select.value = mode;
@@ -45,7 +45,10 @@ export function installModeBar(): void {
   reset.title = '重新启动，恢复默认值并清空临时存点';
   reset.onclick = () => location.reload();
   const mark = (e: Event) => {
-    if (e.target instanceof Element && e.target.closest('.diagnostic-only')) status.textContent = '已调整调试项';
+    if (e.target instanceof Element && e.target.closest('.diagnostic-only')) {
+      status.textContent = '已调整调试项';
+      status.classList.add('dirty');
+    }
   };
   document.addEventListener('input', mark);
   document.addEventListener('change', mark);

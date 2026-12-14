@@ -192,8 +192,8 @@ export const RENDER_PANEL_SPEC = [
   },
   {
     id: 'fov',
-    label: '垂直视野 vFOV',
-    title: '相机垂直视场角（度）。73.74° = 起源 fov_desired 90°（4:3 基准水平 90° / 16:9 水平 106.26°）',
+    label: '视野 (FOV)',
+    title: '整体视野角度：水平视野 (hFOV) 与垂直视野 (vFOV) 按当前画布比例联动缩放，修改任意一项即可整体调整。默认 vFOV 73.74° = 起源 fov_desired 90°（4:3 水平 90° / 16:9 水平 106.26°）',
     group: '剔除与相机',
     kind: 'slider',
     min: 20,
@@ -364,7 +364,7 @@ export type RenderId = typeof RENDER_PANEL_SPEC[number]['id'];
 
 // 产品逐项选用。新增规格自动进入 debug，手写入口只影响控件生成。
 export const PRODUCT_RENDER: Record<'game' | 'viewer', readonly RenderId[]> = {
-  game: ['fov', 'exposure', 'textureQuality'],
+  game: ['fov', 'exposure', 'textureQuality', 'lightGamma', 'ambientScale', 'presentAntialias'],
   viewer: ['fov', 'exposure', 'textureQuality', 'mode'],
 };
 export const MANUAL_RENDER: Record<RenderPanelApp, Partial<Record<RenderId, string>>> = {

@@ -12,11 +12,13 @@
   <meta name="websurf-deploy-id" content="__DEPLOY_ID__" />
   <title>WebSurf-debug</title>
   <style>
-    .mode-bar { display: flex; align-items: center; gap: 6px; flex: none; font: 12px system-ui, 'Microsoft YaHei', sans-serif; }
-    .mode-bar button, .mode-bar select { border: 1px solid #4a453f; border-radius: 2px; background: #1a1917; color: #e3e0da; font: inherit; padding: 2px 7px; cursor: pointer; min-height: 24px; }
-    .mode-bar select, .mode-bar button:hover { color: #d9973f; }
-    .mode-bar span { color: #a39c91; }
-    .debug-observer .mode-bar { position: fixed; left: 0; right: 0; top: 0; height: 32px; padding: 0 10px; background: #1a1917; border-bottom: 1px solid #302d2a; z-index: 100; }
+    .mode-bar { display: flex; align-items: center; gap: 6px; flex: none; padding-left: 8px; border-left: 1px solid #302d2a; font: 12px system-ui, 'Microsoft YaHei', sans-serif; }
+.mode-bar button, .mode-bar select { border: 1px solid #4a453f; border-radius: 2px; background: #1a1917; color: #e3e0da; font: inherit; padding: 2px 8px; cursor: pointer; min-height: 24px; }
+.mode-bar select { appearance: none; -webkit-appearance: none; padding-right: 20px; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23a39c91'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 6px center; color: #d9973f; }
+.mode-bar button:hover, .mode-bar select:hover { border-color: #d9973f; color: #d9973f; }
+.mode-bar span { font-size: 11px; padding: 2px 7px; border: 1px solid #302d2a; border-radius: 2px; background: #131211; color: #a39c91; }
+.mode-bar span.dirty { color: #d9973f; border-color: rgba(217, 151, 63, 0.45); background: rgba(217, 151, 63, 0.1); }
+    .debug-observer .mode-bar { position: fixed; left: 0; right: 0; top: 0; height: 32px; padding: 0 10px; background: #1a1917; border-left: 0; border-bottom: 1px solid #302d2a; z-index: 100; }
     .debug-observer #app { top: 32px; }
     .product-view .diagnostic-only, .product-view #cullStats, .product-view #gameStats,
     .product-view #stats .hud-row:nth-last-child(-n+2), .product-view #stats .hud-sub { display: none !important; }
@@ -49,6 +51,7 @@
       --muted: #a39c91;
       --accent: #d9973f;
       --accent-weak: rgba(217, 151, 63, 0.13);
+      --on-accent: #16130e;
       --ok: #7fc98f;
       --err: #e0857b; --err-weak: rgba(224, 133, 123, 0.1);
       --warn: #d4b26a;
@@ -168,14 +171,17 @@
     /* 控件网格 */
     .ctrl-grid {
       display: grid;
-      grid-template-columns: 110px 1fr 50px;
+      grid-template-columns: 96px minmax(0, 1fr) 64px;
       gap: 4px 8px;
       align-items: center;
       font-size: 12px;
     }
+    #physicsParamList { grid-template-columns: 88px minmax(0, 1fr) 86px; }
     .ctrl-grid label { color: var(--muted); }
-    .ctrl-grid input[type="range"] { width: 100%; }
+    .ctrl-grid input[type="range"] { width: 100%; min-width: 0; }
     .ctrl-grid .val {
+      min-width: 0;
+      display: flex; align-items: center; justify-content: flex-end; gap: 2px;
       text-align: right;
       font-variant-numeric: tabular-nums;
       color: var(--text);
@@ -183,11 +189,13 @@
       font-size: 11px;
     }
     .ctrl-grid select {
-      width: 100%; padding: 2px 4px;
+      grid-column: 2 / -1;
+      width: 100%; min-width: 0; padding: 2px 4px;
       background: var(--bg); color: var(--text);
       border: 1px solid var(--border); border-radius: var(--r);
       font-size: 11px;
     }
+    #colliderSource { grid-column: 2; }
     .ctrl-grid input[type="checkbox"] { width: 14px; height: 14px; }
     .ctrl-full { grid-column: 1 / -1; }
     .ctrl-checkbox-row {
@@ -203,7 +211,7 @@
     /* 参数数值框：与滑块双向同步——滑块 input 写回本框，本框 change 写回滑块（NaN 直接忽略；
        见 `apps/debug/src/app.ts` 的 `bindSlider`） */
     .param-num {
-      width: 56px;
+      width: 100%; max-width: 58px; min-width: 0;
       background: var(--bg); color: var(--text);
       border: 1px solid var(--border); border-radius: var(--r);
       text-align: right; font-size: 11px;
@@ -866,11 +874,30 @@
     }
     .rp-host input[type="range"] { min-width: 0; }
     .rp-host > select, .rp-host > .rp-tags { grid-column: 2 / -1; width: 100%; min-width: 0; }
+    .ctrl-checkbox-row .rp-toggle-reset { margin-left: auto; flex: none; }
     .rp-host .val { min-width: 0; display: flex; justify-content: flex-end; align-items: baseline; gap: 2px; }
-    .rp-host .val input.param-num { width: auto; flex: 0 1 auto; min-width: 0; }
+    .rp-host .val input.param-num { width: 100%; flex: 1 1 0; min-width: 0; }
     .rp-host .rp-mapstate { grid-column: 1 / -1; }
     .rp-host .rp-mapstate:empty { display: none; }
-    .rp-host .rp-reset-all { grid-column: 1 / -1; justify-self: start; margin-top: 6px; font-size: 11px; padding: 2px 8px; }
+    .rp-host .rp-reset-all { grid-column: 1 / -1; justify-self: stretch; margin-top: 8px; padding: 4px 8px; font-size: 11px; color: var(--muted); }
+    .rp-host .rp-reset-all:hover { color: var(--accent); }
+    .rp-fov-aspect {
+      justify-self: end; padding: 1px 5px;
+      font-family: var(--mono); font-size: 10px; color: var(--muted);
+      background: var(--bg); border: 1px solid var(--border); border-radius: var(--r);
+    }
+    .rp-fov-link {
+      display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+      gap: 4px; align-items: center; margin: 1px 0 3px;
+    }
+    .rp-fov-box {
+      display: flex; align-items: center; gap: 3px; min-width: 0;
+      padding: 2px 5px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r);
+    }
+    .rp-fov-box:focus-within { border-color: var(--accent); }
+    .rp-fov-axis { font-size: 10px; color: var(--muted); flex: none; }
+    .rp-fov-box input.param-num { flex: 1; width: 100%; max-width: none; min-width: 0; border: 0; padding: 0; background: transparent; text-align: right; }
+    .rp-fov-chain { display: inline-flex; align-items: center; justify-content: center; color: var(--accent); padding: 0 2px; }
     /* 输入中的非法值（越界/非数字）：只标色，不改值、不夹取 */
     .ctrl-grid input.rp-invalid { border-color: var(--err, #e5484d); }
     .ctrl-grid input.rp-text {
@@ -948,6 +975,10 @@
       cursor: pointer;
     }
     .sb-acc-bar button:hover { color: var(--text); border-color: var(--border-strong); }
+    .sb-acc-bar .sb-reset-btn { color: var(--muted); }
+    .sb-acc-bar .sb-reset-btn:hover { color: var(--err); border-color: var(--err); }
+    .sb-acc-bar .sb-reset-btn.confirming { color: var(--on-accent); background: var(--err); border-color: var(--err); font-weight: 600; }
+    .sb-acc-bar .sb-reset-btn.done { color: var(--ok); border-color: var(--ok); }
     .opt-preset-strip {
       display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 4px 0 4px;
     }
@@ -960,22 +991,72 @@
     .opt-preset-strip button.active {
       color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 600;
     }
-    #practiceKeys, #noclipBadge { position: absolute; left: 12px; bottom: 60px; pointer-events: none; }
-    #practiceKeys:not([hidden]) { display: flex; gap: 3px; }
-    #practiceKeys kbd, #noclipBadge { padding: 4px 7px; background: var(--panel-trans); border: 1px solid var(--border-strong); font-family: var(--mono); }
-    #practiceKeys .on, #noclipBadge { color: var(--accent); border-color: currentColor; }
-    #noclipBadge { bottom: 94px; }
-    #noclipToggle::after { content: '已关闭'; }
-    #noclipToggle.active::after { content: '已开启'; color: var(--accent); }
-    .practice-row, .savepoint-row, .key-row { display: flex; gap: 5px; align-items: center; margin: 6px 0; }
-    .practice-row > :first-child, .savepoint-row span, .key-row .kkeys { flex: 1; }
-    .savepoint-row span, .practice-note { color: var(--muted); font-size: 11px; line-height: 1.65; }
-    .key-row .kname { width: 70px; }
-    .key-row .kkeys { display: flex; flex-wrap: wrap; gap: 3px; }
-    .key-row button, .savepoint-row button { padding: 3px 5px; }
-    .key-row .recording, #keyRecHint { color: var(--accent); }
+    #practiceKeys { position: absolute; left: 12px; bottom: 52px; z-index: 6; pointer-events: none; user-select: none; }
+    #practiceKeys:not([hidden]) { display: grid; grid-template-columns: repeat(3, minmax(24px, auto)); gap: 3px; }
+    #practiceKeys kbd:last-child { grid-column: 2 / 4; text-align: center; }
+    #practiceKeys kbd {
+      display: inline-flex; align-items: center; justify-content: center; min-width: 24px; height: 22px; padding: 0 5px;
+      background: var(--panel-trans); border: 1px solid var(--border-strong); font-family: var(--mono); font-size: 10.5px; color: var(--muted);
+    }
+    #practiceKeys kbd.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); font-weight: 600; }
+    #practiceKeys kbd.off { opacity: 0.4; }
+    #noclipBadge {
+      position: absolute; left: 12px; bottom: 128px; z-index: 6; pointer-events: none; user-select: none;
+      padding: 3px 8px; background: var(--panel-trans); border: 1px solid var(--border); border-left: 2px solid var(--accent);
+      font-family: var(--mono); font-size: 11px; color: var(--accent);
+    }
+    #noclipKey {
+      display: inline-block; margin-left: 4px; padding: 0 4px; font-family: var(--mono); font-size: 10px;
+      color: var(--text); background: var(--bg); border: 1px solid var(--border-strong); border-radius: var(--r);
+    }
+    #noclipToggle { min-width: 68px; }
+    #noclipToggle::after { content: "已关闭"; color: var(--muted); }
+    #noclipToggle.active { border-color: var(--accent); background: var(--accent-weak); }
+    #noclipToggle.active::after { content: "已开启"; color: var(--accent); }
+    .practice-row { display: flex; gap: 6px; align-items: center; margin: 6px 0; }
+    .practice-row > :first-child { flex: 1; color: var(--muted); }
+    .practice-checks { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0; }
+    .practice-checks label { display: inline-flex; align-items: center; gap: 5px; color: var(--text); cursor: pointer; }
+    #speedMode {
+      min-width: 110px; padding: 2px 20px 2px 6px; background-color: var(--bg); color: var(--text);
+      border: 1px solid var(--border); border-radius: var(--r); font-size: 11px;
+      appearance: none; -webkit-appearance: none;
+      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='5'%3E%3Cpath d='M0 0l4 5 4-5z' fill='%23a39c91'/%3E%3C/svg%3E");
+      background-repeat: no-repeat; background-position: right 6px center;
+    }
+    #speedMode:focus { outline: none; border-color: var(--accent); }
+    .ctrl-grid input[type="color"] {
+      grid-column: 2 / -1; width: 100%; height: 22px; padding: 1px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r); cursor: pointer;
+    }
+    .ctrl-grid input[type="color"]::-webkit-color-swatch-wrapper { padding: 1px; }
+    .ctrl-grid input[type="color"]::-webkit-color-swatch { border: none; border-radius: 1px; }
+    .practice-note { color: var(--muted); font-size: 11px; line-height: 1.6; margin: 4px 0; }
+    #savepointList { display: flex; flex-direction: column; gap: 4px; max-height: 200px; overflow-y: auto; margin-top: 4px; }
+    #savepointList:empty::before {
+      content: "暂无存点（游戏中按 X 存点）"; display: block; padding: 8px; text-align: center;
+      font-size: 11px; color: var(--muted); border: 1px dashed var(--border); border-radius: var(--r);
+    }
+    .savepoint-row { display: flex; gap: 5px; align-items: center; padding: 4px 6px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--r); }
+    .savepoint-row .sp-idx { font-family: var(--mono); font-size: 10.5px; color: var(--accent); min-width: 22px; }
+    .savepoint-row .sp-pos { flex: 1; font-family: var(--mono); font-size: 10.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .savepoint-row .sp-vel { font-family: var(--mono); font-size: 10px; color: var(--text); opacity: 0.78; }
+    .savepoint-row button { padding: 1px 6px; font-size: 11px; }
+    .savepoint-row button.danger { color: var(--err); border-color: rgba(224, 133, 123, 0.45); }
+    .savepoint-row button.danger:hover { color: var(--text); border-color: var(--err); background: var(--err-weak); }
+    .key-row { display: flex; gap: 6px; align-items: center; padding: 4px 0; border-bottom: 1px solid var(--border); }
+    .key-row:last-child { border-bottom: 0; }
+    .key-row .kname { width: 72px; flex: none; color: var(--muted); }
+    .key-row .kkeys { flex: 1; display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
+    .key-pair { display: inline-flex; align-items: stretch; border: 1px solid var(--border-strong); border-radius: var(--r); background: var(--bg); overflow: hidden; }
+    .key-pair:hover { border-color: var(--accent); }
+    .key-chip { padding: 1px 6px; border: 0; border-radius: 0; font-family: var(--mono); font-size: 11px; }
+    .key-delete { padding: 1px 5px; border: 0; border-left: 1px solid var(--border); border-radius: 0; color: var(--muted); font-size: 11px; }
+    .key-delete:hover { color: var(--err); background: var(--err-weak); border-color: var(--border); }
+    .key-add { padding: 1px 6px; font-size: 11px; color: var(--muted); border-style: dashed; }
+    .key-add.recording, .key-chip.recording { border-color: var(--accent); color: var(--accent); background: var(--accent-weak); }
+    .kempty { font-size: 11px; color: var(--muted); }
     #keyRecHint:not(.show) { display: none; }
-    #keyRecHint { position: sticky; top: 0; padding: 8px; background: var(--bg); }
+    #keyRecHint { position: sticky; top: 0; z-index: 4; margin: 4px 0; padding: 6px 8px; font-size: 11px; color: var(--accent); background: #1d1914; border: 1px solid rgba(217, 151, 63, 0.5); border-radius: var(--r); }
 </style>
 </head>
 <body>
@@ -999,6 +1080,7 @@
         <div class="sb-acc-bar">
           <button type="button" id="expandAllAccBtn" title="展开全部面板区段">全部展开</button>
           <button type="button" id="collapseAllAccBtn" title="收起全部面板区段">全部收起</button>
+          <button type="button" id="resetAllSettings" class="sb-reset-btn" title="将全部设置恢复为默认值（保留存点与自定义传送点）">全部重置</button>
         </div>
 
         <!-- 01 地图与传送 -->
@@ -1012,15 +1094,21 @@
               </select>
               <button id="respawnBtn" disabled title="传回当前选中出生点">重生</button>
             </div>
-            <div class="practice-row"><label for="noclipToggle">穿墙飞行 <kbd id="noclipKey">V</kbd></label><button type="button" id="noclipToggle" aria-label="穿墙飞行"></button></div>
+            <div class="acc-divider">
+              <div class="acc-section-title">穿墙飞行</div>
+              <div class="practice-row"><label for="noclipToggle">穿墙开关 <kbd id="noclipKey">V</kbd></label><button type="button" id="noclipToggle" aria-label="穿墙飞行"></button></div>
             <div class="ctrl-grid">
               <label for="noclipSpeed">飞行速度</label>
-              <input type="range" id="noclipSpeed" min="200" max="3000" />
-              <div class="val"><input class="param-num" type="number" id="noclipSpeedNum" min="200" max="3000" /></div>
+              <input type="range" id="noclipSpeed" min="200" max="3000" step="1" />
+              <div class="val"><input class="param-num" type="number" id="noclipSpeedNum" min="200" max="3000" step="1" /></div>
             </div>
-            <div class="practice-row"><span>练习存点</span><button type="button" id="savepointClearBtn" disabled>清空</button></div>
+            </div>
+            <div class="acc-divider">
+              <div class="acc-section-title">练习存点</div>
+              <div class="practice-row"><span>存点列表</span><button type="button" id="savepointClearBtn" disabled>清空</button></div>
             <div class="practice-note">X 存点 · Z 读点 · 按住 C 定身，松开恢复速度</div>
-            <div id="savepointList"></div>
+              <div id="savepointList"></div>
+            </div>
             <div class="acc-divider diagnostic-only">
               <div class="acc-section-title">自定义传送点</div>
               <div class="btn-row">
@@ -1051,13 +1139,16 @@
           <summary>按键与练习显示</summary>
           <div class="acc-body">
             <div class="practice-row"><label for="speedMode">速度模式</label><select id="speedMode"></select></div>
-            <div class="practice-row">
+            <div class="practice-checks">
               <label><input type="checkbox" id="showSpeed" />速度</label>
               <label><input type="checkbox" id="showKeys" />按键簇</label>
               <label><input type="checkbox" id="showFps" />帧率</label>
             </div>
-            <div class="practice-row"><span>自定义按键</span><button type="button" id="keyReset">恢复默认键位</button></div>
-            <div id="keyRecHint"></div><div id="keyList"></div>
+            <div class="acc-divider">
+              <div class="acc-section-title">自定义按键</div>
+              <div class="practice-row"><span>键位绑定</span><button type="button" id="keyReset">恢复默认键位</button></div>
+              <div id="keyRecHint"></div><div id="keyList"></div>
+            </div>
           </div>
         </details>
         <!-- 02 操作与视角 -->
@@ -1131,7 +1222,6 @@
                 <button type="button" data-preset="quality" title="关闭降级与前瞻，全特效直出">满血</button>
               </div>
 
-              <div class="diagnostic-only" style="display:contents">
               <div class="ctrl-full acc-section-title" style="margin-top:4px;">智能前瞻（默认开启 · 动静自适应）</div>
 
               <div class="ctrl-checkbox-row ctrl-full">
@@ -1160,7 +1250,10 @@
                 <input type="checkbox" id="optSkipDecorEffects" />
                 <label for="optSkipDecorEffects" title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束</label>
               </div>
-              </div>
+              <div class="ctrl-full acc-section-title" style="margin-top:6px;">计算帧率</div>
+              <label title="模拟时钟泵频（Hz）；物理仍按固定 tickRate 步进">计算频率上限</label>
+              <input type="range" id="computeRateCap" min="48" max="2000" step="1" value="1000" />
+              <div class="val"><input type="number" id="computeRateCapNum" class="param-num" min="48" max="2000" step="1" value="1000" /></div>
 
             </div>
           </div>
@@ -1176,7 +1269,6 @@
                 <option value="physics" selected>HL 物理（重力/碰撞）</option>
                 <option value="noclip">Noclip 自由飞行</option>
               </select>
-              <div></div>
 
               <label title="模型碰撞网格来源；重新加载地图后生效">碰撞来源</label>
               <select id="colliderSource">
@@ -1323,10 +1415,8 @@
                 <input type="checkbox" id="showCrosshair" checked />
                 <label for="showCrosshair">显示准星</label>
               </div>
-              <div class="diagnostic-only" style="display:contents">
               <label title="准星颜色">颜色</label>
               <input type="color" id="chColor" value="#4ade80" />
-              <div></div>
               <label title="准星线长（px）">线长</label>
               <input type="range" id="chSize" min="1" max="20" step="1" value="6" />
               <div class="val"><input type="number" id="chSizeNum" class="param-num" min="1" max="20" step="any" value="6" /></div>
@@ -1343,7 +1433,6 @@
               <div class="ctrl-checkbox-row ctrl-full">
                 <input type="checkbox" id="chDot" />
                 <label for="chDot" title="中心圆点">中心点</label>
-              </div>
               </div>
 
             </div>
@@ -1432,7 +1521,6 @@
                 <option value="2">2×</option>
                 <option value="4">4×</option>
               </select>
-              <div></div>
 
               <label class="ctrl-check-row ctrl-full" title="播到末尾回到开头继续">
                 <input type="checkbox" id="flightLoopChk" /> 循环复播

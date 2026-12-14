@@ -53,8 +53,8 @@
 | 需求 | 去哪里改 | 在 debug 怎么复现 |
 |---|---|---|
 | game 玩法、练习与改键 | `src/ts-shared/gameplay/` 的 `practice.ts`、`savepoint.ts` 和 `src/ts-shared/input/` 的 `keymap.ts`、`key-editor.ts` | 完整玩法或 `?mode=game`。保留随时开关 noclip、调速和分段练习 |
-| viewer 看图与回放 | `src/replay/observer/` 的 `app.ts`（`startObserver`）、`shell.html`、`styles.css`。时间轴在 `src/replay/timeline.ts`。两端各自注入 WASM | `?mode=observe` 或 `?mode=viewer`。自由相机和回放共用观察界面 |
-| 渲染设置 | [render-panel-spec.ts](src/renderer-shared/config/render-panel-spec.ts) 定义规格，`PRODUCT_RENDER` 按 ID 选用，`MANUAL_RENDER` 只登记已有手写控件，防止重复生成 | 完整调试看全部规格，在目标模拟模式检查可见范围。偏好读写见同目录 `render-prefs.ts` |
+| viewer 看图与回放 | `src/replay/observer/` 的 `app.ts`（`startObserver`）、`shell.html`、`styles.css`。时间轴在 `src/replay/timeline.ts`。两端各自注入 WASM | `?mode=viewer`（展开调试工具后可操作完整观察与回放项）。自由相机和回放共用观察界面 |
+| 渲染设置 | [render-panel-spec.ts](src/renderer-shared/config/render-panel-spec.ts) 定义规格，`PRODUCT_RENDER` 按 ID 选用（game 含 6 项，viewer 含 4 项），`MANUAL_RENDER` 只登记已有手写控件，防止重复生成；game 的准星自定义、5 项性能开关与计算频率上限同步在 debug `?mode=game` 保留入口 | 完整调试看全部规格，在目标模拟模式检查可见范围。偏好读写见同目录 `render-prefs.ts` |
 
 [模式选择](src/ts-shared/app/profile.ts)只在 debug 生效。切换模式会重载页面，模拟偏好与练习存点用临时存储。展开工具沿用当前会话。交付时说明新增开放项、旧档处理和 debug 复现步骤。
 
