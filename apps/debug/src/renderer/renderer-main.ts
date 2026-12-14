@@ -519,26 +519,13 @@ export class RendererMain extends RendererMainBase {
       const clockRemSec = this.simClock.pendingMs / 1000;
       const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
       if (Number.isFinite(rawPhaseSec)) {
-        if (rawPhaseSec >= 0) {
-          const alpha = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
-          if (alpha !== 1) {
-            px = prev.x + (cur.x - prev.x) * alpha;
-            py = prev.y + (cur.y - prev.y) * alpha;
-            pz = prev.z + (cur.z - prev.z) * alpha;
-          }
-        } else {
-          const prev2 = this.cameraPrev2;
-          if (prev2) {
-            const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
-            px = prev2.x + (prev.x - prev2.x) * alpha;
-            py = prev2.y + (prev.y - prev2.y) * alpha;
-            pz = prev2.z + (prev.z - prev2.z) * alpha;
-          } else {
-            px = prev.x;
-            py = prev.y;
-            pz = prev.z;
-          }
-        }
+        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
+        const from = signed < 0 ? (this.cameraPrev2 ?? prev) : prev;
+        const to = signed < 0 ? prev : cur;
+        const alpha = signed < 0 ? 1 + signed : signed;
+        px = alpha === 1 ? to.x : from.x + (to.x - from.x) * alpha;
+        py = alpha === 1 ? to.y : from.y + (to.y - from.y) * alpha;
+        pz = alpha === 1 ? to.z : from.z + (to.z - from.z) * alpha;
       }
     }
     // 1000Hz 计算步里位姿常与上一次相同：跳过重复的 yaw/pitch/position 同步与 needsRender 置位。
@@ -916,9 +903,7 @@ export class RendererMain extends RendererMainBase {
     if (this.replayMode || this.stepGated) this.presentation?.update(now);
     else if (this.simClock?.running) this.simClock.pump(frameNow);
     // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并按 VSync 相位扣减唤醒抖动。
-    const alignOvershoot =
-      (globalThis as { __vbspOvershootAlign?: boolean }).__vbspOvershootAlign !== false ? pacing.overshootSec : 0;
-    this.stepVisual(frameNow, alignOvershoot);
+    this.stepVisual(frameNow, pacing.overshootSec);
 
     // ⓪-2 飞行轨迹录制：记相机位姿（不是脚底），所以放在相机摆放之后、渲染之前；
     // 复播中也照记（可以把一条轨迹的某一段再录成新轨迹）。
@@ -1009,9 +994,9 @@ export class RendererMain extends RendererMainBase {
           !this.replayMode &&
           !this.stepGated &&
           (typeof document === 'undefined' || !document.hidden),
-        preparePose: (fNow) => {
+        preparePose: (fNow, overshootSec) => {
           if (this.simClock?.running) this.simClock.pump(fNow);
-          this.stepVisual(fNow);
+          this.stepVisual(fNow, overshootSec);
         },
         submitMain: () => {
           const tRender = performance.now();

@@ -7049,7 +7049,62 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
 
 const { computeCameraPhaseAlpha } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
 
-test('prop: computeCameraPhaseAlpha 低刷半步前导跨物理步边界 C1 连续且静止零过冲', () => {
+test('frame-pacer: 晚采样按实际唤醒时刻对齐 rAF，关闭对齐时保留实时相位', async (t) => {
+  const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer-pose');
+  const savedMode = globalThis.__vbspLowLatencyMode;
+  const savedAlign = globalThis.__vbspOvershootAlign;
+  t.after(() => {
+    if (savedMode === undefined) delete globalThis.__vbspLowLatencyMode;
+    else globalThis.__vbspLowLatencyMode = savedMode;
+    if (savedAlign === undefined) delete globalThis.__vbspOvershootAlign;
+    else globalThis.__vbspOvershootAlign = savedAlign;
+  });
+  globalThis.__vbspLowLatencyMode = 'latent';
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0;
+  t.mock.method(performance, 'now', () => now);
+  const pacer = new FramePacer({ renderMode: 'main', supportsLatent: true });
+  const period = 1000 / 59.94;
+  for (let i = 1; i <= 12; i++) pacer.beginRaf(i * period, i * period, 1 / 66);
+  const samples = [];
+  const hooks = {
+    canRun: () => true,
+    preparePose: (at, overshootSec) => samples.push(at - overshootSec * 1000),
+    submitMain: () => true,
+  };
+  for (const [i, wake, align] of [[13, 11.25, true], [14, 12, true], [15, 11.5, false]]) {
+    const raf = i * period;
+    globalThis.__vbspOvershootAlign = align;
+    now = raf + 0.75;
+    const frame = pacer.beginRaf(raf, now, 1 / 66);
+    assert.ok(Math.abs(frame.overshootSec * 1000 - (align ? 0.75 : 0)) < 1e-9);
+    pacer.dispatch(hooks);
+    now = raf + wake;
+    t.mock.timers.tick(20);
+    assert.equal(samples.length, i - 12);
+    assert.ok(Math.abs(samples.at(-1) - (align ? raf : now)) < 1e-9);
+  }
+});
+
+test('相机位置前导在回溯跨越物理步边界时保持连续', (t) => {
+  const savedLead = globalThis.__vbspCameraLead;
+  t.after(() => {
+    if (savedLead === undefined) delete globalThis.__vbspCameraLead;
+    else globalThis.__vbspCameraLead = savedLead;
+  });
+  const step = 1 / 66;
+  for (const lead of [0, 0.25, 0.5]) {
+    globalThis.__vbspCameraLead = lead;
+    for (const phase of [-0.8, -0.5, -0.01, 0, 0.01, 0.99]) {
+      const alpha = computeCameraPhaseAlpha(phase * step, step, true);
+      assert.ok(Math.abs(alpha - (phase + lead)) < 1e-12, `phase=${phase}, lead=${lead}`);
+    }
+    assert.equal(computeCameraPhaseAlpha(-2 * step, step), -1);
+    assert.equal(computeCameraPhaseAlpha(2 * step, step), 1 + lead);
+  }
+});
+
+test('prop: computeCameraPhaseAlpha 默认纯插值跨物理步边界匀速且静止零过冲', () => {
   const rng = makePrng(0x5994c1);
   const stepSec = 1 / 66;
   const frameDtSec = 1 / 59.94;
@@ -7075,12 +7130,12 @@ test('prop: computeCameraPhaseAlpha 低刷半步前导跨物理步边界 C1 连�
     }
   }
 
-  // 2) 低刷默认前导恰比高刷超前 0.5 * v * stepSec，且静止 (prev === cur) 零过冲。
-  const v = 400;
+  // 2) 高低刷默认均为纯插值，且静止 (prev === cur) 零过冲。
   for (let i = 0; i < 40; i++) {
     const remSec = rng() * stepSec * 0.999;
     const hi = computeCameraPhaseAlpha(remSec, stepSec, false);
     const lo = computeCameraPhaseAlpha(remSec, stepSec, true);
+    assert.ok(Math.abs(hi - remSec / stepSec) < 1e-12);
     assert.ok(Math.abs(lo - hi) < 1e-12);
     const stationary = 123.456;
     assert.equal(stationary + (stationary - stationary) * lo, stationary);

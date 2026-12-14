@@ -762,26 +762,13 @@ export class RendererMain extends RendererMainBase {
       const clockRemSec = this.simClock.pendingMs / 1000;
       const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
       if (Number.isFinite(rawPhaseSec)) {
-        if (rawPhaseSec >= 0) {
-          const alpha = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
-          if (alpha !== 1) {
-            px = prev.x + (cur.x - prev.x) * alpha;
-            py = prev.y + (cur.y - prev.y) * alpha;
-            pz = prev.z + (cur.z - prev.z) * alpha;
-          }
-        } else {
-          const prev2 = this.cameraPrev2;
-          if (prev2) {
-            const alpha = Math.max(0, Math.min(1, 1 + rawPhaseSec / stepSec));
-            px = prev2.x + (prev.x - prev2.x) * alpha;
-            py = prev2.y + (prev.y - prev2.y) * alpha;
-            pz = prev2.z + (prev.z - prev2.z) * alpha;
-          } else {
-            px = prev.x;
-            py = prev.y;
-            pz = prev.z;
-          }
-        }
+        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
+        const from = signed < 0 ? (this.cameraPrev2 ?? prev) : prev;
+        const to = signed < 0 ? prev : cur;
+        const alpha = signed < 0 ? 1 + signed : signed;
+        px = alpha === 1 ? to.x : from.x + (to.x - from.x) * alpha;
+        py = alpha === 1 ? to.y : from.y + (to.y - from.y) * alpha;
+        pz = alpha === 1 ? to.z : from.z + (to.z - from.z) * alpha;
       }
     }
 
@@ -813,11 +800,9 @@ export class RendererMain extends RendererMainBase {
     const stepSec = 1 / this.physicsTickHz();
     const pacing = this.pacer.beginRaf(now, frameNow, stepSec);
 
-    const alignOvershoot =
-      (globalThis as { __vbspOvershootAlign?: boolean }).__vbspOvershootAlign !== false ? pacing.overshootSec : 0;
     if (this.simClock?.running) {
       this.simClock.pump(frameNow);
-      this.stepVisual(frameNow, alignOvershoot);
+      this.stepVisual(frameNow, pacing.overshootSec);
     } else {
       this.stepVisual(frameNow);
       if (this.presentation?.update(now)) this.updateCamera(performance.now());

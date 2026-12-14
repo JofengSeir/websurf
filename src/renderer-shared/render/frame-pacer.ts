@@ -16,7 +16,7 @@ export interface FramePacerTickInfo {
 
 export interface FramePacerDispatchHooks {
   canRun(): boolean;
-  preparePose?(nowMs: number): void;
+  preparePose?(nowMs: number, overshootSec: number): void;
   submitMain(): boolean;
 }
 
@@ -55,6 +55,7 @@ export class FramePacer {
   private candidateMs = 0;
   private candidateCount = 0;
   private lastOvershootMs = 0;
+  private maxOvershootSec = 0;
   private peakFrameMs = 2.5;
   private lastLatentDelayMs = 0;
   private activeMode: LowLatencyMode = 'off';
@@ -114,23 +115,24 @@ export class FramePacer {
     }
     this.lastRafNow = rafNowMs;
 
-    let overshootSec = 0;
-    if (typeof physStepSec === 'number' && physStepSec > 0) {
-      const diffMs = frameNowMs - rafNowMs;
-      if (diffMs > 0 && diffMs < 50) {
-        overshootSec = Math.min(diffMs / 1000, physStepSec * 1.5);
-      }
-    }
+    this.maxOvershootSec = physStepSec && physStepSec > 0 ? physStepSec * 1.5 : 0;
+    const overshootSec = this.overshootAt(frameNowMs);
     this.lastOvershootMs = overshootSec * 1000;
 
     const lowRefresh = this.isLowRefresh;
     const mode = this.resolveMode(lowRefresh);
     this.activeMode = mode;
 
-    this.tickInfo.overshootSec = overshootSec;
+    this.tickInfo.overshootSec = alignedOvershoot(overshootSec);
     this.tickInfo.isLowRefresh = lowRefresh;
     this.tickInfo.mode = mode;
     return this.tickInfo;
+  }
+
+  /** 晚采样时重新计算实际经过的时间，合并的 rAF 以最新帧时间戳为准。 */
+  private overshootAt(sampleNowMs: number): number {
+    const elapsed = sampleNowMs - this.lastRafNow;
+    return elapsed > 0 && elapsed < 50 ? Math.min(elapsed / 1000, this.maxOvershootSec) : 0;
   }
 
   private updateRafPeriod(dt: number): void {
@@ -171,7 +173,8 @@ export class FramePacer {
         this.pendingTimers.push(
           setTimeout(() => {
             if (!hooks.canRun()) return;
-            hooks.preparePose?.(performance.now());
+            const sampleNow = performance.now();
+            hooks.preparePose?.(sampleNow, alignedOvershoot(this.overshootAt(sampleNow)));
             hooks.submitMain();
           }, delayMs),
         );
@@ -217,6 +220,10 @@ export class FramePacer {
     if (ov === 'latent') return this.supportsLatent ? 'latent' : 'off';
     return 'off';
   }
+}
+
+function alignedOvershoot(overshootSec: number): number {
+  return (globalThis as { __vbspOvershootAlign?: boolean }).__vbspOvershootAlign === false ? 0 : overshootSec;
 }
 
 export function installPacingDiag(pacer: FramePacer, extra?: () => Record<string, unknown>): void {

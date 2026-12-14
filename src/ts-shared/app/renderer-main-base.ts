@@ -392,11 +392,11 @@ export abstract class RendererMainBase {
   }
 }
 
-/** 计算相机位置插值/前导相位 `alpha`： */
+/** 以 prev 为零点的有符号相位。先加前导再选区间，负值在 prev2 → prev 之间采样。 */
 export function computeCameraPhaseAlpha(rawPhaseSec: number, stepSec: number, _lowRefresh = false): number {
   if (!Number.isFinite(rawPhaseSec) || !(stepSec > 0)) return 1;
   const g = globalThis as { __vbspCameraLead?: unknown; __vbspLowRefreshLead?: unknown };
   const ov = typeof g.__vbspCameraLead === 'number' ? g.__vbspCameraLead : g.__vbspLowRefreshLead;
   const lead = typeof ov === 'number' && Number.isFinite(ov) ? Math.max(0, Math.min(1, ov)) : 0;
-  return Math.max(0, Math.min(1 + lead, rawPhaseSec / stepSec + lead));
+  return Math.max(-1, Math.min(1 + lead, rawPhaseSec / stepSec + lead));
 }

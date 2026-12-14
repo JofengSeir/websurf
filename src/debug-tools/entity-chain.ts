@@ -115,7 +115,7 @@ export function entityHasOutputs(entity: Entity): boolean {
   return false;
 }
 
-function edgeKey(
+function entityChainEdgeKey(
   from: number,
   to: number,
   output: string,
@@ -178,7 +178,7 @@ export function collectEntityChain(
             nodeDepth.set(target.index, d);
             next.push(target);
             nodes.push({ entity: target, depth: d });
-            const key = edgeKey(
+            const key = entityChainEdgeKey(
               source.index,
               target.index,
               outputName,
@@ -222,7 +222,7 @@ export function collectEntityChain(
           const matches = resolveTargetEntities(system, targetName);
           for (const target of matches) {
             if (target.index === source.index || !inChain.has(target.index)) continue;
-            const key = edgeKey(
+            const key = entityChainEdgeKey(
               source.index,
               target.index,
               outputName,
