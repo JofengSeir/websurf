@@ -11,7 +11,7 @@ export type RenderPanelApply = 'live' | 'reload' | 'rebuild';
 export type RenderPanelKind = 'slider' | 'toggle' | 'select' | 'text' | 'tags';
 
 /** 面板分组（顺序即渲染顺序）。 */
-export const RENDER_PANEL_GROUPS = ['光照', '材质与法线', '剔除与相机', '雾', '低延迟与呈递', '排查·光照', '排查·材质'] as const;
+export const RENDER_PANEL_GROUPS = ['光照', '材质与法线', '剔除与相机', '雾', '排查·光照', '排查·材质'] as const;
 export type RenderPanelGroup = (typeof RENDER_PANEL_GROUPS)[number];
 
 export interface RenderPanelItem {
@@ -35,8 +35,6 @@ export interface RenderPanelItem {
   apply: RenderPanelApply;
   /** 哪些端显示这一项。 */
   apps: readonly RenderPanelApp[];
-  /** 仅 toggle 用：globalThis 未设置时的默认是否为「开」（如 __vbspOutputGamma22 缺省即开）。 */
-  defaultOn?: boolean;
   /** 读数单位后缀（debug/game 落在读数位、viewer 跟在数字框后）；无单位留空。 */
   unit?: string;
   /** 额外说明（UI 上以小字显示；例如「debug 需重新加载地图」）。 */
@@ -44,7 +42,6 @@ export interface RenderPanelItem {
 }
 
 const ALL: readonly RenderPanelApp[] = ['debug', 'viewer', 'game'];
-const DG: readonly RenderPanelApp[] = ['debug', 'game'];
 const D: readonly RenderPanelApp[] = ['debug'];
 
 /** 排查开关组的统一说明。 */
@@ -185,7 +182,7 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
   {
     id: 'cullDistance',
     label: '渲染距离',
-    title: '0 = 自动（地图包围盒对角线的一半）；单位 ≈ 1 英寸。超出的空间块不渲染',
+    title: '0 = 根据 PVS 和地图大小自动设置；单位 ≈ 1 英寸。超出的空间块不渲染',
     group: '剔除与相机',
     kind: 'slider',
     min: 0,
@@ -206,7 +203,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     pref: 'culling.pvs',
     apply: 'live',
     apps: ALL,
-    note: 'debug：重新加载地图后生效',
   },
   {
     id: 'pvsCullAll',
@@ -245,7 +241,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     pref: 'extras.nearPlaneScale',
     unit: '×',
     apply: 'live',
-    // debug 与 game 各自有「探测距离 + 收缩系数」两项（setNearParams 体系）；只有 viewer 没有近裁面控件
     apps: ['viewer'],
   },
   // 雾
@@ -275,103 +270,18 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     apply: 'live',
     apps: ALL,
   },
-  // 低延迟与呈递（三端全局默认：desync=0, aa=0, sync=none, present=direct；全部由面板统一控制）
-  {
-    id: 'presentDesync',
-    label: '低延迟直出 (desync)',
-    title: '默认关闭（标准 WebGL2 合成，60Hz/高刷均稳帧不撕裂）；开启后绕过浏览器合成队列，部分低刷/多屏环境可能掉帧',
-    group: '低延迟与呈递',
-    kind: 'toggle',
-    pref: 'present.desync',
-    defaultOn: false,
-    apply: 'reload',
-    apps: ALL,
-    note: '需刷新页面生效',
-  },
   {
     id: 'presentAntialias',
     label: '硬件抗锯齿 (AA)',
     title: 'WebGL 默认帧缓冲 MSAA（默认关闭以保持最低帧耗）',
-    group: '低延迟与呈递',
+    group: '材质与法线',
     kind: 'toggle',
     pref: 'present.antialias',
-    defaultOn: false,
     apply: 'reload',
     apps: ALL,
     note: '需刷新页面生效',
   },
-  {
-    id: 'presentSync',
-    label: '帧尾同步 (sync)',
-    title: 'none = 不额外阻塞 GPU（默认·标准 WebGL2）；flush = 轻量提交；finish = 帧尾同步等待 GPU（可能降低高刷帧率）',
-    group: '低延迟与呈递',
-    kind: 'select',
-    options: [
-      { value: 'none', label: 'none（默认·不阻塞）' },
-      { value: 'flush', label: 'flush（轻量提交）' },
-      { value: 'finish', label: 'finish（同步等待 GPU）' },
-    ],
-    pref: 'present.sync',
-    apply: 'live',
-    apps: ALL,
-  },
-  {
-    id: 'presentMode',
-    label: '呈递路径 (present)',
-    title: 'direct = 标准直接渲染（默认）；blit = 离屏硬件拷贝（适合开启 desync 防闪屏）；auto = desync 且无 AA 时自动走 blit；rt/rt4 = 着色器离屏拷贝',
-    group: '低延迟与呈递',
-    kind: 'select',
-    options: [
-      { value: 'direct', label: 'direct（默认·标准直画）' },
-      { value: 'blit', label: 'blit（硬件拷贝防闪屏）' },
-      { value: 'auto', label: 'auto（desync 时自动 blit）' },
-      { value: 'rt', label: 'rt（着色器离屏拷贝）' },
-      { value: 'rt4', label: 'rt4（4×MSAA 离屏）' },
-    ],
-    pref: 'present.mode',
-    apply: 'live',
-    apps: ALL,
-  },
-  {
-    id: 'debugPacerMode',
-    label: '帧步调路线 (pacer)',
-    title: '统一按实时帧周期与帧耗调度（不按刷新率特判）：off = rAF 立即提交（默认）；latent = VSync 前晚采样压缩白等',
-    group: '低延迟与呈递',
-    kind: 'select',
-    options: [
-      { value: 'off', label: 'off（默认·立即提交）' },
-      { value: 'latent', label: 'latent（晚采样·压白等）' },
-    ],
-    pref: 'debug.pacerMode',
-    apply: 'live',
-    apps: DG,
-  },
-  {
-    id: 'debugOvershootAlign',
-    label: 'VSync 相位对齐',
-    title: '扣减 frameNow - rafNow 唤醒抖动，使相机位姿贴齐等间隔 VSync 时间戳',
-    group: '低延迟与呈递',
-    kind: 'toggle',
-    pref: 'debug.overshootAlign',
-    defaultOn: true,
-    apply: 'live',
-    apps: DG,
-  },
-  {
-    id: 'debugCameraLead',
-    label: '位置前导外推',
-    title: '0 = 统一纯插值（默认，无外推过冲）；>0 = 向前线性外推物理步（如 0.5 步）',
-    group: '低延迟与呈递',
-    kind: 'slider',
-    min: 0,
-    max: 0.5,
-    step: 0.05,
-    pref: 'debug.cameraLead',
-    apply: 'live',
-    apps: DG,
-    unit: '步',
-  },
-  // 排查开关（只有 debug；不落档）
+  // debug 排查项
   {
     id: 'swLightmapStage',
     label: '光照阶段对照',
@@ -402,7 +312,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     kind: 'toggle',
     pref: 'debug.outputGamma22',
     apply: 'reload',
-    defaultOn: true,
     apps: D,
     note: SWITCH_NOTE,
   },
@@ -429,18 +338,6 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     note: SWITCH_NOTE,
   },
   {
-    id: 'swTransChunking',
-    label: '半透明单独分块',
-    title: '开 = 半透明单独成块（默认）；关 = 与不透明并块，复现「水面被并进大块 ⇒ 折射 RT 自采样 / 中心放射反射」',
-    group: '排查·材质',
-    kind: 'toggle',
-    pref: 'debug.transChunking',
-    apply: 'rebuild',
-    defaultOn: true,
-    apps: D,
-    note: SWITCH_NOTE,
-  },
-  {
     id: 'swWorldTransitionOff',
     label: '关世界过渡',
     title: '不注入世界过渡（$basetexture2）着色器',
@@ -463,23 +360,17 @@ export const RENDER_PANEL_SPEC: readonly RenderPanelItem[] = [
     note: SWITCH_NOTE,
   },
   {
-    id: 'swDebugAlbedoOnly',
-    label: '只看 albedo',
-    title: '只输出贴图原色，不施加 lightmap',
+    id: 'lightView',
+    label: '光照分量',
+    title: '单独检查贴图原色或烘焙光照',
     group: '排查·光照',
-    kind: 'toggle',
-    pref: 'debug.albedoOnly',
-    apply: 'reload',
-    apps: D,
-    note: SWITCH_NOTE,
-  },
-  {
-    id: 'swDebugLightmapOnly',
-    label: '只看 lightmap',
-    title: '只输出 lightmap 项，去掉 albedo',
-    group: '排查·光照',
-    kind: 'toggle',
-    pref: 'debug.lightmapOnly',
+    kind: 'select',
+    options: [
+      { value: 'normal', label: '正常显示' },
+      { value: 'albedo', label: '只看贴图原色' },
+      { value: 'lightmap', label: '只看光照图' },
+    ],
+    pref: 'debug.lightView',
     apply: 'reload',
     apps: D,
     note: SWITCH_NOTE,

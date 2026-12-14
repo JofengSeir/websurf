@@ -2280,7 +2280,7 @@ test('mergeIntoChunks 隔离不同半透明材质，且 mergeWaterSurfaces 支�
     makeQuad(1, 0, 1, 11, 10, 1, matA),
     makeQuad(2, 0, 2, 12, 10, 2, matB),
   );
-  const res = mergeIntoChunks(root, { translucentSplit: true, opaqueTargetCells: 128 });
+  const res = mergeIntoChunks(root, { opaqueTargetCells: 128 });
   assert.equal(res.chunks.length, 2, '同一 cell 两种半透明材质应拆成 2 个单材质块');
   for (const ch of res.chunks) {
     assert.equal(Array.isArray(ch.material), false, '半透明合并块不得为多材质数组');
@@ -2315,7 +2315,7 @@ test('mergeIntoChunks 隔离不同半透明材质，且 mergeWaterSurfaces 支�
   assert.ok(mStats && mStats.groups === 2 && mStats.mergedMeshes === 2 && mStats.removedMeshes === 4, '混合属性水面应按属性签名分子桶全部归并');
 });
 
-test('optimize-flags: 7 项手动开关默认 false，predictiveBudget 默认 true，支持局部合并与 reset', () => {
+test('optimize-flags: 默认仅启用预测预算，忽略旧档废弃项，支持局部合并与复位', () => {
   const {
     OPTIMIZE_DEFAULTS,
     setOptimizeFlags,
@@ -2326,9 +2326,6 @@ test('optimize-flags: 7 项手动开关默认 false，predictiveBudget 默认 tr
 
   resetOptimizeFlags();
   const expectedFalseKeys = [
-    'waterRtReuse',
-    'bloomDirect',
-    'mirrorLowRes',
     'skipWaterRt',
     'skipBloom',
     'skip3dSkybox',
@@ -2349,7 +2346,8 @@ test('optimize-flags: 7 项手动开关默认 false，predictiveBudget 默认 tr
   assert.equal(optimizeFlag('skipBloom'), false);
   assert.equal(optimizeFlag('skipDecorEffects'), false);
   assert.equal(optimizeFlag('predictiveBudget'), false);
-  assert.equal(optimizeFlags().waterRtReuse, false);
+  setOptimizeFlags({ waterRtReuse: true, mirrorLowRes: true, bloomDirect: true });
+  assert.deepEqual(Object.keys(optimizeFlags()).sort(), [...expectedKeys].sort());
 
   // 非布尔值与 null/undefined 应被忽略，不破坏已有状态
   setOptimizeFlags(null);
@@ -3582,16 +3580,10 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
     RENDER_FLAG_RUNNING,
     RENDER_FLAG_HIDDEN,
     RENDER_FLAG_LOW_REFRESH,
-    RENDER_FLAG_SUBFRAME,
   } = await loadTsBundle('src/renderer-shared/render/render-sab.ts', 'render-sab');
   assert.equal(RENDER_FLAG_LOW_REFRESH, 8);
-  assert.equal(RENDER_FLAG_SUBFRAME, 16);
   assert.equal(
-    (RENDER_FLAG_LOW_REFRESH & (RENDER_FLAG_PRED_READY | RENDER_FLAG_RUNNING | RENDER_FLAG_HIDDEN | RENDER_FLAG_SUBFRAME)),
-    0,
-  );
-  assert.equal(
-    (RENDER_FLAG_SUBFRAME & (RENDER_FLAG_PRED_READY | RENDER_FLAG_RUNNING | RENDER_FLAG_HIDDEN | RENDER_FLAG_LOW_REFRESH)),
+    (RENDER_FLAG_LOW_REFRESH & (RENDER_FLAG_PRED_READY | RENDER_FLAG_RUNNING | RENDER_FLAG_HIDDEN)),
     0,
   );
   const sab = new SharedArrayBuffer(RENDER_SAB_BYTES);
@@ -3638,94 +3630,34 @@ test('render-sab: SharedArrayBuffer 位姿与遥测 seqlock 往返', async () =>
   assert.equal(tel.farPlane, 300000);
 });
 
-test('frame-pacer: 320 → 60 → 320 Hz 切屏恢复晚采样，连续卡顿不增加等待', async (t) => {
+test('frame-pacer: 320 → 60 → 320 Hz 切屏重估周期，连续卡顿不误判', async () => {
   const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer-switch');
-  const pacer = new FramePacer({ renderMode: 'main', supportsLatent: true });
-  const savedMode = globalThis.__vbspLowLatencyMode;
-  t.after(() => {
-    pacer.cancelPending();
-    if (savedMode === undefined) delete globalThis.__vbspLowLatencyMode;
-    else globalThis.__vbspLowLatencyMode = savedMode;
-  });
-  globalThis.__vbspLowLatencyMode = 'latent';
+  const pacer = new FramePacer({ renderMode: 'main' });
   let now = 1;
   const frame = (dt) => {
     now += dt;
-    pacer.beginRaf(now, now);
-    pacer.dispatch({ canRun: () => true, submitMain: () => true }, now);
-    pacer.cancelPending();
-    return pacer.snapshot();
+    return pacer.beginRaf(now, now).isLowRefresh;
   };
   for (let i = 0; i < 32; i++) frame(1000 / 320);
   for (const dt of [16, 80, 180, 166, 166, 166, 12, 22, 15, 16, 600, 17, 16, 3.125]) {
-    const s = frame(dt);
-    assert.equal(s.lowRefreshDisplay, false, `不稳定的 ${dt}ms 间隔不应触发切屏`);
-    assert.equal(s.lastLatentDelayMs, 0);
+    assert.equal(frame(dt), false, '不稳定间隔不应触发切屏');
   }
   frame(16.6);
   frame(16.8);
-  const low = frame(16.7);
-  assert.equal(low.lowRefreshDisplay, true);
-  assert.ok(low.lastLatentDelayMs > 0, '持续低刷应重新获得晚采样预算');
+  assert.equal(frame(16.7), true);
   for (const dt of [3.125, 6.25, 3.125]) frame(dt);
   assert.equal(pacer.isLowRefresh, false);
-  assert.equal(pacer.snapshot().lastLatentDelayMs, 0);
 });
 
-test('frame-pacer: 320Hz 旁路、60Hz worker latent 安全延时与峰值回退', async () => {
+test('frame-pacer: 按实际唤醒差回溯，长停顿与恢复首帧不污染相位和间隔', async () => {
   const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer');
-  // 1) 320Hz 高刷：永远返回 mode='off'，立即提交
-  const hi = new FramePacer({ renderMode: 'worker', supportsLatent: true });
-  let hiSubmits = 0;
-  for (let i = 0; i < 12; i++) {
-    const t = i * 3.125;
-    const info = hi.beginRaf(t, t + 0.2, 1 / 66);
-    if (i >= 10) {
-      assert.equal(info.isLowRefresh, false);
-      assert.equal(info.mode, 'off');
-    }
-    hi.dispatch({ canRun: () => true, submitMain: () => { hiSubmits++; return true; } });
-  }
-  assert.equal(hiSubmits, 12);
-
-  // 2) 60Hz worker：默认 mode='off' 稳锁帧率；显式开启 __vbspLowLatencyMode='latent' 时按 peakFrameMs 计算安全延时并在峰值飙升时退回 0ms
-  const loWorker = new FramePacer({ renderMode: 'worker', supportsLatent: true });
-  for (let i = 0; i < 12; i++) loWorker.beginRaf(i * 16.67, i * 16.67, 1 / 66);
-  const info60Default = loWorker.beginRaf(12 * 16.67, 12 * 16.67, 1 / 66);
-  assert.equal(info60Default.isLowRefresh, true);
-  assert.equal(info60Default.mode, 'off');
-
-  const savedLowLatencyMode = globalThis.__vbspLowLatencyMode;
-  try {
-    globalThis.__vbspLowLatencyMode = 'latent';
-    const info60 = loWorker.beginRaf(13 * 16.67, 13 * 16.67, 1 / 66);
-    assert.equal(info60.mode, 'latent');
-    loWorker.dispatch({ canRun: () => true, submitMain: () => true });
-    const snap1 = loWorker.snapshot();
-    assert.ok(snap1.lastLatentDelayMs >= 2 && snap1.lastLatentDelayMs <= 10);
-    loWorker.cancelPending();
-
-    loWorker.recordFrameCost(12);
-    let immediateCalls = 0;
-    loWorker.dispatch({ canRun: () => true, submitMain: () => { immediateCalls++; return true; } });
-    assert.equal(loWorker.snapshot().lastLatentDelayMs, 0);
-    assert.equal(immediateCalls, 1);
-  } finally {
-    if (savedLowLatencyMode === undefined) delete globalThis.__vbspLowLatencyMode;
-    else globalThis.__vbspLowLatencyMode = savedLowLatencyMode;
-  }
-
-  // 3) 60Hz main：supportsLatent=false 时 mode='off'，snapshot 统计准确
-  const loMain = new FramePacer({ renderMode: 'main', supportsLatent: false });
-  for (let i = 0; i < 12; i++) loMain.beginRaf(i * 16.67, i * 16.67);
-  assert.equal(loMain.isLowRefresh, true);
-  assert.equal(loMain.snapshot().lowLatencyMode, 'off');
-  // 4) 离群尖峰（如载图后 166ms 卡顿）不得污染 rafEmaMs
-  loMain.beginRaf(12 * 16.67 + 166.88, 12 * 16.67 + 166.88);
-  loMain.beginRaf(13 * 16.67 + 166.88, 13 * 16.67 + 166.88);
-  assert.ok(loMain.snapshot().rafDt.max > 160);
-  assert.ok(Math.abs(loMain.snapshot().rafDt.p50 - 16.67) < 0.05);
-  assert.ok(Math.abs(loMain.snapshot().rafDt.p50 - 16.67) < 0.05);
+  const pacer = new FramePacer({ renderMode: 'main' });
+  assert.equal(pacer.beginRaf(100, 103, 1 / 66).overshootSec, 0.003);
+  assert.equal(pacer.beginRaf(117, 145, 1 / 66).overshootSec, 1.5 / 66);
+  assert.equal(pacer.beginRaf(134, 194, 1 / 66).overshootSec, 0);
+  pacer.resetTiming();
+  assert.equal(pacer.beginRaf(500, 499, 1 / 66).overshootSec, 0);
+  assert.equal(pacer.snapshot().rafDt.max, 17);
 });
 
 // ── 输入层 / 窗口关闭 / DPR：纯逻辑边界 ─────────────────────────────────────────
@@ -3976,26 +3908,18 @@ test('render-prefs: 默认档版本/结构与常量一致，且每次返回独�
       nearPlaneScale: 1,
     },
     present: {
-      desync: false,
       antialias: false,
-      sync: 'none',
-      mode: 'direct',
     },
     debug: {
       lightmapStage: 'auto',
       outputGamma22: true,
       vertexLightingOff: false,
-      transChunking: true,
       bumpOff: false,
       worldTransitionOff: false,
       envMapAll: false,
-      albedoOnly: false,
-      lightmapOnly: false,
+      lightView: 'normal',
       texLinear: false,
       fullbrightNames: '',
-      pacerMode: 'off',
-      overshootAlign: true,
-      cameraLead: 0,
     },
   });
   assert.deepEqual(d.extras, RENDER_EXTRAS_DEFAULTS);
@@ -4030,13 +3954,10 @@ test('render-prefs: readPrefsPath/prefsPathPatch 各段往返一致', () => {
     ['extras.fogMaxDensity', 0.5],
     ['extras.fogScale', 2],
     ['extras.nearPlaneScale', 1.5],
-    ['present.desync', true],
     ['present.antialias', true],
-    ['present.sync', 'flush'],
-    ['present.mode', 'blit'],
     ['debug.lightmapStage', 'native'],
     ['debug.outputGamma22', false],
-    ['debug.transChunking', false],
+    ['debug.lightView', 'albedo'],
     ['debug.bumpOff', true],
     ['debug.fullbrightNames', 'a,b'],
   ];
@@ -4101,18 +4022,14 @@ test('render-prefs: 指纹确定性且对 29 个生效字段逐一敏感', () =>
     ['extras.fogMaxDensity', 0.5],
     ['extras.fogScale', 2],
     ['extras.nearPlaneScale', 1.5],
-    ['present.desync', true],
     ['present.antialias', true],
-    ['present.sync', 'flush'],
-    ['present.mode', 'blit'],
     ['debug.lightmapStage', 'native'],
     ['debug.outputGamma22', false],
     ['debug.vertexLightingOff', true],
     ['debug.bumpOff', true],
     ['debug.worldTransitionOff', true],
     ['debug.envMapAll', true],
-    ['debug.albedoOnly', true],
-    ['debug.lightmapOnly', true],
+    ['debug.lightView', 'lightmap'],
     ['debug.texLinear', true],
     ['debug.fullbrightNames', 'a,b'],
   ];
@@ -4134,7 +4051,7 @@ test('render-prefs: describeRenderPrefs 生效行格式与 debug 摘要', () => 
     '[render-prefs] 生效：exposure=2 lightGamma=1 ambientScale=1 mode=baked quality=original'
       + ' fov=73.74 cull=0（0=自动） pvs=on fp=' + fp
       + ' lightFloor=0 cubeGain=2.44 bump=0.35/0.6 fogMax=0 fogScale=1 nearScale=1'
-      + ' present=sync/noaa/none/direct'
+      + ' aa=off'
       + ' source=storage dbg=- scope=shared',
   );
   const tweaked = applyPrefPatch(d, {
@@ -4206,6 +4123,36 @@ test('render-panel-spec: 每项 pref 都能在默认档解析且类型与控件�
   assert.equal(panelItemsFor('game').length > 0, true, 'game 也有精简项');
 });
 
+test('render-prefs: 旧档保留画质与视野，移除旧呈递策略并归一光照分量', async (t) => {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+  const legacy = {
+    version: 5, camera: { fov: 91 }, textureQuality: 'mini',
+    present: { desync: true, sync: 'finish', mode: 'rt4', antialias: true },
+    debug: { pacerMode: 'latent', cameraLead: 0.5, overshootAlign: false, transChunking: false, lightmapOnly: true },
+  };
+  let stored = JSON.stringify(legacy);
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    getItem: () => stored, setItem: (_, value) => { stored = value; },
+  } });
+  const mod = await loadTsBundle('src/renderer-shared/config/render-prefs.ts', 'render-prefs-legacy');
+  const prefs = mod.readRenderPrefs();
+  assert.equal(prefs.camera.fov, 91);
+  assert.equal(prefs.textureQuality, 'mini');
+  assert.deepEqual(prefs.present, { antialias: true });
+  assert.deepEqual(prefs.debug, { ...RENDER_DEBUG_DEFAULTS, lightView: 'lightmap' });
+  mod.writeRenderPrefs({ debug: { lightView: 'albedo' } });
+  mod.flushRenderPrefs();
+  assert.deepEqual(JSON.parse(stored).debug, { ...RENDER_DEBUG_DEFAULTS, lightView: 'albedo' });
+  legacy.debug.albedoOnly = true;
+  stored = JSON.stringify(legacy);
+  const conflicted = await loadTsBundle('src/renderer-shared/config/render-prefs.ts', 'render-prefs-conflict');
+  assert.equal(conflicted.readRenderPrefs().debug.lightView, 'normal');
+});
+
 test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
   try {
     const first = writeRenderPrefs({
@@ -4214,7 +4161,7 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
       culling: { distance: Number.NaN, pvs: 'yes' },
       camera: { fov: Number.NaN },
       extras: { lightFloor: Number.NaN, propCubeGain: 3.5, fogScale: 0, nearPlaneScale: -2 },
-      present: { desync: 'no', antialias: true, sync: 'bogus', mode: 'direct' },
+      present: { antialias: true },
       debug: { lightmapStage: 'bogus', outputGamma22: false, texLinear: true, fullbrightNames: 42 },
     });
     assert.equal(first.version, 5);
@@ -4230,10 +4177,7 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
     assert.equal(first.extras.propCubeGain, 3.5);
     assert.equal(first.extras.fogScale, 1, '非正雾倍率回落默认');
     assert.equal(first.extras.nearPlaneScale, 1, '非正近裁面缩放回落默认');
-    assert.equal(first.present.desync, false, '非布尔 desync 回落默认');
     assert.equal(first.present.antialias, true);
-    assert.equal(first.present.sync, 'none', '非法 sync 回落默认');
-    assert.equal(first.present.mode, 'direct');
     assert.equal(first.debug.lightmapStage, 'auto', '非法光照阶段回落 auto');
     assert.equal(first.debug.outputGamma22, false);
     assert.equal(first.debug.texLinear, true);
@@ -5992,42 +5936,22 @@ test('prop: FrameBudgetController 增量计数与低刷/单槽不变量（含 3.
   }
 });
 
-test('prop: FramePacer 高刷旁路、分位数单调与 latent 峰值安全边界', async () => {
+test('prop: FramePacer 高低刷分位数与滚动采样窗口', async () => {
   const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer-prop');
-  const rng = makePrng(0x20261206);
-  const savedMode = globalThis.__vbspLowLatencyMode;
-  try {
-    // 1) 高刷 500 帧：永远 off
-    const hi = new FramePacer({ renderMode: 'worker', supportsLatent: true });
-    let t = 0;
-    for (let i = 0; i < 500; i++) {
-      t += 2.8 + rng() * 0.7;
-      const info = hi.beginRaf(t, t + rng() * 0.5, 1 / 66);
-      assert.equal(info.isLowRefresh, false);
-      assert.equal(info.mode, 'off');
-      let called = 0;
-      hi.dispatch({ canRun: () => true, submitMain: () => { called++; return true; } });
-      assert.equal(called, 1);
+  const rng = makePrng(0x5994);
+  for (const hz of [59.94, 144, 320]) {
+    const pacer = new FramePacer({ renderMode: 'main' });
+    let now = 1;
+    pacer.beginRaf(now, now);
+    for (let i = 0; i < 300; i++) {
+      now += i === 20 ? 166 : 1000 / hz + rng() * 0.2;
+      pacer.beginRaf(now, now + rng(), 1 / 66);
     }
-
-    // 2) 60Hz + latent：延时永远在安全上界内且单调分位数成立
-    globalThis.__vbspLowLatencyMode = 'latent';
-    const lo = new FramePacer({ renderMode: 'worker', supportsLatent: true });
-    let tLo = 0;
-    for (let i = 0; i < 500; i++) {
-      tLo += 15.5 + rng() * 2.5;
-      lo.beginRaf(tLo, tLo, 1 / 66);
-      lo.recordFrameCost(1 + rng() * 11);
-      lo.dispatch({ canRun: () => true, submitMain: () => true });
-      const snap = lo.snapshot();
-      assert.ok(snap.lastLatentDelayMs >= 0 && snap.lastLatentDelayMs <= 10);
-      if (snap.peakFrameMs >= 14.5) assert.equal(snap.lastLatentDelayMs, 0);
-      assert.ok(snap.rafDt.p50 <= snap.rafDt.p95 && snap.rafDt.p95 <= snap.rafDt.p99 && snap.rafDt.p99 <= snap.rafDt.max);
-      lo.cancelPending();
-    }
-  } finally {
-    if (savedMode === undefined) delete globalThis.__vbspLowLatencyMode;
-    else globalThis.__vbspLowLatencyMode = savedMode;
+    const { rafDt, rafCount, lowRefreshDisplay } = pacer.snapshot();
+    assert.equal(lowRefreshDisplay, hz === 59.94);
+    assert.equal(rafCount, 240);
+    assert.ok(rafDt.p50 <= rafDt.p95 && rafDt.p95 <= rafDt.p99 && rafDt.p99 <= rafDt.max);
+    assert.ok(rafDt.max < 1000 / hz + 0.21);
   }
 });
 
@@ -7049,95 +6973,22 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
 
 const { computeCameraPhaseAlpha } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
 
-test('frame-pacer: 晚采样按实际唤醒时刻对齐 rAF，关闭对齐时保留实时相位', async (t) => {
-  const { FramePacer } = await loadTsBundle('src/renderer-shared/render/frame-pacer.ts', 'frame-pacer-pose');
-  const savedMode = globalThis.__vbspLowLatencyMode;
-  const savedAlign = globalThis.__vbspOvershootAlign;
-  t.after(() => {
-    if (savedMode === undefined) delete globalThis.__vbspLowLatencyMode;
-    else globalThis.__vbspLowLatencyMode = savedMode;
-    if (savedAlign === undefined) delete globalThis.__vbspOvershootAlign;
-    else globalThis.__vbspOvershootAlign = savedAlign;
-  });
-  globalThis.__vbspLowLatencyMode = 'latent';
-  t.mock.timers.enable({ apis: ['setTimeout'] });
-  let now = 0;
-  t.mock.method(performance, 'now', () => now);
-  const pacer = new FramePacer({ renderMode: 'main', supportsLatent: true });
-  const period = 1000 / 59.94;
-  for (let i = 1; i <= 12; i++) pacer.beginRaf(i * period, i * period, 1 / 66);
-  const samples = [];
-  const hooks = {
-    canRun: () => true,
-    preparePose: (at, overshootSec) => samples.push(at - overshootSec * 1000),
-    submitMain: () => true,
-  };
-  for (const [i, wake, align] of [[13, 11.25, true], [14, 12, true], [15, 11.5, false]]) {
-    const raf = i * period;
-    globalThis.__vbspOvershootAlign = align;
-    now = raf + 0.75;
-    const frame = pacer.beginRaf(raf, now, 1 / 66);
-    assert.ok(Math.abs(frame.overshootSec * 1000 - (align ? 0.75 : 0)) < 1e-9);
-    pacer.dispatch(hooks);
-    now = raf + wake;
-    t.mock.timers.tick(20);
-    assert.equal(samples.length, i - 12);
-    assert.ok(Math.abs(samples.at(-1) - (align ? raf : now)) < 1e-9);
-  }
-});
-
-test('相机位置前导在回溯跨越物理步边界时保持连续', (t) => {
-  const savedLead = globalThis.__vbspCameraLead;
-  t.after(() => {
-    if (savedLead === undefined) delete globalThis.__vbspCameraLead;
-    else globalThis.__vbspCameraLead = savedLead;
-  });
+test('相机回溯跨物理步时位移连续，唤醒抖动不改变匀速运动', () => {
   const step = 1 / 66;
-  for (const lead of [0, 0.25, 0.5]) {
-    globalThis.__vbspCameraLead = lead;
-    for (const phase of [-0.8, -0.5, -0.01, 0, 0.01, 0.99]) {
-      const alpha = computeCameraPhaseAlpha(phase * step, step, true);
-      assert.ok(Math.abs(alpha - (phase + lead)) < 1e-12, `phase=${phase}, lead=${lead}`);
-    }
-    assert.equal(computeCameraPhaseAlpha(-2 * step, step), -1);
-    assert.equal(computeCameraPhaseAlpha(2 * step, step), 1 + lead);
-  }
-});
-
-test('prop: computeCameraPhaseAlpha 默认纯插值跨物理步边界匀速且静止零过冲', () => {
+  assert.equal(computeCameraPhaseAlpha(-2 * step, step), -1);
+  assert.equal(computeCameraPhaseAlpha(2 * step, step), 1);
   const rng = makePrng(0x5994c1);
-  const stepSec = 1 / 66;
-  const frameDtSec = 1 / 59.94;
-  const samplePos = (tSec, v, lowRefresh) => {
-    const tick = Math.floor(tSec / stepSec);
-    const remSec = tSec - tick * stepSec;
-    const prev = v * tick * stepSec;
-    const cur = v * (tick + 1) * stepSec;
-    const alpha = computeCameraPhaseAlpha(remSec, stepSec, lowRefresh);
-    return prev + (cur - prev) * alpha;
-  };
-
-  // 1) 恒速运动下，59.94Hz 采样跨 66Hz 物理步边界每帧位移严格等于 v * frameDtSec（无跳变）。
-  for (const lowRefresh of [false, true]) {
-    const v = 250 + rng() * 600;
-    let t = 0.05 + rng() * 0.2;
-    let prevPos = samplePos(t, v, lowRefresh);
-    for (let i = 0; i < 200; i++) {
-      t += frameDtSec;
-      const curPos = samplePos(t, v, lowRefresh);
-      assert.ok(Math.abs((curPos - prevPos) - v * frameDtSec) < 1e-9, 'lowRefresh=' + lowRefresh);
-      prevPos = curPos;
+  for (const hz of [59.94, 144, 320]) {
+    const speed = 850;
+    let prev;
+    for (let i = 1; i <= 200; i++) {
+      const raf = i / hz;
+      const wake = raf + rng() * 0.008;
+      const tick = Math.floor(wake / step);
+      const phase = computeCameraPhaseAlpha(wake - tick * step - (wake - raf), step);
+      const pos = (tick - 1 + phase) * step * speed;
+      if (prev !== undefined) assert.ok(Math.abs(pos - prev - speed / hz) < 1e-9);
+      prev = pos;
     }
-  }
-
-  // 2) 高低刷默认均为纯插值，且静止 (prev === cur) 零过冲。
-  for (let i = 0; i < 40; i++) {
-    const remSec = rng() * stepSec * 0.999;
-    const hi = computeCameraPhaseAlpha(remSec, stepSec, false);
-    const lo = computeCameraPhaseAlpha(remSec, stepSec, true);
-    assert.ok(Math.abs(hi - remSec / stepSec) < 1e-12);
-    assert.ok(Math.abs(lo - hi) < 1e-12);
-    const stationary = 123.456;
-    assert.equal(stationary + (stationary - stationary) * lo, stationary);
   }
 });

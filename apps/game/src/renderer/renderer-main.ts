@@ -95,7 +95,6 @@ export class RendererMain extends RendererMainBase {
   /** 上上一步物理的眼位（供 vsync 回溯插值用）。 */
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
-  private workerBusySkipped = 0;
   private readonly pacer: FramePacer;
   /** `cameraCur` 对应的墙钟毫秒（插值分母使用有效物理频率）。 */
 
@@ -139,7 +138,7 @@ export class RendererMain extends RendererMainBase {
   ) {
     super();
     this.renderMode = renderMode;
-    this.pacer = new FramePacer({ renderMode, supportsLatent: true });
+    this.pacer = new FramePacer({ renderMode });
 
     // 主线程物理/呈现同意循环：序列与 debug 共用一份（`src/ts-shared/app/player-presentation.ts`）。
     this.presentation = createPlayerPresentation({
@@ -363,7 +362,7 @@ export class RendererMain extends RendererMainBase {
       this.camera = new THREE.PerspectiveCamera(readRenderPrefs().camera.fov, width / Math.max(height, 1), 7, 100000);
       this.camera.position.set(0, 100, 0);
       (globalThis as { __vbspWorkerStats?: () => Promise<unknown> }).__vbspWorkerStats = () => this.getWorkerStats();
-      installPacingDiag(this.pacer, () => ({ workerBusySkipped: this.workerBusySkipped }));
+      installPacingDiag(this.pacer);
       (globalThis as { __vbspRenderProbe?: { snapshot: () => unknown } }).__vbspRenderProbe = {
         snapshot: () => {
           if (this.renderSabViews) readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
@@ -399,7 +398,7 @@ export class RendererMain extends RendererMainBase {
     this.camera = this.session.camera;
     this.camera.position.set(0, 100, 0); // 初始位姿；之后每帧由 tick 从物理状态覆盖
     this.pacer.setGlAttrs(this.session.getContextAttributes());
-    installPacingDiag(this.pacer, () => ({ workerBusySkipped: this.workerBusySkipped }));
+    installPacingDiag(this.pacer);
   }
 
   /** 装载一张地图到渲染场景：GLB → 场景（摘灯 → lightmap → 分块合并 → 受光材质终扫 → 预编译）→ 相机 near/far → PVS/LOD 注册 → 剔除距离 → `onSceneLoaded` → 画质 manifest 与当前档位。 */
@@ -512,7 +511,6 @@ export class RendererMain extends RendererMainBase {
 
   /** 释放当前地图：摘除并释放 BSP 场景根（`userData.isBspModel` 的子树）、清 PVS/LOD 与主线程物理、丢弃待喂输入、复位注入统计开关与呈现循环时基。 */
   disposeScene(): void {
-    this.pacer.cancelPending();
     // 实体副作用宿主（含实体系统）先释放：持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
@@ -538,12 +536,6 @@ export class RendererMain extends RendererMainBase {
     // 换图：注入生效性统计要对新场景重跑（否则第二张图不再报告注入状态）
     this.pendingInjectReport = false;
     this.injectReported = false;
-  }
-
-  /** 面板实时调整探测距离与收缩系数：转发共享会话的近平面控制器。 */
-  setNearParams(probeDist?: number, ratio?: number): void {
-    this.session?.setNearParams(probeDist, ratio);
-    this.sendRenderPrefsCmd({ kind: 'near-params', probeDist, ratio });
   }
 
   /** 设置视野角 FOV（度）：写相机并立刻更新投影矩阵。 */
@@ -762,7 +754,7 @@ export class RendererMain extends RendererMainBase {
       const clockRemSec = this.simClock.pendingMs / 1000;
       const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
       if (Number.isFinite(rawPhaseSec)) {
-        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
+        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec);
         const from = signed < 0 ? (this.cameraPrev2 ?? prev) : prev;
         const to = signed < 0 ? prev : cur;
         const alpha = signed < 0 ? 1 + signed : signed;
@@ -810,20 +802,13 @@ export class RendererMain extends RendererMainBase {
 
     if (this.renderMode === 'worker') {
       // Worker 独立跑 self.requestAnimationFrame 并从 SAB 无锁读位姿，主线程不再发逐帧 render 消息。
-      if (this.renderSabViews && readRenderTelemetry(this.renderSabViews, this.telemetryScratch)) {
-        this.pacer.recordFrameCost(this.telemetryScratch.lastFrameMs);
-      }
       this.syncPoseToSab();
       return;
     }
 
-    // 2+3. 共享会话：可见性判定 → 近平面贴墙（隔帧）→ 天空/主世界绘制。
-    // 近平面只在物理就绪后探测（物理未就绪时相机停在初始位姿，探测没有意义）。
-    const tRender = performance.now();
     this.session?.frame({ updateNearPlane: this.predReady, lowRefresh: pacing.isLowRefresh });
-    this.pacer.recordFrameCost(performance.now() - tRender);
 
-    // 3b. 首帧之后跑一次注入生效性统计（此刻材质已编译、onBeforeCompile 的回填已到位）
+    // 首帧材质编译完成后统计注入结果。
     if (this.pendingInjectReport && !this.injectReported && this.scene) {
       this.injectReported = true;
       this.pendingInjectReport = false;

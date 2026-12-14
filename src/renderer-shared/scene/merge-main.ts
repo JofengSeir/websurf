@@ -6,8 +6,6 @@ import { smoothVertexLightingBatch } from '../shader/lightmap-shader.js';
 import { collectDynamicEntityGroups, isDynamicEntityNode, markDynamicEntities } from './dynamic-entities.js';
 
 export interface MergeMainOptions {
-  /** 半透明/水面是否单独分块（`RenderSession.translucentSplit`）。 */
-  translucentSplit: boolean;
   /** 运行期可整体变换的动态实体下标；空集/缺省表示开关关闭（整段打标与收组跳过）。 */
   dynamicEntityIndices: ReadonlySet<number> | null;
   /** 端标识，只用于日志（`RenderSession.app`）。 */
@@ -37,7 +35,6 @@ export async function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions):
   // 否则顶点被烘焙到世界空间后找不回模型边界（见 `rot-buttons.ts`）；
   // 动态 brush 实体同理。
   const optRoot = mergeIntoNewRoot(root, {
-    translucentSplit: opts.translucentSplit,
     // 视距 18000 时主遍是「可见块数 × 单 draw 提交」的瓶颈（实测 5µs/draw、GPU 只忙 24%）。
     opaqueTargetCells: 128,
     exclude: dynamicOn

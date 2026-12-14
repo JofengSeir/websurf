@@ -1056,19 +1056,11 @@
               </div>
 
               <div class="ctrl-full acc-divider"></div>
-              <div class="ctrl-full acc-section-title">视距与近平面</div>
+              <div class="ctrl-full acc-section-title">视距</div>
 
-              <label title="视距剔除距离（HU）：超出此距离的几何体不渲染">视距上限</label>
-              <input type="range" id="cullDistance" min="1000" max="200000" step="1" value="12800" />
-              <div class="val"><input type="number" id="cullDistanceNum" class="param-num" min="1000" max="200000" step="any" value="12800" /></div>
-
-              <label title="近平面贴墙自适应探测距离：越大越斜的贴墙角度也能探测到（防透视）">贴墙探测距离</label>
-              <input type="range" id="nearProbeDist" min="100" max="300" step="1" value="200" />
-              <div class="val"><input type="number" id="nearProbeDistNum" class="param-num" min="100" max="300" step="any" value="200" /></div>
-
-              <label title="0 = 自动视锥防穿墙（最高深度精度）；> 0 时按 最近几何距离 × 此系数 额外收缩">近平面收缩</label>
-              <input type="range" id="nearRatio" min="0" max="1" step="0.01" value="0" />
-              <div class="val"><input type="number" id="nearRatioNum" class="param-num" min="0" max="1" step="any" value="0" /></div>
+              <label title="视距上限（HU），0 表示自动">视距上限</label>
+              <input type="range" id="cullDistance" min="0" max="200000" step="1" value="0" />
+              <div class="val"><input type="number" id="cullDistanceNum" class="param-num" min="0" max="200000" step="any" value="0" /></div>
             </div>
 
             <div class="ctrl-grid rp-host acc-divider" id="renderPanel"></div>
@@ -1109,13 +1101,6 @@
               <div class="ctrl-checkbox-row ctrl-full">
                 <input type="checkbox" id="optSkipDecorEffects" />
                 <label for="optSkipDecorEffects" title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束</label>
-              </div>
-
-              <div class="ctrl-full acc-section-title" style="margin-top:6px;">帧预算兜底（掉槽时被动触发）</div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optBloomDirect" />
-                <label for="optBloomDirect" title="掉槽时跳过光晕全屏 pass，主画面直出（高光减弱）">掉槽跳过光晕</label>
               </div>
             </div>
           </div>

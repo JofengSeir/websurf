@@ -1264,8 +1264,6 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
   color: var(--strip-dark); background: var(--strip-light);
   border-color: var(--strip-light); box-shadow: none; font-weight: 600;
 }
-.vw-opt-fold { margin: 4px 0 0; }
-.vw-opt-fold .fold-body { display: flex; flex-direction: column; gap: 6px; padding-top: 4px; }
 body.cinema-mode #hud,
 body.cinema-mode #telemetry,
 body.cinema-mode #chatOverlay { display: none !important; }

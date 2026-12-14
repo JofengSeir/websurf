@@ -1,6 +1,5 @@
 /** 平面反射：镜像相机 + 斜裁剪/纹理矩阵 + 每层水面一张 RT。 */
 import * as THREE from 'three';
-import { optimizeFlag } from '../../config/optimize-flags.js';
 
 const g = globalThis as {
   __vbspWaterMeshes?: () => unknown;
@@ -13,8 +12,6 @@ export const MIRROR_SIZE = 512;
 export interface MirrorPlane {
   height: number;
   rt: THREE.WebGLRenderTarget | null;
-  /** 当前 RT 的边长（像素）。`mirrorLowRes` 开关切换时据此重建。 */
-  rtSize: number;
   texture: THREE.Texture | null;
   matrix: THREE.Matrix4;
   camera: THREE.PerspectiveCamera;
@@ -50,7 +47,6 @@ export function mirrorPlaneOf(height: number): MirrorPlane {
     p = {
       height: key,
       rt: null,
-      rtSize: 0,
       texture: null,
       matrix: new THREE.Matrix4(),
       camera: new THREE.PerspectiveCamera(),
@@ -74,11 +70,6 @@ export function resetMirrorState(): void {
   mirrorUniform.value = null;
   textureMatrix.identity();
   mirrorRendering = false;
-}
-
-/** 镜面 RT 的边长：默认 `MIRROR_SIZE`（1024）。面板「优化处理」里的 `mirrorLowRes` 打开时减半（512²，GPU 填充与带宽约 1/4，倒影会明显变糊——这是有画面代价的开关，默认关）。 */
-export function mirrorSizeNow(): number {
-  return optimizeFlag('mirrorLowRes') ? Math.max(256, Math.round(MIRROR_SIZE / 2)) : MIRROR_SIZE;
 }
 
 /** 水平镜面斜近裁剪平面（Lengyel Oblique Frustum Clipping）：把镜像相机 `vcam` 的近裁剪面直接对齐到水面高度 `planeHeight`（在 `camera` 所在一侧），让硬件光栅化阶段直接剔除水面以下的全部几何——既省一半无效片元填充，又消除水下实体穿透倒影。 */
@@ -120,12 +111,8 @@ export function renderMirrorPlane(
   plane: MirrorPlane,
   waterMaterials: ReadonlySet<THREE.MeshBasicMaterial>,
 ): void {
-  const size = mirrorSizeNow();
-  if (!plane.rt || plane.rtSize !== size) {
-    // 开关切换时重建；旧 RT 显式释放，避免 GPU 内存堆积。
-    plane.rt?.dispose();
-    plane.rt = new THREE.WebGLRenderTarget(size, size);
-    plane.rtSize = size;
+  if (!plane.rt) {
+    plane.rt = new THREE.WebGLRenderTarget(MIRROR_SIZE, MIRROR_SIZE);
     plane.texture = plane.rt.texture;
   }
   const height = plane.height;

@@ -313,7 +313,7 @@
             <input type="checkbox" id="chDot" /></div>
 
           <details class="adv-fold" id="displayAdvFold">
-            <summary>高级光照、雾效与近平面</summary>
+            <summary>高级画面设置</summary>
             <div class="adv-fold-body">
               <div class="row"><label>暗部提升（γ）</label>
                 <input type="range" id="lightGamma" min="0.10" max="8.00" step="0.01" value="1" />
@@ -321,22 +321,16 @@
               <div class="row"><label>模型光照</label>
                 <input type="range" id="ambientScale" min="0" max="10" step="0.01" value="1" />
                 <div class="val"><input id="ambientScaleNum" type="number" min="0" max="10" step="0.01" value="1" /></div></div>
-              <div class="row"><label title="近平面贴墙自适应探测距离：越大越斜的贴墙角度也能探测到，性能开销略增">近平面探测距离</label>
-                <input type="range" id="nearProbeDist" min="100" max="300" step="1" value="200" />
-                <div class="val"><input id="nearProbeDistNum" type="number" min="100" max="300" step="any" value="200" /></div></div>
-              <div class="row"><label title="0 = 自动视锥防穿墙（最高深度精度）；> 0 时按 最近几何距离 × 此系数 额外收缩">近平面收缩系数</label>
-                <input type="range" id="nearRatio" min="0" max="1" step="0.01" value="0" />
-                <div class="val"><input id="nearRatioNum" type="number" min="0" max="1" step="any" value="0" /></div></div>
               <!-- 更多画面项（T-688）：控件由共享规格表 src/renderer-shared/config/render-panel-spec.ts 生成 -->
               <div id="renderPanel"></div>
             </div>
           </details>
         </div>
 
-        <!-- 性能优化：一键预设 + 8 项开关。键名与共享层 optimize-flags.ts 一致 -->
+        <!-- 性能优化：一键预设 + 5 项开关。键名与共享层 optimize-flags.ts 一致 -->
         <div class="mod-pane" data-pane="optimize">
           <div class="pane-head">
-            <div class="pane-head-main"><div class="pane-title">性能优化</div><div class="pane-desc">一键切换性能预设，或按需微调性能与低延迟呈递项</div></div>
+            <div class="pane-head-main"><div class="pane-title">性能优化</div><div class="pane-desc">一键切换性能预设，或单独调整画面效果</div></div>
             <div class="pane-acts"></div>
           </div>
           <div class="opt-presets" id="optimizePresets">
@@ -365,10 +359,6 @@
             <input type="checkbox" id="skip3dSkybox" /></div>
           <div class="row row-wide"><label title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束<small>隐藏粒子/激光/聚光束/标牌，不涉玩法实体</small></label>
             <input type="checkbox" id="skipDecorEffects" /></div>
-          <h4>帧预算兜底（掉槽时被动触发）</h4>
-          <div class="row row-wide"><label title="帧预算不足时跳过光晕层，直接输出画面（光效减弱，省掉后处理开销）">掉槽时跳过光晕直出<small>光效减弱</small></label>
-            <input type="checkbox" id="bloomDirect" /></div>
-          <div id="presentPanel"></div>
         </div>
 
         <!-- 视角 -->

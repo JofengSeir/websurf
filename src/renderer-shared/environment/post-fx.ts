@@ -1,6 +1,5 @@
 /** 屏幕后处理：泛光（bloom）——起源式「光效会晕开」的那一层。 */
 import * as THREE from 'three';
-import { optimizeFlag } from '../config/optimize-flags.js';
 import {
   clampBudgetLevel,
   clampLastFrameDt,
@@ -55,62 +54,6 @@ function budgetLevel(frame?: RenderFrameContext | null): number {
 function lastFrameDt(frame?: RenderFrameContext | null): number {
   return frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
 }
-
-/** 漏槽判据：单槽 rAF 间隔 3.125ms（320Hz），>4.8ms 说明上一帧至少丢了一个槽。与 `render-session.ts` 的帧预算控制器、`water.ts` 的预算兜底同一口径。 */
-export const BLOOM_DIRECT_MISSED_SLOT_MS = 4.8;
-
-/** 「优化处理」Tier2 捷径的判定输入（纯数据：不读全局、不碰渲染器，便于 node 侧单测）。 */
-export interface BloomDirectInputs {
-  /** 开关 `optimize-flags.ts` 的 `bloomDirect`（默认 false）。 */
-  flagOn: boolean;
-  /** 上一帧到本帧的 rAF 间隔（ms）；缺失/非法按 0。 */
-  lastFrameDtMs?: number;
-  /** 帧预算等级 0/1/2（`render-session.ts` 维护）；缺失/非法按 0。 */
-  budgetLevel?: number;
-  /** A/B 覆盖 `__vbspBloomDirectForce`：false 强制关（逃生舱）、true 强制开（仅验证/测量）。 */
-  force?: boolean;
-}
-
-/** 本帧是否跳过整条光晕链（Tier2，，owner：「部分舍弃计算，用画面差错换准时提交」）。 */
-export function bloomDirectSkip(inputs: BloomDirectInputs): boolean {
-  if (inputs.force === false) return false;
-  if (inputs.force === true) return true;
-  if (!inputs.flagOn) return false;
-  const level = typeof inputs.budgetLevel === 'number' && Number.isFinite(inputs.budgetLevel)
-    ? Math.max(0, Math.min(2, Math.floor(inputs.budgetLevel)))
-    : 0;
-  if (level >= 1) return true;
-  const dt = typeof inputs.lastFrameDtMs === 'number' && Number.isFinite(inputs.lastFrameDtMs)
-    ? inputs.lastFrameDtMs
-    : 0;
-  return dt > BLOOM_DIRECT_MISSED_SLOT_MS;
-}
-
-/** A/B 覆盖：`__vbspBloomDirectForce` 为布尔时优先于开关与信号（逃生舱/验证用）。 */
-function bloomDirectForce(): boolean | undefined {
-  const value = globalScope['__vbspBloomDirectForce'];
-  return typeof value === 'boolean' ? value : undefined;
-}
-
-/** `__vbspBloomDirect` 诊断计数（只读；`__vbspBloomDirectReset` 清零）。 */
-export interface BloomDirectStats {
-  /** 走捷径（跳过深度预渲/光效层/bright/blur/overlay 整条链）的帧数。 */
-  skipped: number;
-  /** 照常走光晕链的帧数（含 cadence 复用旧缓冲的帧）。 */
-  passes: number;
-  /** 当前连续走捷径的帧数（恢复帧据此强制重画光晕，避免叠加陈旧缓冲）。 */
-  streak: number;
-  /** 本帧判定时读到的预算等级与 rAF 间隔（排查「为什么触发/为什么不触发」）。 */
-  level: number;
-  dtMs: number;
-}
-
-const bloomDirectStats: BloomDirectStats = { skipped: 0, passes: 0, streak: 0, level: 0, dtMs: 0 };
-(globalScope as { __vbspBloomDirect?: BloomDirectStats }).__vbspBloomDirect = bloomDirectStats;
-(globalScope as { __vbspBloomDirectReset?: () => void }).__vbspBloomDirectReset = () => {
-  bloomDirectStats.skipped = 0;
-  bloomDirectStats.passes = 0;
-};
 
 const VERTEX_SHADER = /* glsl */ `
 varying vec2 vUv;
@@ -212,12 +155,9 @@ export class BloomPostFx {
   private readonly _glowFrustum = new THREE.Frustum();
   private readonly _glowProjScreen = new THREE.Matrix4();
   private readonly _glowSphere = new THREE.Sphere();
-  private emptyGlowStreak = 0;
 
-  /** 本帧是否跳过整条光晕链（Tier2 `bloomDirect`）：`renderGlow` 开头判定，`overlay` 同帧共享。必须同帧共享这两次调用——只跳提取不跳叠加会残留上一帧光晕，只跳叠加又白做一趟提取。 */
+  /** 跳过提取时也跳过叠加，恢复时重画，避免显示陈旧光晕。 */
   private skipBloomThisFrame = false;
-  /** 连续走捷径的帧数；恢复帧据此清零 `glowTick` 强制重画，避免叠加陈旧光晕。 */
-  private bloomDirectStreak = 0;
   /** 帧运行期上下文。`RenderSession` 在构造后调 `setFrameContext` 注入； null = 还没接上，读预算/dt 时回落 `globalThis.__vbsp*` 逃生舱。 */
   private frameCtx: RenderFrameContext | null = null;
 
@@ -379,20 +319,8 @@ export class BloomPostFx {
   ): void {
     if (this.frameCtx) this.frameCtx.lastBloomPassMs = 0;
     if (!this.enabled) return;
-    if (optimizeFlag('skipBloom')) {
-      this.skipBloomThisFrame = true;
-      this.bloomDirectStreak += 1;
-      bloomDirectStats.skipped += 1;
-      bloomDirectStats.streak = this.bloomDirectStreak;
-      return;
-    }
-    // 预测预算（PB-3）：本帧预计超槽 / 高速弯中让路 ⇒ 整条光晕链直出。与 bloomDirect 同一恢复
-    // 口径（连续计数 + 恢复帧清 glowTick 强制重画），避免叠加跳过期间的旧光晕。
     if (this.frameCtx?.predictiveActive && this.frameCtx.predSkipBloom) {
       this.skipBloomThisFrame = true;
-      this.bloomDirectStreak += 1;
-      bloomDirectStats.skipped += 1;
-      bloomDirectStats.streak = this.bloomDirectStreak;
       return;
     }
     const maxGlowDist = glowMeshes !== undefined
@@ -400,45 +328,19 @@ export class BloomPostFx {
       : Number.POSITIVE_INFINITY;
     if (maxGlowDist < 0) {
       this.skipBloomThisFrame = true;
-      this.emptyGlowStreak += 1;
       const statsHost = globalThis as { __vbspBloomBlurStats?: { blurRuns: number; overlayRuns: number; emptySkips: number } };
       const stats = statsHost.__vbspBloomBlurStats ?? (statsHost.__vbspBloomBlurStats = { blurRuns: 0, overlayRuns: 0, emptySkips: 0 });
       stats.emptySkips += 1;
       return;
     }
-    if (this.emptyGlowStreak > 0) {
-      this.emptyGlowStreak = 0;
+    if (this.skipBloomThisFrame) {
+      this.skipBloomThisFrame = false;
       this.glowTick = 0;
       this.blurDirty = true;
       this.hasRenderedGlow = false;
       this.deferStreak = 0;
     }
-    // Tier2「优化处理」：帧预算紧张时整条光晕链让路。
-    const level = budgetLevel(this.frameCtx);
     const dt = lastFrameDt(this.frameCtx);
-    bloomDirectStats.level = level;
-    bloomDirectStats.dtMs = +dt.toFixed(3);
-    this.skipBloomThisFrame = bloomDirectSkip({
-      flagOn: optimizeFlag('bloomDirect'),
-      lastFrameDtMs: dt,
-      budgetLevel: level,
-      force: bloomDirectForce(),
-    });
-    if (this.skipBloomThisFrame) {
-      this.bloomDirectStreak += 1;
-      bloomDirectStats.skipped += 1;
-      bloomDirectStats.streak = this.bloomDirectStreak;
-      // 不推进 `glowTick`：恢复帧要按「刚重画」处理（见下面的恢复分支）。
-      return;
-    }
-    bloomDirectStats.passes += 1;
-    if (this.bloomDirectStreak > 0) {
-      // 从捷径恢复的第一帧：清 cadence 计数、强制重画光效缓冲再叠加。否则 cadence 可能
-      // 让 `overlay` 叠上「跳过期间」的旧光晕（快速移动时是可见错位/拖影）。
-      this.bloomDirectStreak = 0;
-      this.glowTick = 0;
-    }
-    bloomDirectStats.streak = 0;
     // 隔帧：奇数帧直接复用上一帧画好的光效缓冲（见 glowTick 注释）。
     const lvl = budgetLevel(this.frameCtx);
     // P3 低刷满帧：60Hz 屏 + 预算 L0（没有降级理由）且预测没要求让路时，光效层不再隔帧
@@ -559,7 +461,7 @@ export class BloomPostFx {
   }
 
   /** 亮部提取 + 两级模糊，最后加法叠加到画布。仅在 `glowTarget` 有更新时重跑前 6 趟模糊。 */
-  overlay(destTarget: THREE.WebGLRenderTarget | null = null): void {
+  overlay(): void {
     if (!this.enabled) return;
     // 本帧判定在 `renderGlow` 开头算好（同帧两趟共享）：捷径帧连 bright/blur/overlay 三趟都不做。
     // 主画面已是本帧新画的（`renderSkyPass` 每帧 clear + 重画）⇒ 不黑屏；本帧未叠加 ⇒ 无残留。
@@ -587,8 +489,7 @@ export class BloomPostFx {
       stats.blurRuns += 1;
     }
     stats.overlayRuns += 1;
-    // 叠加到画布或指定离屏呈现缓冲（加法混合；不清理已画好的画面）
-    this.renderer.setRenderTarget(destTarget);
+    this.renderer.setRenderTarget(null);
     this.renderer.render(this.blurScene, this.quadCamera);
     if (tOverlay > 0 && this.frameCtx) {
       this.frameCtx.lastBloomPassMs += performance.now() - tOverlay;

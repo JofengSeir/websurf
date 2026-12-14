@@ -25,7 +25,7 @@ export interface ViewerMapSky {
 export class ViewerScene {
   /** 三端唯一的渲染会话：renderer/scene/camera/装配/可见性/天空/画质都在里面。 */
   private readonly session: RenderSession;
-  private readonly pacer = new FramePacer({ renderMode: 'main', supportsLatent: false });
+  private readonly pacer = new FramePacer({ renderMode: 'main' });
 
   constructor(canvas: HTMLCanvasElement) {
     this.session = new RenderSession({
@@ -109,9 +109,7 @@ export class ViewerScene {
   render(rafNowMs?: number): void {
     const frameNow = performance.now();
     const pacing = this.pacer.beginRaf(rafNowMs ?? frameNow, frameNow);
-    const tRender = performance.now();
     this.session.frame({ lowRefresh: pacing.isLowRefresh });
-    this.pacer.recordFrameCost(performance.now() - tRender);
   }
 
   add(obj: THREE.Object3D): void {

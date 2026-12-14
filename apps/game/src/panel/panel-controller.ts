@@ -3,7 +3,7 @@
 import type { OptimizeConfig, RuntimeConfig } from '../config.js';
 import { buildPhysicsParams, DEFAULT_CONFIG, LOCKED_TICK_RATE } from '../config.js';
 import { readRenderPrefs, writeRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
-import { OPTIMIZE_PRESETS, matchOptimizePreset } from '../../../../src/renderer-shared/config/optimize-flags.js';
+import { OPTIMIZE_KEYS, OPTIMIZE_PRESETS, matchOptimizePreset, mergeOptimizeFlags } from '../../../../src/renderer-shared/config/optimize-flags.js';
 import {
   COMPUTE_CAP_DEFAULT,
   COMPUTE_CAP_MAX,
@@ -72,7 +72,7 @@ export class PanelController {
     private readonly onSyncComputeRateCap?: (hz: number) => void,
     /** task-95：主线程模拟时钟统计 `renderer.simClockStats` → HUD「计算 xxxHz」；未接线时显示 `—`。 */
     private readonly getSimClockStats?: () => SimClockStatsLike | null,
-    /** 「优化处理」三开关（`config.optimize`）→ 共享渲染层 `setOptimizeFlags` （`src/renderer-shared/config/optimize-flags.ts`）：启动按偏好恢复一次，之后每次勾选再应用一次；默认全关。 */
+    /** 启动、修改和恢复默认时同步性能设置。 */
     private readonly onSyncOptimize?: (flags: OptimizeConfig) => void,
     /** 横向限速（`physics.maxHorizontalSpeed`，0=关闭）→ 共享宿主 `EntityGameplay.setUserSpeedCap`（生效值 = min(地图 sv_maxvelocity, 用户值)）。 */
     private readonly onSyncHorizontalSpeedCap?: (cap: number) => void,
@@ -519,8 +519,6 @@ export class PanelController {
       this.savePanelPrefs();
     });
 
-    // 优化处理（「优化处理」分栏）：水体已改为零延后/零丢弃直出，移除旧版 waterRtReuse / mirrorLowRes。
-    this.bindCheckbox('bloomDirect', (v) => this.setOptimizeFlag('bloomDirect', v));
     this.bindCheckbox('skipWaterRt', (v) => this.setOptimizeFlag('skipWaterRt', v));
     this.bindCheckbox('skipBloom', (v) => this.setOptimizeFlag('skipBloom', v));
     this.bindCheckbox('skip3dSkybox', (v) => this.setOptimizeFlag('skip3dSkybox', v));
@@ -702,7 +700,6 @@ export class PanelController {
         // 光照模式也是持久化项：重开页面时由 loadPanelPrefs 合并回 config.lighting.mode
         mode: p.lighting.mode,
       },
-      // 优化处理三开关（默认全关；旧版本档没有该段时 loadPanelPrefs 跳过，保持默认）
       optimize: { ...p.optimize },
     };
   }
@@ -741,9 +738,7 @@ export class PanelController {
       merge(this.config.hud, prefs.hud);
       merge(this.config.texture, prefs.texture);
       merge(this.config.lighting, prefs.lighting);
-      // 旧版本档没有 optimize 段时 merge 直接返回 ⇒ 三个兜底开关保持默认全关（无需升 PREFS_VERSION）；
-      // 新档恢复用户上次勾选的开关。
-      merge(this.config.optimize, prefs.optimize);
+      this.config.optimize = mergeOptimizeFlags(this.config.optimize, prefs.optimize);
       consumeRenderPrefs(this.config);
       if (prefs.optimizeDefaultMig !== PanelController.OPTIMIZE_DEFAULT_MIG) {
         this.config.optimize.predictiveBudget = true;
@@ -819,8 +814,6 @@ export class PanelController {
     // 视野（config.hud.fov / renderDistance）
     setVal('fov', String(p.hud.fov));
     setVal('renderDistance', String(p.hud.renderDistance));
-    // 优化处理（config.optimize：帧预算兜底 + 竞速精简开关，默认全关）
-    setChecked('bloomDirect', p.optimize.bloomDirect);
     setChecked('skipWaterRt', p.optimize.skipWaterRt);
     setChecked('skipBloom', p.optimize.skipBloom);
     setChecked('skip3dSkybox', p.optimize.skip3dSkybox);
@@ -846,7 +839,7 @@ export class PanelController {
       yawBindSpeed: p.input.yawBindSpeed,
       noclipSpeed: p.input.noclipSpeed,
     });
-    // 「优化处理」段（默认全关）：启动按偏好恢复一次 —— Worker 副本 + 共享层运行时开关；
+    // 「优化处理」段：启动按偏好恢复一次 —— Worker 副本 + 共享层运行时开关；
     // 面板勾选后的增量更新走 setOptimizeFlag。
     this.bridge.sendConfig('optimize', { ...p.optimize });
     this.onSyncOptimize?.({ ...p.optimize });
@@ -988,8 +981,7 @@ export class PanelController {
       { section: 'lighting', keys: ['exposure', 'lightGamma', 'ambientScale', 'mode'] },
     ],
     view: [{ section: 'physics', keys: ['mode'] }, { section: 'input', keys: ['noclipSpeed'] }],
-    // 「优化处理」的所有开关（默认全关）：恢复默认 = 全部取消勾选
-    optimize: [{ section: 'optimize', keys: ['waterRtReuse', 'bloomDirect', 'mirrorLowRes', 'skipWaterRt', 'skipBloom', 'skip3dSkybox', 'skipDecorEffects', 'predictiveBudget'] }],
+    optimize: [{ section: 'optimize', keys: OPTIMIZE_KEYS }],
   };
 
   /** 给每个有可调项的面板注入一个「恢复默认」按钮（已有 `[data-reset-pane]` 的不重复注入）。 */
@@ -1043,17 +1035,7 @@ export class PanelController {
       this.onNoclipChange?.(false);
     }
     if (pane === 'display') {
-      for (const id of ['nearProbeDist', 'nearRatio']) {
-        const el = document.getElementById(id) as HTMLInputElement | null;
-        if (el) {
-          el.value = el.defaultValue;
-          el.dispatchEvent(new Event('input'));
-        }
-      }
       this.root.querySelector<HTMLButtonElement>('#renderPanel .rp-reset-all')?.click();
-    }
-    if (pane === 'optimize') {
-      this.root.querySelector<HTMLButtonElement>('#presentPanel .rp-reset-all')?.click();
     }
   }
 }

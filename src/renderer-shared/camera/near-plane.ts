@@ -5,10 +5,6 @@ import * as THREE from 'three';
 const CAMERA_NEAR_MIN = 0.5;
 /** 场景默认 near 上限（对齐起源 `DEFAULT_NEARZ = 7` HU，防大图 defaultNear 过大导致穿墙）。 */
 const CAMERA_DEFAULT_NEAR_MAX = 7;
-/** 探测距离默认值（HU）：`update` 探测半径上限与包围球粗筛半径都由它推出。 */
-const NEAR_PROBE_DIST_DEFAULT = 200;
-/** near 收缩系数默认值：0 = 按视锥角安全公式自适应收缩（防穿墙且保留最高深度精度）。 */
-const NEAR_RATIO_DEFAULT = 0;
 /** 滞回：相机移动小于该距离（HU）且朝向变化小于阈值时复用上一次探测结果。 */
 const NEAR_STICKY_DIST = 2;
 /** 滞回：朝向点积阈值（≈0.26°）。 */
@@ -106,10 +102,6 @@ interface TriGrid {
 }
 
 export class NearPlaneController {
-  /** 探测距离（HU，`setParams` 可改；面板「近平面探测距离」量程 16..128）。 */
-  private nearProbeDist = NEAR_PROBE_DIST_DEFAULT;
-  /** near 收缩系数（`setParams` 可改，只接受 (0, 1]；面板量程 0.1..1）。 */
-  private nearRatio = NEAR_RATIO_DEFAULT;
   /** 场景默认 near（`setDefaultNear` 由 loadScene 按 maxDim/1000 落账）；探测无命中时恢复它。 */
   private defaultNear = 0.1;
   /** 复用的探测对象（避免每帧分配）：射线起点、相机前/右方向、raycaster。 */
@@ -505,30 +497,12 @@ export class NearPlaneController {
     return built;
   }
 
-  /** 面板实时调整探测距离与收缩系数：probeDist 夹到 [100, 300]，ratio 接受 [0, 1]；任一变更会清掉滞回缓存使滑块拖动立即生效。 */
-  setParams(probeDist?: number, ratio?: number): void {
-    let changed = false;
-    if (probeDist !== undefined && Number.isFinite(probeDist) && probeDist > 0) {
-      this.nearProbeDist = Math.min(300, Math.max(100, probeDist));
-      changed = true;
-    }
-    if (ratio !== undefined && Number.isFinite(ratio) && ratio >= 0 && ratio <= 1) {
-      this.nearRatio = ratio;
-      changed = true;
-    }
-    if (changed) {
-      this._nearHaveLast = false;
-    }
-  }
-
   /** 近平面自适应：在有效探测球内求最近 BSP/实体表面距离 `minD`，按视锥四角安全倍率 `k = ||corner|| / near` 收缩 `camera.near`，既防贴墙/斜角穿面，又保留尽可能大的 `near` 以维持 24-bit 深度缓冲精度（避免远距 Z-Fighting）。 */
   update(camera: THREE.PerspectiveCamera | null, scene: THREE.Object3D | null, px: number, py: number, pz: number, opts?: NearPlaneOptions): void {
     if (!camera || !scene) return;
     const k = frustumCornerFactor(camera);
     // 数学上只有距离 <= needRadius 的面才可能使 target < defaultNear，收窄搜索半径可省大量三角测试
-    const safeNeed = this.defaultNear * k + NEAR_STICKY_DIST + 1;
-    const needRadius = this.nearRatio > 0 ? Math.max(safeNeed, this.defaultNear / this.nearRatio) : safeNeed;
-    const probe = Math.min(this.nearProbeDist, needRadius);
+    const probe = this.defaultNear * k + NEAR_STICKY_DIST + 1;
     this._nearOrigin.set(px, py, pz);
 
     // 0. 滞回：位置/FOV/探测半径几乎没变就复用上一次的 near。
@@ -595,8 +569,7 @@ export class NearPlaneController {
     if (isFinite(minD)) {
       const margin = Math.min(NEAR_STICKY_DIST, minD * 0.25);
       const geoSafe = (minD - margin) / k;
-      const rawTarget = this.nearRatio === 0 ? geoSafe : Math.min(minD * this.nearRatio, geoSafe);
-      target = Math.min(Math.max(rawTarget, CAMERA_NEAR_MIN), this.defaultNear);
+      target = Math.min(Math.max(geoSafe, CAMERA_NEAR_MIN), this.defaultNear);
       this._nearLastStickyDist = Math.max(0.25, Math.min(NEAR_STICKY_DIST, margin));
     } else {
       target = this.defaultNear;

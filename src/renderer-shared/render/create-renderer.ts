@@ -34,38 +34,22 @@ export interface CreateRendererOptions {
 /** 三端唯一的 `WebGLRenderer` 构造点：上下文参数与输出链参数一起定死。 */
 export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer {
   const canvasEl = opts.canvas as unknown as HTMLCanvasElement;
-  const presentPrefs = readRenderPrefs().present;
-  let wantDesync = presentPrefs.desync;
-  let wantAA = presentPrefs.antialias;
-  const g = globalThis as { __vbspDesync?: unknown; __vbspAA?: unknown };
-  if (typeof g.__vbspDesync === 'boolean') wantDesync = g.__vbspDesync;
-  if (typeof g.__vbspAA === 'boolean') wantAA = g.__vbspAA;
+  const { antialias } = readRenderPrefs().present;
   const baseAttrs: WebGLContextAttributes = {
     alpha: false,
     depth: true,
     stencil: false,
-    antialias: wantAA,
+    antialias,
     premultipliedAlpha: true,
     preserveDrawingBuffer: false,
     powerPreference: 'high-performance',
   };
-  let gl: WebGL2RenderingContext | null = null;
-  if (typeof canvasEl.getContext === 'function') {
-    if (wantDesync) {
-      gl = canvasEl.getContext('webgl2', {
-        ...baseAttrs,
-        desynchronized: true,
-      } as WebGLContextAttributes) as WebGL2RenderingContext | null;
-    }
-    if (!gl) {
-      gl = canvasEl.getContext('webgl2', baseAttrs) as WebGL2RenderingContext | null;
-    }
-  }
+  const gl = canvasEl.getContext('webgl2', baseAttrs);
   const renderer = new THREE.WebGLRenderer({
     canvas: canvasEl,
     ...(gl ? { context: gl } : {}),
     alpha: false,
-    antialias: wantAA,
+    antialias,
     powerPreference: 'high-performance',
   });
   const raw = opts.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);

@@ -1,6 +1,5 @@
 /** WebSurf debug 工程的主线程渲染器 `RendererMain`：一帧内做的事固定为「推进本地物理 → 相机同步 → LOD/可见性剔除 → 雾与可视化（碰撞箱、触发器、准星射线）→ draw call」。 */
 
-import { writeRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { installPoseEntry, cameraPoseOf, yawPitchRadOf } from '../../../../src/renderer-shared/camera/pose-entry.js';
 import { installGameFrameProbe } from '../../../../src/renderer-shared/render/frame-probe.js';
 import * as THREE from 'three';
@@ -187,7 +186,7 @@ export class RendererMain extends RendererMainBase {
   private noclipActive = false;
   // 视觉线（计算步频率）与物理线（physics.tickRate）分离
   /** 上一步物理的眼位（视觉线在上一份与当前份之间插值；传送/重生时置空强制贴齐）。 */
-  private readonly pacer = new FramePacer({ renderMode: 'main', supportsLatent: true });
+  private readonly pacer = new FramePacer({ renderMode: 'main' });
   /** 最新一步物理的眼位（`applyCamera` 每个物理步写入）。 */
   /** `currPhysState` 对应的墙钟毫秒（插值分母/停摆判断使用）。 */
   /** 上一份物理状态是否处于 poseHold（释放后需强制重建相机样本）。 */
@@ -519,7 +518,7 @@ export class RendererMain extends RendererMainBase {
       const clockRemSec = this.simClock.pendingMs / 1000;
       const rawPhaseSec = this.physicsAccumulator + clockRemSec - overshootSec;
       if (Number.isFinite(rawPhaseSec)) {
-        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec, this.pacer.isLowRefresh);
+        const signed = computeCameraPhaseAlpha(rawPhaseSec, stepSec);
         const from = signed < 0 ? (this.cameraPrev2 ?? prev) : prev;
         const to = signed < 0 ? prev : cur;
         const alpha = signed < 0 ? 1 + signed : signed;
@@ -696,7 +695,6 @@ export class RendererMain extends RendererMainBase {
 
   /** 卸载当前地图的渲染资源与本地状态（`loadScene` 开头、app.ts 的换图入口都会调用）。 */
   disposeScene(): void {
-    this.pacer.cancelPending();
     // 实体副作用宿主（含实体系统）先释放：它持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
@@ -774,8 +772,6 @@ export class RendererMain extends RendererMainBase {
         ? (JSON.parse(data.mosaicManifest) as Record<string, string>)
         : null,
       quality: this.config.texture.quality,
-      // debug 的 A/B 开关：半透明单独分块（默认开）
-      translucentSplit: (globalThis as { __vbspTransChunking?: unknown }).__vbspTransChunking !== false,
       merge: OPTIMIZE_SCENE_ENABLED,
       // 实体 lump 原文：共享会话在载图期装配 PCF 粒子（`info_particle_system`）与
       // `env_laser` 光束并预编译它们，三端同一份实现（过去只在 debug 侧手写，game/viewer 没有）。
@@ -987,27 +983,10 @@ export class RendererMain extends RendererMainBase {
     const shouldRender = this.predReady || this.needsRender;
     if (shouldRender) {
       this.needsRender = false;
-      this.pacer.dispatch({
-        canRun: () =>
-          this.running &&
-          this.predReady &&
-          !this.replayMode &&
-          !this.stepGated &&
-          (typeof document === 'undefined' || !document.hidden),
-        preparePose: (fNow, overshootSec) => {
-          if (this.simClock?.running) this.simClock.pump(fNow);
-          this.stepVisual(fNow, overshootSec);
-        },
-        submitMain: () => {
-          const tRender = performance.now();
-          this.session?.frame({
-            updateVisibility: false,
-            updateNearPlane: !this.noclipActive && !!this.bspModelScene,
-            lowRefresh: pacing.isLowRefresh,
-          });
-          this.pacer.recordFrameCost(performance.now() - tRender);
-          return !this.session?.lastFrameSkipped;
-        },
+      this.session?.frame({
+        updateVisibility: false,
+        updateNearPlane: !this.noclipActive && !!this.bspModelScene,
+        lowRefresh: pacing.isLowRefresh,
       });
     }
 
@@ -1105,12 +1084,6 @@ export class RendererMain extends RendererMainBase {
     });
   }
 
-  /** 面板实时调整近平面参数：转发共享控制器（判据见 `src/renderer-shared/camera/near-plane.ts`）； debug 的按需渲染标记照旧置位。 */
-  setNearParams(probeDist?: number, ratio?: number): void {
-    this.session?.setNearParams(probeDist, ratio);
-    this.needsRender = true;
-  }
-
   /** PVS 区域着色开关（debug 面板）：转发共享 RenderSession；返回是否真的开启。 */
   setPvsRegionOverlay(on: boolean): boolean {
     const applied = this.session?.setPvsRegionOverlay(on) ?? false;
@@ -1137,12 +1110,11 @@ export class RendererMain extends RendererMainBase {
     this.needsRender = true;
   }
 
-  /** 设置视距剔除距离：夹到 [0, maxCull] 后交给共享会话，并写共享档 `culling.distance`。 */
+  /** 设置视距剔除距离：夹到 [0, maxCull] 后交给共享会话。 */
   setCullDistance(dist: number): void {
     if (!this.session) return;
     const clamped = Math.max(0, Math.min(dist, this.session.stats().maxCull));
     const applied = this.session.setCullDistance(clamped);
-    writeRenderPrefs({ culling: { distance: clamped } });
     this.config.lod.cullDistance = applied;
     this.needsRender = true;
   }

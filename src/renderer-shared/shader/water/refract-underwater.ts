@@ -65,7 +65,6 @@ const g = globalThis as {
   __vbspWaterRippleSize?: unknown;
   __vbspWaterFrameRate?: unknown;
   __vbspWaterOpacity?: unknown;
-  __vbspWaterMirrorSize?: unknown;
   /** 外部脚本逃生舱用；生产路径已改走 `RenderFrameContext.waterForcePass`。 */
   __vbspWaterForcePass?: 'refr' | 'mirror';
   /** 调试：把水面强制做不透明（判断波纹形状用，隔离水底/雾/反射的干扰）。 */

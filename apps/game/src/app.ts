@@ -21,7 +21,7 @@ import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js';
 import { RendererMain } from './renderer/renderer-main.js';
 import { PanelController } from './panel/panel-controller.js';
 import { SavePointStore, SAVEPOINT_MAX, type SavePoint } from '../../../src/ts-shared/gameplay/savepoint.js';
-import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, defaultRenderPrefs, readPrefsPath, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js';
+import { readRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js';
 import { buildRenderPanel, createRenderPanelApi, type RenderPanelValue } from '../../../src/renderer-shared/config/render-panel-ui.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
 import { setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
@@ -48,11 +48,6 @@ const dom = {
   spawnSelect: optDom<HTMLSelectElement>('spawnSelect'),
   respawnBtn: optDom<HTMLButtonElement>('respawnBtn'),
   fpsEl: document.getElementById('fps') as HTMLElement | null,
-  // 近平面自适应控件：range 与 number 成对，bindNearParam 双向同步后交给渲染器
-  nearProbeDistRange: document.getElementById('nearProbeDist') as HTMLInputElement | null,
-  nearProbeDistNum: document.getElementById('nearProbeDistNum') as HTMLInputElement | null,
-  nearRatioRange: document.getElementById('nearRatio') as HTMLInputElement | null,
-  nearRatioNum: document.getElementById('nearRatioNum') as HTMLInputElement | null,
   // 地图加载进度覆盖层（showLoading / advanceLoading / finishLoading / failLoading 操作这些元素）
   loadingOverlay: document.getElementById('loadingOverlay') as HTMLElement | null,
   loadingSub: document.getElementById('loadingSub') as HTMLElement | null,
@@ -246,7 +241,7 @@ function createPanel(bridgeImpl: InputBridge): PanelController {
     // HUD「计算 xxxHz / 呈现 xxxfps」读模拟时钟统计（未接线时传 null 即显示 —）。
     (hz) => renderer?.setComputeRateCap(hz),
     () => renderer?.simClockStats ?? null,
-    // 优化处理（config.optimize 三开关，默认全关）：交给共享渲染层运行时开关
+    // 优化处理（config.optimize）：交给共享渲染层运行时开关
     // （src/renderer-shared/config/optimize-flags.ts 的 setOptimizeFlags）。
     // 启动时由 PanelController.sendAllPrefs 按 vbsp:panelPrefs 恢复一次，之后每次勾选再应用一次。
     (flags) => renderer?.setOptimizeFlags(flags),
@@ -410,38 +405,6 @@ function bindInput(): void {
   dom.spawnSelect?.addEventListener('input', (e) => {
     onSpawnPick(parseInt((e.target as HTMLSelectElement).value, 10));
   });
-
-  // 近平面自适应参数（滑块 ↔ 输入框双向同步 + 渲染器实时生效）
-  const bindNearParam = (
-    range: HTMLInputElement | null,
-    num: HTMLInputElement | null,
-    apply: (v: number) => void,
-    round: (v: number) => number,
-  ): void => {
-    if (!range && !num) return;
-    const onRange = (): void => {
-      if (!range) return;
-      const val = round(parseFloat(range.value));
-      if (num) num.value = String(val);
-      apply(val);
-    };
-    const onNum = (): void => {
-      if (!num) return;
-      const raw = parseFloat(num.value);
-      if (Number.isNaN(raw)) return;
-      const val = round(raw);
-      if (range) range.value = String(val);
-      apply(val);
-    };
-    range?.addEventListener('input', onRange);
-    num?.addEventListener('change', onNum);
-  };
-  bindNearParam(dom.nearProbeDistRange, dom.nearProbeDistNum, (v) => {
-    renderer?.setNearParams(v, undefined);
-  }, (v) => v);
-  bindNearParam(dom.nearRatioRange, dom.nearRatioNum, (v) => {
-    renderer?.setNearParams(undefined, v);
-  }, (v) => Math.round(v * 100) / 100);
 }
 
 /** 低帧自检：把「为什么这台机器只有 N FPS」一次性打出来（GPU/焦点/视口），避免用户只能报「帧率不行」而无定位信息。仅在低帧时打印，正常机器零噪音。 */
@@ -928,7 +891,6 @@ let renderPanelHandle: { sync: () => void } | null = null;
 function setupRenderPanel(): void {
   const host = document.getElementById('renderPanel');
   if (!host) return;
-  const presentHost = document.getElementById('presentPanel');
   const baseApi = createRenderPanelApi({
     app: 'game',
     onPrefApplied(item, value, prefs) {
@@ -937,23 +899,10 @@ function setupRenderPanel(): void {
     },
     onScheduleRebuild: () => scheduleMapReload(),
   });
-  const mainHandle = buildRenderPanel(host, {
+  renderPanelHandle = buildRenderPanel(host, {
     ...baseApi,
     hasMap: () => currentMapName !== '',
-    groups: ['光照', '材质与法线', '剔除与相机', '雾'],
   });
-  const presentHandle = presentHost
-    ? buildRenderPanel(presentHost, {
-        ...baseApi,
-        groups: ['低延迟与呈递'],
-      })
-    : null;
-  renderPanelHandle = {
-    sync: () => {
-      mainHandle.sync();
-      presentHandle?.sync();
-    },
-  };
 }
 
 let revCopyTimer: number | null = null;

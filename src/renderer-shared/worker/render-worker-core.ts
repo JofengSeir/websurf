@@ -17,7 +17,6 @@ import {
   RENDER_FLAG_LOW_REFRESH,
   RENDER_FLAG_PRED_READY,
   RENDER_FLAG_RUNNING,
-  RENDER_FLAG_SUBFRAME,
   resetRenderFrameSync,
   writeRenderTelemetry,
   type RenderPoseScratch,
@@ -159,15 +158,13 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
       }
     }
 
-    const isSubframe = (flags & RENDER_FLAG_SUBFRAME) !== 0;
     const t0 = performance.now();
     const vis = session.frame({
-      updateVisibility: !isSubframe,
-      updateNearPlane: !isSubframe && (flags & RENDER_FLAG_PRED_READY) !== 0,
+      updateNearPlane: (flags & RENDER_FLAG_PRED_READY) !== 0,
       lowRefresh: (flags & RENDER_FLAG_LOW_REFRESH) !== 0,
     });
     const frameMs = performance.now() - t0;
-    if (!session.lastFrameSkipped) frameCount++;
+    frameCount++;
 
     if (pendingInjectReport && !injectReported) {
       injectReported = true;
@@ -361,8 +358,6 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
           session?.setFov(c.fov);
         } else if (c.kind === 'cull-distance') {
           session?.setCullDistance(c.dist);
-        } else if (c.kind === 'near-params') {
-          session?.setNearParams(c.probeDist, c.ratio);
         } else if (c.kind === 'texture-quality') {
           void session?.applyTextureQuality(c.quality);
         } else if (c.kind === 'optimize-flags') {

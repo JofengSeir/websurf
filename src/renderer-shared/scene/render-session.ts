@@ -145,8 +145,6 @@ export interface RenderSceneInput {
   mosaicManifest?: Record<string, string> | null;
   /** 载入后立即应用的画质档；缺省取本端呈现档 `textureQuality`。 */
   quality?: 'original' | 'mini';
-  /** 半透明是否单独成块（debug 的 A/B 开关）；缺省 true。 */
-  translucentSplit?: boolean;
   /** 是否做空间分块合并（debug 的 `OPTIMIZE_SCENE_ENABLED`）；缺省 true。 */
   merge?: boolean;
   /** 实体 lump 原文（`export_entity_io` 的 `entities_text`）：`env_laser` 光束与 Source 粒子（PCF）等「实体副产物」图元的数据源，由本会话统一装配（三端同一份）。 */
@@ -182,7 +180,7 @@ export interface RenderFrameOptions {
   updateVisibility?: boolean;
   /** 本帧是否做近平面贴墙探测（默认 true；debug 的 noclip 关掉）。 */
   updateNearPlane?: boolean;
-  /** 宿主已判定处于低刷新率屏（60Hz）时显式传入，避免子帧高频呈递干扰 lowRefresh 判定。 */
+  /** 宿主测得的刷新率分类，供水体和泛光预算使用。 */
   lowRefresh?: boolean;
 }
 
@@ -202,8 +200,6 @@ export interface RenderSessionStats {
   reasons: { pvs: number; distance: number };
 }
 
-/** GPU fence 环形缓冲容量（P4）：`maxInFlight` 实测 ≤3，留 1 格兜底；满容按 FIFO 淘汰最旧。 */
-const GPU_FENCE_CAPACITY = 4;
 /** `!dbgOn` 时共用的空 `mark`（P4）：避免每帧新建闭包。 */
 const NOOP_MARK = (): void => {};
 /** `!dbgOn` 时共用的空 times 表（P4）：只在 `dbgOn` 分支内被读写。 */
@@ -369,28 +365,11 @@ export class RenderSession {
   private readonly spotHitNormal = new THREE.Vector3();
   private readonly fallbackSpotTrace = (s: THREE.Vector3, e: THREE.Vector3): number =>
     this.root ? raycastSolidFraction(this.root, s, e, this.spotRaycaster, this.spotRayDir, this.spotNormalMat, this.spotHitNormal) : 1;
-  /** GPU fence 环形缓冲（P4）：预分配固定槽位 + `gpuFenceHead/Count`，避免每帧新建 `{ sync, createdAt }` 与数组 `push`/`shift` 带来的分配与搬移。 */
-  private readonly gpuFenceSlots: Array<{ sync: WebGLSync | null; createdAt: number }> = Array.from(
-    { length: GPU_FENCE_CAPACITY },
-    () => ({ sync: null, createdAt: 0 }),
-  );
-  private gpuFenceHead = 0;
-  private gpuFenceCount = 0;
-  /** `__vbspGpuQueue` 诊断快照（P4）：预分配后原地更新，供 debug/game 的 `__vbspPacing` 读取。 */
-  private readonly gpuQueueDiag = { inFlight: 0, maxInFlight: 0, skipped: 0, intervalMs: 0 };
-  private presentTarget: THREE.WebGLRenderTarget | null = null;
-  private presentTargetSamples = 0;
-  private presentScene: THREE.Scene | null = null;
-  private presentCam: THREE.OrthographicCamera | null = null;
-  private presentMat: THREE.ShaderMaterial | null = null;
-  private presentGeo: THREE.PlaneGeometry | null = null;
-  private readonly presentSize = new THREE.Vector2();
   /** 自动尖峰环形缓冲（32 槽预分配，热路径零分配）：专抓 4000 速等突发掉帧现场。 */
   private readonly spikeRing = Array.from({ length: 32 }, () => ({
     at: 0,
     dt: 0,
     cpu: 0,
-    syncMs: 0,
     mat: 0,
     vis: 0,
     near: 0,
@@ -403,19 +382,12 @@ export class RenderSession {
   }));
   private spikeHead = 0;
   private spikeCount = 0;
-  private gpuSkippedFrames = 0;
   private inPrewarm = false;
-  private emaFrameIntervalMs = 16.67;
   /** 低刷屏判定（P3）：渲染段帧间隔的平滑值（EMA 0.9/0.1）与有效样本数。 */
   private emaFrameDtMs = 0;
   private emaFrameSamples = 0;
   /** 可见性切回的首帧间隔跨了整个不可见期，丢弃一次（与预算控制器的 skipSampleOnce 同口径）。 */
   private emaSkipNext = false;
-  private _lastFrameSkipped = false;
-
-  get lastFrameSkipped(): boolean {
-    return this._lastFrameSkipped;
-  }
   /** 后台/前台切换的软重置（审查 P1-4）：只清采样窗口/稳定计数，保留档位与粘滞。 */
   private readonly onVisibilityChange = (): void => {
     this.budget.softResetWindow();
@@ -434,7 +406,6 @@ export class RenderSession {
   /** 切 mini 前的原图缓存（键 = 纹理对象；换图时清空）。 */
   private readonly origTextureImages = new Map<THREE.Texture, unknown>();
 
-  private translucentSplit = true;
   private readonly markBspModel: boolean;
 
   constructor(opts: RenderSessionOptions) {
@@ -512,7 +483,7 @@ export class RenderSession {
     return this.root;
   }
 
-  /** 当前 WebGL2 上下文属性（alpha / antialias / desynchronized），供宿主决定低延迟呈递策略。 */
+  /** 当前 WebGL2 上下文属性（alpha / antialias / desynchronized），供帧间隔诊断显示。 */
   getContextAttributes(): RendererContextAttrs {
     return getRendererContextAttrs(this.renderer);
   }
@@ -577,7 +548,6 @@ export class RenderSession {
       : null;
     const rp = readRenderPrefs();
     this.pvs = input.pvsJson ? new PvsManager(input.pvsJson) : null;
-    this.translucentSplit = input.translucentSplit !== false;
 
     const dxtCaps = detectDxtCapabilities(this.renderer);
     const asm = await assembleScene({
@@ -938,7 +908,6 @@ export class RenderSession {
 
   /** 换图/卸载：释放根、天空组、环境与渲染列表；renderer/scene/camera 本身复用。 */
   disposeScene(): void {
-    this.clearGpuFences();
     setMapExposureScale(1.0);
     resetWindowImposterTextures();
     // 滚动贴图是旧根的贴图对象，disposeScene 后不能再推进（会写已释放的贴图）。
@@ -1379,7 +1348,6 @@ export class RenderSession {
   frame(opts: RenderFrameOptions = {}): VisibilityUpdateResult | null {
     // 帧预算控制器：rAF 只有 320Hz 一档（3.125ms/帧），一帧渲染提交只要超过 3.125ms 就会被推到 6.25ms 槽 ⇒ 观感「320/160 交替」。
     const tBudget = performance.now();
-    this._lastFrameSkipped = false;
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
     // 低刷屏（P3）：平滑判定 60Hz。只吃有效样本（>0 且 <500ms）；可见性切回首帧丢弃一次，
     // 否则一次切页的长间隔会把 EMA 拉高。高刷屏 EMA ≤10ms ⇒ 保持 false，节拍与之前完全一致。
@@ -1402,46 +1370,6 @@ export class RenderSession {
     this.frameCtx.predSkipBloom = false;
     this.frameCtx.lastWaterPassMs = 0;
     this.frameCtx.lastBloomPassMs = 0;
-    const syncMode = this.inPrewarm ? 'none' : this.resolveSyncMode();
-    const gpuFenceActive =
-      !this.inPrewarm &&
-      syncMode === 'none' &&
-      (globalThis as { __vbspGpuFenceOn?: boolean }).__vbspGpuFenceOn === true &&
-      (globalThis as { __vbspGpuFenceOff?: boolean }).__vbspGpuFenceOff !== true;
-    const gl = gpuFenceActive ? (this.renderer.getContext() as WebGL2RenderingContext | null) : null;
-    if (gpuFenceActive && gl && typeof gl.fenceSync === 'function' && typeof gl.getSyncParameter === 'function') {
-      if (budgetDt > 0 && budgetDt < 250) {
-        this.emaFrameIntervalMs = this.emaFrameIntervalMs * 0.85 + budgetDt * 0.15;
-      }
-      this.drainGpuFences(gl, tBudget);
-      const maxInFlight = 3;
-      const gpuQueueDiag = this.gpuQueueDiag;
-      gpuQueueDiag.inFlight = this.gpuFenceCount;
-      gpuQueueDiag.maxInFlight = maxInFlight;
-      gpuQueueDiag.skipped = this.gpuSkippedFrames;
-      gpuQueueDiag.intervalMs = Math.round(this.emaFrameIntervalMs * 100) / 100;
-      (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue = gpuQueueDiag;
-      if (this.gpuFenceCount >= maxInFlight) {
-        this.gpuSkippedFrames++;
-        this._lastFrameSkipped = true;
-        this.budget.lastStart = tBudget;
-        return this.lastVisibility;
-      }
-    } else {
-      if (this.gpuFenceCount > 0) this.clearGpuFences();
-      const gpuQueueDiag = this.gpuQueueDiag as {
-        inFlight: number;
-        maxInFlight: number;
-        skipped: number;
-        intervalMs: number;
-        syncMs?: number;
-      };
-      gpuQueueDiag.inFlight = 0;
-      gpuQueueDiag.maxInFlight = 0;
-      gpuQueueDiag.skipped = this.gpuSkippedFrames;
-      gpuQueueDiag.intervalMs = Math.round(this.emaFrameIntervalMs * 100) / 100;
-      (globalThis as { __vbspGpuQueue?: unknown }).__vbspGpuQueue = gpuQueueDiag;
-    }
     this.budget.lastStart = tBudget;
     this.frameCtx.heavyPassUsed = this.clusterRebuiltHeavy;
     this.clusterRebuiltHeavy = false;
@@ -1584,16 +1512,6 @@ export class RenderSession {
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
     const tWaterEnd = performance.now();
     mark('water');
-    // 泛光：场景先画进半浮点缓冲（天空两遍法也画进去），再统一合成到画布。
-    // 没有 bloomFx（强度 0 / 上下文不支持）时走原来的直画路径。
-    const presentMode = this.inPrewarm ? 'direct' : this.resolvePresentMode();
-    const presentRt =
-      presentMode === 'blit'
-        ? this.ensurePresentTarget(0, false)
-        : presentMode === 'rt' || presentMode === 'rt4'
-          ? this.ensurePresentTarget(presentMode === 'rt4' ? 4 : 0, true)
-          : null;
-    if (presentRt) this.renderer.setRenderTarget(presentRt);
     this.skyFog = renderSkyPass({
       renderer: this.renderer,
       scene: this.scene,
@@ -1606,7 +1524,6 @@ export class RenderSession {
     const passTiming = predOn ? lastSkyPassTiming() : null;
     const bloom = optimizeFlag('skipBloom') ? null : this.ensureBloomFx();
     if (bloom) {
-      // 主画面已画完；先把加色光效叠加到当前渲染目标（blit 路径在 blitFramebuffer 前合成，保证单次原子呈递）。
       // 粒子/激光由各端在装配之后挂进 scene（晚于载图），仅在场景结构变更时重扫。
       if (this.glowDirty || this.scene.children.length !== this.glowSceneChildCount) {
         this.glowDirty = false;
@@ -1623,49 +1540,7 @@ export class RenderSession {
         this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
       }
       bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
-      bloom.overlay(presentRt);
-    }
-    if (presentMode === 'blit' && presentRt) {
-      this.renderer.setRenderTarget(null);
-      this.renderer.setScissorTest(false);
-      const gl = this.renderer.getContext() as WebGL2RenderingContext | WebGLRenderingContext;
-      const rtProps = this.renderer.properties.get(presentRt) as { __webglFramebuffer?: WebGLFramebuffer };
-      if ('blitFramebuffer' in gl && rtProps.__webglFramebuffer) {
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, rtProps.__webglFramebuffer);
-        gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
-        gl.blitFramebuffer(
-          0,
-          0,
-          presentRt.width,
-          presentRt.height,
-          0,
-          0,
-          presentRt.width,
-          presentRt.height,
-          gl.COLOR_BUFFER_BIT,
-          gl.NEAREST,
-        );
-        gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
-        gl.flush();
-      } else {
-        this.ensurePresentQuad();
-        if (this.presentScene && this.presentCam && this.presentMat) {
-          const prevAutoClear = this.renderer.autoClear;
-          this.renderer.autoClear = false;
-          (this.presentMat.uniforms.tDiffuse as { value: THREE.Texture | null }).value = presentRt.texture;
-          this.renderer.render(this.presentScene, this.presentCam);
-          this.renderer.autoClear = prevAutoClear;
-          gl.flush();
-        }
-      }
-    }
-    if ((presentMode === 'rt' || presentMode === 'rt4') && presentRt && this.presentScene && this.presentCam && this.presentMat) {
-      const prevAutoClear = this.renderer.autoClear;
-      this.renderer.setRenderTarget(null);
-      this.renderer.autoClear = false;
-      (this.presentMat.uniforms.tDiffuse as { value: THREE.Texture | null }).value = presentRt.texture;
-      this.renderer.render(this.presentScene, this.presentCam);
-      this.renderer.autoClear = prevAutoClear;
+      bloom.overlay();
     }
     // 预测预算（PB-2/3）：帧末回填四个通道的实测耗时（没跑的通道是 0，不参与 EMA）。
     // bloom 为 null 时也要回填 —— main/sky 已经有值。
@@ -1705,48 +1580,17 @@ export class RenderSession {
     this.frameCtx.lastFrameDtMs = lowRefresh ? 0 : budgetDt;
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx, lowRefresh);
     mirrorFrameContext(this.frameCtx);
-    let syncMs = 0;
-    if (gpuFenceActive && gl && typeof gl.fenceSync === 'function') {
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      if (sync) {
-        // 满容兜底：上方 `gpuFenceCount >= maxInFlight` 已提前 return，正常路径不会到这里；
-        // 若诊断取值/异常让窗口变大，按 FIFO 淘汰最旧，保证不泄漏 sync。
-        if (this.gpuFenceCount >= GPU_FENCE_CAPACITY) {
-          const oldest = this.gpuFenceSlots[this.gpuFenceHead];
-          if (oldest.sync) gl.deleteSync(oldest.sync);
-          oldest.sync = null;
-          this.gpuFenceHead = (this.gpuFenceHead + 1) % GPU_FENCE_CAPACITY;
-          this.gpuFenceCount--;
-        }
-        const slot = this.gpuFenceSlots[(this.gpuFenceHead + this.gpuFenceCount) % GPU_FENCE_CAPACITY];
-        slot.sync = sync;
-        slot.createdAt = performance.now();
-        this.gpuFenceCount++;
-      }
-      gl.flush();
-    } else if (!this.inPrewarm && (syncMode === 'finish' || syncMode === 'flush')) {
-      const syncGl = this.renderer.getContext() as WebGL2RenderingContext | null;
-      if (syncGl) {
-        const tSync = performance.now();
-        if (syncMode === 'finish' && typeof syncGl.finish === 'function') syncGl.finish();
-        else if (typeof syncGl.flush === 'function') syncGl.flush();
-        syncMs = performance.now() - tSync;
-        const diag = this.gpuQueueDiag as { syncMs?: number };
-        diag.syncMs = Math.round(syncMs * 100) / 100;
-      }
-    }
-    if (!this.inPrewarm && budgetDt > 0 && budgetDt < 500 && (budgetDt > (lowRefresh ? 22 : 5.5) || frameCpuMs > 8 || syncMs > 8)) {
+    if (!this.inPrewarm && budgetDt > 0 && budgetDt < 500 && (budgetDt > (lowRefresh ? 22 : 5.5) || frameCpuMs > 8)) {
       const s = this.spikeRing[this.spikeHead];
       s.at = Math.round(tBudget);
       s.dt = +budgetDt.toFixed(2);
       s.cpu = +frameCpuMs.toFixed(2);
-      s.syncMs = +syncMs.toFixed(2);
       s.mat = +(tMatEnd - tBudget).toFixed(2);
       s.vis = +(tVisEnd - tMatEnd).toFixed(2);
       s.near = +(tNearEnd - tVisEnd).toFixed(2);
       s.sort = +(tSortEnd - tNearEnd).toFixed(2);
       s.water = +(tWaterEnd - tSortEnd).toFixed(2);
-      s.sky = +(performance.now() - tWaterEnd - syncMs).toFixed(2);
+      s.sky = +(performance.now() - tWaterEnd).toFixed(2);
       s.calls = this.renderer.info.render.calls;
       s.tris = this.renderer.info.render.triangles;
       s.lowRefresh = lowRefresh;
@@ -1754,39 +1598,6 @@ export class RenderSession {
       if (this.spikeCount < this.spikeRing.length) this.spikeCount++;
     }
     return this.lastVisibility;
-  }
-
-  private clearGpuFences(): void {
-    const gl = this.renderer.getContext() as WebGL2RenderingContext | null;
-    for (let i = 0; i < GPU_FENCE_CAPACITY; i++) {
-      const slot = this.gpuFenceSlots[i];
-      if (slot.sync && gl && typeof gl.deleteSync === 'function') gl.deleteSync(slot.sync);
-      slot.sync = null;
-    }
-    this.gpuFenceHead = 0;
-    this.gpuFenceCount = 0;
-  }
-
-  private drainGpuFences(gl: WebGL2RenderingContext, nowMs: number): void {
-    while (this.gpuFenceCount > 0) {
-      const head = this.gpuFenceSlots[this.gpuFenceHead];
-      const sync = head.sync;
-      if (!sync) {
-        // 防御路径：槽位已空但计数未清（不应出现），跳过而不是死循环。
-        this.gpuFenceHead = (this.gpuFenceHead + 1) % GPU_FENCE_CAPACITY;
-        this.gpuFenceCount--;
-        continue;
-      }
-      const status = gl.getSyncParameter(sync, gl.SYNC_STATUS);
-      if (status === gl.SIGNALED || nowMs - head.createdAt > 250) {
-        gl.deleteSync(sync);
-        head.sync = null;
-        this.gpuFenceHead = (this.gpuFenceHead + 1) % GPU_FENCE_CAPACITY;
-        this.gpuFenceCount--;
-      } else {
-        break;
-      }
-    }
   }
 
   /** 端特有动画/叠加层用：重画一帧但不重复可见性/近平面（只做天空+主世界 draw）。 */
@@ -1846,11 +1657,6 @@ export class RenderSession {
   /** 读 vhv 伽马处理。 */
   getVhvLinear(): boolean {
     return getVhvLinear();
-  }
-
-  /** 近平面探测参数（debug/game 面板的「探测距离 + 收缩系数」）。 */
-  setNearParams(probeDist?: number, ratio?: number): void {
-    this.nearPlane.setParams(probeDist, ratio);
   }
 
   /** 贴图画质切换（manifest 缺失时返回 null）；算法本体在 `texture-quality.ts`。 */
@@ -1986,90 +1792,14 @@ export class RenderSession {
     };
   }
 
-  private resolveSyncMode(): 'finish' | 'flush' | 'none' {
-    const ovSync = (globalThis as { __vbspLowRefreshSync?: unknown }).__vbspLowRefreshSync;
-    const mode = typeof ovSync === 'string' && ovSync ? ovSync : readRenderPrefs().present.sync;
-    if (mode === 'off' || mode === '0') return 'none';
-    if (mode === 'finish' || mode === 'flush' || mode === 'none') return mode;
-    return readRenderPrefs().present.sync;
-  }
-
-  private resolvePresentMode(): 'direct' | 'blit' | 'rt' | 'rt4' {
-    const ov = (globalThis as { __vbspPresentMode?: unknown }).__vbspPresentMode;
-    const mode = typeof ov === 'string' && ov ? ov : readRenderPrefs().present.mode;
-    if (mode === 'direct' || mode === 'blit' || mode === 'rt' || mode === 'rt4') return mode;
-    const attrs = this.getContextAttributes();
-    return attrs.desynchronized && !attrs.antialias ? 'blit' : 'direct';
-  }
-
-  private ensurePresentQuad(): void {
-    if (this.presentScene) return;
-    this.presentScene = new THREE.Scene();
-    this.presentCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-    this.presentGeo = new THREE.PlaneGeometry(2, 2);
-    this.presentMat = new THREE.ShaderMaterial({
-      uniforms: { tDiffuse: { value: null } },
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
-      fragmentShader: 'uniform sampler2D tDiffuse; varying vec2 vUv; void main(){ gl_FragColor = texture2D(tDiffuse, vUv); }',
-      depthTest: false,
-      depthWrite: false,
-      toneMapped: false,
-    });
-    const quad = new THREE.Mesh(this.presentGeo, this.presentMat);
-    quad.frustumCulled = false;
-    this.presentScene.add(quad);
-  }
-
-  private ensurePresentTarget(samples: number, withQuad = false): THREE.WebGLRenderTarget {
-    this.renderer.getDrawingBufferSize(this.presentSize);
-    const w = Math.max(1, Math.floor(this.presentSize.x));
-    const h = Math.max(1, Math.floor(this.presentSize.y));
-    const maxSamples = (this.renderer.capabilities as { maxSamples?: number }).maxSamples ?? 0;
-    const targetSamples = samples > 0 ? Math.min(samples, maxSamples) : 0;
-    if (this.presentTarget && this.presentTargetSamples === targetSamples) {
-      if (this.presentTarget.width !== w || this.presentTarget.height !== h) {
-        this.presentTarget.setSize(w, h);
-      }
-      if (withQuad) this.ensurePresentQuad();
-      return this.presentTarget;
-    }
-    this.presentTarget?.dispose();
-    const rt = new THREE.WebGLRenderTarget(w, h, {
-      type: THREE.UnsignedByteType,
-      colorSpace: THREE.SRGBColorSpace,
-      minFilter: THREE.NearestFilter,
-      magFilter: THREE.NearestFilter,
-      depthBuffer: true,
-      stencilBuffer: false,
-      samples: targetSamples,
-    });
-    // 强制 RGBA8（无硬件 sRGB 编解码）+ isXRRenderTarget=true，使 three 0.165 的
-    // getUnlitUniformColorSpace / WebGLPrograms.outputColorSpace / toneMapping 与默认帧缓冲逐位等价。
-    (rt.texture as unknown as { internalFormat?: string }).internalFormat = 'RGBA8';
-    (rt as unknown as { isXRRenderTarget?: boolean }).isXRRenderTarget = true;
-    this.presentTarget = rt;
-    this.presentTargetSamples = targetSamples;
-    if (withQuad) this.ensurePresentQuad();
-    return this.presentTarget;
-  }
-
   /** 页面卸载：释放当前图 + renderer。 */
   dispose(): void {
-    this.clearGpuFences();
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
     this.disposeScene();
     this.bloomFx?.dispose();
     this.bloomFx = null;
-    this.presentTarget?.dispose();
-    this.presentTarget = null;
-    this.presentGeo?.dispose();
-    this.presentGeo = null;
-    this.presentMat?.dispose();
-    this.presentMat = null;
-    this.presentScene = null;
-    this.presentCam = null;
     this.renderer.dispose();
   }
 
@@ -2077,7 +1807,6 @@ export class RenderSession {
   private async mergeMain(root: THREE.Scene): Promise<THREE.Object3D> {
     // 合并流水线搬到 `merge-main.ts`（顺序即契约，详见该文件头）。
     const res = await mergeMainRoots(root, {
-      translucentSplit: this.translucentSplit,
       dynamicEntityIndices: this.pendingDynamicEntityIndices,
       app: this.app,
     });

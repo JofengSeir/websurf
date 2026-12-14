@@ -92,21 +92,12 @@ export const RENDER_EXTRAS_DEFAULTS: RenderExtrasPrefs = {
   nearPlaneScale: 1,
 };
 
-export type PresentModePref = 'auto' | 'blit' | 'direct' | 'rt' | 'rt4';
-export type FrameSyncPref = 'finish' | 'flush' | 'none';
-
 export interface RenderPresentPrefs {
-  desync: boolean;
   antialias: boolean;
-  sync: FrameSyncPref;
-  mode: PresentModePref;
 }
 
 export const RENDER_PRESENT_DEFAULTS: RenderPresentPrefs = {
-  desync: false,
   antialias: false,
-  sync: 'none',
-  mode: 'direct',
 };
 
 /** debug 端「排查开关」档。 */
@@ -114,35 +105,24 @@ export interface RenderDebugPrefs {
   lightmapStage: LightmapStage;
   outputGamma22: boolean;
   vertexLightingOff: boolean;
-  /** 半透明单独分块（T/O 分桶 + 细 cell）；关 = 与不透明并块（A/B 复现用）。 */
-  transChunking: boolean;
   bumpOff: boolean;
   worldTransitionOff: boolean;
   envMapAll: boolean;
-  albedoOnly: boolean;
-  lightmapOnly: boolean;
+  lightView: 'normal' | 'albedo' | 'lightmap';
   texLinear: boolean;
   fullbrightNames: string;
-  pacerMode: 'off' | 'latent';
-  overshootAlign: boolean;
-  cameraLead: number;
 }
 
 export const RENDER_DEBUG_DEFAULTS: RenderDebugPrefs = {
   lightmapStage: 'auto',
   outputGamma22: true,
   vertexLightingOff: false,
-  transChunking: true,
   bumpOff: false,
   worldTransitionOff: false,
   envMapAll: false,
-  albedoOnly: false,
-  lightmapOnly: false,
+  lightView: 'normal',
   texLinear: false,
   fullbrightNames: '',
-  pacerMode: 'off',
-  overshootAlign: true,
-  cameraLead: 0,
 };
 
 /** 全部合法光照阶段（与 `lightmap-shader.ts` 的 `LightmapStage` 同集合；用于归一到合法值）。 */
@@ -204,15 +184,6 @@ const stage = (v: unknown, fallback: LightmapStage): LightmapStage =>
 const quality = (v: unknown, fallback: TextureQualityPref): TextureQualityPref =>
   v === 'original' || v === 'mini' ? v : fallback;
 
-const syncPref = (v: unknown, fallback: FrameSyncPref): FrameSyncPref =>
-  v === 'finish' || v === 'flush' || v === 'none' ? v : fallback;
-
-const presentModePref = (v: unknown, fallback: PresentModePref): PresentModePref =>
-  v === 'auto' || v === 'blit' || v === 'direct' || v === 'rt' || v === 'rt4' ? v : fallback;
-
-const pacerModePref = (v: unknown, fallback: 'off' | 'latent'): 'off' | 'latent' =>
-  v === 'off' || v === 'latent' ? v : fallback;
-
 /** 把任意来源（localStorage 存档 / 旧键）归一到合法结构：缺项与类型不符一律回落默认值。 */
 function normalize(raw: unknown): RenderPrefs {
   const d = defaultRenderPrefs();
@@ -245,26 +216,21 @@ function normalize(raw: unknown): RenderPrefs {
       nearPlaneScale: num(ex.nearPlaneScale, d.extras.nearPlaneScale) > 0 ? num(ex.nearPlaneScale, d.extras.nearPlaneScale) : d.extras.nearPlaneScale,
     },
     present: {
-      desync: bool(pr.desync, d.present.desync),
       antialias: bool(pr.antialias, d.present.antialias),
-      sync: syncPref(pr.sync, d.present.sync),
-      mode: presentModePref(pr.mode, d.present.mode),
     },
     debug: {
       lightmapStage: stage(db.lightmapStage, d.debug.lightmapStage),
       outputGamma22: bool(db.outputGamma22, d.debug.outputGamma22),
       vertexLightingOff: bool(db.vertexLightingOff, d.debug.vertexLightingOff),
-      transChunking: bool(db.transChunking, d.debug.transChunking),
       bumpOff: bool(db.bumpOff, d.debug.bumpOff),
       worldTransitionOff: bool(db.worldTransitionOff, d.debug.worldTransitionOff),
       envMapAll: bool(db.envMapAll, d.debug.envMapAll),
-      albedoOnly: bool(db.albedoOnly, d.debug.albedoOnly),
-      lightmapOnly: bool(db.lightmapOnly, d.debug.lightmapOnly),
+      // 兼容旧版的两个独立开关。冲突时恢复正常材质。
+      lightView: db.lightView === 'albedo' || db.lightView === 'lightmap' ? db.lightView
+        : db.lightView === undefined && db.albedoOnly === true && !db.lightmapOnly ? 'albedo'
+        : db.lightView === undefined && db.lightmapOnly === true && !db.albedoOnly ? 'lightmap' : 'normal',
       texLinear: bool(db.texLinear, d.debug.texLinear),
       fullbrightNames: typeof db.fullbrightNames === 'string' ? db.fullbrightNames : d.debug.fullbrightNames,
-      pacerMode: pacerModePref(db.pacerMode, d.debug.pacerMode),
-      overshootAlign: bool(db.overshootAlign, d.debug.overshootAlign),
-      cameraLead: Math.max(0, Math.min(1, num(db.cameraLead, d.debug.cameraLead))),
     },
   };
 }
@@ -491,10 +457,9 @@ export function renderPrefsFingerprint(p: RenderPrefs): string {
     p.camera.fov,
     p.extras.lightFloor, p.extras.propCubeGain, p.extras.bumpStrength,
     p.extras.bumpDetail, p.extras.fogMaxDensity, p.extras.fogScale, p.extras.nearPlaneScale,
-    p.present.desync, p.present.antialias, p.present.sync, p.present.mode,
+    p.present.antialias,
     p.debug.lightmapStage, p.debug.outputGamma22, p.debug.vertexLightingOff, p.debug.bumpOff,
-    p.debug.worldTransitionOff, p.debug.envMapAll, p.debug.albedoOnly, p.debug.lightmapOnly,
-    p.debug.texLinear, p.debug.fullbrightNames, p.debug.pacerMode, p.debug.overshootAlign, p.debug.cameraLead,
+    p.debug.worldTransitionOff, p.debug.envMapAll, p.debug.lightView, p.debug.texLinear, p.debug.fullbrightNames,
   ]);
   let h = 0x811c9dc5;
   for (let i = 0; i < key.length; i++) {
@@ -546,9 +511,6 @@ export function applyRenderPrefs(p: RenderPrefs): void {
   applyLightingPresentation(p.lighting);
   setLightingMode(p.lighting.mode);
   applyRenderExtras(p.extras);
-  const g = globalThis as Record<string, unknown>;
-  g.__vbspOvershootAlign = p.debug.overshootAlign;
-  g.__vbspCameraLead = p.debug.cameraLead;
 }
 
 /** 施加 `extras`：有 setter 的走 setter（`lightFloor` / `fogMaxDensity`），只有 global 覆盖口的（`propCubeGain` / `bumpStrength` / `bumpDetail`）写 globalThis——它们本来就在「加载前注入」这一层，面板改完提示「需重新加载地图」即可生效；`nearPlaneScale` 无全局口，由相机侧每帧读档。 */
@@ -604,8 +566,7 @@ function debugSwitchesSummary(d: RenderDebugPrefs): string {
   if (d.bumpOff) parts.push('noBump');
   if (d.worldTransitionOff) parts.push('noWorldTrans');
   if (d.envMapAll) parts.push('envAll');
-  if (d.albedoOnly) parts.push('albedoOnly');
-  if (d.lightmapOnly) parts.push('lmOnly');
+  if (d.lightView !== 'normal') parts.push('view=' + d.lightView);
   if (d.texLinear) parts.push('texLinear');
   if (d.fullbrightNames) parts.push('fullbright=' + d.fullbrightNames);
   return parts.join(',');
@@ -647,14 +608,7 @@ export function describeRenderPrefs(p: RenderPrefs): string {
     p.extras.fogScale +
     ' nearScale=' +
     p.extras.nearPlaneScale +
-    ' present=' +
-    (p.present.desync ? 'desync' : 'sync') +
-    '/' +
-    (p.present.antialias ? 'aa' : 'noaa') +
-    '/' +
-    p.present.sync +
-    '/' +
-    p.present.mode +
+    (p.present.antialias ? ' aa=on' : ' aa=off') +
     ' source=' +
     (deepLinkActive ? 'deep-link' : 'storage') +
     // debug 排查开关只列「非默认」项，便于真机核对「改了之后刷新还在不在」
@@ -674,18 +628,15 @@ export function applyRenderDebugSwitches(d: RenderDebugPrefs): void {
   // 布尔项显式写：实现里多处判 `=== true` / `=== false`，「未设置」与「关」语义不同必须能区分
   g.__vbspOutputGamma22 = d.outputGamma22;
   g.__vbspVertexLightingOff = d.vertexLightingOff;
-  g.__vbspTransChunking = d.transChunking;
   g.__vbspBumpOff = d.bumpOff;
   g.__vbspWorldTransitionOff = d.worldTransitionOff;
   g.__vbspEnvMapAll = d.envMapAll;
-  g.__vbspDebugAlbedoOnly = d.albedoOnly;
-  g.__vbspDebugLightmapOnly = d.lightmapOnly;
+  g.__vbspDebugAlbedoOnly = d.lightView === 'albedo';
+  g.__vbspDebugLightmapOnly = d.lightView === 'lightmap';
   g.__vbspDebugTexLinear = d.texLinear;
   const names = d.fullbrightNames.split(',').map((s) => s.trim()).filter(Boolean);
   if (names.length) g.__vbspFullbrightNames = names;
   else delete g.__vbspFullbrightNames;
-  g.__vbspOvershootAlign = d.overshootAlign;
-  g.__vbspCameraLead = d.cameraLead;
 }
 
 export function applyLightingPresentation(patch: Partial<RenderLightingPrefs>): void {

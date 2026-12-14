@@ -17,7 +17,7 @@ import type { EntitySystem } from '../../../src/ts-shared/entity/entity-system.j
 import { attachEntitySystem } from '../../../src/ts-shared/entity/attach.js';
 import { playerStateFromRaw } from '../../../src/ts-shared/entity/host.js';
 import { sniffFileKind } from '../../../src/replay/support/filekind.js';
-import { checkField, el, foldBox, qs, section } from '../../../src/replay/support/dom.js';
+import { checkField, el, qs, section } from '../../../src/replay/support/dom.js';
 import { Hud } from './ui/hud.js';
 import { MapPanel } from './ui/mapinfo.js';
 import type { WorldBox } from './ui/mapinfo.js';
@@ -31,11 +31,11 @@ import { ReplaySession } from '../../../src/replay/session.js';
 import type { SessionKind } from '../../../src/replay/session.js';
 import { looksLikeShavitReplay, SHAVIT_SNIFF_BYTES } from '../../../src/replay/shavit-replay.js';
 import { defaultRule, unionBbox } from '../../../src/replay/types.js';
-import { readRenderPrefs, writeRenderPrefs, applyRenderPrefs, defaultRenderPrefs, readPrefsPath, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js';
 import { buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 import {
   OPTIMIZE_DEFAULTS,
   OPTIMIZE_PRESETS,
+  mergeOptimizeFlags,
   matchOptimizePreset,
   setOptimizeFlags,
   type OptimizeFlags,
@@ -1088,10 +1088,7 @@ function readViewerPrefs(): ViewerPrefs {
     if (!raw) return def;
     const parsed = JSON.parse(raw) as Partial<ViewerPrefs>;
     if (parsed.version !== VIEWER_PREFS_VERSION) return def;
-    const opt = (parsed.optimize ?? {}) as Partial<OptimizeFlags>;
-    for (const k of Object.keys(def.optimize) as (keyof OptimizeFlags)[]) {
-      if (typeof opt[k] === 'boolean') def.optimize[k] = opt[k]!;
-    }
+    def.optimize = mergeOptimizeFlags(def.optimize, parsed.optimize);
     if (typeof parsed.flySpeed === 'number' && Number.isFinite(parsed.flySpeed)) {
       def.flySpeed = Math.min(3000, Math.max(100, parsed.flySpeed));
     }
@@ -1156,7 +1153,7 @@ function setupDisplayPanel(): void {
   toolbar.append(cinemaBtn, copyPoseBtn);
   toolsBody.appendChild(toolbar);
 
-  // 2. 性能与特效（预设 + 5 高频开关 + 3 项帧预算兜底折叠）
+  // 2. 性能与特效（预设与单项开关）
   const optBody = section(host, '性能与特效');
   const presetRow = el('div', 'vw-preset-row');
   presetRow.id = 'viewerOptPresets';
@@ -1199,20 +1196,6 @@ function setupDisplayPanel(): void {
   ];
   for (const item of primaryOptItems) {
     const chk = checkField(optBody, item.label, prefs.optimize[item.key], (on) => {
-      prefs.optimize[item.key] = on;
-      commitOpt();
-    }, item.hint);
-    chk.id = 'vwOpt_' + item.key;
-    optCheckboxes.set(item.key, chk);
-  }
-
-  const fallbackFold = foldBox(optBody, '帧预算兜底（掉帧时触发）');
-  fallbackFold.details.classList.add('vw-opt-fold');
-  const fallbackOptItems: Array<{ key: keyof OptimizeFlags; label: string; hint: string }> = [
-    { key: 'bloomDirect', label: '掉槽时跳过光晕直出', hint: '高光减弱，省后处理开销' },
-  ];
-  for (const item of fallbackOptItems) {
-    const chk = checkField(fallbackFold.body, item.label, prefs.optimize[item.key], (on) => {
       prefs.optimize[item.key] = on;
       commitOpt();
     }, item.hint);
@@ -1309,7 +1292,7 @@ function setupDisplayPanel(): void {
     1,
   );
 
-  // 4. 共享渲染面板（光照 / 材质与法线 / 剔除与相机 / 雾 / 低延迟与呈递）
+  // 共享画面设置
   const rpHost = el('div');
   rpHost.id = 'viewerRenderPanel';
   host.appendChild(rpHost);

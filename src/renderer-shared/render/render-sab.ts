@@ -13,7 +13,6 @@ export const RENDER_FLAG_PRED_READY = 1;
 export const RENDER_FLAG_RUNNING = 2;
 export const RENDER_FLAG_HIDDEN = 4;
 export const RENDER_FLAG_LOW_REFRESH = 8;
-export const RENDER_FLAG_SUBFRAME = 16;
 
 export interface RenderGlAttrs {
   alpha: boolean;
@@ -223,7 +222,6 @@ export type RenderPrefsCmd =
   | { kind: 'lighting-mode'; mode: LightingMode }
   | { kind: 'fov'; fov: number }
   | { kind: 'cull-distance'; dist: number }
-  | { kind: 'near-params'; probeDist?: number; ratio?: number }
   | { kind: 'texture-quality'; quality: 'original' | 'mini' }
   | { kind: 'optimize-flags'; flags: Partial<OptimizeFlags> };
 

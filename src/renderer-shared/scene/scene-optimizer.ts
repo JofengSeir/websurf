@@ -122,8 +122,6 @@ export function normalizeMergeGroup(geoms: THREE.BufferGeometry[]): THREE.Buffer
 /** 合并可选钩子：`normalizeGroup` 在两处合并入参前调用，默认值即上面的共享 `normalizeMergeGroup` ——WP4 起三端都走同一份归一（此前只有 debug 注入，game/viewer 走合批失败保留分支）。 */
 export interface MergeOptions {
   normalizeGroup?: (geoms: THREE.BufferGeometry[]) => THREE.BufferGeometry[];
-  /** 半透明是否单独成块（T/O 分桶 + `cellSize/4`）。默认 `true`；`false` 用于 A/B 复现并块问题。 */
-  translucentSplit?: boolean;
   /** 目标块数（默认 512，主世界用）。只给天空区这类「一次整片可见、不需要逐块剔除」的对象调小：天空遍实测在水平线要画 160 多块（1.7ms），是俯仰掉帧的主要来源；天空区怎么合并都整片显示，块数只影响 draw 数。 */
   targetCells?: number;
   /** 不透明图元的目标块数（默认与 `targetCells` 相同）。 */
@@ -450,7 +448,7 @@ export function mergeIntoChunks(collectRoot: THREE.Object3D, opts?: MergeOptions
 
   // ②b 不透明桶的 cell 边长（可选）：与半透明桶分开算，这样调粗不透明块不会顺带改变水面
   // 块的切分（半透明桶仍用 ② 算出的 `cellSize / OPT_TRANS_CELL_DIV`）。
-  const opaqueInfos = opts?.translucentSplit !== false ? infos.filter((it) => !optIsTranslucent(it.mesh.material)) : infos;
+  const opaqueInfos = infos.filter((it) => !optIsTranslucent(it.mesh.material));
   let cellSizeO = cellSize;
   if (opts?.opaqueTargetCells && opaqueInfos.length > 0) {
     const oTarget = Math.max(1, Math.round(opts.opaqueTargetCells));
@@ -471,8 +469,7 @@ export function mergeIntoChunks(collectRoot: THREE.Object3D, opts?: MergeOptions
   const tBucket = perfOn ? performance.now() : 0;
   const cells = new Map<string, OptMeshInfo[]>();
   for (const it of infos) {
-    // 面板可关：关掉后半透明与不透明同块（复现「水面被并进大块 ⇒ RT 自采样/放射反射」）。
-    const isTrans = opts?.translucentSplit !== false && optIsTranslucent(it.mesh.material);
+    const isTrans = optIsTranslucent(it.mesh.material);
     const cs = isTrans ? cellSize / OPT_TRANS_CELL_DIV : cellSizeO;
     const key = isTrans
       ? 'T' + optCellKey(it.cx, it.cy, it.cz, cs) + '|' + (it.mesh.material as THREE.Material).uuid

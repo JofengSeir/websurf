@@ -1,12 +1,6 @@
-/** 「优化处理」运行时开关（要求：面板新增「优化处理」tab，默认全部关闭）。 */
+/** 渲染性能预设与五项运行时开关，三端共用。 */
 
 export interface OptimizeFlags {
-  /** @deprecated 已移除旧版延后/复用调度，保留字段仅兼容历史存档。 */
-  waterRtReuse: boolean;
-  /** 帧预算不足时跳过光晕层（直出）。 */
-  bloomDirect: boolean;
-  /** @deprecated 镜面 RT 已默认收口为单层 512²，保留字段仅兼容历史存档。 */
-  mirrorLowRes: boolean;
   /** 简化水体：关闭实时折射与平面镜像 RT（仅保留静态水体着色）。 */
   skipWaterRt: boolean;
   /** 主动关闭泛光后处理（跳过深度预渲与模糊叠加）。 */
@@ -19,11 +13,8 @@ export interface OptimizeFlags {
   predictiveBudget: boolean;
 }
 
-/** 默认开关：`predictiveBudget` 默认开启（动静自适应），其余 7 项有明显画面代价默认全关。 */
+/** 默认仅启用预测预算，保留所有画面效果。 */
 export const OPTIMIZE_DEFAULTS: Readonly<OptimizeFlags> = Object.freeze({
-  waterRtReuse: false,
-  bloomDirect: false,
-  mirrorLowRes: false,
   skipWaterRt: false,
   skipBloom: false,
   skip3dSkybox: false,
@@ -40,16 +31,7 @@ export interface OptimizePreset {
   flags: Readonly<OptimizeFlags>;
 }
 
-const OPTIMIZE_KEYS: readonly (keyof OptimizeFlags)[] = [
-  'waterRtReuse',
-  'bloomDirect',
-  'mirrorLowRes',
-  'skipWaterRt',
-  'skipBloom',
-  'skip3dSkybox',
-  'skipDecorEffects',
-  'predictiveBudget',
-];
+export const OPTIMIZE_KEYS = Object.freeze(Object.keys(OPTIMIZE_DEFAULTS) as (keyof OptimizeFlags)[]);
 
 /** 三端共用的性能预设表（单源定义，避免各端预设漂移）。 */
 export const OPTIMIZE_PRESETS: readonly OptimizePreset[] = Object.freeze([
@@ -64,14 +46,10 @@ export const OPTIMIZE_PRESETS: readonly OptimizePreset[] = Object.freeze([
     label: '竞速极速',
     desc: '关闭泛光/3D天空/装饰（保留实时水体）',
     flags: Object.freeze({
-      waterRtReuse: false,
-      bloomDirect: false,
-      mirrorLowRes: false,
-      skipWaterRt: false,
+      ...OPTIMIZE_DEFAULTS,
       skipBloom: true,
       skip3dSkybox: true,
       skipDecorEffects: true,
-      predictiveBudget: true,
     }),
   },
   {
@@ -79,19 +57,13 @@ export const OPTIMIZE_PRESETS: readonly OptimizePreset[] = Object.freeze([
     label: '满血画质',
     desc: '关闭一切降级与前瞻，全特效直出',
     flags: Object.freeze({
-      waterRtReuse: false,
-      bloomDirect: false,
-      mirrorLowRes: false,
-      skipWaterRt: false,
-      skipBloom: false,
-      skip3dSkybox: false,
-      skipDecorEffects: false,
+      ...OPTIMIZE_DEFAULTS,
       predictiveBudget: false,
     }),
   },
 ]);
 
-/** 若当前 8 项开关与某档预设完全一致，返回其 id；自定义组合返回 null。 */
+/** 自定义组合返回 null。 */
 export function matchOptimizePreset(flags: Readonly<OptimizeFlags>): OptimizePresetId | null {
   for (const preset of OPTIMIZE_PRESETS) {
     if (OPTIMIZE_KEYS.every((k) => flags[k] === preset.flags[k])) {
@@ -103,19 +75,20 @@ export function matchOptimizePreset(flags: Readonly<OptimizeFlags>): OptimizePre
 
 let current: OptimizeFlags = { ...OPTIMIZE_DEFAULTS };
 
-/** 合并写入（面板/config 同步进来）。只接受布尔值，缺失字段保持原值。 */
+/** 仅合并仍支持的布尔开关，旧存档不能复活已移除的调度路径。 */
+export function mergeOptimizeFlags(base: Readonly<OptimizeFlags>, patch: unknown): OptimizeFlags {
+  const next = { ...base };
+  if (!patch || typeof patch !== 'object') return next;
+  const values = patch as Record<string, unknown>;
+  for (const key of OPTIMIZE_KEYS) {
+    const value = values[key];
+    if (typeof value === 'boolean') next[key] = value;
+  }
+  return next;
+}
+
 export function setOptimizeFlags(patch: Partial<OptimizeFlags> | null | undefined): void {
-  if (!patch) return;
-  const next = { ...current };
-  if (typeof patch.waterRtReuse === 'boolean') next.waterRtReuse = patch.waterRtReuse;
-  if (typeof patch.bloomDirect === 'boolean') next.bloomDirect = patch.bloomDirect;
-  if (typeof patch.mirrorLowRes === 'boolean') next.mirrorLowRes = patch.mirrorLowRes;
-  if (typeof patch.skipWaterRt === 'boolean') next.skipWaterRt = patch.skipWaterRt;
-  if (typeof patch.skipBloom === 'boolean') next.skipBloom = patch.skipBloom;
-  if (typeof patch.skip3dSkybox === 'boolean') next.skip3dSkybox = patch.skip3dSkybox;
-  if (typeof patch.skipDecorEffects === 'boolean') next.skipDecorEffects = patch.skipDecorEffects;
-  if (typeof patch.predictiveBudget === 'boolean') next.predictiveBudget = patch.predictiveBudget;
-  current = next;
+  if (patch) current = mergeOptimizeFlags(current, patch);
 }
 
 /** 当前生效的开关（共享层只读）。 */
@@ -134,7 +107,7 @@ export function resetOptimizeFlags(): void {
 }
 
 // 诊断/验收口（浏览器控制台）：`__vbspOptimize.get` 读当前开关；
-// `__vbspOptimize.set({ waterRtReuse: true })` 临时打开（不落盘，刷新即回默认）。
+// `__vbspOptimize.set({ skipWaterRt: true })` 临时打开（不落盘，刷新即回默认）。
 // 面板与 config-sync 走 setOptimizeFlags，这个口只给 A/B 与自动化验收用。
 const diagHost = globalThis as {
   __vbspOptimize?: { get: () => OptimizeFlags; set: (patch: Partial<OptimizeFlags>) => OptimizeFlags };

@@ -35,9 +35,9 @@ import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/co
 import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
 
 import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
-import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderDebugSwitches, prefsPathPatch } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
+import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js'; import { buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags（定义见共享模块头注释）
-import { OPTIMIZE_PRESETS, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { OPTIMIZE_PRESETS, mergeOptimizeFlags, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
 import { RendererMain, type CullStatsLike, type RenderPhysEvent } from './renderer/renderer-main.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
@@ -179,9 +179,7 @@ const dom = {
 	visViewDistanceNum: document.getElementById('visViewDistanceNum') as HTMLInputElement | null,
 	showPlaneInfoChk: document.getElementById('showPlaneInfo') as HTMLInputElement | null,
 	planeInfoEl: document.getElementById('planeInfo') as HTMLElement | null,
-	// 「优化处理」三个默认关的帧预算兜底开关（勾选 → config.optimize → setOptimizeFlags；
-	// 共享层 water.ts / post-fx.ts 每帧读 optimizeFlag，见 src/renderer-shared/config/optimize-flags.ts）
-	optBloomDirectChk: document.getElementById('optBloomDirect') as HTMLInputElement | null,
+	// 性能预设与单项开关
 	optSkipWaterRtChk: document.getElementById('optSkipWaterRt') as HTMLInputElement | null,
 	optSkipBloomChk: document.getElementById('optSkipBloom') as HTMLInputElement | null,
 	optSkip3dSkyboxChk: document.getElementById('optSkip3dSkybox') as HTMLInputElement | null,
@@ -196,11 +194,6 @@ const dom = {
 	enhPropAppearanceStatus: document.getElementById('enhPropAppearanceStatus') as HTMLElement | null,
 	enhDamageHealthStatus: document.getElementById('enhDamageHealthStatus') as HTMLElement | null,
 	enhFadeScreenStatus: document.getElementById('enhFadeScreenStatus') as HTMLElement | null,
-	// 贴墙近平面自适应：两张滑块分别写 rendererMain.setNearParams 的探测距离与收缩系数
-	nearProbeDistRange: document.getElementById('nearProbeDist') as HTMLInputElement | null,
-	nearProbeDistNum: document.getElementById('nearProbeDistNum') as HTMLInputElement | null,
-	nearRatioRange: document.getElementById('nearRatio') as HTMLInputElement | null,
-	nearRatioNum: document.getElementById('nearRatioNum') as HTMLInputElement | null,
 	// 物理控制面板（碰撞箱体型控件 + 参数表容器 + 全部复位按钮）
 	hullScale: document.getElementById('hullScale') as HTMLInputElement | null,
 	hullScaleNum: document.getElementById('hullScaleNum') as HTMLInputElement | null,
@@ -273,8 +266,6 @@ let sceneDeathY: number | null = null;
 // 自定义传送点的 localStorage 分组键（当前地图名）
 let teleportMapName = '';
 const savePointStore = new SavePointStore();
-let uiNearProbeDist = 64;
-let uiNearRatio = 0.5;
 let uiVhvLinear = false;
 /** 最近一次加载的 BSP 文件（__wsInput.reloadForTest 重建世界用；诊断入口）。 */
 let lastBspFile: File | null = null;
@@ -394,7 +385,7 @@ async function main(): Promise<void> {
 	// 3. 绑定输入（以下均为端层：DOM/面板/回放/输入循环）
 	bindInput(dom.canvas);
 	loadUiPrefs();
-	// 启动回填：把落盘的 optimize 段写进共享运行时开关（默认全关；之后每次勾选再走 applyOptimizeFlags）
+	// 恢复当前端的性能预设与单项开关。
 	applyOptimizeFlags();
 	setupRenderPanel();
 	syncPrefsControls();
@@ -448,23 +439,20 @@ async function onSceneReadyUi(
 ): Promise<void> {
 	setStatus(
 		`场景已加载（GLB ${msg.glbSizeKb} KB，${msg.metadata.numBrushes} brushes，` +
-			`${msg.numSpawnPoints} 出生点，PVS 已停用（照搬 game），` +
+			`${msg.numSpawnPoints} 出生点，PVS 剔除${readRenderPrefs().culling.pvs ? '已启用' : '已关闭'}，` +
 			`对角线 ${(diag?.diagonal ?? 0).toFixed(0)} HU）`,
 		'success',
 	);
 	// 缺失材质纹理：与默认纹理包比对后列出，等待用户确认
 	void showMissingTextures(msg.missingTextures);
 	// 动态设置视距剔除滑块范围（真实值由主线程 LOD 计算；控件本身进入地图前已可用）。
-	// 默认全加载（`Infinity`）时 UI 用 0 表达；0 也正好是「自动/全加载」的档值。
-	if (dom.cullDistRange && diag) {
-		dom.cullDistRange.min = '0';
-		dom.cullDistRange.max = String(Math.ceil(diag.maxCull));
-		dom.cullDistRange.value = String(Number.isFinite(diag.defaultCull) ? diag.defaultCull : 0);
-	}
-	if (dom.cullDistNum && diag) {
-		dom.cullDistNum.min = '0';
-		dom.cullDistNum.max = String(Math.ceil(diag.maxCull));
-		dom.cullDistNum.value = String(Number.isFinite(diag.defaultCull) ? diag.defaultCull : 0);
+	if (diag) {
+		const distance = readRenderPrefs().culling.distance;
+		for (const el of [dom.cullDistRange, dom.cullDistNum]) {
+			if (!el) continue;
+			el.max = String(Math.ceil(diag.maxCull));
+			el.value = String(distance > diag.maxCull ? 0 : distance);
+		}
 	}
 	// 启用控件（进入地图前即可设置的：物理模式/碰撞来源/视距已在 HTML 初始可用）
 	if (dom.respawnBtn) dom.respawnBtn.disabled = false;
@@ -511,12 +499,6 @@ async function onSceneReadyUi(
 	dom.lightingModeRadios.forEach((radio) => {
 		radio.checked = radio.value === activeMode;
 	});
-	// 近平面探测距离/收缩系数与 vhv 线性：载图后回放用户已保存/载图前调节的值
-	rendererMain?.setNearParams(uiNearProbeDist, uiNearRatio);
-	if (dom.nearProbeDistRange) dom.nearProbeDistRange.value = String(uiNearProbeDist);
-	if (dom.nearProbeDistNum) dom.nearProbeDistNum.value = String(uiNearProbeDist);
-	if (dom.nearRatioRange) dom.nearRatioRange.value = String(uiNearRatio);
-	if (dom.nearRatioNum) dom.nearRatioNum.value = String(uiNearRatio);
 	rendererMain?.setVhvLinear(uiVhvLinear);
 	if (dom.vhvLinearChk) dom.vhvLinearChk.checked = uiVhvLinear;
 }
@@ -1293,8 +1275,6 @@ function collectUiPrefs(): Record<string, unknown> {
 		// 「优化处理」开关随 UI 偏好落盘（默认 predictiveBudget=true，其余手动项 false）
 		optimize: { ...config.optimize },
 		texture: { ...config.texture },
-		nearProbeDist: uiNearProbeDist,
-		nearRatio: uiNearRatio,
 		vhvLinear: uiVhvLinear,
 	};
 }
@@ -1340,14 +1320,12 @@ function loadUiPrefs(): void {
 		merge('debug', prefs.debug);
 		merge('lod', prefs.lod);
 		merge('player', prefs.player);
-		merge('optimize', prefs.optimize);
+		config.optimize = mergeOptimizeFlags(config.optimize, prefs.optimize);
 		merge('lighting', prefs.lighting);
 		merge('texture', prefs.texture);
 		const rp = readRenderPrefs();
 		config.texture.quality = rp.textureQuality;
 		config.lighting.mode = rp.lighting.mode;
-		if (typeof prefs.nearProbeDist === 'number' && Number.isFinite(prefs.nearProbeDist)) uiNearProbeDist = prefs.nearProbeDist;
-		if (typeof prefs.nearRatio === 'number' && Number.isFinite(prefs.nearRatio)) uiNearRatio = prefs.nearRatio;
 		if (typeof prefs.vhvLinear === 'boolean') uiVhvLinear = prefs.vhvLinear;
 		if (prefs.optimizeDefaultMig !== OPTIMIZE_DEFAULT_MIG) {
 			config.optimize.predictiveBudget = true;
@@ -1365,7 +1343,7 @@ function applyOptimizeFlags(): void {
 
 // 共享渲染面板
 // 控件清单在 src/renderer-shared/config/render-panel-spec.ts（三端共用）；这里只管「落到哪 + 怎么施加」。
-// 本端已手写的同项（光照模式 / 纹理画质 / 视距上限 / 近平面 / 环境光强度）不在面板里重复。
+// 本端已手写的同项（光照模式 / 纹理画质 / 视距上限）不在面板里重复。
 
 /** 装配共享渲染面板：读值 / 写值 / 复位 / 写后施加。 */
 /** 共享面板句柄（载图后调 sync 刷新顶部「未载图」状态行）。 */
@@ -1383,24 +1361,18 @@ function setupRenderPanel(): void {
 		},
 		onScheduleRebuild: () => scheduleMapReload(),
 		onResetAll: () => {
-			const rp = readRenderPrefs();
+			const rp = defaultRenderPrefs();
+			writeRenderPrefs({ culling: rp.culling });
 			applyConfigPatch(config, 'lighting', { mode: rp.lighting.mode });
 			applyConfigPatch(config, 'texture', { quality: rp.textureQuality });
 			applyConfigPatch(config, 'lod', { cullDistance: rp.culling.distance });
-			uiNearProbeDist = 64;
-			uiNearRatio = 0.5;
 			uiVhvLinear = false;
 			rendererMain?.setLightingMode(rp.lighting.mode);
 			rendererMain?.applyConfigPatch('texture', { quality: rp.textureQuality });
 			rendererMain?.setCullDistance(rp.culling.distance);
-			rendererMain?.setNearParams(uiNearProbeDist, uiNearRatio);
 			rendererMain?.setVhvLinear(uiVhvLinear);
 			if (dom.cullDistRange) dom.cullDistRange.value = String(rp.culling.distance);
 			if (dom.cullDistNum) dom.cullDistNum.value = String(rp.culling.distance);
-			if (dom.nearProbeDistRange) dom.nearProbeDistRange.value = String(uiNearProbeDist);
-			if (dom.nearProbeDistNum) dom.nearProbeDistNum.value = String(uiNearProbeDist);
-			if (dom.nearRatioRange) dom.nearRatioRange.value = String(uiNearRatio);
-			if (dom.nearRatioNum) dom.nearRatioNum.value = String(uiNearRatio);
 			if (dom.vhvLinearChk) dom.vhvLinearChk.checked = false;
 			dom.lightingModeRadios.forEach((r) => { r.checked = r.value === rp.lighting.mode; });
 			dom.textureQualityRadios.forEach((r) => { r.checked = r.value === rp.textureQuality; });
@@ -1410,11 +1382,12 @@ function setupRenderPanel(): void {
 	const mainHandle = buildRenderPanel(host, {
 		...baseApi,
 		hasMap: () => teleportMapName !== '',
-		groups: ['光照', '材质与法线', '剔除与相机', '雾', '低延迟与呈递'],
+		groups: ['光照', '材质与法线', '剔除与相机', '雾'],
 	});
 	const debugHandle = debugHost
 		? buildRenderPanel(debugHost, {
 				...baseApi,
+				onResetAll: undefined,
 				groups: ['排查·光照', '排查·材质'],
 				hideItemNotes: true,
 			})
@@ -1469,12 +1442,13 @@ function syncPrefsControls(): void {
 	setNum('mouseSens', config.input.sensitivity);
 	setNum('yawBindSpeed', config.input.yawBindSpeed);
 	setNum('pitchLimit', config.input.pitchLimit);
-	setNum('cullDistance', config.lod.cullDistance);
+	const distance = readRenderPrefs().culling.distance;
+	setNum('cullDistance', distance);
+	setNum('cullDistanceNum', distance);
 	setChk('showSolids', config.debug.showSolids);
 	setChk('showTriggers', config.debug.showTriggers);
 	setChk('showPlaneInfo', config.debug.showPlaneInfo);
 	// 「优化处理」：config（默认/落盘恢复值）→ 复选框
-	setChk('optBloomDirect', config.optimize.bloomDirect);
 	setChk('optSkipWaterRt', config.optimize.skipWaterRt);
 	setChk('optSkipBloom', config.optimize.skipBloom);
 	setChk('optSkip3dSkybox', config.optimize.skip3dSkybox);
@@ -1592,32 +1566,17 @@ function bindUI(): void {
 		saveUiPrefs();
 	}, (v) => v);
 
-	// 视距剔除距离（渲染器实时生效）必须同时写渲染偏好：载图（含回放换图、重生）时 `RenderSession` 是按 `readRenderPrefs.culling.distance` 重新设剔除距离的；只写 UI 偏好的话，
-	const persistCullDistance = (val: number): void => {
-		writeRenderPrefs(prefsPathPatch('culling.distance', val));
-	};
-	dom.cullDistRange?.addEventListener('input', (e) => {
-		const val = parseFloat((e.target as HTMLInputElement).value);
-		if (dom.cullDistNum && Number.isFinite(val)) dom.cullDistNum.value = String(val);
-		applyConfigPatch(config, 'lod', { cullDistance: val });
-		rendererMain?.setCullDistance(val);
-		if (Number.isFinite(val)) persistCullDistance(val);
-		saveUiPrefs();
-	});
+	// 视距只写共享渲染档。0 保留自动档语义，不把本图的计算值写回下一张图。
 	dom.cullDistNum?.addEventListener('input', () => softValidateNum(dom.cullDistNum));
-	dom.cullDistNum?.addEventListener('change', (e) => {
-		const raw = parseFloat((e.target as HTMLInputElement).value);
-		if (!Number.isFinite(raw)) return;
-		const max = parseFloat(dom.cullDistRange?.max ?? '100000');
-		// 0 = 全加载（不按距离藏块）；正值才按块表面距离剔除
-		const val = Math.min(max, Math.max(0, raw));
-		if (dom.cullDistRange) dom.cullDistRange.value = String(val);
-		if (dom.cullDistNum) dom.cullDistNum.value = String(val);
-		applyConfigPatch(config, 'lod', { cullDistance: val });
-		rendererMain?.setCullDistance(val);
-		persistCullDistance(val);
-		saveUiPrefs();
-	});
+	bindSlider(dom.cullDistRange, dom.cullDistNum, (value) => {
+		if (!Number.isFinite(value)) return;
+		writeRenderPrefs({ culling: { distance: value } });
+		rendererMain?.setCullDistance(value);
+		if (dom.cullDistNum) {
+			dom.cullDistNum.value = String(value);
+			softValidateNum(dom.cullDistNum);
+		}
+	}, (v) => Math.max(0, Math.min(v, Number(dom.cullDistRange?.max ?? 200000))));
 
 	// 重生：检查点回退优先（无检查点 = 纯 Rust 重生到初始出生点）
 	dom.respawnBtn?.addEventListener('click', () => {
@@ -1957,7 +1916,7 @@ function bindUI(): void {
 		document.querySelectorAll<HTMLDetailsElement>('#sidebar > details').forEach((d) => { d.open = false; });
 	});
 
-	// 「优化处理」：8 项开关与 3 档预设双向联动（勾选 → config.optimize → 共享运行时开关 + 落盘）。
+	// 「优化处理」：5 项开关与 3 档预设双向联动（勾选 → config.optimize → 共享运行时开关 + 落盘）。
 	// 唯一施加口是 setOptimizeFlags：water.ts / post-fx.ts 每帧读 optimizeFlag 即时生效，
 	// 不重建场景/材质，也不下发 Worker（纯主线程渲染开关）。
 	const applyOptimizePatch = (patch: Record<string, boolean>): void => {
@@ -1975,9 +1934,6 @@ function bindUI(): void {
 		applyOptimizeFlags();
 		syncPrefsControls();
 		saveUiPrefs();
-	});
-	dom.optBloomDirectChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ bloomDirect: (e.target as HTMLInputElement).checked });
 	});
 	dom.optSkipWaterRtChk?.addEventListener('change', (e) => {
 		applyOptimizePatch({ skipWaterRt: (e.target as HTMLInputElement).checked });
@@ -2026,9 +1982,6 @@ function bindUI(): void {
 		});
 	}
 	refreshEnhanceStatusLines();
-
-	// 近平面自适应参数（滑块 ↔ 输入框双向同步 + 渲染器实时生效）
-	bindNearParamControls();
 }
 
 /** 滑块 ↔ 数字输入框双向同步绑定（round 统一取整；apply 实时回调）。 */
@@ -2065,24 +2018,6 @@ function bindSlider(
 	};
 	range?.addEventListener('input', onRange);
 	num?.addEventListener('change', onNum);
-}
-
-/** 近平面探测距离/收缩系数控件绑定。 */
-function bindNearParamControls(): void {
-	if (dom.nearProbeDistRange) dom.nearProbeDistRange.value = String(uiNearProbeDist);
-	if (dom.nearProbeDistNum) dom.nearProbeDistNum.value = String(uiNearProbeDist);
-	if (dom.nearRatioRange) dom.nearRatioRange.value = String(uiNearRatio);
-	if (dom.nearRatioNum) dom.nearRatioNum.value = String(uiNearRatio);
-	bindSlider(dom.nearProbeDistRange, dom.nearProbeDistNum, (v) => {
-		uiNearProbeDist = v;
-		rendererMain?.setNearParams(v, undefined);
-		saveUiPrefs();
-	}, (v) => v);
-	bindSlider(dom.nearRatioRange, dom.nearRatioNum, (v) => {
-		uiNearRatio = v;
-		rendererMain?.setNearParams(undefined, v);
-		saveUiPrefs();
-	}, (v) => Math.round(v * 100) / 100);
 }
 
 // 文件处理（阶段 1：主线程解析 BSP + 构建物理 + 渲染；BSP 解析可经短生命周期 Loader Worker）
