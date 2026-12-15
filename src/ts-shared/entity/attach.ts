@@ -71,6 +71,8 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     brushOffset: (i, o) => effect('brush:offset', `${i}:${o[0]},${o[1]},${o[2]}`, { entity: i, x: o[0], y: o[1], z: o[2] }),
     // 旋转 brush 的 three 欧拉角（弧度，绕实体 origin）；与位移同一「`<下标>:<x>,<y>,<z>`」载荷。
     brushRotation: (i, a) => effect('brush:rotation', `${i}:${a[0]},${a[1]},${a[2]}`, { entity: i, x: a[0], y: a[1], z: a[2] }),
+    brushClone: (src, dst, o) => effect('brush:clone', `${src}->${dst}:${o[0]},${o[1]},${o[2]}`, { srcEntity: src, entity: dst, x: o[0], y: o[1], z: o[2] }),
+    brushRemove: (i) => effect('brush:remove', String(i), { entity: i }),
     // sprite / 粒子的可见性与发射开关，沿用同一「`<实体下标>:<bool>`」载荷约定。
     spriteVisible: (i, on) => effect('sprite', `${i}:${on}`, { entity: i, on }),
     particleActive: (i, on) => effect('particle', `${i}:${on}`, { entity: i, on }),

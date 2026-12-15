@@ -5091,7 +5091,7 @@ test('entity-io: 负延迟原样入队并在下一次 ServiceEvents 立即派发
   }
 });
 
-test('point-template: Template01..16 成员登记，brush/trigger 出生摘除与 ForceSpawn 恢复', () => {
+test('point-template: Template01..16 蓝图登记，母版摘除与 ForceSpawn 动态克隆', () => {
   const { sys, calls } = s6Load([
     ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger', 'tmpl,ForceSpawn,,0,-1'],
     ['classname', 'point_template', 'targetname', 'tmpl', 'Template01', 'grp*', 'Template16', 'tri'],
@@ -5106,36 +5106,25 @@ test('point-template: Template01..16 成员登记，brush/trigger 出生摘除�
     assert.deepEqual(stats.skippedKeepMembers, []);
     assert.equal(stats.managedMembers, 3);
     assert.equal(stats.suppressedBrushes, 2);
+    assert.equal(stats.suppressedMembers, 3);
     assert.deepEqual(sys.suppressedBrushIndices(), [2, 3]);
-
-    const brushA = sys.getEntity(2);
-    const brushB = sys.getEntity(3);
-    const trigger = sys.getEntity(4);
-    assert.equal(brushA.disabled, true);
-    assert.equal(brushA.getBool('brushOn'), false);
-    assert.equal(brushB.disabled, true);
-    assert.equal(brushB.getBool('brushOn'), false);
-    assert.equal(trigger.disabled, true);
-    assert.equal(trigger.triggerSolidFlag, false, 'trigger 摘除要同时关 FSOLID_TRIGGER');
-    assert.equal(sys.getEntity(0).disabled, false, '模板之外的实体不受影响');
+    assert.equal(sys.entList.findFirstByName('grp_a'), null, '母版已从 entList 摘除');
     assert.deepEqual(calls.brushEnabled, [[2, false], [3, false]]);
 
     assert.equal(sys.acceptInputOn('tmpl', 'ForceSpawn'), 1);
-    assert.deepEqual(calls.brushEnabled, [[2, false], [3, false], [2, true], [3, true]]);
-    assert.equal(brushA.disabled, false);
-    assert.equal(brushA.getBool('brushOn'), true);
-    assert.equal(brushB.disabled, false);
-    assert.equal(brushB.getBool('brushOn'), true);
-    assert.equal(trigger.disabled, false);
-    assert.equal(trigger.triggerSolidFlag, true);
-    assert.deepEqual(sys.suppressedBrushIndices(), []);
-    assert.equal(sys.templateStats().suppressedBrushes, 0);
+    const cA = sys.entList.findFirstByName('grp_a&0001');
+    const cB = sys.entList.findFirstByName('grp_b&0001');
+    const cTri = sys.entList.findFirstByName('tri&0001');
+    assert.ok(cA && !cA.disabled && cA.getBool('brushOn', true));
+    assert.ok(cB && !cB.disabled && cB.getBool('brushOn', true));
+    assert.ok(cTri && !cTri.disabled && cTri.triggerSolidFlag);
+    assert.equal(calls.brushCloned.length, 2);
   } finally {
     sys.dispose();
   }
 });
 
-test('point-template: spawnflags bit0 保留成员，多站点/无站点模板不接管', () => {
+test('point-template: spawnflags bit0 保留原件且可克隆，多站点与无站点模板按蓝图处理', () => {
   const { sys, calls } = s6Load([
     ['classname', 'logic_relay', 'targetname', 'src_keep', 'OnTrigger', 'tmpl_keep,ForceSpawn,,0,-1'],
     ['classname', 'point_template', 'targetname', 'tmpl_keep', 'Template01', 'm1', 'spawnflags', '1'],
@@ -5149,24 +5138,21 @@ test('point-template: spawnflags bit0 保留成员，多站点/无站点模板�
   ]);
   try {
     const stats = sys.templateStats();
-    assert.deepEqual(stats.managed, []);
+    assert.deepEqual(stats.managed, ['tmpl_keep', 'tmpl_multi', 'tmpl_none']);
     assert.deepEqual(stats.skippedKeepMembers, ['tmpl_keep']);
-    assert.deepEqual(stats.skippedMultiSite, ['tmpl_multi']);
-    assert.equal(stats.managedMembers, 0);
-    assert.equal(stats.suppressedBrushes, 0);
-    assert.deepEqual(calls.brushEnabled, []);
-    assert.deepEqual(sys.suppressedBrushIndices(), []);
-    for (const index of [2, 6, 8]) {
-      const member = sys.getEntity(index);
-      assert.equal(member.disabled, false, 'index ' + index + ' 应保持出生状态');
-      assert.equal(member.getBool('brushOn', true), true);
-    }
+    assert.deepEqual(stats.skippedMultiSite, []);
+    assert.equal(stats.managedMembers, 3);
+    assert.equal(stats.suppressedBrushes, 2);
+    assert.deepEqual(calls.brushEnabled, [[6, false], [8, false]]);
+    assert.equal(sys.getEntity(2).disabled, false, 'bit0 原件保持在世界且可见');
+    assert.equal(sys.acceptInputOn('tmpl_keep', 'ForceSpawn'), 1);
+    assert.ok(sys.entList.findFirstByName('m1&0001'), 'bit0 模板也可克隆');
   } finally {
     sys.dispose();
   }
 });
 
-test('point-template: ForceSpawn 按出生快照恢复，StartDisabled 成员恢复后仍关闭', () => {
+test('point-template: 克隆体继承 StartDisabled 出生状态', () => {
   const { sys, calls } = s6Load([
     ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger', 'tmpl,ForceSpawn,,0,-1'],
     ['classname', 'point_template', 'targetname', 'tmpl', 'Template01', 'b1', 'Template02', 't1'],
@@ -5174,55 +5160,44 @@ test('point-template: ForceSpawn 按出生快照恢复，StartDisabled 成员恢
     ['classname', 'trigger_multiple', 'targetname', 't1', 'StartDisabled', '1'],
   ]);
   try {
-    const brush = sys.getEntity(2);
-    const trigger = sys.getEntity(3);
-    assert.equal(brush.disabled, true, 'StartDisabled 的 brush 出生即关');
-    assert.equal(brush.getBool('brushOn'), false);
-    assert.equal(trigger.disabled, true);
-    assert.equal(trigger.triggerSolidFlag, false);
-    assert.deepEqual(sys.suppressedBrushIndices(), [2]);
-    assert.deepEqual(calls.brushEnabled, [[2, false]]);
-
     assert.equal(sys.acceptInputOn('tmpl', 'ForceSpawn'), 1);
-    assert.equal(brush.disabled, true, 'ForceSpawn 恢复快照而不是无条件打开');
+    const brush = sys.entList.findFirstByName('b1&0001');
+    const trigger = sys.entList.findFirstByName('t1&0001');
+    assert.ok(brush && brush.disabled === true, 'StartDisabled 克隆体出生即关');
     assert.equal(brush.getBool('brushOn'), false);
-    assert.equal(trigger.disabled, true);
+    assert.ok(trigger && trigger.disabled === true);
     assert.equal(trigger.triggerSolidFlag, false);
-    assert.deepEqual(calls.brushEnabled, [[2, false], [2, false]], '按快照写回 brushOn=false');
-    assert.deepEqual(sys.suppressedBrushIndices(), []);
+    assert.ok(calls.brushEnabled.some((c) => c[0] === brush.index && c[1] === false));
   } finally {
     sys.dispose();
   }
 });
 
-test('point-template: 循环引用的模板互相登记成员，ForceSpawn 不死循环', () => {
+test('point-template: 循环引用的模板互相登记蓝图，ForceSpawn 不死循环', () => {
   const { sys } = s6Load([
-    ['classname', 'logic_relay', 'targetname', 'src_a', 'OnTrigger', 'tmpl_a,ForceSpawn,,0,-1'],
-    ['classname', 'logic_relay', 'targetname', 'src_b', 'OnTrigger', 'tmpl_b,ForceSpawn,,0,-1'],
-    ['classname', 'point_template', 'targetname', 'tmpl_a', 'Template01', 'tmpl_b'],
-    ['classname', 'point_template', 'targetname', 'tmpl_b', 'Template01', 'tmpl_a'],
+    ['classname', 'point_template', 'targetname', 'self_tpl', 'Template01', 'self_*'],
+    ['classname', 'func_brush', 'targetname', 'self_child'],
+    ['classname', 'point_template', 'targetname', 'tmpl_a', 'spawnflags', '1', 'Template01', 'tmpl_b'],
+    ['classname', 'point_template', 'targetname', 'tmpl_b', 'spawnflags', '1', 'Template01', 'tmpl_a'],
   ]);
   try {
     const stats = sys.templateStats();
-    assert.deepEqual(stats.managed, ['tmpl_a', 'tmpl_b']);
-    assert.equal(stats.managedMembers, 2);
-    assert.equal(stats.suppressedBrushes, 0);
-    const a = sys.getEntity(2);
-    const b = sys.getEntity(3);
-    assert.equal(a.disabled, true, '被 tmpl_b 登记为成员');
-    assert.equal(b.disabled, true, '被 tmpl_a 登记为成员');
+    assert.deepEqual(stats.managed, ['self_tpl', 'tmpl_a', 'tmpl_b']);
+    assert.ok(sys.entList.findFirstByName('self_tpl'), '自身不被通配符误摘除');
+    assert.equal(sys.acceptInputOn('self_tpl', 'ForceSpawn'), 1);
+    assert.ok(sys.entList.findFirstByName('self_child&0001'));
 
     assert.equal(sys.acceptInputOn('tmpl_a', 'ForceSpawn'), 1);
-    assert.equal(b.disabled, false, 'ForceSpawn(tmpl_a) 恢复成员 tmpl_b');
-    assert.equal(a.disabled, true);
-    assert.equal(sys.acceptInputOn('tmpl_b', 'ForceSpawn'), 1);
-    assert.equal(a.disabled, false);
+    const clonedB = sys.entList.findFirstByName('tmpl_b&0002');
+    assert.ok(clonedB);
+    clonedB.acceptInput('ForceSpawn', null, null, Variant.void(), 0);
+    assert.ok(sys.entList.findFirstByName('tmpl_a&0003'));
   } finally {
     sys.dispose();
   }
 });
 
-test('point-template: 同名多实体全部登记，env_entity_maker 按 EntityTemplate 归属，AUTOSPAWN 立即恢复', () => {
+test('point-template: 同名多实体全部登记，env_entity_maker AUTOSPAWN 立即克隆', () => {
   const { sys, calls } = s6Load([
     ['classname', 'logic_relay', 'targetname', 'src_dup', 'OnTrigger', 'tmpl_dup,ForceSpawn,,0,-1'],
     ['classname', 'point_template', 'targetname', 'tmpl_dup', 'Template01', 'dup'],
@@ -5241,23 +5216,119 @@ test('point-template: 同名多实体全部登记，env_entity_maker 按 EntityT
     const stats = sys.templateStats();
     assert.deepEqual(stats.managed, ['tmpl_dup', 'tmpl_maker', 'tmpl_auto']);
     assert.equal(stats.managedMembers, 4, '同名两个 dup 都被登记');
-    assert.deepEqual(sys.suppressedBrushIndices(), [2, 3, 7], 'AUTOSPAWN 的 am 已恢复，不算摘除');
-    assert.deepEqual(calls.brushEnabled, [[2, false], [3, false], [7, false], [11, false], [11, true]]);
-
-    const autoMember = sys.getEntity(11);
-    assert.equal(autoMember.disabled, false, 'AUTOSPAWN 把模板成员恢复回世界');
-    assert.equal(autoMember.getBool('brushOn'), true);
+    assert.equal(stats.spawnedInstances, 1, 'AUTOSPAWN 在 load 期已克隆 1 批');
+    assert.ok(sys.entList.findFirstByName('am&0001'), 'AUTOSPAWN 克隆体已生成');
+    assert.equal(calls.brushCloned.length, 1);
 
     assert.equal(sys.acceptInputOn('tmpl_dup', 'ForceSpawn'), 1);
-    assert.deepEqual(calls.brushEnabled, [
-      [2, false], [3, false], [7, false], [11, false], [11, true], [2, true], [3, true],
-    ]);
-    assert.equal(sys.getEntity(2).disabled, false);
-    assert.equal(sys.getEntity(3).disabled, false);
-    assert.deepEqual(sys.suppressedBrushIndices(), [7]);
+    assert.equal(calls.brushCloned.length, 3);
   } finally {
     sys.dispose();
   }
+});
+
+test('dynamic-entities: parseDynamicEntityIndices 自动纳入 point_template 精确与通配成员', async () => {
+  const { parseDynamicEntityIndices } = await loadTsBundle(
+    'src/renderer-shared/scene/dynamic-entities.ts',
+    { external: ['three'] },
+  );
+  const blocks = [
+    { classname: 'worldspawn' },
+    { classname: 'point_template', targetname: 'tpl', template01: 'boss_phys', template02: 'btn_*' },
+    { classname: 'func_physbox', targetname: 'boss_phys' },
+    { classname: 'func_button', targetname: 'btn_01' },
+    { classname: 'func_detail', targetname: 'btn_static' },
+  ];
+  const indices = parseDynamicEntityIndices(blocks);
+  assert.equal(indices.has(0), false);
+  assert.equal(indices.has(2), true);
+  assert.equal(indices.has(3), true);
+  assert.equal(indices.has(4), false, 'func_detail 绝不脱合并');
+});
+
+test('brush-entity-visibility: cloneEntityGroup / removeEntityGroup 与 refresh 重放', async () => {
+  const { BrushEntityVisibility } = await loadTsBundle(
+    'src/renderer-shared/scene/brush-entity-visibility.ts',
+  );
+  function makeGroup(entityIndex, pos) {
+    const children = [];
+    const group = {
+      name: `vbsp_dyn_ent_${entityIndex}`,
+      visible: true,
+      parent: null,
+      userData: { vbspDynamicEntityGroup: entityIndex },
+      position: {
+        x: pos[0], y: pos[1], z: pos[2],
+        set(x, y, z) { this.x = x; this.y = y; this.z = z; },
+      },
+      rotation: { x: 0, y: 0, z: 0, set(x, y, z) { this.x = x; this.y = y; this.z = z; } },
+      add(c) { c.parent = this; children.push(c); },
+      remove(c) { const i = children.indexOf(c); if (i >= 0) children.splice(i, 1); },
+      traverse(cb) { cb(this); for (const c of children) c.traverse?.(cb) ?? cb(c); },
+      clone() {
+        return makeGroup(entityIndex, [this.position.x, this.position.y, this.position.z]);
+      },
+    };
+    return group;
+  }
+  const root = makeGroup(-1, [0, 0, 0]);
+  const srcGroup = makeGroup(5, [10, 20, 30]);
+  root.add(srcGroup);
+  const vis = new BrushEntityVisibility();
+  vis.build(root);
+  vis.setEntityHidden(5, true);
+  assert.equal(srcGroup.visible, false);
+
+  const cloned = vis.cloneEntityGroup(5, 100, [100, 0, -10]);
+  assert.ok(cloned);
+  assert.equal(cloned.visible, true, '母版隐藏不影响克隆体');
+  assert.equal(cloned.position.x, 110);
+  assert.equal(cloned.position.y, 20);
+  assert.equal(cloned.position.z, 20);
+
+  vis.setEntityHidden(100, true);
+  assert.equal(cloned.visible, false);
+  vis.setEntityHidden(100, false);
+  assert.equal(cloned.visible, true);
+
+  assert.equal(vis.removeEntityGroup(100), true);
+  assert.equal(vis.removeEntityGroup(5), false, '绝不移除原生母版组');
+  vis.dispose();
+});
+
+test('entity-gameplay: brush:clone / brush:remove 与物理实例重建重放顺序', async () => {
+  const ops = [];
+  let phys = {
+    clone_brush_entity: (src, dst, x, y, z) => { ops.push(`clone:${src}->${dst}:${x},${y},${z}`); return 1; },
+    remove_brush_entity: (e) => { ops.push(`remove:${e}`); return 1; },
+    set_brush_solid: (e, s) => { ops.push(`solid:${e}:${s}`); return true; },
+    set_brush_offset: (e, x, y, z) => { ops.push(`offset:${e}:${x},${y},${z}`); return 1; },
+  };
+  const gp = new EntityGameplay({
+    getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }),
+    getPhys: () => phys,
+  });
+  const io = JSON.stringify({
+    entities_text: [
+      '{"classname" "point_template" "targetname" "tpl" "origin" "0 0 0" "Template01" "b1"}',
+      '{"classname" "func_brush" "targetname" "b1" "origin" "0 0 0"}',
+      '{"classname" "env_entity_maker" "targetname" "mk" "EntityTemplate" "tpl" "origin" "50 0 0"}',
+    ].join('\n'),
+    volumes: [],
+  });
+  gp.load(io);
+  gp.system.acceptInputOn('mk', 'ForceSpawn');
+  gp.update(0.016);
+  const cloneIdx = ops.findIndex((s) => s.startsWith('clone:'));
+  assert.ok(cloneIdx >= 0, '已触发 clone_brush_entity');
+
+  // 模拟物理实例重建：先重放 clone，再重放 solid/offset
+  ops.length = 0;
+  phys = { ...phys };
+  gp.update(0.016);
+  const replayCloneIdx = ops.findIndex((s) => s.startsWith('clone:'));
+  assert.ok(replayCloneIdx >= 0, '物理重建时重放 clone_brush_entity');
+  gp.dispose();
 });
 
 

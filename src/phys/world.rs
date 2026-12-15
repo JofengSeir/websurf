@@ -1427,7 +1427,11 @@ pub struct World {
     /// `ladders` 的基准快照（位移前），与 [`World::dynamic_base_solids`] 同口径：
     /// 只含 `entity >= 0` 的梯子，`set_entity_offset` 按绝对位移从它重算。
     pub(crate) dynamic_base_ladders: Vec<(usize, LadderVolume)>,
-    /// 只索引 `entity < 0` 的世界几何；实体 brush 位移不触碰它。
+    /// 已回收的 `solids` 空槽下标（`remove_entity_brushes` 释放，`clone_entity_brushes` 复用）。
+    free_solid_slots: Vec<usize>,
+    /// 已回收的 `ladders` 空槽下标（`remove_entity_brushes` 释放，`clone_entity_brushes` 复用）。
+    free_ladder_slots: Vec<usize>,
+    /// 只索引 `entity == -1` 的世界几何；实体 brush 位移不触碰它。
     static_grid: BrushGrid,
     tri_grid: TriangleGrid,
     /// `trace` / `is_position_free` / `collide_attrib` 复用的候选下标缓冲
@@ -1491,6 +1495,51 @@ fn ladder_is_active(ladder: &LadderVolume, entity_solid: &[bool]) -> bool {
         .unwrap_or(true)
 }
 
+fn translate_brush(base: &Brush, entity: i32, offset: V3) -> Brush {
+    let mut planes = base.planes.clone();
+    for plane in &mut planes {
+        plane.dist +=
+            plane.normal[0] * offset[0] + plane.normal[1] * offset[1] + plane.normal[2] * offset[2];
+    }
+    Brush {
+        planes,
+        min: [
+            base.min[0] + offset[0],
+            base.min[1] + offset[1],
+            base.min[2] + offset[2],
+        ],
+        max: [
+            base.max[0] + offset[0],
+            base.max[1] + offset[1],
+            base.max[2] + offset[2],
+        ],
+        entity,
+    }
+}
+
+fn translate_ladder(base: &LadderVolume, entity: i32, offset: V3) -> LadderVolume {
+    let mut planes = base.planes.clone();
+    for plane in &mut planes {
+        plane.dist +=
+            plane.normal[0] * offset[0] + plane.normal[1] * offset[1] + plane.normal[2] * offset[2];
+    }
+    LadderVolume {
+        planes,
+        min: [
+            base.min[0] + offset[0],
+            base.min[1] + offset[1],
+            base.min[2] + offset[2],
+        ],
+        max: [
+            base.max[0] + offset[0],
+            base.max[1] + offset[1],
+            base.max[2] + offset[2],
+        ],
+        facing: base.facing,
+        entity,
+    }
+}
+
 /// `World::new` 的对偶：空世界（数据与索引全空），与 `new` 等价。
 impl Default for World {
     fn default() -> Self {
@@ -1510,6 +1559,8 @@ impl World {
             dynamic_solid_indices: Vec::new(),
             dynamic_base_solids: Vec::new(),
             dynamic_base_ladders: Vec::new(),
+            free_solid_slots: Vec::new(),
+            free_ladder_slots: Vec::new(),
             static_grid: BrushGrid::new(),
             tri_grid: TriangleGrid::new(),
             scratch_brush_ids: Vec::new(),
@@ -1527,9 +1578,11 @@ impl World {
     /// 这三个字段必须重新调用才生效。`ladders` 不参与索引（`World::ladder_at` 线性扫描）。
     /// 本函数只读三个字段、只写索引与动态下标，不改几何。
     pub fn build_index(&mut self) {
+        self.free_solid_slots.clear();
+        self.free_ladder_slots.clear();
         self.refresh_dynamic_indices();
         self.static_grid
-            .build(&self.solids, |b| b.entity < 0, 512.0);
+            .build(&self.solids, |b| b.entity == -1 && !b.planes.is_empty(), 512.0);
         if !self.tri_meshes.is_empty() {
             self.tri_grid.build(&self.tri_meshes, 256.0);
         }
@@ -1682,6 +1735,127 @@ impl World {
             }
         }
         moved
+    }
+
+    /// 运行期克隆 `src_entity` 的全部动态 brush / 梯子到 `dst_entity` 并平移 `offset`。
+    /// 克隆体以新位置为自身 `set_entity_offset` 基准（`entity_offsets[dst] = [0,0,0]`），
+    /// 且默认实心（`entity_solid[dst] = true`）；不重建 `static_grid` / `tri_grid`。
+    pub fn clone_entity_brushes(&mut self, src_entity: i32, dst_entity: i32, offset: V3) -> usize {
+        if src_entity < 0
+            || dst_entity < 0
+            || src_entity == dst_entity
+            || (dst_entity as usize) >= super::MAX_ENTITY_SOLID_LEN
+            || !offset.iter().all(|v| v.is_finite())
+        {
+            return 0;
+        }
+        if self.dynamic_base_solids.is_empty() && self.solids.iter().any(|b| b.entity >= 0) {
+            self.capture_dynamic_base_solids();
+        }
+        if self.dynamic_base_ladders.is_empty() && self.ladders.iter().any(|l| l.entity >= 0) {
+            self.capture_dynamic_base_ladders();
+        }
+        // 幂等防护：若 dst_entity 已有旧动态条目，先回收再克隆。
+        self.remove_entity_brushes(dst_entity);
+
+        let src_solids: Vec<Brush> = self
+            .dynamic_base_solids
+            .iter()
+            .filter(|(_, b)| b.entity == src_entity)
+            .map(|(_, b)| b.clone())
+            .collect();
+        let src_ladders: Vec<LadderVolume> = self
+            .dynamic_base_ladders
+            .iter()
+            .filter(|(_, l)| l.entity == src_entity)
+            .map(|(_, l)| l.clone())
+            .collect();
+
+        let mut cloned_count = 0usize;
+        for base in &src_solids {
+            let cloned = translate_brush(base, dst_entity, offset);
+            let slot = if let Some(free) = self.free_solid_slots.pop() {
+                self.solids[free] = cloned.clone();
+                free
+            } else {
+                let idx = self.solids.len();
+                self.solids.push(cloned.clone());
+                idx
+            };
+            self.dynamic_solid_indices.push(slot);
+            self.dynamic_base_solids.push((slot, cloned));
+            cloned_count += 1;
+        }
+        for base in &src_ladders {
+            let cloned = translate_ladder(base, dst_entity, offset);
+            let slot = if let Some(free) = self.free_ladder_slots.pop() {
+                self.ladders[free] = cloned.clone();
+                free
+            } else {
+                let idx = self.ladders.len();
+                self.ladders.push(cloned.clone());
+                idx
+            };
+            self.dynamic_base_ladders.push((slot, cloned));
+            cloned_count += 1;
+        }
+
+        if cloned_count > 0 {
+            let dst = dst_entity as usize;
+            if self.entity_solid.len() <= dst {
+                self.entity_solid.resize(dst + 1, true);
+            }
+            self.entity_solid[dst] = true;
+            if self.entity_offsets.len() <= dst {
+                self.entity_offsets.resize(dst + 1, [0.0; 3]);
+            }
+            self.entity_offsets[dst] = [0.0; 3];
+        }
+        cloned_count
+    }
+
+    /// 运行期移除 `entity` 的全部动态 brush / 梯子并回收槽位。
+    pub fn remove_entity_brushes(&mut self, entity: i32) -> usize {
+        if entity < 0 {
+            return 0;
+        }
+        let mut removed = 0usize;
+        for (slot, base) in &self.dynamic_base_solids {
+            if base.entity == entity {
+                let b = &mut self.solids[*slot];
+                b.planes.clear();
+                b.entity = -2;
+                self.free_solid_slots.push(*slot);
+                removed += 1;
+            }
+        }
+        if removed > 0 {
+            self.dynamic_base_solids.retain(|(_, b)| b.entity != entity);
+            let solids = &self.solids;
+            self.dynamic_solid_indices
+                .retain(|&idx| solids[idx].entity >= 0 && !solids[idx].planes.is_empty());
+        }
+        let mut removed_ladders = 0usize;
+        for (slot, base) in &self.dynamic_base_ladders {
+            if base.entity == entity {
+                let l = &mut self.ladders[*slot];
+                l.planes.clear();
+                l.entity = -2;
+                self.free_ladder_slots.push(*slot);
+                removed_ladders += 1;
+            }
+        }
+        if removed_ladders > 0 {
+            self.dynamic_base_ladders.retain(|(_, l)| l.entity != entity);
+        }
+        let idx = entity as usize;
+        if idx < self.entity_solid.len() {
+            self.entity_solid[idx] = false;
+        }
+        if idx < self.entity_offsets.len() {
+            self.entity_offsets[idx] = [0.0; 3];
+        }
+        removed + removed_ladders
     }
 
     /// 收集查询盒 `[s_min, s_max]` 命中的 brush 下标（超集）到 `scratch_brush_ids`。
@@ -1958,7 +2132,7 @@ impl World {
         let touch_mins = [mins[0] - 1.0, mins[1] - 1.0, mins[2] - 1.0];
         let touch_maxs = [maxs[0] + 1.0, maxs[1] + 1.0, maxs[2] + 1.0];
         for (i, ladder) in self.ladders.iter().enumerate() {
-            if !ladder_is_active(ladder, &self.entity_solid) {
+            if ladder.planes.is_empty() || !ladder_is_active(ladder, &self.entity_solid) {
                 continue;
             }
             if box_in_brush(origin, &touch_mins, &touch_maxs, &ladder.planes) {
@@ -1979,7 +2153,7 @@ impl World {
         let mut best_frac = 1.0f64;
         let mut best: Option<(usize, V3, bool)> = None;
         for (i, ladder) in self.ladders.iter().enumerate() {
-            if !ladder_is_active(ladder, &self.entity_solid) {
+            if ladder.planes.is_empty() || !ladder_is_active(ladder, &self.entity_solid) {
                 continue;
             }
             let mut tr = TraceResult::new(*end);

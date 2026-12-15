@@ -1,47 +1,65 @@
-/** point_template 成员登记与「单实例」生命周期。 */
-import type { Entity, EntityRuntime } from './base-entity.js';
+/** point_template 蓝图快照、母版摘除与多实例动态克隆。 */
+import type { CloneEntitySpec, Entity, EntityRuntime } from './base-entity.js';
 import { namesMatch } from './entity-list.js';
-import type { EventAction } from './entity-io.js';
+import type { KeyValuePair } from './map-data.js';
+import type { EntityBrushVolume, Vec3 } from './types.js';
 
 /** SF_POINTTEMPLATE_DONTREMOVE_TEMPLATEENTITIES（point_template.cpp）。 */
 export const SPAWNFLAG_DONTREMOVE_TEMPLATE_ENTITIES = 0x0001;
-/** SF_POINTTEMPLATE_PRESERVE_NAMES（point_template.cpp）：单实例闭环无副本可去重。 */
+/** SF_POINTTEMPLATE_PRESERVE_NAMES（point_template.cpp）：不追加 `&XXXX` 后缀。 */
 export const SPAWNFLAG_PRESERVE_NAMES = 0x0002;
 /** env_entity_maker 的 AUTOSPAWN（env_entity_maker.cpp:SF_ENV_ENTITY_MAKER_AUTOSPAWN）。 */
 export const ENV_ENTITY_MAKER_AUTOSPAWN = 0x0001;
 
 export type TemplateMemberKind = 'brush' | 'trigger' | 'logic';
 
-/** 成员在「出生摘除」前的状态快照；ForceSpawn 按它恢复。 */
-interface MemberState {
-  entity: Entity;
-  kind: TemplateMemberKind;
-  disabled: boolean;
-  triggerSolidFlag: boolean;
-  brushOn: boolean;
+interface TemplateMemberBlueprint {
+  readonly srcIndex: number;
+  readonly classname: string;
+  readonly props: readonly KeyValuePair[];
+  readonly volumes: readonly EntityBrushVolume[];
+  readonly origin: Vec3;
+  readonly targetname: string;
+  readonly kind: TemplateMemberKind;
+  readonly hasVisualOrPhys: boolean;
 }
 
 interface ManagedTemplate {
-  template: Entity;
-  members: MemberState[];
+  readonly templateName: string;
+  readonly templateOrigin: Vec3;
+  readonly preserveNames: boolean;
+  readonly members: readonly TemplateMemberBlueprint[];
 }
 
 /** 一次装载的接管概况（诊断 / 测试）。 */
 export interface TemplateSummary {
-  /** 被接管的模板 targetname（全图仅 1 处 ForceSpawn 站点）。 */
+  /** 已建立蓝图并接管的模板 targetname。 */
   managed: string[];
-  /** 有 >1 处站点、未接管的模板。 */
+  /** 多站点未接管清单（统一克隆后恒为空）。 */
   skippedMultiSite: string[];
-  /** spawnflags bit0 置位、按 SDK 保留成员的模板。 */
+  /** spawnflags bit0 置位、按 SDK 保留原件（仍可克隆）的模板。 */
   skippedKeepMembers: string[];
   /** 被接管模板的成员实体总数。 */
   managedMembers: number;
   /** 当前仍处于摘除状态的 brush 成员下标数。 */
   suppressedBrushes: number;
+  /** 出生时被摘除出 entList 的母版实体总数。 */
+  suppressedMembers: number;
+  /** 出生时被摘除出 entList 且带 volumes 的母版实体数。 */
+  suppressedVolumeMembers: number;
+  /** 累计通过 ForceSpawn 克隆生成的实例批次数。 */
+  spawnedInstances: number;
 }
 
 const EMPTY_SUMMARY: TemplateSummary = {
-  managed: [], skippedMultiSite: [], skippedKeepMembers: [], managedMembers: 0, suppressedBrushes: 0,
+  managed: [],
+  skippedMultiSite: [],
+  skippedKeepMembers: [],
+  managedMembers: 0,
+  suppressedBrushes: 0,
+  suppressedMembers: 0,
+  suppressedVolumeMembers: 0,
+  spawnedInstances: 0,
 };
 
 const registries = new WeakMap<EntityRuntime, TemplateRegistry>();
@@ -56,92 +74,164 @@ export function registryFor(runtime: EntityRuntime): TemplateRegistry {
   return registry;
 }
 
-/** point_template::InputForceSpawn 的生命周期部分：恢复已登记成员。返回 false 表示该模板未被接管（多站点 / bit0 / 无成员），调用方保持既有输出行为。 */
-export function forceSpawnTemplate(template: Entity): boolean {
-  return registryFor(template.runtime).forceSpawn(template);
+/** point_template::InputForceSpawn：按蓝图克隆一组新实例（可选 `spawnOrigin` 落点偏移）。 */
+export function forceSpawnTemplate(template: Entity, spawnOrigin?: Vec3): boolean {
+  return registryFor(template.runtime).forceSpawn(template, spawnOrigin);
 }
 
 export class TemplateRegistry {
   private readonly runtime: EntityRuntime;
-  private readonly managed = new Map<Entity, ManagedTemplate>();
+  private readonly blueprints = new Map<Entity, ManagedTemplate>();
+  private readonly blueprintsByName = new Map<string, ManagedTemplate>();
   private readonly suppressedBrushes = new Set<number>();
+  private instanceCounter = 0;
+  private spawnedInstances = 0;
   private summaryData: TemplateSummary = EMPTY_SUMMARY;
 
   constructor(runtime: EntityRuntime) {
     this.runtime = runtime;
   }
 
-  /** 换图 / 卸载：清空登记与摘除集合（实体对象由 EntitySystem 自己回收）。 */
+  /** 换图 / 卸载：清空蓝图与计数（实体对象由 EntitySystem 自己回收）。 */
   reset(): void {
-    this.managed.clear();
+    this.blueprints.clear();
+    this.blueprintsByName.clear();
     this.suppressedBrushes.clear();
+    this.instanceCounter = 0;
+    this.spawnedInstances = 0;
     this.summaryData = EMPTY_SUMMARY;
   }
 
   /** 装载期扫描（在全部实体 Spawn + Activate 之后调用，才能拿到正确的出生状态）。 */
   scan(entities: readonly Entity[]): void {
     this.reset();
-    // 装载期一次性建名字索引：collectForceSpawnSites 对每个 ForceSpawn 输出都要解析
-    // targetname，resolveMembers 每个模板还要解析 16 个 TemplateNN；等值名（绝大多数）
-    // 查哈希桶，通配名才线性回退，避免全表线性扫 NamesMatch（大图 O(N²)）。
     const names = buildNameIndex(entities);
-    const sites = collectForceSpawnSites(entities, names);
     const managed: string[] = [];
-    const skippedMultiSite: string[] = [];
     const skippedKeepMembers: string[] = [];
+    const toSuppress = new Set<Entity>();
     let managedMembers = 0;
 
     for (const template of entities) {
       if (!isClassname(template, 'point_template')) continue;
       const name = template.targetname.trim();
       if (!name) continue;
-      // SDK CPointTemplate::ShouldRemoveTemplateEntities：bit0 置位 ⇒ 成员保留。
-      if (template.hasSpawnFlags(SPAWNFLAG_DONTREMOVE_TEMPLATE_ENTITIES)) {
-        skippedKeepMembers.push(name);
-        continue;
-      }
-      const templateSites = sites.get(name.toLowerCase());
-      if (!templateSites || templateSites.size === 0) continue;
-      if (templateSites.size > 1) {
-        skippedMultiSite.push(name);
-        continue;
-      }
       const members = resolveMembers(template, names);
       if (members.length === 0) continue;
 
-      const states: MemberState[] = members.map((entity) => ({
-        entity,
-        kind: memberKind(entity),
-        disabled: entity.disabled,
-        triggerSolidFlag: entity.triggerSolidFlag,
-        brushOn: entity.getBool('brushOn', true),
-      }));
-      for (const state of states) suppressMember(state);
-      for (const state of states) {
-        if (state.kind === 'brush') this.suppressedBrushes.add(state.entity.index);
+      const blueprints: TemplateMemberBlueprint[] = members.map((entity) => {
+        const kind = memberKind(entity);
+        return {
+          srcIndex: entity.index,
+          classname: entity.classname,
+          props: entity.props.map((p) => ({ key: p.key, value: p.value })),
+          volumes: cloneVolumes(entity.volumes),
+          origin: [entity.origin[0], entity.origin[1], entity.origin[2]],
+          targetname: entity.targetname.trim(),
+          kind,
+          hasVisualOrPhys: hasVisualOrPhysChannel(entity, kind),
+        };
+      });
+
+      const entry: ManagedTemplate = {
+        templateName: name,
+        templateOrigin: [template.origin[0], template.origin[1], template.origin[2]],
+        preserveNames: template.hasSpawnFlags(SPAWNFLAG_PRESERVE_NAMES),
+        members: blueprints,
+      };
+      this.blueprints.set(template, entry);
+      const key = foldName(name);
+      if (!this.blueprintsByName.has(key)) {
+        this.blueprintsByName.set(key, entry);
       }
-      this.managed.set(template, { template, members: states });
-      managedMembers += states.length;
+
+      managedMembers += blueprints.length;
       managed.push(name);
+
+      // SDK CPointTemplate::ShouldRemoveTemplateEntities：bit0 置位 ⇒ 保留原件，但仍可克隆。
+      if (template.hasSpawnFlags(SPAWNFLAG_DONTREMOVE_TEMPLATE_ENTITIES)) {
+        skippedKeepMembers.push(name);
+      } else {
+        for (const entity of members) {
+          toSuppress.add(entity);
+        }
+      }
     }
 
-    this.summaryData = { managed, skippedMultiSite, skippedKeepMembers, managedMembers, suppressedBrushes: this.suppressedBrushes.size };
+    let suppressedMembers = 0;
+    let suppressedVolumeMembers = 0;
+    for (const entity of toSuppress) {
+      const kind = memberKind(entity);
+      if (kind === 'brush') {
+        this.suppressedBrushes.add(entity.index);
+        this.runtime.host.setBrushEnabled?.(entity.index, false);
+        const cls = entity.classname.toLowerCase();
+        if (cls.startsWith('env_sprite')) {
+          this.runtime.host.setSpriteVisible?.(entity.index, false);
+        } else if (cls === 'info_particle_system') {
+          this.runtime.host.setParticleActive?.(entity.index, false);
+        }
+      }
+      suppressedMembers += 1;
+      if (entity.volumes.length > 0) suppressedVolumeMembers += 1;
+      this.runtime.suppressTemplateSource?.(entity);
+    }
+
+    this.summaryData = {
+      managed,
+      skippedMultiSite: [],
+      skippedKeepMembers,
+      managedMembers,
+      suppressedBrushes: this.suppressedBrushes.size,
+      suppressedMembers,
+      suppressedVolumeMembers,
+      spawnedInstances: 0,
+    };
     if (managed.length > 0) {
       this.runtime.log(
-        '[point_template] 单实例接管 ' + managed.length + ' 个模板 / ' + managedMembers + ' 个成员；' +
-        '多站点保留 ' + skippedMultiSite.length + ' 个：' + (skippedMultiSite.join(',') || '-'),
+        '[point_template] 蓝图接管 ' + managed.length + ' 个模板 / ' + managedMembers + ' 个成员；' +
+        '摘除母版 ' + suppressedMembers + ' 个',
       );
     }
   }
 
-  /** ForceSpawn：按出生快照恢复成员。未接管返回 false。 */
-  forceSpawn(template: Entity): boolean {
-    const entry = this.managed.get(template);
+  /** ForceSpawn：按蓝图克隆一批新实例并偏移到 `spawnOrigin`（缺省原地克隆）。 */
+  forceSpawn(template: Entity, spawnOrigin?: Vec3): boolean {
+    const entry = this.lookupBlueprint(template);
     if (!entry) return false;
-    for (const state of entry.members) {
-      restoreMember(state);
-      if (state.kind === 'brush') this.suppressedBrushes.delete(state.entity.index);
+
+    const delta: Vec3 = spawnOrigin
+      ? [
+          spawnOrigin[0] - entry.templateOrigin[0],
+          spawnOrigin[1] - entry.templateOrigin[1],
+          spawnOrigin[2] - entry.templateOrigin[2],
+        ]
+      : [0, 0, 0];
+
+    let suffix = '';
+    if (!entry.preserveNames) {
+      this.instanceCounter += 1;
+      suffix = '&' + String(this.instanceCounter).padStart(4, '0');
     }
+
+    const memberNames = new Set<string>();
+    for (const m of entry.members) {
+      if (m.targetname) memberNames.add(m.targetname.toLowerCase());
+    }
+
+    const specs: CloneEntitySpec[] = entry.members.map((m) => ({
+      srcIndex: m.srcIndex,
+      classname: m.classname,
+      props: m.props,
+      volumes: m.volumes,
+      origin: m.origin,
+      delta,
+      suffix,
+      memberNames,
+      hasVisualOrPhys: m.hasVisualOrPhys,
+    }));
+
+    this.runtime.spawnClonedEntities?.(specs);
+    this.spawnedInstances += 1;
     return true;
   }
 
@@ -151,43 +241,34 @@ export class TemplateRegistry {
   }
 
   summary(): TemplateSummary {
-    return { ...this.summaryData, suppressedBrushes: this.suppressedBrushes.size };
+    return {
+      ...this.summaryData,
+      suppressedBrushes: this.suppressedBrushes.size,
+      spawnedInstances: this.spawnedInstances,
+    };
+  }
+
+  private lookupBlueprint(template: Entity): ManagedTemplate | undefined {
+    const direct = this.blueprints.get(template);
+    if (direct) return direct;
+    const rawName = template.targetname.trim().replace(/&\d{4}$/, '');
+    if (!rawName) return undefined;
+    return this.blueprintsByName.get(foldName(rawName));
   }
 }
 
-// 站点统计
-
-/** 统计每个模板的 ForceSpawn 站点（输出连接条数），key 是模板名的小写。 */
-function collectForceSpawnSites(entities: readonly Entity[], names: NameIndex): Map<string, Set<EventAction>> {
-  const sites = new Map<string, Set<EventAction>>();
-  for (const source of entities) {
-    for (const output of source.outputs.values()) {
-      const actions = output.getActionList();
-      for (let i = 0; i < actions.length; i++) {
-        const action = actions[i];
-        const input = (action.targetInput ?? '').toLowerCase();
-        if (input !== 'forcespawn' && input !== 'forcespawnatentityorigin') continue;
-        const target = (action.target ?? '').trim();
-        if (!target || target.startsWith('!')) continue;
-        for (const hit of entitiesNamed(names, target)) {
-          if (isClassname(hit, 'point_template')) {
-            addSite(sites, hit.targetname, action);
-          } else if (isClassname(hit, 'env_entity_maker')) {
-            addSite(sites, hit.getString('entitytemplate', '').trim(), action);
-          }
-        }
-      }
-    }
-  }
-  return sites;
+function cloneVolumes(volumes: readonly EntityBrushVolume[]): EntityBrushVolume[] {
+  return volumes.map((v) => ({
+    mins: [v.mins[0], v.mins[1], v.mins[2]],
+    maxs: [v.maxs[0], v.maxs[1], v.maxs[2]],
+    planes: v.planes.map((p) => p.slice()),
+  }));
 }
 
-function addSite(sites: Map<string, Set<EventAction>>, templateName: string, action: EventAction): void {
-  const key = templateName.trim().toLowerCase();
-  if (!key) return;
-  const set = sites.get(key);
-  if (set) set.add(action);
-  else sites.set(key, new Set([action]));
+function hasVisualOrPhysChannel(entity: Entity, kind: TemplateMemberKind): boolean {
+  if (kind === 'brush') return true;
+  const model = (entity.getRaw('model') ?? entity.model ?? '').trim();
+  return model.startsWith('*') && entity.volumes.length > 0;
 }
 
 /** 名字索引：等值名 → 实体列表（实体顺序 = `entities` 数组顺序）；通配查询回退线性扫描。 */
@@ -220,8 +301,6 @@ function entitiesNamed(names: NameIndex, query: string): Entity[] {
     const bucket = names.exact.get(foldName(query));
     return bucket ? bucket.slice() : [];
   }
-  // 通配名（`*` / `prefix*`）：`*` 等价于「名字以 `*` 前的前缀开头（或名字恰为该前缀）」，
-  // 但输出必须保持实体数组顺序 ⇒ 线性扫描（通配名极少）。
   const out: Entity[] = [];
   for (const entity of names.entities) {
     if (entity.targetname && namesMatch(query, entity.targetname)) out.push(entity);
@@ -238,15 +317,13 @@ function resolveMembers(template: Entity, names: NameIndex): Entity[] {
     const name = template.getString(key, '').trim();
     if (!name) continue;
     for (const hit of entitiesNamed(names, name)) {
-      if (seen.has(hit)) continue;
+      if (hit === template || seen.has(hit)) continue;
       seen.add(hit);
       members.push(hit);
     }
   }
   return members;
 }
-
-// 成员分类与状态切换
 
 function isClassname(entity: Entity, classname: string): boolean {
   return entity.classname.toLowerCase() === classname;
@@ -266,30 +343,4 @@ function memberKind(entity: Entity): TemplateMemberKind {
     return 'brush';
   }
   return 'logic';
-}
-
-/** 出生摘除：brush/prop 隐藏+非实心；trigger 双状态关闭；logic 只 disabled。 */
-function suppressMember(state: MemberState): void {
-  const entity = state.entity;
-  if (state.kind === 'brush') {
-    entity.set('brushOn', false);
-    entity.disabled = true;
-    entity.runtime.host.setBrushEnabled?.(entity.index, false);
-    return;
-  }
-  entity.disabled = true;
-  if (state.kind === 'trigger') entity.triggerSolidFlag = false;
-}
-
-/** ForceSpawn 恢复：回到成员自己的出生状态（不是无条件可见/实心）。 */
-function restoreMember(state: MemberState): void {
-  const entity = state.entity;
-  if (state.kind === 'brush') {
-    entity.set('brushOn', state.brushOn);
-    entity.disabled = state.disabled;
-    entity.runtime.host.setBrushEnabled?.(entity.index, state.brushOn);
-    return;
-  }
-  entity.disabled = state.disabled;
-  if (state.kind === 'trigger') entity.triggerSolidFlag = state.triggerSolidFlag;
 }

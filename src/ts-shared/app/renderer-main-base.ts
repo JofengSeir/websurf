@@ -434,6 +434,23 @@ export abstract class RendererMainBase {
         this.brushVisibility?.setEntityHidden(entity, !visible);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !visible });
       },
+      onBrushClone: (srcEntity, dstEntity, offset) => {
+        const cloned = this.brushVisibility?.cloneEntityGroup(srcEntity, dstEntity, offset);
+        if (cloned) {
+          this.session?.registerDynamicEntityGroup(dstEntity, cloned as Parameters<RenderSession['registerDynamicEntityGroup']>[1]);
+        }
+        emitCmd?.({
+          kind: 'brush-clone',
+          srcEntity,
+          dstEntity,
+          offset: [offset[0], offset[1], offset[2]],
+        });
+      },
+      onBrushRemove: (entity) => {
+        this.brushVisibility?.removeEntityGroup(entity);
+        this.session?.unregisterDynamicEntityGroup(entity);
+        emitCmd?.({ kind: 'brush-remove', entity });
+      },
       onSpriteVisibleChange: (entity, visible) => {
         this.session?.setSpriteVisible(entity, visible);
         emitCmd?.({ kind: 'sprite-visible', entity, visible });

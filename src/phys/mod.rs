@@ -111,6 +111,10 @@ mod brush_solid_tests;
 /// 移动 brush（`World::set_entity_offset` / `PhysWorld::set_brush_offset` + 载客）。
 #[cfg(test)]
 mod brush_offset_tests;
+
+/// 运行期克隆/移除动态实体 brush（`point_template` / `env_entity_maker` 多实例）。
+#[cfg(test)]
+mod brush_clone_tests;
 /// 梯子回归（朝向选面、攀爬速度、实体梯子启停、随实体平移）。
 #[cfg(test)]
 mod ladder_tests;
@@ -978,6 +982,28 @@ impl PhysWorld {
             .get(entity as usize)
             .map(|offset| offset.to_vec())
             .unwrap_or_else(|| vec![0.0; 3])
+    }
+
+    /// 运行期克隆 `src_entity` 的全部动态 brush / 梯子到 `dst_entity` 并平移 `(ox, oy, oz)`。
+    /// 返回克隆出的 brush / 梯子数量；非法参数或未找到源实体时返回 `0`。
+    pub fn clone_brush_entity(
+        &mut self,
+        src_entity: i32,
+        dst_entity: i32,
+        ox: f64,
+        oy: f64,
+        oz: f64,
+    ) -> usize {
+        if !all_finite(&[ox, oy, oz]) {
+            return 0;
+        }
+        self.world
+            .clone_entity_brushes(src_entity, dst_entity, [ox, oy, oz])
+    }
+
+    /// 运行期移除 `entity` 的全部动态 brush / 梯子并回收槽位。
+    pub fn remove_brush_entity(&mut self, entity: i32) -> usize {
+        self.world.remove_entity_brushes(entity)
     }
 
     /// 设置起跳高度（HU）：下一步起跳的初速按 `sqrt(2·gravity·height)` 反推。

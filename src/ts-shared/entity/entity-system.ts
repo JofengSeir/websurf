@@ -1,10 +1,11 @@
 /** 顶层运行期：把 SDK 的「地图加载 → Spawn → Activate → 服务器帧」串成一条链。 */
-import { Entity, TICK_NEVER_THINK, type EntityRuntime } from './base-entity.js';
+import { Entity, TICK_NEVER_THINK, type CloneEntitySpec, type EntityRuntime } from './base-entity.js';
 import { EventQueue, DEFAULT_MAX_EVENTS_PER_SERVICE } from './event-queue.js';
 import { makeOutput } from './entity-io.js';
 import { EntityList } from './entity-list.js';
 import { g_Runtime, resetRuntime } from './runtime.js';
-import { firstProp, parseEntityBlocks } from './map-data.js';
+import { firstProp, parseEntityBlocks, stripHammerDuplicateSuffix, type KeyValuePair } from './map-data.js';
+import { entityStartsNonSolid } from './start-solid.js';
 import { Variant } from './variant.js';
 import type {
   EntityBrushVolume,
@@ -148,6 +149,8 @@ export class EntitySystem implements EntityRuntime {
   /** 横跨 cell 过多而退出网格的候选下标。 */
   private touchUnindexed: number[] = [];
   private dynamicOutputCount = 0;
+  private staticEntityCount = 0;
+  private nextDynamicIndex = 0;
   private readonly boundResolveByName = (name: string): Entity | null => this.entList.findFirstByName(name);
   private statsStructDirty = true;
   private cachedEntityCount = -1;
@@ -172,6 +175,94 @@ export class EntitySystem implements EntityRuntime {
   onThinkChanged(entity: Entity, active: boolean): void {
     if (active) this.activeThinkers.add(entity);
     else this.activeThinkers.delete(entity);
+  }
+
+  suppressTemplateSource(entity: Entity): void {
+    entity.clearThink();
+    this.eventQueue.cancelEvents(entity);
+    for (const other of [...entity.touchLinks.keys()]) {
+      entity.touchLinks.delete(other);
+    }
+    for (const alive of this.entList.entities) {
+      alive.touchLinks.delete(entity);
+    }
+    entity.disabled = true;
+    entity.triggerSolidFlag = false;
+    this.entList.remove(entity);
+    this.entityByIndex.delete(entity.index);
+    if (this.touchCandidates.length > 0) {
+      this.touchCandidates = this.touchCandidates.filter((e) => e !== entity);
+    }
+    if (this.useCandidates.length > 0) {
+      this.useCandidates = this.useCandidates.filter((e) => e !== entity);
+    }
+    this.statsStructDirty = true;
+  }
+
+  spawnClonedEntities(specs: readonly CloneEntitySpec[]): Entity[] {
+    if (specs.length === 0) return [];
+    const created: Entity[] = [];
+    let touchAdded = false;
+
+    for (const spec of specs) {
+      const dstIndex = this.nextDynamicIndex++;
+      const fixedProps = fixupEntityProps(spec.props, spec.suffix, spec.memberNames);
+      const chain = resolveClassChain(spec.classname, (m) => this.log(m));
+      const entity = new Entity(dstIndex, spec.classname, fixedProps, chain, this);
+      entity.volumes = translateVolumes(spec.volumes, spec.delta);
+      entity.parseMapData(fixedProps);
+      entity.origin = [
+        spec.origin[0] + spec.delta[0],
+        spec.origin[1] + spec.delta[1],
+        spec.origin[2] + spec.delta[2],
+      ];
+      fixupEntityOutputs(entity, spec.suffix, spec.memberNames);
+      this.entList.add(entity);
+      this.entityByIndex.set(entity.index, entity);
+      created.push(entity);
+    }
+
+    for (let i = 0; i < created.length; i++) {
+      const spec = specs[i];
+      if (spec.hasVisualOrPhys) {
+        this.host.cloneBrushEntity?.(spec.srcIndex, created[i].index, spec.delta);
+      }
+    }
+
+    for (const entity of created) entity.spawn();
+    for (const entity of created) entity.activate();
+
+    for (let i = 0; i < created.length; i++) {
+      const entity = created[i];
+      const spec = specs[i];
+      if (spec.hasVisualOrPhys) {
+        const cls = entity.classname.toLowerCase();
+        if (cls.startsWith('prop_dynamic')) {
+          if (entity.getBool('startdisabled', false)) {
+            this.host.setPropVisible?.(entity.index, false);
+          }
+        } else if (
+          !entity.getBool('brushOn', true) ||
+          (!entity.getBool('doorMotionReady', false) &&
+            !entity.getBool('brushRotationReady', false) &&
+            entityStartsNonSolid(entity))
+        ) {
+          this.host.setBrushEnabled?.(entity.index, false);
+        }
+      }
+      if (entity.volumes.length > 0 && hasTouchBehaviour(entity)) {
+        this.touchCandidates.push(entity);
+        touchAdded = true;
+      }
+      if (hasUseBehaviour(entity)) {
+        this.useCandidates.push(entity);
+      }
+    }
+
+    if (touchAdded) this.buildTouchIndex();
+    this.statsStructDirty = true;
+    this.emit({ kind: 'entity:clonedBatch', detail: String(created.length) });
+    return created;
   }
 
   refreshEntityIndex(entity: Entity): void {
@@ -247,6 +338,8 @@ export class EntitySystem implements EntityRuntime {
     for (const v of data.volumes ?? []) volumes.set(v.index, v);
 
     const blocks = parseEntityBlocks(data.entities_text ?? '');
+    this.staticEntityCount = blocks.length;
+    this.nextDynamicIndex = blocks.length;
     for (let index = 0; index < blocks.length; index++) {
       const pairs = blocks[index];
       if (pairs.length === 0) continue;
@@ -269,20 +362,20 @@ export class EntitySystem implements EntityRuntime {
     for (const entity of all) entity.spawn();
     for (const entity of all) entity.activate();
 
-    // point_template 成员摘除（单实例闭环，见 template-registry.ts）：必须在全部实体
-    // Spawn + Activate 之后做，才能把 StartDisabled 等出生状态记进快照。
+    // point_template 成员摘除与蓝图快照：必须在全部实体 Spawn + Activate 之后做。
     const registry = registryFor(this);
     registry.scan(all);
     // env_entity_maker 的 AUTOSPAWN：SDK 在 Activate 里生成第一份实例；被模板摘除的
-    // maker 不参与（它要等所在模板 ForceSpawn 后才回到世界）。
-    for (const entity of all) {
+    // maker 已不在 entList 中，只遍历仍在世界中的 maker。
+    for (const entity of [...this.entList.entities]) {
       if (entity.disabled || entity.classname.toLowerCase() !== 'env_entity_maker') continue;
       if (!entity.hasSpawnFlags(ENV_ENTITY_MAKER_AUTOSPAWN)) continue;
       entity.acceptInput('ForceSpawn', null, null, Variant.void(), 0);
     }
 
-    this.touchCandidates = all.filter((e) => e.volumes.length > 0 && hasTouchBehaviour(e));
-    this.useCandidates = all.filter((e) => hasUseBehaviour(e));
+    const active = this.entList.entities;
+    this.touchCandidates = active.filter((e) => e.volumes.length > 0 && hasTouchBehaviour(e));
+    this.useCandidates = active.filter((e) => hasUseBehaviour(e));
     this.touchStamp = 0;
     this.buildTouchIndex();
     this.statsStructDirty = true;
@@ -311,6 +404,8 @@ export class EntitySystem implements EntityRuntime {
     this.touchUnindexed = [];
     this.events.length = 0;
     this.dynamicOutputCount = 0;
+    this.staticEntityCount = 0;
+    this.nextDynamicIndex = 0;
     this.statsStructDirty = true;
     globalStates.clear();
     g_Runtime.time = 0;
@@ -551,6 +646,9 @@ export class EntitySystem implements EntityRuntime {
     for (const entity of doomed) {
       this.activeThinkers.delete(entity);
       this.entityByIndex.delete(entity.index);
+      if (entity.index >= this.staticEntityCount) {
+        this.host.removeBrushEntity?.(entity.index);
+      }
     }
     // 批量删链表：一次重建代替 D 次 `splice` 搬移；名字索引同步摘除。
     this.entList.removeMany(doomed);
@@ -773,6 +871,8 @@ export function createRecordingHost(initial?: Partial<PlayerState>): {
     texts: Array<{ message: string; params: Record<string, string | number> }>;
     damage: Array<{ amount: number; damageType: number }>;
     brushEnabled: Array<[number, boolean]>;
+    brushCloned: Array<{ src: number; dst: number; offset: Vec3 }>;
+    brushRemoved: number[];
     scripts: string[];
   };
 } {
@@ -793,6 +893,8 @@ export function createRecordingHost(initial?: Partial<PlayerState>): {
     texts: [] as Array<{ message: string; params: Record<string, string | number> }>,
     damage: [] as Array<{ amount: number; damageType: number }>,
     brushEnabled: [] as Array<[number, boolean]>,
+    brushCloned: [] as Array<{ src: number; dst: number; offset: Vec3 }>,
+    brushRemoved: [] as number[],
     scripts: [] as string[],
   };
   const host: EntityHost = {
@@ -818,7 +920,78 @@ export function createRecordingHost(initial?: Partial<PlayerState>): {
     runServerCommand: (command) => calls.commands.push(command),
     runClientCommand: (command) => calls.clientCommands.push(command),
     setBrushEnabled: (index, enabled) => calls.brushEnabled.push([index, enabled]),
+    cloneBrushEntity: (src, dst, offset) => calls.brushCloned.push({ src, dst, offset: [...offset] as Vec3 }),
+    removeBrushEntity: (index) => calls.brushRemoved.push(index),
     evalScript: (code) => calls.scripts.push(code),
   };
   return { host, player, calls };
+}
+
+const ENTITY_REF_KEYS = new Set([
+  'parentname',
+  'target',
+  'filtername',
+  'entitytemplate',
+  'lightingorigin',
+  'attachname',
+  'attach1',
+  'attach2',
+  'lasertarget',
+  'lightningstart',
+  'lightningend',
+]);
+
+function translateVolumes(volumes: readonly EntityBrushVolume[], delta: Vec3): EntityBrushVolume[] {
+  const [dx, dy, dz] = delta;
+  return volumes.map((v) => ({
+    mins: [v.mins[0] + dx, v.mins[1] + dy, v.mins[2] + dz],
+    maxs: [v.maxs[0] + dx, v.maxs[1] + dy, v.maxs[2] + dz],
+    planes: v.planes.map((p) => [
+      p[0],
+      p[1],
+      p[2],
+      (p[3] ?? 0) + p[0] * dx + p[1] * dy + p[2] * dz,
+    ]),
+  }));
+}
+
+function fixupEntityProps(
+  props: readonly KeyValuePair[],
+  suffix: string,
+  memberNames: ReadonlySet<string>,
+): KeyValuePair[] {
+  if (!suffix) return props.map((p) => ({ key: p.key, value: p.value }));
+  return props.map((p) => {
+    const keyLower = stripHammerDuplicateSuffix(p.key).toLowerCase();
+    const trimmed = p.value.trim();
+    if (keyLower === 'targetname' && trimmed) {
+      return { key: p.key, value: p.value + suffix };
+    }
+    if (
+      (ENTITY_REF_KEYS.has(keyLower) || /^template(0[1-9]|1[0-6])$/.test(keyLower)) &&
+      trimmed &&
+      !trimmed.startsWith('!') &&
+      memberNames.has(trimmed.toLowerCase())
+    ) {
+      return { key: p.key, value: trimmed + suffix };
+    }
+    return { key: p.key, value: p.value };
+  });
+}
+
+function fixupEntityOutputs(
+  entity: Entity,
+  suffix: string,
+  memberNames: ReadonlySet<string>,
+): void {
+  if (!suffix) return;
+  for (const out of entity.outputs.values()) {
+    for (const action of out.getActionList()) {
+      const target = action.target?.trim();
+      if (!target || target.startsWith('!')) continue;
+      if (memberNames.has(target.toLowerCase())) {
+        action.target = target + suffix;
+      }
+    }
+  }
 }

@@ -71,6 +71,8 @@ const PHYS_API = [
   'set_noclip',
   'set_state',
   'set_velocity',
+  'clone_brush_entity',
+  'remove_brush_entity',
 ];
 
 const read = readDtsApiNames({ dtsPath: DTS });

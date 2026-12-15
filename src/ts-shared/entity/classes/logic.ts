@@ -1,6 +1,6 @@
 /** 逻辑实体家族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
-import { FIELD_BOOLEAN, FIELD_FLOAT, FIELD_INTEGER, FIELD_INPUT, FIELD_STRING, FIELD_VOID, Variant } from '../variant.js';
+import { FIELD_BOOLEAN, FIELD_FLOAT, FIELD_INTEGER, FIELD_INPUT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { OutputTyped } from '../entity-io.js';
 import { g_Runtime } from '../runtime.js';
 import type { InputData } from '../types.js';
@@ -705,15 +705,19 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
     fire(maker, 'OnEntityFailedSpawn', activator);
     return;
   }
+  let spawnOrigin = maker.origin;
   if (originName) {
-    // SDK 先 FindEntityByName(anchor)，找不到就整次不生成；找到才用它的 origin/angles。
-    // 单实例闭环没有可复制的成员几何，这里只校验 anchor 存在，不按它落点。
-    if (!findByName(originName)) {
+    // SDK 先 FindEntityByName(anchor)，找不到就整次不生成；找到才用它的 origin。
+    const anchor = findByName(originName);
+    if (!anchor) {
       maker.runtime.log('env_entity_maker ForceSpawnAtEntityOrigin 找不到 anchor: ' + originName);
       return;
     }
+    spawnOrigin = anchor.origin;
   }
-  template.acceptInput('ForceSpawn', maker, maker, Variant.void(), 0);
+  forceSpawnTemplate(template, spawnOrigin);
+  template.runtime.emit({ kind: 'templateSpawn', detail: template.targetname });
+  fire(template, 'OnEntitySpawned', maker);
   fire(maker, 'OnEntitySpawned', maker);
 }
 

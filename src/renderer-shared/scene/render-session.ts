@@ -1128,6 +1128,22 @@ export class RenderSession {
     this.nearPlane.invalidateCache();
   }
 
+  /** 注册运行期克隆出的动态实体组，确保矩阵更新、环境光采样与近平面缓存同步。 */
+  registerDynamicEntityGroup(entityIndex: number, group: THREE.Group): void {
+    group.matrixAutoUpdate = true;
+    group.updateMatrixWorld(true);
+    this.dynGroups.set(entityIndex, group);
+    this.dirtyDynamicEntities.add(entityIndex);
+    this.nearPlane.invalidateCache();
+  }
+
+  /** 注销运行期移除的动态实体组。 */
+  unregisterDynamicEntityGroup(entityIndex: number): void {
+    this.dynGroups.delete(entityIndex);
+    this.dirtyDynamicEntities.delete(entityIndex);
+    this.nearPlane.invalidateCache();
+  }
+
   /** 释放场景扩展图元（激光束 / PCF 粒子 / 地图资产实体）及其根节点；幂等。 */
   private disposeSceneExtras(): void {
     if (this.laserBeams) {

@@ -34,11 +34,15 @@ interface Vector3Like {
 
 interface Object3DLike {
   readonly isMesh?: boolean;
+  name?: string;
   visible?: boolean;
   readonly parent?: Object3DLike | null;
   readonly geometry?: GeometryLike;
-  readonly userData?: Record<string, unknown>;
+  userData?: Record<string, unknown>;
   readonly position?: Vector3Like;
+  add?(child: Object3DLike): void;
+  remove?(child: Object3DLike): void;
+  traverse?(callback: (object: Object3DLike) => void): void;
 }
 
 interface MeshLike {
@@ -59,6 +63,7 @@ interface EulerLike {
 interface GroupLike extends Object3DLike {
   readonly position: Vector3Like;
   readonly rotation?: EulerLike;
+  clone?(recursive?: boolean): GroupLike;
 }
 
 /** PVS 逐三角形过滤挂在 mesh.userData 上的状态（见 `src/renderer-shared/scene/cluster-filter.ts`）。 */
@@ -332,6 +337,10 @@ export class BrushEntityVisibility {
   private readonly bindings = new Map<number, EntityBinding>();
   /** 动态实体组：组级显隐/位移优先于逐区间写 buffer。 */
   private readonly entityGroups = new Map<number, GroupLike>();
+  /** 运行期克隆出来的动态实体组（只含克隆体，不含原生母版）。 */
+  private readonly clonedGroups = new Map<number, GroupLike>();
+  /** 期望的克隆体映射（dstEntity -> { src, offset }），用于 refresh() 重放。 */
+  private readonly desiredClones = new Map<number, { src: number; offset: [number, number, number] }>();
   /** 每组的出生位置（组位移 = 出生位置 + 绝对偏移；restoreAll 归位用）。 */
   private readonly groupBasePositions = new Map<number, [number, number, number]>();
   /** 当前被组级隐藏的实体下标。 */
@@ -369,6 +378,7 @@ export class BrushEntityVisibility {
     this.desiredHidden.clear();
     this.desiredOffsets.clear();
     this.desiredRotations.clear();
+    this.desiredClones.clear();
     const root = sceneRoot as SceneRootLike | null | undefined;
     if (!root || typeof root.traverse !== 'function') {
       this.limitations.push('宿主未注入 sceneRoot：拿不到合并后的几何（面板状态行会显示未载图）');
@@ -450,6 +460,16 @@ export class BrushEntityVisibility {
       binding.offset = [0, 0, 0];
       for (const slot of binding.slots) this.writeSlotOffset(slot, [0, 0, 0]);
     }
+    // 先摘除所有运行期克隆组（不 dispose 共享几何/材质，不碰原生母版）。
+    for (const [entityIndex, group] of this.clonedGroups) {
+      group.parent?.remove?.(group);
+      this.entityGroups.delete(entityIndex);
+      this.groupBasePositions.delete(entityIndex);
+      if (this.hiddenGroups.delete(entityIndex)) {
+        this.hiddenEntities -= 1;
+      }
+    }
+    this.clonedGroups.clear();
     // 动态组同样要回到出生状态：显隐恢复、位移归零；计数与隐藏集合同步扣减。
     for (const entityIndex of this.hiddenGroups) {
       const group = this.entityGroups.get(entityIndex);
@@ -575,6 +595,71 @@ export class BrushEntityVisibility {
     this.desiredHidden.clear();
     this.desiredOffsets.clear();
     this.desiredRotations.clear();
+    this.desiredClones.clear();
+  }
+
+  /** 运行期克隆动态实体组到 `dstEntityIndex` 并平移 `offset`。 */
+  cloneEntityGroup(
+    srcEntityIndex: number,
+    dstEntityIndex: number,
+    offset: [number, number, number],
+  ): GroupLike | null {
+    this.desiredClones.set(dstEntityIndex, { src: srcEntityIndex, offset: [offset[0], offset[1], offset[2]] });
+    if (this.clonedGroups.has(dstEntityIndex)) {
+      this.removeClonedGroupOnly(dstEntityIndex);
+    }
+    const srcGroup = this.entityGroups.get(srcEntityIndex);
+    if (!srcGroup || typeof srcGroup.clone !== 'function') return null;
+    const cloned = srcGroup.clone(true);
+    cloned.name = `vbsp_dyn_ent_${dstEntityIndex}`;
+    cloned.userData = { ...(cloned.userData ?? {}), [DYNAMIC_ENTITY_GROUP_KEY]: dstEntityIndex };
+    cloned.traverse?.((obj) => {
+      obj.visible = true;
+      if (obj.userData && typeof obj.userData['vbspDynamicEntity'] === 'number') {
+        obj.userData = { ...obj.userData, vbspDynamicEntity: dstEntityIndex };
+      }
+    });
+    const srcBase = this.groupBasePositions.get(srcEntityIndex) ?? [
+      srcGroup.position.x,
+      srcGroup.position.y,
+      srcGroup.position.z,
+    ];
+    const base: [number, number, number] = [
+      srcBase[0] + offset[0],
+      srcBase[1] + offset[1],
+      srcBase[2] + offset[2],
+    ];
+    cloned.position.set(base[0], base[1], base[2]);
+    cloned.rotation?.set(0, 0, 0);
+    cloned.visible = true;
+    const parent = srcGroup.parent ?? (this.root as Object3DLike | null);
+    parent?.add?.(cloned);
+    this.entityGroups.set(dstEntityIndex, cloned);
+    this.groupBasePositions.set(dstEntityIndex, base);
+    this.clonedGroups.set(dstEntityIndex, cloned);
+    return cloned;
+  }
+
+  /** 运行期移除克隆出的动态实体组（绝不移除原生母版组）。 */
+  removeEntityGroup(entityIndex: number): boolean {
+    this.desiredClones.delete(entityIndex);
+    this.desiredHidden.delete(entityIndex);
+    this.desiredOffsets.delete(entityIndex);
+    this.desiredRotations.delete(entityIndex);
+    return this.removeClonedGroupOnly(entityIndex);
+  }
+
+  private removeClonedGroupOnly(entityIndex: number): boolean {
+    const group = this.clonedGroups.get(entityIndex);
+    if (!group) return false;
+    group.parent?.remove?.(group);
+    this.clonedGroups.delete(entityIndex);
+    this.entityGroups.delete(entityIndex);
+    this.groupBasePositions.delete(entityIndex);
+    if (this.hiddenGroups.delete(entityIndex)) {
+      this.hiddenEntities -= 1;
+    }
+    return true;
   }
 
   // 内部实现
@@ -610,6 +695,9 @@ export class BrushEntityVisibility {
     this.root = root;
     this.sceneLoaded = root !== null;
     if (root) this.collectGroups(root);
+    for (const [dst, spec] of this.desiredClones) {
+      this.cloneEntityGroup(spec.src, dst, spec.offset);
+    }
     root?.traverse((object) => {
       if (!object || object.isMesh === false) return;
       // 动态实体组在 refresh 后会被重新收集；其网格同样跳过区间索引。

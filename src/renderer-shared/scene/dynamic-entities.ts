@@ -64,13 +64,34 @@ export function parseDynamicEntityIndices(
 ): Set<number> {
   const indices = new Set<number>();
   const blocks = resolveEntityBlocks(entityIoJsonOrBlocks);
+  const templateExact = new Set<string>();
+  const templatePrefixes: string[] = [];
+  for (let index = 0; index < blocks.length; index++) {
+    const record = blocks[index];
+    const classname = typeof record.classname === 'string' ? record.classname.trim().toLowerCase() : '';
+    if (classname !== 'point_template') continue;
+    for (let i = 1; i <= 16; i++) {
+      const key = 'template' + String(i).padStart(2, '0');
+      const raw = record[key];
+      if (typeof raw !== 'string') continue;
+      const q = raw.trim().toLowerCase();
+      if (!q) continue;
+      const star = q.indexOf('*');
+      if (star >= 0) templatePrefixes.push(q.slice(0, star));
+      else templateExact.add(q);
+    }
+  }
   for (let index = 0; index < blocks.length; index++) {
     const record = blocks[index];
     const classname = typeof record.classname === 'string' ? record.classname.trim().toLowerCase() : '';
     if (NEVER_DYNAMIC_CLASSNAMES.has(classname)) continue;
     const parentname = record.parentname;
     const hasParent = typeof parentname === 'string' && parentname.trim() !== '';
-    if (hasParent || DYNAMIC_ENTITY_CLASSNAMES.has(classname)) {
+    const targetname = typeof record.targetname === 'string' ? record.targetname.trim().toLowerCase() : '';
+    const isTemplateMember =
+      targetname !== '' &&
+      (templateExact.has(targetname) || templatePrefixes.some((p) => targetname.startsWith(p)));
+    if (hasParent || DYNAMIC_ENTITY_CLASSNAMES.has(classname) || isTemplateMember) {
       indices.add(index);
     }
   }

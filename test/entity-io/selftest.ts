@@ -443,7 +443,7 @@ check('A20 重复键 / Hammer # 后缀：同名 output 全部保留', () => {
   sys.dispose();
 });
 
-check('A21 point_template：单站点模板出生摘除成员，ForceSpawn 恢复并派发 OnEntitySpawned', () => {
+check('A21 point_template：蓝图快照摘除母版，ForceSpawn 克隆新实例并派发 OnEntitySpawned', () => {
   const blocks = [
     block('point_template', [
       ['targetname', 'tpl_solo'],
@@ -459,104 +459,97 @@ check('A21 point_template：单站点模板出生摘除成员，ForceSpawn 恢�
     block('logic_relay', [['targetname', 'kicker'], ['OnTrigger', 'tpl_solo,ForceSpawn,,0,-1']]),
   ];
   const { sys, host } = fixture(blocks);
-  const find = (name: string) => {
-    const entity = sys.entList.findFirstByName(name);
-    assert(entity, '找不到实体 ' + name);
-    return entity;
-  };
   const summary = sys.templateStats();
-  eq(summary.managed.length, 1, '接管 1 个单站点模板');
+  eq(summary.managed.length, 1, '接管 1 个模板');
   eq(summary.managed[0], 'tpl_solo', '接管 tpl_solo');
   eq(summary.managedMembers, 3, '登记 3 个成员');
-
-  const brush = find('member_brush');
-  const trigger = find('member_trigger');
-  const logic = find('member_logic');
-  eq(brush.getBool('brushOn', true), false, 'brush 出生非实心');
-  eq(brush.disabled, true, 'brush 出生禁用');
-  assert(host.calls.brushEnabled.some((c) => c[0] === brush.index && c[1] === false), 'brush 隐藏已下发宿主');
-  eq(trigger.disabled, true, 'trigger 出生 disabled');
-  eq(trigger.triggerSolidFlag, false, 'trigger 出生摘除 FSOLID_TRIGGER');
-  eq(logic.disabled, true, 'logic 出生 disabled');
+  eq(summary.suppressedMembers, 3, '摘除 3 个母版');
+  eq(sys.entList.findFirstByName('member_brush'), null, '母版 brush 已从 entList 摘除');
+  assert(host.calls.brushEnabled.some((c) => c[0] === 1 && c[1] === false), '母版 brush 隐藏已下发宿主');
 
   sys.acceptInputOn('tpl_solo', 'ForceSpawn');
   sys.serviceEventsNow();
-  eq(brush.getBool('brushOn', true), true, 'ForceSpawn 后 brush 实心');
-  eq(brush.disabled, false, 'ForceSpawn 后 brush 启用');
-  assert(host.calls.brushEnabled.some((c) => c[0] === brush.index && c[1] === true), 'brush 恢复已下发宿主');
-  eq(trigger.disabled, false, 'ForceSpawn 后 trigger 启用');
-  eq(trigger.triggerSolidFlag, true, 'ForceSpawn 后 trigger 恢复 FSOLID_TRIGGER');
-  eq(logic.disabled, false, 'ForceSpawn 后 logic 启用');
+  const clonedBrush = sys.entList.findFirstByName('member_brush&0001');
+  const clonedTrigger = sys.entList.findFirstByName('member_trigger&0001');
+  const clonedLogic = sys.entList.findFirstByName('member_logic&0001');
+  assert(clonedBrush && !clonedBrush.disabled, '克隆 brush 已生成并启用');
+  assert(clonedTrigger && !clonedTrigger.disabled && clonedTrigger.triggerSolidFlag, '克隆 trigger 已生成并启用');
+  assert(clonedLogic && !clonedLogic.disabled, '克隆 logic 已生成并启用');
+  assert(host.calls.brushCloned.some((c) => c.src === 1 && c.dst === clonedBrush!.index), '已通知宿主克隆 brush');
   assert(host.calls.commands.includes('spawned'), 'OnEntitySpawned 输出已派发');
   sys.dispose();
 });
 
-check('A22 env_entity_maker：ForceSpawn / ForceSpawnAtEntityOrigin 转调模板', () => {
+check('A22 env_entity_maker：ForceSpawn / ForceSpawnAtEntityOrigin 按落点偏移克隆', () => {
   const blocks = [
-    block('point_template', [['targetname', 'tpl_maker'], ['Template01', 'm_brush']]),
-    block('func_brush', [['targetname', 'm_brush']]),
+    block('point_template', [['targetname', 'tpl_maker'], ['origin', '0 0 0'], ['Template01', 'm_brush']]),
+    block('func_brush', [['targetname', 'm_brush'], ['origin', '0 0 0']]),
     block('env_entity_maker', [
-      ['targetname', 'mk'], ['EntityTemplate', 'tpl_maker'],
+      ['targetname', 'mk'], ['EntityTemplate', 'tpl_maker'], ['origin', '100 0 0'],
       ['OnEntitySpawned', 'sv2,Command,maker_spawned,0,-1'],
     ]),
-    block('point_template', [['targetname', 'tpl_origin'], ['Template01', 'm_origin_brush']]),
-    block('func_brush', [['targetname', 'm_origin_brush']]),
+    block('point_template', [['targetname', 'tpl_origin'], ['origin', '0 0 0'], ['Template01', 'm_origin_brush']]),
+    block('func_brush', [['targetname', 'm_origin_brush'], ['origin', '0 0 0']]),
     block('env_entity_maker', [
       ['targetname', 'mk2'], ['EntityTemplate', 'tpl_origin'],
       ['OnEntitySpawned', 'sv3,Command,origin_spawned,0,-1'],
     ]),
-    block('logic_relay', [['targetname', 'spot']]),
-    block('logic_relay', [['targetname', 'fire_maker'], ['OnTrigger', 'mk,ForceSpawn,,0,-1']]),
-    block('logic_relay', [['targetname', 'fire_origin'], ['OnTrigger', 'mk2,ForceSpawnAtEntityOrigin,spot,0,-1']]),
+    block('logic_relay', [['targetname', 'spot'], ['origin', '250 0 0']]),
     block('point_servercommand', [['targetname', 'sv2']]),
     block('point_servercommand', [['targetname', 'sv3']]),
   ];
   const { sys, host } = fixture(blocks);
-  const find = (name: string) => {
-    const entity = sys.entList.findFirstByName(name);
-    assert(entity, '找不到实体 ' + name);
-    return entity;
-  };
   const summary = sys.templateStats();
-  eq(summary.managed.length, 2, '两个单站点模板都被接管');
-  eq(find('m_brush').disabled, true, 'maker 模板成员出生摘除');
-  eq(find('m_origin_brush').disabled, true, 'origin 模板成员出生摘除');
+  eq(summary.managed.length, 2, '两个模板都被接管');
 
   sys.acceptInputOn('mk', 'ForceSpawn');
   sys.serviceEventsNow();
-  eq(find('m_brush').disabled, false, 'ForceSpawn 恢复成员');
+  const c1 = sys.entList.findFirstByName('m_brush&0001');
+  assert(c1 && !c1.disabled, 'ForceSpawn 克隆成员');
+  assert(host.calls.brushCloned.some((c) => c.dst === c1!.index && c.offset[2] === 100), 'maker 落点偏移已传递');
   assert(host.calls.commands.includes('maker_spawned'), 'maker OnEntitySpawned');
 
   sys.acceptInputOn('mk2', 'ForceSpawnAtEntityOrigin', Variant.fromString('spot'));
   sys.serviceEventsNow();
-  eq(find('m_origin_brush').disabled, false, 'ForceSpawnAtEntityOrigin 恢复成员');
+  const c2 = sys.entList.findFirstByName('m_origin_brush&0002');
+  assert(c2 && !c2.disabled, 'ForceSpawnAtEntityOrigin 克隆成员');
+  assert(host.calls.brushCloned.some((c) => c.dst === c2!.index && c.offset[2] === 250), 'anchor 落点偏移已传递');
   assert(host.calls.commands.includes('origin_spawned'), 'maker origin OnEntitySpawned');
   sys.dispose();
 });
 
-check('A23 多站点 / DONTREMOVE：模板成员保持现状不接管', () => {
+check('A23 多站点与 DONTREMOVE：多站点全接管并并发克隆，bit0 保留原件且可克隆', () => {
   const blocks = [
-    block('point_template', [['targetname', 'tpl_multi'], ['Template01', 'multi_member']]),
+    block('point_template', [['targetname', 'tpl_multi'], ['Template01', 'multi_member'], ['Template02', 'multi_relay']]),
     block('func_brush', [['targetname', 'multi_member']]),
+    block('logic_relay', [['targetname', 'multi_relay'], ['OnTrigger', 'multi_member,Kill,,0,-1']]),
     block('logic_relay', [['targetname', 'f1'], ['OnTrigger', 'tpl_multi,ForceSpawn,,0,-1']]),
     block('logic_relay', [['targetname', 'f2'], ['OnTrigger', 'tpl_multi,ForceSpawn,,0,-1']]),
     block('point_template', [['targetname', 'tpl_keep'], ['spawnflags', '1'], ['Template01', 'keep_member']]),
     block('func_brush', [['targetname', 'keep_member']]),
   ];
   const { sys, host } = fixture(blocks);
-  const find = (name: string) => {
-    const entity = sys.entList.findFirstByName(name);
-    assert(entity, '找不到实体 ' + name);
-    return entity;
-  };
   const summary = sys.templateStats();
-  eq(summary.managed.length, 0, '没有模板被接管');
-  eq(summary.skippedMultiSite.length, 1, '1 个多站点模板被跳过');
-  eq(summary.skippedMultiSite[0], 'tpl_multi', '跳过 tpl_multi');
-  eq(summary.skippedKeepMembers[0], 'tpl_keep', 'bit0 模板跳过');
-  eq(find('multi_member').disabled, false, '多站点成员保持可见');
-  eq(find('keep_member').disabled, false, 'bit0 成员保持可见');
-  assert(!host.calls.brushEnabled.some((c) => c[0] === find('multi_member').index), '多站点成员未下发隐藏');
+  eq(summary.managed.length, 2, '多站点与 bit0 模板均建立蓝图');
+  eq(summary.skippedMultiSite.length, 0, '不再跳过多站点模板');
+  eq(summary.skippedKeepMembers[0], 'tpl_keep', 'bit0 模板记录在 skippedKeepMembers');
+  assert(sys.entList.findFirstByName('keep_member'), 'bit0 原件保留在世界中');
+
+  sys.acceptInputOn('f1', 'Trigger');
+  sys.serviceEventsNow();
+  sys.acceptInputOn('f2', 'Trigger');
+  sys.serviceEventsNow();
+  const m1 = sys.entList.findFirstByName('multi_member&0001');
+  const m2 = sys.entList.findFirstByName('multi_member&0002');
+  assert(m1 && m2 && m1 !== m2, '两次 ForceSpawn 生成两份独立实例');
+
+  // 触发第一份实例的 relay Kill 其自身成员，不应误杀第二份实例
+  sys.acceptInputOn('multi_relay&0001', 'Trigger');
+  sys.serviceEventsNow();
+  sys.frame(0.01);
+  eq(sys.entList.findFirstByName('multi_member&0001'), null, '第一份成员已被 Kill');
+  assert(sys.entList.findFirstByName('multi_member&0002'), '第二份成员仍存活');
+  assert(host.calls.brushRemoved.includes(m1!.index), 'Kill 动态克隆体已通知宿主回收');
   sys.dispose();
 });
 
@@ -597,7 +590,8 @@ for (const name of mapNames) {
     });
     sys.load({ entities_text: text, volumes: [] });
     const stats = sys.stats();
-    eq(stats.entityCount, blocks.length + 1, '实体数 = 块数 + 玩家');
+    const tplStats = sys.templateStats();
+    eq(stats.entityCount + tplStats.suppressedMembers, blocks.length + 1, '实体数 + 摘除母版 = 块数 + 玩家');
     assert(stats.outputConnections > 0, '至少解析出一条 output 连接');
     // 跑几帧让 logic_auto / logic_timer / 延迟输出走一遍，验证不会抛错或死循环。
     for (let i = 0; i < 8; i++) sys.frame(0.1);
@@ -643,7 +637,17 @@ if (!wasmExport || probeMaps.length === 0) {
       // 取**加载瞬间**的快照：跑帧后 timesToFire 会删连接、Kill 会删实体，
       // 那时的计数与 B 组不可通约（判据假结案的另一个坑）。
       const loaded = sys.stats();
-      eq(loaded.volumeEntities, data.volumes.length, '体积全部挂回实体');
+      const tplStats = sys.templateStats();
+      eq(loaded.volumeEntities + tplStats.suppressedVolumeMembers, data.volumes.length, '体积全部挂回实体（含摘除母版）');
+      if (name === 'ze_cursed_bear_tales_v1_2.bsp') {
+        eq(tplStats.managed.length, 20, 'ze_cursed 20 个模板全接管');
+        eq(tplStats.skippedMultiSite.length, 0, 'ze_cursed 无跳过多站点模板');
+        sys.acceptInputOn('template_npc_maker_biscuit', 'ForceSpawn');
+        sys.acceptInputOn('template_npc_maker_biscuit', 'ForceSpawn');
+        sys.frame(0.05);
+        assert(sys.entList.findFirstByName('npc_physbox_biscuit&0001'), 'biscuit #1 生成');
+        assert(sys.entList.findFirstByName('npc_physbox_biscuit&0002'), 'biscuit #2 生成');
+      }
       // 把玩家放进第一个 brush 的 AABB 中心，跑几帧走完整 touch → I/O 链。
       const first = data.volumes[0].brushes[0];
       rec.player.origin = [

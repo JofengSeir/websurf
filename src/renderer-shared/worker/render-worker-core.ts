@@ -331,6 +331,17 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
       } else if (c.kind === 'brush-rotation') {
         brushVisibility?.setEntityRotation(c.entity, c.angles);
         session?.setEntityRotation(c.entity, c.angles);
+      } else if (c.kind === 'brush-clone') {
+        const cloned = brushVisibility?.cloneEntityGroup(c.srcEntity, c.dstEntity, c.offset);
+        if (cloned && session) {
+          session.registerDynamicEntityGroup(
+            c.dstEntity,
+            cloned as Parameters<typeof session.registerDynamicEntityGroup>[1],
+          );
+        }
+      } else if (c.kind === 'brush-remove') {
+        brushVisibility?.removeEntityGroup(c.entity);
+        session?.unregisterDynamicEntityGroup(c.entity);
       } else if (c.kind === 'sprite-visible') {
         session?.setSpriteVisible(c.entity, c.visible);
       } else if (c.kind === 'particle-active') {

@@ -84,6 +84,10 @@ export interface EntityHost {
   setBrushOffset?(entityIndex: number, offset: Vec3): void;
   /** 运行期旋转实体 brush 的渲染几何（`func_rotating` / `func_door_rotating`）。 */
   setBrushRotation?(entityIndex: number, angles: Vec3): void;
+  /** 运行期克隆模板成员的 brush / prop 几何与碰撞体到新实体下标并平移 `offset`。 */
+  cloneBrushEntity?(srcEntityIndex: number, dstEntityIndex: number, offset: Vec3): void;
+  /** 运行期移除动态克隆实体的 brush / prop 几何与碰撞体。 */
+  removeBrushEntity?(entityIndex: number): void;
   /** `trigger_gravity` 改玩家重力倍数；不实现时该 trigger 只记录状态。 */
   setPlayerGravity?(value: number): void;
   /** `player_speedmod` 的 ModifySpeed 速率倍率与禁跳（`spawnflags & 4`）开关。 */
@@ -125,6 +129,8 @@ export interface EntityIoPayload {
 export interface EntityEventData {
   /** 实体下标（`entityIndex` 数组下标语义）。 */
   entity?: number;
+  /** 克隆事件（`brush:clone`）的源模板实体下标。 */
+  srcEntity?: number;
   /** 开关类事件的目标状态。 */
   on?: boolean;
   /** 向量类事件（位移 / 旋转 / 速度）的三个分量。 */

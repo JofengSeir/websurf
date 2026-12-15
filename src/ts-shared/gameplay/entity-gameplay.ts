@@ -33,6 +33,10 @@ export interface GameplayPhysLike {
   set_teleport_enabled?(entity: number, enabled: boolean): boolean;
   /** 查询实体传送区域当前是否启用（诊断/重放用；实现缺失时视为未知）。 */
   teleport_enabled?(entity: number): boolean;
+  /** 运行期克隆动态实体 brush / 梯子到新实体下标并平移。 */
+  clone_brush_entity?(srcEntity: number, dstEntity: number, ox: number, oy: number, oz: number): number;
+  /** 运行期移除动态克隆实体的 brush / 梯子。 */
+  remove_brush_entity?(entity: number): number;
 }
 
 /** 带体积的 trigger（可视化 / 调试用）；与 debug `ColliderDebug` 的 `EntityTriggerBoxView` 同形。 */
@@ -78,6 +82,10 @@ export interface EntityGameplayOptions {
   onParticleActiveChange?: (entity: number, active: boolean) => void;
   /** `prop_dynamic` 的 TurnOn / TurnOff 可见性变化（含载入时 `StartDisabled` 的初态）。只表示「该不该画」，不动碰撞：SDK 的 `EF_NODRAW` 不影响 solid。 */
   onPropVisibleChange?: (entity: number, visible: boolean) => void;
+  /** 运行期克隆动态实体 brush / prop 几何。 */
+  onBrushClone?: (srcEntity: number, dstEntity: number, offset: [number, number, number]) => void;
+  /** 运行期移除动态克隆实体的 brush / prop 几何。 */
+  onBrushRemove?: (entity: number) => void;
 }
 
 /** 浮点比较阈值：跳高目标值只在跨过 1e-6 时下发。 */
@@ -247,6 +255,8 @@ export class EntityGameplay {
   private teleportEnabled = new Map<number, boolean>();
   /** `parentname` 父子关系（`父实体下标 → 子实体下标[]`）：`func_movelinear` 平台移动时，挂在它下面的 prop/brush（矿车、车轮、灯光、旋转体…）要跟着平移。 */
   private childrenByParent = new Map<number, number[]>();
+  /** 运行期克隆出的实体镜像（`dstEntity → { src, offset }`）：物理实例换代时按它重放。 */
+  private brushClones = new Map<number, { src: number; offset: [number, number, number] }>();
   /** 预索引 `trigger_teleport*` 实体列表，避免每步遍历全图数千实体。 */
   private teleportTriggerEntities: Entity[] = [];
   /** 当前模拟步复用的玩家状态（由 `update(dt, rawState)` 注入，避免同拍多次跨 WASM 调 `phys.state`）。 */
@@ -385,6 +395,7 @@ export class EntityGameplay {
     this.brushRotation.clear();
     this.teleportEnabled.clear();
     this.childrenByParent.clear();
+    this.brushClones.clear();
     this.teleportTriggerEntities = [];
     this.stepPlayerState = null;
     this.entitySystem = attachEntitySystem({
@@ -475,6 +486,10 @@ export class EntityGameplay {
           }
           this.playerNamePushed = null;
           this.teleportFilterPushed = null;
+          // 先重放克隆体，再重放 solid/offset/teleport。
+          for (const [dst, spec] of this.brushClones) {
+            phys.clone_brush_entity?.(spec.src, dst, spec.offset[0], spec.offset[1], spec.offset[2]);
+          }
           // brush 开关镜像重放：`load` 时物理实例还不存在（见 loadScene →
           // buildPredictionWorld 顺序），期间发生的 `func_wall_toggle` / 门事件要补到新世界。
           for (const [entity, solid] of this.brushSolid) {
@@ -570,6 +585,7 @@ export class EntityGameplay {
     this.brushRotation.clear();
     this.teleportEnabled.clear();
     this.childrenByParent.clear();
+    this.brushClones.clear();
   }
 
   // 事件 → 物理/权威
@@ -649,8 +665,67 @@ export class EntityGameplay {
       // `prop_dynamic` 的 TurnOn / TurnOff；与 brush 分开，避免误关碰撞。
       const v = toggleFromEvent(event);
       if (v) this.options.onPropVisibleChange?.(v.entity, v.on);
+    } else if (event.kind === 'brush:clone') {
+      const data = event.data;
+      if (
+        data &&
+        typeof data.srcEntity === 'number' &&
+        typeof data.entity === 'number' &&
+        typeof data.x === 'number' &&
+        typeof data.y === 'number' &&
+        typeof data.z === 'number'
+      ) {
+        const offset: [number, number, number] = [data.x, data.y, data.z];
+        this.brushClones.set(data.entity, { src: data.srcEntity, offset });
+        this.options.getPhys()?.clone_brush_entity?.(data.srcEntity, data.entity, offset[0], offset[1], offset[2]);
+        this.options.onBrushClone?.(data.srcEntity, data.entity, offset);
+      }
+    } else if (event.kind === 'brush:remove') {
+      const entity = event.data?.entity;
+      if (typeof entity === 'number') {
+        this.brushClones.delete(entity);
+        this.brushSolid.delete(entity);
+        this.brushOffset.delete(entity);
+        this.brushRotation.delete(entity);
+        this.teleportEnabled.delete(entity);
+        this.childrenByParent.delete(entity);
+        this.options.getPhys()?.remove_brush_entity?.(entity);
+        this.options.onBrushRemove?.(entity);
+      }
+    } else if (event.kind === 'entity:clonedBatch') {
+      this.refreshDynamicClonedIndices();
     }
     this.options.onEntityEvent?.(event);
+  }
+
+  /** 克隆批次落地后增量刷新 `childrenByParent` 与 `teleportTriggerEntities`。 */
+  private refreshDynamicClonedIndices(): void {
+    const entities = this.entitySystem?.entList.entities;
+    if (!entities) return;
+    this.childrenByParent.clear();
+    const byName = new Map<string, number[]>();
+    const tpSeen = new Set(this.teleportTriggerEntities);
+    for (const entity of entities) {
+      const name = entity.targetname?.toLowerCase();
+      if (name) {
+        const list = byName.get(name);
+        if (list) list.push(entity.index);
+        else byName.set(name, [entity.index]);
+      }
+      if (entity.classname.startsWith('trigger_teleport') && !tpSeen.has(entity)) {
+        this.teleportTriggerEntities.push(entity);
+        tpSeen.add(entity);
+      }
+    }
+    for (const entity of entities) {
+      const parentName = entity.getRaw('parentname')?.trim().toLowerCase();
+      if (!parentName) continue;
+      for (const parent of byName.get(parentName) ?? []) {
+        const kids = this.childrenByParent.get(parent);
+        if (kids) kids.push(entity.index);
+        else this.childrenByParent.set(parent, [entity.index]);
+      }
+    }
   }
 
   /** 把某实体的绝对位移同时落到镜像、物理线与宿主渲染回调。 `update` 在物理实例换代时按镜像重放，所以这里必须先写镜像再下发。 */

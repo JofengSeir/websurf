@@ -212,6 +212,8 @@ export type RenderEntityCmd =
   | { kind: 'brush-hidden'; entity: number; hidden: boolean }
   | { kind: 'brush-offset'; entity: number; offset: [number, number, number] }
   | { kind: 'brush-rotation'; entity: number; angles: [number, number, number] }
+  | { kind: 'brush-clone'; srcEntity: number; dstEntity: number; offset: [number, number, number] }
+  | { kind: 'brush-remove'; entity: number }
   | { kind: 'sprite-visible'; entity: number; visible: boolean }
   | { kind: 'particle-active'; entity: number; active: boolean }
   | { kind: 'laser-clips'; fractions: number[] };

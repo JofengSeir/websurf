@@ -63,6 +63,19 @@ export interface EntityClass {
   spawnFlags?: Record<string, number>;
 }
 
+/** `point_template` 运行期克隆单个成员的规格。 */
+export interface CloneEntitySpec {
+  readonly srcIndex: number;
+  readonly classname: string;
+  readonly props: readonly KeyValuePair[];
+  readonly volumes: readonly EntityBrushVolume[];
+  readonly origin: Vec3;
+  readonly delta: Vec3;
+  readonly suffix: string;
+  readonly memberNames: ReadonlySet<string>;
+  readonly hasVisualOrPhys: boolean;
+}
+
 /** 宿主侧运行期能力；由 `EntitySystem` 实现，避免实体层反向依赖系统层。 */
 export interface EntityRuntime {
   readonly host: EntityHost;
@@ -85,6 +98,10 @@ export interface EntityRuntime {
   refreshEntityIndex?(entity: Entity): void;
   /** think 状态变化通知（供 EntitySystem 维护活跃 think 集合，避免每帧全表扫描）。 */
   onThinkChanged?(entity: Entity, active: boolean): void;
+  /** 摘除模板母版实体（清空 think/queue/touch 并从 entList 移出，但保留其物理/渲染母版）。 */
+  suppressTemplateSource?(entity: Entity): void;
+  /** 批量克隆模板成员并执行 Spawn → Activate → 同步索引。 */
+  spawnClonedEntities?(specs: readonly CloneEntitySpec[]): Entity[];
 }
 
 /** `TICK_NEVER_THINK`：没有待执行的 think。 */
