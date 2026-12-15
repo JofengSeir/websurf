@@ -243,6 +243,12 @@ if (allSteps.some((s) => s.needsWasmCache) && !wasmOptDir) {
 
 function buildEnv(step) {
   const env = { ...process.env };
+  if (step.kind === 'cargo') {
+    const existing = (env.RUSTFLAGS ?? '').trim();
+    if (!/-D\s*warnings\b/.test(existing)) {
+      env.RUSTFLAGS = existing ? `${existing} -D warnings` : '-D warnings';
+    }
+  }
   if (step.needsWasmCache && (wasmBindgenDir || wasmOptDir)) {
     const pathKey = Object.keys(env).find((key) => key.toLowerCase() === 'path') ?? 'PATH';
     const cacheDirs = [...new Set([wasmBindgenDir, wasmOptDir].filter(Boolean))];

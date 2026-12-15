@@ -67,6 +67,8 @@ jobs:
     name: rust unit tests (websurf-phys)
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -87,6 +89,8 @@ jobs:
     name: wasm-core unit tests (host)
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    env:
+      RUSTFLAGS: -D warnings
     steps:
       - name: Checkout
         uses: actions/checkout@v4

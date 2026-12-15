@@ -95,13 +95,12 @@ where
     T::Args<'static>: Default,
     <T as BinRead>::Args<'static>: Clone,
 {
-    use binrw::BinReaderExt;
     use std::any::type_name;
 
     let bytes = [0; 512];
     let mut reader = Cursor::new(bytes);
 
-    let _ = reader.read_le::<T>().unwrap();
+    let _ = binrw::BinReaderExt::read_le::<T>(&mut reader).unwrap();
 
     assert_eq!(
         reader.position() as usize,
