@@ -332,6 +332,12 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         brushVisibility?.setEntityRotation(c.entity, c.angles);
         session?.setEntityRotation(c.entity, c.angles);
       } else if (c.kind === 'brush-clone') {
+        brushVisibility?.setCloneObserver((entityIndex, group) => {
+          session?.registerDynamicEntityGroup(
+            entityIndex,
+            group as Parameters<NonNullable<typeof session>['registerDynamicEntityGroup']>[1],
+          );
+        });
         const cloned = brushVisibility?.cloneEntityGroup(c.srcEntity, c.dstEntity, c.offset);
         if (cloned && session) {
           session.registerDynamicEntityGroup(

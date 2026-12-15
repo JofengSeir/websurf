@@ -405,6 +405,12 @@ export abstract class RendererMainBase {
   /** 装配共享 `EntityGameplay` 宿主（debug/game 同构的 6 条实体→渲染同步通道）。 */
   protected setupGameplayHost(entityIoJson: string | undefined, opts: GameplayHostOptions): void {
     this.gameplay?.dispose();
+    this.brushVisibility?.setCloneObserver((entityIndex, group) => {
+      this.session?.registerDynamicEntityGroup(
+        entityIndex,
+        group as Parameters<RenderSession['registerDynamicEntityGroup']>[1],
+      );
+    });
     const emitCmd = opts.onRenderEntityCmd;
     this.gameplay = new EntityGameplay({
       getPlayerState: () =>

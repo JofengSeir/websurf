@@ -341,6 +341,8 @@ export class BrushEntityVisibility {
   private readonly clonedGroups = new Map<number, GroupLike>();
   /** 期望的克隆体映射（dstEntity -> { src, offset }），用于 refresh() 重放。 */
   private readonly desiredClones = new Map<number, { src: number; offset: [number, number, number] }>();
+  /** 克隆体创建/重放后的宿主回调（同步注册到 RenderSession.dynGroups）。 */
+  private onGroupCloned: ((entityIndex: number, group: GroupLike) => void) | null = null;
   /** 每组的出生位置（组位移 = 出生位置 + 绝对偏移；restoreAll 归位用）。 */
   private readonly groupBasePositions = new Map<number, [number, number, number]>();
   /** 当前被组级隐藏的实体下标。 */
@@ -598,6 +600,11 @@ export class BrushEntityVisibility {
     this.desiredClones.clear();
   }
 
+  /** 注册克隆组同步回调（首次克隆与 refresh() 重放均触发）。 */
+  setCloneObserver(observer: ((entityIndex: number, group: GroupLike) => void) | null): void {
+    this.onGroupCloned = observer;
+  }
+
   /** 运行期克隆动态实体组到 `dstEntityIndex` 并平移 `offset`。 */
   cloneEntityGroup(
     srcEntityIndex: number,
@@ -637,6 +644,7 @@ export class BrushEntityVisibility {
     this.entityGroups.set(dstEntityIndex, cloned);
     this.groupBasePositions.set(dstEntityIndex, base);
     this.clonedGroups.set(dstEntityIndex, cloned);
+    this.onGroupCloned?.(dstEntityIndex, cloned);
     return cloned;
   }
 

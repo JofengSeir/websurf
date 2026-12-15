@@ -5275,12 +5275,16 @@ test('brush-entity-visibility: cloneEntityGroup / removeEntityGroup 与 refresh 
   const srcGroup = makeGroup(5, [10, 20, 30]);
   root.add(srcGroup);
   const vis = new BrushEntityVisibility();
+  const observed = [];
+  vis.setCloneObserver((idx, grp) => observed.push({ idx, grp }));
   vis.build(root);
   vis.setEntityHidden(5, true);
   assert.equal(srcGroup.visible, false);
 
   const cloned = vis.cloneEntityGroup(5, 100, [100, 0, -10]);
   assert.ok(cloned);
+  assert.equal(observed.length, 1);
+  assert.equal(observed[0].idx, 100);
   assert.equal(cloned.visible, true, '母版隐藏不影响克隆体');
   assert.equal(cloned.position.x, 110);
   assert.equal(cloned.position.y, 20);
