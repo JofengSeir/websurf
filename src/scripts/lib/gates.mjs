@@ -14,6 +14,7 @@ export const L1_STATIC_GATES = [
   { id: 'shader-anchors', kind: 'node', label: 'Shader anchors gate (check-shader-anchors.mjs)', args: ['src/scripts/check-shader-anchors.mjs'] },
   { id: 'config-sync', kind: 'node', label: 'Config sync contract (check-config-sync-contract.mjs)', args: ['src/scripts/check-config-sync-contract.mjs'] },
   { id: 'comment-hygiene', kind: 'node', label: 'Comment hygiene gate (check-comment-hygiene.mjs)', args: ['src/scripts/check-comment-hygiene.mjs'] },
+  { id: 'repo-infra', kind: 'node', label: 'Repo infra & CI contracts (check-repo-infra.mjs)', args: ['src/scripts/check-repo-infra.mjs'] },
   { id: 'entity-cycles', kind: 'node', label: 'Entity import cycles (check-entity-cycles.mjs)', args: ['src/scripts/check-entity-cycles.mjs'] },
   { id: 'lock-consistency', kind: 'node', label: 'Lock & workspace baseline (check-lock-consistency.mjs)', args: ['src/scripts/check-lock-consistency.mjs'] },
   { id: 'viewer-wasm-src', kind: 'node', label: 'Viewer WASM source contract (check-wasm-api --source-only)', args: ['apps/viewer/scripts/check-wasm-api.mjs', '--source-only'] },

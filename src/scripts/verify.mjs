@@ -4,13 +4,15 @@
  * 分层调度；同层无副作用门禁自动并行执行并汇总全量报告。
  *
  * 用法：
- *   node src/scripts/verify.mjs <arch|gates|fast|ts|rust|full> [--list] [--skip-wasm] [--continue] [--serial]
- *   npm run verify:arch   # L1 静态架构与契约门禁（全并行，<1s）
- *   npm run verify:gates  # L1 + L2 全部门禁与 TS 单测（全并行，~1.5s）
- *   npm run verify:fast   # L1 + L2 + 三端 typecheck（无 pkg 时传 --skip-wasm 自动跳过未生成 wasm 类型）
- *   npm run verify:ts     # 三端 build:ts + L1 + L2 + 共享产物指纹
- *   npm run verify:rust   # websurf-phys + websurf-wasm-core 宿主机单测
- *   npm run verify:full   # rust + wasm + check:api + ts + L1 + L2 + GLB 门禁
+ *   node src/scripts/verify.mjs <arch|infra|gates|fast|ts|rust|full|changed> [--list] [--skip-wasm] [--continue] [--serial] [--base <ref>]
+ *   npm run verify:arch     # L1 静态架构与契约门禁（全并行，<1s）
+ *   npm run verify:infra    # L1 基础设施、工作流与注释卫生自检
+ *   npm run verify:gates    # L1 + L2 全部门禁与 TS 单测（全并行，~1.5s）
+ *   npm run verify:fast     # L1 + L2 + 三端 typecheck（无 pkg 时传 --skip-wasm 自动跳过未生成 wasm 类型）
+ *   npm run verify:ts       # L1 + L2 + 三端 build:ts + 共享产物指纹
+ *   npm run verify:rust     # websurf-phys + websurf-wasm-core 宿主机单测
+ *   npm run verify:full     # rust + wasm + check:api + ts + L1 + L2 + GLB 门禁
+ *   npm run verify:changed  # 按 git diff 自动路由最小充分门禁（默认推荐入口）
  */
 import { existsSync, readdirSync } from 'node:fs';
 import { dirname, delimiter, join } from 'node:path';
@@ -25,17 +27,40 @@ import {
 } from './lib/gates.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const PROFILES = ['arch', 'gates', 'fast', 'ts', 'rust', 'full'];
+const PROFILES = ['arch', 'infra', 'gates', 'fast', 'ts', 'rust', 'full', 'changed'];
 
 const argv = process.argv.slice(2);
-const profile = argv.find((a) => !a.startsWith('-'));
-const listOnly = argv.includes('--list');
-const skipWasm = argv.includes('--skip-wasm');
-const keepGoing = argv.includes('--continue');
-const serial = argv.includes('--serial');
+let profile = null;
+let listOnly = false;
+let skipWasm = false;
+let keepGoing = false;
+let serial = false;
+let baseRef = null;
+
+for (let i = 0; i < argv.length; i++) {
+  const a = argv[i];
+  if (a === '--list') listOnly = true;
+  else if (a === '--skip-wasm') skipWasm = true;
+  else if (a === '--continue') keepGoing = true;
+  else if (a === '--serial') serial = true;
+  else if (a === '--base') {
+    baseRef = argv[++i] ?? null;
+    if (!baseRef) {
+      console.error('用法: --base 需要指定 git ref');
+      process.exit(1);
+    }
+  } else if (a.startsWith('--base=')) {
+    baseRef = a.slice('--base='.length) || null;
+  } else if (!a.startsWith('-') && !profile) {
+    profile = a;
+  } else {
+    console.error(`未知参数: ${a}`);
+    process.exit(1);
+  }
+}
 
 if (!profile || !PROFILES.includes(profile)) {
-  console.error('用法: node src/scripts/verify.mjs <arch|gates|fast|ts|rust|full> [--list] [--skip-wasm] [--continue] [--serial]');
+  console.error('用法: node src/scripts/verify.mjs <arch|infra|gates|fast|ts|rust|full|changed> [--list] [--skip-wasm] [--continue] [--serial] [--base <ref>]');
   process.exit(1);
 }
 
@@ -79,6 +104,48 @@ function detectWasmCoreCargoArgs() {
   return ['test', '-p', 'websurf-wasm-core'];
 }
 
+function gitLines(args) {
+  const res = spawnSync('git', args, { cwd: REPO, encoding: 'utf8', windowsHide: true });
+  if (res.status !== 0) return null;
+  return (res.stdout ?? '')
+    .split(/\r?\n/)
+    .map((s) => s.trim().replace(/\\/g, '/'))
+    .filter(Boolean);
+}
+
+function detectChangedFiles(ref) {
+  const untracked = gitLines(['ls-files', '--others', '--exclude-standard']) ?? [];
+  if (ref) {
+    const diff = gitLines(['diff', '--name-only', ref]) ?? [];
+    return { files: [...new Set([...diff, ...untracked])], source: `diff ${ref}` };
+  }
+  const working = gitLines(['diff', '--name-only', 'HEAD']) ?? [];
+  const combined = [...new Set([...working, ...untracked])];
+  if (combined.length > 0) return { files: combined, source: 'working tree (HEAD)' };
+  const lastCommit = gitLines(['diff', '--name-only', 'HEAD~1..HEAD']) ?? [];
+  if (lastCommit.length > 0) return { files: lastCommit, source: 'HEAD~1..HEAD (clean tree)' };
+  return { files: [], source: 'fallback (no diff)' };
+}
+
+function classifyChangedFiles(files) {
+  const cats = new Set();
+  for (const f of files) {
+    if (/^Cargo\.(toml|lock)$|^src\/(phys|wasm-core|wasm-bindings)\/|^apps\/[^/]+\/crates\//.test(f)) {
+      cats.add('rust');
+    } else if (/^src\/(ts-shared|renderer-shared|replay|debug-tools|enhance|materials|web)\/|^apps\/[^/]+\/(src|web)\/|^test\/entity-io\//.test(f)) {
+      cats.add('ts_app');
+    } else if (/^src\/scripts\/|^\.github\/|^\.githooks\/|^package(-lock)?\.json$|^apps\/[^/]+\/(package\.json|scripts\/|[^/]+\.(cmd|bat|ps1))$/.test(f)) {
+      cats.add('infra');
+      if (/check-wasm-api\.mjs$|wasm-api-contract\.mjs$/.test(f)) cats.add('wasm_api_script');
+    } else if (/\.md$/i.test(f)) {
+      cats.add('docs');
+    } else {
+      cats.add('other');
+    }
+  }
+  return cats;
+}
+
 function buildPhases(name) {
   const rustPhase = {
     name: 'L4 Rust 单测',
@@ -93,12 +160,40 @@ function buildPhases(name) {
   const l2Phase = { name: 'L2 TS 单测与实体行为', parallel: !serial, steps: L2_LOGIC_TESTS };
   const l3TypecheckPhase = { name: 'L3 三端 TypeScript 类型检查', parallel: !serial, steps: buildTypecheckSteps() };
   const l3BuildPhase = { name: 'L3 三端构建与共享产物指纹', parallel: false, steps: buildTsBundleSteps() };
+  const wasmApiSteps = APPS.map((app) => ({
+    id: `check-api-${app}`,
+    kind: 'npm',
+    label: `apps/${app} check:api`,
+    args: ['--prefix', `apps/${app}`, 'run', 'check:api'],
+  }));
 
   if (name === 'arch') return [l1Phase];
+  if (name === 'infra') {
+    const infraSteps = L1_STATIC_GATES.filter((s) => s.id === 'repo-infra' || s.id === 'comment-hygiene');
+    return [{ name: 'L1 基础设施与工作流自检', parallel: !serial, steps: infraSteps }];
+  }
   if (name === 'gates') return [l1Phase, l2Phase];
   if (name === 'rust') return [rustPhase];
   if (name === 'fast') return [l1Phase, l2Phase, l3TypecheckPhase];
-  if (name === 'ts') return [l3BuildPhase, l1Phase, l2Phase];
+  if (name === 'ts') return [l1Phase, l2Phase, l3BuildPhase];
+  if (name === 'changed') {
+    const { files, source } = detectChangedFiles(baseRef);
+    const cats = classifyChangedFiles(files);
+    const catList = cats.size ? [...cats].join(', ') : 'none';
+    console.log(`[verify:changed] 来源=${source}，变更 ${files.length} 个文件，命中分类=[${catList}]`);
+    if (files.length === 0) return [l1Phase, l2Phase, l3TypecheckPhase];
+    if (cats.has('rust')) return buildPhases('full');
+    if (cats.has('ts_app') || cats.has('other')) return [l1Phase, l2Phase, l3BuildPhase];
+    if (cats.has('infra')) {
+      const phasesOut = [l1Phase, l2Phase];
+      const allPkgsExist = APPS.every((a) => existsSync(join(REPO, 'apps', a, 'pkg')));
+      if (cats.has('wasm_api_script') && allPkgsExist) {
+        phasesOut.push({ name: 'L4 三端 WASM API 契约', parallel: !serial, steps: wasmApiSteps });
+      }
+      return phasesOut;
+    }
+    return [l1Phase];
+  }
 
   const wasmBuildSteps = skipWasm
     ? []
@@ -109,12 +204,6 @@ function buildPhases(name) {
         args: ['--prefix', `apps/${app}`, 'run', 'build:wasm'],
         needsWasmCache: true,
       }));
-  const wasmApiSteps = APPS.map((app) => ({
-    id: `check-api-${app}`,
-    kind: 'npm',
-    label: `apps/${app} check:api`,
-    args: ['--prefix', `apps/${app}`, 'run', 'check:api'],
-  }));
   return [
     rustPhase,
     ...(wasmBuildSteps.length ? [{ name: 'L4 三端 WASM 构建', parallel: false, steps: wasmBuildSteps }] : []),

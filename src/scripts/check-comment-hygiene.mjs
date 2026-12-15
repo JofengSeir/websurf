@@ -20,7 +20,7 @@ const JS_LITERAL_KEYWORDS = new Set(['this','true','false','null','super','undef
 const REGEX_PREV_PUNCT = new Set(['(', '[', '{', ',', ';', ':', '=', '?', '!', '&', '|', '^', '~', '+', '-', '*', '%', '<', '>']);
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const SCAN_ROOTS = ['src', 'apps', 'test/entity-io', '.github/workflows', '.githooks', 'Cargo.toml'];
+const SCAN_ROOTS = ['src', 'apps', 'test/entity-io', '.github/workflows', '.github/actions', '.githooks', 'Cargo.toml'];
 const SKIP_DIRS = new Set([
   '.git', '.tmp', 'temp', 'node_modules', 'target', 'pkg', 'dist',
   '.dsh', '.workbuddy', '.zcode', '.wasm-pack-cache', '.cargo-home',

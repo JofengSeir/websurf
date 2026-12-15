@@ -1,0 +1,109 @@
+name: Setup WebSurf WASM & Node Toolchain
+description: 安装 Rust wasm32、Cargo 缓存、Node 22、wasm-pack、wasm-bindgen-cli、Binaryen wasm-opt 与根 npm workspaces 依赖
+inputs:
+  cache-cargo-key:
+    description: Cargo cache key prefix (distinct per job)
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Setup Rust (wasm32 target)
+      uses: dtolnay/rust-toolchain@stable
+      with:
+        targets: wasm32-unknown-unknown
+
+    - name: Cache cargo
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          target
+        key: ${{ inputs.cache-cargo-key }}-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+        restore-keys: ${{ inputs.cache-cargo-key }}-${{ runner.os }}-
+
+    - name: Setup Node
+      uses: actions/setup-node@v4
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: '**/package-lock.json'
+
+    - name: Cache wasm-pack
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/wasm-pack
+        key: wasm-pack-0.15.0-x86_64-linux
+
+    - name: Install wasm-pack 0.15.0
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -x "$HOME/.cargo/bin/wasm-pack" ]; then
+          echo "[cache hit] wasm-pack 0.15.0 已就绪"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          exit 0
+        fi
+        version=0.15.0
+        archive="wasm-pack-v${version}-x86_64-unknown-linux-musl.tar.gz"
+        curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
+          "https://github.com/rustwasm/wasm-pack/releases/download/v${version}/${archive}" -o "$RUNNER_TEMP/${archive}"
+        tar -xzf "$RUNNER_TEMP/${archive}" -C "$RUNNER_TEMP"
+        mkdir -p "$HOME/.cargo/bin"
+        install -m 0755 "$RUNNER_TEMP/wasm-pack-v${version}-x86_64-unknown-linux-musl/wasm-pack" "$HOME/.cargo/bin/wasm-pack"
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    - name: Cache wasm-bindgen-cli
+      uses: actions/cache@v4
+      with:
+        path: ~/.cargo/bin/wasm-bindgen
+        key: wasm-bindgen-cli-0.2.128-x86_64-linux
+
+    - name: Install wasm-bindgen-cli 0.2.128 (cache → prebuilt → cargo install)
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -x "$HOME/.cargo/bin/wasm-bindgen" ] &&
+           "$HOME/.cargo/bin/wasm-bindgen" --version 2>/dev/null | grep -q '0.2.128'; then
+          echo "[cache hit] wasm-bindgen-cli 0.2.128 已就绪"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          exit 0
+        fi
+        VERSION=0.2.128
+        if curl -fSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 \
+             -o /tmp/wbg.tar.gz \
+             "https://github.com/rustwasm/wasm-bindgen/releases/download/${VERSION}/wasm-bindgen-${VERSION}-x86_64-unknown-linux-musl.tar.gz"; then
+          tar -xzf /tmp/wbg.tar.gz -C /tmp
+          mkdir -p "$HOME/.cargo/bin"
+          cp "/tmp/wasm-bindgen-${VERSION}-x86_64-unknown-linux-musl/wasm-bindgen" "$HOME/.cargo/bin/"
+          echo "[prebuilt] wasm-bindgen-cli ${VERSION} 已就位"
+        else
+          echo "[warn] 预编译包下载失败，退回 cargo install（首次编译数分钟，之后走 cache）"
+          cargo install wasm-bindgen-cli --version "${VERSION}" --locked
+        fi
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    - name: Cache Binaryen wasm-opt
+      uses: actions/cache@v4
+      with:
+        path: ~/binaryen
+        key: binaryen-version_133-x86_64-linux
+
+    - name: Install Binaryen wasm-opt version_133
+      shell: bash
+      run: |
+        set -euo pipefail
+        mkdir -p "$HOME/binaryen"
+        if [ ! -x "$HOME/binaryen/bin/wasm-opt" ]; then
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 \
+            "https://github.com/WebAssembly/binaryen/releases/download/version_133/binaryen-version_133-x86_64-linux.tar.gz" \
+            -o "$RUNNER_TEMP/binaryen.tar.gz"
+          tar -xzf "$RUNNER_TEMP/binaryen.tar.gz" -C "$RUNNER_TEMP"
+          cp -R "$RUNNER_TEMP/binaryen-version_133/." "$HOME/binaryen/"
+        fi
+        echo "$HOME/binaryen/bin" >> "$GITHUB_PATH"
+        "$HOME/binaryen/bin/wasm-opt" --version
+
+    - name: Install workspace dependencies (root)
+      shell: bash
+      run: npm ci

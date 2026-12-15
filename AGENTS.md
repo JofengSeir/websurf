@@ -11,6 +11,20 @@
 
 工作线是 **`dev`**。`main` 用于发布和对照，只有 owner 明确要求时才能直接提交。**agent 不自行推送**。禁止用 `git checkout -- <文件>` 清理工作区。禁止读取已废弃的 `progress/`、`documents/`、`docflow.json`。
 
+### 保障优先级（P0–P3）
+
+- **P0（发布与正确性底线）**：Rust 物理/碰撞、BSP/实体/GLB 导出等价、WASM↔TS 契约与类型安全、三端构建及 CI/Pages 流水线可用。
+- **P1（架构边界防腐蚀）**：单权威 `RenderSession` / `PhysWorld` / 视觉线入队、三端功能与产物隔离、共享层零反向依赖、脚本/钩子/工作流基础设施自检。
+- **P2（运行期体验与性能）**：高刷帧间隔、渲染观感、面板交互手感——**必须以浏览器实测/录屏/性能基线为前提，禁止静态猜改**。
+- **P3（卫生与微调）**：注释卫生、局部命名/样式整理——**仅在本次触及文件内顺手处理，不阻断交付、不触发额外审查轮次**。
+
+### 有界审查与停止规则
+
+1. 定级并明确本次完成判据（DoD）。
+2. 改动后默认跑 `npm run verify:changed`（按 `git diff` 自动路由最小充分门禁；涉及跨层大改或发版收口跑 `npm run verify:full`）。
+3. **最多 1 轮 diff 定向自查**：仅围绕本次 `git diff` 核对 P0/P1（跨层状态同步、边界/异常路径、CI/脚本副作用）；修完 P0/P1 且 `verify:changed` 全绿即停止，禁止无界全仓漫游挑 P3 瑕疵。
+4. 涉及反转既有决定或放宽门禁时，按 §8 在 `OWNER.md` 留 1 条简短待决，不擅自弱化门禁。
+
 ## 1. 仓库地图
 
 | 位置 | 职责 |
@@ -32,11 +46,13 @@
 | 命令 | 覆盖范围 |
 |---|---|
 | `npm run verify:arch` | L1 静态架构、三端功能入口与源码契约 |
+| `npm run verify:infra` | L1 基础设施、工作流与注释卫生自检 |
 | `npm run verify:gates` | L1 + L2 共享 TS 单测与实体行为 |
 | `npm run verify:fast` | L1 + L2 + 三端类型检查 |
-| `npm run verify:ts` | 三端 `build:ts`、共享产物指纹、L1 和 L2 |
+| `npm run verify:ts` | L1 + L2 + 三端 `build:ts` + 共享产物指纹 |
 | `npm run verify:rust` | `websurf-phys` 默认与 `phys-debug` 两轮、`websurf-wasm-core` 宿主单测 |
 | `npm run verify:full` | Rust 单测、三端 WASM 构建与 `check:api`、TS 构建及门禁、GLB 一致性（缺夹具时可跳过） |
+| `npm run verify:changed` | **推荐默认入口**：按 `git diff` 自动路由最小充分门禁（支持 `--list` / `--base <ref>` / `--skip-wasm`） |
 | `npm run check:comments` | 注释卫生门禁（日期、决定/任务编号、历史哈希、仓内行号与本机绝对路径等），规则见 §4.1 |
 
 用 `node src/scripts/verify.mjs <档位> --list` 查实际步骤，见 [verify.mjs](src/scripts/verify.mjs) 和 [gates.mjs](src/scripts/lib/gates.mjs)。`npm run dev:check` 只检查产物和端口。浏览器里点 `REV` 可复制构建时间和版本。单端命令与旧包排查见[构建与排查](CONTRIBUTING.md#构建与排查)。
@@ -71,6 +87,7 @@
 - L2 校验生成项与手写项合并后无重复、无遗漏，并测偏好和练习行为。
 - **检查打包边界用 `verify:ts`**。debug 和 viewer 都要包含观察会话与回放 Worker，game 不含回放，viewer 不含玩家物理，game 和 viewer 不含 `src/debug-tools/`。调整共享观察入口时，按实际产物维护 `check-shared-artifacts.mjs` 里的数字重命名（`NUMERIC_RENAME_ALLOW`）与已知差异（`KNOWN_CONTENT_DIFF_ALLOW`）白名单。
 - `check-comment-hygiene` 检查源码注释里的机械历史污染，规则见 §4.1。
+- `check-repo-infra` 检查 `.github/workflows/*.yml` / `.github/actions/*/action.yml` 结构、`precheck-staged` 规则、Windows 脚本（ASCII+CRLF）与本地↔CI 门禁同步。
 
 ### 2.4 CI 与部署
 

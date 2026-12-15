@@ -13,23 +13,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-
-const GENERATED = [
-  /(^|\/)pkg\//,
-  /(^|\/)dist\//,
-  /^apps\/[^/]+\/web\/[^/]+\.wasm$/,
-  /^apps\/[^/]+\/web\/(app|worker|render-worker)\.js$/,
-  /^apps\/[^/]+\/web\/websurf(?:_viewer)?_wasm\.js$/,
-  /^apps\/[^/]+\/web\/[^/]+\.d\.ts$/,
-  /^apps\/[^/]+\/web\/(textures\.mtz|vmts\.json|coi-serviceworker\.js)$/,
-  /(^|\/)\.wasm-pack-cache\//,
-  /(^|\/)\.tmp\//,
-  /(^|\/)\.dsh\//,
-  /^(?:TODO|OWNER)\.md$/,
-  /^docs\//,
-];
-const SCRIPT_EXT = /\.(cmd|bat|ps1)$/i;
-const NO_BOM_EXT = /\.(ts|tsx|js|mjs|cjs|json|rs|yml|yaml|md|html|css)$/i;
+import { GENERATED, SCRIPT_EXT, NO_BOM_EXT } from './lib/staged-rules.mjs';
 
 const problems = [];
 

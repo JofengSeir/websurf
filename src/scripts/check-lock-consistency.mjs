@@ -627,9 +627,9 @@ if (pkgPresent > 0 && exportSets.debug && exportSets.game && exportSets.viewer) 
     const wex = sorted(pkgWasmExports[app] ?? []);
     const fd = diffNames(fns, [...exp.fns].sort());
     const wd = diffNames(wex, [...exp.wasmExports].sort());
-    for (const n of fd.missing) fail(`${app} pkg 自由函数导出缺失（相对 task-81 基线）：${n}`);
+    for (const n of fd.missing) fail(`${app} pkg 自由函数导出缺失（相对导出面基线）：${n}`);
     for (const n of fd.added) fail(`${app} pkg 出现基线外自由函数导出：${n}`);
-    for (const n of wd.missing) fail(`${app} pkg wasm 导出缺失（相对 task-81 基线）：${n}`);
+    for (const n of wd.missing) fail(`${app} pkg wasm 导出缺失（相对导出面基线）：${n}`);
     for (const n of wd.added) fail(`${app} pkg 出现基线外 wasm 导出：${n}`);
     const clean = !fd.missing.length && !fd.added.length && !wd.missing.length && !wd.added.length;
     console.log(`[lock] ${app} pkg 导出面基线：fns ${fns.length}/${exp.fns.length}，` +

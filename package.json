@@ -18,7 +18,9 @@
     "check:arch": "node src/scripts/check-architecture.mjs",
     "check:comments": "node src/scripts/check-comment-hygiene.mjs",
     "verify:arch": "node src/scripts/verify.mjs arch",
-    "verify:gates": "node src/scripts/verify.mjs gates"
+    "verify:infra": "node src/scripts/verify.mjs infra",
+    "verify:gates": "node src/scripts/verify.mjs gates",
+    "verify:changed": "node src/scripts/verify.mjs changed"
   },
   "dependencies": {
     "three": "0.187.0"
