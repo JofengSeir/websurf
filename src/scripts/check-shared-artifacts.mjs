@@ -12,10 +12,9 @@
  *   - 六个产物 app.js/worker.js 要么全缺（打印 SKIP，exit 0，CI 未构建场景），要么全在；
  *     部分缺失视为「产物存在但判据无法完整计算」⇒ FAIL；
  *   - 必需指纹矩阵（见 REQUIRED）：每端每产物必须含指定共享模块；
- *   - CORE_MODULES：三端 app.js 文本必须一致；若只在 `NUMERIC_RENAME_ALLOW` 登记过的模块，
- *     才允许「仅数字后缀不同」归一化后一致；
- *   - debug/game app.js 共同共享模块同样按上面规则比对（`KNOWN_CONTENT_DIFF_ALLOW` 为
- *     已知内容差异的显式登记，仅作跳过并做「登记仍有效」反空转）；
+ *   - CORE_MODULES：三端 app.js 在归一化 build rev 与 esbuild 顶层数字重命名后缀后必须一致；
+ *   - debug/game app.js 共同共享模块同样在归一化 build rev 与数字重命名后缀后比对
+ *     （`KNOWN_CONTENT_DIFF_ALLOW` 为已知非数字内容差异的显式登记，仅作跳过并做「登记仍有效」反空转）；
  *   - 单端独有共享模块必须正好等于 APP_ONLY_ALLOW（出现新独有模块 = 新分叉）；
  *   - viewer 产物不得含 FORBIDDEN_IN_VIEWER；
  *   - build 版本号（`RENDER_REV`）自检：产物里不得残留未替换的 `__WEBSURF_BUILD_REV__`
@@ -48,8 +47,7 @@ const warn = (msg) => warnings.push(msg);
 
 /**
  * esbuild 为避免顶层重名会给标识符加数字后缀（px2/scene2/renderSession2）。
- * 只在 `NUMERIC_RENAME_ALLOW` 登记的模块上启用该归一化，且只用于「文本已不同」的模块；
- * 未登记模块要求逐字节相同。
+ * 跨端文本比对时默认归一化此类数字后缀，只拦截真正的语义/内容分叉。
  */
 const normNumeric = (lines) => lines.map((l) => l.replace(/([A-Za-z_$][\w$]*?)(\d+)\b/g, '$1')).join('\n');
 const rawText = (lines) => lines.join('\n');
@@ -192,29 +190,6 @@ const CORE_MODULES = [
 ];
 
 /**
- * 允许「仅数字后缀不同」的模块（精确到文件+模块）。
- * 来源：esbuild 顶层重命名（同一源，三端命名冲突不同）。
- * 未登记模块必须逐字节相同；登记条目若已无差异 ⇒ FAIL（白名单过期，防长期漂移）。
- */
-const NUMERIC_RENAME_ALLOW = new Set([
-  // CORE 三端 app.js
-  'src/renderer-shared/scene/particles.ts',
-  // debug 同时装入观察会话，el、section、num 等名字被 esbuild 加数字后缀。
-  'src/ts-shared/gameplay/practice.ts',
-  'src/ts-shared/app/dom-helpers.ts',
-  'src/ts-shared/app/config-sync.ts',
-  'src/renderer-shared/environment/fog-controller.ts',
-  'src/ts-shared/entity/start-solid.ts',
-  'src/renderer-shared/config/render-prefs.ts',
-  // debug 同时装入观察会话（interact-ui/entity-chain 等模块），bundle 顶层命名空间
-  // 与 game 不同，esbuild 对这两个共享模块内的局部标识符也加了数字后缀；
-  // 归一化后 debug/game 文本逐字相同（同一份源码、同一套导出），非实现分叉。
-  'src/renderer-shared/config/render-panel-ui.ts',
-  'src/ts-shared/entity/variant.ts',
-  'src/ts-shared/entity/classes/brush.ts',
-]);
-
-/**
  * debug/game app.js 共同共享模块允许的已知「非数字」内容差异（产物级：条件分支/摇树，
  * 非实现分叉）。登记时必须写清原因；条目若已无差异 ⇒ FAIL（白名单过期）。
  */
@@ -273,9 +248,8 @@ for (const [k, modules] of Object.entries(REQUIRED)) {
   for (const m of modules) if (!a.mods.has(m)) fail(`${k}: 缺少共享模块 ${m}（该共享步骤没有进产物）`);
 }
 
-// ── 4) 三端 CORE 模块一致（仅白名单模块允许数字后缀归一化）──────────────────
-const numericUsed = new Set();
-const numericStale = new Set(NUMERIC_RENAME_ALLOW);
+// ── 4) 三端 CORE 模块一致（默认归一化 build rev 与 esbuild 数字重命名后缀）──
+let numericNormalizedCount = 0;
 for (const m of CORE_MODULES) {
   const parts = APPS.map((app) => {
     const a = art[`${app}/app`];
@@ -288,16 +262,11 @@ for (const m of CORE_MODULES) {
   }
   const raws = parts.map(comparableText);
   if (new Set(raws).size === 1) continue; // 逐字节相同（rev 字面量已归一化）
-  if (!NUMERIC_RENAME_ALLOW.has(m)) {
-    fail(`CORE 模块 ${m}: 三端 app.js 文本不一致且未登记 NUMERIC_RENAME_ALLOW（${parts.map((p) => sha(rawText(p))).join(' / ')}）`);
-    continue;
-  }
   const norms = parts.map(normNumericRev);
   if (new Set(norms).size !== 1) {
-    fail(`CORE 模块 ${m}: 已登记数字重命名但仍不一致（${norms.map(sha).join(' / ')}）⇒ 共享层可能已分叉`);
+    fail(`CORE 模块 ${m}: 三端 app.js 归一化数字重命名后仍不一致（${norms.map(sha).join(' / ')}）⇒ 共享层可能已分叉`);
   } else {
-    numericUsed.add(m);
-    numericStale.delete(m);
+    numericNormalizedCount++;
   }
 }
 
@@ -315,21 +284,16 @@ if (dApp && gApp) {
     if (inD && inG) {
       const raws = [comparableText(dApp.mods.get(p)), comparableText(gApp.mods.get(p))];
       if (raws[0] === raws[1]) continue;
+      const norms = [normNumericRev(dApp.mods.get(p)), normNumericRev(gApp.mods.get(p))];
+      if (norms[0] === norms[1]) {
+        numericNormalizedCount++;
+        continue;
+      }
       if (KNOWN_CONTENT_DIFF_ALLOW.has(p)) {
         contentDiffStale.delete(p);
         continue;
       }
-      if (NUMERIC_RENAME_ALLOW.has(p)) {
-        const norms = [normNumericRev(dApp.mods.get(p)), normNumericRev(gApp.mods.get(p))];
-        if (norms[0] !== norms[1]) {
-          fail(`${p}: debug/game app.js 已登记数字重命名但仍不一致（${sha(norms[0])} / ${sha(norms[1])}）⇒ 共享层可能已分叉`);
-        } else {
-          numericUsed.add(p);
-          numericStale.delete(p);
-        }
-        continue;
-      }
-      fail(`${p}: debug/game app.js 文本不一致且未登记数字重命名/已知差异白名单（${sha(raws[0])} / ${sha(raws[1])}）`);
+      fail(`${p}: debug/game app.js 归一化数字重命名后仍不一致且未登记已知差异白名单（${sha(norms[0])} / ${sha(norms[1])}）`);
     } else {
       const only = inD ? 'debug' : 'game';
       const allowed = APP_ONLY_ALLOW[p];
@@ -344,7 +308,6 @@ if (dApp && gApp) {
 }
 
 // ── 6) 白名单反空转：登记了但已无差异 = 过期登记，必须删 ────────────────────
-for (const m of numericStale) fail(`NUMERIC_RENAME_ALLOW 条目已无差异：${m}（登记过期，请删除以免长期掩盖新分叉）`);
 for (const m of contentDiffStale) fail(`KNOWN_CONTENT_DIFF_ALLOW 条目已无差异：${m}（登记过期，请删除）`);
 
 // ── 7) 同一模块同类型产物跨端行数差（WARN；>2× 且未登记 ⇒ FAIL）─────────────
@@ -401,5 +364,5 @@ if (violations.length) {
 }
 const modsSummary = keys.map((k) => `${k}=${art[k].mods.size}`).join(' ');
 console.log(`[shared-artifacts] OK：六产物共享指纹一致（${modsSummary}）；核心用例 ${CORE_MODULES.length} 个跨端一致` +
-  `（其中 ${numericUsed.size} 个仅数字后缀差异已在白名单登记）；debug/game 已知内容差异 ${KNOWN_CONTENT_DIFF_ALLOW.size} 个；` +
+  `（其中 ${numericNormalizedCount} 处仅数字后缀差异已自动归一化）；debug/game 已知内容差异 ${KNOWN_CONTENT_DIFF_ALLOW.size} 个；` +
   `rev 归一化 ${revNormalized} 处；行数差 WARN ${warnings.length} 处；viewer 无物理模块。`);

@@ -85,7 +85,7 @@
 
 - L1 的 [check-app-profiles.mjs](src/scripts/check-app-profiles.mjs) 检查跨端导入、渲染分组、练习和观察入口、精简端手写及动态控件和快捷键。`check-architecture`、`check-render-parity`、`check-visual-loop` 检查共享内核、debug 控件引用、装配和视角更新位置。
 - L2 校验生成项与手写项合并后无重复、无遗漏，并测偏好和练习行为。
-- **检查打包边界用 `verify:ts`**。debug 和 viewer 都要包含观察会话与回放 Worker，game 不含回放，viewer 不含玩家物理，game 和 viewer 不含 `src/debug-tools/`。调整共享观察入口时，按实际产物维护 `check-shared-artifacts.mjs` 里的数字重命名（`NUMERIC_RENAME_ALLOW`）与已知差异（`KNOWN_CONTENT_DIFF_ALLOW`）白名单。
+- **检查打包边界用 `verify:ts`**。debug 和 viewer 都要包含观察会话与回放 Worker，game 不含回放，viewer 不含玩家物理，game 和 viewer 不含 `src/debug-tools/`。调整共享观察入口时，按实际产物维护 `check-shared-artifacts.mjs` 里的已知差异（`KNOWN_CONTENT_DIFF_ALLOW`）白名单。
 - `check-comment-hygiene` 检查源码注释里的机械历史污染，规则见 §4.1。
 - `check-repo-infra` 检查 `.github/workflows/*.yml` / `.github/actions/*/action.yml` 结构、`precheck-staged` 规则、Windows 脚本（ASCII+CRLF）与本地↔CI 门禁同步。
 
