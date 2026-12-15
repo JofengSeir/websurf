@@ -95,7 +95,7 @@
 
 ## 3. 项目记忆
 
-本仓不接入外部记忆服务，不要求提交尾注、看板、认领或收尾流程。未结事项与待拍板决定见 §5。
+本仓不接入外部记忆服务，不要求外部记忆尾注、看板、认领或收尾流程（AI 协作者尾注按 §7 各自如实声明）。未结事项与待拍板决定见 §5。
 
 ## 4. 取证规则
 
@@ -136,6 +136,7 @@
 1. 确认分支为 `dev`，再看 `git status --short -uall`。只用 `git add -- <自己改的文件>`，禁止 `git add .` 或 `-A`。同文件混有他人改动时，可用 `git add -p -- <文件>` 分块选择，用 `git diff --cached` 核对。回退自己的修改用编辑工具或 `.tmp` 备份。
 2. 提交前运行 §2 对应的 `npm run verify:*`，失败即停，修复后再提交。纯文档可选 `npm run verify:arch`，相对链接和操作说明另行核对。钩子失败先修真实问题，禁止 `--no-verify`。仅确知无害或 owner 明确要求提交 `main` 时可用 `PRECHECK_BYPASS=1`，在提交信息写明原因。
 3. 提交信息独立说明改了什么、为什么、如何验证，写清未跑成功的项目。纯格式或注释改动注明「无行为变化」。
+4. **署名与 AI 协作者尾注（禁止跨工具误用）**：提交者固定使用本仓配置的 owner 身份（`JofengSeir <128218448+JofengSeir@users.noreply.github.com>`），禁止 agent 改写为 `websurf`、`Gemini Sandbox` 等占位名。不通过 git 钩子自动追加 AI 尾注（避免误标人工或其他 agent 提交）。**仅当本次提交由 Gemini / Google Antigravity 主导完成时**，在提交信息末尾附 `Co-authored-by: gemini-code-assist[bot] <176961590+gemini-code-assist[bot]@users.noreply.github.com>`；其他 agent（如 Claude Code、Codex、DeepSeek Harness / dsh 等）**严禁复用 Gemini 尾注**，应使用自身已验证的官方 `Co-authored-by` 邮箱，或改用非邮箱尾注 `Assisted-by: <工具/模型名>`（也可省略），禁止臆造未验证邮箱放进 `Co-authored-by:`。
 
 ## 8. 变更门禁、钩子或流程约束
 
