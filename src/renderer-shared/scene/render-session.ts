@@ -125,7 +125,7 @@ export interface RenderSessionOptions {
   canvasProvider?: () => RenderCanvas | null;
   /** 是否安装只读渲染探针（默认 true；自动化/单测可关）。 */
   probe?: boolean;
-  /** 根对象的 `userData.isBspModel` 标记（game/debug 的旧释放路径按它识别；默认 true）。 */
+  /** 根对象的 `userData.isBspModel` 标记（game/debug 的既有释放路径按它识别；默认 true）。 */
   markBspModel?: boolean;
 }
 
@@ -149,7 +149,7 @@ export interface RenderSceneInput {
   merge?: boolean;
   /** 实体 lump 原文（`export_entity_io` 的 `entities_text`）：`env_laser` 光束与 Source 粒子（PCF）等「实体副产物」图元的数据源，由本会话统一装配（三端同一份）。 */
   entityIoJson?: string | null;
-  /** 装配核在 lightmap 之前回调（debug 的 `collectMetadata` 用它）。 */
+  /** 装配核在 lightmap 前回调（debug 的 `collectMetadata` 用它）。 */
   onRootReady?: (root: THREE.Scene, gltf: GLTF) => void;
 }
 
@@ -200,9 +200,9 @@ export interface RenderSessionStats {
   reasons: { pvs: number; distance: number };
 }
 
-/** `!dbgOn` 时共用的空 `mark`（P4）：避免每帧新建闭包。 */
+/** `!dbgOn` 时共用的空 `mark`：避免每帧新建闭包。 */
 const NOOP_MARK = (): void => {};
-/** `!dbgOn` 时共用的空 times 表（P4）：只在 `dbgOn` 分支内被读写。 */
+/** `!dbgOn` 时共用的空 times 表：只在 `dbgOn` 分支内被读写。 */
 const EMPTY_TIMES: Record<string, number> = {};
 
 /** 三端唯一的渲染会话。 */
@@ -301,7 +301,7 @@ export class RenderSession {
   private lastVisMs = 0;
   /** 主模型根（`mergeIntoNewRoot` 的产物；未合并时是 `assembleScene` 的 mapRoot）。 */
   private root: THREE.Object3D | null = null;
-  /** `shrinkNearPlane` 的根列表（P4）：预分配后原地复用，避免每帧 `[this.root]` 分配。 */
+  /** `shrinkNearPlane` 的根列表：预分配后原地复用，避免每帧 `[this.root]` 分配。 */
   private readonly nearRoots: THREE.Object3D[] = [];
   /** 声明了 Source `TextureScroll` 的共享贴图（装配后收集一次，见 `frame`）。 */
   private textureScrolls: TextureScrollEntry[] = [];
@@ -347,15 +347,15 @@ export class RenderSession {
   private glowSceneChildCount = -1;
   /** 上一帧标进泛光层的加色 mesh（供 `renderGlow` 的深度预渲跳过它们）。 */
   private readonly glowMeshes: THREE.Object3D[] = [];
-  /** bloom 光效层的静态深度代理：建图后把实体几何合并成一张网格（1 次 draw），替代每帧「整场景只写深度」的 400+ 次 draw。null = 退回旧的整场景预渲。 */
+  /** bloom 光效层的静态深度代理：建图后把实体几何合并成一张网格（1 次 draw），替代每帧「整场景只写深度」的 400+ 次 draw。null = 退回整场景预渲。 */
   private glowDepthProxy: THREE.Object3D | null = null;
   /** 帧预算控制器：0=不降级，1=bloom 光晕降频，2=再叠加镜面降频。 */
   private readonly budget = new FrameBudgetController();
   /** 帧运行期上下文：预算等级 / 上一帧 dt / 水面强制 pass 的显式载体。 */
   private readonly frameCtx: RenderFrameContext = createRenderFrameContext();
-  /** 预测预算（PB-1）：装载期按「PVS 行 × 可见块加权三角形数」建好的静态负载表。 null = 无 PVS / 无块，控制器退化为纯时间账本（仍可用）。 */
+  /** 预测预算：装载期按「PVS 行 × 可见块加权三角形数」建好的静态负载表。 null = 无 PVS / 无块，控制器退化为纯时间账本（仍可用）。 */
   private clusterLoadTable: ClusterLoadTable | null = null;
-  /** 预测预算（PB-2）：同帧预算预估 + 高速运动态门控。`predictiveBudget` 关闭时不调用任何方法，水面/泛光的既有执行路径完全不变。 */
+  /** 预测预算：同帧预算预估 + 高速运动态门控。`predictiveBudget` 关闭时不调用任何方法，水面/泛光的既有执行路径完全不变。 */
   private readonly predictive = new PredictiveBudgetController();
   /** 相机朝向复用向量（每帧 `getWorldDirection`；热路径不新建对象）。 */
   private readonly predCamDir = new THREE.Vector3();
@@ -383,12 +383,12 @@ export class RenderSession {
   private spikeHead = 0;
   private spikeCount = 0;
   private inPrewarm = false;
-  /** 低刷屏判定（P3）：渲染段帧间隔的平滑值（EMA 0.9/0.1）与有效样本数。 */
+  /** 低刷屏判定：渲染段帧间隔的平滑值（EMA 0.9/0.1）与有效样本数。 */
   private emaFrameDtMs = 0;
   private emaFrameSamples = 0;
   /** 可见性切回的首帧间隔跨了整个不可见期，丢弃一次（与预算控制器的 skipSampleOnce 同口径）。 */
   private emaSkipNext = false;
-  /** 后台/前台切换的软重置（审查 P1-4）：只清采样窗口/稳定计数，保留档位与粘滞。 */
+  /** 后台/前台切换的软重置：只清采样窗口/稳定计数，保留档位与粘滞。 */
   private readonly onVisibilityChange = (): void => {
     this.budget.softResetWindow();
     this.emaSkipNext = true;
@@ -526,12 +526,12 @@ export class RenderSession {
 
   /** 装载一张图：三端唯一顺序（见文件头）。重复调用会先释放上一张图。 */
   async loadScene(input: RenderSceneInput): Promise<RenderSceneResult> {
-    // 换图先把控制器打回干净状态（审查 P1-3）：旧图的 60 帧窗口/稳定计数只会误导新图，
+    // 换图先把控制器打回干净状态：上一张图的 60 帧窗口/稳定计数只会误导新图，
     // 而载图前后的长帧也不该算进新图的预算；档位清零让新图从默认画质起评。
     this.budget.reset();
     this.disposeScene();
     // 动态 brush 实体脱静态合并默认开启（`__vbspDynamicEntityGroups === false` 可关闭做 A/B）。
-    // 关闭时 pending 为 null：mark / exclude / collect / 矩阵冻结豁免全都不执行，行为与旧版一致。
+    // 关闭时 pending 为 null：mark / exclude / collect / 矩阵冻结豁免全都不执行。
     // 只在 loadScene 入口解析一次 entityIoJson，同时喂给动态实体筛查与 setupSceneExtras。
     const entityBlocks = input.entityIoJson ? parseEntityIoBlocks(input.entityIoJson) : null;
     const entityVolumeBoxes = input.entityIoJson ? parseEntityVolumeBoxes(input.entityIoJson) : undefined;
@@ -770,11 +770,11 @@ export class RenderSession {
 
     // 场景扩展（env_laser / PCF 粒子）：实体 lump 的副产物，三端统一在这里装配。
     // 必须早于 `precompileScene`，且先推一拍 `update`——粒子的网格/材质是在第一次
-    // update 里才建出来的；晚于预编译就会在首帧现编 program（debug 实测单帧 84ms）。
+    // update 里才建出来的；晚于预编译就会在首帧现编 program（造成首帧明显卡顿）。
     const ropeMaterials = await collectRopeMaterials(asm.gltf);
     this.setupSceneExtras(entityBlocks, ropeMaterials, entityVolumeBoxes);
 
-    // 预编译必须在 scene.add(root) 之后：早于它编译的是空场景（game/debug 旧注释的同一约束）。
+    // 预编译必须在 scene.add(root) 之后：早于它编译的是空场景。
     precompileScene(this.renderer, this.scene, this.camera);
 
     // bloom 的遮挡预渲：把不透明实体几何合并成按 PVS + 视锥剔除的空间深度代理。
@@ -788,7 +788,7 @@ export class RenderSession {
     await this.visibility.collectAsync(this.root, this.pvs);
     // 装载期预热半透明块的斜向分离面与逐面 PVS 簇归属，避免首次飞入洞穴时懒计算掉帧。
     this.sorter.warmupPvs(this.visibility.enablePvs ? this.pvs : null);
-    // 预测预算（PB-1）：装载期一次性把「cluster → 可见集加权负载」压成表；换图即重建，
+    // 预测预算：装载期一次性把「cluster → 可见集加权负载」压成表；换图即重建，
     // 运行期只沿速度矢量查表。控制器同时复位（上一个图的位姿/EMA 不能带进新图）。
     this.clusterLoadTable = buildClusterLoadTable(this.pvs, this.visibility.items);
     this.predictive.reset();
@@ -842,14 +842,14 @@ export class RenderSession {
   /** 冻结静态对象的本地矩阵（`matrixAutoUpdate = false`）。 */
   private freezeStaticMatrices(): number {
     let frozen = 0;
-    // `__vbspDynamicEntityGroups=false` 时 dynGroups 恒为空：下面的组检查整段跳过，冻结循环与旧版一致。
+    // `__vbspDynamicEntityGroups=false` 时 dynGroups 恒为空：下面的组检查整段跳过。
     const groupNodes = new Set<THREE.Object3D>();
     const groupAncestors = new Set<THREE.Object3D>();
     for (const group of this.dynGroups.values()) {
       groupNodes.add(group);
       // 蓝图只要求豁免「组及其祖先」；组内 mesh 的几何已世界烘焙、局部矩阵恒等，
       // 冻结后仍会随 group.matrixWorld 移动，不能因为祖先带标记就把整棵子树留在
-      // matrixAutoUpdate=true（77 组约 1804 mesh，实测会让帧时间翻倍）。
+      // matrixAutoUpdate=true（77 组约 1804 mesh，自动更新矩阵会让帧时间明显增加）。
       for (let node = group.parent; node; node = node.parent) groupAncestors.add(node);
     }
     this.scene.traverse((obj) => {
@@ -901,7 +901,7 @@ export class RenderSession {
     } finally {
       this.inPrewarm = false;
       setOptimizeFlags(savedOpt);
-      // 预热帧的实测耗时与位姿不能污染首个真实帧的 EMA/速度。
+      // 预热帧的耗时与位姿不能污染首个真实帧的 EMA/速度。
       this.predictive.reset();
     }
   }
@@ -910,12 +910,12 @@ export class RenderSession {
   disposeScene(): void {
     setMapExposureScale(1.0);
     resetWindowImposterTextures();
-    // 滚动贴图是旧根的贴图对象，disposeScene 后不能再推进（会写已释放的贴图）。
+    // 滚动贴图属于被换下的根，disposeScene 后不能再推进（会写已释放的贴图）。
     this.textureScrolls = [];
-    // pivot 是旧根的子树（mesh 已被 disposeObject 释放），清空引用即可。
+    // pivot 属于被换下的根（mesh 已被 disposeObject 释放），清空引用即可。
     this.rotButtons = [];
-    // 动态实体组属于旧根（mesh 随 root 一起 dispose），引用与待标记集合都要清，
-    // 否则下一张图会沿用旧图的下标集合。
+    // 动态实体组属于被换下的根（mesh 随 root 一起 dispose），引用与待标记集合都要清，
+    // 否则下一张图会沿用残留的下标集合。
     this.dynGroups = new Map();
     this.dynamicAmbient.clear();
     this.pendingDynamicEntityIndices = null;
@@ -974,11 +974,11 @@ export class RenderSession {
     this.lastVisMs = 0;
     // 深度代理是主根的合并副本，换图后必须释放（几何可能几十 MB）。
     this.applyGlowDepthProxy(null);
-    // 场景扩展（激光 / 粒子）也属于旧图，换图时一起释放。
+    // 场景扩展（激光 / 粒子）也属于被换下的图，换图时一起释放。
     this.disposeSceneExtras();
     this.decorHiddenByOpt = false;
-    // 泛光层缓存（加色 mesh 列表 / 标记数 / 场景结构指纹）都属于旧图：只置 glowDirty 不够，
-    // renderGlow 每帧都会读 glowMeshes，旧 mesh 已随 root 被 disposeObject 释放。
+    // 泛光层缓存（加色 mesh 列表 / 标记数 / 场景结构指纹）都属于被换下的图：只置 glowDirty 不够，
+    // renderGlow 每帧都会读 glowMeshes，残留 mesh 已随 root 被 disposeObject 释放。
     this.glowMeshes.length = 0;
     this.glowMarked = 0;
     this.glowSceneChildCount = -1;
@@ -1021,8 +1021,8 @@ export class RenderSession {
       };
       g.__vbspParticles = this.particleSystems;
       g.__vbspLasers = this.laserBeams;
-      // 地图资产实体（env_sprite / point_worldtext / move_rope+keyframe_rope / env_beam）：
-      // 实体 lump 里有数据但此前没有消费者。A/B 逃生：`globalThis.__vbspEntityExtrasOff = true`
+      // 地图资产实体（env_sprite / point_worldtext / move_rope+keyframe_rope / env_beam）由实体 lump 装配。
+      // A/B 逃生：`globalThis.__vbspEntityExtrasOff = true`
       // 时整类不装配；四类实体总数为 0 时 `fromBlocks` 返回 null，不建对象/贴图、零新增 draw。
       const extrasOff =
         (globalThis as { __vbspEntityExtrasOff?: boolean }).__vbspEntityExtrasOff === true;
@@ -1048,7 +1048,7 @@ export class RenderSession {
         ? this.entityExtras.stats
         : emptyEntityExtrasStats();
       if (!this.laserBeams && !this.particleSystems && !this.entityExtras) return;
-      // 粒子的网格/材质在第一次 update 才创建：预热与预编译之前必须先建出来。
+      // 粒子的网格/材质在第一次 update 才创建：预热与预编译前必须先建出来。
       const t = 1 / 64;
       this.laserBeams?.update(t, this.camera);
       this.particleSystems?.update(t, this.camera);
@@ -1308,7 +1308,7 @@ export class RenderSession {
   ): void {
     const mesh = proxy?.mesh ?? null;
     if (this.glowDepthProxy === mesh) return;
-    // bloom 实例不存在时没人替我们释放旧代理。
+    // bloom 实例不存在时没人替我们释放被替换的代理。
     if (this.glowDepthProxy && !this.bloomFx) {
       const mats = new Set<THREE.Material>();
       this.glowDepthProxy.traverse((obj) => {
@@ -1349,8 +1349,8 @@ export class RenderSession {
     // 帧预算控制器：rAF 只有 320Hz 一档（3.125ms/帧），一帧渲染提交只要超过 3.125ms 就会被推到 6.25ms 槽 ⇒ 观感「320/160 交替」。
     const tBudget = performance.now();
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;
-    // 低刷屏（P3）：平滑判定 60Hz。只吃有效样本（>0 且 <500ms）；可见性切回首帧丢弃一次，
-    // 否则一次切页的长间隔会把 EMA 拉高。高刷屏 EMA ≤10ms ⇒ 保持 false，节拍与之前完全一致。
+    // 低刷屏：平滑判定 60Hz。只吃有效样本（>0 且 <500ms）；可见性切回首帧丢弃一次，
+    // 否则一次切页的长间隔会把 EMA 拉高。高刷屏 EMA ≤10ms ⇒ 保持 false，节拍不变。
     if (this.emaSkipNext) {
       this.emaSkipNext = false;
     } else if (budgetDt > 0 && budgetDt < 500) {
@@ -1362,7 +1362,7 @@ export class RenderSession {
         ? opts.lowRefresh
         : this.emaFrameSamples >= 8 && this.emaFrameDtMs > 10;
     this.frameCtx.lowRefresh = lowRefresh;
-    // 预测预算（PB-3）：高刷（>100Hz）开启前瞻让路；60Hz 屏帧预算 16.67ms 极宽裕，不拿 320Hz 的 2.45ms 槽阈值压低水面/泛光更新频次。
+    // 预测预算：高刷（>100Hz）开启前瞻让路；60Hz 屏帧预算 16.67ms 极宽裕，不拿 320Hz 的 2.45ms 槽阈值压低水面/泛光更新频次。
     const predOn = optimizeFlag('predictiveBudget') && !lowRefresh;
     this.frameCtx.predictiveActive = predOn;
     this.frameCtx.predSkipWaterRt = false;
@@ -1375,10 +1375,10 @@ export class RenderSession {
     this.clusterRebuiltHeavy = false;
     // 分阶段耗时采样：默认关闭（只在每帧多几次 performance.now），排查「某一帧突然变长」
     // 时在控制台执行 `__vbspDrawDebug = { on: true }`，帧末可从 `__vbspDraws.times` 读到
-    // vis/near/sort/water/sky 各段的毫秒数（2026-11 定位「人一动就掉帧」用的就是它）。
+    // vis/near/sort/water/sky 各段的毫秒数，用于定位「人一动就掉帧」这类长帧。
     const dbgOn = !!(globalThis as { __vbspDrawDebug?: { on?: boolean } }).__vbspDrawDebug?.on;
     const tFrame = dbgOn ? performance.now() : 0;
-    // P4：关闭时共用 EMPTY_TIMES 与 NOOP_MARK，热路径不建对象/闭包；`times` 只在 dbgOn 分支读写。
+    // 关闭时共用 EMPTY_TIMES 与 NOOP_MARK，热路径不建对象/闭包；`times` 只在 dbgOn 分支读写。
     const times: Record<string, number> = dbgOn ? {} : EMPTY_TIMES;
     let tLast = dbgOn ? performance.now() : 0;
     const mark: (n: string) => void = dbgOn
@@ -1409,7 +1409,7 @@ export class RenderSession {
     if (this.textureScrolls.length > 0 || this.rotButtons.length > 0 || extrasAnimating) {
       const dt = this.lastFrameAt > 0 ? Math.min(0.1, (frameNow - this.lastFrameAt) / 1000) : 0;
       this.lastFrameAt = frameNow;
-      // 首帧给一个固定小步长（与旧 debug 实现一致：1/64 秒），避免 dt=0 时激光/粒子不推进。
+      // 首帧给一个固定小步长（1/64 秒），避免 dt=0 时激光/粒子不推进。
       const animDt = dt > 0 ? dt : 1 / 64;
       if (this.textureScrolls.length > 0) updateTextureScrolls(this.textureScrolls, dt);
       if (this.rotButtons.length > 0) updateRotButtons(this.rotButtons, dt);
@@ -1490,7 +1490,7 @@ export class RenderSession {
     this.sorter.update(this.camera, sorterPvs, cullAll ? -999 : (this.lastVisibility?.clusterAtCamera ?? -1));
     const tSortEnd = performance.now();
     mark('sort');
-    // 预测预算（PB-2/3）：开画前先算水面这笔账 —— 已花时间（tBudget 到此处）+ 主通道 EMA ×
+    // 预测预算：开画前先算水面这笔账 —— 已花时间（tBudget 到此处）+ 主通道 EMA ×
     // 前瞻负载比 + 天空 EMA，预计超槽 / 高速弯中让路时就复用上一帧 RT。
     if (predOn) {
       this.camera.getWorldDirection(this.predCamDir);
@@ -1506,8 +1506,8 @@ export class RenderSession {
       this.frameCtx.predSkipWaterRt = waterDecision.skipWaterRt;
       this.frameCtx.predSuppressWaterForce = waterDecision.suppressForce;
     }
-    // 水面折射/深度 RT：必须在主渲染之前的干净上下文渲染（v4：原先嵌套在
-    // 水面 onBeforeRender 里，嵌套 render 状态被外层半途状态污染且随视角变化，§12.9）。
+    // 水面折射/深度 RT：必须在主渲染前的干净上下文渲染。不能嵌套在水面 onBeforeRender 里：
+    // 嵌套 render 会被外层半途状态污染且随视角变化。
     if (!optimizeFlag('skipWaterRt')) advanceRefractAnimation();
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
     const tWaterEnd = performance.now();
@@ -1542,7 +1542,7 @@ export class RenderSession {
       bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
       bloom.overlay();
     }
-    // 预测预算（PB-2/3）：帧末回填四个通道的实测耗时（没跑的通道是 0，不参与 EMA）。
+    // 预测预算：帧末回填四个通道的记录耗时（没跑的通道是 0，不参与 EMA）。
     // bloom 为 null 时也要回填 —— main/sky 已经有值。
     if (predOn && passTiming) {
       this.predictive.recordFrame(
@@ -1563,7 +1563,7 @@ export class RenderSession {
         geometries: this.renderer.info.memory.geometries,
         times,
       };
-      // 逐帧环形日志（最近 1200 帧，P4）：抓「偶发长帧」用——轮询只会看到中位数，看不到尖峰。
+      // 逐帧环形日志（最多保留最近 1200 帧）：抓「偶发长帧」用——轮询只会看到中位数，看不到尖峰。
       // 用法：`__vbspDrawDebug={on:true}` 跑一段，之后在控制台读 `__vbspFrameLog`。
       // 每次淘汰 600 条而非每帧 1 条：长测时避免每帧 `splice` 搬移整个数组。
       const g = globalThis as { __vbspFrameLog?: Array<Record<string, number>> };
@@ -1572,11 +1572,11 @@ export class RenderSession {
       if (log.length >= 1200) log.splice(0, 600);
     }
     const frameCpuMs = performance.now() - tBudget;
-    // 供水面 RT 的「按预算跳过」判断用：上一帧的整帧 CPU 成本与 rAF 帧间隔（都含本帧之前的信息）。
+    // 供水面 RT 的「按预算跳过」判断用：上一帧的整帧 CPU 成本与 rAF 帧间隔（都来自更早的帧）。
     const gLast = globalThis as { __vbspLastFrameMs?: number };
     gLast.__vbspLastFrameMs = frameCpuMs;
     // dt 与等级走上下文（updateFrameBudget 的 write 更新 `frameCtx.budgetLevel`），
-    // 帧末再镜像旧的全局键 + `__vbspDebug` 供外部诊断（只写）。
+    // 帧末再镜像兼容全局键 + `__vbspDebug` 供外部诊断（只写）。
     this.frameCtx.lastFrameDtMs = lowRefresh ? 0 : budgetDt;
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx, lowRefresh);
     mirrorFrameContext(this.frameCtx);
@@ -1803,14 +1803,14 @@ export class RenderSession {
     this.renderer.dispose();
   }
 
-  /** 主模型分块合并：三端唯一包装（新根口径；旧的 game/debug 原地挂回已废弃）。 */
+  /** 主模型分块合并：三端唯一入口，返回新的合并根。 */
   private async mergeMain(root: THREE.Scene): Promise<THREE.Object3D> {
     // 合并流水线搬到 `merge-main.ts`（顺序即契约，详见该文件头）。
     const res = await mergeMainRoots(root, {
       dynamicEntityIndices: this.pendingDynamicEntityIndices,
       app: this.app,
     });
-    // 开关关闭时 `dynGroups` 为 null：保持会话里原有的表（原实现同样不改写）。
+    // 开关关闭时 `dynGroups` 为 null：保持会话里原有的表。
     if (res.dynGroups) this.dynGroups = res.dynGroups;
     return res.root;
   }

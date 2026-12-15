@@ -24,8 +24,8 @@
 //!
 //! 边界：只做反序列化与数值换算。不做几何、不查叶、不挑采样点、不读写文件。
 //!
-//! 测试归属：本文件 2 个 `#[test]`（V6 与 V10 各一），都调 `super::test_read_bytes::<T>()`——该
-//! 助手读 512 个零字节后断言 `reader.position() == size_of::<T>()`，即**只验字节宽度**，不验
+//! 测试归属：本文件 4 个 `#[test]`（V4 / V5 / V6 / V10 各一），都调 `super::test_read_bytes::<T>()`——
+//! 该助手读 512 个零字节后断言 `reader.position() == size_of::<T>()`，即**只验字节宽度**，不验
 //! 字段值。V11 与 `StaticPropLumpV11` 无测试覆盖。
 
 use crate::vbsp::error::UnsupportedLumpVersion;
@@ -439,8 +439,8 @@ const _: () = assert!(size_of::<StaticPropLumpV10>() == size_of::<StaticPropLump
 /// DX 级别与 lightmap 分辨率取 0（V4 无这些字段）。
 ///
 /// **与 SDK 的一处已知分歧**：SDK 的 `operator=` 链条（V4 → V5 → V6）会给 V4/V5/V6 都补上
-/// `STATIC_PROP_NO_PER_TEXEL_LIGHTING`（0x100）位，而本仓的 V6/V10/V11 转换都不补。这里跟随
-/// **本仓既有口径**（不补），以免同一字段在不同版本上表现不一致；该位在本仓没有消费点。
+/// `STATIC_PROP_NO_PER_TEXEL_LIGHTING`（0x100）位，而本仓的 V6/V10/V11 转换都不补。这里与
+/// V6/V10/V11 保持同一口径（不补），以免同一字段在不同版本上表现不一致；该位在本仓没有消费点。
 impl From<StaticPropLumpV4> for StaticPropLump {
     fn from(from: StaticPropLumpV4) -> Self {
         StaticPropLump {

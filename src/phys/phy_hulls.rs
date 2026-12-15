@@ -7,9 +7,9 @@
 //! `world::trace_box` / `clip_planes` / `plane_offset`，连带 `BrushGrid` 空间索引、
 //! `is_position_free`、卡死判据一并复用。
 //!
-//! 为什么必须拆块（实测）：多块并集不是凸集，任何「凸体全部顶点在面内侧」的补面判据在并集上
+//! 为什么必须拆块：多块并集不是凸集，任何「凸体全部顶点在面内侧」的补面判据在并集上
 //! 必然失败（`surf_666`：459 个导出网格里 329 个的并集非凸；`s1_ramp1b` 11 块、并集越界
-//! 781.7 HU）。实测那 2889 块**单块全部是凸的**（顶点对面平面越界 ≤ 0.2 HU），所以拆开后判据成立。
+//! 781.7 HU）。`surf_666` 的 2889 块**单块全部是凸的**（顶点对面平面越界 ≤ 0.2 HU），所以拆开后判据成立。
 //!
 //! 几何前提（正确性依赖）：`.phy` 顶点是世界空间（`export_model_phy_colliders` 已做米制→HU、
 //! IVP→Source 轴、根骨骼变换、放置变换），VBSP 的 box bevel 取的是**世界轴向** AABB 面 ——
@@ -29,7 +29,7 @@ use std::collections::HashMap;
 
 /// 凸性容差（HU）：顶点对**面平面**的最大越界量超过它，该块就不当凸体用（退回三角形路径）。
 ///
-/// 取 0.5 HU：`surf_666` 全部 2889 块实测最大越界 ≤ 0.2 HU（.phy 凸包的浮点级偏差），
+/// 取 0.5 HU：`surf_666` 全部 2889 块的最大越界 ≤ 0.2 HU（.phy 凸包的浮点级偏差），
 /// 与 debug 侧凸包重建用的 `HULL_EPS` 同量级。
 pub const HULL_CONVEX_TOL: f64 = 0.5;
 
@@ -143,8 +143,7 @@ fn bounds(verts: &[V3]) -> (V3, V3) {
 /// （凹 / 开集 / 退化）直接带真实面平面与原始三角形返回，不做 box / edge bevel 生成。
 pub fn pieces_of_mesh(mesh: &TriMesh) -> Vec<HullPiece> {
     let mut pieces = Vec::new();
-    // remap 提到分量循环外：整网格只分配一次，每块用完把用过的槽位复位回 u32::MAX
-    // （旧实现每个分量都重建一条 O(顶点数) 的 Vec）。
+    // remap 提到分量循环外：整网格只分配一次，每块用完把用过的槽位复位回 u32::MAX。
     let mut remap: Vec<u32> = vec![u32::MAX; mesh.vertices.len()];
     for ids in components(mesh.vertices.len(), &mesh.indices) {
         if ids.len() < 3 {
@@ -155,7 +154,7 @@ pub fn pieces_of_mesh(mesh: &TriMesh) -> Vec<HullPiece> {
             remap[i as usize] = verts.len() as u32;
             verts.push(mesh.vertices[i as usize]);
         }
-        // 一遍扫描同时产出局部下标三角形与原始下标三角形（旧实现把 indices filter 了两遍）。
+        // 一遍扫描同时产出局部下标三角形与原始下标三角形。
         let mut tris_local: Vec<[u32; 3]> = Vec::new();
         let mut tris_origin: Vec<[u32; 3]> = Vec::new();
         for t in &mesh.indices {
@@ -174,7 +173,7 @@ pub fn pieces_of_mesh(mesh: &TriMesh) -> Vec<HullPiece> {
         }
 
         // 第一段：真实面平面 + 凸性。`face_planes` 与 `hull_bevels` 内部第一步是同一份
-        // `face_groups` 计算（`hull_bevel_tests` 有对拍），故凸性判据与旧实现逐位一致。
+        // `face_groups` 计算（`hull_bevel_tests` 有对拍），故两处凸性判据一致。
         let faces = face_planes(&verts, &tris_local);
         let mut max_violation = f64::NEG_INFINITY;
         for p in &faces {

@@ -3,9 +3,9 @@
  *
  * 布局分区：
  *   · 角落 HUD（#fps / #status / #error / #hud / #keys / #crosshair）：
- *     沿用 R1「莱茵精工」暗色扁平直角语彙；
+ *     沿用「莱茵精工」暗色扁平直角语彙；
  *   · 设置面板（#panel）与加载覆盖层（#loadingOverlay）：
- *     R2（2026-11-27）统一为磨砂暗玻璃卡片 + 6px 小圆角 + 琥珀单强调色。
+ *     统一为磨砂暗玻璃卡片 + 6px 小圆角 + 琥珀单强调色。
  *
  * 与 JS 的接线（本文件只负责外观；显隐与取值由类名或行内变量驱动）：
  *   · #crosshair 的 --ch-color / --ch-size / --ch-thickness / --ch-gap
@@ -22,7 +22,7 @@
 :root {
   color-scheme: dark;
 
-  /* ── 「莱茵精工」令牌（暗色规格取自 RhineLabUI DESIGN.md；R1：圆角令牌删除）── */
+  /* ── 「莱茵精工」令牌（暗色规格取自 RhineLabUI DESIGN.md）── */
   --bg: #0d1113;                          /* 比 #11181b 再暗一档：适配 3D 画面 */
   --panel: #11181b;                       /* RhineLabUI 暗色底 */
   --panel-trans: rgba(17, 24, 27, 0.92);
@@ -40,7 +40,7 @@
   --err: #e2857b;
   --warn: #d4b26a;
 
-  /* 等宽栈（读数与坐标）；R1：圆角令牌已删除（菱角分明，半径显式 0） */
+  /* 等宽栈（读数与坐标） */
   --mono: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace;
 }
 
@@ -106,7 +106,7 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 #stats .unit { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 3px; }
 #computeStats { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
 
-/* ── 左下角按键簇 #keys（P4：细线键帽 + 激活态琥珀内嵌）：3 列网格，
+/* ── 左下角按键簇 #keys（细线键帽 + 激活态琥珀内嵌）：3 列网格，
    Q/W/E 上排 · A/S/D 中排 · 蹲（1 格）+ 跳（2 格）；标签由 src/app.ts
    按当前键位写入；某动作键位被删光时显示 "—" 并加 .off ── */
 #keys {
@@ -134,7 +134,7 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 #keys .tm-key-jump { grid-area: 3 / 2 / 4 / 4; }
 
 /* ── 准星 #crosshair：--ch-* 四个行内变量由 panel-controller 的 applyCrosshair 写入，
-   这里只给与 config 默认值一致的回落值。R1：方点（菱角语彙延伸到 HUD）── */
+   这里只给与 config 默认值一致的回落值。方点（菱角语彙延伸到 HUD）── */
 #crosshair, #crosshairPreview {
   position: absolute; left: 50%; top: 50%;
   transform: translate(-50%, -50%);
@@ -178,7 +178,7 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.85);
 }
 
-/* ── ESC / M 设置面板（R2 2026-11-27 重做）────────────────────────────────
+/* ── ESC / M 设置面板 ────────────────────────────────────────────────
    结构：遮罩 #panel > .win（左 aside.side 品牌 + 分组导航 + 构建信息页脚 / 右 .body 滚动区）。
    每个 .mod-pane 顶部是吸顶 .pane-head（标题 + 说明 + .pane-acts 本页操作，「恢复默认」就在这里），
    内容按 h4 分组成「卡片」：组标题 + 行列表，行之间 1px 发丝线、hover 轻微提亮。
@@ -688,7 +688,7 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 #panel .savepoint-row button.danger { color: var(--err); border-color: rgba(226, 133, 123, 0.5); }
 #panel .savepoint-row button.danger:hover { color: var(--text); border-color: var(--err); background: rgba(226, 133, 123, 0.15); }
 
-/* ── 启动引导 #loadingOverlay：与 .win 同一套 R2 磨砂卡片语彙 ── */
+/* ── 启动引导 #loadingOverlay：与 .win 同一套磨砂卡片语彙 ── */
 #loadingOverlay {
   display: none; position: fixed; inset: 0; z-index: 8000;
   background: radial-gradient(circle at 50% 42%, rgba(21, 30, 34, 0.94), rgba(10, 14, 16, 0.98));
@@ -849,7 +849,7 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 }
 #panel .row > input.rp-text:focus { border-color: var(--accent); }
 
-/* 标签式输入（P2-③）：多名字的材质项用它，值仍是逗号分隔串 */
+/* 标签式输入：多名字的材质项用它，值仍是逗号分隔串 */
 .rp-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .rp-tags .rp-tag { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px 1px 6px;
   border: 1px solid var(--border); border-radius: 3px; font-size: 11px; color: var(--text); background: var(--panel); }

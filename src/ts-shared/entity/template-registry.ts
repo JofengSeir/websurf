@@ -30,7 +30,7 @@ interface ManagedTemplate {
 export interface TemplateSummary {
   /** 被接管的模板 targetname（全图仅 1 处 ForceSpawn 站点）。 */
   managed: string[];
-  /** 有 >1 处站点、按卡留给 b 的模板。 */
+  /** 有 >1 处站点、未接管的模板。 */
   skippedMultiSite: string[];
   /** spawnflags bit0 置位、按 SDK 保留成员的模板。 */
   skippedKeepMembers: string[];
@@ -82,8 +82,8 @@ export class TemplateRegistry {
   scan(entities: readonly Entity[]): void {
     this.reset();
     // 装载期一次性建名字索引：collectForceSpawnSites 对每个 ForceSpawn 输出都要解析
-    // targetname，resolveMembers 每个模板还要解析 16 个 TemplateNN。原实现每次都在全表
-    // 上线性扫 NamesMatch（大图 O(N²)）；等值名（绝大多数）查哈希桶，通配名才线性回退。
+    // targetname，resolveMembers 每个模板还要解析 16 个 TemplateNN；等值名（绝大多数）
+    // 查哈希桶，通配名才线性回退，避免全表线性扫 NamesMatch（大图 O(N²)）。
     const names = buildNameIndex(entities);
     const sites = collectForceSpawnSites(entities, names);
     const managed: string[] = [];
@@ -220,8 +220,8 @@ function entitiesNamed(names: NameIndex, query: string): Entity[] {
     const bucket = names.exact.get(foldName(query));
     return bucket ? bucket.slice() : [];
   }
-  // 通配名（`*` / `prefix*`）：NamesMatch 对任意位置的 `*` 都等价于「名字以 * 之前的前缀
-  // 开头（或名字恰为该前缀）」，但输出必须保持实体数组顺序 ⇒ 线性扫描（通配名极少）。
+  // 通配名（`*` / `prefix*`）：`*` 等价于「名字以 `*` 前的前缀开头（或名字恰为该前缀）」，
+  // 但输出必须保持实体数组顺序 ⇒ 线性扫描（通配名极少）。
   const out: Entity[] = [];
   for (const entity of names.entities) {
     if (entity.targetname && namesMatch(query, entity.targetname)) out.push(entity);

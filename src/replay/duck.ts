@@ -57,7 +57,7 @@ function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
-/** 利用重力抵消三步差分从回放几何中实测空中蹲/起引起的脚底 `origin.y` 瞬时跃变（HU）。无法找到干净样本时返回 `null`。 */
+/** 利用重力抵消三步差分从回放几何中提取空中蹲/起引起的脚底 `origin.y` 瞬时跃变（HU）。无法找到干净样本时返回 `null`。 */
 export function measureAirDuckShift(
   n: number,
   t: Float64Array,
@@ -243,7 +243,7 @@ export function computeDuckTrack(input: DuckInput): DuckTrack {
     }
   }
 
-  // 3. 实测空中蹲/起偏移并解析引擎参数档
+  // 3. 提取空中蹲/起偏移并解析引擎参数档
   const measuredShift = measureAirDuckShift(n, t, pos, ducked, onGround);
   const profile = resolveDuckProfile(measuredShift, gameHint ?? null);
 

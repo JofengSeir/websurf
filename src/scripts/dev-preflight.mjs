@@ -7,9 +7,8 @@
  *   node src/scripts/dev-preflight.mjs --all        # 三端 + 端口报告（npm run dev:check）
  *
  * 为什么需要：`apps/<app>/web/app.js`、`worker.js`、`*.wasm` 全是 .gitignore 的生成物，
- * 而旧 `npm run dev` 只做 sync-web-assets + 起静态服务，从不构建它们。
- * 新克隆 / 清理产物后页面必定白屏或 404，且没有任何提示——这是「dev 起不来」
- * 反复出现的另一条根因。这里让缺失变成一条明确的、带修复命令的错误。
+ * 不在仓库里，也不由 dev 静态服务现场生成。新克隆或清理产物后页面会白屏或 404，
+ * 且没有提示。这里把缺失或过期变成一条明确的、带修复命令的错误。
  *
  * 只读：不构建、不杀进程、不改文件。
  */

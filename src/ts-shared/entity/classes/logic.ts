@@ -45,7 +45,7 @@ export const LogicRelayClass: EntityClass = {
     }),
     input('Trigger', FIELD_VOID, (e, d) => {
       if (e.getBool('disabled', false) || e.getBool('waitForRefire', false)) return;
-      // FireOutput 会当场删掉 timesToFire 用尽的连接（cbase.cpp:306-418），所以重触发锁的延迟必须在 fire 之前从 OnTrigger 现有连接里取最大 delay。
+      // FireOutput 会当场删掉 timesToFire 用尽的连接（cbase.cpp:306-418），所以重触发锁的延迟必须在 fire 前从 OnTrigger 现有连接里取最大 delay。
       const refireDelay = (e.output('OnTrigger')?.getMaxDelay() ?? 0) + 0.001;
       e.fire('OnTrigger', d.activator, e);
       if (e.hasSpawnFlags(SF_REMOVE_ON_FIRE)) {
@@ -593,7 +593,7 @@ export const EnvGlobalClass: EntityClass = {
   },
 };
 
-// multisource（旧式「全部触发」主实体）
+// multisource（Source 旧式「全部触发」主实体）
 export const MultiSourceClass: EntityClass = {
   name: 'multisource',
   base: 'logical',
@@ -679,7 +679,7 @@ export const PointTemplateClass: EntityClass = {
   inputs: [
     input('ForceSpawn', FIELD_VOID, (e, d) => {
       // 单实例闭环：先把出生时摘除的成员恢复成出生状态（多站点模板不接管，保持原行为）。
-      // 实例克隆（同模板多份并发）留给 b，见 template-registry.ts 顶部说明。
+      // 实例克隆（同模板多份并发）尚未实现。
       forceSpawnTemplate(e);
       e.runtime.emit({ kind: 'templateSpawn', detail: e.targetname });
       fire(e, 'OnEntitySpawned', d.activator as Entity | null);
@@ -707,7 +707,7 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
   }
   if (originName) {
     // SDK 先 FindEntityByName(anchor)，找不到就整次不生成；找到才用它的 origin/angles。
-    // 单实例闭环没有可复制的成员几何，落点随 b 的克隆路径实现。
+    // 单实例闭环没有可复制的成员几何，这里只校验 anchor 存在，不按它落点。
     if (!findByName(originName)) {
       maker.runtime.log('env_entity_maker ForceSpawnAtEntityOrigin 找不到 anchor: ' + originName);
       return;

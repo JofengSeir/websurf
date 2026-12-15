@@ -4,7 +4,7 @@ import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
 import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
 import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
-import { createHealthLogger, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import { readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
 import { loadKeymap, codeLabel } from '../../../src/ts-shared/input/keymap.js';
 import { mode, observing, preferences, simulating } from '../../../src/ts-shared/app/profile.js';
@@ -50,7 +50,7 @@ import { formatTime, GameState } from './game-state.js';
 // 物理控制面板：参数定义表（主线程渲染用，不含物理实现依赖）
 import { PARAM_DEFS, PARAM_NAMES, type ParamSource } from './physics/param-defs.js';
 // 面板参数名 → Rust set_params snake_case（physics-params.ts 导出）
-// 物理参数持久化（D4）：主线程 localStorage 读写，故不在 physics-params.ts 内做
+// 物理参数持久化：主线程 localStorage 读写，故不在 physics-params.ts 内做
 import {
 	loadPhysicsParamPrefs,
 	savePhysicsParamPrefs,
@@ -65,7 +65,7 @@ import {
 	clearCustomTeleports,
 } from './world/custom-teleports.js';
 import type { CustomTeleport } from './world/custom-teleports.js';
-// 物理参数映射（渲染物理 + 输入录制 meta 共用同一份实现）
+// 物理参数映射（主线程物理 + 输入录制 meta 共用同一份实现）
 import { buildDebugPredictionParams } from './physics/prediction-params.js';
 import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshness.js';
 import { startObserver } from '../../../src/replay/observer/app.js';
@@ -85,9 +85,9 @@ if (!observing) {
 
 const config: RuntimeConfig = createConfig();
 
-/** config-sync（P5）：启动偏好段（与旧 sendPrefsToWorker 一致：5 段，无 renderer 副作用）。 */
+/** 启动偏好同步的段清单（5 段）：只下发配置，不触发渲染器副作用。 */
 const CONFIG_PREFS_SECTIONS: ReadonlyArray<keyof RuntimeConfig> = ['input', 'hud', 'debug', 'lod', 'player'];
-/** config-sync（P5）：载图后全量段（与旧 syncFullConfig 一致：7 段，逐段 send + renderer 副作用）。 */
+/** 载图后全量同步的段清单（7 段）：逐段合并、下发并触发渲染器副作用。 */
 const CONFIG_FULL_SECTIONS: ReadonlyArray<keyof RuntimeConfig> = [
 	'physics',
 	'player',
@@ -267,7 +267,7 @@ function refreshEnhanceStatusLines(): void {
 	setPluginLine(dom.enhDamageHealthStatus, 'damage-health', '伤害 / 生命');
 	setPluginLine(dom.enhFadeScreenStatus, 'fade-screen', '屏幕渐变');
 }
-/** config 段同步实例（P5）：AppRuntime 就绪后构造；sendConfig + renderer.applyConfigPatch 走适配器。 */
+/** config 段同步实例：AppRuntime 就绪后构造；下发经 sendConfig，渲染器副作用经 applyConfigPatch。 */
 let configSync: ConfigSync<RuntimeConfig> | null = null;
 let sceneReady = false;
 
@@ -286,7 +286,7 @@ let lastBspFile: File | null = null;
 /** 滚轮连跳脉冲：滚轮事件置位，下一次输入循环并进按键掩码后清零。 */
 let wheelJumpPending = false;
 
-// 确定性回放（载入录制 JSON，开发者无头复现）播放器实现见 apps/debug/src/input/input-recorder.ts。
+// 确定性回放（载入录制 JSON，开发者无头复现）播放器实现见 src/debug-tools/input-recorder.ts。
 /** 回放期「实际喂出去的帧」捕获器（确定性自检用）。 */
 const replayCapture = new InputRecorder();
 replayCapture.setAlwaysOn(true); // 常开落样本，不受录制状态门控
@@ -323,14 +323,14 @@ let mainWasmReady: Promise<void> = Promise.resolve();
 
 // 初始化
 
-/** P2 Step1：入口前段（通道/BSP Loader Worker/wasm 注入/共享状态/渲染器与通用回调骨架）已下沉为 `src/ts-shared/app/app-runtime.ts` 的 createAppRuntime。 */
+/** 入口前段（通道、BSP Loader Worker、wasm 注入、共享状态、渲染器与通用回调骨架）由 `src/ts-shared/app/app-runtime.ts` 的 createAppRuntime 装配；本函数负责 debug 端接线。 */
 async function main(): Promise<void> {
 	if (!dom.canvas) {
 		console.error('[app] canvas#preview 元素未找到');
 		return;
 	}
 
-	// 1-2. 单权威主线程 + 共享 bootstrap（与 game 同形；不再建 Worker/共享内存通道）
+	// 1-2. 单权威主线程 + 共享 bootstrap（与 game 同形；主线程运行唯一 PhysWorld，无常驻物理 Worker 或共享内存通道）
 	const runtime = createAppRuntime<RuntimeConfig, RendererMain, InputBridge>(
 		{
 			id: 'debug',
@@ -340,7 +340,7 @@ async function main(): Promise<void> {
 		createDebugHooks(),
 	);
 
-	// 旧模块级引用直接指向 runtime 装配结果（后续 UI/加载/输入循环代码不改）
+	// 模块级引用指向 runtime 装配结果，供后续 UI/加载/输入循环代码使用
 	inputBridge = runtime.bridge;
 	rendererMain = runtime.renderer;
 	// 地图聊天框（`point_servercommand` / `point_clientcommand` 的 `say`）；debug 左侧面板占
@@ -377,9 +377,9 @@ async function main(): Promise<void> {
 	);
 	enhanceHost.installConsoleApi();
 
-	// 3. config 段同步实例（P5）：构造点=AppRuntime 就绪后（bridge/renderer 已存在）。
-	// 段顺序与副作用同旧实现：send=直接 sendConfig；render=逐段 renderer.applyConfigPatch；
-	// applyPatch 用端 applyConfigPatch 以保留旧 `!patch`/非对象早退守卫。
+	// 3. config 段同步实例：在 AppRuntime 就绪后构造（bridge/renderer 已存在）。
+	// syncConfig 逐段 apply → render → send：下发经 inputBridge.sendConfig，渲染器经 applyConfigPatch；
+	// applyPatch 经端 applyConfigPatch 复用 `!patch`/非对象输入早退守卫。
 	configSync = createConfigSync<RuntimeConfig, RendererMain | null, InputBridge | null>({
 		config,
 		sections: CONFIG_FULL_SECTIONS,
@@ -429,22 +429,20 @@ const readEmbedded = readEmbeddedGlobal;
 /** debug 端特有 hook：createAppRuntime 只负责通用 9 步骨架，端差异全部在这里声明。 */
 function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
 	return {
-		// 主线程 wasm 懒初始化：handleBspFile 解析前 await（与旧实现同一函数/时序）
+		// 主线程 wasm 懒初始化：runtime 预热与解析 BSP 前 await 共用同一个幂等 Promise
 		ensureMainWasm: () => ensureMainWasm(),
 		// debug：onSceneLoaded 立即下发（handleLoadBsp 拿到场景后还会再发一次）
 		deathThresholdPolicy: 'immediate',
-		// Step2（scene-loader）接管点：debug 的 renderMetadata / missingTextures 将迁到这里；
-		// Step1 不搬 BSP→SceneData 流程，故此处仅占位。
+		// debug 在 handleLoadBsp 中直接调用 rendererMain.loadScene，不经 runtime 的 scene-bundle 通知，故此处为空占位。
 		onSceneBundle: (_bundle, _message) => {},
 		createRenderer: () => new RendererMain(),
 		createInputBridge: (ctx) => new InputBridge(ctx.renderer!, config, renderPhysicsSnapshot),
-		// 材质编译期开关：必须在 renderer.init 之前写（与旧实现同位置）
+		// 材质编译期开关：必须在 renderer.init 前写（runtime 在 init 前调用此 hook）
 		beforeRendererInit: () => {
 			applyRenderDebugSwitches(readRenderPrefs().debug);
 		},
 		status: (message, kind) => setStatus(message, kind ?? ''),
 		error: (message) => setError(message),
-		health: (message) => pushHealthLog(message),
 		onCullStats: (stats) => updateCullStatsUI(stats as CullStatsLike),
 		onSceneLoaded: (deathY) => {
 			// 阈值由 runtime 按 policy 立即下发；这里只记录端侧副本
@@ -454,7 +452,7 @@ function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> 
 	};
 }
 
-/** 场景就绪（主线程解析完成）：启用控件 + 同步面板状态 + 缺失纹理弹窗。原 handleSceneData 的 UI 部分（渲染已由主线程 loadScene 本地完成）。 */
+/** 场景就绪（主线程解析完成）：启用控件 + 同步面板状态 + 缺失纹理弹窗（渲染由主线程 loadScene 本地完成）。 */
 async function onSceneReadyUi(
 	diag: { diagonal: number; defaultCull: number; maxCull: number } | null,
 	msg: SceneDataMessage,
@@ -905,7 +903,7 @@ dom.pathGhostScrub?.addEventListener('input', () => {
 	updatePathCountsUI();
 });
 
-// 确定性回放（调试 API；面板「输入录制」区已于 随死链删除）用法：把录制 JSON 交给 `__wsInput.load`，再 `__wsInput.play` 逐帧复现。
+// 确定性回放（调试 API）用法：把录制 JSON 交给 `__wsInput.load`，再 `__wsInput.play` 逐帧复现；无头脚本用 `__wsInput.tickReplay` 接管推进。
 
 /** 合成输入入队（见 syntheticQueue 说明）。 */
 function enqueueSynthetic(dx: number, dy: number, keys: number): void {
@@ -961,7 +959,7 @@ function endPlayback(): void {
 	rendererMain?.clearPendingInput();
 }
 
-/** 开始回放（面板「载入并回放」与 __wsInput.play 都走这里）。 */
+/** 开始回放（`__wsInput.play` 走这里）。 */
 function startPlayback(deterministic = true): boolean {
 	if (!inputPlayer.counts().total) return false;
 	if (inputReplaying) endPlayback();
@@ -982,8 +980,8 @@ function startPlayback(deterministic = true): boolean {
 	if (!armReplay(playbackMeta)) return false;
 	if (deterministic) inputPlayer.playDeterministic();
 	else inputPlayer.playRealtime();
-	// 面板/API 发起的回放：推进权归输入循环；改用 __wsInput.tickReplay 时，
-	// replayAdvanceAndWait 会把该标志置回 true 收回推进权。
+	// 回放默认由输入循环推进；调用 __wsInput.tickReplay 时，
+	// replayAdvanceAndWait 会把推进权收归无头协议。
 	externalReplayClock = false;
 	inputReplaying = true;
 	replayCaptureArmed = true;
@@ -993,9 +991,7 @@ function startPlayback(deterministic = true): boolean {
 	return true;
 }
 
-/** 回放入口只剩调试 API：见 `__wsInput.load` / `play` / `stopPlay`。 */
-
-/** 载入录制 JSON 到回放器（不自动开始；开始时机由面板或 __wsInput.play 决定）。 */
+/** 载入录制 JSON 到回放器（不自动开始；由 `__wsInput.play` 开始）。 */
 function loadPlaybackFromJson(text: string, override?: Partial<InputReplayMeta>): number {
 	// 接受 JSON 文本（__wsInput.load 的契约）或已解析对象；其余非对象输入一律拒绝。
 	const parsed = (typeof text === 'string' ? JSON.parse(text) : text) as {
@@ -1011,7 +1007,7 @@ function loadPlaybackFromJson(text: string, override?: Partial<InputReplayMeta>)
 	return inputPlayer.counts().total;
 }
 
-// 永久调试 API：globalThis.__wsInput 这是产品功能，不是临时插桩（用户明确要求：不要求用户做测试，开发者自己在无头浏览器里复现）——确定性复现所需的全部动作（录制/导出/载入/逐帧回放/取状态）
+// 永久调试 API：globalThis.__wsInput 是产品功能（无头浏览器里复现确定性回放与采集状态），非临时插桩；提供载入/逐帧回放/真值采集等动作。
 
 /** 逐帧确定性回放：推进一帧 → 等渲染主循环消费完该帧再结算。 */
 function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
@@ -1020,8 +1016,7 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	if (replayTickWait > 0) return Promise.resolve({ frame: null, done: false, reason: 'busy' });
 	const r = inputPlayer.stepReplay(1 / 64);
 	if (!r.frame) return Promise.resolve({ frame: null, done: true, reason: 'exhausted' });
-	// 必须把录制步长交给渲染主循环：不设的话物理回落到墙钟 dt，两条独立回放
-	// 因此分叉（实测首个分叉帧 67、最大差 3968 HU）。
+	// 必须把录制步长交给渲染主循环：不设的话物理回落到墙钟 dt，回放与录制会分叉。
 	if (rendererMain) rendererMain.replayDtS = r.dtS;
 	const frame = { t: r.frame.t, dx: r.frame.dx, dy: r.frame.dy, keys: r.frame.keys };
 	replayTickWait = 1;
@@ -1055,7 +1050,7 @@ function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
 	stopPlay: (): void => endPlayback(),
 	/** 确定性推进一帧（无头验证用；见 replayAdvanceAndWait）。 */
 	tickReplay: replayAdvanceAndWait,
-	/** 回放期诊断计数。：随用户录制器删除，`recording` 与 `frames` 两项已移除。 */
+	/** 回放期诊断计数：播放/游标/跳过帧、捕获帧数、循环帧数、种子恢复、回放模式与合成队列余量。 */
 	counts: (): Record<string, unknown> => ({
 		playing: inputReplaying,
 		playerIndex: inputPlayer.state().index,
@@ -1172,7 +1167,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	keyboard.bind(window);
 
 	// +use：F 键（按住不重复触发）。与 WASD 同口径，只在 Pointer Lock 锁定时生效；
-	// 选靶由渲染器按相机视线完成，按钮/门走地图既有实体 I/O（不再单独加掩码位）。
+	// 选靶由渲染器按相机视线完成，按钮/门走地图既有实体 I/O。
 	window.addEventListener('keydown', (event) => {
 		if (event.code !== 'KeyF' || event.repeat || !pointerLock.isLocked()) return;
 		const target = event.target as Element | null;
@@ -1280,12 +1275,12 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 // UI 控件绑定
 
-/** 面板偏好持久化键（input/hud/debug/lod/player 子集；物理参数由 Settings 另管）。 */
+/** 面板偏好持久化键（UI 子集与光照/纹理/优化处理；物理参数由 param-prefs 另管）。 */
 const UI_PREFS_KEY = 'vbsp:uiPrefs';
 
-/** UI 偏好结构版本：默认值变更时递增，加载时旧版本 ≠ 当前 → 丢弃旧持久化（新默认覆盖旧设置），避免旧配置长期残留。 */
+/** UI 偏好结构版本：默认值变更时递增；加载到不匹配版本时丢弃该份偏好并以当前默认值重写，避免过期字段残留在存储中。 */
 const UI_PREFS_VERSION = 2;
-/** 一次性无损迁移序号：把旧存档的 `predictiveBudget` 设为默认 true，不破坏用户其余偏好。 */
+/** 一次性迁移序号（`optimizeDefaultMig`）：对缺少该标记的偏好把 `predictiveBudget` 置为默认 true，其余偏好保留。 */
 const OPTIMIZE_DEFAULT_MIG = 1;
 
 /** 收集面板可调偏好（config 子集，序列化用）。 */
@@ -1319,7 +1314,7 @@ function saveUiPrefs(): void {
 	}
 }
 
-/** 加载面板偏好 → 合并到 config + 控件同步 + 双端发送。版本不匹配时：丢弃旧持久化（新默认值生效）并立即以新默认写回。 */
+/** 加载面板偏好并合并到 config（不匹配的版本丢弃整份偏好并立即以当前默认值重写）；字段下发由启动同步统一处理。 */
 function loadUiPrefs(): void {
 	try {
 		const raw = preferences().getItem(UI_PREFS_KEY);
@@ -1535,7 +1530,7 @@ function bindUI(): void {
 	initPhysicsPanel();
 	// 持久化恢复放在面板建好之后：逐项下发后面板会收到 snapshot 并显示「手动」来源。
 	restorePhysicsParamPrefs();
-	// task-95：计算帧率上限默认值（固定 1000Hz；历史手动值优先，见 applyDefaultComputeCap）
+	// 计算帧率上限默认值（COMPUTE_CAP_DEFAULT=1000Hz；已有手动/存档值优先，见 applyDefaultComputeCap）
 	applyDefaultComputeCap();
 	dom.fileInput?.addEventListener('change', async (e) => {
 		const input = e.target as HTMLInputElement;
@@ -1585,7 +1580,7 @@ function bindUI(): void {
 	dom.mouseSensNum?.addEventListener('change', (e) => {
 		const raw = parseFloat((e.target as HTMLInputElement).value);
 		if (!Number.isFinite(raw)) return;
-		const val = Math.min(5, Math.max(0.1, raw)); // 夹取只在提交时做，且用夹取后的值（原先滑块夹、config 存原值，两边不一致）
+		const val = Math.min(5, Math.max(0.1, raw)); // 提交时才夹取，滑块、输入框与 config 统一写夹取后的值
 		if (dom.mouseSensRange) dom.mouseSensRange.value = String(val);
 		if (dom.mouseSensNum) dom.mouseSensNum.value = String(val);
 		config.input.sensitivity = val;
@@ -2024,7 +2019,7 @@ function bindUI(): void {
 
 	// 「优化处理」：5 项开关与 3 档预设双向联动（勾选 → config.optimize → 共享运行时开关 + 落盘）。
 	// 唯一施加口是 setOptimizeFlags：water.ts / post-fx.ts 每帧读 optimizeFlag 即时生效，
-	// 不重建场景/材质，也不下发 Worker（纯主线程渲染开关）。
+	// 不重建场景/材质，仅作用于主线程渲染。
 	const applyOptimizePatch = (patch: Record<string, boolean>): void => {
 		applyConfigPatch(config, 'optimize', patch);
 		applyOptimizeFlags();
@@ -2138,17 +2133,14 @@ function bindSlider(
 	num?.addEventListener('change', onNum);
 }
 
-// 文件处理（阶段 1：主线程解析 BSP + 构建物理 + 渲染；BSP 解析可经短生命周期 Loader Worker）
+// 文件处理（主线程解析 BSP + 构建物理 + 渲染；BSP 解析优先走短生命周期 Loader Worker，不可用时回退主线程）
 
 /** 构造 Rust `set_params` 兼容的全量参数对象（主线程渲染物理实例）。 */
 function buildPredictionParams(config: RuntimeConfig): Record<string, unknown> {
 	return buildDebugPredictionParams(config);
 }
 
-/** 文件入口：读字节 → 主线程解析（BspProcessor → 渲染 + 物理世界）。 */
-/** 面板「重载类」项改完后的重建计时器（250 ms 内多次写入只重建一次）。 */
-
-/** 重载类面板项改完后自动重建地图（owner 清单）。 */
+/** 面板「重载类」项改完后的防抖重建调度器（默认 250 ms 内多次写入只重建一次）；无已载入地图时提示载入后生效。 */
 const mapReloader = createMapReloadScheduler({
 	getFile: () => lastBspFile,
 	onNoMap: () => setStatus('面板已改；当前未载入地图，载入后生效。', ''),
@@ -2158,12 +2150,13 @@ function scheduleMapReload(): void {
 	mapReloader.schedule();
 }
 
+/** 文件入口：读字节 → 主线程解析（BspProcessor → 渲染 + 物理世界）。 */
 async function handleBspFile(file: File): Promise<void> {
 	lastBspFile = file; // 供 __wsInput.reloadForTest 重建世界（诊断用）
 	// 主线程 wasm 就绪（BspProcessor/decompress_mtz 依赖；失败则继续由下方 try 报错）
 	await mainWasmReady.catch(() => undefined);
 	if (!inputBridge) {
-		setError('Worker 未就绪');
+		setError('输入桥接未就绪');
 		return;
 	}
 	// 内存重置：先卸载旧地图的全部渲染资源（GPU geometry/material/纹理 +
@@ -2176,7 +2169,7 @@ async function handleBspFile(file: File): Promise<void> {
 	// 换地图重置出生点传送去重（新地图选相同索引也应生效）
 	lastTeleportIdx = -1;
 	if (dom.spawnSelect) dom.spawnSelect.innerHTML = '';
-	setError(''); setStatus(`正在加载 ${file.name}（主线程解析 BSP）...`, '');
+	setError(''); setStatus(`正在加载 ${file.name}（解析 BSP）...`, '');
 	// 让 UI 先更新（解析耗时较长）
 	await new Promise((r) => setTimeout(r, 0));
 	try {
@@ -2291,7 +2284,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		deathThresholdY: 0,
 	};
 
-	// 渲染场景（GLB + PVS + spawn；主线程直读本地数据，不再经 Worker scene-data）
+	// 渲染场景（GLB + PVS + spawn；直接使用主线程解析结果）
 	loadingOverlay.advance('构建渲染场景 (GLB)');
 	const diag = (await rendererMain.loadScene(sceneData)) ?? null;
 	// 主线程物理世界（唯一物理渲染线）
@@ -2461,7 +2454,7 @@ function onRenderPhysEvent(ev: RenderPhysEvent): void {
 	}
 }
 
-// 物理控制面板（阶段 4：参数迁主线程，snapshot 回填面板）
+// 物理控制面板（参数快照回填面板）
 
 /** 参数来源标签（默认/手动/地图设置）。色值与页面内联样式的 .src-default / .src-manual 及 --warn 同源（index.html 的 <style> 块）。 */
 const SOURCE_LABEL: Record<ParamSource, { text: string; color: string }> = {
@@ -2485,10 +2478,10 @@ let pendingPhysicsPrefs: PhysicsParamOverrides = {};
 /** debounce 计时器；`null` 表示当前没有待写（类型用 ReturnType 兼容 DOM/Node 两套 setTimeout）。 */
 let physicsPrefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
-/** task-95：计算帧率上限（独立参数 `computeRateCap`，不是 `tickRate`——后者是物理固定步长/难度， 48–128）。 */
+/** 计算帧率上限（独立参数 `computeRateCap`，与物理固定步长/难度的 `tickRate`（48–128）无关）。 */
 /** 用户是否在面板手动调过 computeRateCap：手动值优先于默认值，并走既有 param-prefs 持久化。 */
 let computeCapUserTouched = false;
-/** 启动时是否从持久化偏好恢复了历史手动 computeRateCap（有则不再用默认值覆盖）。 */
+/** 启动时是否从持久化偏好恢复了 computeRateCap（有则沿用该值，不覆盖为默认）。 */
 let computeCapRestoredFromPrefs = false;
 
 /** 当前快照项是否就是「未改动过的默认 computeRateCap」（UI 显示「默认」且不写偏好）。 */
@@ -2502,7 +2495,7 @@ function isDefaultComputeCap(p: { name: string; value: number | boolean }): bool
 	);
 }
 
-/** task-95：下发计算帧率上限默认值（主线程 config + 主线程模拟时钟）；手动值/存档值优先，只把当前 config 值镜像给时钟。物理固定步长 tickRate 不受影响。 */
+/** 下发或镜像计算帧率上限（主线程 config 与模拟时钟）：已有手动/存档值时同步当前 config 值，否则下发 COMPUTE_CAP_DEFAULT。物理固定步长 tickRate 不受影响。 */
 function applyDefaultComputeCap(): void {
 	if (computeCapUserTouched || computeCapRestoredFromPrefs) {
 		rendererMain?.setComputeRateCap(config.physics.computeRateCap);
@@ -2526,7 +2519,7 @@ function restoreDefaultComputeCap(): void {
 function restorePhysicsParamPrefs(): void {
 	const prefs = loadPhysicsParamPrefs(PHYSICS_PREFS_APP, PARAM_NAMES);
 	physicsPrefsRestored = true;
-	// task-95：历史手动调过 computeRateCap 的存档优先于启动探测默认值
+	// 偏好存档里有 computeRateCap 时优先于启动默认值
 	if (Object.prototype.hasOwnProperty.call(prefs, 'computeRateCap')) computeCapRestoredFromPrefs = true;
 	for (const [name, value] of Object.entries(prefs)) {
 		inputBridge?.sendSetPhysicsParam(name, value);
@@ -2590,9 +2583,9 @@ function initPhysicsPanel(): void {
 		const name = el.dataset.param ?? el.dataset.paramInput;
 		if (!name) return;
 		const value = el.type === 'checkbox' ? el.checked : Number(el.value);
-		// task-95：手动改 computeRateCap（= 计算帧率上限）→ 标记手动优先，并立即镜像主线程模拟时钟
-		// （同时照旧走 sendSetPhysicsParam 写参数表，setParam 会按 def.min/max 钳制）。
-		// 注意 tickRate（模拟频率/难度）不在这里处理：它是普通物理参数，决定物理固定步长。
+		// 手动改 computeRateCap（计算帧率上限）→ 标记手动优先，并立即镜像主线程模拟时钟
+		// （同时经 sendSetPhysicsParam 写参数表，setParam 按 def.min/max 钳制）。
+		// tickRate（模拟频率/难度）是普通物理参数，决定物理固定步长，不在这里处理。
 		if (name === 'computeRateCap' && typeof value === 'number' && Number.isFinite(value)) {
 			computeCapUserTouched = true;
 			config.physics.computeRateCap = value;
@@ -2613,8 +2606,8 @@ function initPhysicsPanel(): void {
 			if (rangeEl && Number.isFinite(value)) rangeEl.value = String(value);
 		}
 		// 发参数表（set_params；快照回传后镜像主线程实例）。
-		// 注意布尔开关：`Number.isFinite(true/false)` 恒为 false——前这里只放行数字，
-		// 面板上的「自动连跳 / 连跳限速 / 推开仅在嵌入时」三个开关点了不发消息、参数表收不到。
+		// 布尔开关（自动连跳 / 连跳限速 / 推开仅在嵌入时）与数值参数都要下发；
+		// `Number.isFinite` 对布尔值为 false，故显式放行 boolean。
 		if (typeof value === 'boolean' || Number.isFinite(value)) {
 			inputBridge?.sendSetPhysicsParam(name, value);
 		}
@@ -2699,7 +2692,7 @@ function initPhysicsPanel(): void {
 			clearPhysicsPrefs();
 			inputBridge?.sendResetPhysicsParam();
 			inputBridge?.sendResetHull();
-			// 默认计算频率 = COMPUTE_CAP_DEFAULT（1000Hz），不是 64Hz：reset 后重新下发。
+			// 默认计算频率上限 = COMPUTE_CAP_DEFAULT（1000Hz）；物理固定步长由 tickRate 管，与本项无关。reset 后重新下发。
 			restoreDefaultComputeCap();
 			// 横向限速恢复默认 5000（用户设置项，0=关闭）
 			config.physics.maxHorizontalSpeed = PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed;
@@ -2724,7 +2717,7 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 	panelSuppress = true;
 	try {
 		for (const p of msg.params) {
-			// task-95：未改动过的 computeRateCap 默认值在 UI 显示「默认」（参数表会记为 manual）
+			// 未改动过的 computeRateCap 默认值在 UI 显示「默认」（参数表本身会记为 manual）
 			const isDefaultCap = isDefaultComputeCap(p);
 			const label = SOURCE_LABEL[isDefaultCap ? 'mode-default' : (p.source as ParamSource)] ?? SOURCE_LABEL['mode-default'];
 			const numEl = document.querySelector(`[data-param-input="${p.name}"]`) as HTMLInputElement | null;
@@ -2739,8 +2732,8 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 				if (inputEl.type === 'checkbox') inputEl.checked = Boolean(p.value);
 				else inputEl.value = String(p.value);
 			}
-			// task-95：computeRateCap 是主线程计算帧率上限 → 回填时同步主线程模拟时钟
-			// （覆盖恢复/用户手动两种来源）。它不影响物理固定步长（那是 tickRate）。
+			// computeRateCap 是主线程计算帧率上限：回填时同步模拟时钟（恢复/手动两种来源）；
+			// 不影响物理固定步长 tickRate。
 			if (p.name === 'computeRateCap' && typeof p.value === 'number') {
 				config.physics.computeRateCap = p.value;
 				rendererMain?.setComputeRateCap(p.value);
@@ -2753,9 +2746,9 @@ function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
 				rendererMain?.setHorizontalSpeedCap(p.value);
 			}
 		}
-		// 持久化（D4）：只把 source='manual' 的项写回 localStorage。
+		// 持久化：只把 source='manual' 的项写回 localStorage。
 		// map 来源不持久化——换图/重载时地图 servercommand 会重新下发；mode-default 同理。
-		// task-95：未改动过的 computeRateCap 默认值不算手动值，不落盘。
+		// 未改动过的 computeRateCap 默认值不算手动值，不写入偏好。
 		const manualPrefs: PhysicsParamOverrides = {};
 		for (const p of msg.params) {
 			if (p.source === 'manual' && !isDefaultComputeCap(p)) manualPrefs[p.name] = p.value;
@@ -2825,7 +2818,8 @@ function startInputLoop(): void {
 		/** 本帧是否真的要把输入交给 feedInput（回放期同一帧只喂一次，见 lastFedReplayIndex）。 */
 		let feed = true;
 		if (inputReplaying) {
-			// 游标由回放自己推进：确定性（样本时钟）模式下每帧恰推进一步。这里原先只调 next，而 next 的语义是"保持当前帧"（游标只由 step/ stepReplay 推进）——于是面板回放永远停在第 0 帧，只有走
+			// 游标由回放自己推进：样本时钟且非外部接管时每帧恰推进一步（stepReplay）；
+			// next 只取当前帧不推进，外部 `__wsInput.tickReplay` 接管时由它推进。
 			const canAdvance = !rendererMain || rendererMain.replayDtS === null;
 			const stepped =
 				inputPlayer.isSampleClock() && !externalReplayClock && canAdvance
@@ -2934,9 +2928,6 @@ function syncFullConfig(): void {
 
 // UI 辅助
 
-/** 权威健康消息缓冲（面板「权威健康」控制台；最新在顶，限 30 条）。 */
-const healthLogger = createHealthLogger(30);
-const pushHealthLog = (msg: string) => healthLogger.push(msg);
 const debugBuildRevBtn = document.getElementById('debugBuildRev') as HTMLButtonElement | null;
 const debugBuildRevTextEl = document.getElementById('debugBuildRevText');
 if (debugBuildRevTextEl) {
@@ -2953,8 +2944,6 @@ debugBuildRevBtn?.addEventListener('click', () => {
 	}, 1200);
 });
 
-const healthClearBtn = document.getElementById('health-clear');
-healthClearBtn?.addEventListener('click', () => healthLogger.clear());
 function setStatus(msg: string, cls: 'success' | 'error' | ''): void {
   setStatusBadge(dom.statusEl, msg, cls);
 }

@@ -39,10 +39,12 @@
 //! - `decode_pvs_row` 与 `VisData::visible_clusters` 是两份各自独立的 RLE 循环，都在使用中：
 //!   前者供三个工程的导出层逐行解码，后者供 `Handle::<Leaf>::visible_set`；改规则要同时改。
 //!
-//! 测试归属：本文件 **6** 个 `#[test]` —— `test_leaf_bytes`、`test_displacement_bytes`、
+//! 测试归属：本文件内联 8 个 `#[test]`：`test_leaf_bytes`、`test_displacement_bytes`、
 //! `test_neighbour_bytes`、`test_sub_neighbour_bytes`、`test_corner_neighbour_bytes` 均经
 //! `test_read_bytes::<T>()` 钉死每条记录消费的字节数；
-//! `decode_pvs_row_rle_skip_is_in_groups_of_8_clusters` 钉死 RLE 跳过的单位是 8 个 cluster。
+//! `decode_pvs_row_rle_skip_is_in_groups_of_8_clusters` 与
+//! `visible_clusters_skips_tail_bits_past_cluster_count` 覆盖 PVS 的 RLE 与可见簇裁剪；
+//! `packfile_case_insensitive_lookup_uses_prebuilt_index` 覆盖 pakfile 不区分大小写查找。
 //! `test_read_bytes` 同时被 `data/game.rs` 复用。
 #![allow(dead_code)]
 
@@ -476,7 +478,7 @@ bitflags! {
 /// （负值 = 该侧无纹理，导出层按 `>= 0` 判）；`bevel` 非 0 表示倒角面（编译器为
 /// "盒子别卡在棱上"生成的过棱小平面）。共享导出层自身不读它；各 app 的碰撞体导出
 /// （`apps/debug` / `apps/game` 的 `export_brushes_planes`）把 bevel side **保留**进
-/// 碰撞平面表——刀刃脊可站由它承担（owner 裁决，见看板 `T-501` §9）。
+/// 碰撞平面表——刀刃脊可站由保留的 bevel 面承担。
 ///
 /// `displacement_info` 本仓无读取点。
 #[derive(Debug, Clone, BinRead)]
@@ -707,7 +709,7 @@ pub fn decode_pvs_row(
                 break;
             }
             let skip_bytes = pvs_buffer[buffer_index + 1] as u32;
-            cluster_index += skip_bytes * 8; // 修复：跳过单位是 8-cluster 组
+            cluster_index += skip_bytes * 8; // 跳过单位是 8-cluster 组
             buffer_index += 2;
         } else {
             // 8 个 cluster 的可见性按位掩码编码
@@ -748,9 +750,8 @@ pub struct VertNormalIndex {
 /// `zip` 私有且必须持锁访问，所以对外只有 `read` / `get` / `has` / `into_zip` 四个口子。
 ///
 /// 底层字节用 `Arc<[u8]>` 持有：`Cursor<Arc<[u8]>>` 仍然满足 `Read + Seek`，而
-/// `ZipArchive::clone` 只克隆游标（= `Arc` 计数 +1），不再深拷贝 50~200 MB 的 pakfile 字节。
-/// 克隆点原本是 `bsp.pack.clone().into_zip()`（模型解析要一份自有 zip），每次加载都会多拷
-/// 一整份 PAKFILE；改成共享后这次拷贝归零。
+/// `ZipArchive::clone` 只克隆游标（= `Arc` 计数 +1），避免每次克隆都深拷贝 50~200 MB 的
+/// pakfile 字节（模型解析取一份自有 zip 时走 `bsp.pack.clone().into_zip()`）。
 pub struct Packfile {
     zip: Mutex<ZipArchive<Cursor<Arc<[u8]>>>>,
     /// 「ASCII 小写条目名 → 包内真实名」索引，与 `zip` 同生命周期；构建一次、所有大小写不敏感
@@ -767,9 +768,8 @@ pub struct Packfile {
 ///
 /// 为什么需要：一次加载里同一份 pakfile 会被反复取同样的条目 —— `export_mosaic_manifest` 与 GLB
 /// 导出各走一遍、`collect_missing_textures` 对引用同一张贴图的多个材质各取一次、世界面与模型两条
-/// 通路也各取一次；而**每次取都要现场解压**。实测 `surf_axil`：它的 492 个条目全是 LZMA，53 个
-/// VTF 解压后合计 **111 MB**，同一张被取 5~6 次 ⇒ `export_missing_textures` 一项就要 **857 s**；
-/// 把取字节整段跳过则只要 **506 ms**，可见时间几乎全花在重复解压上。
+/// 通路也各取一次；而**每次取都要现场解压**。例如 `surf_axil` 的 492 个条目全是 LZMA，53 个
+/// VTF 解压后合计 **111 MB**，同一张可能被取 5~6 次，时间几乎全花在重复解压上。
 const PACK_CACHE_BUDGET: usize = 128 * 1024 * 1024;
 
 /// 单个条目超过这个大小就不进缓存：它一张就能吃光预算，而缓存的意义在于「同一张被反复取」。
@@ -939,13 +939,13 @@ impl Packfile {
 
     /// 大小写不敏感地解析条目在 zip 内的真实名：查构造期建好的小写索引，返回包内实际写法的名字。
     ///
-    /// 为什么需要：VBSP 打包保留作者写的大小写（实测 `materials/RealWorldTextures/de_artcenter/…`、
+    /// 为什么需要：VBSP 打包保留作者写的大小写（如 `materials/RealWorldTextures/de_artcenter/…`、
     /// `materials/Silkroad/Ground/…`、`materials/WaterSource/River/…`），而材质加载侧只枚举 4 条
     /// 候选名（原名 / 全小写 / 全大写 / 斜杠换下划线，见 `bsp_to_gltf_core::materials`），混合大小写的
     /// 条目会全部落空、世界面就被当成「材质缺失」。只在精确匹配落空时调用，热路径不受影响。
     ///
-    /// 旧实现每次调用都扫描全部条目、逐条 `to_ascii_lowercase()` 分配 String（代价 =
-    /// 「条目数 × 落空次数」，pakfile 常见几千到几万条）；现在只在构造/克隆时建一次索引，
+    /// 不得每次调用扫描全部条目并逐条 `to_ascii_lowercase()` 分配 String（代价 =
+    /// 「条目数 × 落空次数」，pakfile 常见几千到几万条）：索引在构造/克隆时建一次，
     /// 每次查找 `to_ascii_lowercase()` 一次 + O(1) 哈希查找。
     /// 计数落在 `stats[4]`（调用次数）与 `stats[5]`（索引查找次数，每次调用 +1），供性能定位。
     fn ci_name(&self, name: &str) -> Option<String> {
@@ -1047,8 +1047,6 @@ impl Angles {
     }
 }
 
-/// 本文件唯一的 `#[cfg(test)]` 模块；其余 5 个 `#[test]` 直接写在模块作用域（同样只在 test
-/// 配置下编译）。
 /// BSP `LUMP_OVERLAYS`（lump 45，`doverlay_t`，固定 352 字节）：地图中的 `info_overlay` 贴花。
 #[derive(Debug, Clone, BinRead)]
 pub struct Overlay {
@@ -1114,7 +1112,7 @@ mod tests {
     }
 
     /// 最后一个非零字节覆盖到 `cluster_count` 之外的尾部时，`visible_clusters` 必须跳过
-    /// 越界位而不是 `BitVec::set` panic（旧实现会在这里越界）。
+    /// 越界位而不是 `BitVec::set` panic。
     #[test]
     fn visible_clusters_skips_tail_bits_past_cluster_count() {
         let vis = VisData {

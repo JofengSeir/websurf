@@ -1,10 +1,9 @@
 /**
- * 三端 GLB 等价门禁（task-57 G5，patch 依据 .tmp/audit/CI_GLB_GATE.md）。
+ * 三端 GLB 等价门禁。
  *
- * 背景：`glb-parity` job 过去只跑 check-wasm-api（导出↔导入契约），从不比较 GLB；viewer 的独立
- * 导出管线（core/bsp.ts）与共享管线（ts-shared/phys/world-builder.ts）可能静默漂移。实测：同一
- * `.bsp` 的三端 GLB **裸 sha 永远不同**（JSON 浮点序列化差异 + BIN 对齐），但 BIN chunk 逐字节相同、
- * JSON 按 f32 归一化后相同。⇒ 判据必须是：
+ * 背景：viewer 的独立导出管线（core/bsp.ts）与共享管线（ts-shared/phys/world-builder.ts）
+ * 可能静默漂移。同一 `.bsp` 的三端 GLB **裸 sha 可能不同**（JSON 浮点序列化差异 + BIN 对齐），
+ * 但 BIN chunk 逐字节相同、JSON 按 f32 归一化后相同。⇒ 判据必须是：
  *   ① BIN chunk sha 相同；② 非整数数值 Math.fround 后 canonical-JSON sha 相同；
  *   ③ nodes/meshes/primitives/triangles/materials/images 计数相同。裸 GLB sha 只打印 INFO。
  *

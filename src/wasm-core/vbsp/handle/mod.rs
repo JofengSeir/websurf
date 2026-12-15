@@ -33,7 +33,7 @@
 //! 边界：只读访问。不改 `Bsp`、不缓存、不做校验（校验在 `Bsp::read` 收尾的 `validate`），
 //! 也不解析 lump 字节（那是 `reader.rs` 与 `data/**` 的职责）。
 //!
-//! 测试归属：本文件无 `#[test]`。
+//! 测试归属：本文件内联 1 个 `#[test]`，覆盖 disp info 的贴图坐标到单位方形 UV 的映射。
 
 // 本模块与 `vbsp/mod.rs` 一样保留完整解析面，其中一部分项没有被三个工程取用。
 #![allow(dead_code)]
@@ -422,7 +422,7 @@ impl<'a> Handle<'a, Face> {
     /// 的 x/y。
     ///
     /// 为什么不能用投影：位移顶点的世界位置已被法线方向推走，投到 lightmap 轴上会漂出本面的
-    /// 矩形（实测 `surf_boreas` 68.9% 的 lightmapped 图元越界、最远 49 个纹素）⇒ 采到相邻面的
+    /// 矩形（如 `surf_boreas` 68.9% 的 lightmapped 图元越界、最远 49 个纹素）⇒ 采到相邻面的
     /// 光照贴图，或（落在图集空白处时）采到纯黑。消费点是
     /// `bsp_to_gltf_core/convert.rs` 的 `push_bsp_face_bsp`。
     pub fn vertex_grid_uv(&self) -> impl Iterator<Item = Option<(f32, f32)>> + 'a {

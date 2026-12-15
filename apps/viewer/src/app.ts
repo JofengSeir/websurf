@@ -4,7 +4,7 @@ import { base64ToBytes, readEmbeddedWasmB64 } from '../../../src/ts-shared/wasm/
 
 let wasmReady: Promise<void> | null = null;
 
-/** 动态插入 classic `<script>` 并等它加载完（回退分支加载 wasm-embedded.js 用）；三条路径都移除标签，超时 10 s。 */
+/** 动态插入 classic `<script>` 并等它加载完（回退分支加载 wasm-embedded.js 用）；加载结束（成功/失败/超时）后移除标签，超时 10 s。 */
 function loadScript(src: string): Promise<void> {
   return new Promise((resolve, reject) => {
     const s = document.createElement('script'); const fail = (m: string): void => { s.remove(); reject(new Error(m)); };

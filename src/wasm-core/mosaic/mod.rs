@@ -18,7 +18,8 @@
 //!
 //! 边界：只处理字节码与容器格式。不做 BSP 解析、不碰网络；纹理来源由调用方给出。
 //!
-//! 测试归属：`mtz.rs` 内联 6 个 `#[test]`；`encode.rs` / `decode.rs` / `manifest.rs` 无。
+//! 测试归属：`mtz.rs` 内联 6 个 `#[test]`，`encode.rs` 4 个，`decode.rs` 6 个，覆盖 LZ/JSON
+//! 往返、编码器输出与解码器畸形输入拒绝；`manifest.rs` 无内联测试。
 
 pub mod decode;
 pub mod encode;

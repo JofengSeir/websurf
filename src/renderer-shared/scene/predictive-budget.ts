@@ -1,4 +1,4 @@
-/** 同帧开画前预算预估与高速/甩弯运动态控制器（PB-2）。 */
+/** 同帧开画前预算预估与高速/甩弯运动态控制器。 */
 
 import {
   sampleLookaheadLoad,
@@ -21,7 +21,7 @@ export const PREDICT_MIN_SPEED = 150;
 
 /** 运动态 EMA 新值权重（速度三分量 + 角速度）。 */
 const MOTION_EMA_ALPHA = 0.35;
-/** 阶段耗时 EMA 新值权重（旧值权重 0.85）。 */
+/** 阶段耗时 EMA 新值权重（每次保留 85% 既有值）。 */
 const PASS_EMA_ALPHA = 0.15;
 
 /** 高速门控：速度阈值（HU/s）。 */
@@ -40,7 +40,7 @@ const SKIP_WATER_PRESSURE = 0.5;
 /** 高速 + 压力联动的泛光让路阈值。 */
 const SKIP_BLOOM_PRESSURE = 0.6;
 
-/** 阶段 EMA 初值（ms）：320Hz 实测中位：主通道 0.9 / 天空 0.2 / 水面 RT 1.1 / 泛光 0.45。 */
+/** 阶段 EMA 初值（ms）：320Hz 典型值：主通道 0.9 / 天空 0.2 / 水面 RT 1.1 / 泛光 0.45。 */
 const EMA_MAIN_INIT_MS = 0.9;
 const EMA_SKY_INIT_MS = 0.2;
 const EMA_WATER_INIT_MS = 1.1;
@@ -391,7 +391,7 @@ export class PredictiveBudgetController {
     return { skipBloom };
   }
 
-  /** 帧末回填四个通道的实测耗时（ms）：只有有限正数才参与 EMA（0/NaN/Infinity = 本帧没跑）。 */
+  /** 帧末回填四个通道的记录耗时（ms）：只有有限正数才参与 EMA（0/NaN/Infinity = 本帧没跑）。 */
   recordFrame(mainMs: number, skyMs: number, waterMs: number, bloomMs: number): void {
     if (isPassSample(mainMs)) {
       this.emaMainMs += (mainMs - this.emaMainMs) * PASS_EMA_ALPHA;

@@ -9,7 +9,7 @@ import { clipFromGokzRec, fileLooksLikeGokzRec, parseGokzRec } from './gokz-rec.
 import type { ClipPayload, ParseRequest, ParseResponse } from './protocol.js';
 import type { Clip } from './types.js';
 
-// Worker 全局面不再手写类型：直接用 `lib` 里的 `WebWorker`（`apps/viewer/tsconfig.json` 的 `lib` 已含它）——`self` 本身就是 `WorkerGlobalScope & typeof globalThis`，其 `onmessage` / `postMessage`（含 transfer 形参）都由 lib 提供，故此处不再需要 `interface WorkerCtx`。
+// Worker 全局类型直接用 `lib` 里的 `WebWorker`（`apps/viewer/tsconfig.json` 的 `lib` 已含它）：`self` 是 `WorkerGlobalScope & typeof globalThis`，`onmessage` / `postMessage`（含 transfer 形参）均由 lib 提供。
 
 const ctx = self;
 
@@ -29,7 +29,7 @@ export async function handleReplayImport(req: ParseRequest): Promise<void> {
     const file = req.file ?? cachedNativeFile;
     if (!file) throw new Error('没有可解析的文件');
 
-    // 魔数嗅探与格式分派必须在文本解码之前——记录文件是二进制，file.text 会破坏它
+    // 魔数嗅探与格式分派必须先于文本解码——记录文件是二进制，file.text 会破坏它
     const isShavit = await fileLooksLikeShavitReplay(file);
     const isGokz = !isShavit && (await fileLooksLikeGokzRec(file));
     if (!isShavit && !isGokz) {

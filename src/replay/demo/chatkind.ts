@@ -1,6 +1,6 @@
 /** 文本消息的分类与过滤（纯函数，无 DOM）+ 过关记录的跳转时刻换算。 */
 
-/** 消息类别。看板的过滤多选框与过关跳转都按它分流。 */
+/** 消息类别。面板的过滤多选框与过关跳转都按它分流。 */
 export type ChatKind = 'chat' | 'join' | 'announce' | 'record';
 
 /** 固定顺序（UI 按这个顺序摆多选框，测试也按它断言）。 */
@@ -75,9 +75,9 @@ function levelFrom(body: string): string {
   for (let i = groups.length - 1; i >= 0; i--) {
     const g = groups[i];
     if (g.length === 0) continue;
-    // 只跳过「明显是标签」的那几个词：`StripLeadTag` 之后一般不会剩下它们，
-    // 留一道保险免得把 `[ SM ]` 当成关卡名。不能再按「纯 ASCII」跳 ——
-    // 实测英文服把关卡写成 `[ Stage 1 ]`，早先那条 ASCII 规则会把关卡名吞掉。
+    // 只跳过「明显是标签」的那几个词：`stripLeadTag` 之后一般不会剩下它们，
+    // 留一道保险免得把 `[ SM ]` 当成关卡名。不能按「纯 ASCII」跳，
+    // 否则英文服关卡名如 `[ Stage 1 ]` 会被当成标签吞掉。
     if (/^(timer|sm|server|sourcemod|admin|vip|spec|spectator)$/i.test(g)) continue;
     return g;
   }
@@ -98,10 +98,10 @@ export function stripChatPrefixes(text: string): string {
     // 客户端号 / 编号：别的服会在最前面印 `c86`、`727`。不剥掉的话它挡在
     // 方括号标签前面，后面的 `[ A d m i n ]` 永远剥不到 ⇒ 整条落到兜底。
     s = s.replace(/^[A-Za-z]?\d{1,4}\s*/, '');
-    // 队伍名最长见 `(Counter-Terrorist)`（括号内 17 字符）—— 原先上限 16 会整条漏掉。
+    // 队伍名最长见 `(Counter-Terrorist)`（括号内 17 字符）—— 上限须容纳 17 字符，否则整条漏剥。
     s = s.replace(/^\([^)]{1,24}\)\s*/, ''); // (Spectator) / (Counter-Terrorist) / (CT) / (T)
-    // 方括号两边都必须转义：JS 里 `[]]` 会被解析成「空字符类 + 字面量 ]」⇒ 永不匹配
-    // （这一版就是踩了这个：`*SPEC*` 剥掉了、`[ 标签 ]` 没剥掉，于是聊天全落到兜底 —— 实测 62 条）
+    // 方括号两边都必须转义：JS 里 `[]]` 会被解析成「空字符类 + 字面量 ]」⇒ 永不匹配，
+    // `[ 标签 ]` 剥不掉，聊天会全落到兜底。
     s = s.replace(/^\[[^\]]{1,24}\]\s*/, ''); // [ 标签 ]（含 [ V e t e r a n ] 这种字间带空格的）
     s = s.replace(/^\s*[-–—]\s*/, ''); // 标签后的分隔短横
     if (s === before) break;
@@ -109,7 +109,7 @@ export function stripChatPrefixes(text: string): string {
   return s;
 }
 
-/** 说话人：剥壳后取「`用时` 之前紧邻的那个人名」（中英两套句式共用）。 */
+/** 说话人：剥壳后取「`用时` 前紧邻的那个人名」（中英两套句式共用）。 */
 function playerFrom(body: string, durationText: string): string {
   const cn = body.match(/^\s*([^\s，,。]{1,32})\s+在\s/);
   if (cn) return cn[1];
@@ -168,13 +168,12 @@ export const CHAT_RULE_HINT: Record<ChatRule, string> = {
   fallback: '没命中任何具体规则 ⇒ 按服务端打印归到「服务器公告」（新录像里这类行值得补判据）',
 };
 
-/** 分类结果 + 命中的判据（`classifyChat` 是它的薄封装）。 */
 /** 从一条消息里取出说话人（取不到给空串）。 */
 export function parseSpeaker(text: string): string {
   const body = stripChatPrefixes(text);
   const m = /^([^:：<>]{1,40}?)\s*[:：]\s*\S/.exec(body);
   if (m) return m[1].trim();
-  // 无冒号形态：`*SPEC* cnm 为什么过不去`（观察者发言实测就长这样）。只认行首带状态星标的，
+  // 无冒号形态：`*SPEC* cnm 为什么过不去`（观察者发言可能长这样）。只认行首带状态星标的，
   // 否则服务端打印（`- 地图剩余时间 5:00`）也会被抓成发言人。
   if (/^\s*\*[^*]{1,16}\*/.test(text)) {
     const m2 = /^([^\s:：<>]{1,40})\s+\S/.exec(body);
@@ -195,7 +194,7 @@ export function classifyChatDetailed(text: string): { kind: ChatKind; rule: Chat
   return { kind: 'announce', rule: 'fallback' };
 }
 
-/** 判一条消息属于哪一类（顺序即优先级，见文件头说明）。 */
+/** 判一条消息属于哪一类。优先级：连接播报 → 过关记录 → 广播形状 → 玩家对话 → 兜底归为服务器公告（见 `classifyChatDetailed`）。 */
 export function classifyChat(text: string): ChatKind {
   return classifyChatDetailed(text).kind;
 }
@@ -223,7 +222,7 @@ export function filterChat<T extends { text: string }>(
   return allow ? lines.filter((l) => allow.has(classifyChat(l.text))) : [...lines];
 }
 
-/** 每条类别各有几条（看板的过滤行用它显示「3/40」这类实时读数）。 */
+/** 每条类别各有几条（面板的过滤行用它显示「3/40」这类实时读数）。 */
 export function countByKind(lines: readonly { text: string }[]): Record<ChatKind, number> {
   const out: Record<ChatKind, number> = { chat: 0, join: 0, announce: 0, record: 0 };
   for (const l of lines) out[classifyChat(l.text)]++;

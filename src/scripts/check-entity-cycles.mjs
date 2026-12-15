@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * check-entity-cycles.mjs —— `src/ts-shared/entity/**` 的 import 环门禁（T-N3）。
+ * check-entity-cycles.mjs —— `src/ts-shared/entity/**` 的 import 环门禁。
  *
  * 背景：实体体系是 `classes/` 下的继承树 + `entity-system` / `entity-io` 的横向协作，
  * 类型定义（`types.ts` / `map-data.ts`）与实现（`base-entity.ts` / `classes/base.ts`）之间

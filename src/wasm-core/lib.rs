@@ -27,9 +27,7 @@
 //! 边界：只做解析与导出。不做物理模拟，不接触 DOM / 渲染与网络；
 //! 输入字节全部由调用方以切片传入。
 //!
-//! 测试归属：各模块内联 `#[cfg(test)]`，共 **30** 个 `#[test]`
-//! （`bsp_to_gltf_core/lightmap.rs` 6、`mosaic/mtz.rs` 6、`vbsp/data/mod.rs` 6、`vhv.rs` 4、
-//! `pakfile_models.rs` 3、`vbsp/data/game.rs` 2、`vbsp/mod.rs` 2、`phyfile.rs` 1）。
+//! 测试归属：各模块内联 `#[cfg(test)]`，共 **103** 个 `#[test]`；单测随实现模块分发。
 //! 坑：在缺少 `dlltool.exe` 的 Windows 宿主上 `cargo test -p websurf-wasm-core` 会在
 //! `windows-sys` / `getrandom` 的宿主构建阶段失败；此时以
 //! `cargo check -p websurf-wasm-core` 作为编译门。

@@ -310,7 +310,7 @@ function doorHitTop(entity: Entity): void {
   }
   if (entity.hasSpawnFlags(SF_DOOR_START_OPEN_OBSOLETE)) fire(entity, 'OnFullyClosed', entity);
   else fire(entity, 'OnFullyOpen', entity);
-  // 真实平移的门到顶后仍然实心（碰撞 brush 已随位移走），只有旧近似才需要「隐藏」。
+  // 真实平移的门到顶后仍然实心（碰撞 brush 已随位移走），只有回退的隐藏近似才需要「隐藏」。
   if (!entity.getBool('doorMotionReady', false)) entity.runtime.host.setBrushEnabled?.(entity.index, false);
 }
 
@@ -338,7 +338,7 @@ export const FuncDoorClass: EntityClass = {
     { name: 'locked', type: 'bool', defaultValue: false },
     // Source 的 `movedir` 是角度（`pitch yaw roll`），不是位移向量；由本文件的
     // `doorMoveDirection` 用 `AngleVectors` 的 forward 转成 Y-up 单位向量。默认值只为让 `get` 有形状，
-    // 是否真的平移以 `getRaw('movedir')` 是否存在为准（缺键的门回退旧隐藏近似）。
+    // 是否真的平移以 `getRaw('movedir')` 是否存在为准（缺键的门回退隐藏近似）。
     { name: 'movedir', type: 'vec3', defaultValue: [0, 0, 0] as [number, number, number] },
   ],
   inputs: [
@@ -387,7 +387,7 @@ export const FuncDoorClass: EntityClass = {
     e.set('toggleState', startOpen ? TS_AT_TOP : TS_AT_BOTTOM);
     e.set('locked', e.getBool('locked', false));
     // `func_door`：按 movedir/lip/speed 真实平移，出生即实心（开着的门也看得见、有碰撞）；
-    // 拿不到方向或体积时回退旧的「0.1s 后整块隐藏/显形」，并由 EntityGameplay 在出生时隐藏。
+    // 拿不到方向或体积时回退「0.1s 后整块隐藏/显形」，并由 EntityGameplay 在出生时隐藏。
     // `func_door_rotating` / `func_water_analog` 共用本类的 spawn 与 inputs，但不参与平移。
     doorSetupMotion(e, startOpen);
   },
@@ -567,7 +567,7 @@ export const FuncMovelinearClass: EntityClass = {
   ],
   spawn: (e) => {
     // 出生姿态：BSP 几何固定在实体 origin；`StartPosition` 决定实体出生在 pos1(0) 还是
-    // pos2(1)（本图 5 个 movelinear 全是 0 ⇒ 出生在关闭端，电梯平台停井底）。
+    // pos2(1)。
     // 无 `movedistance` 的自定义实体在这里是 0 偏移，不会产生额外几何写入。
     const startPosition = Math.min(1, Math.max(0, e.getNumber('startposition', 0)));
     e.set('moveLinearProgress', startPosition);
@@ -581,7 +581,7 @@ export type RotatingVec3 = readonly [number, number, number];
 
 const SF_ROTATE_START_ON = 1;
 const SF_ROTATE_BACKWARDS = 2;
-/** 名叫 Z_AXIS，实际是绕 Source X 轴（见上方说明）。 */
+/** 名叫 Z_AXIS，实际是绕 Source X 轴。 */
 const SF_ROTATE_Z_AXIS = 4;
 /** 名叫 X_AXIS，实际是绕 Source Y 轴。 */
 const SF_ROTATE_X_AXIS = 8;
@@ -924,8 +924,7 @@ export const FuncDoorRotatingClass: EntityClass = {
     const flags = e.spawnflags;
     const axis = rotDoorAxis(flags);
     const rawDistance = e.getNumber('distance', 90);
-    // 缺 distance 时 Source 会 angle1==angle2；这里 90° 兜底，保证开合有可见行程
-    // （ze_cursed 的 7 个旋转门 7/7 都写了 distance）。
+    // 缺 distance 时 Source 会 angle1==angle2；这里 90° 兜底，保证开合有可见行程。
     const distance = Number.isFinite(rawDistance) && rawDistance !== 0 ? Math.abs(rawDistance) : 90;
     e.set('rotDoorDistance', distance);
     e.set('speed', rotDoorSpeed(e.getNumber('speed', 0)));
@@ -935,7 +934,7 @@ export const FuncDoorRotatingClass: EntityClass = {
     const spawnpos = rawSpawnpos === undefined ? e.getNumber('spawnpos', 0) : Number.parseFloat(rawSpawnpos) || 0;
     if (e.hasSpawnFlags(SF_ROTDOOR_START_OPEN_OBSOLETE)) {
       // doors.cpp:1376-1389：交换 angle1/angle2 并翻转 moveAng；AT_BOTTOM 落在物理开位，
-      // Open 反而朝 angle2=出生角走（旧旗标的反转语义，按 SDK 原样复刻）。
+      // Open 反而朝 angle2=出生角走（Source 旧式旗标的反转语义，按 SDK 原样复刻）。
       e.set('rotDoorAngleA', angle);
       e.set('rotDoorAngleB', [0, 0, 0]);
       e.set('toggleState', TS_AT_BOTTOM);
@@ -952,7 +951,7 @@ export const FuncDoorRotatingClass: EntityClass = {
       e.set('toggleState', TS_AT_BOTTOM);
       e.set('rotDoorProgress', 0);
     }
-    // 旋转门几何始终可见（不参与 的 0.1s 隐藏近似），EntityGameplay 据此跳过初态隐藏。
+    // 旋转门几何始终可见（不参与门的 0.1s 隐藏近似），EntityGameplay 据此跳过初态隐藏。
     e.set('brushRotationReady', true);
     e.set('activator', null);
     rotDoorApply(e, e.getNumber('rotDoorProgress', 0));
@@ -982,7 +981,7 @@ export const FuncBreakableClass: EntityClass = {
     input('Break', FIELD_VOID, (e, d) => {
       if (e.getBool('broken', false)) return;
       e.set('broken', true);
-      // 落地副作用（SDK `CBreakable::Break` 会 Eject + 隐藏/移除实体）：本引擎的 brush 几何与碰撞体是载图时静态导出的，Break 若只 fire OnBreak，玩家仍会被一块「已经碎了」的墙挡住（ze_cursed 的 lvl1_break02 就是这种：counter 满后 Break，结果路被堵）。
+      // 落地副作用（SDK `CBreakable::Break` 会 Eject + 隐藏/移除实体）：本引擎的 brush 几何与碰撞体是载图时静态导出的，Break 若只 fire OnBreak，玩家仍会被一块「已经碎了」的墙挡住。
       e.runtime.host.setBrushEnabled?.(e.index, false);
       fire(e, 'OnBreak', d.activator as Entity | null);
     }),

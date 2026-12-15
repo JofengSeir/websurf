@@ -1,4 +1,4 @@
-/** 地图资产实体图元（`entity-extras`）：实体 lump 里有数据、但共享渲染层此前没有消费者 的四类「有数据、零消费者」资产—— */
+/** 地图资产实体图元（`entity-extras`）：从实体 lump 装配 env_sprite / point_worldtext / move_rope+keyframe_rope / env_beam / func_dustmotes 等资产图元，三端共用。 */
 
 import * as THREE from 'three';
 
@@ -135,7 +135,7 @@ export class EntityExtras {
       ropeResult.entityCount +
       beamEntities.length +
       dustMoteVolumes.length;
-    // 零实体：不建任何 three 对象/贴图（无这些实体的旧地图零新增对象、零新增 draw）。
+    // 零实体：不建任何 three 对象/贴图（没有这些实体的地图零新增对象、零新增 draw）。
     if (total === 0) return null;
 
     const sprites =

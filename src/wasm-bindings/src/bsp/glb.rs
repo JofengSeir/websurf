@@ -1,15 +1,13 @@
-// glb.rs —— A2（task-78）：GLB 绑定三份合一后的唯一实现文件。
+// glb.rs —— 共享 WASM 导出层中 GLB 相关方法的唯一实现文件。
 //
-// 历史：task-73 slice2 曾把 debug+game 共用（glb.rs，4 个方法）、game 主体（glb_lite.rs，18 个）、
-// viewer（viewer_export.rs，12 个）分成三个 feature 互斥文件。本文件按「body 指纹 + 导出面基线」
-// 合并为一份，删除 glb_lite.rs / viewer_export.rs：
-//   - 完全相同（body 逐字一致）→ 单一共享 impl，cfg 取并集；
-//   - 同名不同实现 → 保留各端实现，用 `#[cfg(feature = …)]` 分块，并在块首注释差异来源；
-//   - 各来源文件的顶层辅助类型（BspMetadata + impl）随其 feature 分节搬运；
-//   - debug 自己的 GLB 方法仍在 debug_tools.rs（debug-tools feature），此处不重复定义。
-// 三端 feature 映射沿用 Cargo.toml：debug = core,phys,glb,debug-tools；game = core,phys,glb-lite
-// （glb-lite 只是 game 子集标记，不再对应独立文件，并依赖 glb）；viewer = core,viewer-export。
-// 导出面必须与 `.tmp/wasm-bindings/baseline/` 的 d.ts 基线逐名一致（compare-exports.mjs 校验）。
+// 方法按 feature 分块：
+//   - 三端完全相同的实现 → 单一共享 impl，cfg 取并集；
+//   - 同名不同实现 → 用 `#[cfg(feature = …)]` 分块，块首说明适用 feature；
+//   - 顶层辅助类型（BspMetadata + impl）随其 feature 分节定义；
+//   - debug 自己的 GLB 方法在 debug_tools.rs（debug-tools feature），此处不重复定义。
+// feature 映射见 Cargo.toml：debug = core,phys,glb,debug-tools；game = core,phys,glb-lite
+// （glb-lite 是 game 子集标记，并依赖 glb）；viewer = core,viewer-export。
+// 导出面是 JS 侧契约，改动公开方法名/签名须同步三端 TS 调用与 WASM API 检查。
 #![allow(unused_imports, dead_code, non_snake_case)]
 
 use super::{to_js_err, BspProcessor};
@@ -25,9 +23,8 @@ use websurf_wasm_core::render_bundle::{
 };
 use model_integrator::{ExportOptions, InMemoryModel, InMemoryResources, ModelIntegrator};
 
-// ================= 1) game + viewer 完全相同的实现（body 指纹一致） =================
-// 来源：glb_lite.rs 与 viewer_export.rs 的 parse_pvs_data 逐字相同；debug 的版本在 debug_tools.rs（body 不同）。
-// parse_pvs_data：game（glb-lite）与 viewer（viewer-export）共用；两 feature 互斥，故只定义一份。
+// ================= 1) game + viewer 共用的 parse_pvs_data =================
+// game（glb-lite）与 viewer（viewer-export）共用这一份；debug 的版本在 debug_tools.rs。
 #[cfg(all(any(feature = "glb-lite", feature = "viewer-export"), not(feature = "debug-tools")))]
 #[wasm_bindgen]
 impl BspProcessor {
@@ -60,9 +57,8 @@ impl BspProcessor {
         }
 }
 
-// ================= 2) debug + game 相同（既有 glb.rs；game 经 glb-lite→glb 启用） =================
-// 来源：task-73 slice2 的 glb.rs（debug 与 game 的 body 指纹一致）。viewer 另有自己的同名变体（见第 4 节）。
-// feature glb：debug 直接启用；game 经 glb-lite→glb 启用。
+// ================= 2) debug + game 共用方法（feature glb） =================
+// debug 直接启用 glb；game 经 glb-lite→glb 启用。viewer 的同名变体在第 4 节。
 #[cfg(feature = "glb")]
 #[wasm_bindgen]
 impl BspProcessor {
@@ -129,9 +125,9 @@ impl BspProcessor {
         }
 }
 
-// ================= 3) game 主体（glb-lite，来源 glb_lite.rs） =================
+// ================= 3) game 主体（feature glb-lite） =================
 // 与 viewer 同名但实现不同（new/metadata/parse_* /export_glb* 等）；debug 版本在 debug_tools.rs。
-// feature glb-lite：仅 game 启用。
+// 仅 game 启用。
 #[cfg(all(feature = "glb-lite", not(feature = "debug-tools")))]
 #[wasm_bindgen]
 impl BspProcessor {
@@ -150,7 +146,7 @@ impl BspProcessor {
         ///
         /// **平面约定**：BSP 读出的平面法线朝内（内部点 `dot(n,p)-dist >= 0`），本方法转到 Y-up 后取负
         /// `normal` 与 `dist`，输出扫掠侧要的「法线朝外」平面；BSP 原生 bevel side（编译器为
-        /// "盒子别卡在棱上"生成的过棱小平面）照常进平面表（owner 裁决：刀刃脊可站由它承担）。
+        /// "盒子别卡在棱上"生成的过棱小平面）照常进平面表（刀刃脊可站由它承担）。
         pub fn export_brushes_planes(&self, filter_json: &str) -> Result<String, JsValue> {
             let bsp = self
                 .bsp
@@ -308,13 +304,14 @@ impl BspProcessor {
         /// 唯一门控是 `Placement::solid == Some(0)`（`SolidType::None` / `SOLID_NONE`，由 BSP 的静态道具
         /// 记录给出）。**不按材质透明度剔除**：起源引擎的碰撞来自模型的 `.phy`（vphysics）与 BSP 的
         /// `contents` 位，`$translucent` / `$alphatest` 这类材质键只进渲染，从不参与碰撞定义
-        /// （玻璃 / 水面道具本该可站可撞，探针在 `surf_666` 的窗与 `surf_sedona` 的坡上实测到过被误剔）。
+        /// （玻璃 / 水面道具本该可站可撞，不能因材质透明度剔除）。
         ///
         /// # 调用时机
         ///
         /// 只按 `&self.bsp` 借用、不取走句柄 ⇒ 导出前后都可调用。产物由
         /// `src/ts-shared/phys/world-builder.ts` 的 `buildWorldBundle` 放进 `triJson`，
-        /// 经 `src/ts-shared/auth/worker-dispatch.ts` 的 `build_world` 进 `src/phys` 的 `TriangleGrid`。
+        /// 经 `src/ts-shared/app/renderer-main-base.ts` 的 `buildPhysWorldData` 进 `src/phys` 的
+        /// `TriangleGrid`。
         pub fn export_model_tri_colliders(&self) -> Result<String, JsValue> {
             let bsp = self
                 .bsp
@@ -369,9 +366,8 @@ impl BspProcessor {
 
     /// 按 `colliderSource`（`auto` / `phy` / `visual`）导出模型碰撞三角形为 **WSBW 二进制**。
     ///
-    /// `auto` 的逐实例回退在 Rust 内完成（与 TS 旧实现同一判据：`.phy` 实例在前，
-    /// 可视网格里 `name` 未出现在 `.phy` 结果中的实例补在后），因此主线程不需要
-    /// 解析任何 JSON 就能拿到合并后的单一缓冲区。
+    /// `auto` 的逐实例回退在 Rust 内完成（`.phy` 实例在前，可视网格里 `name` 未出现在
+    /// `.phy` 结果中的实例补在后），因此主线程不需要解析任何 JSON 就能拿到合并后的单一缓冲区。
     #[cfg(feature = "phys")]
     pub fn export_model_colliders_bin(&self, source: &str) -> Result<js_sys::Uint8Array, JsValue> {
         let bsp = self
@@ -622,8 +618,8 @@ pub fn export_displacement_colliders(data: &[u8]) -> Result<String, JsValue> {
     super::colliders_impl::export_displacement_colliders(data)
 }
 
-// ================= 4) viewer（viewer-export，来源 viewer_export.rs） =================
-// 与 debug/game 同名不同 body 的方法各自保留；viewer 独有 probeMissingResources 等。
+// ================= 4) viewer 独有入口（feature viewer-export） =================
+// 与 debug/game 同名不同实现的方法各自在本块保留；viewer 独有 probeMissingResources 等也在本块。
 // feature viewer-export：仅 viewer 启用。
 #[cfg(all(feature = "viewer-export", not(feature = "debug-tools"), not(feature = "glb-lite")))]
 #[wasm_bindgen]
@@ -667,8 +663,7 @@ impl BspProcessor {
         /// `defaults_json` 是默认纹理包文本（`{ "materials/<材质路径小写>": "#mosaic v4 字节码" }`，
         /// TS 侧由 `textures.mtz` 经 [`decompress_mtz`] 解出），解析失败即报「默认纹理包 JSON 解析失败」；
         /// pakfile 内没有该 VTF 的材质用它解码出的低清纹理补位。世界面另经 `vmt_stem_index`（基名
-        /// VMT 回退）命中作者写的 VMT。与 game crate 的同名方法同一实现（2026-10-04 对齐，owner
-        /// 裁决三应用渲染以 game 为基准）。
+        /// VMT 回退）命中作者写的 VMT。默认纹理回退与灯光注入同 game 语义（三端渲染以 game 为基准）。
         ///
         /// 失败不消费实例：失败后 `self.bsp` 仍为 `Some`，同一实例可再次导出（TS 侧失败时回退裸导出）。
         pub fn export_glb_with_pakfile_models_with_defaults_and_lights(
@@ -725,7 +720,7 @@ impl BspProcessor {
 
     /// 解析 BSP 字节并建处理器；解析失败时转成上下文为 "BSP 解析失败" 的 JS 错误。
         /// 同时把 pakfile 条目数与 static_props 计数一次算好存进字段（`Packfile` 的锁中毒在此
-        /// 转成 JS 错误，不再 `unwrap` panic——T-146）。
+        /// 转成 JS 错误而不是 panic）。
         #[wasm_bindgen(constructor)]
         pub fn new(data: &[u8]) -> Result<BspProcessor, JsValue> {
             let (bsp, packed_files) = super::meta_impl::load_bsp(data)?;

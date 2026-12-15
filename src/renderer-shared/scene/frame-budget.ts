@@ -1,4 +1,4 @@
-/** 帧预算状态机（P2-2c 从 `render-session.ts` 原样搬出；本卡加低刷保护与零分配诊断行）。 */
+/** 帧预算状态机：按 rAF 帧间隔与整帧 CPU 耗时在档位间切换，含低刷保护与零分配诊断行。 */
 import type { RenderFrameContext } from './render-context.js';
 
 // 帧预算控制器常量双槽阈值沿用 320Hz 档的 3.125ms/帧口径：dt>4.8ms（≈1.5 槽）算「漏了一槽」， dt<3.6ms 算「单槽可达」。升档判据（30/60 帧双槽数与占比）保持不变。
@@ -57,7 +57,7 @@ export class FrameBudgetController {
   private evaluateIn = BUDGET_EVALUATE_FIRST_FRAMES;
   /** 升档后的最短保持帧数（期间不降档，避免「降级→恢复→再掉」的振荡）。 */
   private hold = 0;
-  /** 连续「非双槽帧」的帧数：仅诊断（`__vbspBudget.stable`）；恢复判据已改为比例窗口。 */
+  /** 连续「非双槽帧」的帧数：仅诊断（`__vbspBudget.stable`）；恢复判据是比例窗口。 */
   private stableFrames = 0;
   /** 最近 `BUDGET_RECOVER_WINDOW` 帧「是否双槽」的位环（FIFO 计数，恢复判据用）。 */
   private readonly recoverRing = new Uint8Array(BUDGET_RECOVER_WINDOW);
@@ -84,7 +84,7 @@ export class FrameBudgetController {
     forced: false,
   };
 
-/** 帧预算状态机。主信号是 rAF 帧间隔，而不是渲染段 CPU：实测（pcf-semantics）终点机位渲染段 CPU 只有 1.5~2.8ms，却仍有 3.1/6.2ms 交替 —— 说明超时的那一帧卡在 GPU/合成等待上，用 CPU 时长做阈值永远不触发。 */
+/** 帧预算状态机。主信号是 rAF 帧间隔，而不是渲染段 CPU：渲染段 CPU 往往只有几毫秒而帧间隔仍在 3.1/6.2ms 交替——超时的那一帧卡在 GPU/合成等待上，用 CPU 时长做阈值不会触发。 */
 update(cpuMs: number, dtMs: number, frameCtx: RenderFrameContext, lowRefresh = false): void {
   this.lastCpuMs = cpuMs;
   const g = globalThis as {
@@ -195,8 +195,8 @@ private writeDiag(
   frameCtx: RenderFrameContext,
   g: { __vbspBudgetForce?: number; __vbspBudget?: BudgetDiag },
 ): void {
-  // 等级写进上下文（唯一生产读点来源）；旧的 `__vbspBudgetLevel` 由帧末
-  // `mirrorFrameContext` 统一镜像，这里不再各写一份。
+  // 等级写进上下文（唯一生产读点来源）；兼容键 `__vbspBudgetLevel` 由帧末
+  // `mirrorFrameContext` 统一镜像，这里不各写一份。
   frameCtx.budgetLevel = this.level;
   const d = this.diag;
   d.level = this.level;
@@ -260,7 +260,7 @@ private clearSamples(): void {
   this.evaluateIn = BUDGET_EVALUATE_FIRST_FRAMES;
 }
 
-/** 换图/预热的硬重置（审查 P1-3）：窗口、稳定计数、粘滞、档位全归零，下一帧 dt 记为 0。不把 `lastStart` 清零的话，新图第一帧的 dt 会跨整个载图段（数百 ms），直接算一次双槽。 */
+/** 换图/预热的硬重置：窗口、稳定计数、粘滞、档位全归零，下一帧 dt 记为 0。不把 `lastStart` 清零的话，新图第一帧的 dt 会跨整个载图段（数百 ms），直接算一次双槽。 */
 reset(): void {
   this.clearSamples();
   this.hold = 0;
@@ -270,7 +270,7 @@ reset(): void {
   (globalThis as { __vbspBudgetLevel?: number }).__vbspBudgetLevel = 0;
 }
 
-/** 可见性切换的软重置（审查 P1-4）：只清采样窗口，保留档位与粘滞（后台时间不是性能证据）。 */
+/** 可见性切换的软重置：只清采样窗口，保留档位与粘滞（后台时间不是性能证据）。 */
 softResetWindow(): void {
   this.clearSamples();
   this.skipSampleOnce = true;

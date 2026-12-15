@@ -19,5 +19,5 @@ export interface PhysicsSnapshotMessage {
 /** 准星射线检测结果（hover 查看模型 / 实体平面 / 触发面）。 */
 export type { DebugPlaneInfo as PlaneInfo } from '../../../../src/debug-tools/types.js';
 
-/** 主线程解析 BSP 后交给渲染器的场景数据（主线程本地结构，不过线程）。 */
+/** 渲染器场景数据（主线程本地结构，不跨 Worker 传递）。 */
 export type { SceneDataMessage } from '../../../../src/ts-shared/world/scene-data.js';

@@ -82,7 +82,7 @@ export function productOptimize(product: 'game' | 'viewer', saved?: unknown): Op
 
 let current: OptimizeFlags = { ...OPTIMIZE_DEFAULTS };
 
-/** 仅合并仍支持的布尔开关，旧存档不能复活已移除的调度路径。 */
+/** 仅合并仍支持的布尔开关：读取存档时丢弃未知键，不会恢复已取消的调度路径。 */
 export function mergeOptimizeFlags(base: Readonly<OptimizeFlags>, patch: unknown): OptimizeFlags {
   const next = { ...base };
   if (!patch || typeof patch !== 'object') return next;

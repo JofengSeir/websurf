@@ -66,7 +66,7 @@ export interface LookaheadSample {
 
 /** 三角形数归一化除数：2500 个三角形约等于 1 个「标准块」的权重。 */
 const TRIS_PER_UNIT = 2500;
-/** 含水/折射材质的额外权重：水面 RT + 折射要多渲一遍全场景，实测最贵。 */
+/** 含水/折射材质的额外权重：水面 RT + 折射要多渲一遍全场景，最贵。 */
 const WATER_WEIGHT_BONUS = 2.5;
 /** 前瞻最小速度（HU/s）：低于它不做速度探针，静止/慢速时零开销且不误报。 */
 const LOOKAHEAD_MIN_SPEED = 150;

@@ -41,12 +41,12 @@
   </div>
   <div id="hud">
     <div id="stats">0</div>
-    <!-- task-95：双指标「计算 xxxHz / 呈现 xxxfps」；计算侧读 rendererMain.simClockStats（未接线显示 —） -->
+    <!-- 双指标「计算 xxxHz / 呈现 xxxfps」；计算侧读 rendererMain.simClockStats（未就绪时显示 —） -->
     <div id="computeStats">—</div>
   </div>
 
     <!-- 按键簇：结构与 data-action 在此，grid 位置见 web/styles.css 的 #keys .tm-key-* 规则；
-       8 个 data-action 与 src/input/keymap.ts 的动作名一一对应，标签由 src/app.ts 写入，
+       8 个 data-action 与 src/ts-shared/input/keymap.ts 的动作名一一对应，标签由 src/app.ts 写入，
        高亮按实时输入切 on / off 类。 -->
   <div id="keys" class="tm-keys" aria-hidden="true">
     <span class="tm-key tm-key-q" data-action="yawLeft">Q</span>
@@ -106,7 +106,7 @@
           <div tabindex="0" role="button" class="mod" data-mod="display"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12.5" rx="2"/><path d="M9.5 20.5h5M12 17v3.5"/></svg></span>显示</div>
           <div tabindex="0" role="button" class="mod" data-mod="optimize"><span class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2.5 4.8 14H11l-1 7.5 8.2-11.5H12Z"/></svg></span>性能优化</div>
         </div>
-        <!-- 构建信息：地图名 + 构建版本（RENDER_REV，点击复制），用来一眼识别「浏览器还在跑旧包」 -->
+        <!-- 构建信息：地图名 + 构建版本（RENDER_REV，点击复制），用来一眼识别「浏览器仍在运行缓存中的过期构建」 -->
         <div class="side-foot">
           <button type="button" class="sf-reset" id="resetAllSettings" title="将全部设置（画面、按键、鼠标、准星、性能）恢复为默认值">重置全部设置</button>
           <div class="sf-row"><span class="sf-k">地图</span><span class="sf-v" id="panelMapName">未载入</span></div>

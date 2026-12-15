@@ -21,7 +21,7 @@ interface InjectionRecord {
 /** 材质 → 其累积注入记录（`WeakMap`：材质被 GC 时记录一并回收）。 */
 const records = new WeakMap<THREE.Material, InjectionRecord>();
 
-/** 缓存键前缀（与历史常量 `vbsp-fog` 保持同族，便于日志辨识）。 */
+/** 缓存键前缀：所有注入键共用 `vbsp-` 家族，便于日志辨识。 */
 const KEY_PREFIX = 'vbsp-inject';
 
 /** 由 tag 集合算出稳定键（排序 ⇒ 同组合恒同键；变体值进键 ⇒ 值变则键变）。 */

@@ -76,7 +76,7 @@ export function applyMapFog(scene: THREE.Scene, params: MapFogParams | null | un
 let lastSkyMs = 0;
 let lastMainMs = 0;
 
-/** 返回最近一次 `renderSkyPass` 实测的天空遍与主世界遍耗时（ms），供预测预算器分项 EMA 使用。 */
+/** 返回最近一次 `renderSkyPass` 记录的天空遍与主世界遍耗时（ms），供预测预算器分项 EMA 使用。 */
 export function lastSkyPassTiming(): { skyMs: number; mainMs: number } {
   return { skyMs: lastSkyMs, mainMs: lastMainMs };
 }

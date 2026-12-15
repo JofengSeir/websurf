@@ -44,9 +44,13 @@
 | 启动或排查旧包 | `npm run dev` 后访问 `/web/`。对照 `REV` 上的打包时间、短哈希和可选的 `-dirty-…` 标记。在仓库根用 `npm run dev:check` 查三端产物和端口。 |
 | 分发已有构建 | `npm run build:dist` 默认生成可直接打开的内嵌版，`npm run build:dist -- --multi` 生成多文件版。用 `dist/play.cmd` 或 `dist/play.sh` 在本地提供 HTTP 服务。 |
 
-Windows 下，`dev.cmd` 重建、检查 API 并开浏览器。`build.cmd [single|multi]` 重建并打包。`start.cmd` 只启动已有的 `dist/`，默认端口按 debug、game、viewer 依次为 8081、8091、8101。启动窗口可用 `Ctrl+C` 停服、回车重启、`Q` 退出。`stop.cmd` 可从另一窗口停止本工程的服务。
+Windows 下，`dev.cmd` 重建、检查 API 并开浏览器（使用 dev 端口 8080、8090、8100）。`build.cmd [single|multi]` 重建并打包。`start.cmd` 只启动已有的 `dist/`，默认端口按 debug、game、viewer 依次为 8081、8091、8101。启动窗口可用 `Ctrl+C` 停服、回车重启、`Q` 退出。`stop.cmd` 可从另一窗口停止本工程的服务。
 
 端口占用时，在仓库根运行 `node src/scripts/dev-port.mjs <端口> --check-only`。默认[静态服务](src/scripts/serve.mjs)绑定 `127.0.0.1`，为 WASM 设置 MIME 类型，禁用缓存并提供 COOP/COEP 响应头。game 默认主线程渲染，只有显式设置 `__vbspRenderWorkerOn` 且环境满足条件才使用独立渲染 Worker。
+
+## 注释
+
+源码注释只写当前行为、非显然的原因和影响面，不写日期、任务或决定编号、owner 裁定、旧实现演变或排障经过；旧档/旧协议兼容说明要写清当前行为与删除条件。完整规范和门禁见 [AGENTS.md §4.1](AGENTS.md#41-注释)，可运行 `npm run check:comments`。改代码时同步维护注释，纯注释改动在提交信息注明「无行为变化」。
 
 ## 提交前
 

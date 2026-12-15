@@ -431,7 +431,7 @@ export function extractTsInterfaceKeys({ tsText, interfaceName } = {}) {
  * 这条断言就是唯一的对齐门（字段改名即失败）。
  *
  * `rustPath` 是**导出层**文件：其中直接有 `pub struct <structName>` 时按原逻辑解析；若它只做
- * `pub use <crate>::…` 再导出（P4 三端绑定收敛后 viewer 即如此），则沿 `crateRoots` 给出的
+ * `pub use <crate>::…` 再导出（如 viewer 的导出层），则沿 `crateRoots` 给出的
  * 共享 crate 源码根查找真实定义；同名多定义（如 glb.rs 的 glb-lite / viewer-export 两份
  * BspMetadata）必须用 `cfgFeature` 按 `#[cfg(feature = "…")]` 选定，消不掉即失败。
  *

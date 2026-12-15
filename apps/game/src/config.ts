@@ -1,4 +1,4 @@
-/** 本工程的运行时配置：结构定义（`RuntimeConfig` 的八段）、默认值（`DEFAULT_CONFIG`）与三个工具函数。 */
+/** 本工程的运行时配置：结构定义（`RuntimeConfig` 顶层字段）、默认值（`DEFAULT_CONFIG`）与三个工具函数。 */
 
 import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../src/renderer-shared/shader/lightmap-shader.js';
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../src/ts-shared/phys/params.js';
@@ -8,11 +8,11 @@ import { productOptimize, type OptimizeFlags } from '../../../src/renderer-share
 import { HUD_DEFAULTS } from '../../../src/ts-shared/gameplay/practice.js';
 
 export interface PhysicsConfig {
-  /** 物理模式：physics（权威物理）/ noclip（自由视角，禁物理/传送）。 */
+  /** 物理模式：physics（玩家物理模拟）/ noclip（自由视角，禁物理/传送）。 */
   mode: 'physics' | 'noclip';
   /** 物理模拟频率（Hz）。 */
   tickRate: number;
-  /** 计算频率上限（Hz）：主线程固定步长模拟时钟的泵频率（HUD「计算」读数），两种权威模式都读它；默认 1000Hz、最高 2000Hz（指定，见 `src/ts-shared/app/compute-cap.ts`）。 */
+  /** 计算频率上限（Hz）：主线程固定步长模拟时钟的泵频率（HUD「计算」读数）；默认 1000Hz、最高 2000Hz（见 `src/ts-shared/app/compute-cap.ts`）。 */
   computeRateCap: number;
   /** 横向（水平）速度模长上限（HU/s，0 = 关闭）：用户设置项，与地图 `sv_maxvelocity` 取更小者生效（只钳 `hypot(vx,vz)`，竖直不受限）。 */
   maxHorizontalSpeed: number;
@@ -130,7 +130,7 @@ export interface RuntimeConfig {
 }
 export const LOCKED_TICK_RATE = PHYSICS_PARAM_DEFAULTS.tickRate; // 锁定 tick 频率时的固定值（默认值 / 下发 / 面板控件三处共用；改这里即全生效，）
 export const DEFAULT_CONFIG: RuntimeConfig = {
-  // 默认不锁频（面板可调）；改为 true 后需 reload 生效
+  // 默认不锁频（面板可调）；置为 true 后需重载页面生效
   lockTickRate: false,
   physics: {
     mode: 'physics',
@@ -146,10 +146,10 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     walkSpeed: PHYSICS_PARAM_DEFAULTS.walkSpeed,
     crouchSpeed: PHYSICS_PARAM_DEFAULTS.crouchSpeed,
     bhopSpeedClamp: PHYSICS_PARAM_DEFAULTS.bhopSpeedClamp,
-    // 与 debug 物理面板对齐（D3）：默认值取共享层常量（0.1 / true），面板可调并持久化
+    // 默认值取共享层常量（0.1 / true），面板可调并持久化
     pushOut: PHYSICS_PARAM_DEFAULTS.pushOut,
     pushOutOnlyWhenSolid: PHYSICS_PARAM_DEFAULTS.pushOutOnlyWhenSolid,
-    // 计算频率上限（两种权威模式都用它泵计算时钟；main 物理按 tickRate 子步进）：默认 1000Hz
+    // 计算频率上限（主线程固定步长模拟时钟的泵频率；物理按 tickRate 子步进）：默认 1000Hz
     computeRateCap: COMPUTE_CAP_DEFAULT,
     // 横向限速（用户设置项）：默认 5000，0 = 关闭（只跟随地图 sv_maxvelocity）
     maxHorizontalSpeed: PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed,
@@ -207,7 +207,7 @@ export function applyConfigPatch(
   Object.assign(target, patch);
 }
 
-/** 构造 Rust `set_params` 兼容的全量参数对象（权威 Worker 与主线程预测实例共用）。 */
+/** 构造 Rust `set_params` 兼容的全量参数对象（主线程单权威物理实例使用）。 */
 export function buildPhysicsParams(config: RuntimeConfig): Record<string, unknown> {
   const p = config.physics;
   const base = sharedBuildPhysicsParams(
@@ -247,7 +247,7 @@ export const MAP_PARAM_TO_CONFIG: Readonly<Record<string, keyof PhysicsConfig>> 
   bhopSpeedClamp: 'bhopSpeedClamp',
 };
 
-/** 把一条地图 `servercommand` 物理参数写进 `config.physics`；返回是否认得该参数名。双线模式的 Worker 与单权威主线程模式的主线程都经本函数应用（同一张映射表）。 */
+/** 把一条地图 `servercommand` 物理参数写进 `config.physics`；返回是否认得该参数名。面板与桥接共用同一张映射表。 */
 export function applyMapPhysicsParam(config: RuntimeConfig, name: string, value: number | boolean): boolean {
   const field = MAP_PARAM_TO_CONFIG[name];
   if (!field) return false;

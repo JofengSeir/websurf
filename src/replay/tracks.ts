@@ -3,8 +3,8 @@
 import { sampleClip } from './sampling.js';
 import type { Clip, Sample, Track, TrackSample } from './types.js';
 
-// 色板定义在本文件（`TRACK_PALETTE`），录像看板按人物取色时复用它 ——
-// 两边同源同算法，看板上的色点与 3D 里的轨迹线才是同一个颜色值。
+// 色板定义在本文件（`TRACK_PALETTE`），录像面板按人物取色时复用它 ——
+// 两边同源同算法，面板上的色点与 3D 里的轨迹线才是同一个颜色值。
 
 /** 轨道配色表（八项，导演工作台深底高区分度）：`add` 取 `tracks.length % 长度`，即按当前轨道数循环取色——导入多个 .replay 时逐条自动分配不同颜色；首位时间码黄与跟随主轨迹的语义对齐。 */
 export const TRACK_PALETTE: readonly number[] = [
@@ -84,7 +84,7 @@ export class TrackSet {
   }
 
   /** 改某条轨道的配色（录像页按人物逐个设置）。 */
-  /** 改一条轨道的显示名。录像页的「滚动名称」要用它：`.dem` 里的记录机器人会把自己的名字改成「当前记录的关卡」，而录像页复用同一条轨道（切人只换数据）⇒ 轨道名是时变的，必须按播放位置改名并让信息条重渲染。 */
+  /** 改一条轨道的显示名。录像页按播放位置更新名称：`.dem` 记录机器人会显示「当前记录的关卡」，重命名后需让信息条重渲染。 */
   rename(id: string, name: string): boolean {
     const t = this.tracks.find((x) => x.id === id);
     const next = name.trim();

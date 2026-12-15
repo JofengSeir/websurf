@@ -9,10 +9,10 @@
  *
  * 第 3 项的数据来源：只收**游戏本体自带**、且与游戏安装目录 VPK 逐字节对上的 VMT 原文
  * （6 条：dev/dev_water2、dev/dev_waterbeneath2、nature/water_canals03(_beneath)、
- * glass/unbreakable、glass/glasswindow007a；sha256 见 8647b2d 提交说明）。
+ * glass/unbreakable、glass/glasswindow007a）。
  * 缺了它，地图 pakfile 里没有这些 VMT 的材质会按「数据缺失」处理（不编造参数）。
  *
- * 为什么需要：这两个文件在 apps/<app>/web/ 下都是**本地开发副本**（根 .gitignore 已忽略、不入库）。
+ * 为什么需要：这三个文件在 apps/<app>/web/ 下都是**本地开发副本**（根 .gitignore 已忽略、不入库）。
  * 构建产物 dist/ 不走本脚本——三端 scripts/build-dist.mjs 直接读共享源（src/materials、src/web）。
  * 只有「直接以 app 目录起静态服务」的 dev 路径需要 web/ 下有实物，故在起服务前同步一次。
  *

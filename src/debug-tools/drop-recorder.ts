@@ -38,7 +38,7 @@ export interface DropRecord {
   budgetLevel: number;
   replay: boolean;
   hidden: boolean;
-  /** 该间隔之前 8 帧的 rAF 间隔（看是单发尖峰还是连续滑移）。 */
+  /** 该间隔前 8 帧的 rAF 间隔（看是单发尖峰还是连续滑移）。 */
   neighbors: number[];
   /** JS 堆（MB，Chromium 专有）。 */
   heapMb: number | null;
@@ -221,7 +221,7 @@ export function installDropRecorder(ctx: DropRecorderContext): DropRecorderApi {
       + '阈值默认按刷新率自适应（60Hz 屏约 ' + (1000 / 60) * ADAPTIVE_FACTOR + 'ms），也可 setThreshold(ms) 手动指定',
   );
 
-  // rAF 钩子：由 debug renderer 的 `tick` 每帧调 `dropRecorderTick(now)`（见文件头用法），
+  // rAF 钩子：由 debug renderer 的 `tick` 每帧调 `dropRecorderTick(now)`，
   // 不在这里包 `requestAnimationFrame`——渲染循环本身已经每帧过一次，包一层反而会改变调用时序。
   (globalThis as { __vbspDropRecTick?: (now: number) => void }).__vbspDropRecTick = (now: number) => {
     const prev = lastTickMs;

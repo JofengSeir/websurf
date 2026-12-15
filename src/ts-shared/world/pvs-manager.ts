@@ -10,7 +10,7 @@ interface PvsVec3 {
   z: number;
 }
 
-/** `getClusterNear` 的探测方向（按半径缩放前的单位向量）。顺序与历史实现逐字一致（先 6 轴、再 6 个对角），因为调用方依赖「命中即返回最近的那个非固体 cluster」。 */
+/** `getClusterNear` 的探测方向（按半径缩放前的单位向量）：先 6 轴、再 6 个对角；调用方依赖「命中即返回最近的那个非固体 cluster」，改顺序会改变命中结果。 */
 const NEAR_DIRECTIONS: readonly (readonly [number, number, number])[] = [
   [1, 0, 0],
   [-1, 0, 0],
@@ -52,7 +52,7 @@ export interface FlatBspTree {
   leafClusters: Int32Array;
 }
 
-/** PVS 可见性管理器。典型用法分两步： */
+/** PVS 可见性管理器：`update(pos)` 推进当前 cluster 与可见集，再用 `isVisible` / `visibleRow` 查询。 */
 export class PvsManager {
   /** BSP 树内部节点（来自 JSON，构造后只读）。 */
   private readonly nodes: WasmPvsNode[];
@@ -393,7 +393,7 @@ export class PvsManager {
     return this.faceClusters[faceIndex];
   }
 
-  /** 遍历 `LUMP_LEAFFACES` 中引用该 face 的全部非固体 cluster（零分配；旧数据无 CSR 时回退单簇）。 */
+  /** 遍历 `LUMP_LEAFFACES` 中引用该 face 的全部非固体 cluster（零分配；无 CSR 数据时回退单簇）。 */
   forEachFaceCluster(faceIndex: number, fn: (cluster: number) => void): void {
     if (faceIndex < 0) return;
     const offsets = this.faceClusterOffsets;

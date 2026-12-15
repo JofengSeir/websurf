@@ -14,7 +14,7 @@ members = [
 [patch.crates-io]
 # 仓库内修补版：修复非静态道具 Z-up 骨骼蒙皮与 Strip::indices 越界
 vmdl = { path = "src/vendor/vmdl" }
-# 仓库内修补版：将滑窗 Vec::insert(O(n²)) 改为原地覆盖，避免 16 MB 窗口大贴图超时
+# 仓库内修补版：滑窗原地覆盖（避免 Vec::insert(O(n²)) 在 16 MB 窗口大贴图下超时）
 lzma = { path = "src/vendor/lzma" }
 
 [profile.dev]

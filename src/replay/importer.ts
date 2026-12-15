@@ -13,7 +13,7 @@ import type {
 } from './protocol.js';
 import type { Clip, RuleConfig } from './types.js';
 
-/** 进度阶段取值：当前只有 `'parse'`（解析 `.replay`）；原联合类型里的规则映射阶段无发送方，按 删除。 */
+/** 进度阶段取值：当前只有 `'parse'`（解析 `.replay`）。 */
 export type ImportPhase = 'parse';
 /** 进度回调签名（阶段 + 已完成 + 总数）。 */
 export type ProgressFn = (phase: ImportPhase, done: number, total: number) => void;
@@ -136,7 +136,7 @@ export class ReplayImporter {
     const target = file ?? this.mainNativeFile;
     if (!target) throw new Error('没有可解析的文件');
 
-    // 魔数嗅探与分派必须在 text 之前——记录文件是二进制，文本解码会破坏它
+    // 魔数嗅探与分派必须先于文本解码——记录文件是二进制，文本解码会破坏它
     const isShavit = await fileLooksLikeShavitReplay(target);
     const isGokz = !isShavit && (await fileLooksLikeGokzRec(target));
     if (!isShavit && !isGokz) {

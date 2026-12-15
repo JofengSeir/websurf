@@ -14,10 +14,9 @@ REM root by src/scripts/cargo-env.cmd:
 REM   WASM_PACK_CACHE\.wasm-bindgen-cargo-install-<VERSION>\bin
 REM   CARGO_HOME\bin   (fallback search path)
 REM
-REM Called by apps/debug/dev.cmd and apps/debug/build.cmd,
-REM both passing "nopause" as the first argument, so an automated
-REM build never blocks on a keypress (each pause below is guarded
-REM by NO_PAUSE).
+REM Standalone helper for this repo's Windows tool setup; run it manually.
+REM Pass "nopause" as the first argument to skip keypress pauses when invoked
+REM from automation (each pause below is guarded by NO_PAUSE).
 REM ============================================================
 
 set "VERSION=0.2.128"

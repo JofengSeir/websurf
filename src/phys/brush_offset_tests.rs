@@ -205,8 +205,7 @@ fn dynamic_offset_keeps_static_grid_and_only_snapshots_entity_brushes() {
     }
 }
 
-/// 跨多个 256-cell 的大三角形：去掉 `contains` 之后，`GridCells` 的 epoch 去重仍必须
-/// 让每个三角形每次查询只出现一次。
+/// 跨多个 256-cell 的大三角形：`GridCells` 的 epoch 去重必须让每个三角形每次查询只出现一次。
 #[test]
 fn triangle_query_dedups_multi_cell_triangle_via_epoch() {
     let mesh = TriMesh {

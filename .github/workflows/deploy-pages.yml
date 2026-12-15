@@ -13,7 +13,7 @@
 #
 # 三工程构建链路：
 #   1. wasm-pack 编译 crates/wasm → pkg/（wasm-bindgen-cli 0.2.128 与唯一根 Cargo.lock 匹配；
-#      三端 wasm crate 都是根 workspace 成员，D-133 收口前才是各自独立 workspace）
+#      三端 wasm crate 都是根 workspace 成员）
 #   2. esbuild 打包 TypeScript（worker + app）
 #   3. scripts/build-dist.mjs --multi → dist/（app.js + worker.js + wasm/mtz 外置）
 #
@@ -48,7 +48,7 @@ permissions:
 
 concurrency:
   # 不要用 "pages"：与 GitHub 内部 "pages build and deployment" 并发组同名，
-  # 会导致内部构建出现时本 workflow 被 cancel-in-progress 取消（8-06 实测两次）。
+  # 会导致内部构建出现时本 workflow 被 cancel-in-progress 取消。
   group: "pages-deploy-websurf"
   cancel-in-progress: true
 
@@ -74,7 +74,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          # Node 20 已弃用（GH Actions 提示默认 24）；22 为 LTS 稳定线（esbuild/wasm-pack 兼容）
+          # Node 22 为 LTS 稳定线（esbuild/wasm-pack 兼容）
           node-version: 22
           # 唯一锁文件在仓库根（npm workspaces 单一 package-lock.json，含 apps/* 链接）；
           # 保留 glob 以兼容目录层级变化，并确保命中根 lock（否则 cache: npm 报
@@ -126,7 +126,7 @@ jobs:
           fi
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
-      # Binaryen wasm-opt：三端 release profile 自 D-134b 起启用 `wasm-opt = ["-Os"]`。
+      # Binaryen wasm-opt：三端 release profile 使用 `wasm-opt = ["-Oz", ...]`（配置见各端 wasm crate 的 Cargo.toml）。
       # 缺二进制时 wasm-pack 会失败（离线）或自行下载最新版（体积基线随版本漂移）；这里固定 version_133。
       - name: Cache Binaryen wasm-opt
         uses: actions/cache@v4
@@ -150,7 +150,7 @@ jobs:
           "$HOME/binaryen/bin/wasm-opt" --version
 
       # 依赖统一在仓库根安装一次（npm workspaces）：three（renderer-shared 单实例）、tsc、
-      # esbuild 全部从根 node_modules 解析；三端 package.json 无依赖、无独立 lock，不再按 app 安装。
+      # esbuild 全部从根 node_modules 解析；三端 package.json 无依赖、无独立 lock。
       - name: Install workspace dependencies (root)
         run: npm ci
 

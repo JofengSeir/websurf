@@ -129,7 +129,7 @@ export class TeleportManager {
   setTriggerMode(mode: TeleportTriggerMode): void {
     if (this.triggerMode === mode) return;
     this.triggerMode = mode;
-    // 换档后旧边沿状态失去意义，逐位清零
+    // 换档后原档位的边沿状态失去意义，逐位清零
     for (let i = 0; i < this.insideStates.length; i++) {
       this.insideStates[i] = false;
     }

@@ -222,7 +222,7 @@ export function applyBumpToMaterial(
 			// WVT seamless：diffuseColor 已被混成最终基础色，细节块只做扰动/反射调制，不再采样 map
 			frag = frag.replace(wvtMixAnchor, wvtMixAnchor + '\n' + detailLines);
 		} else if (hasEnvAnchor) {
-			// 兜底一：插在 envmap 之前 —— 下面的 envPrep 就替换在这个锚点上，必须让它更晚出现
+			// 兜底一：插在 envmap 前——下面的 envPrep 就替换在这个锚点上，必须让它更晚出现
 			frag = frag.replace(envAnchor, detailLines + '\n\t' + envAnchor);
 		} else {
 			frag = frag.replace(opaqueAnchor, detailLines + '\n\t' + opaqueAnchor);
@@ -437,7 +437,7 @@ export function applyBumpShaders(root: THREE.Object3D): number {
 					bound.customProgramCacheKey = m.customProgramCacheKey;
 					const bm = bound as THREE.MeshBasicMaterial;
 					bm.envMap = localCm.texture;
-					// applyBumpShaders 在天空盒 setReflectionEnvMap 之前执行时，原材质可能尚未配置 AddOperation/reflectivity；
+					// applyBumpShaders 若在天空盒 setReflectionEnvMap 前执行，材质可能尚未配置 AddOperation/reflectivity；
 					// 若保留 Three.js 默认 MultiplyOperation + reflectivity=1.0，会在高光照区触发 mix() 越界外推产生红/黄/黑反色斑。
 					bm.combine = THREE.AddOperation;
 					const ov = (globalThis as { __vbspEnvMapAll?: unknown }).__vbspEnvMapAll;

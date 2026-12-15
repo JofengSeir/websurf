@@ -5,14 +5,14 @@
 `Proxies → AnimatedTexture`（`animatedtexturevar "$normalmap"`、`framenumvar "$bumpframe"`、
 `framerate 30`）—— **29 帧循环播放**；再配合 `SCROLL1/SCROLL2` 触发 MULTITEXTURE，
 片元里 `vNormal = 0.33 * ( vNormal + vNormal1 + vNormal2 )` 做三次采样平均。
-只平移单帧（本工程之前那样）看起来就是"整张图在滑"，不是涟漪。
+只平移单帧会像"整张图在滑"，不是涟漪。
 
 数据源：`test/fallback-src/materials/dev/water_dudv.vtf`（VTF 7.1，256²，格式 **UV88**：
 每个像素 2 字节 U,V，128 = 无偏移，29 帧，每帧含全部 mip）。
 
 用法：
-  python src/scripts/vtf-frames-to-ts.py <vtf> <size> <step> <out.ts>
-例：python src/scripts/vtf-frames-to-ts.py test/fallback-src/materials/dev/water_dudv.vtf 64 2 src/renderer-shared/shader/water-dudv-data.ts
+  python src/scripts/tools/vtf-frames-to-ts.py <vtf> <size> <step> <out.ts>
+例：python src/scripts/tools/vtf-frames-to-ts.py test/fallback-src/materials/dev/water_dudv.vtf 64 2 src/renderer-shared/shader/water-dudv-data.ts
 """
 import base64
 import json

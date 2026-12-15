@@ -1,41 +1,35 @@
 /* ============================================================
  * WebSurf-viewer — 入口页样式（单文件）。
  *
- * 主题「导演工作台」（2026-09-29 v3，向 game 的菱角语彙靠拢但**配色自立**）：
+ * 主题「导演工作台」（**配色自立**，不沿用 game 的琥珀色板）：
  * 配色取导演版语彙——中性灰阶为主体，黑白条（场记板/遮幅）为结构装饰，
  * 调色卡条（黑/灰/白/时间码黄四段）为媒体标识，时间码黄为唯一彩色强调
- * （时间码数字 / pane 编号 / 嵌片 / 调色卡末段），REC 红仅用于错误——
- * 不沿用 game 的琥珀色板。--warn 与 --accent 同值属刻意（时间码黄兼任
+ * （时间码数字 / pane 编号 / 嵌片 / 调色卡末段），REC 红仅用于错误。
+ * --warn 与 --accent 同值属刻意（时间码黄兼任
  * 片场警示惯例色，note-warn 的黄边黄字读作「片场警示」而非「强调」）。
  * 三工程区分：apps/debug 石墨青「仪表」、apps/game 深青「莱茵精工」、
  * apps/viewer 中性灰阶「导演工作台」。
- *   · 菱角分明：全文件 border-radius 一律 0，仅服务孔（1 处，位于侧栏左下）
- *     与螺钉保留 50% 圆；轨迹色点 .track-dot / .meta-dot 方形化；
- *   · 切角系统：**已撤销**（owner 2026-10-16：右上切角"莫名其妙"，与 game 同口径）。
- *     最后两处（帮助浮层 `#help`、致命错误卡 `#fatal .card`）本轮一并删除；
- *     侧栏与主按钮更早前已是矩形。菱角语彙改由「零圆角 + 1px/2px 直线」表达。
+ *   · 零圆角：全文件 border-radius 一律 0，仅服务孔（1 处，位于侧栏左下）
+ *     与螺钉保留 50% 圆；轨迹色点 .track-dot / .meta-dot 方形化；装饰性切角不出现。
  *   · 线宽系统：2px 结构线（HUD 铭牌左缘）/ 1px 发丝分隔 / 1px 点线
  *     （小节标题右端 3px 短竖刻度，同 game h4）；
  *   · 档案元素成套：四个 tabpane 档案编号（右上，VW-01 ~ VW-04）+
  *     侧栏统一页脚（#sidebarFoot 展示点击复制的 RENDER_REV）；硬件件计数：服务孔 1（侧栏左下）+ 引导卡铰链片的 3 颗螺钉
  *     （上片 1 + 下片 2，见下方引导卡段）——viewer 为全屏画布 + 浮层布局，硬件件按「每浮层
  *     至多 1 件」适配，不套用 game 单窗口的 ≥2 口径；
- *   · **导演版条纹特色（owner 指定保留并强化，v3 扩展）**：时间轴上下缘
+ *   · **导演版条纹特色**：时间轴上下缘
  *     胶片齿孔条（硬停重复条纹）、引导卡顶部场记板**黑白斜纹**顶条（上下两根拍板条各走
  *     135°/45° 镜像斜纹、逐条等宽，硬停色块；见下方引导卡段），
  *     拖拽态上下缘黑白遮幅条、录像信息条左端**调色卡条**（黑/灰/白/
  *     时间码黄四段）、每个小节标题左端**调色卡竖条**（黑/白/黄三段）、
  *     （激活 = 场记板白底黑字）；
- *   · **影视语彙泛化（v4/v6）**：播放中时间码前缀 REC 红点、时间轴底部秒刻度尺、白竖线播放头、SMPTE 彩条、速度电平表、场记板黑白标签。
- *   · **引导卡「Scene Slate」（owner 2026-10-16 定版）**：直角铰链片（内联 SVG 画形状：四个 10px 硬切角 + 右上 45° 直斜边，
+ *   · **影视语彙**：播放中时间码前缀 REC 红点、时间轴底部秒刻度尺、白竖线播放头、SMPTE 彩条、速度电平表、场记板黑白标签。
+ *   · **引导卡「Scene Slate」**：直角铰链片（内联 SVG 画形状：四个 10px 硬切角 + 右上 45° 直斜边，
  *     1px 描边随轮廓走）压住上下两根拍板条的左端 + RGB/CMYK 色标条（7 格逐格等宽）+
  *     标题行（大字 WebSurf / SCENE SLATE + PRODUCTION / VERSION 两格印字）+
  *     四格（STEP 01~03 引导 + ACTIONS 两枚按钮）+ 底部 FORMAT 行（BSP / REC / REPLAY / DEM）。
  *     拍板条 = 上片抬起 −10°、两组 45° 斜纹方向镜像（硬停色块，无受光高光 / 无材质渐变）。
- *     零圆角，与全站口径一致）；色标条的 6 个彩色只在卡内用，
- *     不进 :root。它整块替换了上一版引导卡（那版是人字黑白条 + 表格化板身）—— 相关类名
- *     （`slate-stick` / `slate-stripes` / `slate-screws` / `slate-row` / `gstep` / `glabel` /
- *     `gvalue` / `gtext` / `gbtns`）在本文件与 index.html 里均已 0 命中。
+ *     零圆角，与全站口径一致；色标条的 6 个彩色只在卡内用，不进 :root。
  *
  * 与 JS 的接线（本文件只负责外观；显隐与取值由类名驱动）：
  *   · 可见性钩子：.hidden、#help.hidden、#guideError.show、#dropzone.active、
@@ -43,7 +37,7 @@
  *     .track-btn.off/.active/.danger、.track-off.invalid、.field-input.invalid、
  *     .btn.busy、.filebtn.busy（首访卡两枚按钮）、.tl-range.active；
  *   · .track-dot 与 .meta-dot 的底色、.tl-zone-run / .tl-zone-ab / .tl-zone-active / .tl-zone-hl 的
- *     left/width 由 apps/viewer/src 运行时写行内样式，这里只给静态外观。
+ *     left/width 由 src/replay 运行时写行内样式，这里只给静态外观。
  * ============================================================ */
 
 :root {
@@ -134,9 +128,8 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 }
 #topbar .iconbtn:first-child { font-weight: 700; }
 
-/* ── 帮助浮层 #help（非模态）：完整矩形 + 单层发丝压槽（原右上 10px 切角已按
-   owner 2026-10-16「莫名其妙」的裁决撤销，与 game 同口径）；
-   点击 #helpClose 或按 Esc 关闭，均由 apps/viewer/src/ui/hud.ts 处理 ── */
+/* ── 帮助浮层 #help（非模态）：完整矩形 + 单层发丝压槽；
+   点击 #helpClose 或按 Esc 关闭，均由 src/replay/observer/ui/hud.ts 处理 ── */
 #help {
   position: absolute; top: 46px; right: 12px; z-index: 7;
   width: 400px; max-width: calc(100vw - 24px); max-height: calc(100% - 62px);
@@ -164,9 +157,8 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 #help p { color: var(--muted); }
 
 /* ── 侧栏面板 #sidebar（右侧，宽 --sidebar-w）：**矩形无切角** + 顶缘
-   时间码黄嵌片；#tabs 三个标签按钮（地图 / 录像 / 演示）+ .tabpane（带 active 的那个显示）──
-   切角已按 owner 要求去掉：这种方正的矩形观感更好，装饰性的切角元素不再需要。
-   服务孔保留（它不与任何切角成对，只作件计数）。 */
+   时间码黄嵌片；#tabs 标签按钮（地图 / 录像 / 演示等）+ .tabpane（带 active 的那个显示）──
+   服务孔保留（只作件计数）。 */
 #sidebar {
   position: absolute; top: 56px; right: 12px; bottom: 12px; z-index: 6;
   width: var(--sidebar-w); display: flex; flex-direction: column;
@@ -216,7 +208,7 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
   position: relative;
   display: none; flex: 1; overflow-y: auto; overscroll-behavior: contain;
   padding: 26px 12px 14px;
-  /* 槽位只给会滚动的 pane：地图 pane 内容短，常驻槽位是一根不对称死条（owner 实测右侧偏宽）；
+  /* 槽位只给会滚动的 pane：地图 pane 内容短，常驻槽位会留下不对称的死条；
      会滚动的 #pane-replay / #pane-demo 在下方单独保留槽位。自绘滚动条见文件尾 webkit 块。 */
 }
 #pane-replay, #pane-demo { scrollbar-gutter: stable; }
@@ -262,7 +254,7 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 .sb-rev.copied .sb-rev-v { color: var(--ok); }
 .sb-rev.copied::after { content: "已复制"; font-size: 10px; color: var(--ok); flex: none; }
 
-/* ── .map-reload：地图页顶部的「更换地图」行（label.filebtn，点击转发到 #bspFile；构造点见 apps/viewer/src/ui/mapinfo.ts）── */
+/* ── .map-reload：地图页顶部的「更换地图」行（label.filebtn，点击转发到 #bspFile；构造点见 src/replay/observer/ui/mapinfo.ts）── */
 .map-reload {
   display: block; text-align: center; margin-bottom: 10px;
   background: var(--strip-light); border-color: var(--strip-light); color: var(--strip-dark);
@@ -285,8 +277,7 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
    竖条只有 3px 宽，所以彩色在这里是"刻度"而不是"色块"—— 与嵌片语彙一致。
    **取色与三块面板的编号标签同一套**（`#pane-map` 红 / `#pane-replay` 绿 / `#pane-demo` 蓝）：
    全界面的彩色收成两套原色 —— 屏幕侧用 RGB（加色）、回放信息条用 CMYK（减色），
-   不再有第三种随手配的色组。（这里早先是黄/青/珊瑚三色，既非 RGB 也非 CMYK，
-   在本体系里是孤立的第三套，owner 指出后已并入 RGB。） */
+   不引入第三套配色。 */
 .sec-title::before {
   content: ""; position: absolute; left: 0; top: 3px;
   width: 3px; height: 15px;
@@ -350,7 +341,7 @@ select.field-select:focus { border-color: var(--text); }
 .kv .k { color: var(--muted); flex: 0 0 auto; }
 .kv .v { color: var(--text); text-align: right; word-break: break-all; }
 
-/* ── 可折叠分组 .fold：details/summary 结构（apps/viewer/src/core/dom.ts 构造 fold-title/fold-name/fold-body）── */
+/* ── 可折叠分组 .fold：details/summary 结构（src/replay/support/dom.ts 构造 fold-title/fold-name/fold-body）── */
 .fold {
   border: 1px solid var(--border);
   margin-bottom: 12px;
@@ -370,7 +361,7 @@ select.field-select:focus { border-color: var(--text); }
 .fold-name { font-size: 12.5px; font-weight: 600; }
 .fold-body { padding: 2px 10px 8px; }
 
-/* 轨迹列表 .track-list / .track-row：每条轨道一行，卡内两行 .track-line（构造点见 apps/viewer/src/replay/trackpanel.ts） */
+/* 轨迹列表 .track-list / .track-row：每条轨道一行，卡内两行 .track-line（构造点见 src/replay/trackpanel.ts） */
 .track-list { display: flex; flex-direction: column; gap: 5px; }
 .track-row {
   display: flex; flex-direction: column; gap: 3px;
@@ -413,7 +404,7 @@ select.field-select:focus { border-color: var(--text); }
 .track-btn.active { color: var(--text); border-color: var(--text); background: rgba(232, 232, 228, 0.08); }
 .track-btn.danger:hover { color: var(--err); border-color: var(--err); background: rgba(224, 85, 72, 0.12); }
 
-/* 出生点列表 .spawn-list / .spawn-item（单行：类名 .cls + 跳转按钮；推荐项加 .primary，构造点见 apps/viewer/src/ui/mapinfo.ts） */
+/* 出生点列表 .spawn-list / .spawn-item（单行：类名 .cls + 跳转按钮；推荐项加 .primary，构造点见 src/replay/observer/ui/mapinfo.ts） */
 .spawn-list { display: flex; flex-direction: column; gap: 4px; max-height: 260px; overflow-y: auto; }
 .spawn-item {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -433,7 +424,7 @@ select.field-select:focus { border-color: var(--text); }
 /* ── 底部 dock #dock：两个回放会话各占一层（`.session-pane`），同一时刻只有 `.active` 那层可见。
    右边界是 calc(--sidebar-w + 24px)，面板收起时加 .full 回到 12px；
    容器不挡点击、层内直属元素恢复；两条芯片带浮层软投影。
-   两层各自的播放状态互不相干（见 apps/viewer/src/replay/session.ts）── */
+   两层各自的播放状态互不相干（见 src/replay/session.ts）── */
 #dock {
   position: absolute; left: 12px; right: calc(var(--sidebar-w) + 24px); bottom: 12px; z-index: 6;
   pointer-events: none;
@@ -444,8 +435,8 @@ select.field-select:focus { border-color: var(--text); }
 .session-pane > * { pointer-events: auto; }
 
 /* 信息条（底部 dock 上层，**两条链路各一条**）：记录条 `#replayMeta` 放 .replay 头部元信息
-   （apps/viewer/src/ui/replaymeta.ts 按 .meta-name / .mi / .mk / .mv 组装，成绩一项加 .headline）；
-   录像条 `#demoInfo` 放 .dem 独有事实（apps/viewer/src/ui/demometa.ts 同一套类名契约 —— 服务器 /
+   （src/replay/support/replaymeta.ts 按 .meta-name / .mi / .mk / .mv 组装，成绩一项加 .headline）；
+   录像条 `#demoInfo` 放 .dem 独有事实（src/replay/observer/ui/demometa.ts 同一套类名契约 —— 服务器 /
    天空盒 / 协议 / 事件 / 实体流 / 字符串表 / 包走读）。两条**各挂自己会话的容器**，互不写对方。
    左端调色卡条（::before：黑/灰/白/时间码黄四段，clapper 色卡语彙）为两条共用。 */
 .info-strip {
@@ -481,27 +472,23 @@ select.field-select:focus { border-color: var(--text); }
 /* ── 时间轴 .timeline（记录会话 #timeline / 录像会话 #timelineDemo 各一条）：
    左列三行（.tl-slider-row 进度 / .tl-controls 主控制 / .tl-opts 显示开关），
    右列为八键按键簇 .tm-keys（跨 3 行，只挂在记录会话那条上）；内容由
-   apps/viewer/src/replay/timeline.ts 按构造期能力档构建 ── */
+   src/replay/timeline.ts 按构造期能力档构建 ── */
 .timeline {
   position: relative;
-  /* 左列 1fr：滑杆随 dock 全宽贯通（owner 定稿——试过 680px 上限 + space-between，
-     中段空缺被读作「轨道断了」，撤）。两端与边界 / 相邻组件的距离由 padding
-     13px 10px 保证；wrap 不再外扩（见 .tl-sliderwrap 注释）。 */
-  /* `column-gap: 0` 是 2026-10-16 的修复：原先这里写 `column-gap: 14px`，而第二列只在
-     记录会话那条上才有内容（`.tm-keys` 按键簇，`apps/viewer/src/ui/telemetry.ts` 只挂进
-     `#timeline`）——录像会话的 `#timelineDemo` **没有按键簇**，但 14px 的列间距照样占位，
-     表现就是滑杆走到离右端 14px 就「少了一段」。间距改由按键簇自己带（`margin-left`），
-     没有按键簇 ⇒ 不占位。 */
+  /* 左列 1fr：滑杆随 dock 全宽贯通，两端与边界 / 相邻组件的距离由 padding
+     13px 10px 保证；wrap 不外扩（见 .tl-sliderwrap 注释）。 */
+  /* `column-gap: 0`：第二列只在记录会话那条上才有内容（`.tm-keys` 按键簇，
+     `src/replay/observer/ui/telemetry.ts` 只挂进 `#timeline`），录像会话的
+     `#timelineDemo` **没有按键簇**，若保留列间距会占位，使滑杆右端缺一段。
+     间距由按键簇自己带（`margin-left`），没有按键簇 ⇒ 不占位。 */
   display: grid; grid-template-columns: 1fr auto; column-gap: 0;
   padding: 13px 10px;
   background: var(--panel-trans); border: 1px solid var(--border);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
 }
 /* 胶片齿孔：时间轴上下缘的输片孔条（硬停重复条纹，无渐变）——
-   审片室「看录像」的媒体语彙，导演版特色保留项；孔距 13px、孔宽 5px，
-   影调黑底上镂空。
-   **已改回深灰镂空**（owner 裁决：早先那版读起来就是胶片，很好；我中途把它改成
-   七色循环孔条，反而失了胶片感 —— 彩色点缀归嵌片，孔条保持影调）。 */
+   审片室「看录像」的媒体语彙；孔距 13px、孔宽 5px，影调黑底上镂空。
+   孔条保持影调，不铺彩色（彩色点缀只归嵌片）。 */
 .timeline::before, .timeline::after {
   content: ""; position: absolute; left: 10px; right: 10px; height: 5px;
   background: repeating-linear-gradient(90deg,
@@ -511,13 +498,11 @@ select.field-select:focus { border-color: var(--text); }
 .timeline::after { bottom: 4px; }
 .tl-slider-row, .tl-controls, .tl-opts { grid-column: 1; }
 .tl-slider-row { display: flex; align-items: center; gap: 10px; }
-/* **两条影带的高度都定死 106px**（owner 定稿：记录那条本来就是 106，录像那条也拉到同一个数）。
-   定死是为了不再出现高度抖动 —— 这一栏此前完全由内容决定高度，控件一折行就变高、换个窗口又变。
+/* **两条影带的高度都定死 106px**：固定高度避免控件一折行、一换窗口就变高。
    `align-content: space-between` 让三行在这个固定高度里**均匀分布**，余量摊到行与行之间，
-   而不是全堆在底部。两条共用 `.timeline` 一个类，所以这一条规则同时作用于它们（owner 要的正是「都」）。
-   注：数值取自 owner 的窗口宽度；若窗口窄到控件折行更多，内容会高过这个定值（那时把 106 调大）。 */
-/* 三行高度也定死：两条时间轴同一套行高（记录 22/29/27 是它内容自然高度，录像那条此前
-   由内容算出 22.66/29.67/25.67，同高同结构却看起来'差一点'）。 */
+   而不是全堆在底部；两条时间轴共用 `.timeline` 一个类，同时作用于它们。
+   若窗口窄到控件折行更多、内容高过定值，把 106 调大。 */
+/* 三行高度也定死，两条时间轴同一套行高（22/29/27），避免同高同结构却看起来有偏差。 */
 .timeline { height: 106px; align-content: space-between; grid-template-rows: 22px 29px 27px; }
 
 /* 滑杆外观与两条人物叠加带（活跃区间 / 悬停高亮）共用同一个坐标系，见下滑杆块。 */
@@ -553,7 +538,7 @@ select.field-select:focus { border-color: var(--text); }
 }
 .tl-zone { position: absolute; top: 2px; bottom: 2px; pointer-events: none; }
 /* 正式跑段带 = **斜纹灰白带 + 两端刻线**（剪辑软件「片段」语彙：斜纹 = 记录中，
-   端线 = 入点/出点）；A-B 区间带 = 白框——两种带形态/纹理刻意区分，无需文字即可分辨；
+   端线 = 入点/出点）；A-B 区间带 = 灰白实填 + 两端刻线——两种带形态/纹理刻意区分，无需文字即可分辨；
    灰阶区间语彙（时间码黄只给数字，不给区间面），改色须同步帮助文本 */
 .tl-zone-run {
   /* **与人物活跃带同高**：.tl-zone 基类是 top/bottom 2px（14px 高），而人物带是 3px（12px 高），
@@ -566,14 +551,14 @@ select.field-select:focus { border-color: var(--text); }
   border-right: 1px solid var(--border-strong);
 }
 /* 当前视角人物的**活跃区间**：沿用「录像」页**正式跑段**的同族样式（斜纹灰白带 + 两端刻线），
-   与「录像」tab 的语彙一致，不再自造一条淡黄带。owner 定稿：hover 才用橙色。 */
-/* 人物叠加带 = **容器 + 若干段**（`apps/viewer/src/replay/timeline.ts` 按会话给的**区间列表**
+   与「录像」tab 的语彙一致；hover 高亮才用橙色。 */
+/* 人物叠加带 = **容器 + 若干段**（`src/replay/timeline.ts` 按会话给的**区间列表**
    逐段建 `.tl-seg` 子元素并写行内 left/width）：
-   · 一个人中途退出又进来 ⇒ 这里是**两段**，中间留断口（owner 实测：原先合并成一段连贯的在场，看不出他退过服）；
+   · 一个人中途退出又进来 ⇒ 这里是**两段**，中间留断口；
    · 记录会话不建这两条带（能力档 `personZones`），故 `.tl-seg` 只出现在录像档。
    容器本身不吃指针事件（滑杆拖动要从带上起手）。
    **容器必须撑满滑杆**（`left: 0; right: 0`）：它是绝对定位、子元素又全是绝对定位 ⇒ 不给左右边界时
-   宽度算成 0，子段的百分比全按 0 宽解析、整条带**看着就是没有**（owner 实测过这一版）。 */
+   宽度算成 0，子段的百分比全按 0 宽解析、整条带**不显示**。 */
 .tl-zone-active { position: absolute; left: 0; right: 0; top: 3px; bottom: 3px; pointer-events: none; }
 .tl-zone-active > .tl-seg {
   position: absolute; top: 0; bottom: 0;
@@ -583,9 +568,11 @@ select.field-select:focus { border-color: var(--text); }
   border-left: 1px solid var(--border-strong);
   border-right: 1px solid var(--border-strong);
 }
+/* **悬停高亮**：鼠标停在右侧录像面板某一行上时，把该行对应的区间画到条上；移开即清除。
+   用**橙色**（`--accent`）与灰白斜纹带区分：一个表示"正在看的人"，一个表示"鼠标指的人"。 */
 .tl-zone-hl { position: absolute; left: 0; right: 0; top: 0; bottom: 0; pointer-events: none; }
 .tl-zone-hl > .tl-seg { position: absolute; top: 0; bottom: 0; background: rgba(230, 195, 92, 0.22); }
-/* **一次性「跳到这一跑」带**（owner 要求）：点过关记录的跳转按钮后，在滑杆上画出「你即将看到的
+/* **一次性「跳到这一跑」带**：点过关记录的跳转按钮后，在滑杆上画出「你即将看到的
    那一段」（落点 → 播报时刻），**播放头走过它就消失**（清除在 app 的帧循环里，见 `setJumpSpan`）。
    与上面两条带刻意分开：**橙色实心描边 + 左端一道竖线**（起点一眼可见），带内用极淡的橙填充 ——
    「人物活跃区间」是灰白斜纹、「悬停高亮」是橙色淡填充，三者叠在一起也分得清。
@@ -596,19 +583,15 @@ select.field-select:focus { border-color: var(--text); }
   border: 1px solid var(--accent);
   border-left-width: 3px;
 }
-/* **悬停高亮**：鼠标停在右侧看板某一行上时，把该行对应的区间画到条上；移开即清除。
-   故意用**橙色**（`--accent`）与上面那条灰白斜纹带区分：一个表示"正在看的人"，一个表示"鼠标指的人"。 */
+/* A-B 区间带：灰白实填 + 两端刻线，与跑段斜纹带和活跃区间的纹理区分。 */
 .tl-zone-ab {
   background: rgba(232, 232, 228, 0.26);
   border-left: 1px solid var(--text);
   border-right: 1px solid var(--text);
 }
 .tl-controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-/* 影带的行距与行高**不做任何额外规定**（owner 复核后撤销）：
-   记录那条（`#timeline`）本来就被认可，录像那条（`#timelineDemo`）**要的是同样小小的间隔**，
-   而我上一版给录像那条钉了 `min-height: 54px / 78px`（照抄记录那条因折行而变高的行高）⇒
-   录像那条单行内容被撑出大片空白，owner 当场否掉（「你错的太夸张了……放这么大的间隔」）。
-   现在两条都不动：行高就是内容自己的高度，行距就是网格默认的 0。 */
+/* 影带的行距与行高**不做任何额外规定**：两条时间轴的行高就是内容自己的高度，
+   行距就是网格默认的 0，避免单行内容被撑出大片空白。 */
 .btn.playbtn { min-width: 70px; font-weight: 600; padding: 4px 13px; }
 /* 时间码：监视器黄（本行唯一彩色，与 .tl-zone 灰阶刻意分离） */
 /* 时间码 = 时间码黄的核心消费位；播放中前缀 REC 红点（录制指示语彙） */
@@ -649,7 +632,7 @@ select.tl-select:focus { border-color: var(--text); }
 
 /* 右列按键簇 .tm-keys：上排 Q/W/E · 中排 A/S/D · 下排 蹲（1 格）+ 跳（2 格）；
    细线键帽（无圆角），高亮加 .on（白底黑字，键帽即黑白条语彙），
-   构造点见 apps/viewer/src/ui/telemetry.ts */
+   构造点见 src/replay/observer/ui/telemetry.ts */
 .tm-keys {
   grid-column: 2; grid-row: 1 / span 3; align-self: center;
   /* 与左列的间距由自己带（见 `.timeline` 的 `column-gap: 0` 注释）：这样没有按键簇的
@@ -702,24 +685,23 @@ select.tl-select:focus { border-color: var(--text); }
 /* .tm-horiz（telemetry.ts 构造的分隔横杠）刻意走容器继承，无独立规则 */
 
 /* ── 引导层 #guide（首访卡片 + #guideError.show）· 拖拽高亮 #dropzone.active ·
-   致命错误面板 #fatal.show（由 apps/viewer/src/ui/hud.ts 切换）── */
+   致命错误面板 #fatal.show（由 src/replay/observer/ui/hud.ts 切换）── */
 #guide {
   position: absolute; inset: 0; z-index: 8;
   display: flex; align-items: center; justify-content: center;
-  /* 卡片在**视口**里居中（owner 2026-10-16：不要整体左置）。注意 `#sidebar` 是 `#app`
-     的**兄弟**（z-index 6）且压在引导层之上 —— 卡面伸进侧栏那一条就会被盖住，所以
-     不再用 padding 让位，改由下面 `.card` 的宽度上限把「缩放后的可视宽度」限制在
-     侧栏左侧。 */
+  /* 卡片在**视口**里居中。注意 `#sidebar` 是 `#app`
+     的**兄弟**（z-index 6）且压在引导层之上 —— 卡面伸进侧栏那一条会被盖住，
+     由下面 `.card` 的宽度上限把「缩放后的可视宽度」限制在侧栏左侧。 */
   padding: 0 12px;
   background: var(--overlay);
 }
-/* ── 引导卡 = owner 2026-10-16 定的「Scene Slate」场记板（样张 test/slate.html 逐条落进来）：
-   圆角铰链片（内联 SVG，1px 描边随轮廓走）压住两根拍板条的左端 + RGB/CMYK 色标条（7 格等宽）+
+/* ── 引导卡「Scene Slate」场记板：
+   直角铰链片（内联 SVG，1px 描边随轮廓走）压住两根拍板条的左端 + RGB/CMYK 色标条（7 格等宽）+
    标题行（大字 + PRODUCTION / VERSION）+ 四格（STEP 01~03 / ACTIONS）+ 底部 FORMAT 行。
-   ⚠ 唯一偏离全站口径之处（owner 指定）：色标条引入 6 个彩色，只出现在卡内，不进 :root。
-   圆角一律 0（owner 2026-10-16 追加），拍板条的斜纹仍是硬停色块（无受光高光、无材质渐变）。── */
+   色标条引入 6 个彩色，只出现在卡内，不进 :root（全站唯一偏离灰阶口径之处）。
+   圆角一律 0，拍板条的斜纹仍是硬停色块（无受光高光、无材质渐变）。── */
 #guide .card {
-  /* 板面比旧卡宽：四格引导 + 色标条需要横向空间。上限 = min(想要宽度, 不压到侧栏的可视上限)：
+  /* 板面需要横向空间容纳四格引导 + 色标条：上限 = min(想要宽度, 不压到侧栏的可视上限)：
      整块按 0.75 缩放后可视半宽 = 0.375 × 本宽度，居中时它不得超过 50vw − 侧栏宽
      ⇒ 本宽度 ≤ (50vw − 侧栏宽) / 0.375。窄视口再兜一个 320px 下限，避免卡片被压没。 */
   width: min(760px, max(320px, calc((50vw - var(--sidebar-w)) / 0.375)));
@@ -728,9 +710,9 @@ select.tl-select:focus { border-color: var(--text); }
      只需 ~84px 净空（未缩放时是 ~212px，缩放把外伸部分一并收小了） */
   padding-top: clamp(96px, 13vh, 140px);
 }
-/* `.slate` 自己**不带 padding**：它就是拍板条与铰链片的包含块，带 padding 只会把在流的板身
-   推下去、条子却留在原处（实测两者之间裂开 48px、片顶还被切）。留位交给外层 `.card`。
-   **整块 0.75 缩放**（owner 2026-10-16）：用 transform 而不是逐个改尺寸 —— 卡片、条子、
+/* `.slate` 自己**不带 padding**：它就是拍板条与铰链片的包含块，带 padding 会把在流的板身
+   推下去、条子却留在原处。留位交给外层 `.card`。
+   **整块 0.75 缩放**：用 transform 而不是逐个改尺寸 —— 卡片、条子、
    铰链片、螺钉、字号一次性同比缩到 75%，且矢量与字体仍是原生清晰度；
    `transform-origin: center` 让视觉中心留在原位（flex 居中的仍是未缩放的布局盒）。 */
 #guide .slate {
@@ -917,8 +899,8 @@ select.tl-select:focus { border-color: var(--text); }
 #dropzone {
   position: absolute; inset: 0; z-index: 9; display: none;
   align-items: center; justify-content: center;
-  /* **遮罩明显压暗**：早先只有 6% 的亮色薄雾，拖文件进来时几乎看不出进入了拖拽态。
-     改成暗色重遮罩（配合时间码黄文字），后面板与画面整体退到背景里。 */
+  /* **遮罩明显压暗**：暗色重遮罩（配合时间码黄文字），让后面板与画面整体退到背景里，
+     明确表示已进入拖拽态。 */
   background: rgba(9, 9, 11, 0.78);
   font-family: var(--mono); font-size: 14px; letter-spacing: 0.08em; color: var(--accent);
   pointer-events: none;
@@ -1030,9 +1012,9 @@ select.tl-select:focus { border-color: var(--text); }
 }
 
 /* ── 演示页（Source `.dem`，`DemoPanel`） ─────────────────────────────
-   与「录像」页刻意不同：`.dem` 没有定长位姿，看板是「时间线 + 玩家标注」而非轨迹列表。
+   与「录像」页刻意不同：`.dem` 没有定长位姿，面板是「时间线 + 玩家标注」而非轨迹列表。
    时间线一行一位玩家：有采到位姿则画强调色区间条，否则显示「位姿不可用」的弱化标记。 */
-/* ── 「载入与看板」（owner 要求重新设计：排版与数据展示都不够好；不必再省高度）──────
+/* ── 「载入与面板」（一页规格表，排版优先展示，不必省高度）──────
    设计取向：**一页规格表**。上面一行是「这份文件是什么」（文件名 + 大小 + 一句话摘要），
    中间 `dl.dmp-facts` 是逐项事实（左标签右值，值用等宽字，数值带单位/副读数），
    底下一行是唯一**逐帧在变**的「在服」名单（强调色标签 + 可换行名单 + 人数角标）。
@@ -1097,12 +1079,11 @@ select.tl-select:focus { border-color: var(--text); }
    进度与人物叠加带统一在底部时间轴滑杆上（见 .tl-zone-active / .tl-zone-hl）。 */
 .dmp-live { font-size: 12px; color: var(--text); line-height: 1.5; }
 .dmp-grid .dmp-live { margin: 0; }
-/* 注：早先这里有一条 `.tl-demo .tl-only-replay { display: none }` —— 靠一个类名在运行期
-   收起「只服务于记录」的控件。两条链路拆成各自的时间轴实例后，控件在**构造期**就按
-   `TimelineProfile` 决定建不建（见 apps/viewer/src/replay/timeline.ts），该规则已删。 */
-/* ── 右侧看板的**花名册**（所有活跃过的人）──────────────────────────────────
+/* 两条链路各有独立的时间轴实例，控件在**构造期**就按 `TimelineProfile` 决定建不建
+   （见 src/replay/timeline.ts）；不靠类名在运行期收起「只服务于记录」的控件。 */
+/* ── 右侧录像面板的**花名册**（所有活跃过的人）──────────────────────────────────
    每行：名字 + 一根按整场时长换算的活跃条 + `加入–退场` 时间。
-   **当前时刻在线** ⇒ 全不透明；**已离线 / 还没加入** ⇒ 半透明（owner 的要求）。
+   **当前时刻在线** ⇒ 全不透明；**已离线 / 还没加入** ⇒ 半透明。
    悬停某行 ⇒ 由 app 调 `Timeline.setHighlight` 把该行区间画到底部进度条上。 */
 .dmp-roster { display: flex; flex-direction: column; gap: 1px; max-height: 260px; overflow-y: auto; }
 .dmp-who { display: grid; grid-template-columns: 1fr 92px 84px; align-items: center; gap: 8px; width: 100%; padding: 4px 6px; border: 0; background: none; text-align: left; font: inherit; font-size: 12px; color: var(--text); cursor: pointer; }
@@ -1110,9 +1091,9 @@ select.tl-select:focus { border-color: var(--text); }
 .dmp-who.off { opacity: 0.4; }
 .dmp-whoname { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 队伍标签（PlayerSample.team → 观察者 / T / CT）：贴在名字后的小方框，与人物名牌的 `.dmp-who-tag` 同语彙 */
-/* 观察标记（T-702）：过半时间在观察 —— 这段位姿是镜头跟着别人，不是本人走位 */
+/* 观察标记：过半时间在观察 —— 这段位姿是镜头跟着别人，不是本人走位 */
 .dmp-who-observe { margin-left: 4px; padding: 0 4px; border-radius: 0; font-size: 10px; font-style: normal; color: var(--bg); background: var(--muted); }
-/* 死亡标记（T-714）：过半时间已死 —— 死亡期间镜头自由观察，同样不是本人走位（与「观」并列） */
+/* 死亡标记：过半时间已死 —— 死亡期间镜头自由观察，同样不是本人走位（与「观」并列） */
 .dmp-who-dead { margin-left: 4px; padding: 0 4px; border-radius: 0; font-size: 10px; font-style: normal; color: var(--muted); border: 1px solid var(--muted); }
 .dmp-who-team { margin-left: 6px; padding: 0 4px; font-style: normal; font-size: 10px; line-height: 1.5; color: var(--muted); border: 1px solid var(--border-strong); }
 .dmp-whobar { position: relative; display: block; height: 6px; background: rgba(255, 255, 255, 0.06); }
@@ -1120,15 +1101,13 @@ select.tl-select:focus { border-color: var(--text); }
 .dmp-whotime { font-size: 10px; color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
 /* ── 滑杆与区间带共坐标系 ────────────────────────────────────────────
    区间带（`.tl-zone-*`）按**父容器 `.tl-sliderwrap` 宽度**算 `left/width` 百分比，
-   滑杆在 wrap 内 100% 宽 ⇒ 两者共享同一坐标系。曾按「两端更易点中」给 wrap 加过
-   `0 -8px` 外扩，实测滑杆两端距容器边框只剩 2px、且比相邻行凸出（owner 2026-09-30
-   裁决撤外扩）；两端可点范围回到 thumb 半径内属已知代价。 */
+   滑杆在 wrap 内 100% 宽 ⇒ 两者共享同一坐标系。wrap 不加横向外扩：
+   外扩会让滑杆比相邻行凸出，两端可点范围落在 thumb 半径内属已知代价。 */
 .tl-sliderwrap { margin: 0; }
 .tl-slider { height: 20px; }
-/* ── 演示看板：人物名牌（与「录像」页同一套语彙）──────────────────────────────
-   原本这里是一个**裸复选框**，与看板其余部分（色点 / 标签 / 发丝线）不是一个语言。
-   现在拆成三件成套元素：**轨迹色点**（与 3D 里那条轨迹同色）+ **名字** + **角色标签**，
-   开关另起一行、沿用本工程的方框刻线样式，不再是浏览器默认控件的样子。 */
+/* ── 演示面板：人物名牌（与「录像」页同一套语彙）──────────────────────────────
+   三件成套元素：**轨迹色点**（与 3D 里那条轨迹同色）+ **名字** + **角色标签**，
+   与面板其余部分（色点 / 标签 / 发丝线）同一语言；开关另起一行，沿用方框刻线样式。 */
 .dmp-who-head { display: flex; align-items: center; gap: 7px; margin: 2px 0 8px; }
 .dmp-who-dot { width: 9px; height: 9px; border-radius: 50%; flex: 0 0 auto; }
 .dmp-who-name { font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1158,18 +1137,17 @@ select.tl-select:focus { border-color: var(--text); }
 .dmp-jsonlist::-webkit-scrollbar-corner, .dmp-events::-webkit-scrollbar-corner, .dmp-roster::-webkit-scrollbar-corner,
 .dmp-meta::-webkit-scrollbar-corner, .dmp-detail::-webkit-scrollbar-corner { background: var(--bg); }
 
-/* ── 录像看板：对话区（本仓现有那份实测 0 条，空态要写清原因）─────────────────
-   与看板其余部分同一套语彙：等宽小字、行间发丝线、不铺色块、不加圆角。 */
-/* 录像面板：**回到「整列滚动」**（不再做网格分高）—— owner 复核后改为：面板里的对话
-   **只留明暗**（不设滚动条、不自动滚动），「当前这一刻说了什么」交给画面左下角的浮层
+/* ── 录像面板：对话区（空态要写清原因）─────────────────
+   与面板其余部分同一套语彙：等宽小字、行间发丝线、不铺色块、不加圆角。
+   面板里的对话**只留明暗**（不设滚动条、不自动滚动），「当前这一刻说了什么」交给画面左下角的浮层
    （`.chat-overlay`，见下方浮层段）。三节的类名（`sec-load` / `sec-roster` / `sec-chat`）
-   保留作**结构标记**，布局不再依赖它们。 */
+   保留作**结构标记**，布局不依赖它们。 */
 .dmp-chat { display: flex; flex-direction: column; }
-/* ── 消息过滤（四个类别各一个勾选框，**勾上 = 这一类不显示**）────────────────────
-   类别判据见 `apps/viewer/src/replay/demo/chatkind.ts`：进服 / 过关 / 服务器公告 / 玩家对话。
-   每个框后面跟该类共几条（`×N`），勾上后标签加删除线并压暗 —— 让「我滤掉的是不是我以为的那类」
+/* ── 消息过滤（四个类别各一个勾选框，**勾上 = 只看这一类**）────────────────────
+   类别判据见 `src/replay/demo/chatkind.ts`：进服 / 过关 / 服务器公告 / 玩家对话。
+   每个框后面跟该类共几条（`×N`），勾上时该类别高亮、未勾选压暗 —— 让「我选的是不是我以为的那类」
    一眼可核对。整行允许折行（四个类别 + 读数在窄侧栏里放不下一行）。 */
-/* 档案里连不到账号的名字（T-717）：只说明，不需要用户操作 */
+/* 档案里连不到账号的名字：只说明，不需要用户操作 */
 .dmp-alias-hint { margin: 4px 0 0; font-size: 10px; line-height: 1.5; color: var(--muted); }
 .dmp-alias-hint:empty { display: none; }
 
@@ -1189,9 +1167,8 @@ select.tl-select:focus { border-color: var(--text); }
   padding: 0 5px; font-family: var(--mono); font-size: 10px; line-height: 1.7;
   color: var(--warn, var(--accent)); border: 1px dashed var(--warn, var(--accent));
 }
-/* 勾上的那一类：标签加删除线 + 压暗，读数保持可读（用户还要看「滤掉了几条」） */
-/* 勾选制（owner 2026-10-16）：勾上 = 只看这一类（高亮），没勾 = 不参与过滤（压暗，但不算"划掉"）。
-   全勾与全不勾都等于默认全显示 —— 换算见 DemoPanel.chatAllow()。 */
+/* 勾选制：勾上 = 只看这一类（高亮），没勾 = 不参与过滤（压暗，但不算"划掉"）。
+   读数保持可读；全勾与全不勾都等于默认全显示 —— 换算见 DemoPanel.chatAllow()。 */
 .dmp-cf.on .dmp-cf-name { color: var(--accent); font-weight: 600; }
 .dmp-cf.off .dmp-cf-name { color: var(--muted); }
 .dmp-cf.off .dmp-cf-n { opacity: 0.7; }
@@ -1217,14 +1194,14 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
 .dmp-chat-empty { padding: 6px 0; font-size: 12px; color: var(--muted); line-height: 1.7; }
 .dmp-chat-hint { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); opacity: 0.75; }
 
-/* ── 画面左下角的**对话浮层** `#chatOverlay`（`apps/viewer/src/ui/chatoverlay.ts`）──────────
-   只显示「当前这一刻」附近的几条聊天（owner 定稿）：出现 15 秒后淡出、同屏最多 5 条、
+/* ── 画面左下角的**对话浮层** `#chatOverlay`（`src/replay/observer/ui/chatoverlay.ts`）──────────
+   只显示「当前这一刻」附近的几条聊天：出现 15 秒后淡出、同屏最多 5 条、
    短时间内超过 5 条就把最早那条快速丢出去。**顺序自早到晚、最底下是最晚的** ——
    容器贴着左下角、按 `bottom` 定位（`bottom` 由 ChatOverlay 按 `#dock` 高度动态让位，
    否则会被底部那条时间轴压住），所以内容只会**向上长**，新的一条从底部顶上来。
    `pointer-events: none`：浮层不许挡住画面上的鼠标操作（点击画面要能锁定鼠标）。
-   这里**刻意用了 transition**：owner 要的「渐渐消失」只能这样表达；时长与
-   `apps/viewer/src/ui/chatoverlay.ts` 的常量一一对应（420ms 正常淡出 / 140ms 被挤掉）。 */
+   用 transition 表达渐隐；时长与
+   `src/replay/observer/ui/chatoverlay.ts` 的常量一一对应（420ms 正常淡出 / 140ms 被挤掉）。 */
 .chat-overlay {
   position: absolute; left: 18px; z-index: 5;
   display: flex; flex-direction: column; align-items: flex-start; gap: 3px;
@@ -1239,8 +1216,8 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
 }
 .co-line.co-on { opacity: 1; }
 /* ── 显示页签的渲染设置行（rp-*）：沿用本页既有元件（.sec / .sec-title / .sec-body / .field /
-      .field-label / .field-input.field-num / .note.note-info / .btn.small，见 styles.css:249-313），
-      只补本页原先没有的三样：滑块、复位按钮、数值单位。标注列定宽 96px、长标注列内换行，不挤压滑块。── */
+      .field-label / .field-input.field-num / .note.note-info / .btn.small），
+      并补三样：滑块、复位按钮、数值单位。标注列定宽 96px、长标注列内换行，不挤压滑块。── */
 .rp-mapstate {
   font-size: 11.5px; color: var(--warn); line-height: 1.5; margin: 0 0 8px;
   padding: 6px 9px; border: 1px solid var(--border); border-left: 2px solid var(--warn);
@@ -1300,7 +1277,7 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
 .rp-field .field-input.rp-invalid { border-color: var(--err); }
 .rp-unit { color: var(--muted); font-size: 11.5px; flex: none; }
 
-/* 标签式输入（P2-③）：多名字的材质项用它，值仍是逗号分隔串 */
+/* 标签式输入：多名字的材质项用它，值仍是逗号分隔串 */
 .rp-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .rp-tags .rp-tag { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px 1px 6px;
   border: 1px solid var(--border); border-radius: 0; font-size: 11px; color: var(--text); background: var(--panel); }

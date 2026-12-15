@@ -213,8 +213,8 @@ async function buildMulti(wasmPath) {
 /**
  * dist 自带的**本地预览启动器**（`serve.mjs` / `play.cmd` / `play.sh`）。
  *
- * 契约与 viewer 完全同一份实现（`dist-pack.mjs` 的 `distLaunchers`，T-628 收敛）：双击即起静态服务并
- * 打开浏览器，只依赖 Node（不再依赖系统 Python）。debug 不认 `?replay=` 深链 ⇒ 不传 `demoReplay`
+ * 契约与 viewer 完全同一份实现（`dist-pack.mjs` 的 `distLaunchers`）：双击即起静态服务并
+ * 打开浏览器，只依赖 Node。debug 不认 `?replay=` 深链 ⇒ 不传 `demoReplay`
  * （启动器里因此没有示例地址那几行）。端口取 8081，与 dev 端口 8080 同尾数。
  */
 function writeLaunchers() {
@@ -234,7 +234,7 @@ async function main() {
   if (multi) await buildMulti(wasmPath);
   else await buildSingle(wasmPath);
 
-  // 启动器（两种形态都写）：必须在 cleanStale 之前写，且名字已在 KEEP 名单里，否则会被当残留删掉
+  // 启动器（两种形态都写）：必须在 cleanStale 前写，且名字已在 KEEP 名单里，否则会被当残留删掉
   writeLaunchers();
 
   // 许可证：从唯一源 src/phys 拷出产物级副本，产物名带 .cs-movement 后缀

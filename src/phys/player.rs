@@ -36,20 +36,22 @@
 //!   `crouch_speed`(85)，空中（含贴坡无法起立的蹲姿）按 walk/run 取动量。
 //! - 地面步进**不施加竖直重力**，贴地靠 `stay_on_ground` 沿 `STEP_HEIGHT`(18) 下探吸附；
 //!   空中步进在 `try_player_move` 前后各施加半重力，合计 `−gravity × dt`。
-//! - `check_jump` 排在 `if p.on_ground` 分支判断之前：起跳当帧走的是 `air_move`，不吃地面摩擦。
+//! - `check_jump` 先于 `if p.on_ground` 分支判断执行：起跳当帧走的是 `air_move`，不吃地面摩擦。
 //!   起跳初速 `sqrt(2 × gravity × jump_height)`，默认参数下 ≈ 302.0 HU/s（顶点恰为 57 HU）。
 //! - `check_stuck` 返回 true 的那一帧**不做任何移动**（梯子/起跳/walk/air/categorize 全跳过），
 //!   且速度已被清零。
 //!
 //! 边界：本模块不做传送检测、不判掉落死亡、不处理 `reset` 键重生、不写 SAB、不碰
-//! wasm-bindgen —— 这些都在 `mod.rs` 的 `PhysWorld::step_core` 里，并且排在 `player_tick`
-//! **之前**。也不解析 BSP、不建空间索引、不持有世界数据、不读时钟（时间只来自 `dt` 参数）。
+//! wasm-bindgen —— 这些都在 `mod.rs` 的 `PhysWorld::step_core` 里，并且先于 `player_tick` 执行。
+//! 也不解析 BSP、不建空间索引、不持有世界数据、不读时钟（时间只来自 `dt` 参数）。
 //!
-//! 测试归属：本文件**无 `#[test]`**。语义回归在 `duck_surf_tests.rs` 的 6 项
-//! （`surf_ramp_release_keeps_crouch` / `grounded_release_stands_up` /
+//! 测试归属：本文件**无 `#[test]`**。语义回归在 `duck_surf_tests.rs`（9 项）：
+//! `surf_ramp_release_keeps_crouch` / `grounded_release_stands_up` /
 //! `air_release_with_clearance_stands_up` / `slope_sweep_release_keeps_crouch` /
-//! `air_crouch_momentum_uses_standing_params` / `ground_crouch_uses_crouch_speed`），
-//! 其中后两项直接 `use` 本文件的 `AIR_ACCELERATE` 与 `CROUCH_SPEED`。
+//! `air_crouch_momentum_uses_standing_params` / `ground_crouch_uses_crouch_speed` /
+//! `css_air_duck_symmetric_shift_and_eye_height` / `css_air_unduck_respects_ceiling_without_false_block` /
+//! `css_ground_duck_hull_and_eye_height`。`air_crouch_momentum_uses_standing_params` 与
+//! `ground_crouch_uses_crouch_speed` 直接 `use` 本文件的 `AIR_ACCELERATE` 与 `CROUCH_SPEED`。
 //! `p2_gate_tests.rs` 的 4 项针对 `world` 的盒-AABB 门校验，不覆盖本文件。
 
 use super::world::{V3, World};
@@ -132,11 +134,11 @@ pub const STEP_HEIGHT: f64 = 18.0;
 /// 避免"正好贴面"时 trace 判成无命中或 `startsolid`（`gamemovement.cpp:1542`、`:1558`）。
 pub const DIST_EPSILON: f64 = 0.03125;
 
-/// 单个 tick 内累积的剪裁平面上限。`try_player_move` 在推入新平面**之前**检查：
+/// 单个 tick 内累积的剪裁平面上限。`try_player_move` 在推入新平面前检查：
 /// 已满 8 个就把速度整体清零并结束本次移动。
 pub const MAX_CLIP_PLANES: usize = 8;
 /// 每次命中后沿命中法线的推开距离（HU），用于贴面解死锁。
-/// 推开发生在平面上限检查**之前** —— 即使这一帧随后把速度清零，位置也已经推开。
+/// 推开先于平面上限检查 —— 即使这一帧随后把速度清零，位置也已经推开。
 pub const PUSH_OUT: f64 = 0.1;
 
 /// 上升速阈值（HU/s）：`categorize_position` 里 `velocity.y` 高于它就判为"正在上升"，
@@ -203,8 +205,7 @@ pub struct PhysParams {
     pub hull_duck_height: f64,
     /// 撞面后的推开距离（HU）：见 `try_player_move` 的"贴面解死锁"段。默认 `PUSH_OUT`(0.1)。
     pub push_out: f64,
-    /// true = 推开**只在起点已嵌入实体时**执行（`tr.start_solid`）；false = 每次撞面都推
-    /// （旧口径）。默认 true。
+    /// true = 推开**只在起点已嵌入实体时**执行（`tr.start_solid`）；false = 每次撞面都推。默认 true。
     pub push_out_only_when_solid: bool,
 }
 
@@ -250,7 +251,7 @@ impl Default for PhysParams {
 /// 一步的按键位状态：由 `src/phys/mod.rs` 的 `apply_input` 从 `keys_mask` 逐位覆盖写，
 /// `player_tick` 全程只读。
 ///
-/// 位定义与 TS 侧 `KEY_MASK` 逐位对应（`src/ts-shared/auth/shared-state.ts` 的 `KEY_MASK`）：
+/// 位定义与 TS 侧 `KEY_MASK` 逐位对应（`src/ts-shared/input/key-mask.ts` 的 `KEY_MASK`）：
 /// 0x01 forward / 0x02 back / 0x04 left / 0x08 right / 0x10 jump / 0x20 duck / 0x40 walk /
 /// 0x80 reset / 0x100 wheelJump / 0x200 yawLeft / 0x400 yawRight。
 ///
@@ -719,10 +720,10 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
         // 起点实心时 fraction 恒为 1.0（end_pos == start，追踪没走），不能在此 break：
         // 那会跳过下面的推出（push_out_only_when_solid 的 start_solid 分支）与 clip_velocity，
         // 单刷体嵌住玩家时每 tick 原地空转 —— detect_blocked_move 要 6 tick 才清速度，
-        // 表现为「嵌入后冻结」。改为继续走推出路径（法线由 clip_planes 的 escape normal 给出）。
+        // 表现为「嵌入后冻结」。因此继续走推出路径（法线由 clip_planes 的 escape normal 给出）。
         //
         // 但「恰好相切」的起点实心（贴地站立、盒底压地面，escape normal 因 `ESCAPE_TOUCH_EPS`
-        // 未给出 = None）必须维持旧行为：break，否则会用 [0,0,1] 兜底法线把贴地玩家朝 +z 推。
+        // 未给出 = None）必须 break，否则会用 [0,0,1] 兜底法线把贴地玩家朝 +z 推。
         if tr.fraction == 1.0 && (!tr.start_solid || tr.normal.is_none()) {
             break;
         }
@@ -866,7 +867,7 @@ fn try_player_move(world: &mut World, p: &mut Player, _params: &PhysParams, dt: 
 /// 初速 `sqrt(2 × gravity × jump_height)`（默认 800 / 57 → ≈ 302.0 HU/s）**覆盖** `velocity.y`，
 /// 不是叠加；随后置 `on_ground = false`、`has_jumped_before = true`、`surfed_since_grounded = false`。
 ///
-/// 顺序上本函数在 `player_tick` 的 `if p.on_ground` 分支判断**之前**执行，所以起跳当帧走的
+/// 本函数先于 `player_tick` 的 `if p.on_ground` 分支判断执行，所以起跳当帧走的
 /// 是 `air_move`（不吃地面摩擦）。
 fn check_jump(p: &mut Player, params: &PhysParams) {
     if !p.on_ground || params.jump_height <= 0.0 {
@@ -1153,8 +1154,7 @@ fn ladder_move(world: &mut World, p: &mut Player, params: &PhysParams, dt: f64, 
         return;
     }
     // 还原速度大小：`normalize` 只把方向归一化，必须再乘回原始模长，否则攀爬速度恒为
-    // 1 HU/s（owner 2026-11-24 报「梯子只能挂上去」的根因之一；单轴 = LADDER_SPEED，
-    // 双轴 = LADDER_SPEED×√2）。上限同时钳到 `LADDER_SPEED×√2`。
+    // 1 HU/s（单轴 = LADDER_SPEED，双轴 = LADDER_SPEED×√2）。上限同时钳到 `LADDER_SPEED×√2`。
     let wish_speed = raw_speed.min(LADDER_SPEED * std::f64::consts::SQRT_2);
     wish[0] *= wish_speed;
     wish[1] *= wish_speed;
@@ -1266,11 +1266,9 @@ fn step_move(world: &mut World, p: &mut Player, params: &PhysParams, dt: f64) {
     // 抬 `stepsize + DIST_EPSILON`，`!startsolid && !allsolid` 就收下 `trace.endpos` ——
     // 未命中时 `endpos` 正好是抬升终点，照收即抬满一个台阶）。
     //
-    // 这里曾加过一道 `tr.fraction < 1.0` 闸门（2026-10-05），为修"每 tick 无条件抬 18 HU"
-    // 导致的弹飞。那道闸门修错了对象：起源对这个缺陷的答案是**下面的择优**（抬完落不回可站面
-    // 就退回"地面滑"的结果），而"走进开阔斜坡、头顶空无一物"恰恰是最该抬台阶的场合 ——
-    // 闸门把正常台阶路径整体关掉后，爬坡只剩速度的竖直分量可依赖，斜坡上的水平速度随之掉到
-    // `maxspeed·cosθ`（40.5° 夹具实测 220.28，真图更陡处 190，owner 2026-10-06 报）。
+    // 不能加 `tr.fraction < 1.0` 闸门：抬升未命中时 `endpos` 正是抬升终点，照收才能走上台阶；
+    // 抬完落不回可站面时由下面的择优退回"地面滑"结果。若把这道门加到正常台阶路径上，
+    // 走进开阔斜坡就只剩速度的竖直分量可用，水平速度会掉到 `maxspeed·cosθ`。
     if !tr.start_solid && !tr.all_solid {
         p.origin = tr.end_pos;
     }
@@ -1287,8 +1285,8 @@ fn step_move(world: &mut World, p: &mut Player, params: &PhysParams, dt: f64) {
     // 落不回**可站面**就退回"地面滑"的结果（起源 `gamemovement.cpp:1563`~`:1574`）。判据只看
     // 下探命中面的法线：`normal[2] < 0.7` 即退回；**未命中同样退回** —— 起源里未命中的
     // `trace_t` 是被清零的（`plane.normal == 0`），语义就是"不许落到空中"。
-    // 旧实现写成 `tr.fraction < 1.0 && n[1] < STANDABLE_NORMAL`，于是"什么都没探到"被当成
-    // "落点可站"，把玩家留在抬升后的位置（可能已在空中）。
+    // 判据必须同时要求命中与法线可站：不能把"什么都没探到"当成"落点可站"，
+    // 否则玩家会被留在抬升后的位置（可能已在空中）。
     let landed_standable = tr.normal.is_some_and(|n| n[1] >= STANDABLE_NORMAL);
     if !landed_standable {
         p.origin = down_origin;
@@ -1394,7 +1392,7 @@ fn categorize_position(world: &mut World, p: &mut Player) {
     // 为什么不能只看上面那个整箱 trace 的 `tr.normal`：它只给出**一张**赢了 enter_frac 的
     // 面。走到**尖脊**上时，脊两侧的面在 Minkowski 意义下并不是"同时进入"——整箱沿两个法线
     // 的支撑偏移不同（`(±0.79, 0.61, 0)` × 箱半宽 16 / 半高 72），于是两张面的进入分数差
-    // `f_A - f_B = diff / (0.61 · 落差)`，实测落差 1 HU 时差 **3～165**，而 `CONTACT_FRAC_TIE`
+    // `f_A - f_B = diff / (0.61 · 落差)`，落差 1 HU 时差值就达 **3～165**，而 `CONTACT_FRAC_TIE`
     // 只有 1e-4 ⇒ `world.rs` 里的"同处一地"分支在刀刃上**永远不会触发**，平面平均救不了。
     //
     // 正确做法（也是 Source 的做法）：在脚底投影上取多个**小探针**，各判各的接触面，把朝上
@@ -1449,8 +1447,7 @@ fn categorize_position(world: &mut World, p: &mut Player) {
         }
     };
     let multi_probe_standable = ground_n.is_some_and(|n| n[1] >= STANDABLE_NORMAL);
-    // 旧口径（整箱 trace 的单张法线）保留：它是多点探针全数失效时的兜底，也保证单面陡坡
-    // 与平地的行为与改动前逐位一致。
+    // 整箱 trace 的单张法线作为多点探针全数失效时的兜底：单面陡坡与平地仍按它判定。
     let single_plane_standable =
         tr.fraction < 1.0 && !tr.start_solid && tr.normal.is_some_and(|n| n[1] >= STANDABLE_NORMAL);
 
@@ -1468,20 +1465,19 @@ fn categorize_position(world: &mut World, p: &mut Player) {
         // 只在**真实向下命中**时把 origin 贴到命中点：full-box trace 的 end_pos 是
         // `origin - GROUND_TRACE_DIST`，fraction == 1.0（没命中）或 start_solid（起点已在
         // 实体内、追踪没走）时 end_pos 仍是下探终点 —— 无条件采用等于每 tick 把玩家往下
-        // 吸 2 HU（W2-1 缺陷：站立/贴墙时被地面追踪把 origin 拽进地面）。
+        // 吸 2 HU（例如站立/贴墙时）。
         if tr.fraction < 1.0 && !tr.start_solid {
             p.origin = tr.end_pos;
         }
         // **起源的 `CategorizePosition` 不剪地面速度**：落到地面时只把**向下**的竖直分量清零
         // （`if (mv->m_vecVelocity[2] < 0) mv->m_vecVelocity[2] = 0;`），水平分量一个数都不动。
         // 这正是"斜坡上任何方向的水平速度都保持 `maxspeed`"的来源：`slope_speed_tests` 的 40.5°
-        // 上坡夹具实测水平速度顶到 `RUN_SPEED`、每 tick 水平位移与平地相同，爬升量
+        // 上坡夹具中水平速度保持 `RUN_SPEED`、每 tick 水平位移与平地相同，爬升量
         // `tanθ × 水平位移` 是白送的。
         //
-        // 旧实现把速度整体投影到地面平面（`dot < 0` 就投影整向量）：上坡时地面法线的水平分量
-        // 指向**身后** ⇒ 每 tick 把水平速度乘一次 `cos²θ`，而 `accelerate` 每 tick 最多只补
-        // `accel × maxspeed × dt ≈ 39 HU/s` ⇒ 水平速度停在 140.24（40.5° 夹具），真图更陡处
-        // 即 owner 2026-10-06 读到的 190。
+        // 只清向下的竖直分量、不把速度整体投影到地面平面：上坡时法线的水平分量指向**身后**，
+        // 整体投影会每 tick 把水平速度乘一次 `cos²θ`，而 `accelerate` 每 tick 最多只补
+        // `accel × maxspeed × dt ≈ 39 HU/s`，水平速度会被压到 `maxspeed·cos²θ` 附近。
         if p.velocity[1] < 0.0 {
             p.velocity[1] = 0.0;
         }
@@ -1517,8 +1513,8 @@ const STUCK_DIRS: [[f64; 3]; 10] = [
 /// 找**第一个**使整盒（`mins`/`maxs`）空闲的位置并返回；全部候选都放不下时返回 `None`。
 ///
 /// 语义单一来源：`check_stuck` 的挤出枚举与 `PhysWorld::build_world` 的出生点去嵌入
-/// （T-731/F1）共用本函数——方向表、距离序列、命中顺序三者绑定，改一处两边同步。
-/// 顺序敏感：`STUCK_DIRS[0]` 是 +Y，先近后远，与既有 check_stuck 行为逐位一致。
+/// 共用本函数——方向表、距离序列、命中顺序三者绑定，改一处两边同步。
+/// 顺序敏感：`STUCK_DIRS[0]` 是 +Y，先近后远，改动会改变选中的候选。
 pub(crate) fn find_free_origin(world: &mut World, origin: &V3, mins: &V3, maxs: &V3) -> Option<V3> {
     for dist in [1, 2, 4, 8, 16, 34] {
         for dir in STUCK_DIRS {
@@ -1537,8 +1533,8 @@ pub(crate) fn find_free_origin(world: &mut World, origin: &V3, mins: &V3, maxs: 
 
 /// 卡死挤出：位置已处于实心内时就近找一个空闲点，返回"是否彻底卡死"。
 ///
-/// **着地时直接返回 false（修法 A，看板 `T-065` §8 第 1 条）**：
-/// `p.on_ground` 为真时把 `stuck_ticks` 归零并跳过全部判定。理由与实测见下。
+/// **着地时直接返回 false**：
+/// `p.on_ground` 为真时把 `stuck_ticks` 归零并跳过全部判定。理由见下。
 ///
 /// 先用**当前姿态**箱判定 origin 是否空闲（空闲即 `stuck_ticks = 0`、返回 false）；
 /// 否则按 `dist ∈ {1, 2, 4, 8, 16, 34}`（先近后远）× `STUCK_DIRS`（顺序见其文档）共 60 个
@@ -1547,31 +1543,20 @@ pub(crate) fn find_free_origin(world: &mut World, origin: &V3, mins: &V3, maxs: 
 /// 全部失败才算卡死：`stuck_ticks` 自增、速度清零、返回 true —— 调用方（`player_tick`）
 /// 据此跳过本 tick 的全部移动与落地判定。
 ///
-/// **为什么着地时跳过（看板 `T-065` 的实测结论）**：
+/// **为什么着地时跳过**：
 ///
 /// 判据问的是"整个碰撞盒现在是否在实心内"，而碰撞盒**故意**向前探出 `half_width`(16 HU)，
 /// 好让玩家移动时不会穿进薄墙。代价是：**前方地面只要比脚下高**，那 16 HU 内的坡面就落进
 /// 盒体，`is_position_free` 报 false —— 于是"正在上坡"被误读成"我卡住了"。
 ///
-/// 卡死点（`surf_666` 的 `s1_ramp1b`，实测于 `(-13535.12, 14560.03, -9789.06)`）的盒尺寸
-/// 扫描表证实这就是病灶，且**与盒高无关**：
+/// 症状与盒高无关，只取决于前方半宽是否探到坡面：站/蹲箱在 `z` 半伸 16 HU 时都会压到
+/// 高于脚底十余 HU 的坡面。此时 `STUCK_DIRS` 的 10 个方向里只有 `+z`（身后）在较短距离
+/// 上可通行，于是每 tick 把玩家往回推几 HU、抵消掉前进 ⇒ 原地抖动。
 ///
-/// ```text
-///         z 半伸 →   0  4  8 10 12 13 14 16 20 30 40 54
-///   h= 0             .  .  .  .  .  .  #  #  #  #  #  #
-///   h=72  <-实际用的  .  .  .  .  .  .  #  #  #  #  #  #
-///   h=90             .  .  .  .  .  .  #  #  #  #  #  #
-/// ```
-///
-/// 高度 0→90 各行完全相同；分界干净落在 z 半伸 **13/14** 之间，真实盒用 16、越界 3 HU。
-/// 盒前缘 `z=-9805.06` 与命中三角形的 z 上界 `-9802.85` 重叠约 2.2 HU，而那片坡面比脚底
-/// 高 11.5 HU。此时 `STUCK_DIRS` 的 10 个方向里只有 `+z`（身后）在 dist=4 通，于是每 tick
-/// 把玩家往回推 4 HU、抵消掉前进 ⇒ 原地抖动。
-///
-/// 两条已实测否掉的替代方案（勿再考虑）：
-/// - **挤出方向改为沿速度反方向**：本例速度就是 −z，反方向正是 `+z`，与现状完全相同；
+/// 两条不要采用的替代方案：
+/// - **挤出方向取速度反方向**：本例速度就是 −z，反方向正是 `+z`，与当前候选方向相同；
 ///   而"站着不动被推"的场景速度为零，该方向根本无定义。
-/// - **改用 `World::trace` 判嵌入**：实测在实心材料**内部 4 HU** 处 `trace` 仍报
+/// - **用 `World::trace` 判嵌入**：在实心材料**内部**时 `trace` 仍报
 ///   `fraction = 1.000`（它只 clip 穿过的平面，嵌在内部时一个平面都没穿过）⇒ `trace`
 ///   结构上测不出嵌入，`is_position_free` 是当前唯一能检出嵌入的查询。顺带厘清：该处
 ///   两个查询给出相反答案并非缺陷 —— `trace` 答"能不能穿过"，`is_position_free` 答
@@ -1626,7 +1611,7 @@ fn check_stuck(world: &mut World, p: &mut Player) -> bool {
 ///
 /// 为什么要它：`STUCK_DIRS[0]` 就是上方向，所以"被推向侧面"这一症状本身已经说明
 /// **上方向在所试的距离上都不空闲** —— 但到底卡在第几个距离、横向又是第几个距离才通，
-/// 原先只能靠猜。本函数把这张表直接打出来。
+/// 只能靠间接观测推断。本函数把这张表直接打出来。
 #[cfg(feature = "phys-debug")]
 pub(crate) fn stuck_probe(world: &mut World, p: &Player, at: Option<V3>) -> [f64; 13] {
     let mins = p.mins();
@@ -1726,7 +1711,7 @@ fn walk_move(world: &mut World, p: &mut Player, params: &PhysParams, dt: f64) {
     //
     // 竖直分量若留在地面速度里，下一 tick 的 `accelerate` 只能按**水平投影**算 addspeed
     // （`currentspeed = dot(velocity, wishdir)`，wishdir 恒为水平）⇒ 斜坡上的水平速度停在
-    // `maxspeed·cos²θ` 附近（40.5° 夹具实测 140.24）而不是 `maxspeed`。
+    // `maxspeed·cos²θ` 附近（40.5° 时约 140.24）而不是 `maxspeed`。
     p.velocity[1] = 0.0;
     accelerate(&mut p.velocity, &wish_dir, wishspeed, params.accelerate, dt);
 
@@ -1847,7 +1832,7 @@ pub fn create_player(origin: V3, params: &PhysParams) -> Player {
 /// 反复调用（`src/phys/mod.rs` 的 `step_core` 每步一次）。
 ///
 /// **不含**传送检测、掉落死亡与 `reset` 键重生 —— 三者在 `src/phys/mod.rs` 的 `step_core`
-/// 里执行，且排在调用本函数**之前**。
+/// 里执行，且先于调用本函数。
 ///
 /// 副作用：几乎整个 `Player` 都会被写（位置、速度、姿态、各计时器与计数器）；
 /// `World` 只被读取（`trace` / `is_position_free` / `ladder_at`）。

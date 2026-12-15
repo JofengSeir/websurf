@@ -2,11 +2,10 @@
 /**
  * 重建默认纹理包 `src/materials/textures.mtz`：把素材目录里的缺失材质**追加**进包。
  *
- * 为什么需要本脚本：容器的**写出方向**（`websurf_wasm_core::mosaic::mtz::compress_json`）原先
- * 只被 Rust 单测调用、wasm 无导出，因此「往默认纹理包里加材质」在本仓没有可复现的路径。
- * 本脚本走 `apps/debug` wasm 的三个既有导出把整条链路串起来：
+ * 为什么需要本脚本：容器的**写出方向**（`websurf_wasm_core::mosaic::mtz::compress_json`）没有
+ * 独立的 CLI，加材质需要一条可复现的路径。本脚本走 `apps/debug` wasm 的既有导出把整条链路串起来：
  *   `decompress_mtz`（读旧包）→ `decode_vtf_to_png`（VTF→PNG）→ `mosaic_encode`（PNG→字节码）
- *   → `compress_mtz`（JSON→新包，本次新增导出）。
+ *   → `compress_mtz`（JSON→新包）。
  *
  * 素材目录约定（`--src`，默认 `test/fallback-src`，该目录不入库）：
  *   RESOLVED.json          `{ "<材质名>": "<贴图名>" }`；键是要加进包的**材质名**（不带 `materials/` 前缀）
@@ -19,7 +18,7 @@
  * 任何不一致都以非 0 退出（默认写盘；`--dry-run` 只打印计划）。
  *
  * 用法：
- *   node src/scripts/build-textures-mtz.mjs [--src test/fallback-src] [--out src/materials/textures.mtz] [--dry-run]
+ *   node src/scripts/tools/build-textures-mtz.mjs [--src test/fallback-src] [--out src/materials/textures.mtz] [--dry-run]
  */
 import { existsSync, readFileSync, writeFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -43,7 +42,7 @@ const wasm = await import('file://' + PKG_JS.replace(/\\/g, '/'));
 wasm.initSync({ module: readFileSync(PKG_WASM) });
 for (const fn of ['decompress_mtz', 'compress_mtz', 'decode_vtf_to_png', 'mosaic_encode']) {
   if (typeof wasm[fn] !== 'function') {
-    throw new Error(`wasm 缺少导出 ${fn} ⇒ apps/debug 的 pkg 是旧的，先跑 npm run build:wasm（T-652 记录过"假刷新"事故）`);
+    throw new Error(`wasm 缺少导出 ${fn} ⇒ apps/debug 的 pkg 是旧的，先跑 npm run build:wasm`);
   }
 }
 

@@ -258,7 +258,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       },
     );
 
-  // 启动时先渲染一次「无地图」空态：`MapPanel` 的两个子渲染都有「尚未加载地图」的占位分支，但此前没有任何调用点在启动时走到它们 —— 于是「出生点导航」分节一直是"只有标题、底下什么都没有"，看起来像坏了（审计实测：0 子元素 / 0 文字）。
+  // 启动时先渲染一次「无地图」空态：`MapPanel` 的两个子渲染都有「尚未加载地图」的占位分支，需要有调用点在启动时走到它们，否则「出生点导航」分节只有标题、底下为空。
   mapPanel?.setMap(null, null);
 
   // 记录会话（Shavit `.replay`）
@@ -309,7 +309,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     replayPanel = new ReplayPanel(replayPane, importer, replay.player, {
       // 选错文件就改送：记录页的文件框只收 `.replay`，但用户在系统对话框里可以切「所有文件」
       // 硬选一份 `.dem`/`.bsp` ——本面板按内容复核后交回 `routeFile`，由它切到对应页面
-      // （旧实现让这份 `.dem` 在本页被解析成普通轨道，就是「录像被导向记录页」的根因）。
+      // 由 `routeFile` 按内容改送，避免 `.dem` 在记录页被解析成普通轨道。
       onForeignFile: (f) => void routeFile(f),
       onClip: (clip, _warnings, replaceId) => {
         hud.hideGuide();
@@ -342,7 +342,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   }
 
   // 录像会话（Source `.dem`）
-  // 独立于记录会话：`.dem` 给不出定长位姿，看板是「时间线 + 玩家标注 + 详情」，不复用轨迹列表布局。
+  // 独立于记录会话：`.dem` 给不出定长位姿，录像面板是「时间线 + 玩家标注 + 详情」，不复用轨迹列表布局。
   const demo = sessions.demo;
   // 用户拖进度条的通报：录像会话那条时间轴的滑杆一动就记时刻（见 `userSeekAt` 的说明）。
   // 只挂录像会话 —— 记录（`.replay`）链路没有「按区间换绑视角」这回事，不需要让方向。
@@ -377,14 +377,14 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         onTickRate: (sec) => demo.timeline.setTickInterval(sec),
         // 名称轮换：把当前播放位置换算成 tick 交给面板 —— 记录机器人会沿用同一个人物改名显示当前记录的关卡，故名字必须按 tick 取。
         currentTick: (): number => Math.round(demo.player.time * (demoPanel?.tickRate() ?? 1)),
-        // 悬停看板某一行 ⇒ 在进度条上画出那一行的活跃区间；移开清除。
+        // 悬停录像面板某一行 ⇒ 在进度条上画出那一行的活跃区间；移开清除。
         // 只动录像会话那条时间轴，记录会话那条完全不受影响。
         onHoverSpan: (spans) => demo.timeline.setHighlight(spans),
         // tick 点按人物切换：落到录像会话那条轨道上（录像会话有自己的 3D 呈现实例）。
         onTickToggle: (_entity: number, on: boolean) => {
           if (demoTrackId) demo.visuals.setTickNodesVisibleFor(demoTrackId, on);
         },
-        // 信息条的名字要跟着播放头走：`.dem` 的记录机器人会把名字改成「当前记录的关卡」，
+        // 信息条的名字要跟着播放头走：`.dem` 的记录机器人会显示「当前记录的关卡」，
         // 而轨道名在建轨道那一刻定死 ⇒ 面板检测到「跟随中那个人」改名时通知这里：
         // 改轨道名 + `syncSession('demo')` 重渲染（未真变时 rename 返回假，跳过刷新）。
         onWhoName: (entity: number, name: string) => {
@@ -423,11 +423,11 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         // 面板要动播放头时走这里：点花名册一行、播放头又不在该身份任何区间内时，
         // 面板算出「下一段开头」交来这里；播放态不动。
         onSeek: (sec) => demo.player.seek(sec),
-        /** 点了一条过关记录 ⇒ 跳到那一跑（owner 要求）。 */
+        /** 点了一条过关记录 ⇒ 跳到那一跑。 */
         onRecordJump: (toSec, _announceSec, player, level, durationSec) => {
           const who = player.trim();
-          // 按名字找人走面板的别名表：服务器改过名的人（记录里是旧名 / 聊天里带前缀）
-          // 早先按字符串相等找不到 ⇒ 点了记录只跳时间、不切视角。
+          // 按名字找人走面板的别名表：服务器改过名的人（记录里是旧名 / 聊天里带前缀）。
+          // 按字符串相等会找不到，点了记录只跳时间、不切视角。
           const entity = who.length > 0 ? (demoPanel?.resolveEntityByName(who) ?? null) : null;
           const row = entity !== null ? demoPanel?.roster(0).find((p) => p.entity === entity) : undefined;
           // 顺序不能反：先切视角、最后再定位播放头。
@@ -442,8 +442,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
               `（播报 − ${durationSec.toFixed(3)} 秒 − 5 秒缓冲）`,
           );
         },
-        // 行尾按钮（定稿）：把这一跑标进进度条 并跳到它的起点。
-        // 早先只标区间、不动播放头，还写着「从观看时长里扣掉」（没实现的承诺），已按 owner 要求改掉。
+        // 行尾按钮：把这一跑标进进度条并跳到它的起点。
         onRecordSpan: (toSec, announceSec, player, level, durationSec) => {
           // 进度条上把这一跑画出来（落点 → 播报时刻）；播放头走过它就消失（帧循环负责清）。
           demo.timeline.setJumpSpan({
@@ -454,7 +453,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
               `（播报 ${fmtClock(announceSec)} − 用时 − 5 秒缓冲 = ${fmtClock(toSec)}）` +
               ' —— 播放头走过这一段它就消失',
           });
-          // 跳到这一跑起点（owner 要求；播放态不动，与跳转那条同一规矩）
+          // 跳到这一跑起点（播放态不动，与跳转那条同一规矩）
           demo.player.seek(toSec);
           hud.flashStatus(
             `标出这一跑 ${fmtClock(toSec)} → ${fmtClock(announceSec)}，已跳到起点` +
@@ -466,15 +465,14 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
           // （否则载入完 play 直接返回）。它只影响录像会话，记录会话的总长仍由自己的轨道决定。
           demo.player.sessionLength = demoPanel?.totalSeconds() ?? 0;
           syncSession('demo');
-          // 载入完成后从 0s 开始播，并按播放头自动跟随视角（owner 定稿）：不预先跳到任何人，而是播到谁的区间就切到谁 —— 于是先是最早那位（机器人），再往后遇到第一位真人时自动切到真人。
+          // 载入完成后从 0s 开始播，并按播放头自动跟随视角：不预先跳到任何人，而是播到谁的区间就切到谁 —— 先是最早那位，再往后遇到第一位真人时自动切到真人。
           autoFollow = true;
           demo.player.seek(0);
           demo.player.play();
         },
         // 点选有轨迹的一行 → 建轨道 + 切第一人称 + 立刻播放
-        // （早先只建轨道不播放：视图停在 0 秒不动，看起来像「没反应」——这是「点了没动」的直接原因）
         onClip: (clip) => {
-          // 点选是「切换看谁」，不是「再叠一条」：早先每次点击都 `addTrack`，连点五次就得到五条轨道（表现为「多次点击会导致创建多个」）。
+          // 点选是「切换看谁」，不是「再叠一条」：复用同一条录像轨道替换内容，避免每次点击多出一条轨道。
           if (!autoPickInFlight) autoFollow = false;
           let track: Track | null = demoTrackId ? (demo.player.tracks.tracks.find((t) => t.id === demoTrackId) ?? null) : null;
           if (track && demo.player.tracks.replaceClip(track.id, clip, clip.name)) {
@@ -485,7 +483,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
           }
           // 给这条录像轨道写上「当前这个人」的颜色：录像复用同一条轨道（切人只换数据），
           // 轨道色不会自己变，必须由这里按人物写入 —— 否则所有人共用第一个人的颜色。
-          // 写入后，3D 里的轨迹线与看板色点取自同一个值（同一张 `TRACK_PALETTE`、同一取模口径）。
+          // 写入后，3D 里的轨迹线与面板色点取自同一个值（同一张 `TRACK_PALETTE`、同一取模口径）。
           const demEntity = Number(clip.id.split(':').pop());
           demoTrackEntity = demEntity;
           const demColor = demoPanel?.colorFor(demEntity) ?? track.color;
@@ -513,7 +511,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
                 : [[start, end]]
               : null,
           );
-          // 时间怎么动（owner 定稿）：当前时间在他进服之前 ⇒ 跳到他进服那一刻（否则要空等他几十分钟）；当前时间在他活跃区间内 ⇒ 不动时间，只换视角（这就是「播放期间点击不要回到区间开头重播」）；
+          // 时间怎么动：当前时间早于他进服时刻 ⇒ 跳到他进服那一刻（否则要空等他几十分钟）；当前时间在他活跃区间内 ⇒ 不动时间，只换视角（即「播放期间点击不要回到区间开头重播」）；
           if (demoTrackId) demo.visuals.setTickNodesVisibleFor(demoTrackId, demoPanel?.tickVisibleFor(demEntity) ?? true);
           if (demo.player.time < start || demo.player.time > end) demo.player.seek(start);
           // 只有「用户自己点人」那一次才自动开播（`autoPickInFlight` 为假）。
@@ -526,7 +524,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   const bspFileInput = qs<HTMLInputElement>('bspFile');
   /** 引导层「导入记录 / 录像」用的隐藏输入。 */
   const importFileInput = qs<HTMLInputElement>('importFile');
-  /** 首访卡片上的两个选择按钮（`label.filebtn`，靠 `for` 转发到隐藏 input）。曾经查的是 `#guideBtn`——页面上没有这个 id，busy 态因此从不出现。 */
+  /** 首访卡片上的两个选择按钮（`label.filebtn`，靠 `for` 转发到隐藏 input）；`guideBtns` 用于切换 busy 态。 */
   const guideBtns = Array.from(document.querySelectorAll<HTMLElement>('#guide .filebtn'));
 
   let bspLoading = false;
@@ -545,7 +543,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   let lastBspFile: File | null = null;
   /** 面板「重载类」项改完后的重建计时器（250 ms 内多次写入只重建一次）。 */
 
-  /** 重载类面板项改完后自动重建地图（owner 清单）。 */
+  /** 重载类面板项改完后自动重建地图。 */
   const mapReloader = createMapReloadScheduler({
     getFile: () => lastBspFile,
     onNoMap: () => hud.flashStatus('面板已改；当前未载入地图，载入后生效', 5000),
@@ -663,7 +661,6 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     if (file) void routeFile(file);
   });
   // 首访卡按钮不需要 click 转发：它们是 `label[for]`，浏览器原生把点击交给对应 input
-  // （原先这里挂过一个 `#guideBtn` 监听，那个 id 在页面里不存在，属死链）。
 
   // 导入分派：按文件内容（魔数）决定去向，不看扩展名
   /** 所有导入入口的唯一分派点：拖拽、引导层的「导入记录 / 录像」、两个面板的文件框、都把手上的文件交给它；判据是文件内容（`sniffFileKind` 读文件头魔数），不是扩展名。 */
@@ -853,7 +850,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         activateTab('replay');
         const resp = await fetch(replayUrl);
         if (!resp.ok) throw new Error(`录像 → HTTP ${resp.status}（${replayUrl}）`);
-        // 深链只走 Shavit 原生 .replay：先拿原始字节嗅探（JSON 通道已移除，不按文本读）
+        // 深链只走 Shavit 原生 .replay：先拿原始字节嗅探，再按二进制解析，不按文本读
         const buf = await resp.arrayBuffer();
         if (!looksLikeShavitReplay(new Uint8Array(buf.slice(0, SHAVIT_SNIFF_BYTES)))) {
           throw new Error(
@@ -880,7 +877,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
 
   let lastNow = performance.now();
   let hudAt = 0;
-  /** task-95：HUD「呈现 fps」自采样（viewer 无主线程模拟时钟/无 rendererMain，只显示呈现侧；计算侧不伪造）。 */
+  /** HUD「呈现 fps」自采样（viewer 无主线程模拟时钟 / 无 rendererMain，只显示呈现侧；计算侧不伪造）。 */
   let hudFpsAt = performance.now();
   let hudFpsFrames = 0;
 
@@ -889,7 +886,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     requestAnimationFrame(frame);
     dprWatcher.poll(); // 跨屏 DPR：每 30 帧读一次（变化在回调里重设画布尺寸）
 
-    // task-95：HUD「呈现 xxxfps」——每 ~500ms 用 rAF 帧数折算（viewer 没有权威模拟时钟，
+    // HUD「呈现 xxxfps」——每 ~500ms 用 rAF 帧数折算（viewer 没有权威模拟时钟，
     // 计算侧读数只在 debug/game 端存在；本端只显示呈现侧，不伪造「计算 —」以外的东西）。
     hudFpsFrames += 1;
     if (now - hudFpsAt >= 500) {
@@ -901,7 +898,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
 
     const s = activeSession();
 
-    // 录像会话的逐帧看板刷新（只有它上场时才做）
+    // 录像会话的逐帧面板刷新（只有它上场时才做）
     // 记录会话上场时这里整段不执行：花名册的在线态与名称轮换是录像页自己的事，
     // 不该在记录页白白遍历几十万条采样（本仓夹具曾因此在帧循环里做上千万次浮点运算）。
     if (s.kind === 'demo' && demoPanel) {
@@ -911,14 +908,14 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       // 画面左下角的对话浮层：同一帧里按当前播放头推进（15 秒淡出 / 最多 5 条 / 超出丢最早的）。
       // 只有录像会话上场时才推 —— 记录（`.replay`）没有对话数据，浮层保持空。
       chatOverlay.update(s.player.time);
-      // 一次性「跳到这一跑」区间带（owner：在进度条上把刚跳到的那一段画出来，过掉就消失）：
+      // 一次性「跳到这一跑」区间带：在进度条上把刚跳到的那一段画出来，过掉就消失；
       // 播放头走过区间的末端（+0.2s 容差）就撤掉；还在这一段里（哪怕用户往回拖了一点）就一直留着。
       const jumpSeg = demo.timeline.jumpSpanRange;
       if (jumpSeg && s.player.time > jumpSeg.to + 0.2) demo.timeline.setJumpSpan(null);
 
       const nowSec = s.player.time;
       const nowTick = Math.round(nowSec * demoPanel.tickRate());
-      // 进度条的人物带随当前身份更新：同一实体号被先后占用时（boreas 实体 5：她不一样 → 回放 bot），
+      // 进度条的人物带随当前身份更新：同一实体号被先后不同玩家占用时，
       // 只按实体号取行会一直画「进场最早那条」的区间。这里每帧按 tick 查当前身份，再写活跃区间。
       if (demoTrackEntity !== null) {
         const band = demoPanel.identityAtTick(demoTrackEntity, nowTick);
@@ -928,7 +925,8 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         }
       }
 
-      // 按区间把视角绑到「正在看的那个人」此刻那一段**（每帧都做，与播放/暂停、自动跟随开关无关） owner 定稿：「我只要进入我在看这个人的区间，我就要看到他在这个区间内正在活跃的视角」。
+      // 按区间把视角绑到「正在看的那个人」此刻那一段（每帧都做，与播放/暂停、自动跟随开关无关）：
+      // 进入其区间就呈现他在该区间内正在活跃的视角。
       if (demoTrackEntity !== null) {
         const seg = demoPanel.spanAt(demoTrackEntity, nowTick);
         if (seg && seg.entity !== demoTrackEntity) {
@@ -940,7 +938,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         }
       }
 
-      // 自动跟随视角（owner 定稿的优先级）① 第一位真人的优先级最高：播放头走到他在场的时刻就切到他，并且不再被后进来的机器人抢走；② 他不在场时（还没进服，或中途退出去了）跟着「此刻真的在动」的那位，至少让观看者有点东西看。
+      // 自动跟随视角的优先级：① 第一位真人的优先级最高：播放头走到他在场的时刻就切到他，并且不再被后进来的机器人抢走；② 他不在场时（还没进服，或中途退出去了）跟着「此刻真的在动」的那位，至少让观看者有点东西看。
       if (autoFollow && s.player.playing) {
         const roster = demoPanel.roster(0);
         // 第一位真人 = 进场时刻最早、且本工程采到了位姿的那位真人（没有人选时为 null）。
@@ -956,7 +954,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         const hisRow = firstHuman ? demoPanel.rosterFor(firstHuman.entity) : null;
         const watchingHim = !!hisRow && autoFollowEntity !== null && hisRow.entities.includes(autoFollowEntity);
         const nextSpan = hisRow ? (hisRow.spans.find((s) => s.from > nowTick) ?? null) : null;
-        // 用户自己在动进度条（拖着滑杆，或刚拖完 0.7 秒内）⇒ 这一帧什么都不抢：不替他跳缺口、也不换去跟机器人 —— 他拖到哪儿就看哪儿（owner 实测：拖到两段中间被强制弹到第二段开头，就是这里没有让开）。
+        // 用户自己在动进度条（拖着滑杆，或刚拖完 0.7 秒内）⇒ 这一帧什么都不抢：不替他跳缺口、也不换去跟机器人 —— 他拖到哪儿就看哪儿。
         const dragging = demo.timeline.scrubbing || performance.now() - userSeekAt < 700;
         let want: number | null = null;
         if (dragging) {
@@ -965,7 +963,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
           want = here.entity; // ① 真人此刻在场 ⇒ 锁定他（的这一段）
           autoFollowSkippedTo = null; // 他回来了 ⇒ 允许为下一次退出再跳
         } else if (watchingHim && hisRow && nextSpan && autoFollowSkippedTo !== nextSpan.from) {
-          // ② 他退出了，但我们一直在看他，而且他后面还会回来 ⇒ 不切别人：直接把播放头跳到他重进那一刻接着看（`pickEntity` → `jumpTo` 发现当前时间在他区间之外时会 `seek(那一段的起点)`），这样「一直盯着这个人看」的感觉不被打断（owner 定稿）。
+          // ② 他退出了，但我们一直在看他，而且他后面还会回来 ⇒ 不切别人：直接把播放头跳到他重进那一刻接着看（`pickEntity` → `jumpTo` 发现当前时间在他区间之外时会 `seek(那一段的起点)`），这样「一直盯着这个人看」的感觉不被打断。
           autoFollowSkippedTo = nextSpan.from;
           autoFollowEntity = nextSpan.entity;
           autoPickInFlight = true;
@@ -1047,7 +1045,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   syncTelemetry();
   requestAnimationFrame(frame);
 
-  /** 秒 → `m:ss`（与录像时间轴、看板读数同一口径；用于「已跳过…接上他重进的 4:36」这类状态提示）。 */
+  /** 秒 → `m:ss`（与录像时间轴、面板读数同一口径；用于「已跳过…接上他重进的 4:36」这类状态提示）。 */
   function fmtClock(sec: number): string {
     const s = Math.max(0, Math.round(sec));
     return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;

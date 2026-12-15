@@ -1,13 +1,12 @@
 /**
- * 活态连拍（T-650 v3 U0）：同一页面会话连续截 N 帧渲染画面——观感材料专用。
+ * 活态连拍：同一页面会话连续截 N 帧渲染画面——观感材料专用。
  *
- * 铁律（docs/T-650-water-v3-task.md §0/§6）：观感材料禁止 pin/freeze；本脚本永不注入
- * 时间 pin。`--init` 只用于 R0 这类「改变渲染态」的开关（如 `__vbspWaterDudvOff=true`）。
- * Edge 由调用方以**硬件 GPU** 启动（不加 swiftshader 参数）。
- * T-650 已结案（2026-10-27）；本工具不在任何构建/CI 链上，保留作水体 A/B 台架——无自动引用是有意为之。
+ * 约束：观感材料禁止 pin/freeze；本脚本永不注入时间 pin。`--init` 只用于「改变渲染态」的开关
+ * （如 `__vbspWaterDudvOff=true`）。Edge 由调用方以**硬件 GPU** 启动（不加 swiftshader 参数）。
+ * 本工具不在任何构建/CI 链上，保留作水体 A/B 台架——无自动引用是有意为之。
  *
  * 用法（仓库根）：
- *   node src/scripts/capture-live.mjs --cdp http://127.0.0.1:9224 \
+ *   node src/scripts/tools/capture-live.mjs --cdp http://127.0.0.1:9224 \
  *     --url "http://127.0.0.1:8123/apps/viewer/web/index.html?bsp=/test/maps/surf_boreas.bsp" \
  *     [--pose x,y,z,yaw,pitch] [--init "globalThis.__vbspWaterDudvOff=true"] \
  *     --frames 8 --interval 120 --out-prefix ".tmp/water-v3/rounds/round-base/p0"
@@ -98,7 +97,7 @@ while (Date.now() - started < 300000) {
 if (!state?.merge) throw new Error('场景未完成合并（等待超时）');
 
 // --settle：装配完成后先让页面**开着**放置指定毫秒再拍（滚动偏移随真实时间推进，
-// 用于时相探针——T-650 v3 §1.2 的机制里，位移采样窗口的位置是时变的）。
+// 用于时相探针——位移采样窗口的位置随真实时间变化）。
 if (settle > 0) {
 	console.log('[live] settle ' + settle + 'ms（页面保持打开，时间自然推进）');
 	await sleep(settle);

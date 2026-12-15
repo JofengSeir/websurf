@@ -1,6 +1,6 @@
 @echo off
 rem Shared cargo / wasm-pack environment for every WebSurf app entrypoint.
-rem Called by the 9 app scripts apps/{debug,game,viewer}/{build-dist,play,start-dev}.cmd.
+rem Called by apps/{debug,game,viewer}/{dev,build}.cmd and src/scripts/install-wasm-bindgen.cmd.
 rem Redirects caches and temp dirs into the REPOSITORY ROOT so all subprojects
 rem share one copy:
 rem   .cargo-home       CARGO_HOME (registry cache + prebuilt wasm-bindgen)

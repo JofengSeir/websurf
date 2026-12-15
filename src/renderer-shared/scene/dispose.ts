@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 
-/** 材质标准贴图槽位（原 debug 版的 11 槽并集）；重复 dispose 幂等。 */
+/** 材质标准贴图槽位（11 槽并集）；重复 dispose 幂等。 */
 const MATERIAL_TEXTURE_KEYS = [
   'map',
   'lightMap',
@@ -45,8 +45,8 @@ function disposeMaterial(mat: THREE.Material): void {
 /** 逐渲染对象释放几何、材质及其引用的贴图（槽位清单见文件头）；重复 dispose 幂等。 */
 export function disposeObject(obj: THREE.Object3D): void {
   obj.traverse((child) => {
-    // 原实现只认 `isMesh`，于是 Points / Line / LineSegments / Sprite 的 geometry/material
-    // 完全不释放（换图后留在显存）。这里按「带 geometry 或 material 的渲染对象」统一处理。
+    // 只认 `isMesh` 会漏掉 Points / Line / LineSegments / Sprite 的 geometry/material
+    // （换图后留在显存）；这里按「带 geometry 或 material 的渲染对象」统一处理。
     const target = child as THREE.Object3D & {
       isSprite?: boolean;
       isInstancedMesh?: boolean;

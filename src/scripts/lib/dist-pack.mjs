@@ -37,8 +37,7 @@ export function commonEsbuildOptions({ logLevel = 'warning', inlineImportMetaUrl
   };
   if (inlineImportMetaUrl) {
     // 传 true 时用 define 把 import.meta.url 整体换成 JSON 字符串 'about:blank'：
-    // IIFE 形态没有模块上下文，内嵌形态也不走 fetch（读取侧见
-    // src/ts-shared/auth/worker-dispatch.ts）
+    // IIFE 形态没有模块上下文，内嵌形态也不走 fetch；ESM 形态保留真实 import.meta.url。
     define['import.meta.url'] = JSON.stringify('about:blank');
   }
   return {
@@ -181,8 +180,7 @@ export async function cleanStale(distDir, keep) {
 /**
  * 从许可证唯一源 repoRoot/srcDir 下的 LICENSE 与 NOTICE 拷贝**产物级副本**到 distDir，
  * 目标名由 targets 给定（LICENSE.cs-movement / NOTICE.cs-movement）。源缺失即抛错，
- * 不静默跳过。dist/ 里的副本属产物内容：`src/scripts/check-shared-sync.mjs`（已随 T-653 移除） 的
- * `collectAppLicenseFiles` 跳过 dist 目录，故不会把它判成「apps/ 下的第二份许可源」。
+ * 不静默跳过。dist/ 里的副本属产物内容，不是「apps/ 下的第二份许可源」。
  */
 export async function copyLicensePair({
   repoRoot,
@@ -196,7 +194,7 @@ export async function copyLicensePair({
   for (let i = 0; i < names.length; i++) {
     const from = join(repoRoot, srcDir, names[i]);
     if (!existsSync(from)) {
-      throw new Error(`dist-pack: 许可证唯一源缺失 ${from}（D-23 / E-08：唯一源为 ${srcDir}/，工程内不得留源副本）`);
+      throw new Error(`dist-pack: 许可证唯一源缺失 ${from}（唯一源为 ${srcDir}/，工程内不得留源副本）`);
     }
     const to = join(distDir, targets[i]);
     await copyFile(from, to);
@@ -212,12 +210,11 @@ export async function copyLicensePair({
 /**
  * dist 自带的**本地预览启动器**（四个文件，由构建脚本内联生成，见各工程 `scripts/build-dist.mjs`）。
  *
- * 契约（三端一致，T-628 收敛到这一份实现）：
+ * 契约（三端一致，统一由这一份实现生成）：
  *   `serve.mjs` 起静态服务（补 `.wasm` / `.bsp` / `.js` / `.mjs` 的 MIME + no-cache + 允许跨域），
  *   `console-run.mjs` 是前台 supervisor（Ctrl+C 停服务后在原窗口给重启菜单），
- *   `play.cmd`（Windows）与 `play.sh`（macOS/Linux）双击即用：只依赖 Node，
- *   不再依赖系统 Python —— Windows Store 的 python.exe 假别名会让 `where python`
- *   通过、实际却无法执行，是「本地预览起不来」反复出现的根因。
+ *   `play.cmd`（Windows）与 `play.sh`（macOS/Linux）双击即用：只依赖 Node，不依赖系统 Python ——
+ *   Windows Store 的 python.exe 假别名会让 `where python` 通过、实际却无法执行。
  *   Windows 的 `play.cmd` 走 `console-run.mjs`：Ctrl+C 后不会弹 cmd 的
  *   「终止批处理操作吗(Y/N)?」，直接出菜单（Enter 原地重启 / Q 退出）。
  *

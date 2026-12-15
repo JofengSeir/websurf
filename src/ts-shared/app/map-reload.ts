@@ -1,4 +1,4 @@
-/** 三端统一的地图重载防抖调度器（原在 debug / game / viewer 各自复制粘贴的 scheduleMapReload）：把批量写入 `apply === 'rebuild'` 渲染项的多次触发合并为一次地图重建（默认 250ms），无已载入地图时通过 `onNoMap` 如实提示。 */
+/** 三端统一的地图重载防抖调度器：把批量写入 `apply === 'rebuild'` 渲染项的多次触发合并为一次地图重建（默认 250ms），无已载入地图时通过 `onNoMap` 如实提示。 */
 export interface MapReloadSchedulerOptions<T> {
   getFile: () => T | null;
   onReload: (file: T) => void | Promise<void>;

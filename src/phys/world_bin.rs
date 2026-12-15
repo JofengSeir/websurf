@@ -1,4 +1,4 @@
-//! WSBW v1：物理碰撞世界的二进制传输格式（Rust 单源编解码）。
+//! WSBW 二进制格式（版本 1）：物理碰撞世界的传输格式（Rust 单源编解码）。
 //!
 //! 本模块是 **唯一** 的格式定义与编解码实现：wasm 侧（`src/wasm-bindings`）只调用
 //! `encode_brushes` / `encode_tri_meshes` 写字节，物理侧 `PhysWorld::build_world_binary`

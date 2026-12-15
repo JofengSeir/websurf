@@ -80,7 +80,7 @@ async function switchMaps(
       const orig = origTextureImages.get(map);
       if (orig !== undefined) {
         if ((orig as THREE.Texture).isTexture) {
-          // CompressedTexture 切 mini 时换成了临时 Texture：切回原图只需还原引用并释放临时纹理。
+          // CompressedTexture 切 mini 时改用临时 Texture：切回原图只需还原引用并释放临时纹理。
           const origTex = orig as THREE.Texture;
           for (const owner of entry.owners) {
             owner.material.map = origTex;

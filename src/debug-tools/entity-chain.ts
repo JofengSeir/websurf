@@ -47,7 +47,7 @@ export interface ChainInfo {
   root: Entity;
   /** 根实体之外、沿输出可达的目标实体（去重，按首次发现顺序）。 */
   nodes: ChainNodeInfo[];
-  /** 关联边：发现边 + 补全的跨层/重复边（见文件头注释）。 */
+  /** 关联边：发现边 + 补全的跨层/重复边。 */
   edges: ChainEdgeInfo[];
   /** 是否因边数上限被截断。 */
   truncated: boolean;

@@ -20,7 +20,7 @@
 //!   （前缀 `materials/`，后缀 `.vmt` / `.vtf`）。`resolve` 跟 include 时**先剥掉 include 自带的
 //!   `materials/` 前缀**（VBSP 生成的 patch 就这么写），再按原文与全小写两条候选查 pakfile。
 //! - pakfile 查找**先精确、再按 ASCII 小写不敏感**（`vbsp::data::Packfile::ci_name`）；
-//!   下面 4 条候选里的大小写变体是修复前为绕开精确匹配而加的，现已冗余，保留只为不改查找顺序。
+//!   下面 4 条候选里的大小写变体在该查找下已冗余，保留只为不改变查找顺序。
 //! - 基名回退（`options.vmt_stem_index`）只在 4 条精确候选全部落空后启用；
 //!   它是精确 VMT 不在包内时获取 `$basetexture` 与透明度声明的替代通路。
 //! - 缺失贴图回退表的键统一经 [`fallback_key`] 归一为 `materials/<路径小写>`；
@@ -34,8 +34,8 @@
 //! 边界：只读 pakfile 内字节，不写盘、不联网、不接触 DOM。
 //! `load_material`（非 BSP 通路）是占位实现，恒返回 `Err(Error::Other(..))`。
 //!
-//! 测试归属：本文件无 `#[cfg(test)]` 与 `#[test]`（同模块的三个兄弟文件同此，
-//! `bsp_to_gltf_core` 的 6 个 `#[test]` 全在 `lightmap.rs`）。
+//! 测试归属：本文件内联 4 个 `#[test]`，覆盖水材质补丁剥离 dx80、纹理 scroll 解析、
+//! WVT 无缝缩放与 ssbump 忽略注释，以及回退贴图名只匹配唯一 stem。
 
 use crate::bsp_to_gltf_core::{ConvertOptions, Error, MissingResource, ResourceSource, ResourceType};
 use image::imageops::FilterType;
@@ -54,12 +54,12 @@ pub(crate) const REFRACT_TEXTURED_ALPHA: u8 = 235;
 
 /// 水面在**没有任何地图参数**时的上游口径半透明水色（RGBA，128 ≈ 0.5）。
 ///
-/// **泛白**（owner 2026-10-19 裁决）：Source 的水面观感来自 `$fogcolor` —— 实测 `surf_boreas`
-/// 的 `materials/project_tendies/water01.vmt` 写的是 `"$fogcolor" "{255 255 255}"`（纯白）
+/// **泛白**：Source 的水面观感来自 `$fogcolor` —— 例如 `surf_boreas` 的
+/// `materials/project_tendies/water01.vmt` 写的是 `"$fogcolor" "{255 255 255}"`（纯白）
 /// 加 `"srgb?$fogcolor" "{120 200 255}"`，`$reflecttint "[1 .95 .85]"` —— 即作者要的就是
 /// "白到发亮的水"。而 VMT 不在 pakfile 里时（`surf_666` 的 `dev/dev_water2` 只有 VBSP 生成的
-/// `…_depth_<n>.vmt` patch）读不到这些值 ⇒ 兜底必须是同一路的**泛白**，不能是早期随手挑的
-/// 蓝 `[82,180,217]`（那会把没打包水材质的图渲染成一片青绿）。
+/// `…_depth_<n>.vmt` patch）读不到这些值 ⇒ 兜底必须是同一路的**泛白**；饱和蓝会让
+/// 没打包水材质的图渲染成一片青绿。
 pub(crate) const WATER_COLOR: [u8; 4] = [222, 233, 237, 128];
 
 /// 缺 VMT 时水面**没有** `$envmaptint` 的反射强度（渲染端 `reflectivity = tint × 0.8` ⇒ 0.4）。
@@ -117,10 +117,10 @@ pub struct WaterParams {
     ///
     /// 渲染端拿它当源里 `_rt_WaterRefraction.a`（归一化水层深度）的替代：
     /// 有它就能做 `saturate((depth-0.05)*20)` 的浅水/深水门控与 `$fogcolor` 混合，
-    /// 不必去反投影深度缓冲（实测 `DepthTexture` 在本机 RT 里读出来是远平面）。
+    /// 不必去反投影深度缓冲（`DepthTexture` 在 RT 中读出来是远平面）。
     pub water_depth: Option<f32>,
-    /// `$bumpmap`：失真图路径（`dev/water_dudv`）。渲染端据此**选用哪张失真图**，
-    /// 不再写死；声明了本工程没内嵌的图时会告警并回退。
+    /// `$bumpmap`：失真图路径（`dev/water_dudv`）。渲染端据此**选用哪张失真图**；
+    /// 声明了本工程没内嵌的图时会告警并回退。
     pub bumpmap: Option<String>,
     /// `$normalmap`：水面法线图路径（`dev/water_normal`）。仅记录（本工程暂不用它做光照）。
     pub normalmap: Option<String>,
@@ -522,8 +522,8 @@ pub struct TextureCollector {
     /// 值相同，与 `mosaic/manifest.rs` 的 `build_mosaic_manifest` 行为一致。
     pub mosaic: Vec<(String, String)>,
     /// `mosaic` 的**已见贴图名**（小写）：mosaic 只与贴图有关，而本收集器是按**材质**逐条走的，
-    /// 同一张贴图会被多个材质引用。少了这层去重就是「按材质算一遍」，实测 `surf_kraken` 反而比
-    /// 原来按贴图算更慢（材质数远多于贴图数）。
+    /// 同一张贴图会被多个材质引用。少了这层去重就会按材质重复计算同一张贴图；材质数远多于贴图数，
+    /// 回归代价明显。
     pub mosaic_seen: std::collections::HashSet<String>,
 }
 
@@ -576,13 +576,13 @@ pub fn fallback_key(path: &str) -> String {
 /// **基名兜底层**：材质名与表里的键常常不同名 —— 模型材质名是裸基名（`metalfence007a`），
 /// 世界面 texinfo 给的是短路径（`METAL/METALGRATE013A2`），而表按源资源路径索引
 /// （`materials/metal/metalgrate013a2`）。MDL 的 `$cdmaterials` 只管得住一部分，精确键全落空
-/// 时就把候选的**基名**拿去表里找**唯一**同名键。做成运行时索引而不是往表里灌别名：实测灌
-/// 9259 条基名别名会让纹理包从 6.59 MB 涨到 12.18 MB（+85%），这里则是零体积代价。
-/// 基名在表内**不唯一就不兜**——宁可退回原行为，也不赌一张错的贴图。
+/// 时就把候选的**基名**拿去表里找**唯一**同名键。做成运行时索引而不是往表里灌别名：
+/// 灌别名会显著增大纹理包体积，这里则是零体积代价。
+/// 基名在表内**不唯一就不兜**——宁可只用精确键，也不赌一张错的贴图。
 ///
-/// 成本：精确键是 O(候选数)。基名兜底旧实现每次调用都重建一遍约 1 万键的索引；现在索引由
-/// 调用方用 [`FallbackStemIndex::build`] 建一次复用（`ConvertOptions::fallback_texture_png`
-/// 用 `OnceLock` 缓存，`render_bundle` 按调用建一份），单次兜底只剩 O(候选数) 哈希查找。
+/// 成本：精确键是 O(候选数)；基名索引由调用方用 [`FallbackStemIndex::build`] 建一次复用
+/// （`ConvertOptions::fallback_texture_png` 用 `OnceLock` 缓存，`render_bundle` 按调用建一份），
+/// 单次兜底是 O(候选数) 哈希查找。不要在热路径里重建索引。
 pub fn fallback_texture_png(
     fallback: &std::collections::HashMap<String, String>,
     stems: &FallbackStemIndex,
@@ -618,14 +618,13 @@ pub fn fallback_texture_png(
 }
 
 /// 缺失纹理回退表的**基名索引**：`基名 → 回退表键`；同一基名对应多条键时记 `None`（歧义，
-/// 不兜底，与原实现一致）。
+/// 不兜底）。
 ///
 /// 为什么单独抽出来：回退表通常约 1 万键，而 `fallback_texture_png` 每张材质至多调两次；
-/// 旧实现把这套 `HashMap<&str, Option<&String>>` 的构建放在函数**内部**，每次基名兜底都重建
-/// 一遍（「10×–200× 加载热点」之一）。现在建一次、多次复用。
+/// 若每次基名兜底都重建索引开销显著。本结构由调用方建一次、多次复用。
 ///
-/// 值存**回退表键**而不是 code：code 是上 MB 的 mosaic 字节码，复制一份纯属浪费；查找时再用
-/// 键从原表取 code，行为完全等价。
+/// 值存**回退表键**而不是 code：code 是上 MB 的 mosaic 字节码，复制一份浪费；查找时再用
+/// 键从原表取 code。
 #[derive(Debug, Clone, Default)]
 pub struct FallbackStemIndex {
     stems: std::collections::HashMap<String, Option<String>>,
@@ -1041,9 +1040,8 @@ fn parse_vec3(raw: &str) -> Option<[f32; 3]> {
 /// 颜色取自 `$envmaptint`（缺省 `[1,1,1]`）。两者缺任一都不成立。
 ///
 /// **必须与模型通路同口径**：渲染端 `lightmap-shader.ts` 的 `applyReflectionEnvMap` 只读
-/// extras 键 `vbsp_envmap`，而模型通路（`pakfile_models.rs:198-206`）早已写这个键 ——
-/// 世界面不写 ⇒ 世界面的冰/玻璃**永远静默跳过反射**（T-458 取证里那批「坡体惨白」的
-/// 材质全是模型 prop，世界面一次都没进过）。
+/// extras 键 `vbsp_envmap`，模型通路（`pakfile_models.rs`）也写这个键；世界面不写 ⇒
+/// 世界面的冰/玻璃**永远静默跳过反射**，所以世界面也必须写 `vbsp_envmap`。
 fn parse_dollar_envmap(vdf: &str, default_tint: [f32; 3]) -> Option<[f32; 3]> {
     let lower = vdf.to_ascii_lowercase();
     let val = parse_dollar_value(vdf, &lower, "\"$envmap\"")?;
@@ -1085,7 +1083,7 @@ fn depth_from_name(name: &str) -> Option<f32> {
 /// 取 `$key` 的单个 `f32` 值。
 ///
 /// 先按「引号内的值」取（`parse_dollar_value`）；取不到再接受**未加引号的数值**——
-/// Source 的 VMT 允许 `"$abovewater" 0` / `"$fogend" 400.00` 这种写法（实测 666 的
+/// Source 的 VMT 允许 `"$abovewater" 0` / `"$fogend" 400.00` 这种写法（666 的
 /// `dev/dev_water2.vmt` 就是），而只看引号会把这些参数静默落成缺省值（abovewater=true、
 /// fog=0），导致水下/水面参数不对。只收能解析成 `f32` 的 token，字符串值仍走引号分支。
 fn parse_dollar_f32(vdf: &str, lower: &str, key: &str) -> Option<f32> {
@@ -1120,7 +1118,7 @@ fn parse_dollar_color3(vdf: &str, lower: &str, key: &str) -> Option<[f32; 3]> {
 /// 只留最外层主体。
 ///
 /// 为什么必须剥：Source 的 DX8/DX9 子块会覆盖同名 `$` 参数，而平扫取的是"首个命中"。
-/// 实测 `surf_boreas` 的 `materials/project_tendies/water01.vmt`：
+/// 例如 `surf_boreas` 的 `materials/project_tendies/water01.vmt`：
 /// `Water_DX80 { "$refractamount" ".13" "$reflectamount" "2.5" }` 出现在主体
 /// `"$reflectamount" ".75"` **之前** ⇒ 不剥就会把 DX8 的 2.5 当成 DX9 的反射强度。
 fn strip_nested_blocks(vdf: &str) -> String {
@@ -1515,10 +1513,8 @@ pub fn load_material_fallback_bsp(
             //  - `WARP`（0x8，湍流水面扭曲）⇒ **这是水面**。Source 的 `Water` 材质永远没有
             //    `$basetexture`（颜色来自 `_rt_WaterRefraction` / `_rt_WaterReflection` 两个
             //    渲染目标），而 VBSP 只为它生成 `maps/<map>/…_depth_<n>.vmt` patch、母材质
-            //    留在包外 ⇒ 此前一律落到下面"纯白 + 不透明"的兜底，水面画成一块白板
-            //    （实测 surf_666：`dev/dev_water2` 176 面、`dev/dev_waterbeneath2` 175 面、
-            //    `nature/water_canals03`(+`_beneath`) 16 面）。这里给上游口径的水色 + 半透明
-            //    + 水面缺省反射强度，与「VMT 解析出 `Water`」的那条通路同结果。
+            //    留在包外 ⇒ 若落到"纯白 + 不透明"的兜底，水面会画成一块白板。这里给上游口径的
+            //    水色 + 半透明 + 水面缺省反射强度，与「VMT 解析出 `Water`」的那条通路同结果。
             //  - `TRANS`（0x10，纹理半透明）⇒ 至少开混合（瀑布等 `Refract` 材质既不在包里
             //    也没有 `$translucent` 可读，只有这个标记能证明它是半透明面）。
             let tex_flags = texinfo_flags_of(bsp, name).unwrap_or(0);
@@ -1702,7 +1698,7 @@ pub(crate) fn load_material_bsp(
     // 为什么必须留：`vmt_parser` 的 `resolve` 会把母材质的**类型化**字段（`$translucent` /
     // `$alpha` / `$basetexture`）并进来，但本文件的 `parse_dollar_*` 系列是**扁平文本扫描**，
     // 只看 `vdf` 自己 ⇒ 母材质里的 `$envmaptint` / `$color` / `$basetexture2` 一律看不到，
-    // 于是 reflectivity 退回 `$envmaptint` 缺省 `[1,1,1]`（实测 surf_boreas 的 21 个
+    // 于是 reflectivity 退回 `$envmaptint` 缺省 `[1,1,1]`（如 surf_boreas 的 21 个
     // `$envmap` patch 全部如此，作者意图是 0.02~0.66）。这里把原文拼在 patch 之后给扫描用：
     // 同名键 patch 在前 ⇒ patch 自己的声明仍然优先。
     let mut included_vdf: Option<String> = None;
@@ -1831,7 +1827,7 @@ pub(crate) fn load_material_bsp(
 
     // `$alpha`（[0,1]，1 = 完全不透明）：直接取 VMT 的解析值。
     // `vmt-parser 0.2.1` 的 `Material::alpha()` 对未声明的键返还 1.0、对不支持的着色器
-    // 同样返还 1.0（`material/mod.rs:169-180`）⇒ 缺省即不透明，不需要额外判定。
+    // 同样返还 1.0 ⇒ 缺省即不透明，不需要额外判定。
     // 越界值（≤ 0 会让材质整体隐形、≥ 1 无意义）统一归一到 1.0。
     let vmt_alpha = material.alpha();
     let alpha01 = if vmt_alpha > 0.0 && vmt_alpha < 1.0 { vmt_alpha } else { 1.0 };
@@ -1895,8 +1891,6 @@ pub(crate) fn load_material_bsp(
     //   ② 没声明、但贴图本身带 alpha 通道 ⇒ 这里给 255，透明度交给贴图的 alpha 通道
     //      （glTF 的 `baseColorTexture.a` 会自然参与混合，不需要在 factor 上重复表达）；
     //   ③ 两者都没有、却声明了半透明 ⇒ 落到 [TRANSLUCENT_PLACEHOLDER_ALPHA] 占位。
-    // 旧口径把 ② 也写成 255 却**只对无贴图的情形**给 51，导致带贴图的半透明材质
-    // 在 glTF 里是 BLEND 而实际 alpha 恒为 1 ⇒ 视觉与不透明逐像素相同。
     let alpha_u8 = if alpha01 < 1.0 {
         (alpha01 * 255.0).round() as u8
     } else if (translucent | glass) && texture_data.is_none() {
@@ -2064,9 +2058,9 @@ fn load_texture_bsp(
         return Ok(DynamicImage::new_rgba8(1, 1));
     }
 
-    // 两条 VTF 解码路径一致性（T-419）：外部 `vtf` crate 与 `texture_utils` 是两套独立实现，对
-    // `Ia88` / `Bgra4444` 判定不一致（**crate 能读表头、decode 才报错**）。`and_then` 覆盖到解码，
-    // 故 **crate 优先、失败退本仓**；`into_rgba8()` 重建精确容器（crate 的 Rgb8 变体多 25% 容量会 panic）。
+    // 两条 VTF 解码路径：外部 `vtf` crate 与 `texture_utils` 是两套独立实现，判定可能不一致。
+    // `decode_vtf_image` 对外部 crate 有通道序缺陷或缺失的格式优先走本仓，其余 crate 优先、失败退本仓；
+    // `into_rgba8()` 重建精确容器（crate 的 Rgb8 变体多 25% 容量会让 PNG 编码 panic）。
     let image = decode_vtf_image(&vtf_data)?;
 
     if options.texture_scale != 1.0 {
@@ -2117,10 +2111,10 @@ fn find_vtf_bytes(name: &str, bsp: &Bsp) -> Result<Vec<u8>, Error> {
 /// 这张 VTF **能不能解出来**（`true` = 能）。用于探针路径，通常**不解像素**。
 ///
 /// 快路：本仓 `texture_utils` 能解析头部 + 该格式在 `decode` 的解码臂表内 + 第 0 帧落在字节内。
-/// 这三条成立时 `decode` 必成 —— 第三条正是 T-661 给 `get_frame` 加的边界检查。
+/// 这三条成立时 `decode` 必成 —— 第三条由 `get_frame` 自身的边界检查保证。
 ///
 /// 慢路：快路判否时**真解一次**，结论与 [`load_texture_bsp`] 完全一致。这条兜底是必需的，否则会
-/// 引入假阴性：`vtf` crate 认而本仓不认的格式（T-419）、头部与数据不符的截断文件（Momentum 那批），
+/// 引入假阴性：`vtf` crate 认而本仓不认的格式、头部与数据不符的截断文件，
 /// 都只在真解时暴露。
 fn vtf_loadable(vtf_data: &[u8]) -> bool {
     if let Ok(vtf) = crate::texture_utils::from_bytes(vtf_data) {
@@ -2175,7 +2169,7 @@ fn parse_dollar_basetexture2(vdf: &str) -> Option<String> {
 /// 加载 `$basetexture2` 指向的 VTF，供 `MaterialData::basetexture2` 使用。
 ///
 /// 失败路径与第一贴图同策：pakfile 内没有该 VTF 时查 `options.missing_fallback` 回退表，仍无则
-/// 返回 `None`（只用第一贴图）——与「不处理第二贴图」的历史行为一致，不会更差。
+/// 返回 `None`（只用第一贴图；不额外报错、不阻断材质加载）。
 fn load_second_texture(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option<TextureData> {
     let name = parse_dollar_basetexture2(vdf)?;
     match load_texture_payload_bsp(&name, bsp, options) {
@@ -2187,15 +2181,6 @@ fn load_second_texture(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option
 }
 
 
-/// `vtf` crate 解不开时的兜底：改用本仓 `texture_utils` 解码（认 `Ia88` / `Bgra4444` 等 crate 不认的格式）。
-///
-/// 两条 VTF 解码路径是两套独立实现、判定不一致（T-419），这里只兜 crate 的失败分支。
-/// `texture_utils::Error` 没实现到本模块 `Error` 的 `From`，故两处都显式转 `Error::Other`。
-/// crate 的 `Ok` 分支仍走 `into_rgba8()`：它对该类未压缩格式会返回「Rgb8 变体 + 多 25% 容量」的
-/// 容器，PNG 编码按 `color()` 算期望长度会触发断言 panic。
-/// 统一 VTF 解码入口：对外部 `vtf` crate 存在通道序缺陷或缺失的格式
-/// （`Bgr888` 不交换 B↔R 会导致红橙反蓝；`Rgb565` / `Rgba16161616f` 走本仓实现）优先走本仓 `texture_utils`，
-/// 其余格式仍保持 crate 优先、失败回落 `texture_utils`。
 /// 解析 Source `WindowImposter` 假天空盒材质（如 `fakeskybox/mrmoon/mr_moon`、`fakeskybox/sepiasky`）：
 /// 从 VMT 读取 `$envmap` 指定的 6 面 cubemap VTF，解码为横向 PNG 条带供渲染端按视线方向采样。
 fn load_window_imposter_material(
@@ -2249,6 +2234,12 @@ fn load_window_imposter_material(
     }
 }
 
+/// 统一 VTF 解码入口：外部 `vtf` crate 存在通道序缺陷或缺失的格式
+/// （`Bgr888` 不交换 B↔R 会导致红橙反蓝；`Bgra8888` / `Abgr8888` / `Argb8888` / `Rgb565` /
+/// `Rgba16161616f` 走本仓实现）优先走本仓 `texture_utils`，其余格式 crate 优先、失败回落本仓。
+///
+/// crate 的 `Ok` 分支经 `into_rgba8()` 重建精确容器：crate 的未压缩格式会返回
+/// 「Rgb8 变体 + 多 25% 容量」的容器，PNG 编码按 `color()` 算期望长度会触发断言 panic。
 fn decode_vtf_image(vtf_data: &[u8]) -> Result<DynamicImage, Error> {
     use crate::texture_utils::image::ImageFormat as F;
     if let Ok(vtf) = crate::texture_utils::from_bytes(vtf_data) {
@@ -2266,6 +2257,9 @@ fn decode_vtf_image(vtf_data: &[u8]) -> Result<DynamicImage, Error> {
     crate_try.or_else(|e| decode_vtf_by_texture_utils(vtf_data, e))
 }
 
+/// `vtf` crate 解不开时的兜底：改用本仓 `texture_utils` 解码（认 `Ia88` / `Bgra4444` 等 crate 不认的格式）。
+///
+/// `texture_utils::Error` 没实现到本模块 `Error` 的 `From`，故两处都显式转 `Error::Other`。
 fn decode_vtf_by_texture_utils<E: std::fmt::Debug>(
     vtf_data: &[u8],
     crate_err: E,

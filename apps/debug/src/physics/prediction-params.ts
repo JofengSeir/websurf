@@ -2,7 +2,7 @@
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../../src/ts-shared/phys/params.js';
 import type { RuntimeConfig } from '../config.js';
 
-/** 构造全量参数对象（主线程渲染物理实例与权威 Worker 同参）。 `yawBindSpeed` / `noclipSpeed` 取自 `config.input`，其余取自 `config.physics`。 */
+/** 构造全量参数对象（主线程权威物理实例使用）。 `yawBindSpeed` / `noclipSpeed` 取自 `config.input`，其余取自 `config.physics`。 */
 export function buildDebugPredictionParams(config: RuntimeConfig): Record<string, unknown> {
   const p = config.physics;
   return sharedBuildPhysicsParams(

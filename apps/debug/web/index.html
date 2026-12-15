@@ -29,12 +29,11 @@
      * WebSurf-debug — 页面样式（内联单块；构建契约：本工程 KEEP_SINGLE
      * 不含外置 styles.css，故样式必须留在页面里，见 scripts/build-dist.mjs）。
      *
-     * 设计基调：「仪表」主题——暖炭底 + 仪表橙单强调色（2026-09-30 owner 裁决撤
-     * 示波器天青的科幻感；apps/game 为琥珀「莱茵精工」、apps/viewer 为铜金
+     * 设计基调：「仪表」主题——暖炭底 + 仪表橙单强调色；apps/game 为琥珀「莱茵精工」、apps/viewer 为铜金
      * 「审片室」，三套令牌不共用色值）。实色块 +
      * 1px 边框 + 单强调色 --accent，无动画、无渐变、无装饰性投影；语义色只表状态。
      * 路径图例的三个色点（.lg-render / .lg-tick / .lg-break）与来源徽记色
-     * 是数据语义：它们镜像 apps/debug/src/renderer/path-recorder.ts 的
+     * 是数据语义：它们镜像 src/debug-tools/path-recorder.ts 的
      * 3D 线色与 apps/debug/src/app.ts 的 SOURCE_LABEL，改值须两侧同步。
      * JS 契约：#error 的显隐由 apps/debug/src/app.ts 直接写 style.display；
      * #crosshair 的 --ch-* 变量由 applyCrosshair 写入，变量名勿改。
@@ -292,7 +291,7 @@
     .tp-pos { color: var(--muted); font-size: 10px; white-space: nowrap; }
     .tp-del { margin-left: auto; padding: 1px 6px; font-size: 11px; }
 
-    /* 权威健康日志（外置 web/styles.css 不被本页加载，样式在此承担） */
+    /* 健康日志（外置 web/styles.css 不被本页加载，样式在此承担） */
     .health-log {
       font: 11px/1.5 var(--mono);
       white-space: pre-wrap;
@@ -306,7 +305,7 @@
       overflow-y: auto;
       margin: 6px 0 0;
     }
-    /* 权威健康计数行（.row 仅此一处使用） */
+    /* 健康日志计数行（.row 仅此一处使用） */
     .row { display: flex; align-items: center; gap: 8px; font-size: 12px; }
     .row label { color: var(--muted); }
 
@@ -749,7 +748,7 @@
        滚动条：方角、thumb=分隔色、1px 轨道沿、hover 仪表橙为瞬时态（健康日志 /
        缺失纹理列表；侧栏 #sidebar 刻意隐藏滚动条，不动）。勿与标准 scrollbar-width
        并设——Chromium 121+ 会因标准属性存在而忽略 webkit 伪元素。── */
-    .health-log::-webkit-scrollbar, .mt-list::-webkit-scrollbar { width: 10px; height: 10px; }
+    .mt-list::-webkit-scrollbar { width: 10px; height: 10px; }
     .health-log::-webkit-scrollbar-track, .mt-list::-webkit-scrollbar-track {
       background: var(--bg); border-left: 1px solid var(--border); }
     .health-log::-webkit-scrollbar-thumb, .mt-list::-webkit-scrollbar-thumb { background: var(--border-strong); }
@@ -808,7 +807,7 @@
       width: 10px; height: 14px; background: var(--accent);
       border: 1px solid var(--bg); border-radius: 2px;
     }
-    /* ── 面板观感 sharpen（2026-09-30）：区段编号 + 打开态结构线 + 从属缩进线 +
+    /* ── 面板观感 sharpen：区段编号 + 打开态结构线 + 从属缩进线 +
        状态 LED，全部沿用既有令牌；无动效、无渐变 ── */
     details { counter-increment: sec; }
     details > summary { position: relative; }
@@ -847,7 +846,7 @@
     }
 
     /* ── 共享渲染面板（rp-*）：结构与本页 .ctrl-grid 同构 —— 行的三个元素（标注格 / 滑块 / 读数）
-          都是栅格的直接子元素，列宽仍是 110 / 1fr / 50（web/index.html:134）；标注列定宽、长标注在列内
+          都是栅格的直接子元素，列宽仍是 110 / 1fr / 50（见 `.ctrl-grid`）；标注列定宽、长标注在列内
           换行，绝不挤压控件列；复位按钮挂在标注格里，不额外加列（免得与同面板原生行的控件列错位）。── */
     .ctrl-grid .rp-label { display: flex; align-items: center; gap: 4px; min-width: 0; }
     .ctrl-grid .rp-label > label {
@@ -904,7 +903,7 @@
       width: 100%; padding: 2px 4px; background: var(--bg); color: var(--text);
       border: 1px solid var(--border); border-radius: var(--r); font-size: 11px;
     }
-      /* 标签式输入（P2-③）：多名字的材质项用它，值仍是逗号分隔串 */
+      /* 标签式输入：多名字的材质项用它，值仍是逗号分隔串 */
     .rp-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
     .rp-tags .rp-tag { display: inline-flex; align-items: center; gap: 2px; padding: 1px 4px 1px 6px;
       border: 1px solid var(--border); border-radius: var(--r); font-size: 11px; color: var(--text); background: var(--panel); }
@@ -1453,7 +1452,7 @@
           <summary>录制与复播</summary>
           <div class="acc-body">
             <div class="ctrl-grid">
-              <div class="ctrl-full acc-section-title">物理路径对比（主线程 vs Worker）</div>
+              <div class="ctrl-full acc-section-title">物理路径对比（渲染 vs tick）</div>
 
               <div class="ctrl-full path-legend"
                    title="两条线均记录 PhysWorld 脚底中心点，跳变 >100 HU 自动断开。tick 节点时间戳 = 发布所依据的渲染时钟采样时刻 τ。">
@@ -1575,14 +1574,6 @@
             <div class="acc-section-title">地图元数据</div>
             <div id="metadata" class="kv">尚未解析</div>
 
-            <div class="acc-divider">
-              <div class="acc-section-title">权威健康日志（最近 30 条）</div>
-              <div class="row">
-                <label>消息数</label><span id="health-count">0</span>
-                <button type="button" id="health-clear">清空</button>
-              </div>
-              <pre id="health-log" class="health-log">（无消息）</pre>
-            </div>
           </div>
         </details>
       </div>

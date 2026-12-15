@@ -1,10 +1,10 @@
-//! 出生点去嵌入回归（T-731/F1：`PhysWorld::build_world` 第 5 步的 relocate）。
+//! 出生点去嵌入回归（`PhysWorld::build_world` 的 relocate 步骤）。
 //!
 //! **要防的回归**：出生盒与几何相交时，`create_player` 只落位不判嵌入（见其文档），
 //! 后续每个 tick 的 `check_stuck` 都走"全候选失败 → 清速 + 整帧跳过"链 —— 玩家在出生点
-//! **永久悬停**（T-731 实测：surf_666 + 非默认体型，26 s 冻结、速度 0）。修复是
-//! `build_world` 里按 `player::find_free_origin`（check_stuck 同一套候选集）把出生点
-//! 搬到最近空闲位，**spawn 字段一并搬**（respawn / 死亡重生都回这个点）。
+//! **永久悬停**（surf_666 + 非默认体型会冻结、速度 0）。因此 `build_world` 按
+//! `player::find_free_origin`（check_stuck 同一套候选集）把出生点搬到最近空闲位，
+//! **spawn 字段一并搬**（respawn / 死亡重生都回这个点）。
 //!
 //! 本文件钉三件事：
 //! 1. 嵌入 + 候选集内有解 → relocate 到**候选顺序下的第一个**空闲点（+Y 优先、先近后远）；
@@ -82,11 +82,11 @@ fn spawn_sealed_keeps_origin() {
     assert_eq!(w.spawn, [0.0, 0.0, 0.0]);
 }
 
-/// 出生点本就空闲（默认体型的正常地图）：**零位移** —— 修复不得碰正常路径。
+/// 出生点本就空闲（默认体型的正常地图）：**零位移** —— relocate 不得碰正常路径。
 ///
 /// 夹具刻意让出生点**悬空**（盒底离地板顶 2 HU）：出生恰好贴地（盒底与地板顶共面）在
-/// `is_position_free` 里按相交处理，修复前后的既有行为都是 +1 挤出（check_stuck 候选 /
-/// build_world relocate 同值），不属于"空闲出生"类 —— 见下一个测试。
+/// `is_position_free` 里按相交处理，`check_stuck` 候选 / `build_world` relocate 同值 +1 挤出，
+/// 不属于"空闲出生"类 —— 见下一个测试。
 #[test]
 fn spawn_free_untouched() {
     // 地板顶面 y=0；出生 (0,2,0)，盒体 [2,74] 与地板不相交
@@ -96,9 +96,8 @@ fn spawn_free_untouched() {
     assert_eq!(w.spawn, [0.0, 2.0, 0.0]);
 }
 
-/// 出生恰好贴地（盒底与地板顶共面）按嵌入处理：relocate +1 —— 与修复前既有行为同值
-/// （该形态下 check_stuck 本来也会在首个 tick 用同一候选集 +1 挤出），钉住这个语义，
-/// 防止日后有人把"贴地"当"空闲"。
+/// 出生恰好贴地（盒底与地板顶共面）按嵌入处理：relocate +1，与该形态下 `check_stuck`
+/// 在首个 tick 用同一候选集 +1 挤出的结果一致；钉住这个语义，防止把"贴地"当"空闲"。
 #[test]
 fn spawn_touching_floor_relocates_one_hu_up() {
     let brush = box_brush_json([-200.0, -400.0, -200.0], [200.0, 0.0, 200.0]);

@@ -88,7 +88,6 @@ export interface AppHooks<
 
 	status?(message: string, kind: 'success' | 'error' | ''): void;
 	error?(message: string): void;
-	health?(message: string): void;
 
 	onCullStats?(stats: unknown): void;
 	onSceneLoaded?(deathY: number): void;

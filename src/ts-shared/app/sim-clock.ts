@@ -37,7 +37,7 @@ export interface SimClockScheduler {
 
 /** 频率下限（Hz）：非法目标/上限都夹到不低于它，避免 `dt = Infinity`。 */
 const MIN_RATE_HZ = 1;
-/** 防御性频率上限（Hz）：配置超过 2000 按 2000 计（见文件头「防御性上限」）。 */
+/** 防御性频率上限（Hz）：配置超过 2000 按 2000 计。 */
 const MAX_RATE_HZ = 2000;
 /** 默认欠账上限（ms）：后台节流恢复后最多补这么多模拟时间。 */
 const DEFAULT_MAX_CATCH_UP_MS = 50;
@@ -161,7 +161,7 @@ export interface SimClockOptions {
   maxPumpMs?: number;
   /** 自定义墙钟毫秒源（测试可注入）。 */
   wallNow?: () => number;
-  /** 自定义调度器（测试/桌面壳可注入）；缺省用 `MessageChannel + setTimeout`（见文件头「驱动」）。 */
+  /** 自定义调度器（测试/桌面壳可注入）；缺省用 `MessageChannel + setTimeout`。 */
   scheduler?: SimClockScheduler;
 }
 
@@ -193,7 +193,7 @@ export interface SimClock {
   pump(nowMs?: number): number;
   /** 频率/步数/欠账统计（getter，实时读取）。 */
   readonly stats: SimClockStats;
-  /** 注册有效频率变化回调（传 null 取消）。在频率发生变化的那一拍、执行步进之前调用。 */
+  /** 注册有效频率变化回调（传 null 取消）。在频率发生变化的那一拍、执行步进前调用。 */
   setOnRate(cb: ((rateHz: number) => void) | null): void;
 }
 
@@ -231,7 +231,7 @@ export function createSimClock(options: SimClockOptions): SimClock {
   // 运行状态（闭包私有）
   /** 上一次 pump 的毫秒时间戳（墙钟基准）。 */
   let lastNowMs = wallNow();
-  /** 是否已建立手动 pump 时基：首次 `pump` 只记基准（见文件头「pump」段）。 */
+  /** 是否已建立手动 pump 时基：首次 `pump` 只记基准。 */
   let timebaseReady = false;
   /** 固定步长欠账（ms）：不足一步的余数留在这里，跨唤醒累积。 */
   let accMs = 0;

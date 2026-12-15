@@ -17,7 +17,7 @@ export class InputBridge {
     private readonly config: RuntimeConfig,
     private readonly onSnapshot: (snapshot: PhysicsSnapshotMessage) => void,
   ) {
-    // 面板默认碰撞箱跟随 player 段；共享 `DEFAULT_HULL` 只留给旧 Worker（D3 删除）。
+    // 面板默认碰撞箱跟随 player 段。
     this.physicsParams = new PhysicsParams({
       halfWidth: config.player.radius,
       standHeight: config.player.standHeight,
@@ -113,7 +113,7 @@ export class InputBridge {
     this.renderer.setPredictionHull(p.radius, p.standHeight, p.duckHeight);
   }
 
-  /** 回传与 Worker 时代同形的 `physics-snapshot`，面板渲染逻辑无需分叉。 */
+  /** 回传当前 `physics-snapshot`（含参数与碰撞箱来源），供面板渲染。 */
   private emitSnapshot(): void {
     const hullState = this.physicsParams.getHullState();
     this.onSnapshot({

@@ -33,8 +33,8 @@
 //! 不写文件——GLB 以 [`ExportResult::glb`] 的 `gltf::Glb<'static>` 结构返回，
 //! 落盘、传输与缓存由调用方决定。
 //!
-//! 测试归属：本文件、`materials.rs`、`gltf_builder.rs` 均无 `#[cfg(test)]` 与 `#[test]`；
-//! 本模块的内联测试全在 `lightmap.rs`（6 个 `#[test]`）。
+//! 测试归属：本文件与 `convert.rs` 无内联测试；`gltf_builder.rs`、`materials.rs` 与 `lightmap.rs`
+//! 各自内联 `#[cfg(test)]`，覆盖 GLB 封装、材质 VMT 解析、光照图打包与 luxel 编码。
 #![allow(dead_code)]
 
 mod convert;
@@ -129,7 +129,7 @@ pub struct ExportResult {
     ///
     /// 为什么在这里出：`mosaic/manifest.rs` 的 `build_mosaic_manifest` 要**自己再把世界面贴图
     /// 解一遍**才能得到同样的码，而 `convert` 在装配材质时本来就已经解出了那些图 —— 一份数据两次
-    /// 解码。实测 `surf_kraken` 这一遍 5.8 s（占 GLB 导出 8%）。口径同 `build_mosaic_manifest`：
+    /// 解码。`surf_kraken` 这一遍约 5.8 s（占 GLB 导出 8%）。口径同 `build_mosaic_manifest`：
     /// 单张失败只跳过该张。
     pub mosaic: Vec<(String, String)>,
 }
@@ -188,7 +188,7 @@ pub struct ConvertOptions {
     /// 用这张表里**来源可证**的原文继续走同一套解析（`$fogcolor` / `$translucent` / `$bumpmap`）。
     /// 查不到就按「数据缺失」处理（不编造缺省值，材质侧会标记并告警）。
     ///
-    /// 来源约束（owner 2026-10-22）：只收**游戏本体自带**的材质，且必须能与游戏安装目录的
+    /// 来源约束：只收**游戏本体自带**的材质，且必须能与游戏安装目录的
     /// VPK 逐字节对上（`test/fallback-src/materials/**` 是该来源的副本）。空表即不启用。
     #[serde(default)]
     pub vmt_fallback: std::collections::HashMap<String, String>,
@@ -210,21 +210,18 @@ pub struct ConvertOptions {
     /// **探针模式**：只回答「这张贴图能不能解出来」，不保留解码后的像素 —— `materials.rs` 的
     /// `load_texture_bsp` 在命中且可解时返回一张 **1×1 占位图**，不可解时照旧报 `Err`，于是
     /// `MaterialData.texture_absent` 的判定完全不变。给只问「有没有缺」的调用点用
-    /// （`mosaic/manifest.rs` 的 `collect_missing_textures`）：那里原先对每张不同材质都取一遍
-    /// VTF 并解码，只为得出一个布尔值。
+    /// （`mosaic/manifest.rs` 的 `collect_missing_textures`）：那里只要一个布尔结论，否则
+    /// 每张不同材质都要取一遍 VTF 并完整解码。
     ///
-    /// 实测这个开关**不是**那 857 s 的主因 —— 把取字节整段跳过只要 506 ms，说明时间全在
-    /// `Packfile::get` 的 LZMA 解压上（2708 那次定位）。真正的修复是 `Packfile` 的解压结果缓存；
-    /// 本开关省掉的是「取到之后还要解一遍像素」的那部分。
-    ///
-    /// **正常渲染路径必须保持 `false`**，否则贴图会变成 1×1。
+    /// 本开关省掉的是「取到之后还要解一遍像素」的那部分；正常渲染路径必须保持 `false`，
+    /// 否则贴图会变成 1×1。
     #[serde(default)]
     pub probe_only: bool,
 
     /// 缺失纹理回退表的基名索引缓存（见 [`FallbackStemIndex`]）。
     ///
     /// 首次调用 [`ConvertOptions::fallback_texture_png`] 时按 `missing_fallback` 建一次并缓存：
-    /// 该表通常约 1 万键，旧实现每次基名兜底都重建一遍索引（「10×–200× 加载热点」之一）。
+    /// 该表通常约 1 万键，每次基名兜底都重建索引代价很高，故缓存。
     /// `missing_fallback` 在本仓构造后只读，故缓存不会失效；若外部先改表再调用，需重新构造选项。
     ///
     /// 字段公开仅因为本仓调用点（`src/wasm-bindings/src/bsp/{glb,glb_impl}.rs`）用结构体字面量

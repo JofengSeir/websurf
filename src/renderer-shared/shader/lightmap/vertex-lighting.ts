@@ -10,13 +10,13 @@ const VLIGHT_SMOOTH_PASSES = 2;
 
 /** 逐顶点预烘焙光照（`_VBSP_VLIGHT`）的去分段接缝：对每个顶点取 `R` 半径内顶点的距离加权平均（自身权重 1），跑 {@link VLIGHT_SMOOTH_PASSES} 遍。 */
 export function smoothVertexLighting(geom: THREE.BufferGeometry): number {
-	// A/B 开关：默认走快速实现；设 `globalThis.__vbspVLightFast = false` 回退到旧实现（数值语义完全一致）。
+	// A/B 开关：默认走快速实现；设 `globalThis.__vbspVLightFast = false` 走同文件基准实现（数值语义完全一致）。
 	const g = globalThis as { __vbspVLightFast?: boolean };
 	if (g.__vbspVLightFast === false) return smoothVertexLightingLegacy(geom);
 	return smoothVertexLightingFast(geom);
 }
 
-/** 旧实现（保留作 A/B 基准）：每遍重新扫 27 个 cell、每遍重算 sqrt 权重。 */
+/** 基准实现（保留作 A/B 对照）：每遍重新扫 27 个 cell、每遍重算 sqrt 权重。 */
 function smoothVertexLightingLegacy(geom: THREE.BufferGeometry): number {
 	const attr = geom.getAttribute(VERTEX_LIGHTING_ATTR) as THREE.BufferAttribute | undefined;
 	const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -70,7 +70,7 @@ function smoothVertexLightingLegacy(geom: THREE.BufferGeometry): number {
 
 	// 3) 逐遍平滑：每顶点最多取 MAX_NEIGHBORS 个邻居（双缓冲 typed array）。
 	// 邻居上限是硬要求——boreas 的密集岩石网格里，几万个唯一位置可能两两都落在半径内，
-	// 不限量建邻接表会把主线程卡死（曾把载图跑成无限等待）。
+	// 不限量建邻接表会把主线程卡死。
 	const MAX_NEIGHBORS = 128;
 	let src = new Float32Array(m * 3);
 	for (let u = 0; u < m; u++) {
@@ -143,7 +143,7 @@ function smoothVertexLightingLegacy(geom: THREE.BufferGeometry): number {
 	return changed;
 }
 
-/** 快速实现：数值语义与 legacy 逐位一致（同一焊接量化、同一邻居遍历顺序与 MAX_NEIGHBORS 上限、同一权重公式 `1 - sqrt(d2)/r`、同一两遍双缓冲与除法），只做了三件事： 1) 焊接键从字符 */
+/** 快速实现：数值语义与同文件基准实现逐位一致（同一焊接量化、同一邻居遍历顺序与 MAX_NEIGHBORS 上限、同一权重公式 `1 - sqrt(d2)/r`、同一两遍双缓冲与除法）。提速点：1) 焊接键用数值哈希 + 桶内精确比较；2) 邻居表只构建一次并存下权重，平滑各遍不扫 27 格、不重算 sqrt；3) 邻居与权重用 typed array 存放。 */
 function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const attr = geom.getAttribute(VERTEX_LIGHTING_ATTR) as THREE.BufferAttribute | undefined;
 	const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -152,7 +152,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	if (n < 2) return 0;
 	const r = VLIGHT_SMOOTH_RADIUS;
 	const r2 = r * r;
-	// 临时分项计时（A 的收益归因用；`__vbspVLightPerf` 可读累计值）
+	// 分项计时（收益归因用；`__vbspVLightPerf` 可读累计值）
 	const gp = globalThis as {
 		__vbspVLightPerf?: {
 			chunks: number; weld: number; grid: number; nbr: number; pass: number; write: number;
@@ -162,7 +162,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const perf = (gp.__vbspVLightPerf ??= { chunks: 0, weld: 0, grid: 0, nbr: 0, pass: 0, write: 0, mSum: 0, eSum: 0, nSum: 0 });
 	const tA = performance.now();
 
-	// 1) 位置焊接（量化与 legacy 相同）
+	// 1) 位置焊接（量化与基准实现相同）
 	const rep = new Int32Array(n);
 	const ux: number[] = [];
 	const uy: number[] = [];
@@ -213,7 +213,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const tB = performance.now();
 	perf.weld += tB - tA;
 
-	// 2) 空间桶（与 legacy 同键）
+	// 2) 空间桶（与基准实现同键）
 	const key = (gx: number, gy: number, gz: number): number =>
 		(gx + 1024) * 4194304 + (gy + 1024) * 2048 + (gz + 1024);
 	const cellOf = (v: number): number => Math.floor(v / r);
@@ -228,7 +228,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const tC = performance.now();
 	perf.grid += tC - tB;
 
-	// 3) 邻居表（顺序/权重/上限与 legacy 的 gather 完全一致）
+	// 3) 邻居表（顺序/权重/上限与基准实现的 gather 相同）
 	const MAX_NEIGHBORS = 128;
 	const nbrStart = new Int32Array(m + 1);
 	let nbrCap = Math.max(1024, m * 4);
@@ -284,7 +284,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const tD = performance.now();
 	perf.nbr += tD - tC;
 
-	// 4) 两遍平滑（双缓冲、算术顺序与 legacy 相同）
+	// 4) 两遍平滑（双缓冲、算术顺序与基准实现相同）
 	let src = new Float32Array(m * 3);
 	for (let u = 0; u < m; u++) {
 		const i = firstVertex[u];
@@ -323,7 +323,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const tE = performance.now();
 	perf.pass += tE - tD;
 
-	// 5) 写回 + changed 统计（与 legacy 相同判定）
+	// 5) 写回 + changed 统计（与基准实现相同判定）
 	let changed = 0;
 	for (let i = 0; i < n; i++) {
 		const u = rep[i];

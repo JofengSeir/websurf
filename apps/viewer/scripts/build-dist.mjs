@@ -113,7 +113,7 @@ async function rebuildDist() {
     console.log('[multi] 复制外置 WASM …');
     const wasmMulti = join(dist, 'websurf_viewer_wasm_bg.wasm');
     await copyFile(join(viewerRoot, 'web/websurf_viewer_wasm_bg.wasm'), wasmMulti);
-    // 默认纹理包外置（缺失纹理回退的数据源，2026-10-04 起与 game 同款）
+    // 默认纹理包外置（缺失纹理回退的数据源，与 game 同款）
     await copyFile(MTZ, join(dist, 'textures.mtz'));
     console.log('[multi] 复制 textures.mtz（缺失纹理回退数据源）…');
     // 回退 VMT 文本表：缺 VMT 的游戏本体材质靠它拿真实参数（取不到只降级，不编造）

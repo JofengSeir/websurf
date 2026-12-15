@@ -1,4 +1,4 @@
-// common: task-73 slice2 生成（源=三端 lib.rs 按 body 指纹分组），请勿手改。
+// common: 从三端 lib.rs 按方法体分组抽出的共享实现，请勿在端内复制。
 
 #![allow(unused_imports, dead_code, non_snake_case)]
 use super::{to_js_err, BspProcessor};
@@ -21,19 +21,9 @@ use model_integrator::{ExportOptions, InMemoryModel, InMemoryResources, ModelInt
 #[wasm_bindgen]
 impl BspProcessor {
 
-    /// 解析 BSP 中所有实体（含属性和 outputs），用于调试 I/O 连接逻辑
-        /// （trigger_multiple / logic_relay / filter_* 等）。
+    /// 导出 Source 实体 I/O 数据：无损 entities lump 原文 + 所有 `model="*N"` 实体的世界凸包。
         ///
-        /// 输出 JSON 数组，每实体含：
-        /// - `classname`: 实体类型
-        /// - `targetname`: 实体名称（I/O 连接用）
-        /// - `props`: 所有键值属性（spawnflags, StartDisabled, target, model 等）
-        /// - `outputs`: 所有 outputs（OnStartTouch, OnTouch, OnTrigger 等）
-        /// - `origin`: 原始 origin 字符串
-        /// - `model`: 模型字符串（如 "*3"）
-        /// 导出 Source 实体 I/O 数据：无损 entities lump 原文 + 所有 `model="*N"` 实体的世界凸包。
-        ///
-        /// 与 `parse_entities()` 并存但互不影响：后者是「整体小写 + BTreeMap」的旧视图，
+        /// 与 `parse_entities()` 并存但互不影响：后者是「整体小写 + BTreeMap」的简化派生视图，
         /// 只供雾 / 天空参数读取；本方法是通用实体系统的唯一数据入口，保留重复键、
         /// `OnXxx` 输出键与 ESC 分隔的连接串。**必须在 `export_glb*`（会消费 BSP）之前调用。**
         pub fn export_entity_io(&self) -> Result<String, JsValue> {
@@ -110,21 +100,19 @@ impl BspProcessor {
 
 // ---------------- export_brushes_planes 共享实现（debug / game） ----------------
 //
-// 此前 `debug_tools.rs` 与 `glb.rs` 各有一份逐行拷贝：debug 那份输出 `entity` /
-// `start_solid` 与平面诊断键，game 那份漏掉前两个字段。下游 `src/phys/mod.rs` 的
-// `parse_brushes` 对缺失字段静默填 `entity = -1` / `start_solid = true`，于是 game 里
-// 所有实体 brush（func_door / func_wall_toggle / func_movelinear / 实体梯子）在物理层都被
-// 当成不可切换、不可移动的静态 worldspawn（渲染动了，碰撞箱还在原地）。
+// 两端的 `WasmBrush` **无条件**输出 `entity` 与 `start_solid`：下游 `src/phys/mod.rs` 的
+// `parse_brushes` 对缺失字段静默填 `entity = -1` / `start_solid = true`，实体 brush
+// （func_door / func_wall_toggle / func_movelinear / 实体梯子）会被当成不可切换、
+// 不可移动的静态 worldspawn，渲染动了而碰撞箱还留在原地。
 //
-// 现在只保留这一份实现：两端的 `WasmBrush` **无条件**输出 `entity` 与 `start_solid`；
 // 平面上的 `is_real_face` / `is_bevel` 只给 debug 侧显示用，game 端不输出
-// （`skip_serializing_if`），保持 game 的 JSON 不多出无用调试字段。
+// （`skip_serializing_if`），避免 game 的 JSON 多出无用的调试字段。
 
-/// `export_brushes_planes_impl` 的行为开关：两端历史上只有这两处不同。
+/// `export_brushes_planes_impl` 的行为开关：debug 与 game 只有这两处差异。
 pub(crate) struct BrushPlanesOpts {
     /// 平面是否额外输出 `is_real_face` / `is_bevel` 两个 debug 诊断键。
     pub debug_plane_flags: bool,
-    /// 控制台统计是否带九分支自证（game 端）；debug 端只打 total/exported/skipped。
+    /// 控制台统计是否带九分支自证（game 端）；不启用时只打 total/exported/skipped。
     pub detailed_skip_log: bool,
 }
 
@@ -171,8 +159,8 @@ const MIN_FACE_WIDTH: f32 = 0.5;
 ///
 /// ⚠️ **不能用 Newell 多边形面积**：它要求顶点按边界环序排列，而这里的 `on` 是按
 /// `compute_vertices` 的枚举顺序收集的（它按平面三元组下标遍历产出，不是环序）⇒
-/// 叉积互相抵消、面积恒算成 0。实测 `surf_666` 的五棱柱 brush 有 5 张真实面被这样
-/// 误判成"非面"。直径 + 垂距是**与顶点顺序无关**的判据。
+/// 叉积互相抵消、面积恒算成 0（例如 `surf_666` 的五棱柱 brush 有 5 张真实面会被这样
+/// 误判成"非面"）。直径 + 垂距是**与顶点顺序无关**的判据。
 fn plane_is_real_face(plane: &vbsp::Plane, verts: &[[f32; 3]]) -> bool {
     if verts.len() < 3 {
         return false;
@@ -347,7 +335,7 @@ pub(crate) fn extract_brushes_planes(
 ) -> Result<Vec<WasmBrush>, JsValue> {
     use vbsp::{BrushFlags, Plane};
 
-    // 文本解析失败一律退回默认过滤（与两端原行为一致）。
+    // 文本解析失败一律退回默认过滤。
     let filter: ColliderFilter = serde_json::from_str(filter_json).unwrap_or_default();
 
     const MAX_BRUSHES: usize = 8000; // 性能保护：上限

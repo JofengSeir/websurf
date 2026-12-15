@@ -3,7 +3,7 @@
 import type { Variant } from './variant.js';
 import type { Color32, EntityRef, Vec3 } from './primitives.js';
 
-/** 叶层结构类型（见 `primitives.ts`）在旧路径上继续可用。 */
+/** 此处转出叶层结构类型（定义见 `primitives.ts`），供既有导入方使用。 */
 export type { Color32, EntityRef, Vec3 };
 
 /** 引擎 `CBaseEntity` 的最小接口，供 I/O 层引用，不依赖具体类实现。 */

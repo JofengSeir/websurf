@@ -32,7 +32,7 @@ if (typeof window === "undefined") {
   self.addEventListener("activate", (event) =>
     event.waitUntil(
       (async () => {
-        // 永不缓存：激活时清空全部 CacheStorage 旧条目
+        // 永不缓存：激活时清空全部 CacheStorage 过期条目
         const names = await caches.keys();
         await Promise.all(names.map((n) => caches.delete(n)));
         await self.clients.claim();
@@ -56,7 +56,7 @@ if (typeof window === "undefined") {
       navigator.serviceWorker
         .register('./coi-serviceworker.js')
         .then((reg) => {
-          // 主动查一次 SW 更新：否则浏览器可能沿用旧脚本 + 旧缓存最长 24h
+          // 主动查一次 SW 更新：否则浏览器可能沿用已有脚本与缓存最长 24h
           reg.update().catch(() => {});
           // 等待 SW 真正控制当前页面（controllerchange），而非仅 ready（仅激活）
           return new Promise((resolve) => {

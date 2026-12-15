@@ -1,6 +1,6 @@
-//! CS:S 66-tick 物理不变量与 `World::trace_line` 边界回归（S10）。
+//! CS:S 66-tick 物理不变量与 `World::trace_line` 边界回归。
 //!
-//! 只加测试、不改任何生产实现。两块内容：
+//! 本文件覆盖两块内容：
 //!
 //! 1. **66-tick 默认不变量**（`PhysParams::default()` + `dt = 1 / 66`）：
 //!    - `jump_height == 52.5625`、`stop_speed == 75.0`（CS:S 默认参数，与 TS 侧单源）；
@@ -78,7 +78,7 @@ fn world_with_floor_and_wall() -> World {
     w
 }
 
-/// `WasmBrush[]` JSON（形状与 `mod.rs` 的 `parse_brushes` 一致，抄自 `brush_offset_tests`）。
+/// `WasmBrush[]` JSON（形状与 `mod.rs` 的 `parse_brushes` 一致，同 `brush_offset_tests` 的夹具）。
 fn brush_json(min: [f32; 3], max: [f32; 3], entity: i32, start_solid: bool) -> String {
     let planes = format!(
         "[\

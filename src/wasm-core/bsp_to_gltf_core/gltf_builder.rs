@@ -42,8 +42,8 @@
 //! （`src/wasm-core/bsp_to_gltf_core/mod.rs` 的 `mod gltf_builder;`），
 //! 其中的 `pub fn` 只对 `bsp_to_gltf_core` 内部可见。
 //!
-//! 测试归属：本文件无 `#[cfg(test)]` 与 `#[test]`；本模块的内联测试全在
-//! `src/wasm-core/bsp_to_gltf_core/lightmap.rs`。
+//! 测试归属：本文件内联 2 个 `#[test]`（`glb_wraps_minimal_triangle_mesh`、
+//! `texture_has_alpha_holes_uses_one_percent_threshold`），覆盖 GLB 分块封装与 alpha 空洞阈值。
 
 use crate::bsp_to_gltf_core::convert::pad_byte_vector;
 use crate::bsp_to_gltf_core::materials::{MaterialData, TextureData, UvTransform};
@@ -358,8 +358,8 @@ pub fn push_material(
     };
 
     // `$basetexturetransform`（含 center/scale/rotate/translate）已在 BSP 顶点阶段直接烘焙进 TEXCOORD_0，
-    // 不再经由 KHR_texture_transform（Three.js setUvTransform 的 S*R 乘法序与 Source 的 R*S 不等价，
-    // 且此前未登记 extensionsUsed 导致整条扩展被 GLTFLoader 忽略）。
+    // 不再经由 KHR_texture_transform（Three.js setUvTransform 的 S*R 乘法序与 Source 的 R*S 不等价；
+    // 启用该扩展还须登记 extensionsUsed，否则 GLTFLoader 会整条忽略）。
     let _ = material.transform;
     let extensions: Option<gltf_json::extensions::texture::Info> = None;
     // 名字在 `Material { name: Some(material.name) }` 处被 move，提前算好玻璃/冰判定。
@@ -401,8 +401,8 @@ pub fn push_material(
         // 判定）为真才写这一项；键名 `vbsp_wireframe` 与渲染端读的 `material.userData` 键
         // 一致（`src/renderer-shared/shader/lightmap-shader.ts` 的 `copyMaterialRenderState`
         // 据此置 `wireframe = true`）；`RawValue` 构造失败则 `extras` 退回默认，不写这一项。
-        // **透明标记必须可判定**（T-650 判据③）：`$translucent` / `$alphatest` 除映射到
-        // glTF 的 BLEND / MASK，还要在 extras 留原始声明，验收脚本不必反推 alphaMode。
+        // **透明标记必须可判定**：`$translucent` / `$alphatest` 除映射到
+        // glTF 的 BLEND / MASK，还要在 extras 留原始声明，消费方不必反推 alphaMode。
         extras: if material.wireframe
             || second_index.is_some()
             || blend_modulate_index.is_some()

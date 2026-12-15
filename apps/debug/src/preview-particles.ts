@@ -58,7 +58,7 @@ const systems = new ParticleSystems(entities);
 scene.add(systems.root);
 
 // 空白场景里没有地图 brush 几何，用近似层补齐 boreas 的三层观感：
-// 底部符文盘（end_wiccan）+ 加色烟幕（tendies_endsmoke）。详见 preview-extras.ts / RUNE_SPEC.md。
+// 底部符文盘（end_wiccan）+ 加色烟幕（tendies_endsmoke）。实现见 `src/debug-tools/preview-extras.ts`。
 const extras: PreviewExtras = createPreviewExtras();
 scene.add(extras.root);
 

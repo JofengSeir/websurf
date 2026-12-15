@@ -3,18 +3,19 @@
  * dev 启动前的端口预检与旧服务回收。
  *
  * 用法：node src/scripts/dev-port.mjs <port> [--check-only]
- *   默认（回收模式）：只杀掉占该端口的 **WebSurf 自己的服务进程**（新版 node serve.mjs，
- *                     兼容旧版 python serve.py）；其它占用一律不碰，明确报错让调用方换端口。
+ *   默认（回收模式）：回收占该端口的 WebSurf 服务进程（node serve.mjs 按 PID 文件确认；
+ *                     python 监听者仅回收命令行含 serve.py 的服务）；其它占用一律报错让调用方换端口。
  *   --check-only     ：只读报告，不杀任何进程；有 LISTENING 即 exit 2。
  *
- * 为什么放在 build:wasm 之前：旧的 dev server 会持有 web/*.wasm 的文件句柄，
- * 此时 copy-wasm-pkg.mjs 覆写会报 os error 5 / EBUSY（见 AGENTS.md §4.5）。
- * 先回收旧服务，一次性消掉「端口占用 → 静默退出」和「产物被锁 → 构建失败」两类反复故障。
+ * 为什么放在 build:wasm 之前：dev server 会持有 web/*.wasm 的文件句柄，
+ * 此时 copy-wasm-pkg.mjs 覆写会报 os error 5 / EBUSY。先回收占用端口的
+ * WebSurf 服务，避免端口冲突时静默退出或产物被锁导致构建失败。
  *
  * 识别规则（安全优先，宁可不杀也不误杀）：
  *   - node.exe 且任一 PID 文件（仓库 .tmp 下的 dev 版，或各 app 的 dist 目录下
  *     的内联 dist 版）记录的 PID 与监听者一致 ⇒ WebSurf 的 serve.mjs；
- *   - python.exe ⇒ 旧版 serve.py（保持向后兼容）；
+ *   - python.exe 且命令行含 serve.py ⇒ Python 静态服务监听者（遗留 Python
+ *     服务全部淘汰后可移除该分支）；
  *   - 其它进程名 / PID 不匹配 ⇒ 一律不动，exit 2。
  * 只处理指定端口上的 LISTENING 者，绝不动外部程序或其它端口的 dev server。
  */
@@ -91,10 +92,24 @@ function dropPidFiles() {
   }
 }
 
+/** 读取指定 PID 的命令行（失败返回空串）。 */
+function processCommandLine(pid) {
+  try {
+    const out = execFileSync(
+      'powershell',
+      ['-NoProfile', '-Command', `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    return String(out).trim();
+  } catch {
+    return '';
+  }
+}
+
 /** 判断监听者是不是 WebSurf 的服务；返回 'node' | 'python' | null（null = 不许碰）。 */
 function serverKind(pid) {
   const name = processName(pid);
-  if (/^python(?:\.exe)?$/i.test(name)) return 'python';
+  if (/^python(?:\.exe)?$/i.test(name) && /serve\.py\b/i.test(processCommandLine(pid))) return 'python';
   if (/^node(?:\.exe)?$/i.test(name) && matchesPidFile(pid)) return 'node';
   return null;
 }

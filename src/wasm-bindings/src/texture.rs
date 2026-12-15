@@ -1,7 +1,7 @@
 //! feature `core`：三端共用的无状态纹理导出（VTF→PNG / mosaic 编解码 / MTZ 解压）。
 //!
-//! 迁移自三个 app 的 `crates/wasm/src/lib.rs`，函数签名、JS 导出名与错误文本逐字保留：
-//! - `decode_vtf_to_png`（三端；T-416 起供 TS 天空盒解码复用）
+//! 函数签名、JS 导出名与错误文本是 JS 侧接口契约，逐字保留：
+//! - `decode_vtf_to_png`（三端；TS 天空盒解码复用）
 //! - `mosaic_encode` / `mosaic_decode`（三端；纹理画质档低清纹理字节码）
 //! - `decompress_mtz`（三端；默认纹理包 textures.mtz → JSON 文本）
 
@@ -11,7 +11,7 @@ use wasm_bindgen::prelude::*;
 
 use websurf_wasm_core::texture_utils;
 
-/// 把任意 `Debug` 错误拼成 `"{ctx}: {e:?}"` 文本的 [`JsValue`]（与迁移前逐字一致）。
+/// 把任意 `Debug` 错误拼成 `"{ctx}: {e:?}"` 文本的 [`JsValue`]（错误文本格式是 JS 侧契约）。
 fn to_js_err<E: std::fmt::Debug>(e: E, ctx: &str) -> JsValue {
     JsValue::from_str(&format!("{}: {:?}", ctx, e))
 }

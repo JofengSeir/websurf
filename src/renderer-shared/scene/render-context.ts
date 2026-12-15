@@ -15,7 +15,7 @@ export interface RenderFrameContext {
   waterForcePass?: 'refr' | 'mirror';
   /** 跨通道错峰令牌：本帧已执行过重型离屏渲染或大规模索引重建，后续可选通道顺延 1 帧。 */
   heavyPassUsed: boolean;
-  /** 预测预算（PB-2）：本帧是否启用前瞻预算控制器（开关、负载表与 PVS 齐备时才为 true）。 */
+  /** 预测预算：本帧是否启用前瞻预算控制器（开关、负载表与 PVS 齐备时才为 true）。 */
   predictiveActive: boolean;
   /** 预测预算：本帧跳过水面整场景 RT（预计超槽 或 高速弯中让路）。 */
   predSkipWaterRt: boolean;
@@ -23,9 +23,9 @@ export interface RenderFrameContext {
   predSuppressWaterForce: boolean;
   /** 预测预算：本帧跳过泛光重画窗口。 */
   predSkipBloom: boolean;
-  /** 上一帧水面 pass 实测耗时（ms）；0 = 未知/本帧没跑。 */
+  /** 上一帧水面 pass 记录耗时（ms）；0 = 未知/本帧没跑。 */
   lastWaterPassMs: number;
-  /** 上一帧泛光 pass 实测耗时（ms）；0 = 未知/本帧没跑。 */
+  /** 上一帧泛光 pass 记录耗时（ms）；0 = 未知/本帧没跑。 */
   lastBloomPassMs: number;
   /** 水面材质的注入标志（材质对象级，见文件头「边界」）。 */
   waterInject: boolean;
@@ -84,7 +84,7 @@ export function outputGamma22Enabled(): boolean {
   return (globalThis as { __vbspOutputGamma22?: unknown }).__vbspOutputGamma22 !== false;
 }
 
-/** 末梢镜像（只写）：把本帧的运行期字段并进 `globalThis.__vbspDebug`，并继续写旧的 `__vbspBudgetLevel` / `__vbspLastFrameDtMs` / `__vbspWaterForcePass`——`drop-recorder.ts` 与外部 CDP 脚本还在读，生产逻辑不再读回。 */
+/** 末梢镜像（只写）：把本帧的运行期字段并进 `globalThis.__vbspDebug`，并继续写兼容键 `__vbspBudgetLevel` / `__vbspLastFrameDtMs` / `__vbspWaterForcePass`——`drop-recorder.ts` 与外部 CDP 脚本还在读，生产逻辑不再读回。 */
 export function mirrorFrameContext(ctx: RenderFrameContext): void {
   const g = globalThis as {
     __vbspBudgetLevel?: number;

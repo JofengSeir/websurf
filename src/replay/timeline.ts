@@ -4,7 +4,7 @@ import { el } from './support/dom.js';
 import type { PlayMode, ReplayPlayer } from './player.js';
 import type { ReplayVisuals } from './visuals.js';
 
-/** 倍速下拉的档位（0.1× – 16×，与 window.viewer.replay.setSpeed 的钳制范围一致，见 `apps/viewer/src/app.ts` 的 replay）。 */
+/** 倍速下拉的档位（0.1× – 16×，与 `src/replay/observer/app.ts` 的 `window.viewer.replay.setSpeed` 钳制范围一致）。 */
 const SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4, 8, 16];
 
 /** 一条时间轴的能力档：构造时定死，决定建哪些控件、读哪种时间码、画哪些叠加带。 */
@@ -115,7 +115,7 @@ export class Timeline {
       this.dragging = false;
     });
     this.slider.addEventListener('input', () => {
-      // 用户自己动了进度条：先通报（`apps/viewer/src/app.ts` 据此在拖动期间让开方向 ——
+      // 用户自己动了进度条：先通报（`src/replay/observer/app.ts` 据此在拖动期间让开方向 ——
       // 缺口里的「跳过」与「跟最快的那位」都不许抢用户拖到的位置），再执行 seek。
       this.onUserSeek?.();
       this.player.seekRatio(Number(this.slider.value) / 1000);
@@ -332,12 +332,12 @@ export class Timeline {
     this.activeSpans = spans && spans.length > 0 ? spans : null;
   }
 
-  /** 设置悬停高亮区间（秒，可多段）；传 `null` 清除。由右侧看板的行悬停驱动。仅 `personZones` 档使用。 */
+  /** 设置悬停高亮区间（秒，可多段）；传 `null` 清除。由右侧录像面板的行悬停驱动。仅 `personZones` 档使用。 */
   setHighlight(spans: Array<[number, number]> | null): void {
     this.hlSpans = spans && spans.length > 0 ? spans : null;
   }
 
-  /** 一次性的「跳到这一跑」区间带（owner 要求）：点过关记录的跳转按钮时，在滑杆上画出你即将看到的那一段 `[跳转落点, 播报时刻]`，播放头走完这一段就自己消失 （清除由 app 的帧循环负责调 `setJumpSpan(null)`）。 */
+  /** 一次性的「跳到这一跑」区间带：点过关记录的跳转按钮时，在滑杆上画出你即将看到的那一段 `[跳转落点, 播报时刻]`，播放头走完这一段就自己消失（清除由 app 的帧循环负责调 `setJumpSpan(null)`）。 */
   setJumpSpan(span: { from: number; to: number; title?: string } | null): void {
     this.jumpSpan = span && span.to > span.from ? span : null;
     this.refreshJumpZone();
@@ -495,9 +495,7 @@ export class Timeline {
         // 宽度公式的右端已用 max(offset, winStart) 钳过，两端口径在此对齐
         const left = Math.max(0, rel(track.offset));
         const width = ((track.offset + Math.min(runEndLocal, track.clip.duration) - Math.max(track.offset, winStart)) / winLen) * 100;
-        // 跑段占满或缺失窗口时高亮无信息量，不画
-        // 跑段覆盖整条也画：.rec 没有 prerun/postrun，跑段 = 全长；原先 width>=99.95 就当「无信息量」不画，
-        // 于是记录 tab 里 .rec 看不到那条条纹。现在允许画满，只挡没有宽度的退化情况。
+        // 跑段覆盖整条也画：.rec 没有 prerun/postrun，跑段 = 全长；只挡没有宽度的退化情况。
         if (width > 0.05) {
           this.runZone.style.display = '';
           this.runZone.style.left = `${Math.max(0, Math.min(100, left))}%`;

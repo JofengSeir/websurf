@@ -24,7 +24,7 @@ export function namesMatch(query: string, name: string | null): boolean {
     break;
   }
   if (i === query.length && i === name.length) return true;
-  // "Perhaps support real wildcards. Right now, only thing supported is trailing *"
+  // 只支持末尾 `*` 通配：按 `*` 前的 query 前缀匹配，大小写不敏感。
   return query[i] === '*';
 }
 
@@ -316,8 +316,7 @@ export class EntityList {
       const bucket = index.get(indexKey(name));
       return bucket ? bucketFirstAfter(bucket, this.seqs, startSeq) : null;
     }
-    // NamesMatch 的「中间/末尾 *」实际等价于：名字以 * 之前的 query 前缀开头（末尾 * 就是
-    // 前缀通配）。在有序 key 表上取前缀区间，各桶的最小序号里再取全局最小。
+    // NamesMatch 的 `*` 实际等价于前缀通配：名字以 `*` 前的 query 前缀开头（`*` 之后的 query 字符被忽略）。在有序 key 表上取前缀区间，各桶的最小序号里再取全局最小。
     const prefix = indexKey(name.slice(0, star));
     let best: Entity | null = null;
     let bestSeq = Number.POSITIVE_INFINITY;
@@ -337,7 +336,7 @@ export class EntityList {
     return best;
   }
 
-  /** 线性兜底：与改造前实现逐字一致（`pStartEntity` 的下一个开始）。 */
+  /** 线性兜底：从 `startEntity` 的下一个开始按链表顺序返回首个 `namesMatch` 命中的实体（`startEntity` 为 null 时从表头开始）。 */
   private scanByName(startEntity: EntityLike | null, name: string): Entity | null {
     const from = startEntity === null ? 0 : this.entities.indexOf(startEntity as Entity) + 1;
     for (let i = from < 0 ? 0 : from; i < this.entities.length; i++) {

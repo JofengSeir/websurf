@@ -32,7 +32,7 @@ function numberOr(value: unknown, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
 }
 
-/** 解析 `attach.ts` 上报的 env_fade 载荷。 */
+/** 解析 `env_fade` 载荷：当前格式为 `{color,duration,hold,flags}`，同时兼容以 `/` 分隔的 `duration/hold/flags` 三元组（颜色按黑色）；本仓发送方只发结构化载荷，确认不再有旧三元组来源后可删兼容分支。 */
 export function parseFadeDetail(detail: string | undefined): FadePayload | null {
   if (!detail) return null;
   const text = detail.trim();

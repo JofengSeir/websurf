@@ -1,4 +1,4 @@
-/** 计算频率上限（compute cap，task-95）：主线程「固定步长模拟时钟」每秒最多补算的目标频率（Hz）。 */
+/** 计算频率上限（compute cap）：主线程「固定步长模拟时钟」每秒最多补算的目标频率（Hz）。 */
 
 /** 计算频率上限下限（Hz）。 */
 export const COMPUTE_CAP_MIN = 48;
@@ -19,7 +19,7 @@ export interface SimClockStatsLike {
 	targetHz: number;
 	/** 当前生效的计算频率上限（可选）。 */
 	capHz?: number;
-	/** 滚动窗口的实测频率。 */
+	/** 滚动窗口内的实际频率。 */
 	actualHz: number;
 	/** 累计补算步数。 */
 	steps: number;

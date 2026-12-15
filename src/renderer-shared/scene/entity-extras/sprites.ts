@@ -20,7 +20,7 @@ const MODEL_BASE_SIZE: Record<string, number> = {
 };
 
 const DEFAULT_SPRITE_BASE_SIZE = 64;
-/** 画在透明光效层（lasers 13）之前；同层内加法与顺序无关。 */
+/** 画在透明光效层（lasers 13）前；同层内加法与顺序无关。 */
 const SPRITE_RENDER_ORDER = 12;
 
 function normalizeSpriteModelName(raw: string): string {

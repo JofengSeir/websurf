@@ -238,12 +238,12 @@ export const TriggerPushClass: EntityClass = {
       e.runtime.host.addPlayerVelocity(v);
       // Source 在 Touch 内直接 `UTIL_Remove(this)`（triggers.cpp:2277）；本实现不在 touch 回调里
       // 直接删自己，等价做法是先断 touch（`touchDisabled`）再 0.1s 后移除——否则这 0.1s 内
-      // 每帧 Touch 都会再叠一次 3000 HU/s（实测一帧 +3000、连叠数帧直接飞出地图）。
+      // 每帧 Touch 都会再叠一次 3000 HU/s（连叠数帧会直接飞出地图）。
       e.set('touchDisabled', true);
       removeSoon(e);
       return;
     }
-    // 非 ONCE：按 的口径——**接触触发区当下就立刻叠加一次
+    // 非 ONCE：按 Source 的口径——**接触触发区当下就立刻叠加一次
     // `pushdir*speed` 冲量**（Source 的 `ApplyAbsVelocityImpulse` 语义：纯叠加，保留进板动量与
     // 方向，不把速度定死），同一次接触里不再重复施加；离开后再次接触会重新给一次。
     if (e.getBool('__pushApplied', false)) return;

@@ -47,7 +47,7 @@ export function loadCustomTeleports(mapName: string): CustomTeleport[] {
 	}
 }
 
-/** 覆盖写入某地图的传送点列表；返回是否真的落盘（写失败打 `console.error` 并返回 `false`，不再静默）。 */
+/** 覆盖写入某地图的传送点列表；返回是否真的落盘（写失败打 `console.error` 并返回 `false`）。 */
 export function saveCustomTeleports(mapName: string, list: CustomTeleport[]): boolean {
 	try {
 		preferences().setItem(STORAGE_PREFIX + mapName, JSON.stringify(list)); return true;
@@ -81,7 +81,7 @@ export function removeCustomTeleport(mapName: string, id: string): CustomTelepor
 	return next;
 }
 
-/** 删除某地图的整条存储键（含删除失败时静默）。 */
+/** 删除某地图的整条存储键（删除失败时静默）。 */
 export function clearCustomTeleports(mapName: string): void {
 	try {
 		preferences().removeItem(STORAGE_PREFIX + mapName);

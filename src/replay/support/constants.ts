@@ -33,7 +33,7 @@ export const FOV = 73.74;
 /** 相机初始 near / far（HU）：构造时传入，地图挂载后由 `ViewerScene.fitCamera` 重设。 */
 export const CAMERA_INIT_NEAR = 0.1;
 export const CAMERA_INIT_FAR = 100000;
-/** 地图加载后 far = maxDim × 此值（P3b 起唯一来源是共享 `camera/scene-camera.ts`，此处只再导出）。 */
+/** 地图加载后 far = maxDim × 此值。唯一来源是共享 `camera/scene-camera.ts`，此处只再导出。 */
 export { CAMERA_FAR_SCALE } from '../../renderer-shared/camera/scene-camera.js';
 /** 无 3D 天空盒时的清屏色：与 debug / game 同值（`0x222222` 中性深灰），对齐。 */
 export const BG_COLOR = 0x222222;

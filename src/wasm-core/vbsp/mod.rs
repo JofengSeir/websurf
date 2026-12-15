@@ -1022,10 +1022,10 @@ impl Bsp {
     /// 通用查界：**逐项**检查所有下标非负，再取最大值转 `usize` 在 `list` 里取一次；
     /// 失败即返回 `ValidationError::ReferenceOutOfRange { source_, target, index, size }`。
     ///
-    /// 旧实现只取 `max()` 再 `try_into()`：负下标只有在**恰好是最大值**时才暴露，
-    /// 只要同一关系里还有一个正下标，负项就被藏过去，下游 `as usize` 会把它变成巨大下标
-    /// （越界 panic 或读到错误数据）。因此这里先对每一项做 `i64` 判负，再沿用「取最大值
-    /// 查一次」的越界检查（非最大的正越界项仍不暴露）。空迭代器直接返回 `Ok`。
+    /// 负下标必须先逐项用 `i64` 判负：只取 `max()` 再转 `usize` 时，负下标只有在**恰好是
+    /// 最大值**时才暴露；只要同一关系里还有一个正下标，负项就被藏过去，下游 `as usize`
+    /// 会把它变成巨大下标（越界 panic 或读到错误数据）。判负后再沿用「取最大值查一次」的
+    /// 越界检查——非最大的正越界项不会被发现。空迭代器直接返回 `Ok`。
     fn validate_indexes<'b, Index: Into<i64>, Indexes: Iterator<Item = Index>, T: 'b>(
         &'b self,
         indexes: Indexes,

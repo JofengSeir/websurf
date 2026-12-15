@@ -143,7 +143,7 @@ pub fn parse_vhv(bytes: &[u8]) -> Option<PropVertexLighting> {
         // 把 LOD1+ 也拼进 colors 会让总数 ≠ strip 顶点总数 ⇒
         // Model::remap_strip_group_colors 长度判负返回 None、identity 兜底也不等 ⇒
         // 整个 prop 的逐顶点光照被丢弃，退回 leaf ambient cube（观感 = 压根没预烘焙）。
-        // 实测 surf_boreas 1587 个 sp 文件中 1294 个（82%）带 LOD>0 块、surf_666 为 138/629。
+        // 例如 surf_boreas 1587 个 sp 文件中有 1294 个（82%）带 LOD>0 块、surf_666 为 138/629。
         if lod != 0 {
             continue;
         }
@@ -172,10 +172,8 @@ pub fn parse_vhv(bytes: &[u8]) -> Option<PropVertexLighting> {
             };
             // 引擎口径：`vVertexLighting = byte × (2.0 / 255.0)`，取值域 **[0, 2]**。
             //
-            // ⚠️ 曾被我按 SDK `color_conversion.cpp` 的推导改成 `1.0/255` 并断定「凭空多了一倍」，
-            // **这是错的**（owner 2026-10-11 纠正）：`_VBSP_VLIGHT` 的语义就是**屏幕倍率**，
-            // 上界 2 而非 1，着色器再 `pow(v, 2.2/γ)` 还原成线性。只有「以数值看起来偏大」
-            // 就推翻既有约定，是没有依据的改动。已回退。
+            // `_VBSP_VLIGHT` 是**屏幕倍率**，上界 2 而非 1，着色器再 `pow(v, 2.2/γ)` 还原成线性。
+            // 不要按数值看起来偏大改成 `1.0 / 255.0`，那会改变亮度语义。
             const K: f32 = 2.0 / 255.0;
             colors.push([r as f32 * K, g as f32 * K, b as f32 * K]);
         }
@@ -238,8 +236,7 @@ mod tests {
     fn rejects_truncated_vertex_data() {
         let mut b = sample();
         // 丢最后一个顶点：头里声明 vert_count=3，只剩 2 个顶点的字节 ⇒ parse 必须返回 None。
-        // 原先写死 truncate(80) 是空操作——sample() 全长恰好 80 B，等于没截断，
-        // 测试从未真正覆盖过越界分支（本测试此前从未在任何地方执行过，见 ci-gates 的 wasm-core-tests）。
+        // 必须按实际长度截掉 4 字节（sample 全长 80 B），确保覆盖顶点数据越界分支。
         b.truncate(b.len() - 4);
         assert!(parse_vhv(&b).is_none());
     }
@@ -253,7 +250,7 @@ mod tests {
     }
 
     /// 只收 LOD0：两个块（lod=0 三顶点 / lod=1 两顶点），解析结果必须只含 LOD0 的三个顶点。
-    /// 回归背景：VRAD 每个 LOD 各写一块，混进来会让颜色总数 ≠ strip 顶点总数 ⇒
+    /// 场景：VRAD 每个 LOD 各写一块，混进来会让颜色总数 ≠ strip 顶点总数 ⇒
     /// 调用方重排失败、整个 prop 丢掉逐顶点光照（退回 ambient cube）。
     #[test]
     fn keeps_only_lod0_blocks() {

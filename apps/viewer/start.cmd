@@ -32,7 +32,7 @@ echo   Stop:    Ctrl+C in this window, then Enter at the menu to restart
 echo            (Q at the menu quits; stop.cmd also works from elsewhere)
 echo ============================================================
 
-REM launcher chain, 2 levels (spec 2.3 item 3): dist-bundled launcher -> node console-run.mjs
+REM launcher chain, 2 levels: dist-bundled launcher -> node console-run.mjs
 REM Both paths run the server IN THIS WINDOW and offer an in-place restart.
 if exist "%~dp0dist\play.cmd" goto :dist_play
 goto :node_serve

@@ -1,4 +1,4 @@
-/** spot / dlight 的 Top-N 筛选器（从 render-session.ts 的 `updateSpotLights` 拆出；行为逐字节不变）。 */
+/** spot / dlight 的 Top-N 筛选器：每帧按相机距离选最近的 SPOT_TOP_N 盏 spot 与 DLIGHT_TOP_N 个 dlight，写入 lightmap uniform。 */
 import * as THREE from 'three';
 import {
   setDLights,
@@ -24,7 +24,7 @@ export class SpotLightSelector {
     cosInner: 0,
   }));
   private readonly spotOutList: SpotLightInput[] = [];
-  /** spot 圆锥角的 `Math.cos` 缓存：`spots` 数组只在载图时由 `spot-beams.ts` 重建，锥角不逐帧变化，所以按「数组身份 + 长度」失效即可（旧实现每帧算 16 次）。 */
+  /** spot 圆锥角的 `Math.cos` 缓存：`spots` 数组只在载图时由 `spot-beams.ts` 重建，锥角不逐帧变化，按「数组身份 + 长度」失效即可。 */
   private spotCosRef: unknown = null;
   private spotCosCount = -1;
   private spotCosOuter = new Float64Array(0);
@@ -52,7 +52,7 @@ export class SpotLightSelector {
         }[]
       | undefined;
     if (!spots || spots.length === 0) {
-      // 与旧实现一致：无 spot 时提前返回，dlight uniform 保持上一帧的值。
+      // 无 spot 时提前返回，dlight uniform 保持上一帧的值。
       this.spotOutList.length = 0;
       setSpotLights(this.spotOutList);
       return;
@@ -74,7 +74,7 @@ export class SpotLightSelector {
     const topIdx = this.spotTopIdx;
     const topDist = this.spotTopDist;
     // 单趟 O(N) 选最近 SPOT_TOP_N 盏：插入位置在「所有距离相同者之后」，因此同距离时
-    // 下标小的仍在前 —— 与旧实现「稳定 sort 升序 + slice(0, 8)」逐位同序。
+    // 下标小的仍在前（稳定升序取前 8 盏的同序结果）。
     let count = 0;
     for (let i = 0; i < len; i++) {
       const s = spots[i];
@@ -93,7 +93,7 @@ export class SpotLightSelector {
         topIdx[pos] = i;
         count++;
       } else if (d2 < topDist[SPOT_TOP_N - 1]) {
-        // 并列第 8 远时旧实现保留先出现的下标，这里同样不替换。
+        // 并列第 8 远时保留先出现的下标，不替换。
         let pos = SPOT_TOP_N - 1;
         while (pos > 0 && topDist[pos - 1] > d2) pos--;
         for (let j = SPOT_TOP_N - 1; j > pos; j--) {

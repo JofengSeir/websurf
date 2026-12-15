@@ -8,7 +8,7 @@ export interface SkyboxProcessorLike {
 
 export type SkyboxSlot = 'px' | 'nx' | 'py' | 'ny' | 'pz' | 'nz';
 
-/** Source 面后缀 → three 槽位（轴映射见 `skybox.ts` 文件头）。 */
+/** Source 面后缀 → three 槽位（槽序与极面旋转见 `skybox.ts` 的 `SLOT_ORDER` / `POLE_TURNS_CW`）。 */
 const SUFFIX_SLOT: ReadonlyArray<readonly [string, SkyboxSlot]> = [
   ['ft', 'pz'],
   ['bk', 'nz'],
@@ -49,7 +49,7 @@ function vmtValue(text: string, key: string): string | null {
   return m ? m[1].replace(/\\/g, '/').trim() : null;
 }
 
-/** 逐面解析天空盒；任一面（VMT / VTF / 解码）缺失即返回 null —— 不产出半张天空盒。面后缀与槽位映射见 `skybox.ts` 文件头；read_pakfile_file 找不到文件时返回空数组。 */
+/** 逐面解析天空盒；任一面（VMT / VTF / 解码）缺失即返回 null —— 不产出半张天空盒。面后缀与槽位映射见 `skybox.ts` 的 `SLOT_ORDER` / `POLE_TURNS_CW`；read_pakfile_file 找不到文件时返回空数组。 */
 export function collectSkyboxFaces(
   proc: SkyboxProcessorLike,
   decodeVtf: (vtf: Uint8Array) => Uint8Array | null,

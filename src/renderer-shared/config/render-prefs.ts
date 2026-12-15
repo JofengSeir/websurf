@@ -14,7 +14,7 @@ import {
   type LightmapStage,
 } from '../shader/lightmap-shader.js';
 
-/** 旧版共用键（只作迁移来源、不再写入；`apps/**` 不得出现这个字面量）。 */
+/** 迁移来源的共用存储键（只读取、不写入；`apps/**` 不得出现这个字面量）。 */
 export const LEGACY_RENDER_PREFS_KEY = 'vbsp:renderPrefs';
 
 /** 按端作用域的键前缀：实际键 = 前缀 + `<viewer|debug|game>`。 */
@@ -58,7 +58,7 @@ export function renderPrefsKey(): string {
 /** 结构版本：字段增删时递增；版本不符按「丢弃存档、用默认档」处理（与面板偏好同口径）。 */
 export const RENDER_PREFS_VERSION = 5;
 
-/** 只读兼容的旧键（迁移来源，不删）：[0] = game 面板旧档（game 作用域迁移用）。 */
+/** 只读兼容的旧键（迁移来源；待不再需要迁移旧存档后可删）：[0] = game 面板旧档（game 作用域迁移用）。 */
 export const LEGACY_PREFS_KEYS = ['vbsp:panelPrefs', 'vbsp:uiPrefs'] as const;
 
 /** 画质档（与 `scene/texture-quality.ts` 的 mosaic 数据源选择同义）。 */
@@ -155,7 +155,7 @@ export interface RenderPrefsPatch {
 /** 相机 FOV 默认值（度，垂直 vFOV）：73.74° = 起源 `fov_desired 90`（4:3 基准水平 90° → 16:9 水平 106.26°）。 */
 export const RENDER_DEFAULT_FOV = 73.74;
 
-/** 剔除距离默认值：0 = 自动（PVS 开 = 18000 HU 的距离场，PVS 关 = `maxDim × 0.25`）；P4 消费。 */
+/** 剔除距离默认值：0 = 自动（PVS 开 = 18000 HU 的距离场，PVS 关 = `maxDim × 0.25`）。 */
 export const RENDER_DEFAULT_CULL_DISTANCE = 0;
 
 /** PVS 剔除默认值：开。 */
@@ -227,7 +227,7 @@ function normalize(raw: unknown): RenderPrefs {
       bumpOff: bool(db.bumpOff, d.debug.bumpOff),
       worldTransitionOff: bool(db.worldTransitionOff, d.debug.worldTransitionOff),
       envMapAll: bool(db.envMapAll, d.debug.envMapAll),
-      // 兼容旧版的两个独立开关。冲突时恢复正常材质。
+      // 兼容拆分存储的两个布尔开关（`albedoOnly` / `lightmapOnly`）；两者冲突或已有 `lightView` 时以 `lightView` 为准，否则恢复正常材质。
       lightView: db.lightView === 'albedo' || db.lightView === 'lightmap' ? db.lightView
         : db.lightView === undefined && db.albedoOnly === true && !db.lightmapOnly ? 'albedo'
         : db.lightView === undefined && db.lightmapOnly === true && !db.albedoOnly ? 'lightmap' : 'normal',
@@ -315,7 +315,7 @@ if (typeof globalThis.addEventListener === 'function') {
   });
 }
 
-/** `ambientScale === 0` 复位：0 本身是合法的滑块位置，但 的事故是旧共用档里被置 0 之后传染三端（prop 全黑）。 */
+/** `ambientScale === 0` 复位：0 本身是合法的滑块位置，但旧共用档里被置 0 会传染三端（prop 全黑），故加载时按污染复位。 */
 function repairPoisonedLighting(p: RenderPrefs): { prefs: RenderPrefs; repaired: boolean } {
   if (p.lighting.ambientScale !== 0) return { prefs: p, repaired: false };
   return {
@@ -641,8 +641,7 @@ export function describeRenderPrefs(p: RenderPrefs): string {
   );
 }
 
-/** 字段级施加静态光照项（缺省字段不动）：不读档、不落盘，值来源由调用方决定。 */
-/** 把 debug 排查开关装回 globalThis（必须在渲染器建材质之前调用——这些都是材质编译期读取的口）。 */
+/** 把 debug 排查开关装回 globalThis（必须在渲染器建材质前调用——这些都是材质编译期读取的口）。 */
 export function applyRenderDebugSwitches(d: RenderDebugPrefs): void {
   const g = globalThis as Record<string, unknown>;
   if (d.lightmapStage === 'auto') delete g.__vbspLightmapStage;

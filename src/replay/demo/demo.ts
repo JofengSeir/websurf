@@ -85,7 +85,7 @@ export interface DemoParseResult {
   playerPropNames: Record<string, string[]>;
   /** `svc_ServerInfo` 解出的服务器身份（协议 / 游戏目录 / 地图 / 天空盒 / 主机名 / 服务器类别数）。整份录像里没出现这条消息时为 `null`。天空盒名在 `.dem` 里只有这一处来源。 */
   serverInfo: DemoServerInfo | null;
-  /** 录制者机位（`democmdinfo` 里的 `viewOrigin` / `viewAngles`）诊断：录了几条、多少条非零、首末两条的值。实测本仓夹具每条都是 0 ⇒ 这份录像没有记录录制者视角（不是解析漏读）。 */
+  /** 录制者机位（`democmdinfo` 里的 `viewOrigin` / `viewAngles`）诊断：录了几条、多少条非零、首末两条的值；全零表示这份录像没有记录录制者视角（解析已覆盖该段，不是漏读）。 */
   cameraSamples: { samples: number; nonZero: number; first: DemoCameraSample | null; last: DemoCameraSample | null };
 }
 
@@ -158,7 +158,7 @@ export function readDemoHeader(bytes: Uint8Array): DemoHeader {
 }
 
 /** 解析整份 `.dem`。 */
-/** 解析选项（诊断与实测开关；生产路径不传，走缺省）。 */
+/** 解析选项（诊断开关；生产路径不传，走缺省）。 */
 export interface DemoParseOptions {
   /** 属性位图极性覆盖（见 `NetContext.legacyPropOrder`）。 */
   legacyPropOrder?: boolean;
@@ -285,7 +285,7 @@ export function parseSourceDemo(bytes: Uint8Array, opts: DemoParseOptions = {}):
   const players: PlayerTrack[] = [];
   // 诊断收集按需开启：`playerDiag` 每个包都要遍历一次玩家实体的全部累积属性
   // （`propTicks` / `lastValue` 还会无界增长），生产播放路径不需要它；只在传了 trace
-  // 的实测/诊断调用里收集。
+  // 的诊断调用里收集。
   const wantDiag = opts.trace !== undefined;
   const playerDiag = newPlayerSampleDiag();
   for (const m of messages) {
@@ -303,19 +303,18 @@ export function parseSourceDemo(bytes: Uint8Array, opts: DemoParseOptions = {}):
     samplePlayers(ctx, dataTables, m.tick, players, wantDiag ? playerDiag : undefined, opts.sampleMode ?? 'players');
   }
 
-  // 包内 `svc_UpdateStringTable` 的表号→表名路由已修正（见 `NetContext.stringTableIdNames`），但更新消息内部的条目位布局仍未解对：并入后名字会变成乱码字节，并覆盖掉签入时那条好数据（实测自检「userinfo 解出玩家名」从 1 变 0）。
+  // 包内 `svc_UpdateStringTable` 的表号→表名路由见 `NetContext.stringTableIdNames`，但更新消息内部的条目位布局仍未解对：并入乱码会覆盖签入期的正确条目（诊断自检「userinfo 解出玩家名」会归零）。
   for (const t of stringTables) {
     if (!MERGE_USERINFO_UPDATES) break;
     // 只并 `userinfo`：其它表（尤其 `instancebaseline`）的更新形式尚未定死，用解错的值覆盖签入
-    // 期那份会毁掉类别基线 —— 实测后果是玩家类实体的世界坐标整批消失、导入退回 `posed` 口径
-    // （301 条服务器实体、看不到玩家）。这个限制是实测得出的，不是保守起见。
+    // 期那份会毁掉类别基线，玩家类实体的世界坐标整批失效、导入退回 `posed` 口径。
     if (t.name !== 'userinfo') continue;
     const upd = ctx.stringTables.get(t.name);
     if (!upd || upd.size === 0) continue;
     for (const [k, v] of upd) {
       if (!v.value || v.value.length === 0) continue;
-      // 允许多记录块：实测更新条目的 userdata 是 1056 字节 = 8 x 132（每条一个 player_info_s）。
-      // 早先只按「整段像不像一个名字」放行，1056 字节的块一律被拒 -> 中途加入的玩家全部丢失。
+      // 允许多记录块：更新条目的 userdata 可以是 1056 字节 = 8 × 132（每条一个 `player_info_s`）。
+      // 只按「整段像不像一个名字」校验会拒掉该块，导致中途加入的玩家全部丢失。
       const isMultiRecord = v.value.length > 132 && v.value.length % 132 === 0;
       const name = isMultiRecord ? 'multi' : plausibleName(v.value);
       // 诊断：把更新条目的原始 userdata 前 48 字节打出来。`player_info_s` 的名字在偏移 0、`userID`
@@ -483,7 +482,7 @@ function plausibleName(value: Uint8Array): string | null {
   return name;
 }
 
-/** 一个玩家的完整信息（按 `player_info_s` 布局解码，布局已用实测逐字段验证）。 */
+/** 一个玩家的完整信息（按 `player_info_s` 的字段偏移解码）。 */
 export interface DemoPlayerInfo {
   /** 槽号（`userinfo` 的条目键）。 */
   slot: number;
@@ -511,7 +510,7 @@ export function readPlayerInfos(tables: DemoStringTable[]): DemoPlayerInfo[] {
   return out;
 }
 
-/** userinfo 条目值 → 玩家记录（唯一口径，）：面板与 `readPlayerInfos` 都走这里。 */
+/** userinfo 条目值 → 玩家记录（唯一口径）：`readPlayerInfos` 与面板都走这里。 */
 export function decodePlayerInfoRecords(value: Uint8Array | null | undefined, slotBase: number): DemoPlayerInfo[] {
   const v0 = value;
   if (!v0 || v0.length < 40) return [];
@@ -534,9 +533,8 @@ export function decodePlayerInfoRecords(value: Uint8Array | null | undefined, sl
       }
       return utf8Decoder.decode(v.subarray(from, end)).trim();
     };
-    // 清洗而不是丢弃：名字字段只有 32 字节，中文名常在这里被切成半个 UTF-8 序列
-    // （boreas dem 的回放 bot：hex 末尾是 `e59b9ee69400` ⇒ 解码成 U+FFFD）。旧口径遇到 U+FFFD 就
-    // 整条丢弃 ⇒ 一个真实存在的 bot 直接从名单里消失。改为截到第一个坏字符之前保留前缀。
+    // 清洗而不是丢弃：名字字段只有 32 字节，中文名可能被切成半个 UTF-8 序列，解码出现 U+FFFD。
+    // 整条丢弃会让真实存在的玩家 / bot 从名单里消失，故截到第一个坏字符之前保留前缀。
     const name = cleanField(cstr(0, 32));
     if (name.length === 0) continue;
     const guid = cleanField(cstr(36, 32));
@@ -570,7 +568,7 @@ function isSteamGuidLike(s: string): boolean {
   return /^BOT$/i.test(s) || /^STEAM_[0-9]:[0-9]:[0-9]+$/i.test(s) || /^\[U:[0-9]:[0-9]+\]$/.test(s);
 }
 
-/** 单条 `player_info_s` 的字节数（`name[32] + userID + steamID[32] + extra + friendsID + friendsName[32] + 三个 1 字节标志 + customFile[4] + filesDownloaded + moreExtra`）—— 与签入期槽 0 实测的 132 一致。 */
+/** 单条 `player_info_s` 的字节数（`name[32] + userID + steamID[32] + extra + friendsID + friendsName[32] + 三个 1 字节标志 + customFile[4] + filesDownloaded + moreExtra`）：132 字节。 */
 const RECORD_BYTES = 132;
 
 export function readPlayerNames(tables: DemoStringTable[]): Map<number, string> {
@@ -630,7 +628,7 @@ function scanMessages(bytes: Uint8Array, dv: DataView, stats: DemoParseStats): D
         stats.warnings.push(`消息链 @${offset}：文件在 cmd=${cmd} 的消息头处截断，停止扫描`);
         break;
       }
-      // 录制者机位（`democmdinfo`：flags i32 + 6 个三轴 float = viewOrigin / viewAngles / localViewAngles）此前被整段跳过，于是「这份录像有没有记录录制者视角」无从回答。
+      // 录制者机位（`democmdinfo`：flags i32 + 6 个三轴 float = viewOrigin / viewAngles / localViewAngles），供机位诊断统计。
       if (p + DEMO_CMDINFO_BYTES + 8 <= bytes.length) {
         const cam: DemoCameraSample = {
           origin: [dv.getFloat32(p + 4, true), dv.getFloat32(p + 8, true), dv.getFloat32(p + 12, true)],
@@ -751,15 +749,15 @@ export function newPlayerSampleDiag(): PlayerSampleDiag {
   };
 }
 
-/** 取该实体的世界坐标。 */
 /** 取实体的有效属性值：先看本帧 delta 写过的项，没有再退回该类基线（引擎的「基线整表 + 本帧 delta」两段式——基线不整表复制进每个实体，只在取值时兜底，见 `decodePacketEntities` 注释）。 */
 function effectiveProp(ctx: NetContext, classId: number, props: EntityProps, key: string): unknown {
   return props.has(key) ? props.get(key) : ctx.baselineProps(classId).get(key);
 }
 
+/** 取该实体的世界坐标（在各表 `m_vecOrigin` 候选里按缓存顺序找第一个有效值）。 */
 function pickOrigin(props: EntityProps, ctx: NetContext, classId: number): unknown {
   // 候选序按类别缓存：`filter + sort` 只依赖类别（`flatFor` 的结果本来就按类别缓存），
-  // 而它此前是在每个实体每次采样时重算一遍（真录像上合计数百万次 filter+sort）。
+  // 每个实体每次采样复用，避免在热路径里重算。
   const cands = ctx.originCands(classId);
   // `m_vecOrigin` 在三张表里各有一份：`DT_CSPlayer`（基础定义）、`DT_CSLocalPlayerExclusive`（**本机玩家自己的坐标）、`DT_CSNonLocalPlayerExclusive`（其他玩家的坐标）。
   if (isWorldVec(effectiveProp(ctx, classId, props, 'm_vecOrigin'))) {
@@ -798,9 +796,9 @@ export function samplePlayers(
   mode: 'players' | 'playerPosed' | 'posed' = 'players',
 ): void {
   for (const [entityIndex, classId] of ctx.entityClass) {
-    // 槽位判据前置：真录像里 `ctx.entityClass` 每包有 74~177 个实体，而玩家实体号恒落在 `1..MAX_PLAYER_SLOT`（Source 按最大人数编号）。
+    // 槽位判据前置：每包实体数远多于玩家槽位数，而玩家实体号恒落在 `1..MAX_PLAYER_SLOT`（Source 按最大人数编号）。
     if (mode !== 'posed' && (entityIndex < 1 || entityIndex > MAX_PLAYER_SLOT)) continue;
-    // 类别查询走 O(1) 索引（`classOf`），不用 `dt.classes.find`（后者在热路径里被调过千万次）
+    // 类别查询走 O(1) 索引（`classOf`），不用 `dt.classes.find`（后者在实体流热路径里会被反复调用）
     const cls = ctx.classOf(classId);
     if (!cls) continue;
     if (mode !== 'posed' && !isPlayerClass(cls.name)) continue;
@@ -827,7 +825,7 @@ export function samplePlayers(
       if (typeof pitch === 'number') diag.pitchOk++;
     }
     if (!Array.isArray(origin) || origin.length < 3) continue;
-    // 朝向要求按口径区分： `players` 必须有朝向（目标里「拿到不同人的移动朝向」要的就是它，缺朝向不算数）； `playerPosed` 只要玩家类 + 有坐标即可，朝向缺失记 0 —— 实测真录像里玩家类实体常常只下发
+    // 朝向要求按口径区分： `players` 必须有朝向（目标里「拿到不同人的移动朝向」要的就是它，缺朝向不算数）； `playerPosed` 只要玩家类 + 有坐标即可，朝向缺失记 0 —— 实际录像里玩家类实体常常只下发
     const hasAng = typeof yaw === 'number' && typeof pitch === 'number';
     if (!hasAng && mode === 'players') continue;
     // 角度归一化到

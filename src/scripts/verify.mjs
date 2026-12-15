@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 仓库统一分层校验器：按 L1（静态架构/契约）→ L2（逻辑单测）→ L3（类型/打包）→ L4（Rust/WASM）
- * 分层调度；同层无副作用门禁自动并行执行并汇总全量报告，替代割裂的串行脚本长链。
+ * 分层调度；同层无副作用门禁自动并行执行并汇总全量报告。
  *
  * 用法：
  *   node src/scripts/verify.mjs <arch|gates|fast|ts|rust|full> [--list] [--skip-wasm] [--continue] [--serial]

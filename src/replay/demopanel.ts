@@ -37,9 +37,9 @@ interface SlotNameEvent {
 interface SlotNameIndex {
   /** 槽位 → 该槽位的全部名称事件（按快照顺序，tick 单调不减）。 */
   bySlot: Map<number, SlotNameEvent[]>;
-  /** 同 `bySlot`，但只收「条目键号 == 记录槽号」的事件（`nameAndGuidAtSlot` 的旧口径）。 */
+  /** 同 `bySlot`，但只收「条目键号 == 记录槽号」的事件；`nameAndGuidAtSlot` 按它查名字与 guid。 */
   byKeyedSlot: Map<number, SlotNameEvent[]>;
-  /** guid → userinfo 里见过的名字（别名表用；与旧 `accountNames` 同口径）。 */
+  /** guid → userinfo 里见过的名字（别名表用）。 */
   accounts: Map<string, Set<string>>;
 }
 
@@ -178,7 +178,7 @@ function factsFromSegments(segs: ReadonlyArray<PlayerSample[]>, tickInterval: nu
     for (let i = 0; i < s.length; i++) {
       const p = s[i];
       // 观察时段的位姿是镜头跟着别人：既不算他的走位（包围盒 / 朝向 / 位移），
-      // 也不算「本人操作」的采样条数 —— 实测一位 98% 时间在观察的人，排除后跨度 46638 → 237 HU
+      // 也不算「本人操作」的采样条数
       if (!isObserveSample(p)) {
         ownFrames++;
         for (let k = 0; k < 3; k++) {
@@ -279,7 +279,7 @@ export interface DemoPanelOptions {
   rule?: () => RuleConfig;
   /** 收到轨道：外部负责 `addTrack` / 替换并切视角。返回是否成功。 */
   onClip?: (clip: Clip) => void;
-  /** 载入入口收到不是 `.dem` 的文件时把原文件转发出去（由 `apps/viewer/src/app.ts` 的 `routeFile` 按内容改送到对应页面）。未提供该回调时只在看板上写一条错误文案、不做解析。 */
+  /** 载入入口收到不是 `.dem` 的文件时把原文件转发出去（由 `src/replay/observer/app.ts` 的 `routeFile` 按内容改送到对应页面）。未提供该回调时只在面板写一条错误文案、不做解析。 */
   onForeignFile?: (file: File) => void;
   /** 无法提供位姿时的提示出口。 */
   onNotice?: (text: string) => void;
@@ -291,14 +291,13 @@ export interface DemoPanelOptions {
   currentTick?: () => number;
   /** .dem 载入成功后调用：外部据此放出胶片进度条（不必等建出轨道）。 */
   onLoaded?: () => void;
-  /** 解析完成 / 清空时把产物推给录像信息条（`apps/viewer/src/ui/demometa.ts` 的 `DemoMetaStrip`）。解析失败或换文件时传 `null`，条上不留上一份录像的旧事实。 */
+  /** 解析完成 / 清空时把产物推给录像信息条（`src/replay/observer/ui/demometa.ts` 的 `DemoMetaStrip`）。解析失败或换文件时传 `null`，条上不留上一份录像的事实。 */
   onParsed?: (result: DemoParseResult | null, file: File, rosterCount: number) => void;
   /** 悬停花名册某一行时回调该行的活跃区间（秒，多段全给）；移开传 null。时间轴据此在条上临时画区间。 */
   onHoverSpan?: (spans: Array<[number, number]> | null) => void;
-  /** 点了一个「过关记录」行 ⇒ 跳到那一跑（`toSec` = 会话内秒，已算好「播报时刻 − 用时 − 5 秒缓冲」）。 */
-  /** 跳到这一跑的起点（旧入口，保留兼容；新 UI 的灰色时间改为跳消息本身）。 */
+  /** 兼容保留的旧回调（面板当前不调用；灰色时间用于跳到消息本身，行尾按钮走 `onRecordSpan`）。参数口径同 `onRecordSpan`。 */
   onRecordJump?: (toSec: number, announceSec: number, player: string, level: string, durationSec: number) => void;
-  /** 行尾按钮：把这一跑标进进度条并跳到它的起点（不再叫「扣减」）。 */
+  /** 过关记录行尾按钮：把这一跑标进进度条并跳到它的起点（`toSec` = 播报时刻 − 用时 − 5 秒缓冲，会话内秒）。 */
   onRecordSpan?: (toSec: number, announceSec: number, player: string, level: string, durationSec: number) => void;
   /** 让面板能动播放头：点花名册一行时，若播放头不在该身份的任何区间内，要跳到「下一段开头」（没有下一段则回第一段开头）。面板不持有播放器，故开这个通道。 */
   onSeek?: (sec: number) => void;
@@ -314,7 +313,7 @@ export interface DemoPanelOptions {
 const MAX_PLAYER_ENTITY = 64;
 
 
-/** 文件大小的可读写法（看板右上角那一格）：小于 1 MB 用 KB，否则 MB（一位小数）。只服务于展示，不参与任何解析判断。 */
+/** 文件大小的可读写法：小于 1 MB 用 KB，否则 MB（一位小数）。仅用于展示，不参与解析判断。 */
 function fmtSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return '—';
   return bytes < 1048576 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
@@ -338,7 +337,7 @@ function fmtSize(bytes: number): string {
   isBot: boolean;
   /** 该行是不是真账号（依据：`userinfo` 更新流里出现过 非空且不是 `BOT` 的 guid）。 */
   human: boolean;
-  /** 该行的主实体号：点选跳转与轨迹配色取它 —— 主实体 = 他最早那一段的实体，于是「点这个人」= 从头看他，不会被他采样最长的那一段拽到中途（owner 实测过那版的问题）。 */
+  /** 该行的主实体号：点选跳转与轨迹配色取它 —— 主实体 = 他最早那一段的实体，因此「点这个人」= 从头看他，不会被采样最长的那段带到中途。 */
   entity: number;
   /** 该身份占过的全部实体号（升序，`entity` 必在其中）。 */
   entities: number[];
@@ -448,8 +447,7 @@ export class DemoPanel {
   private aliasHint: HTMLElement | null = null;
   /** 详情面板当前读的身份（不是「当前跟随的实体」）。 */
   private detailSubject: DetailSubject | null = null;
-  /** 四个类别里被勾选要过滤掉的那些（缺省全不勾 = 一条都不滤）。语义按 owner 的说法：「过滤掉…相关的」——勾上 = 不显示这一类。 */
-  /** 过滤勾选：`true` = 只看这一类（定）。全不勾 = 全勾 = 默认全显示；只有勾了一部分时才真的过滤（见 `chatAllow`）。 */
+  /** 过滤勾选：`true` = 只看这一类。全不勾或全勾 = 默认全显示；只有勾了一部分时才过滤（见 `chatAllow`）。 */
   /** 身份别名表（解析完成后建，见 `accountNames`）。 */
   private aliases: AliasRegistry = { namesByGuid: new Map(), guidByName: new Map(), unlinkedNames: new Set() };
 
@@ -460,7 +458,7 @@ export class DemoPanel {
   /** 全程总 tick 数（进度条的刻度基准；currentTick 也按同一 tick 口径）。 */
   private totalTicks = 1;
   private selected = -1;
-  /** 最近一次解析耗时（毫秒）—— 看板上如实报出来，用户据此判断这份录像「重不重」。 */
+  /** 最近一次解析耗时（毫秒）—— 面板上如实报出，供判断录像解析开销。 */
   private parseMs = 0;
   /** 载入后不变的中间结果缓存（`load` 起始处清空）。 */
   private presenceCache: PresenceWindow[] | null = null;
@@ -521,7 +519,6 @@ export class DemoPanel {
     this.chatFilter = root.querySelector<HTMLElement>('#demoChatFilter')!;
     this.aliasHint = root.querySelector<HTMLElement>('#demoAliasHint');
     this.buildChatFilter();
-    // 注：「运动优先（实验展平顺序）」开关已撤除（owner：用不上了）。
     this.input.addEventListener('change', () => {
       const f = this.input.files?.[0];
       // 清空 value：再次选同一个文件也要触发 change；并且走 app 的 routeFile，和拖放同一条入口。
@@ -532,7 +529,6 @@ export class DemoPanel {
     });
   }
 
-  /** 载入并解析一份 `.dem`。 */
   /** 清空本面板的载入态（换文件 / 关标签前调用）。 */
   reset(): void {
     this.result = null;
@@ -558,6 +554,7 @@ export class DemoPanel {
     this.chat.innerHTML = '';
   }
 
+  /** 载入并解析一份 `.dem`；非 `.dem` 交给 `onForeignFile` 或写错误提示。 */
   async load(file: File): Promise<void> {
     const seq = ++this.loadSeq;
     const kind = await sniffFileKind(file);
@@ -572,9 +569,7 @@ export class DemoPanel {
         `${file.name} 不是 ${FILE_KIND_LABEL.demo}文件（识别为 ${FILE_KIND_LABEL[kind]}）——本页只收 .dem`;
       return;
     }
-    // 在 load 内部先做一次全量清空：文件框（`#demoFile`）这条入口不经过 app 的 `routeFile`，
-    // 之前只清缓存不清结果/DOM，第二份的解析与第一份的结果叠在一起（内存与 UI 都受影响）。
-    // 清空放在这里，两条入口（拖放 / 文件框）就都走同一条路径。
+    // 在 load 内部先做一次全量清空：拖放与文件框两条入口都走这里，避免上一份的解析结果与 DOM 残留。
     this.reset();
     // 换文件即作废所有「载入后不变」的缓存（它们全是从上一份 `result` 里算出来的）
     this.presenceCache = null;
@@ -592,7 +587,7 @@ export class DemoPanel {
     try {
       const buf = new Uint8Array(await file.arrayBuffer());
       if (seq !== this.loadSeq) return; // 等 buffer 期间又放入了新文件
-      // 口径 = `'playerPosed'`（玩家类 + 有世界坐标即可，朝向缺省记 0），不是 `'posed'`。
+      // 采样口径取 `'playerPosed'`：玩家类 + 有世界坐标即可，朝向缺省记 0。
       result = parseSourceDemo(buf, { sampleMode: 'playerPosed' });
     } catch (e) {
       this.meta.textContent = `解析失败：${e instanceof Error ? e.message : String(e)}`;
@@ -604,9 +599,8 @@ export class DemoPanel {
     // 名称时间线预解码一次（`nameAtSlot` 在帧循环里按玩家逐个调用，见 `SlotNameIndex` 注释）。
     this.nameIndex = this.buildNameIndex();
     console.info('[demo] loaded', file.name, result.header.mapName, result.header.playbackTicks, 'ticks');
-    // 别名表必须在渲染之前建好：`renderTimeline` 在下面第 601 行就画了，
-    // 而它读的是 `this.aliases`；先前把建表放在 `onParsed` 之前（更靠后）⇒ 首次载入时行提示里
-    // 看不到用户手工并入的别名（手动并入那次因为当场重渲染才看着正常）。
+    // 别名表必须先于 `renderTimeline` 建好：它读 `this.aliases` 生成行提示，
+    // 晚建会让首次载入的行提示看不到手工并入的别名。
     this.rebuildAliases();
     this.parseMs = performance.now() - t0;
     this.duration = Math.max(1e-3, result.header.playbackTime);
@@ -619,19 +613,18 @@ export class DemoPanel {
     this.renderTimeline();
     this.renderDetail();
     this.renderChat();
-    // 载入成功即通知外部：底部那条胶片进度条要立刻放出来，而不是等用户点了某个玩家、建出第一条轨道之后才出现 —— 那时进度条才冒出来会显得"没加载成功"。
+    // 载入成功即通知外部放出底部胶片进度条，不必等用户点玩家建出第一条轨道。
     this.refreshAliasHint();
     this.opts.onParsed?.(result, file, this.roster(0).length);
     this.opts.onLoaded?.();
   }
 
-  /** 把「玩家信息」与「玩家类轨迹」按实体号配成一行；轨迹缺失的行如实留空。 */
   /** 按当前 tick 取该槽位的显示名（名称轮换）。 */
   private nameAtSlot(slot: number, atTick?: number): string {
     const now = atTick ?? (this.opts.currentTick ? this.opts.currentTick() : Infinity);
     const list = this.nameIndex?.bySlot.get(slot);
     if (!list || list.length === 0) return '';
-    // 取最后一个 <= now 且带合法名字的事件（解码器已挡掉乱码，空名跳过，与旧实现的 best 覆盖语义一致）
+    // 取最后一个 <= now 且名字非空的事件（解码器已过滤乱码）
     for (let i = lastAtOrBefore(list, now); i >= 0; i--) {
       if (list[i].name.length > 0) return list[i].name;
     }
@@ -640,14 +633,13 @@ export class DemoPanel {
 
   /** 按当前 tick 刷新「在服是谁」的抬头（名称轮换，帧循环调用）。 */
   refreshNames(): void {
-    // 「在服」行已挪进 demoMeta（owner：花名册不显示在线状态）⇒ 到 meta 里找它。
+    // 「在服」行在 demoMeta（`#demoMeta`）里，不在花名册。
     const head = this.meta.querySelector<HTMLElement>('.dmp-live');
     const count = this.meta.querySelector<HTMLElement>('.dmp-live-n');
     if (!head || this.rows.length === 0) return;
     const now = this.opts.currentTick ? this.opts.currentTick() : 0;
-    // 只列此刻真的在区间里的人：原先遍历 `this.rows`（签名表快照）逐个取 `nameAtSlot`，
-    // 不看这一行在不在场 ⇒ 06:59 就走的人到 49:49 还挂在「在服」里。改成按花名册行的 `spans`
-    // 过滤；名字仍按当前 tick 取（记录机器人会改名），查不到时退回行名。
+    // 只列此刻真的在区间里的人：按花名册行的 `connected` 区间过滤；
+    // 名字仍按当前 tick 取（记录机器人会改名），查不到时退回行名。
     const live: string[] = [];
     const seen = new Set<string>();
     for (const row of this.roster(0)) {
@@ -663,6 +655,7 @@ export class DemoPanel {
     if (count && count.textContent !== badge) count.textContent = badge;
   }
 
+  /** 把「玩家信息」与「玩家类轨迹」按实体号配成一行；轨迹缺失的行如实留空。 */
   private buildRows(): void {
     const r = this.result!;
     const byEntity = new Map<number, PlayerTrack>();
@@ -687,18 +680,18 @@ export class DemoPanel {
     const h = this.result!.header;
     const r = this.result!;
     const tickRate = h.playbackTicks > 0 ? h.playbackTicks / Math.max(1e-3, h.playbackTime) : 0;
-    // 人数取花名册里的实体数（不是签名表条目数）：签名表只给开局名单，中途加入的人
-    // （实测真人 `LuoXuan` 就是中途加入）不在里面 ⇒ 用签名表会少报人头，与下面花名册对不上。
+    // 人数取花名册里的实体数（不是签名表条目数）：签名表只给开局名单，
+    // 中途加入的人不在其中，用签名表会少报人头、与花名册对不上。
     const people = new Set(this.roster(0).map((r2) => r2.entity)).size;
-    // 取舍（owner：把地方让给对话区）：地图 / 服务器 / 时长 / 玩家数这些事实现在由底部那条录像信息条（`apps/viewer/src/ui/demometa.ts` 写 `#demoInfo`）常驻展示，看板上再摆一遍就
+    // 摘要行只留文件大小、时长、人数与服务器名；完整元信息在下方 `dmp-facts` 与底部录像信息条（`src/replay/observer/ui/demometa.ts` 写 `#demoInfo`）展示。
     const summary =
       `${fmtSize(file.size)} · ${(h.playbackTime / 60).toFixed(1)} 分钟 · ${people} 位` +
       (h.serverName ? ` · ${h.serverName}` : '');
     const serverTip =
       `录像头 serverName${h.serverName ? ` = ${h.serverName}` : '（空）'}；客户端 ${h.clientName || '（空）'}；` +
       `游戏目录 ${h.gameDirectory || '（空）'}`;
-    // 解析内部量：真录像的实体流对齐情况（`entityPayloadExact` / `entityUnknownClass` / `entityOverread`）
-    // 与各类别实体数一并收进悬停提示 —— 这些字段此前只在自检脚本里被读过。
+    // 解析内部量：实体流对齐情况（`entityPayloadExact` / `entityUnknownClass` / `entityOverread`）
+    // 与各类别实体数一并收进悬停提示。
     const topClasses = Object.entries(r.classCounts)
       .sort((a, b) => b[1] - a[1])
       .slice(0, 6)
@@ -772,11 +765,11 @@ export class DemoPanel {
     for (const t of r.players) {
       // 只收录有有效视角的轨迹：采样点太少的实体切过去也看不出动作，不该占一个圆。
       if (t.samples.length < 50) continue;
-      // 只收录玩家实体：`r.players` 里混着地图物件与 NPC（实测有 `CWorld #0`、`CBaseEntity #145`、 `CDynamicProp #148`、`CFuncRotating #149` 等），它们不是"人物视角"，列进花名册会让圆的数量与人对不上（owner 实测到的"数量对不上"）。
+      // 只收录玩家实体：`r.players` 里混着地图物件与 NPC（如 `CWorld`、`CBaseEntity`、`CDynamicProp`、`CFuncRotating`），它们不是「人物视角」，列进花名册会让数量与人对不上。
       if (t.entityIndex < 1 || t.entityIndex > MAX_PLAYER_ENTITY) continue;
       if (!isPlayerClass(t.className)) continue;
       const slot = t.entityIndex - 1;
-      // 不再要求该槽在 `userinfo` 里有名字：原先这里有一条 `nameAtSlot(...) === '' ⇒ continue`，而实测这些录像的 `userinfo` 只有槽 0（录制机器人）
+      // 不要求该槽在 `userinfo` 里有名字：部分录像的 `userinfo` 只有槽 0（录制机器人），其余人只出现在轨迹里。
       const gapTicks = Math.max(60, Math.round(4 / Math.max(1e-6, this.tickInterval)));
       const runs: Array<{ from: number; to: number; seg: PlayerSample[] }> = [];
       let run: { from: number; to: number; seg: PlayerSample[] } | null = null;
@@ -820,7 +813,7 @@ export class DemoPanel {
 
   /** 时间线：横轴 = 录像时长；每位在场过的人一行。 */
   private renderTimeline(): void {
-    // 花名册回到右侧看板（owner 定稿）：条上只留「当前视角人物的活跃区间」与「悬停高亮」，这里把所有活跃过的人（占用事件粒度，含中途加入的记录机器人）列成纵向列表。每行一根按整场时长换算的活跃条；
+    // 花名册列在右侧面板：把所有活跃过的人（占用事件粒度，含中途加入的记录机器人）列成纵向列表，每行一根按整场时长换算的活跃条；时间轴条上只留「当前视角人物的活跃区间」与「悬停高亮」。
     const roster = this.roster(0);
     if (roster.length === 0) {
       this.track.innerHTML = '<div class="dmp-empty">这条录像里没有可解出的人物。</div>';
@@ -831,7 +824,7 @@ export class DemoPanel {
     const rows = roster
       .map((p, i) => {
         // 观察占比：观察期间实体位姿是镜头跟着别人，必须让用户看得见，否则会以为轨迹是他走的
-        // 按时间加权：采样事件驱动、间隔极不均，按条数算会失真（实测同一实体 47% → 7%）
+        // 按时间加权：采样事件驱动、间隔极不均，按条数算会失真
         const obsPct = p.seconds > 0 ? Math.round((p.observeSeconds / p.seconds) * 100) : 0;
         // 死亡后的自由视角：死后 `m_iTeamNum` 仍是 2/3、
         // 不计入观察占比，但那段位姿同样不是本人走位（是死后镜头的自由观察）⇒ 单独给一条读数与一枚标记。
@@ -852,7 +845,7 @@ export class DemoPanel {
               })
               .join('')
           : '';
-        // 区间条按 `spans` 逐段画（此前一行只画一根条）：同一身份中途退出又进来时，断口在这里可见。
+        // 区间条按 `spans` 逐段画：同一身份中途退出又进来时，断口在这里可见。
         const bars = p.spans
           .map((s) => {
             const left = clamp((s.from / total) * 100, 0, 100);
@@ -889,14 +882,13 @@ export class DemoPanel {
         );
       })
       .join('');
-    // 抬头（`.dmp-live`）保留：`refreshNames` 每帧往这里写在服名单 + 轮换后的名字。
-    // 「在服」抬头已撤（owner：不该显示在这里）——在线状态挪到 demoMeta 的 `#dmp-live` 显示。
+    // 「在服」名单（`.dmp-live`）由 `refreshNames` 每帧写入 `#demoMeta`；花名册这里不显示在线名单。
     this.track.innerHTML = '<div class="dmp-roster">' + rows + '</div>';
     this.track.hidden = false;
     for (const btn of Array.from(this.track.querySelectorAll<HTMLButtonElement>('.dmp-who'))) {
       const p = roster[Number(btn.dataset.who)];
       if (!p) continue;
-      // 悬停高亮该行的全部区间（多段时一次全亮，断口也能看见），不再只给一段。
+      // 悬停高亮该行的全部区间（多段时一次全亮，断口也能看见）。
       const spans: Array<[number, number]> = p.spans.map((s) => [this.secAt(s.from), this.secAt(s.to)] as [number, number]);
       btn.addEventListener('mouseenter', () => this.opts.onHoverSpan?.(spans));
       btn.addEventListener('mouseleave', () => this.opts.onHoverSpan?.(null));
@@ -905,7 +897,6 @@ export class DemoPanel {
     this.refreshRosterState();
   }
 
-  /** 取某实体所属的花名册行（同一身份可占过多个实体，故 `entity` 与 `entities` 都要查）；没有则 `null`。 */
   /** 把 `userinfoTimeline` 一次性解成按槽位分桶的事件数组（`SlotNameIndex`）。 */
   private buildNameIndex(): SlotNameIndex {
     const bySlot = new Map<number, SlotNameEvent[]>();
@@ -929,7 +920,7 @@ export class DemoPanel {
             isBot: rec.isBot,
           };
           push(bySlot, rec.slot, ev);
-          // `nameAndGuidAtSlot` 的旧口径：只认「条目键号 == 记录槽号」的条目。
+          // `nameAndGuidAtSlot` 只认「条目键号 == 记录槽号」的条目（记入 `byKeyedSlot`）。
           if (rec.slot === e.idx) push(byKeyedSlot, rec.slot, ev);
           if (rec.guid.length > 0 && rec.guid !== 'BOT') {
             let names = accounts.get(rec.guid);
@@ -945,7 +936,7 @@ export class DemoPanel {
     return { bySlot, byKeyedSlot, accounts };
   }
 
-  /** 真账号的已知名字（guid → userinfo 里见到的名字）。别名表用它把聊天里的候选名按完全同名连回账号（实测 boreas2 的 `KKKsc01` 没有连接行，只能这样连）。 */
+  /** 真账号的已知名字（guid → userinfo 里见到的名字）。别名表用它把聊天里完全同名的候选名连回账号。 */
   private accountNames(): Map<string, Set<string>> {
     return this.nameIndex ? this.nameIndex.accounts : new Map();
   }
@@ -971,7 +962,7 @@ export class DemoPanel {
     return i >= 0 ? { name: list[i].name, guid: list[i].guid } : null;
   }
 
-  /** 刷新「档案里连不到账号的名字」提示：这些名字在聊天里出现过，但没有任何字段 能把它们连到账号（同一个显示名可能被两个账号先后用过 ⇒ 程序不硬猜，如实列出即可，不需要用户操作）。 */
+  /** 刷新「档案里连不到账号的名字」提示：这些名字在聊天里出现过，但没有任何字段能把它们连到账号（同一个显示名可能被两个账号先后用过 ⇒ 程序不硬猜，如实列出即可，不需要用户操作）。 */
   private refreshAliasHint(): void {
     if (!this.aliasHint) return;
     const names = [...this.aliases.unlinkedNames].filter((x) => x.length > 0);
@@ -1001,6 +992,7 @@ export class DemoPanel {
     return hit ? hit.entity : null;
   }
 
+  /** 取某实体所属的花名册行（同一身份可占过多个实体，故 `entity` 与 `entities` 都要查）；没有则 `null`。 */
   rosterFor(entity: number): RosterRow | null {
     return this.roster(0).find((p) => p.entity === entity || p.entities.includes(entity)) ?? null;
   }
@@ -1020,8 +1012,7 @@ export class DemoPanel {
   /** 该身份此刻在不在场，在场返回此刻那一段（含该段对应的实体号），不在场返回 `null`。 */
   spanAt(entity: number, tick: number): { from: number; to: number; entity: number } | null {
     // 身份解析走 `identityFor`：同一实体被多条身份行共用时，`rosterFor` 只会给
-    // 「进场最早的那条」——实测点「？！刚刚？！」后，这里把当前段判成「西绪弗斯 51:28–51:37」
-    // （实体号不同）⇒ `app.ts` 的逐帧换绑立刻把视角与详情都换成西绪弗斯。
+    // 「进场最早的那条」，会把当前段判给别的身份，导致逐帧换绑把视角与详情换成别人。
     const row = this.identityFor(entity);
     if (!row) return null;
     return row.spans.find((s) => tick >= s.from && tick <= s.to) ?? null;
@@ -1038,7 +1029,6 @@ export class DemoPanel {
     return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
   }
 
-  /** 供帧循环调用：刷新看板每行的在线/离线态。 */
   /** 按「当前时刻谁真的在动」挑一个人，给自动跟随用。返回实体号，无人可选时 null。 */
   fastestAt(tick: number, preferNamed: boolean): number | null {
     const r = this.result;
@@ -1092,7 +1082,7 @@ export class DemoPanel {
     return bestEntity;
   }
 
-  /** 建消息过滤那一行：四个类别各一个复选框（勾上 = 这一类过滤掉），后面跟该类共几条。 */
+  /** 建消息过滤那一行：四个类别各一个复选框（勾上 = 只看这一类），后面跟该类共几条。 */
   private buildChatFilter(): void {
     this.chatFilter.innerHTML =
       '<span class="dmp-cf-title" title="勾上 = 这一类不显示">过滤</span>' +
@@ -1141,7 +1131,7 @@ export class DemoPanel {
     for (const k of CHAT_KINDS) {
       const n = this.chatFilter.querySelector<HTMLElement>('[data-n="' + k + '"]');
       if (n) n.textContent = counts[k] > 0 ? '×' + counts[k] : '';
-      // 勾上的高亮（.on），没勾的压暗（.off）—— 不再用删除线
+      // 勾上的高亮（.on），没勾的压暗（.off）
       this.chatFilter
         .querySelector<HTMLElement>('label[data-kind="' + k + '"]')
         ?.classList.toggle('on', this.chatOnly[k]);
@@ -1167,7 +1157,7 @@ export class DemoPanel {
       this.chatLit = 0;
       return;
     }
-    // 与看板其余部分同一套语彙：等宽小字、行间发丝线、不铺色块。
+    // 与面板其余部分同一套语彙：等宽小字、行间发丝线、不铺色块。
     // `data-at` 是会话内秒数（与时间轴同一口径）；正文原样转义，不解析颜色码。
     const rows: string[] = [];
     const allow = this.chatAllow();
@@ -1181,9 +1171,9 @@ export class DemoPanel {
       const sec = this.secAt(m.tick);
       times.push(Number(sec.toFixed(3)));
       const rec = kind === 'record' ? parseChatRecord(m.text) : null;
-      // 把两个相近但需求不同的功能拆开 ——
-      // · 跳转挂在行首那个灰色时间上（点它 = 切到那人 + 跳到这一跑起点）
-      // · 观看扣减留在行尾按钮上（把 落点→播报 这一段标进进度条、从观看时长里扣）
+      // 行首灰色时间与行尾 ⏱ 按钮各管一件事：
+      // · 灰色时间：跳到该条消息自己的时刻（`onSeek`）
+      // · ⏱ 按钮：把这一跑标进进度条并跳到起点（`onRecordSpan`）
       const to = rec ? recordJumpSeconds(sec, rec.durationSec) : 0;
       const dataAttrs = rec
         ? ' data-jump="' + to.toFixed(3) +
@@ -1192,9 +1182,8 @@ export class DemoPanel {
           '" data-level="' + this.esc(rec.level) +
           '" data-dur="' + rec.durationSec + '"'
         : '';
-      // 标区间按钮（定稿）：标签 = 符号 + 记录开始时间（与行首灰色时间同口径）；
-      // 点击 = 把这一跑标进进度条 并跳到它的起点。名字里不再出现「扣减」（那只是 owner 解释需求用的词），
-      // 早先 tooltip 还写着「从观看时长里扣掉」—— 那是一句没有实现的承诺（全仓没有观看时长记账）。
+      // 标区间按钮：标签 = ⏱ + 记录开始时间（与行首灰色时间同口径）；
+      // 点击 = 把这一跑标进进度条并跳到它的起点（`onRecordSpan`）。
       const deduct = rec
         ? '<button type="button" class="dmp-chat-deduct"' + dataAttrs +
           ' title="跳到记录开始前 5 秒（播报 ' + this.fmtClock(sec) + ' − 用时 ' +
@@ -1213,7 +1202,7 @@ export class DemoPanel {
           '" title="' +
           this.esc(CHAT_KIND_LABEL[kind] + '：' + CHAT_RULE_HINT[det.rule]) +
           '">' +
-          // 每一行的灰色时间都可点：跳到这条消息自己的时刻（不是"记录才可点"）。
+          // 每一行的灰色时间都可点：跳到这条消息自己的时刻。
           '<button type="button" class="dmp-chat-t dmp-chat-t-seek" data-at="' + sec.toFixed(3) +
           '" title="跳到 ' + this.fmtClock(sec) + '">' + this.fmtClock(sec) + '</button>' +
           '<span class="dmp-chat-x">' +
@@ -1260,7 +1249,7 @@ export class DemoPanel {
     const box = this.chat;
     if (!box.firstElementChild) return;
     // 对话行按 tick 升序渲染 ⇒ 「已发生」的行是前缀：二分出前缀长度，只改跨越边界的行。
-    // 旧实现每帧 Array.from(所有行) + classList.toggle：暂停回看时仍是每帧几百次 DOM 写。
+    // 暂停时前缀长度不变，直接早退、不做 DOM 写。
     const times = this.chatTimes;
     let lo = 0;
     let hi = times.length - 1;
@@ -1286,14 +1275,13 @@ export class DemoPanel {
     }
   }
 
-  /** 该实体的轨迹配色：与「录像」页的轨迹点同一种分配口径（按序号取模），这样看板上的色点与 3D 视口里那条轨迹颜色一致，不用读文字就能对上号。用实体号做稳定键 —— 同一实体每次进来颜色不变。 */
+  /** 该实体的轨迹配色：按实体号取模复用 `TRACK_PALETTE`（与「录像」页轨迹点同一种分配口径），使面板色点与 3D 轨迹线取到同一个颜色值；实体号作稳定键，同一实体每次进来颜色不变。 */
   private colorOf(entity: number): number {
-    // 复用「录像」页那张色板（`TRACK_PALETTE`），并同样按下标取模 —— 两边同源同算法，
-    // 于是看板上的色点与 3D 里的轨迹线是同一个颜色值，不是"看着差不多"。
+    // 与「录像」页轨迹点同源同算法（`TRACK_PALETTE` 按下标取模）
     return TRACK_PALETTE[(entity - 1) % TRACK_PALETTE.length];
   }
 
-  /** 某个人物应有的轨迹配色（`app.ts` 据此写入轨道，保证 3D 与看板一致）。 */
+  /** 某个人物应有的轨迹配色（`app.ts` 据此写入轨道，保证 3D 与面板一致）。 */
   colorFor(entity: number): number {
     return this.colorOf(entity);
   }
@@ -1303,6 +1291,7 @@ export class DemoPanel {
     return !this.tickOff.has(entity);
   }
 
+  /** 供帧循环调用：刷新面板每行的在线/离线态。 */
   refreshRoster(): void {
     this.refreshRosterState();
   }
@@ -1315,19 +1304,18 @@ export class DemoPanel {
     for (const btn of Array.from(this.track.querySelectorAll<HTMLButtonElement>('.dmp-who'))) {
       const p = roster[Number(btn.dataset.who)];
       if (!p) continue;
-      // 在线 = 任意一段覆盖当前 tick（此前用并集 `from..to`，会把「中途退出的缺口」也算成在线）。
+      // 在线 = 任意一段覆盖当前 tick（用并集会忽略中途退出的缺口）。
       const on = p.spans.some((s) => tick >= s.from && tick <= s.to);
       btn.classList.toggle('on', on);
       btn.classList.toggle('off', !on);
-      // 名字按当前 tick 取（`roster` 里给的是窗口末端那一刻的名字，只作初值）。
       void tick;
     }
-    // 详情里的「人物名牌」也要跟着 tick 走：它此前取建行时烘焙的 `row.info.name`，
-    // 于是花名册在换名、详情却停在上一个名字（owner 实测「滚动名称没起效、被锁死」）。
+    // 详情里的「人物名牌」跟着 tick 走（`nameAtSlot`），不取建行时烘焙的 `row.info.name`；
+    // 跟随中的人改名时通知外部刷新信息条。
     if (this.selected >= 0 && this.selected < this.rows.length) {
       const row = this.rows[this.selected];
-      // 详情名牌也不再按 tick 改名：它取的 `row.info.slot` 来自签名表匹配，
-      // 槽位复用后会显示成别人的名字（owner 实测：点 GenShinEnjoyer8267 显示「？！刚刚？！」）。
+      // 槽位复用风险：`row.info.slot` 来自签名表匹配，按槽位取名字可能取到复用该槽位的人；
+      // 详情名牌优先用点选那一行的名字（见 `renderDetail` 的 `v.name`）。
       const nm = this.nameAtSlot(row.info.slot, tick) || row.info.name;
       // 跟随中那个人改了名 ⇒ 通知外部（信息条据此改跟随轨道名；去重，避免每帧刷新）
       if (
@@ -1342,8 +1330,6 @@ export class DemoPanel {
     }
   }
 
-  /** 供底部时间轴使用的占用标记：每个「进服 / 换人」点一条，带那一刻的在场名单。 */
-  /** 此刻在场的人（供滑杆上的圆簇按播放头查询）。 */
   /** 录像总时长（秒），供播放器在还没有轨道时也能播放/暂停。 */
   totalSeconds(): number {
     return this.duration;
@@ -1391,23 +1377,21 @@ export class DemoPanel {
               .filter((x) => x.to > x.from);
           })
           // 该次占用期间实体没有任何采样 ⇒ 这一段没有位姿，丢掉；
-          // 丢掉后 spans 为空时，下面用占用事件本身的区间兜底并与旧行为一致。
+          // 丢掉后 spans 为空时，下面用占用事件本身的区间兜底。
           ,
       );
-      // 主实体 = 他最早那一段的实体：点花名册就是「从头看他」，`jumpTo` 也以它为跳转基准
-      // （早先取「采样最长的那段」，于是 0 s 点 `LuoXuan` 会越过第一段、直接跳到第二段开头 —— owner 实测）。
+      // 主实体 = 他最早那一段的实体：点花名册就是「从头看他」，`jumpTo` 也以它为跳转基准。
       const entity = spans.length > 0 ? spans[0].entity : g.entities[0];
       const slot = entity - 1;
       // 读数 = 该身份自己的那几段在场区间的汇总：逐段取「该段那条轨迹」再合并。
       const facts = trackFactsAcross(tracks, spans, this.tickInterval);
       // 该身份有没有「可用视角」（任一实体有采样窗口）—— 无位姿的行照常列出，只是点它切不过去。
       const hasTrack = g.entities.some((e) => (wins.get(e)?.length ?? 0) > 0);
-      // 行的区间取自 `spans`（与进度条上画的区间、点击跳转同口径，见上面那段 `mergeSpans` 的说明）：
-      // `spans` 已按 from 升序 ⇒ 首段起点、末段终点就是这一行的时间范围。没有任何位姿时才退回
-      // 占用事件本身的并集（那时只有更新流能作证）。早先用实体窗口 ⇒ 同一槽位多身份的行读数一模一样。
+      // 行的区间取自 `spans`（与进度条上画的区间、点击跳转同口径）：`spans` 已按 from 升序，
+      // 首段起点、末段终点就是这一行的时间范围。没有任何位姿时才退回占用事件本身的并集。
       const from = spans.length > 0 ? spans[0].from : g.from;
       const to = spans.length > 0 ? spans[spans.length - 1].to : g.to;
-      // 名字可能整场都取不到（实测：存档里该槽位的 userinfo 值长度为 0，见 boreas dem 的键 2/3）⇒ 与其留空，不如把「存档没给名字」这件事写在名字位上。
+      // 名字可能整场都取不到（例如该槽位的 userinfo 值为空）⇒ 与其留空，不如在名字位写明「存档 userinfo 为空」。
       const ownNames = g.guid ? [...(this.aliases.namesByGuid.get(g.guid) ?? [])] : [];
       const rowName =
         ownNames[0] || this.nameFor(slot, entity, to) || `未知名 · 实体 #${entity}（存档 userinfo 为空）`;
@@ -1578,6 +1562,7 @@ export class DemoPanel {
     return cls ? `${cls} #${entity}` : `#${entity}`;
   }
 
+  /** 供底部时间轴使用的占用标记：每个「进服 / 换人」点一条，带那一刻的在场名单（供滑杆上的圆簇按播放头查询）。 */
   occupancyMarks(): Array<{ ratio: number; items: Array<{ name: string; isBot: boolean; entity: number }> }> {
     const total = Math.max(1, this.totalTicks);
     const presence = this.presenceWindows();
@@ -1661,10 +1646,9 @@ export class DemoPanel {
     // 渲染主体一律走 `v`；`i` / `row` 两个名字保持原样，只为让下面那段模板不必重排
     const i = { slot: v.slot, entityIndex: v.entity, userId: v.userId, guid: v.guid, isBot: v.isBot, name: v.name };
     const row = { facts: v.facts, track: v.track, span: null };
-    // 取舍：看板上只留「看录像时要判断的几件事」——身份（真人还是脚本）、在场区间、队伍 / 生命、位姿有没有采到。
+    // 取舍：面板上只留「看录像时要判断的几件事」——身份（真人还是脚本）、在场区间、队伍 / 生命、位姿有没有采到。
     const facts = row.facts;
     // 在场 = 这个身份自己的区间：`spans` 按起点升序且已并段，首段起点与末段终点就是这一行的时间范围。
-    // 原先取整条实体轨迹的窗口 ⇒ 同一实体上先后三位占用者的读数完全一样。
     const spanText =
       v.spans.length > 0
         ? this.fmtClock(this.secAt(v.spans[0].from)) +
@@ -1712,8 +1696,7 @@ export class DemoPanel {
         `${deathTimes}${alsoAt}；${scopeNote}`
       : `槽号 ${i.slot}；实体号 #${i.entityIndex}；userID ${i.userId}；guid ${i.guid || '（空）'}；未采到位姿${alsoAt}；${scopeNote}`;
     // 人物名牌（与「录像」页同一套语彙）：轨迹色点 + 名字 + 角色标签。
-    // 色点取该实体的轨迹配色（`rows` 里按序号分配，与录像页的 `.track-dot` 同源），
-    // 这样「看板上这个人 / 3D 里那条轨迹」一眼能对上，不必读文字。
+    // 色点取该实体的轨迹配色（与录像页的 `.track-dot` 同源），使「面板上这个人 / 3D 里那条轨迹」一眼能对上。
     const color = '#' + (this.trackColor ?? this.colorOf(i.entityIndex)).toString(16).padStart(6, '0');
     const tag = i.isBot ? '脚本' : i.guid ? '真人' : '未知';
     this.detail.innerHTML = `
@@ -1721,8 +1704,7 @@ export class DemoPanel {
         <span class="dmp-who-dot" style="background:${color}" title="轨迹配色（与录像页的轨迹点同源）"></span>
         <span class="dmp-who-name">${this.esc(
           // 以用户点的那一行为准（跨实体号也认）：同一实体被多条身份行共用时，按签名表槽位
-          // 取名字会把两个人对调（浏览器实测：点 GenShin 显示西绪弗斯、反之亦然）。
-          // 自动跟随 / 过关记录跳转没有「点的那一行」，改按实体号回查身份（见 `detailView`）。
+          // 取名字会把两个人对调。自动跟随 / 过关记录跳转没有「点的那一行」，改按实体号回查身份（见 `detailView`）。
           v.name,
         )}</span>
         <span class="dmp-who-tag${i.isBot ? '' : ' human'}">${tag}</span>
@@ -1736,14 +1718,13 @@ export class DemoPanel {
         }
       </div>
       </div>`;
-    // 这里原先还有一个「tick 采样点」复选框（逐实体的 `.dmp-opts`）—— owner 实测：它与时间轴 `.tl-opts` 里的同名开关功能重叠且互相打架（两处写同一件事，面板那处点不动/状态对不上），已按 owner 要求移除。
     this.note.textContent = '';
     this.detail.title = row.facts
       ? '说明：位姿采样自实体增量流；本工程该层尚未逐位对齐，故区间未必完整。队伍与生命取自同一批采样里的 m_iTeamNum / m_iHealth / m_lifeState。'
       : '说明：本条录像未采到该玩家的位姿 —— `CCSPlayer` 没有类别基线，坐标只能靠增量下发，而该层尚未逐位对齐。';
   }
 
-  /** 把实体号对应的轨迹交给外部（`apps/viewer/src/app.ts` 的录像会话负责 `addTrack` + 切第一人称视角 + 播放）。 */
+  /** 把实体号对应的轨迹交给外部（`src/replay/observer/app.ts` 的录像会话负责 `addTrack` + 切第一人称视角 + 播放）。 */
   pickEntity(entityIndex: number): void {
     this.jumpTo(entityIndex);
   }
@@ -1790,16 +1771,15 @@ export class DemoPanel {
     const label =
       rosterName ||
       (row?.info.name && row.info.name.length > 0 ? row.info.name : `#${entityIndex} ${track.className}`);
-    // 详情面板要跟着换人：这条路径以前只同步 `selected`，而 `selected` 按实体号找的是
-    // 第一条同实体的条目 ⇒ 同一实体被多条身份行共用时点第三条仍显示第一条。
-    // 记住"当前跟随的是谁"：详情名牌与信息条都以它为准（见 `refreshRosterState`）。
+    // 详情面板要跟着换人：`selected` 按实体号只找到第一条同实体条目，故同时记录
+    // `detailSubject` 与 `lastPickedEntity`（详情名牌与信息条以它为准，见 `refreshRosterState`）。
     this.lastPickedEntity = entityIndex;
     this.lastReportedName = label;
     const idx = this.rows.findIndex((x) => x.info.entityIndex === entityIndex);
     if (idx >= 0) {
       this.selected = idx;
     } else {
-      // `userinfo` 条目表里没有这个人（实测这些录像该表只覆盖部分槽位，中途加入的真人不在其中）⇒补一条兜底行并按实体号回推槽位：槽号取 `实体号 − 1` 而不是 -1，这样详情名牌能继续按 tick 轮换（`refreshRosterState` → `nameAtSlot(槽号, tick)`）；`userId` / `guid` 如实留空。
+      // `userinfo` 条目表里没有这个人（该表可能只覆盖部分槽位，中途加入的真人不在其中）⇒ 补一条兜底行并按实体号回推槽位：槽号取 `实体号 − 1` 而不是 -1，这样详情名牌能继续按 tick 轮换（`refreshRosterState` → `nameAtSlot(槽号, tick)`）；`userId` / `guid` 如实留空。
       const s = track.samples;
       this.rows.push({
         info: { slot: rosterRow ? entityIndex - 1 : -1, entityIndex, name: label, userId: 0, guid: '', isBot: false },

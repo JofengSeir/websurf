@@ -2,7 +2,7 @@
 
 import type { BitReader } from './bits.js';
 
-// 常量（取自 src/public/dt_common.h）
+// 常量（取自 SDK 头文件 `test/project/source-sdk-2013-master/src/public/dt_common.h`）
 
 /** 属性类型枚举（`SendPropType`）。 */
 export const enum PropType {
@@ -89,7 +89,6 @@ export function classIdBitsFor(numClasses: number): number {
   return Math.max(1, bits);
 }
 
-/** 读取发送表区（`dem_datatables` 载荷的前半段），游标停在终止位之后。 */
 /** 诊断：演示流里重名的发送表（同名会被 `Map` 覆盖，导致属性丢失）。 */
 export const duplicateTableNames: string[] = [];
 
@@ -102,6 +101,7 @@ export let ownTrace: string[] = [];
 /** 诊断：DataTable 属性是否被排除集命中的留痕（见 `gather` 的 DataTable 分支）。 */
 export let dtTrace: string[] = [];
 
+/** 读取发送表区（`dem_datatables` 载荷的前半段），游标停在终止位之后。 */
 export function readSendTables(r: BitReader): Map<string, SendTable> {
   const tables = new Map<string, SendTable>();
   for (let guard = 0; guard < 4096; guard++) {
@@ -172,7 +172,7 @@ export interface FlatProp {
   ownerTable: string;
   /** 在展平序列中的下标（= 线上属性位图的下标）。 */
   index: number;
-  /** `DPT_Array` 的元素模板：引擎把数组的元素属性紧挨着写在数组属性之前并打上 `SPROP_INSIDEARRAY`，该模板不单独占位，只由数组属性在解码时复用。 */
+  /** `DPT_Array` 的元素模板：引擎把数组的元素属性紧挨着写在数组属性前面并打上 `SPROP_INSIDEARRAY`，该模板不单独占位，只由数组属性在解码时复用。 */
   elementProp?: SendProp;
   /** 向量元素组：`SENDINFO_VECTORELEM(name, i)` 声明出来的 `name[0]`…`name[n-1]` 是连续的同基名属性且都带 `SPROP_IS_A_VECTOR_ELEM`，引擎把它们合成一个扁平项（序号只占一格），线上先写 `n` 位「该元素本帧是否发送」位图，再按序只写被发送元素的值。 */
   vectorElems?: SendProp[];
@@ -180,11 +180,11 @@ export interface FlatProp {
 
 /** 展平选项（诊断开关：引擎细节的两种读法）。 */
 export interface FlattenOptions {
-  /** 遍历顺序：`false` = 属性序（当前实现）；`true` = 子表属性一律先于本表数据属性。 */
+  /** 遍历顺序（仅 `authoritativeGather: false` 时生效）：`false` = 属性序；`true` = 子表属性先于本表数据属性。 */
   childFirst?: boolean;
   /** `SPROP_CHANGES_OFTEN` 前置方式：`true` = 稳定分区（保序）；`false` = 引擎式交换。 */
   stablePriority?: boolean;
-  /** 按权威实现（`datatable.rs` 的 `push_props_collapse`）分流子表：可折叠子表就地内联（其普通属性混进当前帧），不可折叠子表另起一帧（整段展开后立刻落到结果末尾）。缺省关闭。 */
+  /** 按权威实现（`datatable.rs` 的 `push_props_collapse`）分流子表：可折叠子表就地内联（其普通属性混进当前帧），不可折叠子表另起一帧（整段展开后立刻落到结果末尾）。缺省开启；传 `false` 退回非权威顺序，仅作对照。 */
   authoritativeGather?: boolean;
   /** 是否把 `SPROP_INSIDEARRAY` 的数组元素模板也算进序列（诊断对照）。 */
   includeInsideArray?: boolean;
@@ -196,23 +196,21 @@ export interface FlattenOptions {
   mergeVectorElems?: boolean;
 }
 
-/** 展平一张发送表的属性树（算法见文件头注释）。 */
-/** 诊断：从展平序列里删掉第 N 项（缺省 −1 = 不删）。见 `flattenSendTable` 末尾注释。 */
+/** 诊断：从展平序列里删掉第 N 项（缺省 −1 = 不删）。 */
 export let flatDropIndex = -1;
-
-/** 曾经的实验开关「运动优先（实验展平顺序）」已删除（owner：用不上了）。 */
 
 /** 设置要删除的展平项下标（见 `flatDropIndex`）。 */
 export function setFlatDropIndex(v: number): void {
   flatDropIndex = v;
 }
 
-/** CS 玩家类展平序列里需要删掉的那一项的下标（实测得出，非源码推导）。 */
+/** CS 玩家类展平序列里需要删掉的那一项的下标（经验值，非源码推导）。 */
 export const PLAYER_DROP_INDEX = 1;
 
 /** 是否启用 CS 玩家类的定向删项修正（见 `PLAYER_DROP_INDEX`）。 */
 export const ENABLE_PLAYER_DROP = false;
 
+/** 展平一张发送表的属性树：收集叶子属性、应用排除项与扁平分流，再按 `opts` 合并向量元素并前置 `SPROP_CHANGES_OFTEN` 项。 */
 export function flattenSendTable(
   tableName: string,
   tables: Map<string, SendTable>,
@@ -222,8 +220,7 @@ export function flattenSendTable(
   const excludes = new Set<string>(); // "表名\0属性名"
   const visiting = new Set<string>();
 
-  // 权威展平分流缺省开启：实测与引擎逐项一致（引擎侧 15 个下标命中 5/5、表长 635→535）。
-  // 显式传 `authoritativeGather: false` 可退回旧顺序（仅作对照用）。
+  // 权威展平分流缺省开启，与引擎逐项一致；显式传 `authoritativeGather: false` 可退回属性序（仅作对照用）。
   const authGather = opts.authoritativeGather !== false;
 
   if (authGather) {
@@ -235,7 +232,7 @@ export function flattenSendTable(
       processed.add(name);
       for (const p of t.props) {
         if ((p.flags & SPROP.EXCLUDE) !== 0) {
-          excludes.add(`\u0000`);
+          excludes.add(`${p.excludeDTName ?? ''}\u0000${p.name}`);
         } else if (p.type === PropType.DataTable) {
           const sub = p.dtName ?? p.name;
           if (!processed.has(sub)) buildExcludes(sub);
@@ -254,7 +251,7 @@ export function flattenSendTable(
     for (let i = 0; i < t.props.length; i++) {
       const p = t.props[i];
       if ((p.flags & SPROP.EXCLUDE) !== 0) {
-        // 此处必须无条件收集：实测"只在预扫里收集"会让表长从 635 涨到 644、命中从 3/5 掉到 0/5 说明我方那份预扫走不到 `gather` 实际能走到的全部表，收不全排除项。
+        // 此处必须无条件收集：只在预扫里收集会漏掉 `gather` 实际能走到的表，排除项收不全。
         excludes.add(`${p.excludeDTName ?? ''}\u0000${p.name}`);
         continue;
       }
@@ -273,7 +270,7 @@ export function flattenSendTable(
         if (authGather) {
           // 权威分流（`datatable.rs` 的 `push_props_collapse`）：可折叠子表就地内联（其普通属性
           // 混进当前 `own`），不可折叠子表另起一帧（整段展开后立刻落到 `raws`）。
-          // 早先一律就地递归，缺了这条分流 —— 实测表现为 `m_flDucktime` 缺失、下标位移量互不相等。
+          // 可折叠与不可折叠必须分流，否则属性缺失且下标位移量不一致。
           if (!visiting.has(sub)) {
             if ((p.flags & SPROP.COLLAPSIBLE) !== 0) gather(sub, own);
             else gather(sub);
@@ -287,21 +284,19 @@ export function flattenSendTable(
         }
         continue;
       }
-      // 数组元素模板：紧挨着数组属性之前、且带 SPROP_INSIDEARRAY 的那一项
+      // 数组元素模板：紧邻数组属性前面、且带 SPROP_INSIDEARRAY 的那一项
       const prev = i > 0 ? t.props[i - 1] : undefined;
       const elementProp =
         p.type === PropType.Array && prev && (prev.flags & SPROP.INSIDEARRAY) !== 0 ? prev : undefined;
       own.push({ prop: p, ownerTable: name, elementProp });
-      // 定点留痕：这两个属性在不同遍历顺序下各缺一条，而所有跳过路径（EXCLUDE / INSIDEARRAY /
-      // DataTable）与实际排除集都已排除 —— 故先确认它们有没有进 own，据此分流到唯一一处代码。
+      // 定点留痕：确认 m_flDucktime / m_flFallVelocity 是否进入 `own` 队列。
       if (p.name === 'm_flDucktime' || p.name === 'm_flFallVelocity') {
         ownTrace.push(`[OWN] ${name}[${i}] ${p.name} 已入列`);
       }
     }
     if (opts.childFirst) {
-      // 本表属性先入、再递归基类（基类段落到最后）。引擎实测：`DT_BaseEntity.movetype` 落在下标
-      // 470（很靠后），而"子表先"的实现把它排到了 30。原实现两支都是"子表先"，故 `childFirst`
-      // 开关没有任何效果（实测顺序一字不变）—— 此处修正其语义。
+      // 本表属性先入、再递归基类（基类段落到最后），使 `DT_BaseEntity.movetype` 等基类属性落在序列后部；
+      // `childFirst` 控制子表是否先于本表属性。
       target.push(...own);
       for (const s of subs) if (s) gather(s);
     } else {
@@ -317,22 +312,23 @@ export function flattenSendTable(
   };
   gather(tableName);
   if (authGather) {
-    // 第二遍：排除项是边遍历边补齐的，第一遍里 `gather(DT_BaseAnimating)` 遇到 `m_flPoseParameter`
-    // 时集合中还没有该键（实测留痕"排除集里=否"），于是该整表跳过的子表照常展开 —— 属性总量因此多出
-    // 约 100 条。第一遍跑完后 `excludes` 已是全集，第二遍的 DataTable 级排除判断才会真正生效。
+    // 第二遍：排除项在遍历中边补边用，第一遍可能尚未收全（例如 `gather(DT_BaseAnimating)` 遇到
+    // `m_flPoseParameter` 时集合里还没有该键），导致本该整表跳过的子表被展开。第一遍后 `excludes`
+    // 已是全集，第二遍的 DataTable 级排除判断才会真正生效。
     raws.length = 0;
     visiting.clear();
     gather(tableName);
   }
 
-  // Local/NonLocal 二选一：`m_vecOrigin` 在 `DT_CSLocalPlayerExclusive`（本机玩家）与 `DT_CSNonLocalPlayerExclusive`（其他玩家）各有一份，引擎按客户端只保留其中一份。
+  // 记录本轮排除集并过滤命中项。`m_vecOrigin` 在 `DT_CSLocalPlayerExclusive`（本机玩家）与
+  // `DT_CSNonLocalPlayerExclusive`（其他玩家）各有一份，排除项保证按客户端只保留其中一份。
   lastExcludes = [...excludes];
   const kept = raws
     .filter((e) => !excludes.has(`${e.ownerTable}\u0000${e.prop.name}`))
     ;
 
   // 向量元素合并（缺省关闭，见 `FlattenOptions.mergeVectorElems`）：连续、同基名、均带
-  // SPROP_IS_A_VECTOR_ELEM 的 `name[i]` 合成一项。合并发生在优先级排序之前，合并项标志取并集。
+  // SPROP_IS_A_VECTOR_ELEM 的 `name[i]` 合成一项，合并项标志取并集；先合并，再做优先级排序。
   const merged: { prop: SendProp; ownerTable: string; elementProp?: SendProp; vectorElems?: SendProp[] }[] = [];
   if (!opts.mergeVectorElems) {
     merged.push(...kept);
@@ -383,7 +379,7 @@ export function flattenSendTable(
   }
   // 诊断：删掉展平序列里的第 N 项（缺省 −1 = 不删）。
   if (flatDropIndex >= 0 && flatDropIndex < flat.length) flat.splice(flatDropIndex, 1);
-  // CS 玩家类的定向修正（`PLAYER_DROP_INDEX`）当前缺省关闭：实测它单独启用时，真录像上玩家轨迹 2 条 / 跨度 18674 u / yaw 跨 269.4°（包解析率 99.93% ✓），但空服夹具的包解析率会
+  // CS 玩家类的定向修正（`PLAYER_DROP_INDEX`）当前缺省关闭：启用前需在真录像与空服夹具上复核包解析率。
   if (
     ENABLE_PLAYER_DROP &&
     flat.length > PLAYER_DROP_INDEX &&

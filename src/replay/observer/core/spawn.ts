@@ -2,7 +2,7 @@
 import { bspYawToCsYaw } from '../../support/pose.js';
 import type { SpawnPoint } from './bsp.js';
 
-/** 结构化 bbox（与 `apps/viewer/src/ui/mapinfo.ts` 的 `WorldBox` 同形；core 不反向依赖 ui）。 */
+/** 结构化 bbox（与 `src/replay/observer/ui/mapinfo.ts` 的 `WorldBox` 同形；core 不反向依赖 ui）。 */
 export interface Box3Like {
   min: [number, number, number];
   max: [number, number, number];

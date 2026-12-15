@@ -1,11 +1,13 @@
 /**
- * ts-shared 核心模块的 Node 单测（T-P2-4）。
+ * ts-shared 及共享渲染/回放逻辑的 Node 单测。
  *
- * 覆盖四个高频纯逻辑模块：
- * - src/ts-shared/app/sim-clock.ts     固定步长累加器（时基、钳制、频率、统计、回调）；
- * - src/ts-shared/auth/shared-state.ts  SAB 通道（键位掩码、输入累加/消费、权威帧双缓冲、seqlock 元数据）；
+ * 覆盖 ts-shared、共享渲染层、回放与 debug-tools 的核心逻辑：
+ * - src/ts-shared/app/sim-clock.ts      固定步长累加器（时基、钳制、频率、统计、回调）；
+ * - src/ts-shared/input/key-mask.ts、input-layer.ts  键位掩码与输入累加/消费；
  * - src/ts-shared/app/config-sync.ts    全量同步与增量 patch 的纯边界；
- * - src/ts-shared/phys/world-builder.ts 碰撞数据 JSON/WSBW 编码降级（二进制块成对不变量）。
+ * - src/ts-shared/phys/world-builder.ts 碰撞数据 JSON/WSBW 编码降级（二进制块成对不变量）；
+ * - src/renderer-shared 的场景/水面/可见性/后处理/渲染设置/渲染 SAB 与帧调度单测；
+ * - src/replay 的回放解析与 src/debug-tools 的调试工具单测。
  *
  * 运行：node src/scripts/test-ts-shared.mjs（或根目录 npm run test:ts）。
  * 依赖：只用 Node 内置 node:test / node:assert/strict；TS 由各端已有的 esbuild 在内存中转译，
@@ -126,12 +128,12 @@ const { buildWorldBundle } = await loadTsBundle('src/ts-shared/phys/world-builde
 // 实体运行期宿主：验证 load() 保留出生期 func_door 镜像并在 update() 重放到 predPhys。
 const { EntityGameplay } = await loadTsBundle('src/ts-shared/gameplay/entity-gameplay.ts', 'entity-gameplay');
 const { EntitySystem, createRecordingHost } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'entity-system');
-// 预测呈现循环：验证 P6 的 phys.tick 返回状态复用与 afterTick/take_event 回退条件。
+// 预测呈现循环：验证 phys.tick 返回状态复用与 afterTick/take_event 回退条件。
 const { createPlayerPresentation } = await loadTsBundle('src/ts-shared/app/player-presentation.ts', 'player-presentation');
 
 // 近平面控制器：验证纯转视角不触发球距离重扫、ratio=0 命中短路。
 const { NearPlaneController } = await loadTsBundle('src/renderer-shared/camera/near-plane.ts', 'near-plane');
-// P0/P1 优化回归：BloomPostFx 复用帧跳过模糊 + VisibilityController 静态包围缓存 + 水面斜裁剪 + 透明排序。
+// 渲染回归：BloomPostFx 复用帧跳过模糊 + VisibilityController 静态包围缓存 + 水面斜裁剪 + 透明排序。
 const { BloomPostFx, buildDepthProxy } = await loadTsBundle('src/renderer-shared/environment/post-fx.ts', 'post-fx');
 const { createRenderFrameContext, mirrorFrameContext } = await loadTsBundle('src/renderer-shared/scene/render-context.ts', 'render-context');
 const { VisibilityController } = await loadTsBundle('src/renderer-shared/scene/visibility-controller.ts', 'visibility-controller');
@@ -417,7 +419,7 @@ test('config-sync: snapshot 返回 sections 的深拷贝', () => {
   assert.equal(config.render.fov, 90);
 });
 
-// ── door-motion：func_door 平移换算（T-N4） ──────────────────────────────────────
+// ── door-motion：func_door 平移换算 ────────────────────────────────────────────
 // 口径对照 Source `CBaseDoor::Spawn`：方向由 `AngleVectors` 的 forward 转 Y-up，
 // 行程 = |dir·OBB| - lip，speed 是 HU/s。真实样例来自
 // test/maps/ze_cursed_bear_tales_v1_2.bsp（Y-up 尺寸 = BSP model AABB 的 [y,z,x]）。
@@ -460,12 +462,12 @@ test('door-motion: brush 体积并集尺寸（AABB 平移不变，等价 OBB 尺
 
 test('door-motion: 行程 = |dir·OBB| - lip，投影小于 lip 时钳 0', () => {
   const size = [320, 304, 36];
-  assert.equal(doorMoveDistance(size, [0, 1, 0], 64), 240); // 实测 #200 lvl2_door
-  assert.equal(doorMoveDistance([1, 656, 168], [0, 1, 0], 300), 356); // 实测 #589 lvl1_door_08
+  assert.equal(doorMoveDistance(size, [0, 1, 0], 64), 240); // lvl2_door
+  assert.equal(doorMoveDistance([1, 656, 168], [0, 1, 0], 300), 356); // lvl1_door_08
   assert.equal(doorMoveDistance(size, [0, 1, 0], 0), 304);
   assert.equal(doorMoveDistance(size, [0, 1, 0], 304), 0);
   assert.equal(doorMoveDistance(size, [0, 1, 0], 400), 0);
-  assert.ok(near(doorMoveDistance([356, 16, 356], [Math.SQRT1_2, 0, Math.SQRT1_2], 0), 503.46, 1e-4)); // 实测 #1355 45° 门
+  assert.ok(near(doorMoveDistance([356, 16, 356], [Math.SQRT1_2, 0, Math.SQRT1_2], 0), 503.46, 1e-4)); // 45° 门
   assert.equal(doorMoveDistance(size, undefined, 0), 0);
   assert.equal(doorMoveDistance(undefined, [0, 1, 0], 0), 0);
 });
@@ -483,7 +485,7 @@ test('door-motion: 行程时长 = 距离 / speed，按剩余进度线性折算',
   assert.equal(doorTravelSeconds(240, 100, 0.25), 0.6);
   assert.equal(doorTravelSeconds(240, 100, -0.5), 1.2);
   assert.equal(doorTravelSeconds(0, 100), 0);
-  assert.equal(doorTravelSeconds(156, 1), 156); // 实测 #1315 speed=1，忠实 Source 的慢速
+  assert.equal(doorTravelSeconds(156, 1), 156); // speed=1：忠实 Source 的慢速
 });
 
 test('door-motion: 位移 = 方向 * 行程 * progress，progress 钳 0..1', () => {
@@ -494,7 +496,7 @@ test('door-motion: 位移 = 方向 * 行程 * progress，progress 钳 0..1', () 
   vecNear(doorMoveOffset([1, 0, 0], 240, 0), [0, 0, 0]);
 });
 
-// ── rotation：func_rotating / func_door_rotating 的轴与角度换算（T-N5） ──────────
+// ── rotation：func_rotating / func_door_rotating 的轴与角度换算 ────────────────
 // 轴语义以 bmodels.cpp:673-684 的 QAngle + physics_main.cpp:794-797 的欧拉积分 +
 // vector.h:2191-2196 的 QAngleToAngularImpulse 为准：flag4 绕 Source X、flag8 绕 Source Y、
 // 默认绕 Source Z；换到 three 轴序（convert.rs 的 map_coords）即 [0,0,1] / [1,0,0] / [0,1,0]。
@@ -568,7 +570,7 @@ test('rotation: 旋转门角度按 progress 线性插值并钳 0..1', () => {
 });
 
 test('rotation: 枢轴组放置的 rest 零变化不变量（world = pivot + worldPos - pivot）', () => {
-  const pivot = [12556, 12896, -140]; // 实测 #116 lvl2_rotate 的 BSP origin
+  const pivot = [12556, 12896, -140]; // lvl2_rotate 的 BSP origin
   const meshWorld = [12556, 12896, -140]; // 合并后 mesh 已清零局部变换，世界坐标 = 0；这里取与 pivot 重合的最简分支
   const placed = dynamicEntityGroupPlacement(pivot, meshWorld);
   vecNear(placed.position, pivot);
@@ -587,14 +589,14 @@ test('rotation: 枢轴组放置的 rest 零变化不变量（world = pivot + wor
   ], offsetWorld);
   // 未合并路径：子 mesh 世界坐标 = 实体 origin（父链平移仍在），偏移应为 0 而不是 -pivot。
   vecNear(dynamicEntityGroupPlacement(pivot, pivot).meshOffset, [0, 0, 0]);
-  // 缺 pivot（旧 GLB / 无 origin 实体）→ 组在原点，行为与改造前一致。
+  // 缺 pivot（旧 GLB / 无 origin 实体）→ 组在原点，不旋转。
   vecNear(dynamicEntityGroupPlacement(null, [4, 5, 6]).position, [0, 0, 0]);
   vecNear(dynamicEntityGroupPlacement(null, [4, 5, 6]).meshOffset, [4, 5, 6]);
   vecNear(dynamicEntityGroupPlacement([1, Number.NaN, 3], [1, 2, 3]).position, [1, 0, 3]);
 });
 
 test('rotation: 动态实体组绕自身 BSP origin 旋转（rest 世界坐标零变化）', () => {
-  // 造一个「合并前」的场景：实体节点 translation = BSP origin（GLB 导出即如此），
+  // 造一个未合并的场景：实体节点 translation = BSP origin（GLB 导出即如此），
   // mesh 几何已世界烘焙、局部变换单位阵（scene-optimizer 的 exclude 分支结果）。
   const root = new THREE.Scene();
   const entityNode = new THREE.Group();
@@ -886,7 +888,7 @@ test('simClock.pendingMs 与 64tick 固定步长插值在 144Hz/320Hz 下无重�
         clock.pump(tCursor);
       }
       tCursor = now;
-      // 渲染前补 pump 到当前 rAF 时刻（修复后的 RendererMain.tick 行为）
+      // 渲染前补 pump 到当前 rAF 时刻（与 RendererMain.tick 行为一致）
       clock.pump(now);
       assert.ok(clock.pendingMs >= 0 && clock.pendingMs < 1.0 + 1e-9, `${label} pendingMs 越界: ${clock.pendingMs}`);
       const alpha = Math.max(0, Math.min(1, (physAcc + clock.pendingMs / 1000) / physStepSec));
@@ -895,7 +897,7 @@ test('simClock.pendingMs 与 64tick 固定步长插值在 144Hz/320Hz 下无重�
       lastCamX = camX;
     }
 
-    // 跳过第 1 个 64Hz 物理步建立前后双快照之前的启动帧，后续每一帧位移必须严格相等且无零帧/回跳
+    // 跳过首个 64Hz 物理步建立双快照前的启动帧，后续每一帧位移必须严格相等且无零帧/回跳
     const startIdx = Math.ceil((2 * 1000 / physHz) / frameMs) + 1;
     const expected = speed * (frameMs / 1000);
     for (let i = startIdx; i < deltas.length; i++) {
@@ -911,7 +913,7 @@ test('NearPlaneController 视锥安全收缩、防 Z-Fighting、动态位移与�
   const THREE = createRequire(import.meta.url)('three');
   const ctrl = new NearPlaneController();
 
-  // 1. 大图默认 near 封顶 7 HU（对齐起源 DEFAULT_NEARZ = 7，不再取到 32.72 造成跳帧穿墙）
+  // 1. 大图默认 near 封顶 7 HU（对齐起源 DEFAULT_NEARZ = 7，避免近裁剪面过大导致穿墙）
   const surf666Default = NearPlaneController.defaultNearForScene(32720);
   assert.equal(surf666Default, 7, `surf_666 默认 near 应封顶 7，实际 ${surf666Default}`);
   ctrl.setDefaultNear(surf666Default);
@@ -1154,7 +1156,7 @@ test('跨通道错峰令牌与 Bloom 空间分块深度代理视锥/距离剔除
   fx.renderGlow(scene, cam, [glowMesh]); // tick=1，跳过
   fx.overlay();
 
-  // Water V2 不再占用 heavyPassUsed 令牌；直接验证重型通道置位 heavyPassUsed=true 时 Bloom 顺延 1 帧
+  // Water V2 不占用 heavyPassUsed 令牌；验证重型通道置位 heavyPassUsed=true 时 Bloom 顺延 1 帧
   frameCtx.heavyPassUsed = false;
   cam.position.x = 12;
   cam.updateMatrixWorld(true);
@@ -1292,7 +1294,7 @@ test('VisibilityController 静态块缓存世界包围盒且动态位移后立�
   assert.equal(vis.items[0].center.x, 100);
   assert.equal(vis.items[0].box.min.x, 95);
 
-  // 静态块第 2 帧：matrixWorld 未变，走缓存分支；把 center 临时改成哨兵值验证不会重复乘法覆盖
+  // 静态块 matrixWorld 未变时走缓存分支；把 center 临时改成哨兵值验证不会重复乘法覆盖
   vis.items[0].center.x = 12345;
   vis.update(cam, null);
   assert.equal(vis.items[0].center.x, 12345, '静态块 matrixWorld 未变时应命中世界包围缓存');
@@ -1569,7 +1571,7 @@ test('applyClusterIndex 跨帧 LOD_FAR->LOD_NEAR 不丢差分且未上传 update
   applyClusterIndex(items, pvs, 2);
   assert.equal(mesh.geometry.drawRange.count, 0);
 
-  // C: 同 ver=2 再跑一帧（过去这里会清空 pendingChanged）
+  // C: 同 ver=2 再跑一帧（不得清空 pendingChanged）
   applyClusterIndex(items, pvs, 2);
 
   // D: 块回到 LOD_NEAR（仍在同一 ver=2 / cluster 2）：必须补齐可见三角形
@@ -2385,7 +2387,7 @@ test('optimize-flags: OPTIMIZE_PRESETS 三档完备且 matchOptimizePreset 精�
   assert.equal(matchOptimizePreset({ ...byId.balanced.flags, skipBloom: true }), null);
 });
 
-// ── PB-1：PVS cluster 负载表与速度前瞻 ───────────────────────────────────────────
+// ── PVS cluster 负载表与速度前瞻 ────────────────────────────────────────────────
 
 /** 纯 TS 模块按单文件转译加载（cluster-load-table.ts 无任何运行时 import）。 */
 const { buildClusterLoadTable, sampleLookaheadLoad } = await loadTs(
@@ -2645,7 +2647,7 @@ test('cluster-load-table: 高速冲向重载洞穴提前预警，静止/低速�
 
 
 
-// ── PB-2：同帧预算预估与高速运动态控制器 ─────────────────────────────────────────
+// ── 同帧预算预估与高速运动态控制器 ──────────────────────────────────────────────
 // predictive-budget.ts 相对 import ./cluster-load-table.js，必须用 loadTsBundle 打包。
 
 const {
@@ -2824,7 +2826,7 @@ test('predictive-budget: 泛光只按实际 elapsed 加自身 EMA，不重复计
     }
     assert.equal(ctrl.highMotion, true);
     assert.ok(ctrl.loadPressure < 0.6);
-    // 主通道 EMA 被抬到约 1.5ms；旧公式会在 1.0ms elapsed 上再加它和天空，误判超槽。
+    // 泛光判断只叠加 spentMs 与 emaBloomMs，不叠加主通道/天空 EMA：1.0ms elapsed 不超槽，2.1ms 才超槽。
     ctrl.recordFrame(5, 0, 0, 0.1);
     assert.equal(ctrl.evaluateBeforeBloom(1.0).skipBloom, false);
     assert.equal(ctrl.evaluateBeforeBloom(2.1).skipBloom, true);
@@ -3035,7 +3037,7 @@ test('render-context: 预测预算 6 个新字段默认 false/0，镜像仍只�
   assert.equal(ctx.predSkipBloom, false);
   assert.equal(ctx.lastWaterPassMs, 0);
   assert.equal(ctx.lastBloomPassMs, 0);
-  // 既有字段的默认值不得被 PB-2 改动
+  // 既有字段的默认值保持不变
   assert.equal(ctx.budgetLevel, 0);
   assert.equal(ctx.lastFrameDtMs, 0);
   assert.equal(ctx.heavyPassUsed, false);
@@ -3077,7 +3079,7 @@ test('render-context: 预测预算 6 个新字段默认 false/0，镜像仍只�
   }
 });
 
-// ── viewer 回放蹲伏视角与极简 Source AABB 幽灵（Step 5）─────────────────────────
+// ── viewer 回放蹲伏视角与极简 Source AABB 幽灵 ──────────────────────────────────
 const duckMod = await loadTsBundle('src/replay/duck.ts', 'viewer-duck');
 const samplingMod = await loadTsBundle('src/replay/sampling.ts', 'viewer-sampling');
 const shavitMod = await loadTsBundle('src/replay/shavit-replay.ts', 'viewer-shavit');
@@ -4436,7 +4438,7 @@ test('frame-budget: __vbspBudgetForce 钳制 0..2，reset 归零档位/窗口', 
 });
 
 
-// ── P2/P6 优化回归：低刷预算、镜像零分配、tick 状态复用、诊断事件摊还截断 ──
+// ── 低刷预算、镜像零分配、tick 状态复用、诊断事件摊还截断 ──
 
 test('frame-budget: lowRefresh 立即回 L0、本帧不评估升档，诊断对象跨帧原地复用', () => {
   const saved = saveBudgetGlobals();
@@ -4601,7 +4603,7 @@ test('player-presentation: tick 快照有效时复用 state()，afterTick 改写
   makePres(phys3, { onPhysEvent: () => {} }).step(1 / 64, 2000);
   assert.equal(c3.stateCalls, 1, '取到事件后必须重新读 state()');
 
-  // ④ tick 返回 void（旧实现）→ 没有快照可用，回退 state()
+  // ④ tick 返回 void（没有快照可用）→ 回退 state()
   const c4 = { tickCalls: 0, stateCalls: 0 };
   makePres(makePhys(c4, () => { c4.tickCalls++; })).step(1 / 64, 3000);
   assert.equal(c4.stateCalls, 1, 'tick 无返回值时回退 state()');
@@ -5259,7 +5261,7 @@ test('point-template: 同名多实体全部登记，env_entity_maker 按 EntityT
 });
 
 
-// ── S7：brush 实体显隐/位移 与 lasers 收集/裁剪/射线 ──
+// ── brush 实体显隐/位移 与 lasers 收集/裁剪/射线 ──
 const { BrushEntityVisibility } = await loadTsBundle(
   'src/renderer-shared/scene/brush-entity-visibility.ts',
   'brush-entity-visibility-unit',
@@ -5557,7 +5559,7 @@ test('lasers: raycastSolidFraction 命中比例与非实心/不可见/掠射放�
 });
 
 
-// ── viewer 二进制回放：文件类型嗅探、位姿角度与 Shavit .replay 合成解析（S12）──
+// ── viewer 二进制回放：文件类型嗅探、位姿角度与 Shavit .replay 合成解析 ──
 // 合成缓冲区全部在测试内按格式规范手工写字节：FINAL 头行 "<版本>:<标签>\n" + 按版本门槛的
 // 小端二进制头 + 定长帧区（每 cell 4 B）；V2 头行 "<帧数>:<标签>\n" + 6-cell 定长帧区。
 const filekindMod = await loadTsBundle('src/replay/support/filekind.ts', 'viewer-filekind');
@@ -6229,9 +6231,8 @@ test('prop: SimClock 欠账守恒与单调步数不变量', () => {
   }
 });
 
-// ── Wave 1 确定性修复属性测试（Card W1-5）──────────────────────────────────────
-// 目的：给 Wave 1 四张修复卡补确定性 PRNG 驱动的属性测试，锁住「非有限值 / 缓存键 /
-// 差角 / 重触发延迟」这类边界不变量。全部只用 node:test + 纯函数或最小宿主（鸭子类型），
+// ── 确定性属性测试：非有限值 / 缓存键 / 差角 / 重触发延迟等边界不变量 ──────────
+// 全部只用 node:test + 纯函数或最小宿主（鸭子类型），
 // 不依赖浏览器、wasm 与 DOM。
 const { EventQueue } = await loadTsBundle('src/ts-shared/entity/event-queue.ts', 'entity-event-queue-prop');
 const { ChatOverlay } = await loadTs('src/ts-shared/dom/chat-overlay.ts', 'chat-overlay-prop');
@@ -6264,7 +6265,7 @@ function w15BoxVolume(index, half) {
 test('prop: EventQueue 非有限 delay 归一，熔断只丢已到期事件、未来事件保留', () => {
   const rng = makePrng(0x51a7e001);
 
-  // 熔断回归点（W1-1）：3 个已到期 + 2 个未来，maxEvents=1 时只能丢已到期的那 2 个。
+  // 熔断回归点：3 个已到期 + 2 个未来，maxEvents=1 时只能丢已到期的那 2 个。
   {
     const q = new EventQueue();
     const target = { fired: [], acceptInput(input) { this.fired.push(input); } };
@@ -6341,7 +6342,7 @@ test('prop: trigger_push 接触回合登记 touchingEntities 并 fire OnStartTou
     'OnStartTouch#1', 'dst,Kill,,5,-1',
   ].concat(extra || []);
 
-  // 非 PUSH_ONCE：进入当帧登记 + fire OnStartTouch（W1-1 回归点），持续接触不重复施力；
+  // 非 PUSH_ONCE：进入当帧登记 + fire OnStartTouch，持续接触不重复施力；
   // 离开走 EndTouch 清空登记，重进再给一次。
   {
     const { sys, player: hostPlayer } = w15LoadSystem(
@@ -6677,7 +6678,7 @@ test('prop: ConfigSync 构造即深拷贝基线 + Object.is 增量（W1-2）', (
     assert.equal(calls.length, callCount, '无变化不再下发');
   }
 
-  // 回归点 2：Object.is 区分 -0 与 0（旧的 === 会吞掉 -0 变更）。
+  // 回归点 2：Object.is 区分 -0 与 0（=== 会把 -0 与 0 视为相等）。
   {
     const config = { render: { level: 0 } };
     const sends = [];
@@ -6883,7 +6884,7 @@ test('prop: lerpAngle 差角先归一化到 [-180,180)（W1-4）', () => {
     return normalized >= 180 ? normalized - 360 : normalized;
   };
 
-  // 回归点：b-a=-700，旧公式 ((b-a+540)%360-180) = -340，新公式差角 = +20。
+  // 回归点：b-a=-700 时差角应取 +20 短弧，而不是 -340。
   assert.ok(Math.abs(lerpAngle(0, -700, 0.5) - 10) < 1e-9, 'b-a=-700 时 t=0.5 应走 +20 短弧');
   assert.ok(Math.abs(lerpAngle(0, -700, 1) - 20) < 1e-9);
   assert.ok(Math.abs(lerpAngle(0, -700, 2) - 40) < 1e-9, 't 不夹紧，按差角线性外推');
@@ -6965,7 +6966,7 @@ test('prop: entity-io timesToFire 非正值永不下溢，正值按次删除（W
     }
   }
 
-  // 损坏负值回归（ROADMAP #24）：-2/-3 多次 fire 后仍保持原值（旧实现会无限下溢且永不删除）。
+  // 损坏负值回归：-2/-3/-7 多次 fire 后仍保持原值（不得下溢或删除条目）。
   for (const n of [-2, -3, -7]) {
     const out = new EntityOutput();
     out.parseEventAction('dst,Use,,' + 0 + ',' + n);
@@ -7070,6 +7071,49 @@ test('render-panel-ui: 水平/垂直 FOV 按画布比例双向换算与比例格
   assert.equal(formatAspectRatio(21 / 9), '21:9');
   assert.equal(formatAspectRatio(1.5), '3:2');
   assert.equal(formatAspectRatio(1.85), '1.85:1');
+});
+
+const { flattenSendTable, PropType, SPROP } = await loadTsBundle('src/replay/demo/tables.ts', 'demo-tables');
+
+test('demo/tables: buildExcludes 预扫记录表名与属性名，后声明的 EXCLUDE 可排除前序子表属性', () => {
+  const mkProp = (name, type, flags = 0, extra = {}) => ({
+    name,
+    type,
+    flags,
+    bits: 0,
+    lowValue: 0,
+    highValue: 0,
+    numElements: 0,
+    priority: 128,
+    ...extra,
+  });
+  const tables = new Map([
+    ['DT_Root', {
+      name: 'DT_Root',
+      needsDecoder: false,
+      props: [
+        mkProp('early_sub', PropType.DataTable, 0, { dtName: 'DT_Target' }),
+        mkProp('late_sub', PropType.DataTable, 0, { dtName: 'DT_Excluder' }),
+      ],
+    }],
+    ['DT_Target', {
+      name: 'DT_Target',
+      needsDecoder: false,
+      props: [
+        mkProp('m_keep', PropType.Int),
+        mkProp('m_drop', PropType.Int),
+      ],
+    }],
+    ['DT_Excluder', {
+      name: 'DT_Excluder',
+      needsDecoder: false,
+      props: [
+        mkProp('m_drop', PropType.Int, SPROP.EXCLUDE, { excludeDTName: 'DT_Target' }),
+      ],
+    }],
+  ]);
+  const flat = flattenSendTable('DT_Root', tables);
+  assert.deepEqual(flat.map((p) => p.prop.name), ['m_keep']);
 });
 
 test('相机回溯只影响眼位，物理旧角度不覆盖最新转向，传送时贴齐', () => {

@@ -335,7 +335,7 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
   return done;
 }
 
-// 等价加速实现（A/B：`globalThis.__vbspVLightFast = false` 回退到上面的 legacy 路径）。
+// 等价加速实现（A/B：`globalThis.__vbspVLightFast = false` 改用上面的基准路径）。
 
 interface SparseFast {
   count: number;
@@ -442,7 +442,7 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
     (gx + 2048) * 4194304 + (gy + 2048) * 2048 + (gz + 2048);
   const { count, sx, sy, sz, sr, sg, sb } = sparse;
 
-  // 样本分桶（与 legacy 相同：Map<key, 样本下标数组>，数组内按样本顺序）
+  // 样本分桶（与基准实现相同：Map<key, 样本下标数组>，数组内按样本顺序）
   const cells = new Map<number, number[]>();
   for (let s = 0; s < count; s++) {
     const k = cellKey(Math.floor(sx[s] * invR), Math.floor(sy[s] * invR), Math.floor(sz[s] * invR));
@@ -454,7 +454,7 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
     arr.push(s);
   }
 
-  // 27 邻域偏移（dx→dy→dz 升序，与 legacy 的循环顺序一致）
+  // 27 邻域偏移（dx→dy→dz 升序，与基准实现的循环顺序一致）
   const offsets = new Int32Array(27);
   {
     let w = 0;
@@ -547,7 +547,7 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
       const dy = sy[s] - y;
       const dz = sz[s] - z;
       const d2 = dx * dx + dy * dy + dz * dz;
-      // 只跳过「必然 d>=R」的样本（留 1ppm 安全余量）；边界样本仍走 sqrt 做与 legacy 相同的精确判定
+      // 只跳过「必然 d>=R」的样本（留 1ppm 安全余量）；边界样本仍走 sqrt 做与基准实现相同的精确判定
       if (d2 > safeR2) continue;
       const d = Math.sqrt(d2);
       if (d >= R) continue;
@@ -558,7 +558,7 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
       wb += sb[s] * w;
       wsum += w;
     }
-    // wsum===0 时保持原值（等价于 legacy 的 else 分支写回 col.getX/Y/Z(i)）
+    // wsum===0 时保持原值（等价于基准实现的 else 分支写回 col.getX/Y/Z(i)）
     if (wsum > 0) {
       const inv = 1 / wsum;
       outR[q] = wr * inv;

@@ -42,11 +42,11 @@ const COLOR_WALL: RgbColor = { r: 1.0, g: 0.2, b: 0.1 };
 const COLOR_TRIGGER_LINKED: RgbColor = { r: 0.2, g: 0.8, b: 0.9 };
 /** 触发碰撞箱：未禁用 + 对玩家生效 + destIndex < 0（紫）。 */
 const COLOR_TRIGGER_ORPHAN: RgbColor = { r: 0.6, g: 0.2, b: 0.9 };
-/** 触发碰撞箱：startDisabled 为真（灰）；判在其余三色之前，优先级最高。 */
+/** 触发碰撞箱：startDisabled 为真（灰）；优先于其余三色判定。 */
 const COLOR_TRIGGER_DISABLED: RgbColor = { r: 0.5, g: 0.5, b: 0.5 };
 /** 触发碰撞箱：未禁用但 spawnflags 既无 Clients 也无 Everything（橙）。 */
 const COLOR_TRIGGER_NON_PLAYER: RgbColor = { r: 1.0, g: 0.6, b: 0.2 };
-/** 实体层 `trigger_push` 加速板体积（绿）：站上去会被设置速度，原先完全不可见。 */
+/** 实体层 `trigger_push` 加速板体积（绿）：站上去会被设置速度。 */
 const COLOR_ENTITY_TRIGGER_PUSH: RgbColor = { r: 0.2, g: 1.0, b: 0.35 };
 /** 实体层其它带体积的 trigger（黄）：trigger_multiple / hurt / gravity 等。 */
 const COLOR_ENTITY_TRIGGER_OTHER: RgbColor = { r: 1.0, g: 0.85, b: 0.3 };
@@ -520,7 +520,7 @@ export class ColliderDebug {
 	/** `.phy` 生成补面（`renderer-main` 用 `buildWorldBundle` 的 phyBevelsJson 注入）。 */
 	private phyBevels: PhyBevelPiece[] = [];
 
-	/** 建 5 个 Group（visible 全为 false）并挂到 scene；不清旧 Group，重复调用会再挂一组。 */
+	/** 建 5 个 Group（visible 全为 false）并挂到 scene；不清除既有 Group，重复调用会再挂一组。 */
 	init(scene: THREE.Scene): void {
 		this.scene = scene;
 		// 新场景首帧必须重建一次触发器线框（Group 刚刚创建，内容为空）
@@ -604,7 +604,7 @@ export class ColliderDebug {
 		triggerViewDistance?: number,
 		brushViewDistance?: number,
 	): void {
-		// 触发器开关/可视距离变化必须置脏（触发器重建已改为脏检查 + 相机移动阈值，不再逐帧）
+		// 触发器开关/可视距离变化必须置脏（触发器重建按脏检查 + 相机移动阈值触发，不逐帧重建）
 		if (
 			this.showTriggers !== showTriggers ||
 			(triggerViewDistance !== undefined && this.triggerViewDistance !== triggerViewDistance)
@@ -729,7 +729,7 @@ export class ColliderDebug {
 		}
 
 		// 2. 触发区线框：三组开关任一打开时按需重建（脏标记 / 可视距离下的相机移动），
-		// 不再每帧重建 —— 触发区内容与相机的耦合只在 triggerViewDistance > 0 的 XZ 粗筛。
+		// 触发区内容与相机的耦合只在 triggerViewDistance > 0 的 XZ 粗筛。
 		if (
 			(this.showTriggers || this.showPushTriggers || this.showOtherTriggers) &&
 			this.triggerGroup &&
@@ -870,8 +870,7 @@ export class ColliderDebug {
 		const full = this.brushViewDistance <= 0;
 		const radiusSq = this.brushViewDistance * this.brushViewDistance;
 		// 距离必须真算进 distSq：上限截断前要按它排序——colliders 是地图序不是距离序，
-		// 视距拉远后若按数组序截断，名额会被远处的 brush 占满、相机附近的反而被截掉
-		// （实测踩过：bevel 视距开大，近处的 bevel 集体消失）
+		// 视距拉远后若按数组序截断，名额会被远处的 brush 占满、相机附近的反而被截掉。
 		const nearby: { brush: Brush; distSq: number }[] = [];
 		for (const brush of colliders) {
 			const nx = Math.max(brush.min.x, Math.min(pos.x, brush.max.x));
@@ -895,7 +894,7 @@ export class ColliderDebug {
 		for (const { brush } of nearby) {
 			for (const plane of brush.planes) {
 				if (plane.isBevel !== true) continue;
-				// 与同 brush 某条非 bevel 平面共面的 bevel 不画（VBSP 的 edge bevel 偶尔与既有真实面同面——surf_666 刀脊 brush 只有东坡有这条共面 bevel，画出来就是 "实体面上贴了张白纸"，且西坡没有对应物、看起来不对称）。
+				// 与同 brush 某条非 bevel 平面共面的 bevel 不画（VBSP 的 edge bevel 偶尔与既有真实面同面，画出来像「实体面上贴了张白纸」）。
 				const n = plane.normal;
 				const dupOfReal = brush.planes.some(
 					(q) =>
@@ -1087,7 +1086,7 @@ export class ColliderDebug {
 		const visPos: number[] = []; // 可视网格顶点流（紫色）
 		let triCount = 0;
 
-		// ⚠️ `MAX_TRI_LINES` 是"先到先得"的截断：按 `triMeshes` 的遍历顺序收集、到顶就 break，于是先被遍历到的（常常是远处的）占满配额、近处的反被丢掉 —— 实测症状：模型多时近处线框消失、只剩远处。
+		// `MAX_TRI_LINES` 是「先到先得」的截断：候选 mesh 先按 XZ 距离由近到远排序，但同一 mesh 内按三角形原顺序收集、到顶就 break——配额用尽后，同 mesh 剩余三角形与更远 mesh 的线框都会被丢弃。
 		const candidates = this.triMeshes
 			.filter((m) => m.surfaceprop === undefined)
 			.map((m) => {
@@ -1173,7 +1172,7 @@ export class ColliderDebug {
 		const colors: number[] = [];
 
 		// 实体层 trigger 体积（加速板等）：整体 AABB 线框，push 绿、其它黄。
-		// 放在传送触发器之前，颜色一眼可分：青/紫/橙/灰=传送类，绿/黄=实体逻辑类。
+		// 先于传送触发器绘制；颜色一眼可分：青/紫/橙/灰=传送类，绿/黄=实体逻辑类。
 		for (const box of this.entityTriggerBoxes) {
 			const isPush = box.classname === 'trigger_push';
 			if (isPush ? !this.showPushTriggers : !this.showOtherTriggers) continue;
@@ -1195,7 +1194,7 @@ export class ColliderDebug {
 		for (const trigger of this.triggers) {
 			if (!trigger.mins || !trigger.maxs) continue;
 			if (!full) {
-				// 触发器 AABB 的 XZ 粗筛（无 mins/maxs 的触发器已在上方跳过）
+				// 触发器 AABB 的 XZ 粗筛（无 mins/maxs 的触发器不参与）
 				const nx = Math.max(trigger.mins.x, Math.min(pos.x, trigger.maxs.x));
 				const nz = Math.max(trigger.mins.z, Math.min(pos.z, trigger.maxs.z));
 				const dx = pos.x - nx;

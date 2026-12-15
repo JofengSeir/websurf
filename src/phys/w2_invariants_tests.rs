@@ -1,9 +1,9 @@
-//! W2-1 不变量回归：TriMesh 实心语义 / start_solid 推出 / all_solid 合并 /
+//! TriMesh 实心语义与边界不变量回归：TriMesh 实心语义 / start_solid 推出 / all_solid 合并 /
 //! teleport 楔形空区间 / 网格与二进制载荷溢出 / 入参 NaN 与实体下标防御。
 //!
-//! 覆盖 PLAN「Card W2-1」的验收点：
+//! 覆盖的不变量：
 //! - 朝下的 TriMesh 面（模型天花板/底面）必须让 `is_position_free` / `collide_attrib`
-//!   检出实心，蹲伏者不能在其下站起穿顶；朝上支撑面保持 T-444 的「面」语义（排除式）。
+//!   检出实心，蹲伏者不能在其下站起穿顶；朝上支撑面保持「面」语义（排除式）。
 //! - `World::trace` 的 brush 全实心（`all_solid`）在同时命中三角形时必须保留。
 //! - 起点实心（`start_solid`）时 `try_player_move` 不得因 `fraction == 1.0` 提前 break，
 //!   推出方向由 escape 法线给出（否则单刷体嵌住每 tick 空转）。
@@ -108,11 +108,11 @@ fn teleport_world_json(planes: &str) -> String {
 }
 
 // ---------------------------------------------------------------------------
-// 1. TriMesh 实心语义（缺陷 1）
+// 1. TriMesh 实心语义
 // ---------------------------------------------------------------------------
 
 /// 朝下的三角形（模型天花板）必须挡站立箱：`is_position_free` / `collide_attrib` 都能检出。
-/// 蹲箱（54 高）在同样的天花板下仍自由，说明传播是按实际相交判定的、不是无条件标记。
+/// 蹲箱（55 高）在同样的天花板下仍自由，说明传播是按实际相交判定的、不是无条件标记。
 #[test]
 fn downward_tri_mesh_ceiling_is_solid() {
     // 顶点绕序使叉积为 -Y：模型底面/天花板的朝向。
@@ -138,7 +138,7 @@ fn downward_tri_mesh_ceiling_is_solid() {
     );
 }
 
-/// 朝上的支撑面（位移面/斜坡）保持 T-444 的「面」语义：盒跨在面两侧不算实心。
+/// 朝上的支撑面（位移面/斜坡）保持「面」语义：盒跨在面两侧不算实心。
 /// 这是有条件传播的排除项，锁住「贴坡行走每 tick 被误判起点实心」的回归。
 #[test]
 fn upward_tri_mesh_face_keeps_face_semantics() {
@@ -176,11 +176,11 @@ fn nan_tri_vertex_does_not_poison_trace() {
 }
 
 // ---------------------------------------------------------------------------
-// 2. all_solid 跨路径保留（缺陷 4）与 start_solid 推出法线（缺陷 3）
+// 2. all_solid 跨路径保留与 start_solid 推出法线
 // ---------------------------------------------------------------------------
 
 /// 大实心 brush 内部再放一张朝下三角形：走走停停的 trace 必须既保持 brush 的
-/// `all_solid = true`，又不丢三角形的更近命中分数（修复前 tri 分支整体覆盖两个布尔位）。
+/// `all_solid = true`，又不丢三角形的更近命中分数。
 #[test]
 fn all_solid_survives_tri_intersection() {
     let mut w = World::new();
@@ -202,7 +202,7 @@ fn all_solid_survives_tri_intersection() {
 }
 
 /// 单刷体嵌住玩家时，`trace` 的 `start_solid` 分支必须给出 escape 方向法线，
-/// 让 `try_player_move` 的 push 有方向可推（修复前 normal 恒为 None）。
+/// 让 `try_player_move` 的 push 有方向可推。
 #[test]
 fn start_solid_trace_exposes_escape_normal() {
     let mut w = World::new();
@@ -217,8 +217,8 @@ fn start_solid_trace_exposes_escape_normal() {
 }
 
 /// 单刷体嵌住 + 水平冲出：一次 player_tick 后 origin 必须沿 escape 方向挪出 0.1（PUSH_OUT），
-/// 而不是被 `fraction == 1.0` 的提前 break 卡住（旧实现 origin 完全不动，靠
-/// `detect_blocked_move` 6 tick 才清速）。
+/// 而不是被 `fraction == 1.0` 的提前 break 卡住（否则要等 `detect_blocked_move`
+/// 连续 6 tick 才清速）。
 #[test]
 fn start_solid_push_is_not_frozen() {
     let mut w = World::new();
@@ -241,19 +241,19 @@ fn start_solid_push_is_not_frozen() {
 }
 
 // ---------------------------------------------------------------------------
-// 3. trigger_teleport 凸包 Y 区间为空（缺陷 2）
+// 3. trigger_teleport 凸包 Y 区间为空
 // ---------------------------------------------------------------------------
 
 /// 合法楔形凸包（四面体 x>=0, y>=0, z>=0, x+y+z<=10）外侧：XZ 不在投影内时竖直线段与
-/// 凸包的 Y 区间为空（lo > hi）。落地 + 斜面会给 gap=64，旧实现用 gap 假阳性触发传送；
-/// 修复后 A 路径与脚底探针都必须返回 false。
+/// 凸包的 Y 区间为空（lo > hi）。只按盒底 gap 判断会在这里假阳性触发传送；
+/// A 路径与脚底探针都必须返回 false。
 #[test]
 fn wedge_hull_outside_xz_does_not_trigger() {
     let json = teleport_world_json(
         "[[-1.0,0.0,0.0,0.0],[0.0,-1.0,0.0,0.0],[0.0,0.0,-1.0,0.0],[1.0,1.0,1.0,10.0]]",
     );
     let mut manager = TeleportManager::from_json(&json).expect("trigger JSON 应可解析");
-    // pos=(20,5,20)：x+z=40>10 ⇒ 凸包解出 hi=-30、lo=0（lo>hi）；旧 gap 路径会命中。
+    // pos=(20,5,20)：x+z=40>10 ⇒ 凸包解出 hi=-30、lo=0（lo>hi）；只按 gap 判断会误命中。
     assert!(
         manager.check(&[20.0, 5.0, 20.0], 1, DT, false, false, 72.0).is_none(),
         "楔形凸包外侧必须不触发（旧实现靠 gap=64 假阳性传送）"
@@ -261,7 +261,7 @@ fn wedge_hull_outside_xz_does_not_trigger() {
 }
 
 /// 退化凸包（内部为空的平面集）：Y 区间 lo=2 > hi=1，脚底探针通过空区间时不得命中。
-/// 尺寸上这是凸多面体外侧/退化数据，旧实现 `pos.y-8<=hi && pos.y>=lo` 会在 y=5 处误触发。
+/// 这是凸多面体外侧/退化数据，单用 `pos.y-8<=hi && pos.y>=lo` 会在 y=5 处误触发。
 #[test]
 fn degenerate_hull_does_not_trigger_foot_probe() {
     let json = teleport_world_json(
@@ -275,11 +275,11 @@ fn degenerate_hull_does_not_trigger_foot_probe() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. 网格跨度与 WSBW 载荷溢出（缺陷 10 / P3）
+// 4. 网格跨度与 WSBW 载荷溢出
 // ---------------------------------------------------------------------------
 
-/// 极端坐标 brush 建网格：修复前 `(cx1-cx0+1)` 在 i32 里先溢出（debug 下 panic）。
-/// 修复后走 `i64` + saturating 乘法，宽对象进 big 列表，查询仍正确判实心。
+/// 极端坐标 brush 建网格：跨度用 `i64` + saturating 乘法计算（宽对象进 big 列表），
+/// 不得 panic，查询仍正确判实心。
 #[test]
 fn extreme_grid_coords_do_not_panic() {
     let huge = 3.0e38_f64;
@@ -326,8 +326,8 @@ fn wsbw_roundtrip_and_malformed_fuzz() {
     assert_eq!(decoded_tris[0].vertices, tri.vertices);
     assert_eq!(decoded_tris[0].indices, tri.indices);
 
-    // 头部的 brush_count 改成 u32::MAX：修复前 wasm32 上 `count as usize * BRUSH_FIXED`
-    // 会在构造错误时溢出 panic，修复后 saturating 乘法只产出一个 Err。
+    // 头部的 brush_count = u32::MAX：saturating 乘法只能产出一个 Err，
+    // 不能因 `count as usize * BRUSH_FIXED` 在 wasm32 上溢出 panic。
     let mut absurd_count = brush_bytes.clone();
     absurd_count[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
     assert!(decode_brushes(&absurd_count).is_err());
@@ -367,7 +367,7 @@ fn wsbw_roundtrip_and_malformed_fuzz() {
 }
 
 // ---------------------------------------------------------------------------
-// 5. 入参防御：NaN spawn / 非有限参数 / 实体下标上限（缺陷 10）
+// 5. 入参防御：NaN spawn / 非有限参数 / 实体下标上限
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -407,7 +407,7 @@ fn phys_world_rejects_poisoned_state_before_allocating() {
     assert_eq!(pw.player.origin, [1.0, 2.0, 3.0], "非有限 set_state 必须整体忽略");
     assert_eq!(pw.player.yaw, 10.0);
 
-    // entity = i32::MAX：修复前 vec![true; 2^31] 会在 wasm32 上 OOM。
+    // entity = i32::MAX：必须在 `vec![true; 2^31]` 分配前被拒绝（wasm32 会 OOM）。
     let oom_brush = encode_brushes(&[phys_brush([-16.0, 0.0, -16.0], [16.0, 72.0, 16.0], i32::MAX, true)])
         .expect("encode 失败");
     let empty_tris = encode_tri_meshes(&[]).expect("encode 空 tri 失败");

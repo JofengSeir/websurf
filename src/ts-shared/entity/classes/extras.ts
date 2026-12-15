@@ -116,7 +116,7 @@ export const InfoParticleSystemClass: EntityClass = {
   },
 };
 
-/** `point_worldtext`：没有显隐/启停语义（SDK 里就恒可见），这里只声明内容键与 Set* 输入，保证 I/O 链不再落 unhandled。渲染侧的更新通道本卡不改（OUT）。 */
+/** `point_worldtext`：没有显隐/启停语义（SDK 里就恒可见），这里只声明内容键与 Set* 输入，保证 I/O 链不落 unhandled；渲染侧的更新通道不在本类职责内。 */
 export const PointWorldTextClass: EntityClass = {
   name: 'point_worldtext',
   base: 'point',
@@ -142,7 +142,7 @@ export const PointWorldTextClass: EntityClass = {
   ],
 };
 
-/** 注册四类装饰/特效实体；由 `classes/index.ts` 在 Misc 之后调用（后者不再注册同名类）。 */
+/** 注册四类装饰/特效实体；由 `classes/index.ts` 在 Misc 之后调用（Misc 不注册同名类）。 */
 export function registerExtrasClasses(): void {
   registerClass(EnvSpriteClass);
   registerClass(EnvSpriteClientsideClass);

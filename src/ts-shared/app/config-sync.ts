@@ -1,4 +1,4 @@
-/** 三端 app 的 config 段同步（P5，）。 */
+/** 三端 app 的 config 段同步。 */
 
 /** 单段 config 形状：纯对象（各端 schema 不同，不做公共类型抽取）。 */
 export type ConfigSection = Record<string, unknown>;
@@ -62,7 +62,7 @@ function valueEqual(a: unknown, b: unknown): boolean {
 	}
 }
 
-/** 只保留 `next` 中相对 `reference` 真正变化的字段（增量 patch）。删除不产生消息：段按 patch 合并表达，旧 `applyConfigPatch` 同样不表达删除。 */
+/** 只保留 `next` 中相对 `reference` 真正变化的字段（增量 patch）。删除不产生消息：段按 patch 合并表达，不表达删除。 */
 function changedFields(next: ConfigSection, reference: ConfigSection): ConfigSection {
 	const delta: ConfigSection = {};
 	for (const [key, value] of Object.entries(next)) {
@@ -81,7 +81,7 @@ export function createConfigSync<C extends object, R = unknown, B = unknown>(
 	const markSynced = (section: keyof C): void => {
 		synced.set(section, deepCopy(sectionOf(config, section)));
 	};
-	// 构造即建立基线：两端 AppRuntime 在 `createConfigSync` 之后、首次 `syncConfig` 之前会直接写 config 段（面板偏好回填 / PAN 参数），`applyPatch` 若此时还没有参照物，会退化成「合并前的 config 段」——这些字段就被当成「已同步」而漏发。
+	// 构造即建立基线：两端 AppRuntime 在 `createConfigSync` 后、首次 `syncConfig` 前会直接写 config 段（面板偏好回填 / PAN 参数）；没有基线时 `applyPatch` 会拿当前值当参照，这些字段就被当成「已同步」而漏发。
 	for (const section of sections) markSynced(section);
 
 	const emit = (section: keyof C, patch: ConfigSection, withRender: boolean): boolean => {
@@ -114,7 +114,7 @@ export function createConfigSync<C extends object, R = unknown, B = unknown>(
 		applyPatch(section: keyof C, patch: ConfigSection): void {
 			// 增量：与「上一份已成功下发的快照」比对，只发真正变化的字段。
 			// 参照物优先用模块最近一次下发的快照，而不是 config 本身——两端面板会直接写 config，
-			// config 可能领先或滞后于 Worker/渲染侧；没同步过该段时退化为「合并前的 config 段」。
+			// config 可能领先或滞后于 Worker/渲染侧；该段尚未成功下发过时退化为当前 config 段。
 			const before = sectionOf(config, section);
 			const reference = synced.get(section) ?? before;
 			const next = { ...before, ...patch };

@@ -1,4 +1,4 @@
-/** brush 映射层：把 `BspProcessor::export_brushes_planes`（`apps/debug/crates/wasm/src/lib.rs`）产出的 `WasmBrush[]` JSON 映射成 cs */
+/** brush 映射层：把 `BspProcessor::export_brushes_planes`（`apps/debug/crates/wasm/src/lib.rs`）产出的 `WasmBrush[]` JSON 映射成 cs-movement 形状的 brush。 */
 
 import type { Vec3 } from '../physics/math/vec3.js';
 import type { Brush, LadderVolume, Plane } from '../../../../src/ts-shared/world/collision-types.js';
@@ -46,7 +46,7 @@ export interface AdaptedBrushes {
   solids: Brush[];
   /** LADDER brush 表（`is_ladder` 为真，附 `computeLadderFacing` 算出的 `facing`）。 */
   ladders: LadderVolume[];
-  /** 转换统计；本工作区内无消费点。 */
+  /** 转换统计；当前 TS 侧无消费点。 */
   stats: AdaptBrushStats;
 }
 

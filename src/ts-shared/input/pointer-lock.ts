@@ -3,7 +3,7 @@
 type LockChangeCallback = (locked: boolean) => void;
 type LockErrorCallback = () => void;
 
-/** `requestPointerLock` 的运行时签名：支持选项的实现返回 `Promise<void>`，旧实现忽略参数并返回 `void`。两者都要在运行时分辨，故统一按可选 Promise 处理。 */
+/** `requestPointerLock` 的运行时签名：支持选项的实现返回 `Promise<void>`，不支持选项的实现忽略参数并返回 `void`。两者都要在运行时分辨，故统一按可选 Promise 处理。 */
 type RequestPointerLockFn = (
   options?: { unadjustedMovement?: boolean },
 ) => Promise<void> | void;

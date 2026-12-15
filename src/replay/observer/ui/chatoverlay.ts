@@ -1,4 +1,4 @@
-/** 画面左下角的对话浮层：把「此刻正在发生的对话」贴到视口上（owner 定稿）。 */
+/** 画面左下角的对话浮层：把「此刻正在发生的对话」贴到视口上。 */
 
 import { el } from '../../support/dom.js';
 
@@ -8,7 +8,7 @@ export interface ChatLine {
   text: string;
 }
 
-/** 每条在浮层上停留的秒数（owner 定：15 秒后渐渐消失）。 */
+/** 每条在浮层上停留的秒数（15 秒后渐渐消失）。 */
 export const CHAT_LIFE_SEC = 15;
 /** 同屏最多几条（超出丢最早的那条）。 */
 export const CHAT_MAX_LINES = 5;

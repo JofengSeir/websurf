@@ -1,4 +1,4 @@
-/** 实体运行期 → 物理 / 权威 Worker 的副作用宿主（三端共享装配，）。 */
+/** 实体运行期 → 物理 / 权威 Worker 的副作用宿主（三端共享装配）。 */
 import { attachEntitySystem } from '../entity/attach.js';
 import type { Entity } from '../entity/base-entity.js';
 import { entityStartsNonSolid } from '../entity/start-solid.js';
@@ -115,7 +115,7 @@ function parseToggleDetail(detail: string | undefined): { entity: number; on: bo
   return { entity, on: m[2] === 'true' };
 }
 
-/** 热路径事件（brush / brush:offset / brush:rotation / sprite / particle / prop / velocity）的「结构化数据优先」读取：生产方 */
+/** 热路径事件（brush / brush:offset / brush:rotation / sprite / particle / prop / velocity）的「结构化数据优先」读取：优先用事件 `data`，缺失时回退 `detail` 字符串解析。 */
 function toggleFromEvent(event: EntityEvent): { entity: number; on: boolean } | null {
   const data = event.data;
   if (data) {
@@ -396,7 +396,7 @@ export class EntityGameplay {
       onEvent: (event) => this.onEntityEvent(event),
     });
     this.collectTriggerVolumes();
-    // 出生即「关」的 brush（START_OFF 墙 / StartDisabled 的 func_brush / 拿不到 movedir 的旧式门）：Rust 侧建物理世界时已按 `start_solid=false` 排除碰撞，但渲染层没有事件就不会藏几何，于是会出现「能穿过去但看着是关着的门/墙」。
+    // 出生即「关」的 brush（START_OFF 墙 / StartDisabled 的 func_brush / 拿不到 movedir 的回退门）：Rust 侧建物理世界时已按 `start_solid=false` 排除碰撞，但渲染层没有事件就不会藏几何，于是会出现「能穿过去但看着是关着的门/墙」。
     const attached = this.entitySystem;
     if (attached) {
       for (const entity of attached.entList.entities) {
@@ -485,7 +485,7 @@ export class EntityGameplay {
           for (const [entity, offset] of this.brushOffset) {
             phys.set_brush_offset?.(entity, offset[0], offset[1], offset[2]);
           }
-          // 传送区开关镜像重放：同上，`load` 之后、物理实例建立之前发生的阶段推进
+          // 传送区开关镜像重放：`load` 后、物理实例建立前发生的阶段推进
           // （`tp_stage01/02` 的 Enable）要补到新世界。
           for (const [entity, enabled] of this.teleportEnabled) {
             phys.set_teleport_enabled?.(entity, enabled);
@@ -634,7 +634,7 @@ export class EntityGameplay {
       }
     } else if (event.kind === 'brush:rotation') {
       // 旋转 brush（`func_rotating` / 旋转门）：只写渲染组，物理碰撞保持出生姿态
-      // （World::trace 的凸体旋转是 的 OUT，见任务书）。
+      // （`World::trace` 尚不支持凸体旋转）。
       const rotated = rotationFromEvent(event);
       if (rotated) this.applyBrushRotation(rotated.entity, rotated.angles);
     } else if (event.kind === 'sprite') {
@@ -738,7 +738,7 @@ export class EntityGameplay {
     for (const z of this.autohopZones) {
       // 启停/Kill 取实体实时状态：`StartDisabled` 在 spawn 期写成 `disabled=true`，
       // 运行期 `Enable`/`Disable` 走 `setTriggerEnabled`，`Kill` 置 `markedForDeletion`；
-      // 载入时的纯 AABB 快照感知不到这些变化，会把已关闭的增幅区一直当生效（本卡缺陷）。
+      // 载入时的纯 AABB 快照感知不到这些变化，会把已关闭的增幅区一直当生效。
       if (z.entity.disabled || z.entity.markedForDeletion) continue;
       if (
         px1 >= z.min[0] && px0 <= z.max[0] &&

@@ -247,8 +247,7 @@ fn img_to_code_rgba(img: &image::RgbaImage, name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的编码侧测试（只调用公开纯函数，
-    //! 不改生产实现）。
+    //! 测试归属：本文件覆盖编码侧，只调用公开纯函数。
     use super::*;
     use image::{DynamicImage, ImageFormat as PngFormat, Rgba, RgbaImage};
     use std::io::Cursor;

@@ -230,8 +230,8 @@ async function buildMulti(wasmPath) {
 /**
  * dist 自带的**本地预览启动器**（`serve.mjs` / `play.cmd` / `play.sh`）。
  *
- * 契约与 viewer / debug 完全同一份实现（`dist-pack.mjs` 的 `distLaunchers`，T-628 收敛）：双击即起静态
- * 服务并打开浏览器，只依赖 Node（不再依赖系统 Python）。game 不认 `?replay=` 深链 ⇒ 不传 `demoReplay`。
+ * 契约与 viewer / debug 完全同一份实现（`dist-pack.mjs` 的 `distLaunchers`）：双击即起静态
+ * 服务并打开浏览器，只依赖 Node。game 不认 `?replay=` 深链 ⇒ 不传 `demoReplay`。
  * 端口取 8091，与 dev 端口 8090 同尾数。
  */
 function writeLaunchers() {
@@ -251,7 +251,7 @@ async function main() {
   if (multi) await buildMulti(wasmPath);
   else await buildSingle(wasmPath);
 
-  // 启动器（两种形态都写）：必须在 cleanStale 之前写，且名字已在 KEEP 名单里，否则会被当残留删掉
+  // 启动器（两种形态都写）：必须在 cleanStale 前写，且名字已在 KEEP 名单里，否则会被当残留删掉
   writeLaunchers();
 
   // 许可证产物级副本：唯一源是 src/phys/ 的 LICENSE / NOTICE（copyLicensePair 缺源即抛错）

@@ -1,24 +1,23 @@
-//! 三角形「面」语义回归（6 项）：置换面 / `.phy` 遗留三角是**面**，不是实体。
+//! 三角形「面」语义回归（7 项）：置换面 / `.phy` 遗留三角是**面**，不是实体。
 //!
 //! 钉住的契约（`src/phys/world.rs` 的 `clip_box_to_triangle`）：
 //! - **面没有内部**：盒跨在面两侧（贴地、贴坡的常态）**不算**嵌入实体 ⇒
-//!   `is_position_free` 为真、追踪不写 `start_solid` / `all_solid`。修前把三角形当
-//!   实心凸体（±法线 + 三条边墙的 5 面闭集），贴面行走每 tick 被判「起点实心」，
-//!   `check_stuck` 冻结、或移动被剪成每 tick 零点几 HU —— owner 报的「脚底黏住」。
+//!   `is_position_free` 为真、追踪不写 `start_solid` / `all_solid`。若把三角形当
+//!   实心凸体（±法线 + 三条边墙的 5 面闭集），贴面行走每 tick 会被判「起点实心」，
+//!   `check_stuck` 冻结、或移动被剪成每 tick 零点几 HU，表现为脚底黏住。
 //! - **面集是 Minkowski 和 `三角形 ⊕ 盒` 的精确面集**（SDK `CDispCollTree::SweepAABBTriIntersect`）：
 //!   面（±n）+ 边×盒轴（`±cross(edge, axis)`，两个朝向）+ 盒轴（±x/±y/±z）。少掉后两类时，盒的脚印
 //!   跨过三角形棱线会**一次接触都不产生**（面平面的支撑角落在三角面域之外 ⇒
 //!   `aabb_overlaps_at` 否决 ⇒ 盒从棱线处穿过去）。第 5 项钉住这一条。
 //!   「边×盒轴」只压一个朝向时面集**变大**（不是精确面集）⇒ 折痕附近盒提前被挡住、
-//!   出现「幽灵台阶」，第 6 项钉住这一条（`surf_boreas` 实测高 5.9 HU）。
+//!   出现「幽灵台阶」，第 6 项钉住这一条（`surf_boreas` 折痕处约高 5.9 HU）。
 //! - **边墙不出法线**：接触法线恒取面法线 ±n。边墙若也参与接触，盒的前缘会在相邻三角
 //!   的**棱线**上被一张横法线挡住，法线又几乎与移动方向相反 ⇒ 速度被整段剪掉。
-//!   第 2 项（沿锯齿坡滑行不被边墙挡）与第 3 项（陡面仍按面法线挡）钉住这条的两侧；
-//!   两项在修前也通过 —— 真实地图上的黏住由**斜向法线**的边墙触发（斜法线才能同时满足
-//!   "盒在墙外"与"盒 AABB 与该三角形重叠"），手搓夹具难以逐位复刻；
-//!   端到端前后对照见看板 `T-444` 的证据列。
+//!   第 2 项（沿锯齿坡滑行不被边墙挡）与第 3 项（陡面仍按面法线挡）钉住这条的两侧。
+//!   真实地图上的黏住由**斜向法线**的边墙触发（斜法线才能同时满足
+//!   "盒在墙外"与"盒 AABB 与该三角形重叠"），手搓夹具难以逐位复刻。
 //!
-//! 第 1 项是修前的回归对照：撤掉 `clip_box_to_triangle` 的"面"改法后必 FAIL（已实测）。
+//! 第 1 项是面语义的回归对照：若 `clip_box_to_triangle` 把三角形当实心体，该断言必 FAIL。
 //!
 //! 全部走 `World::trace` / `World::is_position_free`：不碰 wasm、不碰地图夹具。
 
@@ -110,8 +109,7 @@ fn zigzag_slope(rings: usize) -> TriMesh {
 
 /// 1. 面没有内部：盒底压到面下 1 HU（跨面）不算嵌入实体。
 ///
-/// 修前该断言为假（`start_solid` 由 ±法线的一对零厚度平面必然触发），
-/// 于是 `check_stuck` 在贴地行走时每 tick 误报「卡死」。
+/// 面只有 ±法线一对零厚度约束；若误写 `start_solid`，`check_stuck` 在贴地行走时每 tick 会误报「卡死」。
 #[test]
 fn a_box_straddling_a_triangle_surface_is_not_inside_a_solid() {
     let mut w = world(flat_triangle());
@@ -157,9 +155,8 @@ fn a_steep_triangle_wall_still_blocks_with_its_face_normal() {
 
 /// 4. 玩家级：走上锯齿坡**必须保持水平速度**，不得出现「贴地却几乎不动」的 tick。
 ///
-/// 修前实测：坡面棱线处每 tick 与横向墙接触 ⇒ 速度被剪到个位数 HU/s、
-/// 每 tick 只挪零点几 HU（owner 报「脚底黏住」）。本项只断言"不黏住"，
-/// 不断言爬升量（爬升是几何白送的）。
+/// 坡面棱线处若每 tick 接触横向边墙，速度会被剪到个位数 HU/s、每 tick 只挪零点几 HU。
+/// 本项只断言不黏住，不断言爬升量（爬升是几何白送的）。
 #[test]
 fn walking_up_a_faceted_triangle_slope_keeps_horizontal_speed() {
     let mut w = world(zigzag_slope(20));
@@ -196,9 +193,9 @@ fn walking_up_a_faceted_triangle_slope_keeps_horizontal_speed() {
 
 /// 5. 盒的脚印跨过三角形棱线时**必须被接住**（不能穿过去）。
 ///
-/// 夹具是 `surf_boreas` 里真实出问题的那张置换三角（`__disp_176` 的 tri#124，
-/// 位于 13183,10060 附近）：脚印跨在它的 A–C 棱上。修前（只留面平面）实测同一扫掠
-/// `fraction = 1.0000`（一次接触都不产生）⇒ 玩家从棱线处掉进地图底。
+/// 夹具是 `surf_boreas` 的置换三角（`__disp_176` 的 tri#124，位于 13183,10060 附近）：
+/// 脚印跨在它的 A–C 棱上。只留面平面时同一扫掠 `fraction = 1.0000`（一次接触都不产生），
+/// 玩家会从棱线处掉进地图底；本项要求扫掠被该棱接住。
 #[test]
 fn a_box_descending_across_a_triangle_edge_is_caught() {
     let m = mesh(
@@ -233,11 +230,11 @@ fn a_box_descending_across_a_triangle_edge_is_caught() {
 ///    夹具是 `surf_boreas` 雪山 `(-1148, 11618)` 处的真实置换 quad（`__disp_55`）：
 ///    512 HU 方形四角**非共面**（第 4 点比另三点确定的平面低约 127 HU），按对角线拆成
 ///    两块三角后法线相差约 20°。盒 32×72×32 从上方下扫、脚印跨折痕时：
-/// - 修前（「三角边 × 盒轴」只压 `cross(edge, axis)` 一个朝向）命中 **12603.44**；
-/// - 严格 SAT（盒 vs 三角 13 轴分离检测）真值 **12597.52** ⇒ 高 5.92 HU。
+/// - 若「三角边 × 盒轴」只压 `cross(edge, axis)` 一个朝向，命中 **12603.44**；
+/// - 严格 SAT（盒 vs 三角 13 轴分离检测）真值 **12597.52**，相差 5.92 HU。
 ///
-/// 玩家侧表现就是 owner 报的「慢速跨 mesh 接缝时莫名往上抬升/往下下降几个单位，像走台阶」。
-/// 修法见 `src/phys/world.rs` 的 `clip_box_to_triangle`（±u 两个朝向都压入）。
+/// 实现见 `src/phys/world.rs` 的 `clip_box_to_triangle`（±u 两个朝向都压入）；
+/// 少一边会使玩家慢速跨 mesh 接缝时莫名升降几个单位，像走台阶。
 #[test]
 fn a_box_sweeping_over_a_triangle_crease_does_not_float_above_honest_contact() {
     let m = mesh(
@@ -273,8 +270,8 @@ fn a_box_sweeping_over_a_triangle_crease_does_not_float_above_honest_contact() {
 /// 7. 玩家慢速走过折痕时**不得出现单 tick 抬升一个台阶**（玩家侧回归）。
 ///
 /// 同一块 `__disp_55` quad：从 `x=-1230` 沿 +x 走上坡（坡度约 0.55），穿过
-/// `(-1148, 11618)` 的对角折痕。修前盒扫在折痕带上比真值高最多 5.9 HU，
-/// 表现为跨过时脚底在一个 tick 里被抬起 5~6 HU（owner 报的「像走台阶」）。
+/// `(-1148, 11618)` 的对角折痕。盒扫若在折痕带上比真值高约 5.9 HU，
+/// 表现为跨过时脚底在一个 tick 里被抬起 5~6 HU。
 ///
 /// 断言：着地后的单 tick 竖直位移 < 3.0 HU（正常上坡每 tick ≈ 1.8~2 HU）。
 #[test]

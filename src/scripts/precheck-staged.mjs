@@ -1,14 +1,14 @@
 #!/usr/bin/env node
 /**
- * pre-commit 机械检查（D-124，2026-10-27 owner 采用；2026-11-25 扩展）。
+ * pre-commit 机械检查。
  *
- * 只管高确定性的机械红线，不做风格审查（D-125 保留不挂 commit-msg）：
+ * 只管高确定性的机械红线，不做风格审查：
  * 1) 当前分支为 `main`：禁止直接往 main 提交（§0 红线，除非 PRECHECK_BYPASS=1）；
  * 2) staged 了生成物 / 本地目录：pkg/、dist/、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache/、.tmp/、.dsh/；
- * 3) staged 的 .cmd / .bat / .ps1 必须是纯 CRLF + 纯 ASCII（曾出过 LF 行尾与 chcp 65001 非 ASCII 两次事故）；
+ * 3) staged 的 .cmd / .bat / .ps1 必须是纯 CRLF + 纯 ASCII（cmd.exe 解析 LF-only 脚本会撕行，chcp 65001 下非 ASCII 会咬命令）；
  * 4) staged 的文本源码/配置（ts/js/mjs/cjs/json/rs/yml/yaml/md）不得带 UTF-8 BOM（EF BB BF）。
  *
- * 逃生门：PRECHECK_BYPASS=1 git commit ...（只用于确知无害或 owner 明确要求提交 main；输出里会留痕）。
+ * 逃生门：PRECHECK_BYPASS=1 git commit ...（只用于确知无害或已获准直接提交 main 的情况；输出里会留痕）。
  * 安装：npm run hooks:install（设置 core.hooksPath=.githooks）。
  */
 import { execFileSync } from 'node:child_process';

@@ -16,7 +16,7 @@ const STORAGE_KEY = 'websurf-viewer.replay-rule.v2';
 export interface ReplayPanelOptions {
   /** 导入成功（或重新导入成功）时回调，返回实际承载这份 clip 的轨道 id——本面板把它存进 `lastTrackId`，下次重新导入时原样带回来当替换目标。 */
   onClip: (clip: Clip, warnings: string[], replaceId: string | null) => string;
-  /** 入口收到不是 `.replay` 的文件时把原文件转发出去（由 `apps/viewer/src/app.ts` 的 `routeFile` 按内容改送到对应页面）。未提供该回调时本面板只写一条错误提示、不做任何解析。 */
+  /** 入口收到不是 `.replay` 的文件时把原文件转发出去（由 `src/replay/observer/app.ts` 的 `routeFile` 按内容改送到对应页面）。未提供该回调时本面板只写一条错误提示、不做任何解析。 */
   onForeignFile?: (file: File) => void;
   /** 清空全部轨迹（面板的「清空全部」与「移除到零」都走它）。 */
   onClearAll: () => void;
@@ -161,12 +161,12 @@ export class ReplayPanel {
 
   // 规则持久化
 
-  /** 读持久化规则：没有存档时顺手清掉旧版键并保留内置默认规则；有存档时只在「`version === 2` 且两个映射字段都取合法字面量」时才采用，否则整个存档被忽略（`transform` 不做校验，按存档原样取）。 */
+  /** 读持久化规则：无存档时清理已弃用的规则键并保留内置默认规则；有存档时只在「`version === 2` 且两个映射字段都取合法字面量」时才采用，否则整个存档被忽略（`transform` 不做校验，按存档原样取）。 */
   private loadRule(): void {
     try {
       const raw = preferences().getItem(STORAGE_KEY);
       if (!raw) {
-        // 旧版 v1 键已随 JSON 通道移除：清掉，避免误导
+        // 已弃用的规则键已随 JSON 通道移除：清掉，避免误导
         preferences().removeItem('websurf-viewer.replay-rule.v1');
         return;
       }
@@ -198,7 +198,7 @@ export class ReplayPanel {
     }
   }
 
-  /** 轨道增删后刷新轨迹列表（`apps/viewer/src/app.ts` 的 `onClip` / `onClearAll` / 跟随切换都调它）。 */
+  /** 轨道增删后刷新轨迹列表（`src/replay/observer/app.ts` 的 `onClip` / `onClearAll` / 跟随切换都调它）。 */
   refreshTracks(): void {
     this.trackPanel?.refresh();
   }

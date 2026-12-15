@@ -239,7 +239,7 @@ export function parseShavitReplay(
     throw new Error(`Shavit .replay 格式版本异常（${version}）——文件损坏`);
   }
 
-  // 二进制头：字段按顺序读取，has(n) = 版本 ≥ n（顺序与门槛见文件头注释）
+  // 二进制头：字段按顺序读取，has(n) = 版本 ≥ n（门槛即该字段引入的格式版本）
   const has = (min: number): boolean => version >= min;
   const map = has(3) ? r.ntString('地图名') : '';
   const style = has(3) ? r.u8('style') : 0;

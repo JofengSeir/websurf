@@ -93,7 +93,7 @@ export function leakChunks(host: ChunkDiagnosticsHost, limit = 20): {
     if (!pos) continue;
     // 合并块有两种：带 index 的（多材质 groups）与不带 index 的（单材质）。两种都要能采样。
     // 逐三角形过滤的块只画 `drawRange` 里的三角形：采样必须跟着 drawRange，否则会把
-    // 「已经裁掉、根本没画」的三角形算成泄漏，指标直接失真（曾把 15% 的精确过滤读成 89%）。
+    // 「已经裁掉、根本没画」的三角形算成泄漏，指标直接失真（不跟着 drawRange 采样会把精确过滤误读成高泄漏率）。
     const total = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
     const drawnTris = g && g.drawRange.count !== Infinity
       ? Math.min(total, Math.floor(g.drawRange.count / 3))

@@ -14,7 +14,7 @@ export const GOKZ_REC_MAGIC_V3 = 3;
 /** 嗅探窗口：头部判定最多用到第 6 个 i32（v3 的扩展块 cell 数，字节 20..24）。 */
 export const GOKZ_REC_SNIFF_BYTES = 24;
 
-/** tickrate 兜底（tick/s）：文件不含该字段，KSF CSS 服为 66.67（= 200/3）。 csgo/cs2 的 `.rec` 不适用该值——见 `OWNER.md`。 */
+/** tickrate 兜底（tick/s）：文件不含该字段，KSF CSS 服为 66.67（= 200/3）；csgo/cs2 的 `.rec` 不适用该值，须由调用方传入实际 tickrate。 */
 export const GOKZ_FALLBACK_TICKRATE = 200 / 3;
 
 /** bookmark 记录定长（字节）：3 个 i32 + 2 个 64-cell 打包字符串；本模块整段跳过。 */
@@ -119,7 +119,7 @@ export function parseGokzRec(
   }
 
   // 头部长度：V2 = magic(4) + reserved(4) + tickCount(4) + bookmarkCount(4) = 16 B；
-  // V3 再追加 tickCells / extCells 两个 i32 → 24 B。V2 按 24 起算会把帧区起点前移 8 B（整段错读）。
+  // V3 再追加 tickCells / extCells 两个 i32 → 24 B。V2 必须按 16 B 起算，否则帧区起点后移 8 B。
   const headerBytes = magic === GOKZ_REC_MAGIC_V3 ? 24 : 16;
   const firstTickOffset = headerBytes + extCells * 4 + bookMarkCount * BOOKMARK_BYTES;
   const tickBytes = tickCells * 4;

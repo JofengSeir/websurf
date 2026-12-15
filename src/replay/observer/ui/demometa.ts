@@ -4,13 +4,13 @@ import { el } from '../../support/dom.js';
 import type { DemoParseResult } from '../../demo/demo.js';
 import { NetMsgType } from '../../demo/net.js';
 
-/** 一条录像信息条的输入（由录像看板在解析完成后推入）。 */
+/** 一条录像信息条的输入（由录像面板在解析完成后推入）。 */
 export interface DemoMetaInfo {
   /** 文件名（条面用它的短名，完整名进 title）。 */
   fileName: string;
   /** 解析产物。 */
   result: DemoParseResult;
-  /** 花名册人数（按身份去重后的行数）；看板还没算出来时传 0。 */
+  /** 花名册人数（按身份去重后的行数）；面板还没算出来时传 0。 */
   rosterCount: number;
 }
 
@@ -66,7 +66,7 @@ export class DemoMetaStrip {
       h.mapName || '—',
       si && si.mapName !== h.mapName ? `文件头地图名；svc_ServerInfo 自报 ${si.mapName}` : '文件头地图名',
     );
-    // ② 天空盒：`.dem` 里唯一来源是 svc_ServerInfo，解析层早先把它连同整条消息一起丢掉了。
+    // ② 天空盒：`.dem` 里唯一来源是 `svc_ServerInfo`，解析层必须保留该消息的 `skyName`。
     if (si) add('天空', si.skyName || '—', 'svc_ServerInfo 的 skyName —— .dem 里只有这一处记录天空盒');
     const tickHz = h.playbackTime > 0 ? Math.max(1, h.playbackTicks) / h.playbackTime : 1;
     add(
@@ -77,8 +77,8 @@ export class DemoMetaStrip {
     );
     add('时长', fmtClock(h.playbackTime), `头部 playbackTime；共 ${h.playbackTicks} tick / ${h.playbackFrames} 帧`);
     // 录制者机位（`democmdinfo`）：这是「有没有第一人称视角可用」的直接答案。
-    // 实测 SourceTV 观察者录像里每条都是 0 ⇒ 记录本身没记，而不是解析漏读（两者必须分清）。
-    // 玩家视角与此无关，由实体流采出的轨迹给（看板点人 = 换看谁）。
+    // SourceTV 观察者录像里每条都是 0 ⇒ 记录本身没记，而不是解析漏读（两者必须分清）。
+    // 玩家视角与此无关，由实体流采出的轨迹给（面板点人 = 换看谁）。
     const cam = result.cameraSamples;
     add(
       '录制机位',
@@ -100,7 +100,7 @@ export class DemoMetaStrip {
         `多为 ${st.entityOverread} / 越界 ${st.entityOverflow} / 删除条目 ${st.entityDeletes}`,
     );
     // ③ 玩家：签名表条数与花名册人数是两个口径（前者含同一台机器人的多次改名行），
-    // 如实并列，避免「玩家 14 位」与看板上 5 行对不上时被当成 bug。
+    // 如实并列，避免「玩家 14 位」与面板上 5 行对不上时被当成 bug。
     add(
       '玩家',
       `${rosterCount} 位 / 签名表 ${result.playerInfos.length} 条`,

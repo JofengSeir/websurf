@@ -1,6 +1,6 @@
 /** dem 身份别名：把「同一个人在这份录像里的多个名字 / 多个 guid 写法」连起来。 */
 
-/** `STEAM_x:y:z` → `[U:1:2z+y]`（CS:S 的 guid 实测就是后者这种形态）；已是 `[U:…]` 原样返回；BOT 返回空。 */
+/** `STEAM_x:y:z` → `[U:1:2z+y]`（CS:S 的 guid 使用后者这种形态）；已是 `[U:…]` 原样返回；BOT 返回空。 */
 export function steamIdToGuid(raw: string): string {
   const s = raw.trim();
   if (!s) return '';
@@ -87,8 +87,8 @@ export function buildAliasRegistry(
       continue;
     }
   }
-  // 收尾：聊天候选名与账号名完全相等 ⇒ 连回该账号（boreas2 的 KKKsc01 就是这种：没有连接行，
-  // 但发言/播报行里的名字与 userinfo 名字一字不差）
+  // 收尾：聊天候选名与账号名完全相等 ⇒ 连回该账号。有些玩家没有连接行，
+  // 但发言/播报行里的名字与 userinfo 名字一字不差，靠这一步补上。
   if (knownNames) {
     for (const [guid, names] of knownNames) for (const nm of names) addName(guid, nm);
     for (const cand of [...unlinkedNames]) {

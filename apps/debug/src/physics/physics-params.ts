@@ -22,22 +22,22 @@ export interface HullState {
 export class PhysicsParams {
   /** 覆盖表：参数名 → {值, 来源}；表内没有的项按 `PARAM_DEFS` 的默认值与 `mode-default` 上报。 */
   private readonly overrides = new Map<string, { value: number | boolean; source: ParamSource }>();
-  /** 构造时传入的默认三围（`resetHull` / `isDefault` 用；主线程传 config.player，Worker 传共享默认值）。 */
+  /** 构造时传入的默认三围（`resetHull` / `isDefault` 用；由装配方传入 `config.player`）。 */
   private readonly defaultHull: HullSize;
   /** 当前箱体三围（`setHull` / `resetHull` 写入，`getHullState` 读）。 */
   private hull: HullSize;
   /** 箱体来源（`setHull` 置 manual，`resetHull` 置 mode-default）。 */
   private hullSource: ParamSource = 'mode-default';
-  /** 碰撞箱自动恢复开关（初值 true）。主线程直接改字段并经 `attach` 写 Rust；读路径只进 `physics-snapshot`；`src/phys/` 内没有对应参数与读取点。 */
+  /** 碰撞箱自动恢复开关（初值 true，与面板默认勾选一致）。由 `attach` 写入 Rust `set_auto_restore_hull`；读路径只进 `physics-snapshot`。 */
   autoRestoreHull = true;
 
   /** 绑定的权威 `PhysWorld`；未 `attach` 或显式传 null 时为 null。 */
   private phys: PhysWorld | null = null;
 
-  /** tickRate 变更回调（主线程 InputBridge 接到渲染器的固定步长；旧 Worker 接到权威循环）。未装配时 `applyOverride` 与 `attach` 都不产生副作用。 */
+  /** tickRate 变更回调（InputBridge 接到渲染器的固定步长）。未装配时 `applyOverride` 与 `attach` 都不产生副作用。 */
   onTickRateChange: ((rate: number) => void) | null = null;
 
-  /** 默认碰撞箱由装配方注入：主线程用 `config.player`，旧 Worker 用共享 `DEFAULT_HULL`。 */
+  /** 默认碰撞箱由装配方注入（InputBridge 传 `config.player`）。 */
   constructor(defaultHull: HullSize) {
     this.defaultHull = { ...defaultHull };
     this.hull = { ...defaultHull };
@@ -56,7 +56,7 @@ export class PhysicsParams {
       phys.set_params(JSON.stringify(patch));
     }
     phys.set_hull(this.hull.halfWidth, this.hull.standHeight, this.hull.duckHeight);
-    // autoRestoreHull 的 UI 默认是「开」，而 Rust 实例默认 false（`src/phys/mod.rs:222`）：
+    // autoRestoreHull 的 UI 默认是「开」，而 Rust 实例默认 false：
     // 不在 attach 时补发一次，面板会显示「开」但权威实际「关」，要 toggle 两次才生效。
     phys.set_auto_restore_hull(this.autoRestoreHull);
     // tickRate 不在 Rust 参数里：这里补一次回调，使面板在进图前调好的值
@@ -81,7 +81,7 @@ export class PhysicsParams {
     this.applyOverride(name, v);
   }
 
-  /** 以 map 来源写入覆盖（不钳制、不查 `PARAM_DEFS`）。本仓无调用点。 */
+  /** 以 map 来源写入覆盖（不钳制、不查 `PARAM_DEFS`；供 InputBridge 下发地图 servercommand 参数）。 */
   setParamFromMap(name: string, value: number | boolean): void {
     this.overrides.set(name, { value, source: 'map' });
     this.applyOverride(name, value);

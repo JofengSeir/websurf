@@ -30,7 +30,7 @@ export interface RenderWorkerWasmApi {
   mosaicDecode(code: string, scale: number): Uint8Array;
 }
 
-/** 安装共享 OffscreenCanvas 离屏渲染 Worker 逻辑（debug 与 game 共用同一份内核，入口文件只负责绑定各自 wasm 的 `initSync` 与 `mosaic_decode`）。 */
+/** 安装 OffscreenCanvas 离屏渲染 Worker 逻辑（当前仅 game 可选启用，debug 走主线程渲染；入口文件只负责绑定 wasm 的 `initSync` 与 `mosaic_decode`）。 */
 export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
   let session: RenderSession | null = null;
   let brushVisibility: BrushEntityVisibility | null = null;

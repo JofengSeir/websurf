@@ -40,7 +40,7 @@ export type ParseRequest = {
   name: string;
 };
 
-/** Worker → 主线程的三种响应：progress（阶段进度；`phase` 目前只有 `'parse'` 一个取值——原联合类型里的第二个阶段无发送方，按 删除）、done（payload + warnings + resolvedPath）、error（message 为错误文本）。 */
+/** Worker → 主线程的三种响应：progress（阶段进度；`phase` 固定为 `'parse'`）、done（payload + warnings + resolvedPath）、error（message 为错误文本）。 */
 export type ParseResponse =
   | { id: number; type: 'progress'; phase: 'parse'; done: number; total: number }
   | { id: number; type: 'done'; payloads: ClipPayload[]; warnings: string[]; resolvedPath: string }

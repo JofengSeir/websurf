@@ -1,4 +1,4 @@
-//! 卡死判据的着地门回归（`check_stuck` 修法 A，看板 `T-065` §8 第 1 条）。
+//! 卡死判据的着地门回归：`check_stuck` 入口在 `p.on_ground` 时直接返回 false。
 //!
 //! 本文件钉住 `player.rs::check_stuck` 开头那道 `if p.on_ground { return false }`。
 //!
@@ -6,27 +6,23 @@
 //! **前方地面只要比脚下高**，那 16 HU 内的坡面就落进盒体，`is_position_free` 报 false
 //! ——"正在上坡"被误读成"我卡住了"。真实场景（`surf_666` 的
 //! `models/props/666/s1_ramp1b.mdl`）里盒前缘与命中三角形 z 向重叠约 2.2 HU，而那片坡面
-//! 比脚底高 11.5 HU；`STUCK_DIRS` 10 向只有 `+z`（身后）在 dist=4 通，于是每 tick 把玩家
-//! 往回推 4 HU、抵消前进 ⇒ 每采样抖 ±0.1 HU 的原地卡死。
+//! 比脚底高 11.5 HU；`STUCK_DIRS` 10 向只有 `+z`（身后）在 dist=4 通，若误判卡死，每 tick 会把玩家
+//! 往回推 4 HU、抵消前进，表现为原地抖动。
 //!
 //! **夹具形态**（与真实场景同构，但**只用世界 brush**，不经三角网格路径）：
 //! 低地顶面 y=0 + 前方一块顶面 y=STEP_UP 的平台。平台高度取 **25：大于 `STEP_HEIGHT`(18)**，
 //! 按起源语义**跨不上去**，玩家合法地停在低地上 —— 本文件只钉"不得原地抖动"。
 //!
-//! 旧值 12（< 18）建立在一个**非起源**前提上："台阶会被 `step_move` 的抬升闸门挡住"。那道闸门
-//! 已按起源 `CGameMovement::StepMove` 删除（`test/project/source-sdk-2013-master/src/game/shared/gamemovement.cpp:1515`），
-//! 12 HU 台阶现在会被**走上去**（参考实现实测：单 tick 抬 +12.00 HU、水平速度保持 260；
-//! 台架脚本未入库已清），夹具前提随之失效 ⇒ 抬高到 25 HU。
 //!
-//! **关键**：断言**不依赖玩家是否跨上平台**。修前玩家被卡在平台前缘抖动、净位移≈0；
-//! 修后要么跨上去、要么被挡在低地，两种都表现为"持续朝 −z 单调前进"。所以断言写成
-//! **位移的单调性**，而不是"最终 y 等于多少"。
+//! **关键**：断言**不依赖玩家是否跨上平台**。若 `check_stuck` 在平台前缘误报卡死，玩家每 tick
+//! 被往回推、净位移≈0；无论最终跨上去还是被挡在低地，正确行为都应表现为"持续朝 −z 单调前进"。
+//! 所以断言写成**位移的单调性**，而不是"最终 y 等于多少"。
 
 use crate::phys::player::{create_player, player_tick, PhysParams};
 use crate::phys::world::{Brush, Plane, World};
 
 const DT: f64 = 1.0 / 64.0;
-/// 平台比低地高出的高度，取 12（同 `step_gate_tests` 的取值与理由）。
+/// 平台比低地高出的高度，取 25（大于 `STEP_HEIGHT` 18，按起源语义跨不上去）。
 const STEP_UP: f64 = 25.0;
 /// 平台前缘在 z = -40（玩家从 z = 0 出发朝 -z 走）。
 const LEDGE_Z: f64 = -40.0;
@@ -80,7 +76,7 @@ fn two_level_world() -> World {
 
 /// 走到平台前缘后不得原地抖动：**每 tick 的 −z 位移必须单调为负，且全程净前进。**
 ///
-/// 修前这一条失败：玩家在 `z ≈ LEDGE_Z + 16` 附近每 tick 被往回推，位移在正负之间来回翻，
+/// 若 `check_stuck` 误报，玩家在 `z ≈ LEDGE_Z + 16` 附近每 tick 被往回推，位移在正负之间来回翻，
 /// 400 tick 的净位移接近 0。
 #[test]
 fn walking_into_a_higher_ledge_must_not_wiggle_in_place() {
@@ -120,7 +116,7 @@ fn walking_into_a_higher_ledge_must_not_wiggle_in_place() {
     // 净位移在正负间来回翻**。
     //
     // 所以这里断言两件事，都不要求玩家前进：
-    // ① 全程不得出现朝 +z（后退方向）的位移 tick —— 修前每 tick 都被挤退，必失败；
+    // ① 全程不得出现朝 +z（后退方向）的位移 tick —— 误判卡死时每 tick 都被挤退，必失败；
     // ② 着地期间 `stuck_ticks` 恒为 0 —— 修法 A 的门应当每 tick 把它归零。
     let mut prev = p.origin[2];
     let mut back_steps = 0usize;   // 位移反而朝 +z（后退）的 tick 数
@@ -159,7 +155,7 @@ fn walking_into_a_higher_ledge_must_not_wiggle_in_place() {
     );
 }
 
-/// 夹具前提自检：低地上着地时，碰撞盒**确实**因为前方 12 HU 高的平台而判成"不空闲"。
+/// 夹具前提自检：低地上着地时，碰撞盒**确实**因为前方 25 HU 高的平台而判成"不空闲"。
 ///
 /// 这条不调 `check_stuck`，只保证上面那条测的是"前方地面比脚下高 ⇒ 判据误报"这个前提
 /// 成立 —— 否则上条失败可能来自夹具搭错（平台不够高、或根本够不到）而非判据回归。

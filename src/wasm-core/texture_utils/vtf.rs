@@ -43,13 +43,14 @@
 //!   （`src/wasm-core/texture_utils/image.rs` 的 `VTFImage::get_frame`）固定传 `face = 0` /
 //!   `slice = 0` / `mip_level = 0`。
 //! - 偏移与尺寸全程 `u32`，不做溢出检查，也不校验算出的偏移是否落在字节切片内——越界由
-//!   `VTFImage::get_frame` 的边界检查转成 `Err(InvalidImageData)`（2026-10-13 前是 panic）。
+//!   `VTFImage::get_frame` 的边界检查转成 `Err(InvalidImageData)`。
 //!
 //! 边界：不解码像素（在兄弟模块 `texture_utils::image` 的 `VTFImage::decode` 里）、不生成
 //! mipmap、不读 zip / pakfile、不校验像素数据与格式是否自洽。唯一的落盘点是
 //! [`VTF::save_as_png`]；它与 [`VTF::create`] 在本仓都没有调用点。
 //!
-//! 测试归属：本文件无 `#[test]`。
+//! 测试归属：本文件内联 10 个 `#[test]`，覆盖 VTF 头读写（含深度与资源字段）、资源查找、
+//! 版本门控与帧数据越界拒绝。
 use crate::texture_utils::image::{ImageFormat, VTFImage};
 use crate::texture_utils::Error;
 use image::DynamicImage;
@@ -66,7 +67,7 @@ use std::vec::Vec;
 /// （`VTFImage` 只存切片与起始偏移，不复制像素）。
 ///
 /// 只由 [`VTF::read`] 构造，构造时不校验偏移是否落在 `bytes` 内：越界由
-/// `VTFImage::get_frame` 的边界检查转成 `Err(InvalidImageData)`（2026-10-13 前是 panic）。
+/// `VTFImage::get_frame` 的边界检查转成 `Err(InvalidImageData)`。
 #[derive(Debug)]
 pub struct VTF<'a> {
     /// 整份 VTF 头（两个视图各持一份克隆）。
@@ -643,8 +644,7 @@ pub fn get_mip_size(
 
 #[cfg(test)]
 mod tests {
-    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的 VTF 头 / 资源表 / 偏移测试，
-    //! 只读生产接口，不改实现。
+    //! 测试归属：本文件覆盖 VTF 头 / 资源表 / 偏移，只读生产接口。
     use super::*;
     use crate::texture_utils::image::ImageFormat;
     use crate::texture_utils::Error;

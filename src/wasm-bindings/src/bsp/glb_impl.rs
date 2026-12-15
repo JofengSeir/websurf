@@ -1,12 +1,12 @@
-//! GLB 导出管线的共享实现（T-P1-1c）。
+//! GLB 导出管线的共享实现。
 //!
-//! 三端的 export_glb* 入口原本各有一份几乎相同的流程：解析默认纹理包 → 取 PAKFILE 模型 →
-//! 解 VMT/VTF → 装整合器（或走纯地图回退）→ 序列化 + 合并 mosaic manifest。差异只有六项：
-//! 日志档位、ConvertOptions 的来源、是否注入灯光、是否强制走整合器、是否跳过模型提取、
-//! 以及 mosaic 合并顺序。这里把这六项收进 GlbExportOpts，由各前端薄壳按自己的语义填。
+//! 三端的 export_glb* 入口共用这条流程：解析默认纹理包 → 取 PAKFILE 模型 →
+//! 解 VMT/VTF → 装整合器（或走纯地图回退）→ 序列化 + 合并 mosaic manifest。
+//! 差异只有六项：日志档位、ConvertOptions 的来源、是否注入灯光、是否强制走整合器、
+//! 是否跳过模型提取、以及 mosaic 合并顺序；收进 GlbExportOpts，由各前端薄壳按自己的语义填。
 //!
-//! **字节级契约**：本模块只是搬移代码，贴图/材质/mosaic 的处理次序与原来逐句对应，
-//! GLB 的 sha256 必须与重构前逐字节相同（T-P1-1c 的验收判据）。
+//! **字节级契约**：贴图/材质/mosaic 的处理次序决定 GLB 的字节与 sha256，只改内部结构时
+//! 必须保持次序；改动次序或默认值需同步核对三端 GLB 一致性。
 #![allow(clippy::needless_return)]
 
 use super::{to_js_err, BspProcessor};

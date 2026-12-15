@@ -3,7 +3,7 @@
  * 缺失资源审计：解析一张 BSP，按**探针模式**跑一遍材质/贴图解析，输出缺失清单。
  *
  * 用法：
- *   node src/scripts/audit-missing.mjs <map.bsp> [--mode raw|vmt|both] [--json]
+ *   node src/scripts/tools/audit-missing.mjs <map.bsp> [--mode raw|vmt|both] [--json]
  *
  *   raw  = 不装任何回退（基线缺口）
  *   vmt  = 只装回退 VMT 文本表（src/materials/vmts-fallback.json）

@@ -22,6 +22,10 @@ Fixes #(issue number)
 
 涉及功能或设置时，说明 debug 复现模式与操作步骤、game / viewer 新增或收回的开放项、旧偏好或存点如何处理。
 
+## 注释
+
+- [ ] 涉及源码改动时，新增或修改的注释只描述当前契约、原因和影响面，通过 `npm run check:comments`（见 [AGENTS.md §4.1](AGENTS.md#41-注释)）
+
 ## 测试（按改动选择，注明结果和跳过项）
 
 - [ ] TS / 配置 / 脚本通过 `npm run verify:fast` 或 `npm run verify:ts`，涉及打包边界时用后者

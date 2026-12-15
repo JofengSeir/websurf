@@ -43,7 +43,7 @@ export interface AssembleSceneOptions {
   skyCamera?: SkyCameraParams | null;
   /** 步骤 ⑤：本端的主模型分块合并；返回合并后的主根（不返回则沿用原根）。 */
   mergeMain?: (root: THREE.Scene, gltf: GLTF) => THREE.Object3D | void | Promise<THREE.Object3D | void>;
-  /** 步骤 ② 之后、③ 之前的钩子（debug 用它收元数据——必须早于合并，合并会 dispose 原 mesh）。 */
+  /** 步骤 ② 之后、③ 前的钩子（debug 用它收元数据——必须早于合并，合并会 dispose 原 mesh）。 */
   onRootReady?: (root: THREE.Scene, gltf: GLTF) => void;
   /** WebGL 压缩纹理扩展能力（用于直通 VTF DXT1/DXT3/DXT5）。 */
   dxtCaps?: DxtCapabilities;
@@ -99,7 +99,7 @@ varying vec3 vViewW;
 void main() {
   // 水面几何是平面片：用屏幕空间导数 cross(dFdx, dFdy) 得到逐像素的世界几何法线。
   // 不依赖顶点 normal 属性——BSP→GLTF 世界块不导 NORMAL，未绑定 attribute 恒为 0，
-  // normalize(0) 未定义 ⇒ 旧实现菲涅尔可能 NaN。WebGL2 下 dFdx/dFdy 是核心功能，
+  // normalize(0) 未定义 ⇒ 菲涅尔可能 NaN。WebGL2 下 dFdx/dFdy 是核心功能，
   // 与 lightmap-shader 的片元导数光斑同一条路子，无需 #extension。
   vec3 nrm = cross(dFdx(vWPos), dFdy(vWPos));
   float nlen = length(nrm);
@@ -136,9 +136,9 @@ function makeRiverFallbackMaterial(src: THREE.MeshBasicMaterial): THREE.ShaderMa
     side: THREE.DoubleSide,
   });
   mat.name = src.name;
-  // 原 MeshBasicMaterial 被整槽替换后不再被任何 mesh 引用；挂到替换材质的 userData 上，
+  // 被整槽替换下的 MeshBasicMaterial 不再被任何 mesh 引用；挂到替换材质的 userData 上，
   // 交给 `disposeObject` 在换图时递归释放（连同它的 11 个贴图槽位，含被 uMap 复用的 src.map）。
-  // 不登记的话每次换图都会在显存里留下旧水材质的贴图。
+  // 不登记的话每次换图都会在显存里留下残留水材质的贴图。
   (mat.userData as Record<string, unknown>).__vbspReplacedMaterial = src;
   // 用 onBeforeRender 推进时间，避免依赖渲染循环改动
   mat.onBeforeRender = () => {
@@ -319,7 +319,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   await collectWorldTransitionTextures(gltf, mapRoot, maxAniso);
   __mark('worldTransition');
   // `$bumpmap`、`$detail`、`Refract` 登记必须同样早于 lightmap：lightmap 会另建材质、不搬 userData，
-  // 但第一贴图实例被沿用，所以要在建材质之前把贴图实例取到手。
+  // 但第一贴图实例被沿用，所以要在建材质前把贴图实例取到手。
   await collectBumpTextures(gltf, mapRoot, maxAniso);
   await collectDetailTextures(gltf, mapRoot, maxAniso);
   await collectLocalCubemaps(gltf, mapRoot);
@@ -338,7 +338,7 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
     ? extractSkyArea(mapRoot, (m) => opts.meshInCluster(m, skyCluster))
     : null;
 
-  // 旋钮实体（`momentary_rot_button`，如符文盘）必须在合并前打标：合并会把顶点烘焙成
+  // 旋钮实体（`momentary_rot_button`，如符文盘）必须在合并步骤前打标：合并会把顶点烘焙成
   // 世界坐标、丢掉模型身份，之后就无法把整块盘面挂到 pivot 上转。打标后由各端 mergeMain
   // 的 `exclude` 保留这些 mesh（见 `rot-buttons.ts`）。
   const rotMarked = markRotButtons(mapRoot);
@@ -351,8 +351,8 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   __mark('merge');
   const root = mergedRoot ?? mapRoot;
 
-  // task-28：水面块归并。必须在 `mergeMain` 之后（逐块合并已产出水面小块）、
-  // `applyWaterShaders` 之前（水面着色器/镜面驱动按 mesh 遍历注入，归并后只做一次）。
+  // 水面块归并。必须在 `mergeMain` 之后（逐块合并已产出水面小块）、
+  // `applyWaterShaders` 前（水面着色器/镜面驱动按 mesh 遍历注入，归并后只做一次）。
   // 归并只动 mesh 组织，不改几何顶点数据/材质数值；A/B 开关 `__vbspWaterMergeOff`。
   const waterMerge = mergeWaterSurfaces(root);
   __mark('waterMerge');
@@ -363,8 +363,8 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   }
 
   if (skyGroup) {
-    // 天空区整片一次可见、不做逐块剔除，块数只影响天空遍的 draw 数（实测水平线 160+ 块 = 1.7ms）；
-    // 目标给 16 块，天空是静态远景，合并粒度粗一点也不会有可见差异。
+    // 天空区整片一次可见、不做逐块剔除，块数只影响天空遍的 draw 数；目标给 48 块，
+    // 天空是静态远景，合并粒度粗一点不会有可见差异。
     const skyMerged = mergeIntoChunks(skyGroup, { targetCells: 48 });
     skyGroup.clear();
     for (const m of skyMerged.chunks) skyGroup.add(m);

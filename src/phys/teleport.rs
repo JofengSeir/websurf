@@ -39,8 +39,8 @@
 //! 边界：不做 BSP 解析、不发事件（`PhysEvent` 由 `PhysWorld` 组装）、不写玩家状态、
 //! 不判落点是否悬空、不参与碰撞。
 //!
-//! 测试归属：本文件无 `#[test]`；`cargo test -p websurf-phys` 的 10 项来自
-//! `p2_gate_tests`（4）与 `duck_surf_tests`（6），都不覆盖本文件。
+//! 测试归属：本文件无内联 `#[test]`；`teleport_switch_tests` 覆盖运行期启用开关，
+//! `w2_invariants_tests` 覆盖触发区空 Y 区间等几何边界。
 
 use super::world::V3;
 
@@ -151,8 +151,8 @@ pub struct TeleportManager {
     /// 玩家当前 targetname（实体层 `AddOutput targetname` 改名后由宿主推送，默认空串）。
     /// `check` 用它做 `filter_name` 判定：空串匹配不了任何具名 filter。
     pub player_name: String,
-    /// 名门控总开关（默认开）：关掉时 `check` 忽略所有 `filter_name`，退回旧行为。
-    /// 供 `__vbspTeleportFilterOff` 回退开关使用。
+    /// 名门控总开关（默认开）：关掉时 `check` 忽略所有 `filter_name`，所有名门控均视为通过
+    /// （仍受 `enabled`、客户端位掩码与 `dest_index` 检查约束）。供 `__vbspTeleportFilterOff` 关闭。
     pub filter_enabled: bool,
     /// 冷却剩余时间（秒）。负数也会出现：`check` 只在 `> 0.0` 时递减，越过后就一直保持
     /// 那个负值，直到下一次命中或 `reset_cooldown`。
@@ -329,7 +329,7 @@ impl TeleportManager {
     /// `ground_ticks` 唯一用途是算 `grounded`（调用方 `src/phys/mod.rs` 的
     /// `PhysWorld::step_core` 传的是 `Player::contact_ticks`）；`dt` 只用于递减冷却
     /// （秒，与调用方步长同单位）；
-    /// `body_top` 是碰撞箱上沿相对 origin 的高度（站立 72 / 蹲伏 54，调用方传
+    /// `body_top` 是碰撞箱上沿相对 origin 的高度（站立 72 / 蹲伏 55，调用方传
     /// `Player::maxs()[1]`，同一处 `step_core`）。
     ///
     /// 命中时 `destinations.get(...)` 恒为 `Some`：越界已在过滤阶段排除。
@@ -543,7 +543,7 @@ fn probe_below_foot(pos: &V3, t: &TeleportTrigger) -> bool {
     }
     // 凸包 Y 区间为空（lo > hi）= 该竖直线上没有任何点在所有半空间内 ⇒ 不相交。
     // 缺这一判会把"lo 高于 hi"的退化/楔形凸包当成无限区间，与上方平面无交集的位置也判命中
-    //（凸多面体外侧假阳性传送；W2-1 的楔形 trigger 误传即此）。
+    //（凸多面体外侧会导致假阳性传送）。
     if lo > hi {
         return false;
     }

@@ -16,7 +16,7 @@ const OPT_TRANS_CELL_DIV = 4;
 /** 视锥外保留圈的半径膨胀系数（分块结束时乘到每块的包围球半径上）。 */
 const FRUSTUM_PAD = 1.6;
 
-/** 合并期细粒度计时（诊断用，默认零开销）：页面把 `globalThis.__vbspMergePerf = true` 后加载地图，合并结束会 `console.info('[merge-perf] …')` 打一行 JSON 分项，供 task-25 的链路分析取数。 */
+/** 合并期细粒度计时（诊断用，默认零开销）：页面把 `globalThis.__vbspMergePerf = true` 后加载地图，合并结束会 `console.info('[merge-perf] …')` 打一行 JSON 分项。 */
 interface MergePerf {
   t0: number;
   collect: number;
@@ -81,7 +81,7 @@ function optCountCells(infos: OptMeshInfo[], cellSize: number): number {
   return keys.size;
 }
 
-/** 合并前归一（`mergeIntoChunks` 的默认钩子；WP4 从 debug 侧搬入，三端同一份）。 */
+/** 合并步骤的归一（`mergeIntoChunks` 的默认钩子；三端共用同一份）。 */
 export function normalizeMergeGroup(geoms: THREE.BufferGeometry[]): THREE.BufferGeometry[] {
   const hasIdx = geoms.some((g) => g.index !== null);
   const allIdx = geoms.every((g) => g.index !== null);
@@ -119,10 +119,10 @@ export function normalizeMergeGroup(geoms: THREE.BufferGeometry[]): THREE.Buffer
   return out;
 }
 
-/** 合并可选钩子：`normalizeGroup` 在两处合并入参前调用，默认值即上面的共享 `normalizeMergeGroup` ——WP4 起三端都走同一份归一（此前只有 debug 注入，game/viewer 走合批失败保留分支）。 */
+/** 合并可选钩子：`normalizeGroup` 在两处合并入参前调用，默认值即上面的共享 `normalizeMergeGroup`，三端走同一份归一。 */
 export interface MergeOptions {
   normalizeGroup?: (geoms: THREE.BufferGeometry[]) => THREE.BufferGeometry[];
-  /** 目标块数（默认 512，主世界用）。只给天空区这类「一次整片可见、不需要逐块剔除」的对象调小：天空遍实测在水平线要画 160 多块（1.7ms），是俯仰掉帧的主要来源；天空区怎么合并都整片显示，块数只影响 draw 数。 */
+  /** 目标块数（默认 512）。只给天空区这类「一次整片可见、不需要逐块剔除」的对象调小：天空遍的 draw 数随块数增长，是俯仰掉帧的主要来源；天空区怎么合并都整片显示，块数只影响 draw 数。 */
   targetCells?: number;
   /** 不透明图元的目标块数（默认与 `targetCells` 相同）。 */
   opaqueTargetCells?: number;
@@ -306,7 +306,7 @@ function concatSourceTables(
 /** 把表挂到几何的 userData 上（空表不挂，保持未合并几何的 userData 原样）。 */
 function attachSourceTable(geometry: THREE.BufferGeometry, table: MergeSourceTable | null): void {
   if (!table || table.ranges.length === 0) return;
-  // why 不能原地写 `geometry.userData[key]`：three 的 `BufferGeometry.clone` 会让克隆体与原体共享同一个 userData 对象（实测 `clone.userData === original.userData`）。
+  // why 不能原地写 `geometry.userData[key]`：three 的 `BufferGeometry.clone` 会让克隆体与原体共享同一个 userData 对象（`clone.userData === original.userData`）。
   geometry.userData = { ...geometry.userData, [MERGE_SOURCE_TABLE_KEY]: table };
 }
 
@@ -696,7 +696,7 @@ export function mergeIntoNewRoot(src: THREE.Object3D, opts?: MergeOptions): THRE
   return root;
 }
 
-// 不透明几何按材质全局合批现状：mergeIntoChunks 以 chunk(cell) 为一级分桶，同一材质在不同 chunk 各成一组 draw （surf_boreas 终点机位实测 154 块 / 259 材质组，只有 55 种材质）。
+// 不透明几何按材质全局合批现状：mergeIntoChunks 以 chunk(cell) 为一级分桶，同一材质在不同 chunk 各成一组 draw （surf_boreas 终点机位 154 块 / 259 材质组，只有 55 种材质）。
 const OPAQUE_MAT_MERGED_KEY = 'vbspOpaqueMatMerged';
 
 export interface OpaqueMatMergeOptions {
@@ -711,7 +711,7 @@ export interface OpaqueMatMergeOptions {
 export interface OpaqueMatMergeStats {
   /** 输入 Mesh 数（root 下被扫到的）。 */
   meshes: number;
-  /** 参与合并的材质槽数（≈ 合并前的 draw 数）。 */
+  /** 参与合并的材质槽数（即未合并时的 draw 数）。 */
   slots: number;
   /** 唯一材质数。 */
   materials: number;

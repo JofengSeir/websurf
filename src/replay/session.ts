@@ -42,7 +42,7 @@ export class ReplaySession {
   readonly timeline: Timeline;
   /** 时间轴容器元素（遥测的按键簇挂进记录会话这一个）。 */
   readonly timelineRoot: HTMLElement;
-  /** 头部信息条；只有记录会话有（录像的元信息由录像页看板自己展示）。 */
+  /** 头部信息条；只有记录会话有（录像的元信息由录像面板自己展示）。 */
   readonly meta: ReplayMetaPanel | null;
 
   /** 本会话当前是否上场（决定 3D 对象显隐与是否推进主时钟）。 */

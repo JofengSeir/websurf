@@ -5,7 +5,7 @@ import { base64ToBytes, fetchWasmBytes } from '../wasm/loader.js';
 /** MTZ 解压函数签名（wasm 导出 `decompress_mtz`：字节 → JSON 文本）。 */
 export type DecompressMtz = (bytes: Uint8Array) => string;
 
-/** 装载默认纹理包并解压成 defaults JSON（`{ "materials/<小写路径>": "#mosaic v4 字节码" }`）。 */
+/** 装载默认纹理包并解压成 defaults JSON（`{ "materials/<小写路径>": "#mosaic 第 4 版字节码" }`）。 */
 export async function loadDefaultsJson(
   decompressMtz: DecompressMtz,
   opts?: { mtzUrl?: string; embeddedMtzB64?: string },

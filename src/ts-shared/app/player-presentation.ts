@@ -39,13 +39,13 @@ export interface PredictionInput {
 export interface PredictionHooks {
   /** 本帧是否推进物理 + 可选步长覆盖。 */
   beginFrame?(now: number): { run: boolean; dtOverride?: number | null; stepTimebase?: boolean };
-  /** 物理 tick 之前：app 诊断/记录。 */
+  /** 物理 tick 前：app 诊断/记录。 */
   beforeTick?(now: number, dt: number): void;
-  /** 物理 tick 之后、读 state 之前：game 的 holdPoint 冻结、debug 的速度诊断。 */
+  /** 物理 tick 后、读 state 前：game 的 holdPoint 冻结、debug 的速度诊断。 */
   afterTick?(now: number, dt: number): boolean | void;
   /** 物理事件（teleport/death 等）；debug 用它在传送时贴齐相机。 */
   onPhysEvent?(event: unknown): void;
-  /** 读 state 之后、摆相机之前：debug 的 pathRecorder 渲染线记录。 */
+  /** 读 state 后、摆相机前：debug 的 pathRecorder 渲染线记录。 */
   afterState?(state: PredictionPhysState, dt: number, now: number): void;
   /** 相机摆放（debug 走 cameraController + poseHold；game 直接写 camera）。 */
   applyCamera?(state: PredictionPhysState): void;
@@ -73,9 +73,9 @@ export interface PlayerPresentation {
   update(now: number): boolean;
   /** 推进一个固定步长物理步（供 `sim-clock` 使用，与 rAF 解耦）。 */
   step(dtSeconds: number, now?: number): boolean;
-  /** 复位墙钟时基（换图/重建物理后调用，等价于原 `lastTickMs = 0`）。 */
+  /** 复位墙钟时基（换图/重建物理后调用），下次物理步按首帧重新计时。 */
   resetTimebase(): void;
-  /** 当前时基（诊断用；无历史返回 0）。 */
+  /** 当前时基（诊断用；尚未起步时返回 0）。 */
   timebaseMs(): number;
 }
 
@@ -130,7 +130,7 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
 
     // 推进主线程单权威物理：碰撞/传送/死亡判定都在物理内部。
     // 优先走 `tick_into(Float64Array)` 避免每次 tick 跨 WASM 构造 JS 对象与 13 次 Reflect::set；
-    // 旧版 wasm 或测试桩缺省时自动回退到 `tick()`。
+    // 未实现 `tick_into` 的 wasm 绑定或测试桩自动回退到 `tick()`。
     let tickBufValid = false;
     let tickState: PredictionPhysState | void = undefined;
     if (typeof phys.tick_into === 'function') {

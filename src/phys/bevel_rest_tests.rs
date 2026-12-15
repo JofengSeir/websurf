@@ -1,8 +1,7 @@
 //! BSP 原生 bevel 承担「刀刃脊可站」的回归（2 项）：停靠面由 bevel 决定。
 //!
-//! 背景（owner 裁决，见看板 `T-501` §9）：wasm 导出层曾剔除
-//! `side.bevel != 0` 的 BSP 原生 bevel side、改由运行时合成过棱切角平面承担
-//! 「盒停在刀刃脊顶」；该合成机制已整段撤除，平面表回到「真实面 + 原生 bevel」。
+//! 背景：wasm 导出层必须保留 `side.bevel != 0` 的 BSP 原生 bevel side；碰撞平面表由
+//! 「真实面 + 原生 bevel」组成，由原生 bevel 承担「盒停在刀刃脊顶」，不合成过棱切角平面。
 //! 本文件用**手搓 brush**钉住机器可验证的证据：
 //!
 //! - 夹具 = 两张 52° 斜面相交的刀刃脊（单张面 `n.y = 0.616 < STANDABLE_NORMAL`，
@@ -10,10 +9,10 @@
 //!   `(0, 1, 0)`、恰好过脊线（正是起源编译器为"盒子别卡在棱上"生成的过棱小平面）。
 //! - 第 1 项：带 bevel 下探，整箱停在**脊顶**（盒底 y = 脊高，误差浮点级），
 //!   接触法线是 bevel 的 `(0, 1, 0)`——停靠面由 bevel 决定。
-//! - 第 2 项（撤掉 bevel 必 FAIL 的对照）：同一夹具去掉那张 bevel 平面，整箱停在
+//! - 第 2 项（去掉 bevel 的对照）：同一夹具去掉那张 bevel 平面，整箱停在
 //!   脊线**上方约 20.5 HU**（`= 16·tan52°`，盒按逐平面扩张的假想面提前停住、
 //!   虚浮在脊顶之上），最陡接触面变回 52° 斜面。第 1 项与第 2 项是同一场景
-//!   ± bevel 的成对断言——若有人把 bevel 从平面表里再剔掉，第 1 项即失败。
+//!   ± bevel 的成对断言——若 bevel 被从平面表里剔除，第 1 项即失败。
 //!
 //! 机理一句：纯平面扩张（盒按各自平面的支撑偏移外推）得到的"扩张凸包"是
 //! **过近似**——它缺掉 Minkowski 和在棱上新增的 bevel 面，盒在脊上按斜面
@@ -90,7 +89,7 @@ fn drop_on_tent(with_bevel: bool) -> crate::phys::world::TraceResult {
 
 /// 带 bevel：整箱停在脊顶，接触法线是 bevel 的 `(0,1,0)`。
 ///
-/// 若有人把 bevel 从碰撞平面表里剔除（回到旧口径），本条即失败。
+/// 若 bevel 被从碰撞平面表里剔除，本条即失败。
 #[test]
 fn bevel_plane_decides_the_rest_face_on_a_knife_ridge() {
     let r = drop_on_tent(true);
@@ -99,7 +98,7 @@ fn bevel_plane_decides_the_rest_face_on_a_knife_ridge() {
         "垂直下探必然命中，实际 fraction={}",
         r.fraction
     );
-    // 盒底停在脊顶：end y（盒底）= H。实测落在 1/32 HU 的量化格上（512.03125）。
+    // 盒底停在脊顶：end y（盒底）= H；停靠值落在 1/32 HU 的量化格上（512.03125）。
     let bottom = r.end_pos[1];
     assert!(
         (bottom - H).abs() < 0.05,

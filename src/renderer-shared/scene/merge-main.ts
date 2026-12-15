@@ -1,4 +1,4 @@
-/** 主世界合并（P2-2c 从 `render-session.ts` 的 `mergeMain` 原样搬出）。 */
+/** 主世界合并：动态实体打标与排除 → 分块合并 → 逐顶点光照去接缝 → 材质二级合批 → 动态实体分组。 */
 import * as THREE from 'three';
 import { mergeIntoNewRoot, mergeOpaqueByMaterial, mergeRigidPivotByMaterial, mergeStatsOf } from './scene-optimizer.js';
 import { subdivideVertexLitBatch } from './vlight-subdivide.js';
@@ -20,7 +20,7 @@ export interface MergeMainResult {
 
 export async function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions): Promise<MergeMainResult> {
   const dynamicSet = opts.dynamicEntityIndices;
-  // 不透明块细分粒度：512 的一半（半透明/水面块不受影响，见 MergeOptions.opaqueTargetCells 注释）。
+  // 不透明块目标 128 块（默认 512 的 1/4）：调粗不透明块减少 draw 数；半透明/水面块切分不受影响（独立 cellSize）。
   let dynGroups: Map<number, THREE.Group> | null = null;
   const dynamicOn = dynamicSet !== null && dynamicSet.size > 0;
   if (dynamicOn && dynamicSet) {
@@ -35,7 +35,7 @@ export async function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions):
   // 否则顶点被烘焙到世界空间后找不回模型边界（见 `rot-buttons.ts`）；
   // 动态 brush 实体同理。
   const optRoot = mergeIntoNewRoot(root, {
-    // 视距 18000 时主遍是「可见块数 × 单 draw 提交」的瓶颈（实测 5µs/draw、GPU 只忙 24%）。
+    // 视距 18000 时主遍是「可见块数 × 单 draw 提交」的瓶颈，调粗不透明块以压低 draw 数。
     opaqueTargetCells: 128,
     exclude: dynamicOn
       ? (m) => Boolean((m.userData as { vbspRot?: unknown }).vbspRot) || isDynamicEntityNode(m)
@@ -71,7 +71,7 @@ export async function mergeMainRoots(root: THREE.Scene, opts: MergeMainOptions):
         ` | draw call 估算 ${stats.drawCallEst}`,
     );
   }
-  // 合并结束后按实体收组（必须在 `mergeWaterSurfaces` 之前完成——装配侧紧接着
+  // 合并结束后按实体收组（必须在 `mergeWaterSurfaces` 前完成——装配侧紧接着
   // 会按父节点归并水面，提前成组能让每个实体成为独立 parent，避免跨实体水面被并掉）。
   if (dynamicOn) {
     dynGroups = collectDynamicEntityGroups(optRoot);

@@ -52,11 +52,9 @@ const VIEW_PITCH_CLAMP = 89;
 
 /** 主线程渲染器（职责与数据流见文件头）；实例由 `apps/game/src/app.ts` 创建并驱动。 */
 export class RendererMain extends RendererMainBase {
-  /** 三端唯一渲染会话（`init` 建）：renderer/scene/camera 与所有共享渲染步骤都在里面。 */
-  /** 会话字段的本地别名（物理/探针/回放既有读点；只读，不另建实例）。 */
+  /** 共享渲染会话的本地别名（`init` 建会话；物理/探针/回放既有读点；只读，不另建实例）。 */
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
-  /** brush 实体（func_brush / func_wall_toggle / func_door 等）的合并几何可见性。 */
   private camera: THREE.PerspectiveCamera | null = null;
   /** `usePressed` 的复用前向向量（每帧 +use 不分配新对象）。 */
   private readonly _useDir = new THREE.Vector3();
@@ -76,7 +74,7 @@ export class RendererMain extends RendererMainBase {
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun = { run: true };
   private readonly _planSkip = { run: false };
-  /** 主线程「预测呈现」同意循环（共享 `player-presentation`）：dt 时基、喂输入给主线程物理、消费物理事件、读状态、摆相机、推进实体运行期——与 debug 共用同一份序列。 */
+  /** 主线程「预测呈现」同源循环（共享 `player-presentation`）：dt 时基、喂输入给主线程物理、消费物理事件、读状态、摆相机、推进实体运行期——与 debug 共用同一份序列。 */
   private presentation: PlayerPresentation | null = null;
 
   private lastEntityIoJson: string | undefined = undefined;
@@ -146,7 +144,7 @@ export class RendererMain extends RendererMainBase {
       },
     });
 
-    // 固定步长模拟时钟：正常游玩时由它按 computeRateCap 泵计算步，rAF 只负责渲染（`tick` 不再调 `presentation.update`）；物理未就绪时 step 内部让路。
+    // 固定步长模拟时钟：正常游玩时由它按 computeRateCap 泵计算步，rAF 只负责渲染（模拟时钟未运行时 `tick` 才回退 `presentation.update`）；物理未就绪时 step 内部让路。
     this.simClock = createSimClock({
       step: (dt) => this.stepFixedSimulation(dt),
       getTargetHz: () => this.computeRateCap,
@@ -155,7 +153,7 @@ export class RendererMain extends RendererMainBase {
     });
   }
 
-  /** 物理固定步进频率：主线程单权威模式取 `physics.tickRate`（48–128，锁定态 64）； worker 双线的预测线每个计算步推进一步，因此返回 `computeRateCap`（相机插值同口径）。 */
+  /** 物理固定步进频率：取 `physics.tickRate`（48–128，锁定态 64）；相机插值同口径。 */
   private physicsTickHz(): number {
     const hz = this.config?.physics.tickRate;
     return Number.isFinite(hz) && hz > 0 ? hz : LOCKED_TICK_RATE;
@@ -172,7 +170,7 @@ export class RendererMain extends RendererMainBase {
     return this.gameplay?.speedCapApplied ?? null;
   }
 
-  /** 视觉/呈现线：每个计算步（默认 1000Hz）独立推进，和 64tick 物理完全解耦。 */
+  /** 视觉/呈现线：每个计算步（默认 1000Hz）独立推进，和固定 tick 物理完全解耦。 */
   private stepVisual(now: number, overshootSec = 0): void {
     if (!this.camera) return;
     const dx = this.viewDx;
@@ -202,8 +200,8 @@ export class RendererMain extends RendererMainBase {
     const now = performance.now();
     this.stepVisual(now);
 
-    // main 单权威：计算时钟仍按 computeRateCap 泵（HUD 显示 1000Hz），但 PhysWorld 只在
-    // 累计到 1/tickRate 时步进；用固定 dt 推进，保持 64tick 的加速/滑行/连跳手感。
+    // 主线程单权威：计算时钟按 computeRateCap 泵（HUD 显示 1000Hz），但 PhysWorld 只在
+    // 累计到 1/tickRate 时步进；用固定 dt 推进，保持固定 tick 物理的加速/滑行/连跳手感。
     const step = 1 / this.physicsTickHz();
     this.physicsAccumulator += dt;
     // sim-clock 已按 maxCatchUpMs 截顶；这里再限一层，防异常长帧把主线程卡在补步循环。
@@ -233,14 +231,14 @@ export class RendererMain extends RendererMainBase {
   /** 地图 `servercommand` 映射出的物理参数（`sv_airaccelerate` / `sv_enablebunnyhopping` 等）。 */
   onMapPhysicsParam: ((name: string, value: number | boolean) => void) | null = null;
 
-  /** 建共享渲染会话并保留 renderer/scene/camera 别名；必须在 `loadScene` 之前调用。 */
+  /** 建共享渲染会话并保留 renderer/scene/camera 别名；必须在 `loadScene` 前调用。 */
   init(canvas: HTMLCanvasElement, width: number, height: number, dpr: number, config: RuntimeConfig): void {
     this.config = config;
     // 计算帧率上限取独立参数 `physics.computeRateCap`（不是 `physics.tickRate`：
     // 后者是权威物理步长/难度，48–128）；默认 1000Hz，面板可改（48–2000）。
     this.setComputeRateCap(config.physics.computeRateCap);
     // 默认跳高由面板参数反推（与 debug 端和共享 `params.ts` 的 jump_height 同式）；
-    // 缺省留 57 是为了 init 之前就调用 `setupGameplay` 的异常路径。
+    // 缺省留 57 是为了 init 前就调用 `setupGameplay` 的异常路径。
     const p = config.physics;
     this.defaultJumpHeight = p.gravity > 0
       ? (p.jumpSpeed * p.jumpSpeed) / (2 * p.gravity)
@@ -393,7 +391,7 @@ export class RendererMain extends RendererMainBase {
     this.pendingInjectReport = result.applied;
     // 回传场景包围盒最小 Y（`onSceneLoaded` 的调用方把它当死亡阈值转给 setDeathY）
     this.onSceneLoaded?.(result.bbox.min.y);
-    // brush 实体可见性索引必须在 `setupGameplay` 之前建：实体装载期 logic_auto 等
+    // brush 实体可见性索引必须在 `setupGameplay` 前建：实体装载期 logic_auto 等
     // 可能立刻触发 brush 开关，晚建会把首批事件判成「未定位」丢掉（debug 端同序）。
     this.brushVisibility?.dispose();
     this.brushVisibility = new BrushEntityVisibility();
@@ -617,7 +615,7 @@ export class RendererMain extends RendererMainBase {
     this.syncPoseToSab();
     // 新世界从整步开始，不继承上一张图的物理累加余量。
     this.physicsAccumulator = 0;
-    // 新世界首帧 dt 取 1/64，不继承上一张图的 rAF 时戳（同 disposeScene 处的说明）
+    // 新世界首帧 dt 取 1/64，不继承上一张图的 rAF 时戳。
     this.presentation?.resetTimebase();
   }
 
@@ -638,7 +636,7 @@ export class RendererMain extends RendererMainBase {
   /** 绑定后的 rAF 回调（`start` 与 `tick` 都把它交给 rAF，避免每次 bind 产生新函数）。 */
   private readonly boundTick = this.tick.bind(this);
 
-  /** 基座 `setSpawnPoints` / `getCurrentVel` 的物理实例入口（字段名各端历史不同，基座只认接口）。 */
+  /** 基座 `setSpawnPoints` / `getCurrentVel` 等物理同步方法读取的物理实例（基座只认结构接口）。 */
   protected getPredictionPhys(): PhysWorld | null {
     return this.predPhys;
   }
@@ -725,8 +723,8 @@ export class RendererMain extends RendererMainBase {
     if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
   }
 
-  // 出帧探针（验证仪器；实现见 renderer/frame-probe.ts，不参与渲染逻辑）
-  /** 安装 `globalThis.__vbspFrameProbe`（实现外置在 `renderer/frame-probe.ts`）。 */
+  // 出帧探针（验证仪器；实现见 src/renderer-shared/render/frame-probe.ts，不参与渲染逻辑）
+  /** 安装 `globalThis.__vbspFrameProbe`（实现外置在 `src/renderer-shared/render/frame-probe.ts`）。 */
   installFrameProbe(): void {
     installGameFrameProbe({
       isReady: () =>

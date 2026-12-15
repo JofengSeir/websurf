@@ -2,17 +2,16 @@
 /**
  * 三端视觉线契约门禁：输入回调只准入队，视觉更新必须由计算/呈现循环消费。
  *
- * 背景（2026-11-26）：game 的视觉线曾在 feedInput 里直接改 viewYaw/viewPitch，
- * owner 明确要求「输入回调不解耦，视觉更新要始终以最快频率产出」。修复后 game 用
- * stepVisual 在计算步消费；debug 的 pendingDx 由 1000Hz presentation.step 消费；
- * viewer 的 mouseDx 由 rAF 的 FlyCam.update 消费。三端形状不同（game 有 64tick
- * 权威物理、debug 有 1000Hz 预测、viewer 只有飞相机），但契约相同：
+ * 三端形状不同（game 有 64tick 权威物理、debug 有 1000Hz 预测、viewer 只有飞相机），
+ * 但契约相同：
  *
  *   1. mousemove/feedInput 里不得直接写相机位姿/视角；
  *   2. 视角增量必须只入队；
  *   3. 视角必须在各端最快的循环里消费（game/debug：计算步；viewer：渲染帧）。
  *
- * 本脚本把这三条写成可执行判据，防止以后又把「事件驱动视角」加回来。
+ * 当前消费点：game 的 stepVisual、debug 的 1000Hz presentation.step 消费 pendingDx、
+ * viewer 的 rAF FlyCam.update 消费 mouseDx。本脚本把这三条写成可执行判据，防止把
+ * 「事件驱动视角」加回来。
  * 只读源码，不依赖 wasm / node_modules / 地图夹具。违规 exit 1。
  *
  * 用法：node src/scripts/check-visual-loop.mjs [--root <dir>]

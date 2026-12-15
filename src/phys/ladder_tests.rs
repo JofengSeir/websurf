@@ -1,15 +1,14 @@
 //! 梯子回归（4 项）：朝向按玩家方位选面、盒子梯子能真的往上爬、
-//! 实体梯子随实体碰撞状态启停（隐形梯修复）、运行期平移梯子。
+//! 实体梯子随实体碰撞状态启停、运行期平移梯子。
 //!
-//! 病灶一（owner 2026-11-24 报「梯子无法正常使用，只能挂上去」）：`compute_ladder_facing` 对
-//! 盒子梯子（四个竖直面水平分量都是 1）用「取最大」+严格大于，会按平面顺序选中任意一面，
-//! 可能是**切线方向**（沿 X 或 Z）；`ladder_move` 用这个 facing 当攀爬基，wish 的垂直分量
-//! ≈ 0、横向分量变成推墙 ⇒ 玩家挂住不上升。修法：`LadderVolume::facing_toward` 按玩家到
-//! AABB 最近点的方位，在竖直面法线里选朝向玩家的一面。
+//! 契约一：`compute_ladder_facing` 对盒子梯子（四个竖直面水平分量都是 1）不能按平面顺序挑
+//! 任意一面 —— 那可能是**切线方向**（沿 X 或 Z）；`ladder_move` 用这个 facing 当攀爬基，
+//! wish 的垂直分量 ≈ 0、横向分量变成推墙 ⇒ 玩家挂住不上升。因此 `LadderVolume::facing_toward`
+//! 按玩家到 AABB 最近点的方位，在竖直面法线里选朝向玩家的一面。
 //!
-//! 病灶二（同报告「地图中的梯子是没显示的时候也可以挂上去」）：门实体（`func_door`
-//! spawnpos=1，内部带 LADDER 面）出生即隐藏/非实心，但 `World::ladder_at` 不复核实体状态
-//! ⇒ 隐形梯仍可攀爬。修法：`LadderVolume.entity` + `ladder_is_active` 过滤。
+//! 契约二：门实体（`func_door` spawnpos=1，内部带 LADDER 面）出生即隐藏/非实心，
+//! `World::ladder_at` 必须复核实体状态，否则隐形梯仍可攀爬；实现为
+//! `LadderVolume.entity` + `ladder_is_active` 过滤。
 //!
 //! 本文件直接驱动 `World` + `player_tick`（不经 wasm），夹具用闭合盒子构造梯子体；
 //! 实体梯子的 `entity_solid` 视为「门当前是否实心/可见」。
@@ -26,8 +25,8 @@ fn pl(normal: [f64; 3], dist: f64) -> Plane {
     Plane { normal, dist }
 }
 
-/// 闭合盒子平面（法线朝外）。**故意把 +X 面排在第一个**：旧 `compute_ladder_facing`
-/// 会把它当作 facing，正好复现「切线朝向」病灶。
+/// 闭合盒子平面（法线朝外）。**故意把 +X 面排在第一个**：按平面顺序取法线会选中它，
+/// 用来钉住"facing 必须朝向玩家、不得取切线方向"。
 fn box_planes(min: [f64; 3], max: [f64; 3]) -> Vec<Plane> {
     let mut planes = Vec::with_capacity(6);
     planes.push(pl([1.0, 0.0, 0.0], max[0]));
@@ -192,7 +191,7 @@ fn offset_translates_ladder_with_its_entity() {
     // 基准：玩家盒在梯子 AABB 内（原点 [0,10,0]）。
     assert!(w.ladder_at(&[0.0, 10.0, 0.0], &hull_mins, &hull_maxs).is_some());
 
-    // 梯子里属于实体的 brush 一起上移 100：旧位置不再命中、新位置命中，AABB 同步。
+    // 梯子里属于实体的 brush 一起上移 100：平移前位置不再命中、新位置命中，AABB 同步。
     assert_eq!(w.set_entity_offset(ENTITY, [0.0, 100.0, 0.0]), 0); // 纯梯子没有 solid brush
     let lv = &w.ladders[0];
     assert_eq!(lv.min[1], 100.0);

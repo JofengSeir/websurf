@@ -30,7 +30,7 @@ export interface WasmPvsData {
   nodes: WasmPvsNode[];
   /** 叶子节点列表（保持原始 BSP 顺序，与 node.children 索引对应）。 */
   leaves: WasmPvsLeaf[];
-  /** face → cluster 映射（首非固体簇，兼容旧消费方），长度 = face 总数，初值全为 `-1`。 */
+  /** face → cluster 映射（首非固体簇，供只读首簇的消费方使用），长度 = face 总数，初值全为 `-1`。 */
   faceClusters: number[];
   /** 完整 LUMP_LEAFFACES 的 face → 多 cluster CSR 偏移表（长度 = face 数 + 1，可选）。 */
   faceClusterOffsets?: number[];

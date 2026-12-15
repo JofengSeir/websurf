@@ -1,9 +1,9 @@
 //! `TeleportManager` 运行期启用开关（`set_trigger_enabled` / `trigger_enabled`）的回归测试。
 //!
 //! 背景：地图 `trigger_teleport` 常带 `StartDisabled`（ze_cursed 的 tp_stage01/02 传送盒），
-//! 靠实体 I/O `Enable` 在阶段推进后打开。此前 `from_json` 把 `start_disabled` 当永久禁用，
-//! 运行期 `Enable` 只改实体层 `disabled`、碰不到 Rust 静态传送表 ⇒ 玩家永远传不过去。
-//! 这里锁定「初始关 → 开关后能触发 → 再关掉不触发」这条语义。
+//! 靠实体 I/O `Enable` 在阶段推进后打开。`from_json` 必须把 `start_disabled` 当作运行期开关的
+//! 初始状态，而非永久禁用；运行期 `Enable` / `Disable` 改实体层 `disabled` 时必须同步到 Rust
+//! 静态传送表，否则玩家永远传不过去。这里锁定「初始关 → 开关后能触发 → 再关掉不触发」这条语义。
 
 use crate::phys::teleport::TeleportManager;
 

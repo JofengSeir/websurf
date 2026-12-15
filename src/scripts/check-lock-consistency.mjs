@@ -1,9 +1,9 @@
 /**
- * 依赖/导出面一致性门禁（task-57 G4）。
+ * 依赖/导出面一致性门禁。
  *
- * 背景：三端共用仓库根的**唯一** Cargo workspace（D-133 收口；物理内核 `websurf-phys` 在共享
- * `src/`，viewer 只依赖 `websurf-wasm-core`）；wasm 导出面因 feature 差异天然不同
- * （debug 94 / game 80 / viewer 27）。没有机械门禁时，这些差异会静默漂移。本脚本把「允许的
+ * 背景：三端共用仓库根的**唯一** Cargo workspace（物理内核 `websurf-phys` 在共享
+ * `src/`，viewer 只依赖 `websurf-wasm-core`）；wasm 导出面因 feature 差异天然不同。
+ * 没有机械门禁时，这些差异会静默漂移。本脚本把「允许的
  * 差异」写成显式白名单：
  *   - Cargo workspace 收口：仓库只有根 `Cargo.toml`/`Cargo.lock`（唯一 `target/`）；三端
  *     `apps/<app>/Cargo.toml` 与 `Cargo.lock` 不得复生（各端再声明 [workspace] 会退回 4 套锁 +
@@ -11,25 +11,27 @@
  *     crate + 三端 wasm crate）；
  *   - 物理内核：debug/game 的 crates/wasm/Cargo.toml 必须把 `../../../../src` 接进依赖图——
  *     直接 path 依赖 `websurf-phys`，或经共享 `src/wasm-bindings` crate 的 `phys` feature 间接依赖
- *     （两条路都必须落回同一路径；P4 切片后 game 走后者）；
+ *     （两条路都必须落回同一路径）；
  *     viewer 必须不含 websurf-phys 且不得启用 bindings 的 phys feature；根锁里
  *     `websurf-viewer-wasm` 的依赖表也不得出现 websurf-phys；
  *   - 共享核心 crate：wasm-bindgen/serde/serde_json/js-sys 在唯一根锁内各自只有一个版本
  *     （单源；同名多版本会让三端跑不同工具链，体积/导出面随之漂移）；
  *   - wasm 导出面：期望集由 `src/wasm-bindings` 源码 + 三端 `crates/wasm/Cargo.toml` 的
- *     bindings features **推导**（P4 revision 3：不再手写导出名白名单）：
+ *     bindings features **推导**（不手写导出名白名单）：
  *       ① 每端 derived ⊆ actual（golden 逐名，源码声明了但 pkg 没有 = FAIL）；
  *       ② game ⊆ debug（game 独有必须为空）；
- *       ③ debug-only / viewer-only 的「features 推导差集」必须逐名命中（缺一即 FAIL）；推导外多出的
- *          导出必须在 DEP_GRAPH_EXPORTS 登记。登记项是**可选**的：出现必须已登记，消失不报错
- *          （依赖图偶然带出的 wasm_bindgen 导出不是契约；D-133 实测其存留随链接 GC 变化）；
- *       ④ 物理导出（physworld_* 与 PhysWorld）debug/game 一致、viewer 为 0；
- *       ⑤ `.wasm` 体积预算：task-81 真基线 ±3% 区间，超出（含明显变小）FAIL（防 feature 泄漏
- *          把工具链塞进产品端，也防导出面/feature 被误删）；
- *       ⑥ pkg 导出面基线：`pkg/*.d.ts` 的自由函数名集与 wasm 导出名集（剔除 `memory`/`__*`
- *          内部脚手架）必须与 task-81 的逐名快照完全一致——缺一个/多一个都 FAIL；
+ *       ③ debug-only：features 推导差集必须逐名命中（缺一即 FAIL）；推导外多出的导出必须在
+ *          DEP_GRAPH_EXPORTS 登记。登记项是**可选**的：出现必须已登记，消失不报错
+ *          （依赖图偶然带出的 wasm-bindgen 导出不是契约，其存留随链接 GC 变化）；
+ *          physworld_* 由 ⑤ 单独判；
+ *       ④ viewer-only：同 ③ 语义；
+ *       ⑤ 物理导出（physworld_* 与 PhysWorld）debug/game 一致、viewer 为 0；
+ *       ⑥ `.wasm` 体积预算：基线 ±3% 区间，超出（含明显变小）FAIL（防 feature 泄漏把工具链
+ *          塞进产品端，也防导出面/feature 被误删）；
+ *       ⑦ pkg 导出面基线：`pkg/*.d.ts` 的自由函数名集与 wasm 导出名集（剔除 `memory`/`__*`
+ *          内部脚手架）必须与逐名快照完全一致——缺一个/多一个都 FAIL；
  *   - wasm 字符串契约：三端 wasm 必须含 vbsp_* 6 个注入键 + take_mosaic_manifest/setVmtFallback/
- *     export_entity_io（CI_GLB_GATE 的立即可用替代，抓 viewer pkg 漂移）。
+ *     export_entity_io（抓 viewer pkg 漂移）。
  *
  * 缺失口径：Cargo.lock/Cargo.toml 是**入库源码**（源码类门禁没有「无产物」场景），缺失即 FAIL；
  * 仅 `apps/<app>/pkg` 属于构建产物：全缺 ⇒ 打印 SKIP 并 exit 0（CI 未构建 wasm 的 job），部分缺失
@@ -53,8 +55,8 @@ const skips = [];
 const fail = (m) => violations.push(m);
 const skip = (m) => skips.push(m);
 
-// ── 1) Cargo workspace / 锁文件收口（D-133：4 套 workspace → 唯一根） ────────
-/** 收口后期望的根 workspace 成员（相对仓库根，正斜杠）。改成员 = 改架构契约，必须同步本表。 */
+// ── 1) Cargo workspace / 锁文件收口（唯一根 Cargo.toml/Cargo.lock） ────────
+/** 根 workspace 成员（相对仓库根，正斜杠）。改成员 = 改架构契约，必须同步本表。 */
 const EXPECTED_MEMBERS = [
   'src', // websurf-phys
   'src/wasm-core', // websurf-wasm-core
@@ -63,7 +65,7 @@ const EXPECTED_MEMBERS = [
   'apps/game/crates/wasm', // websurf-game-wasm
   'apps/viewer/crates/wasm', // websurf-viewer-wasm
 ];
-/** 三端 wasm crate 在根锁里的包名（D-133 前 debug/game 同名 websurf-wasm，无法共存于一个 workspace）。 */
+/** 三端 wasm crate 在根锁里的包名（同一 workspace 不允许同名包）。 */
 const WASM_PACKAGES = { debug: 'websurf-debug-wasm', game: 'websurf-game-wasm', viewer: 'websurf-viewer-wasm' };
 /** 必须在唯一根锁内单源的共享核心 crate（多版本 = 三端工具链/依赖不一致）。 */
 const CORE_CRATES = ['wasm-bindgen', 'serde', 'serde_json', 'js-sys'];
@@ -90,13 +92,13 @@ const rootManifest = join(ROOT, 'Cargo.toml');
 const rootLock = join(ROOT, 'Cargo.lock');
 
 // 1.1 唯一 workspace 根：三端不得复生独立 workspace / 独立锁
-if (!existsSync(rootManifest)) fail('根 Cargo.toml 不存在（单根 Cargo workspace 是 D-133 的架构约定）');
+if (!existsSync(rootManifest)) fail('根 Cargo.toml 不存在（单根 Cargo workspace 是仓库架构约定）');
 for (const app of APPS) {
   if (existsSync(join(ROOT, 'apps', app, 'Cargo.toml'))) {
-    fail(`apps/${app}/Cargo.toml 复生：D-133 起三端 wasm crate 是根 workspace 成员，各端不得再声明独立 [workspace]（会退回 4 套 Cargo.lock + 4 套 target/）`);
+    fail(`apps/${app}/Cargo.toml 复生：三端 wasm crate 是根 workspace 成员，各端不得再声明独立 [workspace]（会退回 4 套 Cargo.lock + 4 套 target/）`);
   }
   if (existsSync(join(ROOT, 'apps', app, 'Cargo.lock'))) {
-    fail(`apps/${app}/Cargo.lock 复生：D-133 起仓库只有根 Cargo.lock（各端目录出现锁文件 = 又跑了独立 workspace 构建）`);
+    fail(`apps/${app}/Cargo.lock 复生：仓库只有根 Cargo.lock（各端目录出现锁文件 = 又跑了独立 workspace 构建）`);
   }
 }
 
@@ -131,9 +133,9 @@ if (!existsSync(rootLock)) {
       fail(`根 Cargo.lock 缺 wasm crate ${WASM_PACKAGES[app]}（apps/${app}/crates/wasm 未收进根 workspace？）`);
     }
   }
-  // 旧的同名 crate 必须消失：websurf-wasm 是 D-133 前 debug 与 game 共用的包名（同一 workspace 不允许同名）
+  // 已废弃的共用包名 websurf-wasm 不得复生（同一 workspace 不允许同名包）
   if (byName.has('websurf-wasm')) {
-    fail('根 Cargo.lock 仍含 websurf-wasm（D-133 前 debug/game 的同名包；两个同名成员无法共存于一个 workspace）');
+    fail('根 Cargo.lock 仍含 websurf-wasm（旧 debug/game 同名包；两个同名成员无法共存于一个 workspace）');
   }
   if (!byName.has(PHYS_PATH_DEP)) {
     fail(`根 Cargo.lock 不含 ${PHYS_PATH_DEP}（物理内核未接入：debug/game 的 phys feature 断链）`);
@@ -202,8 +204,8 @@ const BINDINGS_SRC = join(ROOT, 'src', 'wasm-bindings', 'src');
 const FEATURE_MODULES = {
   core: ['bsp/common.rs', 'texture.rs'],
   glb: ['bsp/glb.rs'],
-  // task-78（A2）：glb / glb-lite / viewer-export 的 GLB 绑定已合并进 bsp/glb.rs，
-  // 三个 feature 指向同一文件，块级 `#[cfg(feature = …)]` 由 deriveExports 求值过滤。
+  // glb / glb-lite / viewer-export 的 GLB 绑定都在 bsp/glb.rs，三个 feature 共用同一文件，
+  // 块级 `#[cfg(feature = …)]` 由 deriveExports 求值过滤。
   'glb-lite': ['bsp/glb.rs'],
   'debug-tools': ['bsp/debug_tools.rs'],
   'viewer-export': ['bsp/glb.rs'],
@@ -218,29 +220,21 @@ const FEATURE_CLOSURE = {
 };
 /** 依赖图（非 bindings 源码）带进 wasm 的导出，必须单列登记并附来源说明。
  *  ChromaSampling = v_frame（rav1e 依赖链）在 wasm32 上的 `#[wasm_bindgen]` 枚举；
- *  2026-11-18 实测只有 debug 的依赖图保留它（game/viewer 无），prod 端不应新增此类项。
- *  语义（D-133）：可选登记——出现必须已登记，消失不报错（wasm-bindgen 0.2.128 的
+ *  当前只有 debug 的依赖图保留它（game/viewer 无），prod 端不应新增此类项。
+ *  语义：可选登记——出现必须已登记，消失不报错（wasm-bindgen 0.2.128 的
  *  `__wasm_bindgen_unstable` 描述符没有 `#[used]`，存留是链接 GC 的副作用，随 workspace
  *  布局 / -C metadata 哈希变化，不是稳定契约）。features 推导差集不享受此豁免。 */
 const DEP_GRAPH_EXPORTS = { debug: ['ChromaSampling', '__wbindgen_start'], game: [], viewer: [] };
-/** `.wasm` 体积真基线（字节；T-D134b 启用 wasm-opt `-Os` 后的干净构建实测）与容忍度（±3% 区间）。
- *  下界与上界都判：体积异常变小通常意味着导出面/feature 被误删，与 ⑥ 的逐名基线互为补充。
- *  T-D134b 压缩前基线（wasm-opt = false）：debug 4,241,462 / game 4,032,115 / viewer 3,669,980 B；
- *  启用 `-Os` 后：debug 3,338,344（−21.3%）/ game 3,178,055（−21.2%）/ viewer 2,868,249（−21.8%）。 */
+/** `.wasm` 体积基线（字节；`-Oz` 干净构建实测）与容忍度（±3% 区间）。
+ *  下界与上界都判：体积异常变小通常意味着导出面/feature 被误删，与 ⑦ 的逐名基线互为补充。
+ *  改基线需以干净构建实测为准，并说明体积变化来源。 */
 const WASM_SIZE_BASELINE = { debug: 3338344, game: 3178055, viewer: 2868249 };
 const WASM_SIZE_TOLERANCE = 0.03;
-/** pkg 导出面逐名基线（task-85 B4）。
- *  来源：task-81 在 36cf19a 的干净构建（`.tmp/verifyA/baseline-real/exports-real.json`），
- *  并在 HEAD 7c938b1 的当次 pkg 上复核一致（自由函数 11/6/5，wasm 契约导出 82/68/17；
- *  D-131 移除 debug/game 两侧各 5 个零调用 PhysWorld 导出后，由当次构建实测复核；
- *  移除前为 87/73）；T-D134a 把 12 个仅 debug 的 PhysWorld 导出移到 `phys-debug` feature 后，
- *  debug 仍 82（差集 41 vs 29 个物理导出），game 68 → 56（`wasmExports` 逐名基线同批删这 12 项）。
+/** pkg 导出面逐名基线。
  *  - fns：`pkg/*.d.ts` 的 `export function` 名集；
  *  - wasmExports：`WebAssembly.Module.exports` 名集，剔除 `memory` 与 `__*`（wasm-bindgen
  *    内部脚手架，随工具链版本可能变化，不属于契约面）。
- *  2026-12-13 合并 ckpt-0..19 链后补登：ckpt-4（3af749ae）新增零对象热路径
- *  tick_into / state_into（player-presentation.ts 已接线），debug/game 各 +2 个原始 wasm
- *  导出（physworld_tick_into / physworld_state_into），fns 与 viewer 导出面不变。
+ *  清单包含 debug/game 的 tick_into / state_into 导出（player-presentation.ts 已接线）。
  *  改这里 = 改导出面契约：必须显式说明原因，不要为了过门禁而改基线。 */
 const PKG_EXPORT_BASELINE = {
   debug: {
@@ -570,7 +564,7 @@ if (pkgPresent > 0 && exportSets.debug && exportSets.game && exportSets.viewer) 
   };
 
   // ⑤ 物理导出面（physworld_* / PhysWorld；未被 bindings 源码推导覆盖，单独判据）
-  //    T-D134a 起 game 是 debug 的**真子集**：差集必须**精确等于**下面 12 个 phys-debug 门控导出
+  //    game 是 debug 的**真子集**：差集必须**精确等于**下面 12 个 phys-debug 门控导出
   //    （websurf-phys 的 `phys-debug` feature，只有 apps/debug 的 `debug-tools` 打开）；
   //    多于或少于 12 项都 FAIL —— 少一项说明门控没生效/误删了公共导出，多一项说明有人把
   //    公共导出也塞进了 cfg，或把 game 在用的方法门控掉。
@@ -603,11 +597,11 @@ if (pkgPresent > 0 && exportSets.debug && exportSets.game && exportSets.viewer) 
     fail(`debug 缺 phys-debug 门控导出 ${n}（差集必须精确等于 12 项；检查 phys-debug 是否启用、是否误门控）`);
   }
   for (const n of physDebugOnly.filter((x) => !PHYS_DEBUG_ONLY_EXPORTS.includes(x))) {
-    fail(`debug/game 物理导出差集多出 ${n}（差集必须精确等于 T-D134a 的 12 项门控面；除 debug_line_trace 外的公共导出不得只在一端）`);
+    fail(`debug/game 物理导出差集多出 ${n}（差集必须精确等于 12 项门控面；除 debug_line_trace 外的公共导出不得只在一端）`);
   }
   if (physViewer.length !== 0) fail(`viewer wasm 出现物理导出（${physViewer.slice(0, 5).join(',')}…）`);
 
-  // ⑥ .wasm 体积预算（task-81 真基线 ±3% 区间；上下界都判）
+  // ⑥ .wasm 体积预算（基线 ±3% 区间；上下界都判）
   for (const app of APPS) {
     const f = wasmFiles[app];
     if (!f) continue;
@@ -622,7 +616,7 @@ if (pkgPresent > 0 && exportSets.debug && exportSets.game && exportSets.viewer) 
     console.log(`[lock] ${app} .wasm = ${size} B（±3% 区间 [${lo}, ${hi}] / 基线 ${base} B，Δ${delta >= 0 ? '+' : ''}${delta}）`);
   }
 
-  // ⑦ pkg 导出面基线（task-85 B4）：自由函数名集 + wasm 导出名集逐名对比 task-81 快照
+  // ⑦ pkg 导出面基线：自由函数名集 + wasm 导出名集逐名对比 PKG_EXPORT_BASELINE
   const diffNames = (actual, expected) => ({
     missing: expected.filter((n) => !actual.includes(n)),
     added: actual.filter((n) => !expected.includes(n)),
@@ -642,7 +636,7 @@ if (pkgPresent > 0 && exportSets.debug && exportSets.game && exportSets.viewer) 
       `wasm 契约导出 ${wex.length}/${exp.wasmExports.length}（${clean ? '逐名一致' : '有差异，见违规'}）`);
   }
 
-  // 本地任务证据快照（.tmp 不入库；CI 无 .tmp 属正常）只做 INFO 交叉核对，门禁以常量为准。
+  // 本地基线快照（.tmp 不入库；CI 无 .tmp 属正常）只做 INFO 交叉核对，门禁以常量为准。
   const localBaseline = join(ROOT, '.tmp', 'verifyA', 'baseline-real', 'exports-real.json');
   if (existsSync(localBaseline)) {
     try {

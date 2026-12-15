@@ -1,9 +1,7 @@
 //! 传送名门控（`filter_activator_name`）静态解析：`glb` / `debug-tools` 两条导出路径共用。
 //!
-//! 背景（2026-11-19）：`parse_teleports` 曾在 `glb-lite`（game/viewer 路径）与 `debug-tools`
-//! （debug 独有路径）里各有一份实现，名门控只加在 debug 那份上 → game 端的 teleport JSON
-//! 缺 `filtername/filter_name/filter_negated`，运行时把 `*361` 这类 Negated 门控当「无门控」
-//! 一律回卷（表现为「间隔性速度清零」）。本模块把门控解析收敛成唯一实现，两条路径都调它。
+//! 两条导出路径（`glb` 与 `debug-tools`）都调用本模块：避免某端 teleport JSON 缺
+//! `filtername/filter_name/filter_negated`，运行时把 Negated 门控当「无门控」而反复回卷。
 use std::collections::HashMap;
 
 use websurf_wasm_core::vbsp;
@@ -28,8 +26,8 @@ pub(crate) fn build_filter_names(bsp: &vbsp::Bsp) -> HashMap<String, (String, bo
         .filter_map(|ent| {
             let targetname = ent.prop("targetname").ok()?;
             let filtername = ent.prop("filtername").ok()?;
-            // 实体文本在读入时已整体转小写（`read_entities`），但历史实现两种键名都试，
-            // 这里保持一致：`Negated` 取不到时再试 `negated`。
+            // 实体文本在读入时已整体转小写（`read_entities`），两种键名都试，
+            // 以防输入来源未归一化大小写：`Negated` 取不到时再试 `negated`。
             let negated = ent
                 .prop("Negated")
                 .or_else(|_| ent.prop("negated"))

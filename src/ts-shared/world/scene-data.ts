@@ -1,4 +1,4 @@
-/** debug 与 game 共用的主线程/RenderWorker 场景加载载荷（合并原两端各自维护的 SceneDataMessage）。 */
+/** debug 与 game 共用的主线程/RenderWorker 场景加载载荷。 */
 import type { SkyboxFacePng } from './skybox-extract.js';
 
 export interface SceneDataMessage {
@@ -21,7 +21,7 @@ export interface SceneDataMessage {
   glbSizeKb: number;
   numSpawnPoints: number;
   hasPvs: boolean;
-  /** 纹理画质 manifest：`{ 纹理名(小写 basetexture): mosaic v4 字节码 }` JSON。 */
+  /** 纹理画质 manifest：`{ 纹理名(小写 basetexture): mosaic 第 4 版字节码 }` JSON。 */
   mosaicManifest?: string;
   skyboxTexture?: import('three').CubeTexture | null;
   /** Render Worker 模式下直接传 6 面 PNG 字节，在 Worker 内解码 CubeTexture。 */

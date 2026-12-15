@@ -1,7 +1,7 @@
 /**
  * 三端同机位截图（本地可视化验收工具；不是 CI 判据）。
  *
- * 规则（owner 2026-10-22）：WebSurf 渲染以**看图**为准，禁止用像素统计代替判断。
+ * 规则：WebSurf 渲染以**看图**为准，禁止用像素统计代替判断。
  * 本脚本只做「同图、同机位、关掉 HUD」的截图，输出三张图给人工比对；不比较像素。
  *
  * 前置：本机已用远程调试端口起 Edge/Chrome（二选一）：
@@ -9,7 +9,7 @@
  *     --no-first-run --use-angle=swiftshader --enable-unsafe-swiftshader --window-size=1600,900 about:blank
  *
  * 用法（仓库根）：
- *   node src/scripts/capture-render.mjs --url <页面 URL> [--map <bsp 绝对路径>] \
+ *   node src/scripts/tools/capture-render.mjs --url <页面 URL> [--map <bsp 绝对路径>] \
  *     [--pose x,y,z,yaw,pitch] --out <png 路径> [--wait 300000]
  *
  * 说明：

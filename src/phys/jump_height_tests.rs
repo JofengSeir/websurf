@@ -2,7 +2,7 @@
 //! 起跳的初速，不碰当前速度。
 //!
 //! 钉住的 `player.rs` 语义：`check_jump` 用 `sqrt(2 · gravity · params.jump_height)` **覆盖**
-//! `velocity.y`（`player.rs:900-901`），默认 800 / 57 ⇒ ≈302.0 HU/s，顶点恰 57 HU。
+//! `velocity.y`（见 `check_jump`），默认 800 / 57 ⇒ ≈302.0 HU/s，顶点恰 57 HU。
 //! surf_null 的 `autohop_zone` 区域内宿主把高度抬到 80 HU ⇒ 初速 ≈357.77、顶点 80 HU。
 //!
 //! 夹具：`floor()` 造顶面 y = 0 的水平地面（与 `duck_surf_tests` 同构，六面凸体 + 空间索引），
@@ -53,7 +53,7 @@ fn jump_velocity_after_one_tick(height: f64) -> f64 {
 }
 
 /// 一拍内起跳初速的期望值：`check_jump` 先写 `√(2gh)`，随后同一拍的重力再扣 `g·dt`
-/// （`player_tick` 里跳在重力之前），故读到的 `velocity[1]` 是 `√(2gh) − g·DT`。
+/// （`player_tick` 先处理跳、后加重力），故读到的 `velocity[1]` 是 `√(2gh) − g·DT`。
 fn expect_after_one_tick(height: f64) -> f64 {
     const DT: f64 = 1.0 / 66.0;
     (2.0 * 800.0 * height).sqrt() - 800.0 * DT

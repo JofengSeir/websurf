@@ -16,6 +16,7 @@
     "verify:ts": "node src/scripts/verify.mjs ts",
     "verify:full": "node src/scripts/verify.mjs full",
     "check:arch": "node src/scripts/check-architecture.mjs",
+    "check:comments": "node src/scripts/check-comment-hygiene.mjs",
     "verify:arch": "node src/scripts/verify.mjs arch",
     "verify:gates": "node src/scripts/verify.mjs gates"
   },

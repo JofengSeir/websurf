@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>WebSurf · 入口</title>
 <style>
-  /* 页面：整屏不滚动（owner 要求：不要任何上下滚动的余量），内容强制居中 */
+  /* 页面：整屏不滚动、无上下滚动余量，内容强制居中 */
   html, body { height: 100%; }
   html { overflow: hidden; }
   body {
@@ -17,7 +17,7 @@
   }
   h1 { font-size: 28px; font-weight: 600; margin: 0 0 4px; }
   .sub { font-size: 14px; color: #666; margin-bottom: 32px; }
-  /* 三行入口整体居中：每行作为一行完整文案居中排布（owner 定稿） */
+  /* 三行入口整体居中：每行作为一行完整文案居中排布 */
   .entry { font-size: 17px; line-height: 2.2; }
   .entry a { color: #2b6cb0; text-decoration: none; white-space: nowrap; }
   .entry a:hover { text-decoration: underline; }
@@ -27,9 +27,7 @@
   footer { margin-top: 16px; font-size: 12px; color: #bbb; }
 
   /* ── 侧边提示抽屉（Ctrl + W 说明）：贴右缘、垂直居中滑出，首次访问自动弹出。
-     2026-10-16 收敛：入口页本身是「灰底 + 纯文字 + 一个蓝色链接」的极简稿，抽屉必须
-     长在同一套语言里 —— 白底、黑字、1px 发丝线、零强调色；上一版那块深墨 + 琥珀
-     色条的面板把整页的注意力全抢走了，判为过突出，整块重做。现在的对比度只比页面
+     视觉与入口页同一套语言：白底、黑字、1px 发丝线、零强调色；对比度只比页面
      高一档（白 vs 灰底），靠边框和投影分面，不靠颜色。── */
   .ws-drawer {
     position: fixed; top: 50%; right: 0; z-index: 60;
@@ -218,8 +216,7 @@
       try { localStorage.setItem(SEEN_KEY, id); } catch (e) { /* 隐私模式等：每次访问都会再弹 */ }
     }
 
-    // 5s 阅读闸：进度条走满后两个关闭控件同时可用（保留原有的「先读再关」设计，
-    // 只是把倒计时从按钮文字挪到底部的进度条上）。
+    // 5s 阅读闸：进度条走满后两个关闭控件同时可用；倒计时显示在进度条上。
     function armGate() {
       closeX.disabled = true;
       goBtn.disabled = true;

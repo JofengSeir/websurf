@@ -383,7 +383,7 @@ fn css_air_duck_symmetric_shift_and_eye_height() {
 }
 
 /// CS:S 空中起立天花板净空判定：
-/// - 天花板在 y0 + 74.0（高于目标站立顶 y0 + 72.0，低于旧扫掠误判顶 y0 + 80.5）→ 应顺利起立；
+/// - 天花板在 y0 + 74.0（高于目标站立顶 y0 + 72.0 约 2 HU）→ 应顺利起立；
 /// - 天花板在 y0 + 70.0（侵入目标站立顶 y0 + 72.0，高于蹲箱顶 y0 + 63.5）→ 应保持蹲姿。
 #[test]
 fn css_air_unduck_respects_ceiling_without_false_block() {

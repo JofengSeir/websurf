@@ -544,11 +544,9 @@ struct RotButtonExport {
 
 /// 可见 brush 实体的 classname 白名单（实体文本已整体小写，匹配时仍按忽略大小写比较）。
 ///
-/// 这些实体的几何都是 `"*N"` 引用的 BSP 模型。原先只收强类型 `Entity` 里的 4 个 brush
-/// 变体，而 `BrushEntity` 把 `model` / `origin` / `rendercolor` 当必填（`vbsp/data/entity.rs`），
-/// 本图 6 个 `func_wall_toggle` 全缺 `origin` ⇒ 整条 `Entity::parse()` 失败、被 `flat_map`
-/// 静默丢弃（含 `*9` 的 848 面）。现在 [`bsp_models`] 直接读 `RawEntity` 的键、缺键按默认值，
-/// 不再因缺字段丢实体。
+/// 这些实体的几何都是 `"*N"` 引用的 BSP 模型。[`bsp_models`] 直接读 `RawEntity` 的键、
+/// 缺键按默认值，因此 `func_wall_toggle` 这类缺 `origin` 的实体也会照常导出；
+/// 不要改成要求 `Entity::parse()` 通过全字段校验，否则缺字段实体会被静默丢弃。
 ///
 /// 暂不含 `func_water_analog`：水刷的可见面会进 [`apply_water_thickness`] 的水层统计，
 /// 纳入会改变水面材质 `waterThickness` 的口径；本图没有该实体，留待单独任务。
@@ -618,8 +616,8 @@ fn entity_prop<'a>(raw: &crate::vbsp::RawEntity<'a>, key: &'static str) -> Optio
 /// `origin` 的容错解析：缺键 / 空串 / 非 `"x y z"` 一律回落 `(0,0,0)`。
 ///
 /// 缺 `origin` 是 `func_wall_toggle` 这类实体的常态（模型就在世界原点），不能像强类型
-/// 反序列化那样把整条实体判失败。解析本身复用 `RawEntity::prop_parse`（与旧 typed 路径
-/// 同一套 `EntityProp` 口径）。
+/// 反序列化那样把整条实体判失败。解析本身复用 `RawEntity::prop_parse` 的 `EntityProp`
+/// 口径。
 fn entity_origin(raw: &crate::vbsp::RawEntity<'_>) -> crate::vbsp::Vector {
     raw.prop_parse::<crate::vbsp::Vector>("origin")
         .unwrap_or_default()
@@ -1288,7 +1286,7 @@ fn push_bsp_face_bsp(
     });
 
     // 逐顶点 BSP face 序号。primitive extras 在 GLTFLoader 里**不会**落到
-    // `mesh.userData`（实测 merge 来源表 faceIndex=null），所以把序号做成顶点属性
+    // `mesh.userData`（GLTFLoader 不保留 primitive extras，merge 来源表的 `faceIndex` 为 `null`），所以把序号做成顶点属性
     // `_VBSP_FACE`，合并后仍能逐三角形/逐面恢复前后关系。
     let face_ids: Vec<f32> = vec![face_index as f32; vertex_count as usize];
     let face_buffer_start = buffer.len() as u64;

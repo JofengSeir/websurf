@@ -8,7 +8,7 @@
 
 - WebSurf 无需账号或应用后端。用户选择的本地文件在浏览器内解析，不上传。通过 URL 指定地图或记录时，浏览器会请求对应的资源。
 - 偏好与练习存点通常保存在浏览器本地。debug 的两种模拟模式使用页面内存保存这些数据。
-- game 默认在主线程渲染。显式启用[可选渲染 Worker](apps/game/src/app.ts) 时需要跨源隔离、`SharedArrayBuffer` 和 `OffscreenCanvas` 等支持，条件不满足时使用主线程渲染。[本地静态服务](src/scripts/serve.mjs)提供 COOP/COEP 响应头。
+- game 默认在主线程渲染。显式启用[可选渲染 Worker](apps/game/src/app.ts)（设置 `__vbspRenderWorkerOn = true`）时需要跨源隔离、`SharedArrayBuffer` 和 `OffscreenCanvas` 等支持，条件不满足时使用主线程渲染。[本地静态服务](src/scripts/serve.mjs)提供 COOP/COEP 响应头。
 - 地图 `.bsp`、记录 `.replay` / `.rec` 和录像 `.dem` 都是外部输入。解析器必须对畸形输入安全失败，来源不明的文件请在隔离环境中打开。
 
 ## 3. 报告漏洞

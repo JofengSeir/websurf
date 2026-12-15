@@ -9,15 +9,15 @@
  *
  * 用法（先解 VTF，再生成；解码器已入库 `src/scripts/vtf-to-png.py`）：
  *   python src/scripts/vtf-to-png.py test/fallback-src/materials/dev/water_dudv.vtf 256 .tmp/water_dudv.png
- *   node   src/scripts/gen-water-dudv.mjs .tmp/water_dudv.png
+ *   node   src/scripts/tools/gen-water-dudv.mjs .tmp/water_dudv.png
  */
 import { readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const src = process.argv[2];
-if (!src) throw new Error('用法: node src/scripts/gen-water-dudv.mjs <water_dudv.png>');
+if (!src) throw new Error('用法: node src/scripts/tools/gen-water-dudv.mjs <water_dudv.png>');
 const png = readFileSync(resolve(src));
 const b64 = png.toString('base64');
 const out = join(REPO, 'src', 'renderer-shared', 'shader', 'water-dudv-data.ts');
@@ -31,7 +31,7 @@ const ts = `/**
  *
  * 重新生成：
  *   python src/scripts/vtf-to-png.py test/fallback-src/materials/dev/water_dudv.vtf 256 .tmp/water_dudv.png
- *   node   src/scripts/gen-water-dudv.mjs .tmp/water_dudv.png
+ *   node   src/scripts/tools/gen-water-dudv.mjs .tmp/water_dudv.png
  */
 export const WATER_DUDV_PNG_BASE64 =
   '${b64}';

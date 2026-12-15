@@ -1,5 +1,5 @@
 /**
- * 产物级共享指纹门禁（task-57 G2；task-84/B3 收紧）。
+ * 产物级共享指纹门禁。
  *
  * 背景：`src/renderer-shared` + `src/ts-shared` 是唯一实现源，但三端 app.js/worker.js 是各自
  * esbuild 产物（`git ls-files apps` 对生成物 0 命中）。本脚本解析 esbuild 产出的
@@ -13,19 +13,17 @@
  *     部分缺失视为「产物存在但判据无法完整计算」⇒ FAIL；
  *   - 必需指纹矩阵（见 REQUIRED）：每端每产物必须含指定共享模块；
  *   - CORE_MODULES：三端 app.js 文本必须一致；若只在 `NUMERIC_RENAME_ALLOW` 登记过的模块，
- *     才允许「仅数字后缀不同」归一化后一致（task-84/B3：不再全局归一化）；
+ *     才允许「仅数字后缀不同」归一化后一致；
  *   - debug/game app.js 共同共享模块同样按上面规则比对（`KNOWN_CONTENT_DIFF_ALLOW` 为
  *     已知内容差异的显式登记，仅作跳过并做「登记仍有效」反空转）；
  *   - 单端独有共享模块必须正好等于 APP_ONLY_ALLOW（出现新独有模块 = 新分叉）；
  *   - viewer 产物不得含 FORBIDDEN_IN_VIEWER；
- *   - WORKER_PROTOCOL 字面量：bundle 内出现就必须等于源文件值，且至少一个 bundle 出现
- *     （防规则空转）；
  *   - build 版本号（`RENDER_REV`）自检：产物里不得残留未替换的 `__WEBSURF_BUILD_REV__`
  *     （worker 漏配 esbuild define 时运行期会静默回退 'dev'）；跨端文本比对前把带打包时间的
  *     rev 字面量归一化为占位符（三端各自打包时间不同属正常，不构成共享层分叉）；
  *   - 同一模块在同一产物类型（app/worker）跨端行数差 >15% 打印 WARN；差异 >2× 且未在
- *     `LINE_COUNT_ALLOW` 登记 ⇒ FAIL（阈值理由见 .tmp/gates2/EVIDENCE.md：同一个模块在同类
- *     产物中行数应基本不变，>15% 已说明树摇/条件分支变化，>2× 基本等于不同实现）。
+ *     `LINE_COUNT_ALLOW` 登记 ⇒ FAIL（阈值理由：同一个模块在同类产物中行数应基本不变，
+ *     >15% 已说明树摇/条件分支变化，>2× 基本等于不同实现）。
  *
  * 用法：`node src/scripts/check-shared-artifacts.mjs [--root <dir>]`（--root 供反向样本）。
  */
@@ -50,8 +48,8 @@ const warn = (msg) => warnings.push(msg);
 
 /**
  * esbuild 为避免顶层重名会给标识符加数字后缀（px2/scene2/renderSession2）。
- * task-84/B3：只在 `NUMERIC_RENAME_ALLOW` 登记的模块上启用该归一化，且只用于「文本已不同」
- * 的模块；未登记模块要求逐字节相同。
+ * 只在 `NUMERIC_RENAME_ALLOW` 登记的模块上启用该归一化，且只用于「文本已不同」的模块；
+ * 未登记模块要求逐字节相同。
  */
 const normNumeric = (lines) => lines.map((l) => l.replace(/([A-Za-z_$][\w$]*?)(\d+)\b/g, '$1')).join('\n');
 const rawText = (lines) => lines.join('\n');
@@ -134,7 +132,7 @@ if (uninjected.length) {
     `${uninjected.join(', ')}（worker 须走 src/scripts/build-worker.mjs，不能直接跑 esbuild）`);
 }
 
-// ── 2) 判据常量（现状由 .tmp/gates2/probe.mjs 取证，EVIDENCE 记录）───────────
+// ── 2) 判据常量 ────────────────────────────────────────────────────────────
 const REQUIRED = {
   'debug/app': [
     'src/replay/observer/app.ts',
@@ -195,7 +193,7 @@ const CORE_MODULES = [
 
 /**
  * 允许「仅数字后缀不同」的模块（精确到文件+模块）。
- * 来源：.tmp/gates2/probe.mjs 实测 esbuild 顶层重命名（同一源，三端命名冲突不同）。
+ * 来源：esbuild 顶层重命名（同一源，三端命名冲突不同）。
  * 未登记模块必须逐字节相同；登记条目若已无差异 ⇒ FAIL（白名单过期，防长期漂移）。
  */
 const NUMERIC_RENAME_ALLOW = new Set([
@@ -208,8 +206,8 @@ const NUMERIC_RENAME_ALLOW = new Set([
   'src/renderer-shared/environment/fog-controller.ts',
   'src/ts-shared/entity/start-solid.ts',
   'src/renderer-shared/config/render-prefs.ts',
-  // G 键关联 UI 重做（interact-ui/entity-chain 等 debug 新模块）改变 debug bundle
-  // 顶层命名空间，esbuild 对这两个共享模块内的局部标识符也加了数字后缀；
+  // debug 同时装入观察会话（interact-ui/entity-chain 等模块），bundle 顶层命名空间
+  // 与 game 不同，esbuild 对这两个共享模块内的局部标识符也加了数字后缀；
   // 归一化后 debug/game 文本逐字相同（同一份源码、同一套导出），非实现分叉。
   'src/renderer-shared/config/render-panel-ui.ts',
   'src/ts-shared/entity/variant.ts',
@@ -224,8 +222,6 @@ const KNOWN_CONTENT_DIFF_ALLOW = new Map([
   ['src/ts-shared/app/profile.ts', 'debug 引用 mode/observing/simulating，game 仅引用 preferences（esbuild 摇树裁剪差异）'],
   ['src/ts-shared/wasm/loader.ts', 'debug 走内嵌 wasm（__VBSP_WASM_B64__）分支，产物级条件差异'],
   ['src/renderer-shared/camera/pose-entry.ts', 'debug 多 poseHold 注入点（回放/飞行相机）'],
-  // v2 增强插件落地后 debug bundle 顶层命名空间变化，esbuild 把解构别名从
-  // `distance`（game）改成 `distance2`（debug）；语义相同，非实现分叉。
   ['src/renderer-shared/scene/rot-buttons.ts', 'esbuild 顶层重命名导致解构别名 distance2/distance 差异（语义相同）'],
 ]);
 
@@ -237,7 +233,7 @@ const APP_ONLY_ALLOW = {
   'src/ts-shared/input/pointer-lock.ts': ['debug', 'game'],
   'src/ts-shared/phys/constants.ts': ['debug', 'game'],
   'src/renderer-shared/scene/inject-stats.ts': ['game'],
-  // 物理参数持久化（B2/D4）：目前只有 debug 物理面板接入；game 的物理参数随面板
+  // 物理参数持久化：目前只有 debug 物理面板接入；game 的物理参数随面板
   // 持久化走 apps/game/src/panel/panel-controller.ts 的 vbsp:panelPrefs，不引用本模块。
   // 若 game/viewer 将来接入同一存档格式，必须删除本登记（回到跨端一致性比对）。
   'src/ts-shared/phys/param-prefs.ts': ['debug'],
@@ -388,9 +384,7 @@ for (const k of ['viewer/app', 'viewer/worker']) {
   for (const m of FORBIDDEN_IN_VIEWER) if (a.mods.has(m)) fail(`${k}: 出现了物理/权威模块 ${m}（viewer 无物理是架构约定）`);
 }
 
-// ── 9) 退役：WORKER_PROTOCOL 已随 D-136 移除双线权威共享层 ──────────────────
-
-// ── 9.5) rev 归一化反空转：一个带时间戳的 rev 都没看到 ⇒ 注入链路可能断了 ──
+// ── 9) rev 归一化反空转：一个带时间戳的 rev 都没看到 ⇒ 注入链路可能断了 ────
 if (revNormalized === 0) {
   warn('六个产物中未发现带打包时间的 build rev 字面量（可能未注入或构建环境无 git，RENDER_REV 会显示 dev）');
 }

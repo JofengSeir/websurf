@@ -45,14 +45,14 @@ export interface BspLoadResult {
   spawnPoints: SpawnPoint[];
   /** 推荐出生点下标（wasm 规则：有 info_player_start 时取它的下标，否则 0）。 */
   primary: number;
-  glbBytes: ArrayBuffer; skyboxTexture: import('three').CubeTexture | null; /** 纹理画质 manifest（`{ 纹理名小写: mosaic v4 字节码 }`，P6 新增导出）；无 mosaic 数据时为空对象。 */ mosaicManifest: Record<string, string>;
+  glbBytes: ArrayBuffer; skyboxTexture: import('three').CubeTexture | null; /** 纹理画质 manifest（`{ 纹理名小写: mosaic v4 字节码 }`，GLB 导出后由 `take_mosaic_manifest` 取出的副产物）；无 mosaic 数据时为空对象。 */ mosaicManifest: Record<string, string>;
   /** 地图雾（`env_fog_controller`）；无控制器为 null。 */
   fogParams: { color: number; start: number; end: number; maxDensity: number } | null;
   /** 3D 天空盒的 `sky_camera` 参数；无则 null（渲染端不加天空层）。 */
   skyCamera: SkyCameraParams | null;
   /** `parse_pvs_data` 的载荷（天空区判据按 cluster 采样用）。 */
   pvsJson: string;
-  /** Source 实体 I/O 无损数据（`export_entity_io`，必须在 GLB 导出之前取）。 wasm 未重建时缺省 ⇒ viewer 不启用通用实体运行期，其余产物照常。 */
+  /** Source 实体 I/O 无损数据（`export_entity_io`，必须在 GLB 导出之前取）。wasm 产物没有该方法时缺省 ⇒ viewer 不启用通用实体运行期，其余产物照常。 */
   entityIoJson?: string;
   /** 解析 + GLB 导出的耗时（ms），`performance.now` 前后差值。 */
   elapsedMs: number;
@@ -78,10 +78,10 @@ export async function loadBspFile(bindings: ObserverBindings, file: File, onProg
   try {
   const meta = JSON.parse(proc.metadata()) as BspMeta;
   await stage('解析出生点/传送点/PVS');
-  // parse_spawn_points 是借用方法，必须在取走 Bsp 实例的 GLB 导出之前调用
+  // parse_spawn_points 是借用方法，必须先于取走 Bsp 实例的 GLB 导出调用
   const spawnJson = proc.parse_spawn_points(); const skyboxFaces = collectSkyboxFaces(proc as typeof proc & SkyboxProcessorLike, (v) => decode_vtf_to_png(v)); const entitiesJson = proc.parse_entities(); const pvsJson = proc.parse_pvs_data(); const fogParams = fogParamsFromEntities(entitiesJson); const skyCamera = skyCameraFromEntities(entitiesJson);
-  // 实体 I/O 必须在 `export_glb*` 之前取（那些导出会消费 BSP 实例）。
-  // 老 wasm 产物没有该方法 ⇒ 保持 undefined，viewer 降级为「不启用实体运行期」。
+  // 实体 I/O 必须先于 `export_glb*` 取（那些导出会消费 BSP 实例）。
+  // wasm 产物没有该方法时保持 undefined，viewer 降级为「不启用实体运行期」。
   let entityIoJson: string | undefined;
   const ioExporter = (proc as { export_entity_io?: () => string }).export_entity_io;
   if (typeof ioExporter === 'function') {

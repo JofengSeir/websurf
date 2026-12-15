@@ -1,6 +1,4 @@
-// debug_tools: task-73 slice2 生成（源=debug），请勿手改。
-
-// debug_tools: task-73 slice2 生成（源=三端 lib.rs 按 body 指纹分组），请勿手改。
+// debug_tools: debug 端导出集（源=debug 端 lib.rs 按方法体分组），请勿手改。
 
 #![allow(unused_imports, dead_code, non_snake_case)]
 use super::{to_js_err, BspProcessor};
@@ -28,7 +26,6 @@ impl BspProcessor {
         /// 与 `export_colliders_with_filter` 的区别：
         /// - 输出平面列表（`Plane {normal, dist}`）而非三角化顶点，直接匹配 cs-movement 的 `Brush` 类型
         /// - 坐标旋转 `[x,y,z]→[y,z,x]`（det=+1，正交，不翻转绕序）
-        /// - 废弃旧 `[x,y,z]→[x,z,y]` 反射约定（det=−1，需翻转绕序）
         ///
         /// 返回 `WasmBrush[]` JSON：`[{ planes: [{normal, dist}], min, max,
         /// is_ladder, is_solid }]`。
@@ -43,7 +40,7 @@ impl BspProcessor {
                 .as_ref()
                 .ok_or_else(|| JsValue::from_str("BSP 未解析或已导出"))?;
             // 共享实现（bsp/common.rs）：debug 端额外输出 is_real_face / is_bevel 诊断键，
-            // 控制台统计保持原来的 total/exported/skipped 三项。
+            // 控制台统计只输出 total/exported/skipped 三项。
             super::common::export_brushes_planes_impl(
                 bsp,
                 filter_json,
@@ -56,7 +53,7 @@ impl BspProcessor {
 
     /// 导出 BSP brush 的凸包碰撞体数据（无过滤，便捷方法）。
         ///
-        /// 等价于 `export_colliders_with_filter("{}")`，保留以兼容旧调用方；
+        /// 等价于 `export_colliders_with_filter("{}")`；
         /// 需要过滤 sky/nodraw/ladder/solid/小体积 brush 时用
         /// [`BspProcessor::export_colliders_with_filter`]。
         pub fn export_colliders(&self) -> Result<String, JsValue> {
@@ -166,8 +163,7 @@ impl BspProcessor {
                         continue;
                     };
                     // BSP 原生 bevel side（`side.bevel != 0`，编译器为"盒子别卡在棱上"生成的
-                    // 过棱小平面）**照常进平面表**：刀刃脊可站由它承担（owner 裁决；
-                    // 旧口径"在此剔除 bevel、运行时另合成切角平面"已整段撤除）。
+                    // 过棱小平面）**照常进平面表**：刀刃脊可站由它承担。
                     // 收集平面引用
                     if let Some(plane) = bsp.planes.get(side.plane as usize) {
                         planes.push(plane);
@@ -339,10 +335,10 @@ impl BspProcessor {
             // 主循环
             let mut colliders = Vec::new();
             let mut skipped = 0;
-            // 【修复】brush → 模型 world origin 映射（实体 brush 局部坐标 → 世界坐标）
+            // brush → 模型 world origin 映射（实体 brush 局部坐标 → 世界坐标）
             let brush_model_origins = build_brush_model_origins(bsp);
-            // 【修复】无碰撞实体（trigger_* / func_illusionary 等）的 brush 不导出为碰撞体，
-            // 否则玩家会在触发区域踩到透明空气墙（用户实测）。
+            // 无碰撞实体（trigger_* / func_illusionary 等）的 brush 不导出为碰撞体，
+            // 否则玩家会在触发区域踩到透明空气墙。
             let brush_models = brush_model_indices(bsp);
             let model_non_solid = model_is_non_solid(bsp);
             // 调试：跳过原因统计
@@ -402,8 +398,8 @@ impl BspProcessor {
                     skip_no_solid_ladder += 1;
                     continue;
                 }
-                // 【修复】实体模型 brush 的 planes 是局部坐标——平移模型 origin 到世界位置，
-                // 否则碰撞体全部堆在模型原点（"大量不可见碰撞箱堆积在 0,0,0"）。
+                // 实体模型 brush 的 planes 是局部坐标——平移模型 origin 到世界位置，
+                // 否则碰撞体全部堆在模型原点。
                 let origin = brush_model_origins[brush_idx];
                 let has_origin = origin[0] != 0.0 || origin[1] != 0.0 || origin[2] != 0.0;
                 let owned_planes: Vec<Plane> = if has_origin {
@@ -873,13 +869,13 @@ impl BspProcessor {
         /// 门控：唯一门控是放置表上的 `solid == Some(0)`（`vbsp` 的 `SolidType::None`）。
         /// **不按材质透明度剔除**：起源引擎的碰撞来自模型的 `.phy`（vphysics）与 BSP 的 `contents` 位，
         /// `$translucent` / `$alphatest` 这类材质键只进渲染，从不参与碰撞定义
-        /// （玻璃 / 水面道具本该可站可撞；探针在 `surf_666` 的窗与 `surf_sedona` 的坡上实测到被误剔）。
+        /// （玻璃 / 水面道具本该可站可撞，不能因材质透明度剔除）。
         ///
         /// 规模护栏：累计三角形数达 `MAX_TRI_TOTAL`（200_000）后停止取新模型、并中止当前实例循环，
         /// 已产出的条目照常返回；放置表为空或三件套不全的模型直接跳过。
         ///
         /// # 调用时机
-        /// 只借用 `bsp`，须在消费 `bsp` 的导出入口之前调用；被消费后报
+        /// 只借用 `bsp`，须在消费 `bsp` 的导出入口（`export_glb*`）前调用；被消费后报
         /// `"BSP 未解析或已被导出消费，请重新 new"`。模型表为空时返回字符串 `"[]"`。
         pub fn export_model_tri_colliders(&self) -> Result<String, JsValue> {
             let bsp = self
@@ -935,9 +931,8 @@ impl BspProcessor {
 
     /// 按 `colliderSource`（`auto` / `phy` / `visual`）导出模型碰撞三角形为 **WSBW 二进制**。
     ///
-    /// `auto` 的逐实例回退在 Rust 内完成（与 TS 旧实现同一判据：`.phy` 实例在前，
-    /// 可视网格里 `name` 未出现在 `.phy` 结果中的实例补在后），因此主线程不需要
-    /// 解析任何 JSON 就能拿到合并后的单一缓冲区。
+    /// `auto` 的逐实例回退在 Rust 内完成（`.phy` 实例在前，可视网格里 `name` 未出现在
+    /// `.phy` 结果中的实例补在后），因此主线程不需要解析任何 JSON 就能拿到合并后的单一缓冲区。
     #[cfg(feature = "phys")]
     pub fn export_model_colliders_bin(&self, source: &str) -> Result<js_sys::Uint8Array, JsValue> {
         let bsp = self
@@ -950,12 +945,12 @@ impl BspProcessor {
 
     /// 生成纹理画质 manifest：`{ 纹理名(小写 VMT 路径): mosaic v4 字节码 }` JSON。
         ///
-        /// 前端画质切换（原始/压缩低清）用：GLB 导出后调用一次（export_glb* 消费 BSP 之前），
-        /// 切换画质时用 `mosaic_decode` 还原低清 PNG 替换贴图，无需重载地图。
+        /// 只借用 `bsp`，须在消费 BSP 的 `export_glb*` 前调用一次；切换画质（原始/压缩低清）时用
+        /// `mosaic_decode` 还原低清 PNG 替换贴图，无需重载地图。
         ///
         /// 覆盖两类纹理（与 GLB texture.name 对应）：
         /// 1. 地图 face 纹理（key = basetexture 小写，如 "materials/xxx"）
-        /// 2. PAKFILE 模型贴图（key = 材质名小写，如 "maplebark"——修复 prop 墙面未压缩）
+        /// 2. PAKFILE 模型贴图（key = 材质名小写，如 "maplebark"）
         pub fn export_mosaic_manifest(&self) -> Result<String, JsValue> {
             let bsp = self
                 .bsp
@@ -1319,9 +1314,8 @@ pub fn parse_bsp(data: &[u8]) -> Result<String, JsValue> {
 // ---------------------------------------------------------------------------
 // visleaf + PVS 二进制导出（WASM 版 export-vis-pvs，供 Node 脚本离线导出）
 //
-// 契约：输出 .visleaf.bin / .pvs.bin（格式 v1），字节与旧工作区对照实现（crates/vbsp 的
-// export-vis-pvs bin，从未入库、已不存在）完全一致；本导出是该格式当前的唯一实现。
-// 依赖 vbsp 修复：leaves lump version 1 解析 + vis data 完整基址。
+// 契约：输出 .visleaf.bin / .pvs.bin（格式 v1）；本导出是该格式的唯一实现，读取侧依赖
+// vbsp 的 leaves lump version 1 解析与 vis data 完整基址。
 // ---------------------------------------------------------------------------
 
 /// 从 BSP 字节数组导出 visleaf + PVS 二进制数据。
@@ -1336,7 +1330,7 @@ pub fn export_visleaf_pvs(data: &[u8]) -> Result<JsValue, JsValue> {
     let md5_bytes: [u8; 16] = md5::compute(data).0;
     let md5_hex: String = md5_bytes.iter().map(|b| format!("{:02x}", b)).collect();
 
-    // ---- 解析（含修复：leaves v1 / vis 完整基址）----
+    // ---- 解析 ----
     let bsp = Bsp::read(data).map_err(|e| to_js_err(e, "BSP 解析失败"))?;
 
     // ---- 坐标旋转 [x,y,z] → [y,z,x]（BSP Z-up → Three.js Y-up，det=+1）----
@@ -1510,9 +1504,9 @@ pub fn export_visleaf_pvs(data: &[u8]) -> Result<JsValue, JsValue> {
 // ---------------- 自由函数 ----------------
 
 // ---------------------------------------------------------------------------
-// 纹理与图集导出已迁至共享 `websurf-wasm-bindings`（feature `core`）：
+// 纹理与图集导出由共享 `websurf-wasm-bindings`（feature `core`）提供：
 // decode_vtf_to_png / mosaic_encode / mosaic_decode / decompress_mtz 由本文件顶部的
-// `pub use websurf_wasm_bindings::*;` 原样再导出，错误文本与迁移前逐字一致。
+// `pub use websurf_wasm_bindings::*;` 再导出；错误文本是 JS 侧契约。
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------

@@ -1,9 +1,7 @@
-// meta_impl.rs —— 元数据 / 实体 / 出生点 / pakfile / mosaic manifest 的共享实现（T-P1-1b）。
+// meta_impl.rs —— 元数据 / 实体 / 出生点 / pakfile / mosaic manifest 的共享实现。
 //
-// 这 6 个入口此前在 glb.rs（game 的 glb-lite、viewer 的 viewer-export 各一份）与
-// debug_tools.rs（debug-tools）里各复制一份；三份的实现逐字相同，差异只有错误文案与
-// `collect_models` 的 `VhvLog` 档位。这里只留一份实现，各端保留薄外壳——外壳仍在
-// `#[wasm_bindgen] impl BspProcessor` 里，故导出面与文案不变。
+// 各端保留在 `#[wasm_bindgen] impl BspProcessor` 里的薄外壳，由外壳决定错误文案与
+// `collect_models` 的 `VhvLog` 档位，然后委托到这里。
 //
 // 本文件不定义导出面：函数一律 `pub(crate)`，不标 `#[wasm_bindgen]`。
 
@@ -16,7 +14,7 @@ use websurf_wasm_core::vbsp;
 /// 解析 BSP 字节，并一次性算好 pakfile 条目数（三端构造函数共用）。
 ///
 /// `Packfile` 的 zip 字段私有，取条目数只能 clone 后 `into_zip()`（消费 self），故只在
-/// 构造期算一次缓存。锁中毒在这里转成 JS 错误而不是 panic（与 viewer 的 T-146 语义一致）。
+/// 构造期算一次缓存。锁中毒在这里转成 JS 错误而不是 panic。
 pub(crate) fn load_bsp(data: &[u8]) -> Result<(std::sync::Arc<vbsp::Bsp>, usize), JsValue> {
     let bsp = vbsp::Bsp::read(data).map_err(|e| to_js_err(e, "BSP 解析失败"))?;
     let packed_files = bsp

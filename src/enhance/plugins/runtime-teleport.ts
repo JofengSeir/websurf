@@ -1,4 +1,4 @@
-/** 增强插件 v1：运行时传送。 */
+/** 增强插件：运行时传送。 */
 import type { EnhancePlugin, EnhanceRuntime } from '../../ts-shared/enhance/plugin.js';
 import type { EntityEvent } from '../../ts-shared/entity/types.js';
 
@@ -28,7 +28,7 @@ function parseVec3(value: unknown): [number, number, number] | null {
   return [out[0], out[1], out[2]];
 }
 
-/** 解析 `entity:teleport` 事件载荷。 */
+/** 解析 `entity:teleport` 载荷：当前格式为 `{origin,angles,velocity}`，同时兼容裸 `[x,y,z]`；本仓发送方只发结构化载荷，确认不再有裸数组来源后可删兼容分支。 */
 function parseTeleportDetail(detail: string): { pos: [number, number, number]; yawDeg?: number } | null {
   let raw: unknown;
   try {

@@ -62,7 +62,7 @@ export function reflectOff(): boolean {
   return (g as { __vbspWaterReflectOff?: unknown }).__vbspWaterReflectOff === true;
 }
 
-/** 换图/卸载：释放每层镜像 RT 与本地登记，避免旧图平面表污染新图。 */
+/** 换图/卸载：释放每层镜像 RT 与本地登记，避免前一张图平面表污染新图。 */
 export function resetMirrorState(): void {
   for (const p of mirrorPlanes.values()) p.rt?.dispose();
   mirrorPlanes.clear();
@@ -124,7 +124,7 @@ export function renderMirrorPlane(
   _mirrorLook.y = 2 * height - _mirrorLook.y;
   // ⚠️ up 必须是主相机自身 up 关于水平面的镜像，不能写死 `(0,-1,0)`：
   // 写死时俯视/仰视（如 pitch -80°）下 up 与镜像视线接近平行，lookAt 会退化/滚转，
-  // 反射图随视角绕一个点旋转——owner 报的“放射反射倒影”就是这个。
+  // 反射图会随视角绕一个点旋转（放射状倒影）。
   _mirrorUp.set(0, 1, 0).applyQuaternion(camera.quaternion);
   _mirrorUp.y = -_mirrorUp.y;
   vcam.up.copy(_mirrorUp);

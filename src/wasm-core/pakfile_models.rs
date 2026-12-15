@@ -31,7 +31,7 @@
 //!
 //! `unlit` 有两条来路：着色器名以 `unlit` 开头，或 `$selfillum` 取到非 `"0"` 的非空值。
 //!
-//! 碰撞门控不在本模块。调用点实测：`export_model_tri_colliders` 里
+//! 碰撞门控不在本模块。调用点：`export_model_tri_colliders` 里
 //! `if alpha == 1 { continue; }`——**只有 Blend 跳过**，Mask 与 Opaque 都保留碰撞；
 //! `Placement::solid == Some(0)`（即 `SolidType::None`）的实例另由调用方 `filter` 掉。
 
@@ -59,7 +59,7 @@ pub struct VmtInfo {
     pub nocull: bool,
     /// `$envmap` 存在时的反射强度：取自 `$envmaptint`（缺省 `[1,1,1]`）。
     /// 消费方据此给材质挂环境反射（`env_cubemap` 的近似）；`None` = 该材质未声明 `$envmap`。
-    pub bumpmap: Option<String>, // `$bumpmap` 的值（同上归一化：`\`→`/`、去首尾 `/` 与 `.vtf` 后缀）；None = 该材质未声明 `$bumpmap`（T-627/P8 用它取法线贴图）
+    pub bumpmap: Option<String>, // `$bumpmap` 的值（同上归一化：`\`→`/`、去首尾 `/` 与 `.vtf` 后缀）；None = 该材质未声明 `$bumpmap`（用于判定是否取法线贴图）
     pub envmap_tint: Option<[f32; 3]>,
     /// `[$envmapcontrast, $envmapsaturation]`（缺省 `[0.0, 1.0]`），仅当 VMT 声明任一项时有值。
     pub envmap_params: Option<[f32; 2]>,
@@ -205,7 +205,7 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
 
     // 行尾必须按 `\r` / `\n` **都切**：`str::lines()` 只认 `\n`，孤立 CR 会把相邻两行
     // 并成一行，于是 `toks[0]` 变成前一行的键 ⇒ 取不到 `$basetexture`。本文件用
-    // `split(['\n', '\r'])` 规避，回归用例见 `parses_basetexture_across_lone_cr`。
+    // `split(['\n', '\r'])` 规避，对应用例见 `parses_basetexture_across_lone_cr`。
     for raw in text.split(['\n', '\r']) {
         // 行内**第一个** `//` 起全部截断；引号内的 `//` 也照截（VMT 里 `//` 只作注释）
         let line = match raw.find("//") {

@@ -1,4 +1,4 @@
-/** 统一键盘输入控制器（合并原 debug 与 game 双端实现）： */
+/** 统一键盘输入控制器： */
 import { keysToMask } from './key-mask.js';
 import { DEFAULT_KEYMAP, type BindableAction } from './keymap.js';
 

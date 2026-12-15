@@ -2,7 +2,7 @@
 
 import { PITCH_LIMIT_DEG } from './support/constants.js';
 
-/** 角度归一到 [0, 360)：实现在 `src/ts-shared/phys/angles.ts` 的 wrapDeg，经 `apps/viewer/src/core/pose.ts` 转发到此。 */
+/** 角度归一到 [0, 360)：实现在 `src/ts-shared/phys/angles.ts` 的 wrapDeg，经 `src/replay/support/pose.ts` 转发到此。 */
 export { wrapDeg } from './support/pose.js';
 
 /** pitch 限幅到 ±PITCH_LIMIT_DEG（89°）；非有限值（NaN、±Inf）返回 0。 */

@@ -1,4 +1,4 @@
-/** 物理参数定义表：面板渲染与 Worker 参数管理共用同一份，本文件不 import 任何物理实现。 */
+/** 物理参数定义表：面板渲染与物理参数管理共用同一份，本文件不 import 任何物理实现。 */
 import { PHYSICS_PARAM_DEFAULTS } from '../../../../src/ts-shared/phys/param-defaults.js';
 import {
   COMPUTE_CAP_DEFAULT,
@@ -109,7 +109,7 @@ export const PARAM_DEFS: ParamDef[] = [
   {
     name: 'computeRateCap', label: '计算帧率上限', unit: 'Hz',
     kind: 'number', default: COMPUTE_CAP_DEFAULT, min: COMPUTE_CAP_MIN, max: COMPUTE_CAP_MAX, step: 1,
-    description: '主线程固定步长模拟时钟的目标频率（与 rAF 呈现解耦、独立于上面的物理模拟频率）：默认 1000Hz、最高 2000Hz（owner 2026-11-19 指定），只影响主线程每秒算多少步预测/呈现，不改权威物理步长与难度。',
+    description: '主线程固定步长模拟时钟的目标频率（与 rAF 呈现解耦、独立于上面的物理模拟频率）：默认 1000Hz、最高 2000Hz，只影响主线程每秒算多少步预测/呈现，不改权威物理步长与难度。',
   },
   {
     name: 'pushOut', label: '贴面推开量', unit: 'u',
@@ -119,7 +119,7 @@ export const PARAM_DEFS: ParamDef[] = [
   {
     name: 'pushOutOnlyWhenSolid', label: '推开仅在嵌入时', unit: undefined,
     kind: 'boolean', default: PHYSICS_PARAM_DEFAULTS.pushOutOnlyWhenSolid,
-    description: '只在"起点已经在实体里"（trace 一出发就 startsolid）时才推开。旧口径是每次撞面都推一个固定 0.1 HU——与步长无关，所以高刷屏下每帧都推一次（320 fps ⇒ 32 HU/s），抵墙时就是"往墙里挤一下又被弹回"。关掉本项即回到旧口径（对照用）。',
+    description: '开启时仅在起点已嵌入实体（startsolid）时沿法线推出；关闭时每次碰撞接触均按贴面推开量推出（用于对照）。',
   },
 ];
 

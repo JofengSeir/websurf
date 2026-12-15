@@ -15,14 +15,14 @@
 
 | 位置 | 职责 |
 |---|---|
-| `apps/{debug,game,viewer}` | 独立入口、界面和平台适配。`src/app.ts` 选择会话，`src/worker/main.ts` 分派任务，`crates/wasm` 导出本端 WASM |
+| `apps/{debug,game,viewer}` | 独立入口、界面和平台适配。各端 `src/app.ts` 选择会话，`src/worker/main.ts` 分派任务，`crates/wasm` 导出本端 WASM |
 | `src/ts-shared` | 玩法、输入、物理接线、实体和世界数据 |
 | `src/renderer-shared` | 场景装配、渲染会话、相机、渲染设置和可选渲染 Worker |
 | `src/replay` | 记录与录像解析、播放和共享观察界面，供 debug 与 viewer 使用 |
 | `src/debug-tools`、`src/enhance` | 前者仅进 debug 包，后者是共享增强插件 |
 | `src/phys`、`src/wasm-core`、`src/wasm-bindings` | Rust 玩家物理、BSP / 模型 / 材质与 GLB 导出、按 feature 分层的共享绑定 |
 | `src/materials`、`src/web` | 材质包与共享 Web 资产 |
-| `src/scripts` | 验证、构建、静态服务与提交检查。`tools/` 放手工辅助脚本 |
+| `src/scripts` | 验证、构建、静态服务与提交检查。`src/scripts/tools/` 放手工辅助脚本 |
 | `test/` | `entity-io/` 随仓库分发，`maps/` 和 `replay/` 的地图与回放夹具由本机提供 |
 
 ## 2. 构建与验证
@@ -37,6 +37,7 @@
 | `npm run verify:ts` | 三端 `build:ts`、共享产物指纹、L1 和 L2 |
 | `npm run verify:rust` | `websurf-phys` 默认与 `phys-debug` 两轮、`websurf-wasm-core` 宿主单测 |
 | `npm run verify:full` | Rust 单测、三端 WASM 构建与 `check:api`、TS 构建及门禁、GLB 一致性（缺夹具时可跳过） |
+| `npm run check:comments` | 注释卫生门禁（日期、决定/任务编号、历史哈希、仓内行号与本机绝对路径等），规则见 §4.1 |
 
 用 `node src/scripts/verify.mjs <档位> --list` 查实际步骤，见 [verify.mjs](src/scripts/verify.mjs) 和 [gates.mjs](src/scripts/lib/gates.mjs)。`npm run dev:check` 只检查产物和端口。浏览器里点 `REV` 可复制构建时间和版本。单端命令与旧包排查见[构建与排查](CONTRIBUTING.md#构建与排查)。
 
@@ -68,7 +69,8 @@
 
 - L1 的 [check-app-profiles.mjs](src/scripts/check-app-profiles.mjs) 检查跨端导入、渲染分组、练习和观察入口、精简端手写及动态控件和快捷键。`check-architecture`、`check-render-parity`、`check-visual-loop` 检查共享内核、debug 控件引用、装配和视角更新位置。
 - L2 校验生成项与手写项合并后无重复、无遗漏，并测偏好和练习行为。
-- **检查打包边界用 `verify:ts`**。debug 和 viewer 都要包含观察会话与回放 Worker，game 不含回放，viewer 不含玩家物理，game 和 viewer 不含 `src/debug-tools/`。调整共享观察入口时，按实际产物维护内嵌 HTML/CSS 分段及数字重命名差异清单。
+- **检查打包边界用 `verify:ts`**。debug 和 viewer 都要包含观察会话与回放 Worker，game 不含回放，viewer 不含玩家物理，game 和 viewer 不含 `src/debug-tools/`。调整共享观察入口时，按实际产物维护 `check-shared-artifacts.mjs` 里的数字重命名（`NUMERIC_RENAME_ALLOW`）与已知差异（`KNOWN_CONTENT_DIFF_ALLOW`）白名单。
+- `check-comment-hygiene` 检查源码注释里的机械历史污染，规则见 §4.1。
 
 ### 2.4 CI 与部署
 
@@ -85,6 +87,16 @@
 - 渲染或物理改动先做基线 A/B，每次只动一个变量。确认浏览器实际使用的 WASM，核对字节数或哈希及 `dev:check` 的 `STALE` 提示。
 - 公开文档和源码注释不写本机绝对路径。本机配置放 `.dsh/` 或环境变量。
 
+### 4.1 注释
+
+源码注释只写当前契约、非显然的原因和影响面，帮助改代码的人判断**做什么、为什么、会牵动谁**；历史属于 Git、`OWNER.md` 和 `docs/`。
+
+- **写什么**：共享入口、协议/格式字段、物理与渲染不变量写清用途、前置条件、单位、副作用及配对修改点；引用当前符号或协议字段，不写行号，不逐行翻译代码。测试注释写场景与要守住的预期。
+- **不写什么**：日期、任务/决定编号、任务面板、owner 裁定、commit/checkpoint 哈希、旧实现到新实现的演变、旧口径对比、实测或排障经过；删除注释掉的代码和失效引用。旧档/旧协议仍在支持时属于当前行为，可写兼容条件与删除条件。
+- **机械注释**（生成标记、lint/ts-ignore 及原因、许可证、工具指令）保留。`TODO` 只写确实未完成且可执行的事项，不夹带历史或编号。
+- **维护**：只改注释的提交必须无行为变化；改代码时同步维护受影响的注释，删除或重命名符号时清理引用它的注释。
+- **门禁**：`npm run check:comments`（L1）拦截日期、任务/决定编号、任务面板与 `OWNER.md` 引用、commit 哈希、仓内行号和本机绝对路径等机械信号；旧行为演变、排障经过、注释掉的代码等语义问题由自查和 PR 清单把关。
+
 ### 4.5 Windows 与 PowerShell
 
 - 长输出先存 `.tmp/*.log` 或交给 Node 处理，核对行数或总数再判读。路径匹配锚定目录，长后缀优先，如 `d\.ts` 在 `ts` 前。
@@ -95,7 +107,7 @@
 
 ## 5. 未结工作与待拍板
 
-`TODO.md` 是可选的本机未结清单，按需创建，无编号或同步要求。`OWNER.md` 只登记不可逆、改变范围或语义的决定。两者均不入库，能按现有约定做的直接做。
+`TODO.md` 是可选的本机未结清单，只留还没做完的事，完成后直接删除，不写已完成索引；无编号或同步要求。`OWNER.md` 只登记不可逆、改变范围或语义的决定：待决项只写要定的方向、推荐方案和一句取舍，不写实现细节；已决只留一句方向结论。两者均不入库，能按现有约定做的直接做。
 
 ## 6. 并行协作
 

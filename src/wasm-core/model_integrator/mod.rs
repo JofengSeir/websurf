@@ -146,7 +146,7 @@ pub struct InMemoryResources {
     pub material_nocull: std::collections::HashSet<String>,
     /// `材质名 → $envmaptint`（仅 `$envmap` 材质）：写进材质 extras 的 `vbsp_envmap`，
     /// 渲染端据此挂 env_cubemap 近似反射。
-    pub material_bumpmap: std::collections::HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：键指向 `textures` 里的 `$bumpmap` PNG；`push_material` 据此推贴图并把纹理下标写进 extras `vbsp_bumpmap`
+    pub material_bumpmap: std::collections::HashMap<String, String>, // `材质名 → 法线贴图表键`：键指向 `textures` 里的 `$bumpmap` PNG；`push_material` 据此推贴图并把纹理下标写进 extras `vbsp_bumpmap`
     pub material_envmap: std::collections::HashMap<String, [f32; 3]>,
     pub material_envmap_params: std::collections::HashMap<String, [f32; 2]>,
     pub material_phong: std::collections::HashMap<String, [f32; 5]>,
@@ -249,18 +249,17 @@ impl ModelIntegrator {
             // **两条顶点序**：`remap_strip_group_colors` 只认 strip group 序（长度 = `strip_vertex_total`），
             // 而 `vhv::parse_vhv` 是按 `.vhv` 的 **mesh 头逐块拼接**的、总长 = **模型顶点数**。
             // 两个数只在「每顶点恰好落进一个 strip group」时相等——石头 / 坡道恰好相等，
-            // 冰锥 / 树不等（实测 surf_boreas：icicle_06 `verts=1684` vs `strip=1458`、
+            // 冰锥 / 树不等（如 surf_boreas：icicle_06 `verts=1684` vs `strip=1458`、
             // tree_pine05 `verts=2829` vs `strip=2275`），于是它们的 vhv 一进重排就被长度判负丢弃。
             //
             // 「有信息」= **存在非零顶点**；整块全零才按没有信息处理（走下面的第 3 级）。
-            // 详见 `usable` 处的注释：曾误加「非零占比 > 50%」阈值，把大面积为零的石头判成
-            // 没有信息、换成明亮 lightmap 兜底 ⇒ 石头过亮且丢了烘焙细节（owner 2026-10-11 报障，已撤销）。
+            // 不要按「非零占比」设阈值：如 rock03_epic 77% 零、rock03_giant 75% 零，那是洞穴里
+            // 正常的烘焙结果，会被误判成没有信息、换成明亮 lightmap 兜底 ⇒ 石头过亮且丢烘焙细节。
             let model_vertex_total = model.vertices().len();
             for p in placements.iter_mut() {
-                // vhv 一律照用，不做任何过滤（owner 2026-10-11）：
-                // 「非零占比阈值」「全零判为无信息」这类限制都会把**真实的烘焙**当成缺失丢掉
-                // （石头 `rock03_epic` 77% 零、`rock03_giant` 75% 零，那是洞穴里正常的烘焙结果，
-                //  曾因阈值被整块丢弃、换成明亮 lightmap ⇒ 石头过亮且丢了烘焙细节）。
+                // vhv 一律照用，不做「非零占比阈值」「全零判为无信息」这类过滤：
+                // 会把**真实的烘焙**当成缺失丢掉（石头 `rock03_epic` 77% 零、`rock03_giant` 75% 零，
+                // 那是洞穴里正常的烘焙结果；丢掉后会换成明亮 lightmap ⇒ 石头过亮且丢烘焙细节）。
                 // 重排失败（长度对不上两种顶点序）时按模型顶点序原样透传。
                 p.vertex_lighting = p
                     .vertex_lighting
@@ -703,7 +702,7 @@ impl ModelIntegrator {
                 );
                 // 自定义语义：gltf-json 的 `Semantic::Extras` 会**自动补一个前导 `_`**
                 // （glTF 规定自定义属性名须以 `_` 开头）⇒ 这里传 `VBSP_VLIGHT`，
-                // 落盘/上线后的名字是 `_VBSP_VLIGHT`（实测传 "_VBSP_VLIGHT" 会变成双下划线）。
+                // 落盘/上线后的名字是 `_VBSP_VLIGHT`（传 "_VBSP_VLIGHT" 会变成双下划线）。
                 if let Some(vl) = vlight_accessor {
                     map.insert(
                         json::validation::Checked::Valid(
@@ -732,7 +731,8 @@ impl ModelIntegrator {
             // ── 材质去重 ──────────────────────────────────────────────────────
             // 为什么会重复：同一模型会被推**多次**（逐实例 vhv 不同 ⇒ 逐组一个 mesh，
             // 见 `group_placements_by_vertex_lighting`）。没有这层缓存时，材质/贴图会被
-            // 逐次重推 —— 实测 surf_666：materials 319→1112、images 200→738、bin 140→494 MB。
+            // 逐次重推——例如 `surf_666` 可把 materials 从 319 推到 1112、images 从 200 推到 738、
+            // bin 从 140 MB 推到 494 MB。
             // 键覆盖一切会改变材质产物的输入：材质名 + alpha 模式 + unlit 标注。
             let unlit = self.in_memory.material_unlit.contains(&material_name);
             let additive = self.in_memory.material_additive.contains(&material_name);
@@ -751,7 +751,7 @@ impl ModelIntegrator {
             // 尝试加载纹理文件
             let texture_index = self.push_texture(buffer, gltf, &material_name);
 
-            // `$bumpmap`（T-627/P8）：法线贴图按 `<材质名>#bump` 从内存贴图表取（由
+            // `$bumpmap`：法线贴图按 `<材质名>#bump` 从内存贴图表取（由
             // `render_bundle::resolve_pakfile_materials` 解出），推成 GLB 贴图后把**纹理下标**写进
             // 材质 extras。刻意**不**设 `normal_texture`：MeshBasicMaterial 的 fragment 没有 `normal`
             // 符号，设了会让整批材质编译失败（见 `renderer-shared/shader/bumpmap.ts`）。
@@ -828,19 +828,13 @@ impl ModelIntegrator {
             // 自发光 / 无光照标注：写进 extras（GLTFLoader → material.userData.unlit）
             // `json::Extras` = `Option<Box<RawValue>>` ⇒ 直接给原始 JSON 文本
             //
-            // **owner 2026-10-11 裁决：prop 的 `UnlitGeneric` 材质也上光照，不再标记 unlit。**
+            // prop 的 `UnlitGeneric` 材质也上光照，不标记 unlit：这是与 Source 语义的有意偏离。
+            // 例如 `surf_boreas` 的冰锥材质 `materials/project_tendies/ice03.vmt` 是受光场景里
+            // 唯一的 `unlitgeneric` 家族，若按 VMT 标记 unlit，渲染端 `isUnlit()` 会整族跳过
+            // 第 1 级 `.vhv` 与第 3 级 lightmap ⇒ 画面上是「贴图原色、没有明暗」。
             //
-            // 起因（本仓实测，T-649）：`surf_boreas` 的冰锥
-            // `icicle_01`~`icicle_06` 材质是 `materials/project_tendies/ice03.vmt`，原文
-            // `"unlitgeneric" { "$basetexture" "silkroad/fgworld/ice2" "$surfaceprop" "ice" }`
-            // —— 它是这一图里**唯一没有任何受光材质**的 prop 家族（坡道 `ramp_*` 里也混着同族的
-            // `ice01`），于是即便第 1 级 `.vhv` 与第 3 级 lightmap 都已接上，渲染端 `isUnlit()`
-            // 仍会把它们整族跳过 ⇒ 画面上是「贴图原色、没有明暗」。
-            //
-            // 本仓此前**写** `unlit` 才是与 Source 语义一致的写法（`UnlitGeneric` 确实不吃
-            // lightmap / vhv / ambient cube）。owner 明确要求「现在必须要」，故此处**故意偏离**。
-            // **后续项**：透明材质处理未做（冰的半透 / `$translucent` 分层都没接），补上之后
-            // 应恢复按 VMT 的 `unlit` 判定，把本段连同渲染端 `isUnlit` 分支一起回收。
+            // 透明材质处理尚未接（冰的半透 / `$translucent` 分层），补上后应恢复按 VMT 的
+            // `unlit` 判定，并回收本段与渲染端 `isUnlit` 分支。
             //
             // 世界面（brush face）不受影响：材质由 `bsp_to_gltf_core` 另建，不走本函数。
             let mut ex = serde_json::Map::new();
@@ -921,7 +915,7 @@ impl ModelIntegrator {
                     }),
                 );
             }
-            // 透明标记（T-650）：与世界面同一套键名，验收脚本按 extras 判定而不必反推 alphaMode。
+            // 透明标记：与世界面同一套键名，消费方按 extras 判定而不必反推 alphaMode。
             if alpha_key == 1 {
                 ex.insert("vbsp_translucent".into(), serde_json::json!(true));
             }
@@ -1615,7 +1609,7 @@ pub struct ModelEntity {
 
 /// [`resolve_placements`] 的实体来源抽象：灯光实体 [`Entity`] 与模型实体 [`ModelEntity`] 都可用。
 ///
-/// 存在的理由：`add_models_to_gltf` 要拿到外观字段，而碰撞/三角导出等旧调用点只有 `Vec<Entity>`；
+/// 存在的理由：`add_models_to_gltf` 要拿到外观字段，而碰撞/三角导出等调用点只有 `Vec<Entity>`；
 /// 泛型 + 该 trait 让两边共用同一份放置解析，不必复制匹配逻辑。
 pub trait PlacementEntitySource {
     /// 实体属性子集。
@@ -1667,7 +1661,7 @@ pub fn angles_to_quat(pitch: f32, yaw: f32, roll: f32) -> [f32; 4] {
 /// 解析某个模型在地图中的**全部**放置实例。
 ///
 /// 同一 `.mdl` 在地图中常被复用多次（surf 图斜坡尤其如此），必须返回全部实例
-/// 而非首个匹配 —— 旧实现只取首个，导致同一模型只显示一份、其余实例消失。
+/// 而非首个匹配；只取首个会导致同一模型只显示一份、其余实例消失。
 ///
 /// 匹配优先级：
 /// 1. `static_props` **完整路径**精确匹配（忽略大小写与 `\`/`/` 差异）——最可靠；
@@ -1676,7 +1670,7 @@ pub fn angles_to_quat(pitch: f32, yaw: f32, roll: f32) -> [f32; 4] {
 ///    身份/外观元数据（[`PlacementSource`]），供 GLB 节点 extras 使用。
 ///
 /// `entities` 泛型化是为了兼容两种实体：装配点传 [`ModelEntity`]（带实体下标与外观），
-/// 碰撞/三角导出等旧调用点仍传 [`Entity`]（灯光用，无外观）。
+/// 碰撞/三角导出等调用点仍传 [`Entity`]（灯光用，无外观）。
 pub fn resolve_placements<E: PlacementEntitySource>(
     model_full_path: &str,
     entities: &[E],

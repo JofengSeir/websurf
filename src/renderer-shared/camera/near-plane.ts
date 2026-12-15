@@ -67,7 +67,7 @@ function pointTriangleDist2(
   return qx * qx + qy * qy + qz * qz;
 }
 
-/** `update` 的可选参数：`roots` 给出候选收集的根子树（省略时按 game 口径取 `scene.children` 里带 `isBspModel` 标记的根）。`vertical` 已无意义（探测改成最近表面距离后天然覆盖上下），保留字段只为三端调用点不改。 */
+/** `update` 的可选参数：`roots` 给出候选收集的根子树（省略时取 `scene.children` 里带 `isBspModel` 标记的根）。`vertical` 不再参与计算（最近表面距离天然覆盖上下），仅为兼容三端调用点保留。 */
 export interface NearPlaneOptions {
   roots?: THREE.Object3D[];
   vertical?: boolean;
@@ -125,9 +125,9 @@ export class NearPlaneController {
   private _nearUsedRayFallback = false;
   /** 最近一次 `probeChunk` 实际测试的三角形计数（诊断用）。 */
   private _nearTestedTris = 0;
-  /** 近平面候选块（P4）：预分配复用，避免相机移动 >2HU 时每帧新建数组。 */
+  /** 近平面候选块：预分配复用，避免相机移动 >2HU 时每帧新建数组。 */
   private readonly _nearCandidates: THREE.Mesh[] = [];
-  /** `probeChunkWithMatrix` 的逐三角形 scratch（P4）：原实现每块新建 `testTri` 闭包并捕获 idx/arr/原点/stop/reach/bestSq/tested；这些状态只在一块的扫描内有效，放进成员后零分配。 */
+  /** `probeChunkWithMatrix` 的逐三角形 scratch：这些状态只在一块的扫描内有效，放进成员以避免每块新建闭包和零分配。 */
   private _nearTriIdx: ArrayLike<number> | undefined;
   private _nearTriArr: ArrayLike<number> = [];
   private _nearTriOx = 0;
@@ -136,7 +136,7 @@ export class NearPlaneController {
   private _nearTriStopSq = -1;
   private _nearTriReach = Infinity;
   private _nearTriBestSq = Infinity;
-  /** `__vbspNearStats` 快照（P4）：预分配后原地更新，避免每帧新建对象与 toFixed 字符串。 */
+  /** `__vbspNearStats` 快照：预分配后原地更新，避免每帧新建对象与 toFixed 字符串。 */
   private readonly _nearStatsDiag = { minD: 0 as number | null, candidates: 0, tris: 0, near: 0, probe: 0, k: 0 };
 
   /** 块级世界 AABB 缓存（挂在 `mesh.userData.__nearBox`，按 geometry.uuid 与 matrixWorld 失效）。 */
@@ -288,7 +288,7 @@ export class NearPlaneController {
     return grid;
   }
 
-  /** 近平面候选收集（P4）：原 `update` 内每帧新建的递归闭包，改为类方法 + 成员 `_nearCandidates`。 */
+  /** 近平面候选收集：按根递归写入成员 `_nearCandidates`，避免每帧新建递归闭包。 */
   private nearVisit(obj: THREE.Object3D, probe: number): void {
     if (!obj.visible) return;
     if ((obj as THREE.Mesh).isMesh) {
@@ -375,8 +375,7 @@ export class NearPlaneController {
     const localStopSq = stopDist > 0 ? (stopDist / s) * (stopDist / s) : -1;
     const { idx, immutable } = this.resolveProbeIndex(mesh, geom);
     const triCount = idx ? idx.length / 3 : pos.count / 3;
-    // P4：逐三角形探测状态放进成员 scratch，`testTri` 提升为类方法 `probeTri`（原实现每块
-    // 新建闭包并捕获 idx/arr/原点/stop/reach/bestSq/tested，相机移动 >2HU 时每帧按块分配）。
+    // 逐三角形探测状态放进成员 scratch，测试逻辑在类方法 `probeTri`；相机移动 >2HU 时也不会每块分配闭包。
     this._nearTriIdx = idx;
     this._nearTriArr = pos.array as ArrayLike<number>;
     this._nearTriOx = oL.x;
@@ -423,7 +422,7 @@ export class NearPlaneController {
     return this._nearTriBestSq === Infinity ? Infinity : Math.sqrt(this._nearTriBestSq) * s;
   }
 
-  /** 单个三角形距离测试（P4）：原 `probeChunkWithMatrix` 内每块新建的闭包，改用成员 scratch。 */
+  /** 单个三角形距离测试：使用成员 scratch，不在每块扫描内新建闭包。 */
   private probeTri(t: number): boolean {
     const idx = this._nearTriIdx;
     const arr = this._nearTriArr;
@@ -526,7 +525,7 @@ export class NearPlaneController {
     this._nearTestedTris = 0;
 
     // 1. 块级 AABB 粗筛：跳过不可见子树（隐藏的动态实体组），并按块世界 AABB 过滤 > probe 的块。
-    // P4：候选数组预分配复用（原实现每帧新建）；collectRoots 仅在调用方没给 roots 时才分配。
+    // 候选数组预分配复用；collectRoots 仅在调用方没给 roots 时才分配。
     const candidates = this._nearCandidates;
     candidates.length = 0;
     const collectRoots = opts?.roots ?? Array.from(scene.children).filter((r) => r.userData?.isBspModel);
@@ -580,7 +579,7 @@ export class NearPlaneController {
       camera.updateProjectionMatrix();
     }
     // 诊断：最近命中距离 / 候选块数 / 本次 near / 视锥角倍率
-    // P4：预分配快照对象原地回填；用 Math.round 代替 toFixed（避免每帧分配字符串）。
+    // 预分配快照对象原地回填；用 Math.round 代替 toFixed（避免每帧分配字符串）。
     const diag = this._nearStatsDiag;
     diag.minD = isFinite(minD) ? Math.round(minD * 100) / 100 : null;
     diag.candidates = candidates.length;

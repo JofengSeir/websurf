@@ -126,7 +126,7 @@ function readGammaOverride(): number | null {
 
 /** 设置光照项 gamma（面板 / config 调用；非法值忽略；A/B 覆盖优先）。 */
 export function setLightGamma(value: number): void {
-	if (!Number.isFinite(value) || value <= 0 || value > 8) return; // 窗口 (0,8]：γ>1 才是抬高暗部（旧 (0,1] 与语义相反，2.2 一直被忽略）
+	if (!Number.isFinite(value) || value <= 0 || value > 8) return; // 窗口 (0,8]：γ>1 才是抬高暗部，超出窗口的值被忽略（2.2 是常用值）
 	if (readGammaOverride() !== null) return;
 	lightGammaUniform.value = value;
 }
@@ -230,7 +230,7 @@ let reflectionEnvMap: THREE.Texture | null = null;
 export function setReflectionEnvMap(tex: THREE.Texture | null): void {
 	reflectionEnvMap = tex;
 	(globalThis as { __vbspEnvMapReady?: boolean }).__vbspEnvMapReady = tex !== null;
-	// 材质通常在天空盒之前建好 ⇒ 这里对已登记的注入材质补挂一次（含 userData.vbsp_envmap 与全局覆盖）
+	// 材质通常在天空盒前建好 ⇒ 这里对已登记的注入材质补挂一次（含 userData.vbsp_envmap 与全局覆盖）
 	for (const m of injectedMaterials) {
 		applyReflectionEnvMap(m, m);
 		m.needsUpdate = true;
@@ -258,7 +258,7 @@ function applyReflectionEnvMap(dst: THREE.Material, src: THREE.Material): void {
 	if (!reflectionEnvMap) { noteEnvMapMissing(); return; }
 	m.envMap = reflectionEnvMap as THREE.CubeTexture;
 	// Source 的 $envmap 是叠加在漫反射之上的反射高光（非混入），强度按 tint 缩放后仍须保守：
-	// MixOperation + 0.66 会把整个材质混成天空色（实测 879 个材质一起变惨白）。
+	// MixOperation + 0.66 会把整个材质混成天空色（大量材质会一起变惨白）。
 	m.combine = THREE.AddOperation;
 	m.reflectivity = Math.max(0, Math.min(0.5, tint * 0.35));
 	if (tintVec) {

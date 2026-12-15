@@ -13,13 +13,13 @@ vec3 vbsp_DecompressLightmapSample(vec4 texel) {
 /** 手写双线性采样 + RGBExp32 解码，返回光照项（不含 albedo）。 */
 export const VBSP_APPLY_LIGHTMAP = /* glsl */ `
 vec3 vbsp_ApplyLightmap(sampler2D atlas, vec2 uv) {
-	// 纯纹理模式（vbspBakedMix = 0，2026-09-21）：**整条采样直接跳过**，返回 1.0 ⇒ 调用方那行
+	// 纯纹理模式（vbspBakedMix = 0）：**整条采样直接跳过**，返回 1.0 ⇒ 调用方那行
 	// indirectDiffuse += light × albedo 退化成 += albedo（外部参照实现 white 兜底口径）。
 	//
 	// 为什么是**运行时 uniform 分支**而不是"切模式重换材质"：uniform 分支在所有片元上一致（无 divergent
 	// 波前分裂），GPU 只跑活的那一侧 ⇒ **既不采 atlas、也不算解码**，同时**零重编译、零场景重建**
 	// ⇒ 面板切换不打断输入/物理，也不会让移动中的帧时间跳变（这正是面板小字承诺的语义）。
-	// 反之若靠 material.lightMap = null + needsUpdate 切，要重编几百个 program（实测 1.4~2.5 s 冻结）。
+	// 反之若靠 material.lightMap = null + needsUpdate 切，要重编几百个 program（冻结 1.4~2.5 s）。
 	if (vbspBakedMix < 0.5) {
 		return vec3(1.0);
 	}

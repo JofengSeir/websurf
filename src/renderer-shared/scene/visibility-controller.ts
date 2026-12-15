@@ -193,9 +193,9 @@ export class VisibilityController {
   private pvsDataBroken = false;
   /** `[pvs] 无 visdata` 的 info 每张图只打一次。 */
   private pvsNoDataLogged = false;
-  /** 每帧复用的剔除分项计数（P4）：原实现每帧新建 `{ pvs, distance }` 并挂在返回值里。调用点（RenderSession.frame / debug）均只当帧消费，不跨帧保留旧返回值。 */
+  /** 每帧复用的剔除分项计数：原地回填；调用点（RenderSession.frame / debug）均只当帧消费，不跨帧保留。 */
   private readonly cullReasons = { pvs: 0, distance: 0 };
-  /** 每帧复用的 `update` 返回值（P4）：原地回填，避免每帧新建 10 字段对象。 */
+  /** 每帧复用的 `update` 返回值：原地回填，避免每帧新建 10 字段对象。 */
   private readonly updateResult: VisibilityUpdateResult = {
     visible: 0,
     culledByDistance: 0,
@@ -830,7 +830,7 @@ export class VisibilityController {
             willCull = !anyVisible;
           }
         } else if (isDynamicMoved) {
-          // 动态实体离开出生位置后，装载期烘焙的 clusterIds 属于旧房间；改查当前世界中心
+          // 动态实体离开出生位置后，装载期烘焙的 clusterIds 与当前房间不符；改查当前世界中心
           // 所在 cluster，中心落进固体（-1）时放行，避免移动平台/门跨 PVS 门户消失。
           const liveCluster = pvs!.getClusterAt(item.center);
           const liveVisible = liveCluster < 0

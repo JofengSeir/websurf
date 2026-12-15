@@ -79,7 +79,7 @@ export interface EntityRuntime {
     targetname?: string;
   }): void;
   getPlayer(): Entity | null;
-  /** 未知 classname 的 `On*` 键是否动态注册为输出（默认 true，见文件尾说明）。 */
+  /** 未知 classname 的 `On*` 键是否动态注册为输出（默认 true）。 */
   allowDynamicOutputs: boolean;
   /** `targetname` / `classname` 被运行期 `AddOutput` 改写时同步刷新实体名索引。 */
   refreshEntityIndex?(entity: Entity): void;
@@ -541,8 +541,7 @@ export const BaseEntityClass: EntityClass = {
     { name: 'Color', type: FIELD_COLOR32, key: 'rendercolor' },
     { name: 'SetParent', type: FIELD_STRING, key: 'parentname' },
     { name: 'SetParentAttachment', type: FIELD_STRING, key: 'parentattachment' },
-    // ClearParent 清的是父级名字段：早期误写成 'parentattachment'，父级永远断不掉，
-    // 还凭空多出一个只写不读的键。
+    // ClearParent 清父级名字段 parentname；parentattachment 只由 SetParentAttachment 写入。
     { name: 'ClearParent', type: FIELD_VOID, key: 'parentname' },
     { name: 'SetDamageFilter', type: FIELD_STRING, key: 'damagefilter' },
     { name: 'AddContext', type: FIELD_STRING, key: 'context' },

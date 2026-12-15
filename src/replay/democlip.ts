@@ -5,7 +5,7 @@ import type { Clip, RuleConfig } from './types.js';
 import { defaultRule } from './types.js';
 import type { DemoParseResult, PlayerTrack } from './demo/demo.js';
 
-/** 瞬移判据（单位/秒）：相邻两帧的速率超过它就不当作速度（重生 / 换图 / 观察者跳转）。 CS:S 正常冲刺量级 250~3000 u/s，实测这份录像的相邻位移离群点达 ≈92 万 u/s，两者之间留足余量。 */
+/** 瞬移判据（单位/秒）：相邻两帧的速率超过它就不当作速度（重生 / 换图 / 观察者跳转）。 CS:S 正常冲刺量级 250~3000 u/s，重生 / 换图 / 观察者跳转可达数十万 u/s，两者之间留足余量。 */
 const TELEPORT_SPEED = 5000;
 
 /** 桥接选项。 */
@@ -97,7 +97,7 @@ export function trackToClip(
     ang[i * 3 + 2] = 0;
   }
 
-  // 速度由位置差分补出：`.dem` 的实体流只给位姿，没有速度字段，而下游依赖它——遥测的速度读数与电平表（`apps/viewer/src/ui/telemetry.ts` 的 `update` 以 `s?.vel` 为门）。
+  // 速度由位置差分补出：`.dem` 的实体流只给位姿，没有速度字段，而下游依赖它——遥测的速度读数与电平表（`src/replay/observer/ui/telemetry.ts` 的 `update` 以 `s?.vel` 为门）。
   const vel = new Float32Array(n * 3);
   let maxSpeed = 0;
   let anchor = 0; // 上一次位置真正变化的下标
@@ -122,8 +122,8 @@ export function trackToClip(
     const vy = (pos[i * 3 + 1] - pos[anchor * 3 + 1]) / dt;
     const vz = (pos[i * 3 + 2] - pos[anchor * 3 + 2]) / dt;
     anchor = i;
-    // 传送过滤：实测相邻位移中位数 60 单位，而重生/换图/观察者跳转会到 27,580
-    // （≈92 万 u/s）。超阈值按"没有速度"处理（写 0），免得一个瞬移把电平表打到满格。
+    // 传送过滤：正常相邻位移远低于阈值，重生/换图/观察者跳转则远超阈值。
+    // 超阈值按「没有速度」处理（写 0），免得一个瞬移把电平表打到满格。
     if (
       Math.abs(vx) > TELEPORT_SPEED ||
       Math.abs(vy) > TELEPORT_SPEED ||

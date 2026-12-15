@@ -13,7 +13,7 @@ export interface BspProcessorLike {
   export_brushes_planes(filterJson: string): string;
   export_model_tri_colliders(): string;
   export_model_phy_colliders(): string;
-  /** WSBW 二进制 brush 块（；与 `export_brushes_planes` 同一份提取，只是不序列化 JSON）。 */
+  /** WSBW 二进制 brush 块（与 `export_brushes_planes` 同一份提取，只是不序列化 JSON）。 */
   export_brushes_planes_bin?(filterJson: string): Uint8Array;
   /** WSBW 二进制模型碰撞块，按 `source`（`auto` / `visual` / `phy`）在 Rust 侧选源+回退。 */
   export_model_colliders_bin?(source: string): Uint8Array;
@@ -32,7 +32,7 @@ export interface BspProcessorLike {
   export_glb_with_pakfile_models(): Uint8Array;
 }
 
-/** 模型碰撞体的来源档位；语义见文件头「抽象」一节。 */
+/** 模型碰撞体的来源档位：`visual` 取可视网格，`phy` 取模型自带 `.phy` 凸包，`auto` 先 `phy`、缺失的模型再回退可视网格。 */
 export type ColliderSource = 'auto' | 'visual' | 'phy';
 
 /** 场景元数据。前五个字段是 `metadata` 的必读项，读不到时分别退化为 `''` 与 `0`；其余为可选透传字段，只有 debug 侧的 `metadata` 会给出（用 `!== undefined` 判定后展开，故 game 侧产出的对象里这些键不存在而不是 `undefined`）。 */
@@ -58,7 +58,7 @@ export interface WorldBundle {
   triJson: string;
   /** WSBW 二进制 brush 块（独立 `ArrayBuffer`，主线程建完世界后可直接 transfer）。只有 `colliderEncoding` 含 `bin` 且 wasm 提供该导出时存在。 */
   brushBin?: ArrayBuffer;
-  /** WSBW 二进制模型碰撞块（同上）。 */
+  /** WSBW 二进制模型碰撞块；只有 `colliderEncoding` 含 `bin` 且 wasm 提供该导出时存在。 */
   triBin?: ArrayBuffer;
   /** `.phy` 凸体块的生成补面 JSON（`export_model_phy_bevels` 的输出；只服务 debug 的第六路线框显示）。该导出只有 debug 的 `pkg` 提供，其余工程为 `'[]'`。 */
   phyBevelsJson: string;
@@ -79,11 +79,11 @@ export interface WorldBundle {
   spawnList: Array<[number, number, number, number]>;
 }
 
-/** 构建选项；四项全部可省，缺省行为见文件头「抽象」。 */
+/** 构建选项；四项全部可省。 */
 export interface WorldBuilderOptions {
   /** 模型碰撞来源（debug 三档；game 固定 auto 等价，缺省 auto）。 */
   colliderSource?: ColliderSource;
-  /** 碰撞数据编码（见文件头「抽象」；缺省 `json` = 保持既有行为）。 */
+  /** 碰撞数据编码：`json` 只出 JSON 文本，`bin` 只出 WSBW 二进制块（缺导出时整对回退 JSON），`both` 两者都出；缺省 `json`。 */
   colliderEncoding?: 'json' | 'bin' | 'both';
   /** export_brushes_planes 过滤 JSON（缺省 = Rust ColliderFilter::default）。 */
   brushFilterJson?: string;
@@ -149,8 +149,8 @@ export async function buildWorldBundle(
   const spawnJson = proc.parse_spawn_points();
   const teleportJson = proc.parse_teleports();
   const pvsJson = proc.parse_pvs_data();
-  // 实体 I/O 必须在 export_glb* 之前取（同一条「GLB 消费 BSP」理由）。
-  // 老 wasm 产物没有这个方法 ⇒ 不启用新运行期，其余字段照常产出。
+  // 实体 I/O 必须在 export_glb* 前取（同一条「GLB 消费 BSP」理由）。
+  // wasm 未提供该方法时 ⇒ 不启用实体运行期，其余字段照常产出。
   let entityIoJson: string | undefined;
   if (typeof proc.export_entity_io === 'function') {
     try {
@@ -162,7 +162,7 @@ export async function buildWorldBundle(
 
   await stage('导出碰撞体');
   const filterJson = options.brushFilterJson ?? JSON.stringify(DEFAULT_BRUSH_FILTER);
-  // 碰撞数据编码： json —— 两块 JSON 文本（缺省，既有行为）； bin —— 只出 WSBW 二进制块（apps/game：省掉 JSON 字符串化与 Worker 侧解析）；
+  // 碰撞数据编码： json —— 两块 JSON 文本（缺省）； bin —— 只出 WSBW 二进制块（apps/game 省掉 JSON 字符串化与 Worker 侧解析）； both —— 两套都出。
   const encoding = options.colliderEncoding ?? 'json';
   const binCapable =
     typeof proc.export_brushes_planes_bin === 'function' &&
@@ -209,7 +209,7 @@ export async function buildWorldBundle(
   // JSON 三角碰撞档：按 colliderSource 选源，任何一步抛错都落到下面的 catch：
   // 先重试 visual，再失败才给 '[]'。二进制档的选源+逐模型回退由 Rust 侧一条路完成。
   let triJson = '[]';
-  // 已知的实例数：auto 分支上面已得，其余分支留空（日志不再为了一行数字整表 JSON.parse）
+  // 已知的实例数：auto 分支上面已得，其余分支留空（避免为一行日志数字整表 JSON.parse）
   let triCount: number | undefined;
   if (useJson) {
     try {
@@ -218,7 +218,7 @@ export async function buildWorldBundle(
       } else if (colliderSource === 'auto') {
         // 逐模型回退：`.phy` 优先，缺失/解析失败的模型改用可视网格三角形。
         // 整表为空才回退不够用——`.phy` 缺失只影响个别模型，而其余模型已产出条目 ⇒ 那些模型
-        // 静默无碰撞（实测 surf_666 5 个、ze_cursed_bear 3 个模型命中这条）。
+        // 静默无碰撞。
         const phyArr = JSON.parse(proc.export_model_phy_colliders()) as Array<{ name: string }>;
         const have = new Set(phyArr.map((e) => e.name));
         const visArr = JSON.parse(proc.export_model_tri_colliders()) as Array<{ name: string }>;
@@ -252,7 +252,7 @@ export async function buildWorldBundle(
 
   // `.phy` 凸体的生成补面（VBSP `AddBrushBevels` 的移植，只服务 debug 的第六路线框）。
   // 该导出只有 debug 的 `pkg` 提供，其余工程 `typeof` 判定为 undefined ⇒ 保持 '[]'。
-  // 必须在 `export_glb*` 之前取：那些导出会消费 BSP 数据（与上面两组同一条理由）。
+  // 必须在 `export_glb*` 前取：那些导出会消费 BSP 数据（与上面两组同一条理由）。
   let phyBevelsJson = '[]';
   if (typeof proc.export_model_phy_bevels === 'function') {
     try {
@@ -263,8 +263,8 @@ export async function buildWorldBundle(
   }
 
   await stage('导出 GLB（含 PAKFILE 模型）');
-  // 缺失纹理必须在 export_glb* 之前取：导出会消费 BSP 的 face/材质数据。
-  // （mosaic manifest 相反，必须在 GLB 之后 take，见下方）
+  // 缺失纹理必须在 export_glb* 前取：导出会消费 BSP 的 face/材质数据。
+  // （mosaic manifest 相反，必须在 GLB 之后 take）
   let missingTextures: string[] | undefined;
   if (options.collectMissingTextures) {
     try {

@@ -95,7 +95,7 @@ export class FlightPathRecorder {
     return this.samples.length > 0 ? this.samples[this.samples.length - 1].t : 0;
   }
 
-  /** 开始录制：清空旧轨迹并从 `nowMs` 重新计时。 */
+  /** 开始录制：清空已有轨迹并从 `nowMs` 重新计时。 */
   start(nowMs: number): void {
     this.samples = [];
     this.last = null;

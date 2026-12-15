@@ -14,7 +14,7 @@ async function loadGlb(glbBytes: ArrayBuffer, dxtCaps?: DxtCapabilities): Promis
   return await loader.parseAsync(glbBytes, '');
 }
 
-/** 清零 GLB 根子节点的 rotation（有非零分量才写并立即刷新该子树的矩阵），最后整体更新 matrixWorld。在包围盒与分块计算之前调用，保证后面的世界变换基准一致。 */
+/** 清零 GLB 根子节点的 rotation（有非零分量才写并立即刷新该子树的矩阵），最后整体更新 matrixWorld。在包围盒与分块计算前调用，保证后面的世界变换基准一致。 */
 function resetRootRotations(gltf: GLTF): void {
   for (const child of gltf.scene.children) {
     if (child.rotation.x !== 0 || child.rotation.y !== 0 || child.rotation.z !== 0) {
@@ -40,7 +40,7 @@ export async function buildMapScene(
   scene.userData.isBspModel = true;
   resetRootRotations(gltf);
   scene.add(gltf.scene);
-  // brush 实体身份盖到后代 mesh 的 userData 上：必须在任何 reparent（天空区抽取等）之前做完，
+  // brush 实体身份盖到后代 mesh 的 userData 上：必须在任何 reparent（天空区抽取等）前做完，
   // 否则父链一断，合并后的来源表就答不出「这段三角形来自哪个实体」（见 tagBrushEntityOwners）。
   const taggedBrushMeshes = tagBrushEntityOwners(scene);
   if (taggedBrushMeshes > 0) console.info(`[merge] brush 实体身份标注：${taggedBrushMeshes} 个 mesh`);
@@ -49,7 +49,7 @@ export async function buildMapScene(
   const size = bbox.getSize(new THREE.Vector3());
   const maxDim = Math.max(size.x, size.y, size.z);
 
-  // 中和 GLTFLoader 解析出的 KHR_lights_punctual 光源（必须在挂进主场景之前）。
+  // 中和 GLTFLoader 解析出的 KHR_lights_punctual 光源（必须在挂进主场景前）。
   const spots = collectPunctualSpots((gltf.parser as unknown as { json?: unknown })?.json);
   const lightsToRemove: THREE.Object3D[] = [];
   scene.traverse((obj) => {

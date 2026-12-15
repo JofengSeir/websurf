@@ -5,12 +5,13 @@
  *
  * Why this exists
  * ---------------
- * The old launchers started the service in a separate minimized window
- * ("start /min cmd /k node serve.mjs ...") and the build window exited. That
- * left two windows, and "stop the service, change something, start again"
- * meant hunting for the hidden window (or double-clicking the .cmd again).
+ * The .cmd starts this supervisor in the foreground and waits for it, so the
+ * console window, the supervisor and the service all live in one window.
+ * "Stop the service, change something, start again" stays in that window, and
+ * the menu below restarts the service in place instead of leaving a separate
+ * minimized service window to find.
  *
- * This supervisor is started in the foreground by the .cmd like this:
+ * Launch it like this:
  *
  *     node console-run.mjs [options] -- <service command> [args...]
  *

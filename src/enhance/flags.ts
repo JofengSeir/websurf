@@ -55,7 +55,7 @@ export const ENHANCE_URL_PARAM = 'enhance';
 
 const KNOWN_ENHANCE_IDS: ReadonlySet<string> = new Set(ENHANCE_FLAGS.map((flag) => flag.id));
 
-/** 该 id 是否是已登记的增强项（未知 id 一律忽略，避免旧链接/旧偏好把面板弄脏）。 */
+/** 该 id 是否是已登记的增强项（未知 id 一律忽略，避免污染面板）。 */
 export function isKnownEnhanceId(id: string): boolean {
   return KNOWN_ENHANCE_IDS.has(id);
 }

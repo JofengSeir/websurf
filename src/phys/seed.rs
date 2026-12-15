@@ -1,4 +1,4 @@
-//! 种子面 v2：`PhysWorld` 整实例状态的可序列化投影（`SEED_SCHEMA_VERSION = 2`）。
+//! 种子面：`PhysWorld` 整实例状态的可序列化投影（`SEED_SCHEMA_VERSION = 2`）。
 //!
 //! 位置：本模块是 `mod.rs` 两个导出方法的实现体 —— `set_state_ex` 走 JSON 写、
 //! `state_full_json` 走 JSON 读。
@@ -10,7 +10,7 @@
 //!   （`cooldown_value()` / `trigger_inside_vec()`）；`event` 只在 `include_event` 为真时带上。
 //! - `apply_seed(&mut self, s)` 只写 `self`：先三项校验（`v` / `triggers_inside` 长度 /
 //!   `on_ladder` 上界），再逐字段写 `Player`，再写 `teleport` 的两个隐藏值与事件槽。
-//!   三项校验全部排在第一次赋值之前 —— 任一 `Err` 返回时本实例零改动。
+//!   三项校验都在第一次赋值前完成 —— 任一 `Err` 返回时本实例零改动。
 //!
 //! 覆盖面：`SeedState` 共 32 字段 = `Player` 的 28 个字段逐项镜像 + `v`
 //! + `teleport_cooldown` + `triggers_inside` + `event`。抽取与写回都是**逐字段枚举**，
@@ -25,7 +25,7 @@
 //!
 //! 版本纪律：`apply_seed` 要求 `v == SEED_SCHEMA_VERSION`，不等即 `Err`。
 //! 容器级 `#[serde(default)]` 让缺省字段回退到 `Default for SeedState`，而该 `Default`
-//! 把 `v` 置成 `SEED_SCHEMA_VERSION` —— 故**缺 `v` 键的 JSON 按 v2 接受**，
+//! 把 `v` 置成 `SEED_SCHEMA_VERSION` —— 故**缺 `v` 键的 JSON 按当前版本接受**，
 //! 只有显式写出 `v != 2` 才被拒。
 //!
 //! 数值保真：f64 全部走 serde_json 往返，`src/Cargo.toml` 给 serde_json 开了
@@ -73,7 +73,8 @@ pub(crate) struct SeedState {
     /// `update_duck` 每个 tick 依据蹲键与站立箱可用性改写本字段。
     ducked: bool,
     /// 蹲伏视角插值系数（0 站立 / 1 蹲下）。唯一读取点是 `eye_height()`：
-    /// 地面按 `DUCK_LERP_TIME`（0.2s）线性趋近，空中与落地 tick 直接置位。
+    /// 地面按 `TIME_TO_DUCK`（0.4s）/ `TIME_TO_UNDUCK`（0.2s）线性趋近，
+    /// 空中与落地 tick 直接置位。
     /// 碰撞箱不看它 —— 箱体随 `ducked` 瞬时切换。
     duck_frac: f64,
 
@@ -92,8 +93,8 @@ pub(crate) struct SeedState {
     /// 只进种子面。
     land_punch: f64,
     /// 上一 tick 的跳跃键（`player_tick` 末尾由 `input.jump` 重赋）。
-    /// 两个读点：地面起跳的边沿判定（该读点只在 `params.autobhop == false` 时改变分支结果）
-    /// 与梯上跳离的边沿判定（不看 `autobhop`）。
+    /// 唯一读点是地面起跳的重复抑制（只在 `params.autobhop == false` 时改变分支结果）；
+    /// 梯上跳离不读它。
     old_jump: bool,
     /// 离梯冷却（秒）。大于 0 时 `check_ladder` 直接返回 None；每个 tick 递减 `dt`，
     /// 梯上跳离时置 0.25。
@@ -304,7 +305,7 @@ impl PhysWorld {
     /// 顺序：① `v` 校验 → ② `triggers_inside` 长度校验 → ③ `on_ladder` 上界校验 →
     /// ④ 逐字段写 `Player` → ⑤ 写 `teleport` 的 cooldown 与 inside 位 →
     /// ⑥ 事件槽（缺省即清空）。
-    /// ①②③ 都在第一次赋值之前，故任一 `Err` 返回时本实例零改动。
+    /// ①②③ 都在第一次赋值前完成，故任一 `Err` 返回时本实例零改动。
     pub(crate) fn apply_seed(&mut self, s: &SeedState) -> Result<(), String> {
         if s.v != SEED_SCHEMA_VERSION {
             return Err(format!(

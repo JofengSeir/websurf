@@ -94,7 +94,7 @@ export class BillboardQuadBatch {
     this.mesh.renderOrder = renderOrder;
     // 全局合批网格不参与 tagCullBounds/cullByCamera 的整片剔除。
     this.mesh.userData.vbspNoCull = true;
-    // 首帧 update 之前没有顶点，先不画（否则多一次空 draw）。
+    // 首帧 update 前没有顶点，先不画（否则多一次空 draw）。
     this.mesh.visible = false;
   }
 

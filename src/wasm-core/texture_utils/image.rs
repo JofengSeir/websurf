@@ -61,9 +61,8 @@ impl<'a> VTFImage<'a> {
     ///
     /// 起始位置 = 本视图的 `offset` + `get_offset(header, format, frame, 0, 0, 0)`，
     /// 即 face / slice / mip 层都取 0。格式不支持时返回 `Err`；**切片越界时返回
-    /// `Err(InvalidImageData)`，不 panic**——实测 Momentum 的 `hl2_dir.vpk` 里有一批 VTF
-    /// 的字节短于自己头部声明的长度（同名文件在 CS:S 的包里更长且能解），而越界切片在 wasm
-    /// 里会变成 `unreachable`，把调用方那条「先 crate、再本模块」的两路回退整条打断。
+    /// `Err(InvalidImageData)`，不 panic**——损坏或截断的 VTF 字节可能短于头部声明的长度，
+    /// 越界切片在 wasm 里会变成 `unreachable`，把调用方「先 crate、再本模块」的两路回退整条打断。
     pub fn get_frame(&self, frame: u32) -> Result<&[u8], Error> {
         self.get_mip_bytes(frame, 0)
     }
@@ -129,7 +128,7 @@ impl<'a> VTFImage<'a> {
     ///   各有一臂，输出同为 RGBA8；
     /// - `I8`（1 B/像素灰度）与 `Uv88`（2 B/像素 `[U][V]`，中值 128 表示 0）各有一臂：前者
     ///   r=g=b=I、a=255，后者 r=U、g=V、b=128、a=255。两者都只是**近似**呈现，目的是让这两类贴图
-    ///   不再落成占位色（实测命中 `surf_minigolf/grid.vtf` 与 `dev/water_dudv.vtf`）；
+    ///   落成占位色；
     /// - 其余格式（未列表的全部）→ `UnsupportedImageFormat`。
     ///
     /// 不做：不选 mip 层（固定 0）、不做色彩空间转换、不处理 Bluescreen 变体。
@@ -400,8 +399,7 @@ impl ImageFormat {
 
 #[cfg(test)]
 mod tests {
-    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的图像数据层测试（帧定位与逐格式
-    //! 解码，只读生产接口）。
+    //! 测试归属：本文件覆盖图像数据层（帧定位与逐格式解码），只读生产接口。
     use super::{convert_bgr, convert_bgra, ImageFormat, VTFImage};
     use crate::texture_utils::vtf::{ResourceList, VTFHeader};
     use crate::texture_utils::Error;

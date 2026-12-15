@@ -5,7 +5,7 @@
  * 直接导入并驱动仓库内真实运行时模块：
  *   1. FrameBudgetController（320Hz / 144Hz / 60Hz 槽位预算、双槽降级与盲区验证）
  *   2. createSimClock（64Hz / 128Hz / 480Hz 追帧风暴与单次 pump 阻塞雪崩阈值）
- *   3. createPlayerPresentation（旧 tick() 对象路径 vs ckpt-4 tick_into(Float64Array) 快路径）
+ *   3. createPlayerPresentation（tick() 对象路径 vs tick_into(Float64Array) 快路径）
  *   4. PredictiveBudgetController（高速甩弯 + 重载 PVS 簇切换冷启动掉帧窗口）
  *   5. EntitySystem（密集触发器 + 活跃 Thinker + I/O 级联每 tick CPU 耗时与掉帧临界点）
  *

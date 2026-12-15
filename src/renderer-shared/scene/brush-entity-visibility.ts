@@ -174,7 +174,7 @@ export type BrushEntityOffsetResult =
   | { readonly status: 'unchanged'; readonly rebuilt: boolean }
   | { readonly status: 'unresolved'; readonly rebuilt: boolean };
 
-/** `setEntityRotation` 的结果。旋转只对动态实体组生效（逐区间写顶点的旧路径没有枢轴，无法在不重建几何的前提下绕自身 origin 旋转）；找不到组时返回 `unresolved` 且不写任何缓冲。 */
+/** `setEntityRotation` 的结果。旋转只对动态实体组生效（逐区间写顶点无法在不重建几何的前提下绕自身 origin 旋转）；找不到组时返回 `unresolved` 且不写任何缓冲。 */
 export type BrushEntityRotationResult = BrushEntityOffsetResult;
 
 // 纯函数 helper
@@ -361,9 +361,9 @@ export class BrushEntityVisibility {
   private unresolvedEvents = 0;
   private rebuilds = 0;
 
-  /** 用宿主注入的场景根重建索引：先恢复旧隐藏，再遍历场景登记所有来源表几何的 brush 区间。 */
+  /** 用宿主注入的场景根重建索引：先恢复上一次的隐藏状态，再遍历场景登记所有来源表几何的 brush 区间。 */
   build(sceneRoot: unknown): void {
-    // 同一场景重入（重复 build）时先把旧隐藏恢复，再重建索引。
+    // 同一场景重入（重复 build）时先把上一次的隐藏状态恢复，再重建索引。
     this.restoreAll();
     this.reset();
     this.desiredHidden.clear();
@@ -392,7 +392,7 @@ export class BrushEntityVisibility {
     if (hidden) this.desiredHidden.add(entityIndex);
     else this.desiredHidden.delete(entityIndex);
     // 装载期 PVS 关闭、运行期才补建 clusterIndex 时，cluster-filter 会换掉 geometry.index，
-    // 旧 slot 会静默写进废弃缓冲。检测到就重建索引再重放（代价只在发生切换的第一帧）。
+    // 仍按旧 slot 写会静默写进已换掉的索引缓冲；检测到就重建索引再重放（代价只在发生切换的第一帧）。
     let rebuilt = false;
     if (this.hasStaleIndexBuffer()) {
       this.refresh();
@@ -879,7 +879,7 @@ export class BrushEntityVisibility {
     }
   }
 
-  /** 运行期 PVS 打开后 `cluster-filter` 会换 `geometry.index`；旧 slot 会写进废弃缓冲。 */
+  /** 运行期 PVS 打开后 `cluster-filter` 会换 `geometry.index`；仍按旧 slot 写会写进已换掉的索引缓冲。 */
   private hasStaleIndexBuffer(): boolean {
     for (const binding of this.bindings.values()) {
       for (const slot of binding.slots) {

@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 /**
- * check-shader-anchors.mjs —— Three.js 内置 GLSL 锚点静态门禁（T-P1-7）。
+ * check-shader-anchors.mjs —— Three.js 内置 GLSL 锚点静态门禁。
  *
  * 背景：`src/renderer-shared/shader/**` 大量依赖 three 内置着色器的 **原始
  * `#include <chunk>` 文本**做 `String.prototype.replace` 注入（`onBeforeCompile` 拿到的是
- * 尚未 `resolveIncludes` 的源码，见 lightmap-shader.ts:572-580）。three 小版本升级若改动
+ * 尚未 `resolveIncludes` 的源码，见 lightmap-shader.ts）。three 小版本升级若改动
  * 某个 chunk 名，TypeScript 与 esbuild **都不会报错**，运行期只是静默替换失败（黑屏/失去光照）。
  *
  * 本脚本做四件事：
@@ -39,8 +39,8 @@ const MIN_DISTINCT = 5;
 const DEFENSIVE_ANCHORS = new Map([
   [
     'lightmap_fragment',
-    'three 0.165.0 的 ShaderChunk 只有 lightmap_pars_fragment、没有 lightmap_fragment；' +
-      'src/renderer-shared/shader/lightmap/glsl-chunks.ts:182-184 说明这是给未来版本的防御性通道，命中数恒为 0。',
+    'three 的 ShaderChunk 只有 lightmap_pars_fragment、没有 lightmap_fragment；' +
+      'lightmap/glsl-chunks.ts 的 CHUNK_LIGHTMAP_INCLUDE 是给未来版本的防御性通道，命中数恒为 0。',
   ],
 ]);
 
@@ -49,7 +49,7 @@ const DEFENSIVE_ANCHORS = new Map([
  * 这些名字同样是硬契约：名字不存在 ⇒ 覆盖逻辑静默失效。
  */
 const DIRECT_CHUNK_NAMES = new Map([
-  ['colorspace_fragment', 'lightmap/glsl-chunks.ts:262 COLORSPACE_CHUNK_NAME（installGamma22Output 覆盖 γ2.2 输出）'],
+  ['colorspace_fragment', 'lightmap/glsl-chunks.ts 的 COLORSPACE_CHUNK_NAME（installGamma22Output 覆盖 γ2.2 输出）'],
 ]);
 
 const ANCHOR_RE = /#include\s*<\s*([A-Za-z_][A-Za-z0-9_]*)\s*>/g;
@@ -129,7 +129,7 @@ async function main() {
     THREE = await import('three');
   } catch (err) {
     console.error('[check-shader-anchors] FAIL: 无法 import \'three\'（' + (err && err.message) + '）');
-    console.error('[check-shader-anchors] 提示：先在本机仓库根跑 npm ci（CI 里由 ts-typecheck job 的 Install root shared dependencies 负责）。');
+    console.error('[check-shader-anchors] 提示：先在本机仓库根跑 npm ci（CI 里由 ts-typecheck job 的 Install workspace dependencies (root) 负责）。');
     process.exit(1);
   }
 
@@ -215,7 +215,7 @@ async function main() {
     if (!Object.prototype.hasOwnProperty.call(shaderChunk, name)) directMissing.push(name + '（' + why + '）');
   }
 
-  // 检查已从当前 three 版本移除的内置 uniform（如 r170+ 移除的 flipEnvMap）是否仍在自定义 GLSL 中被引用
+  // 检查已从当前 three 版本移除的内置 uniform（如新版本移除的 flipEnvMap）是否仍在自定义 GLSL 中被引用
   const removedUniformHits = [];
   const envCommon = String(shaderChunk.envmap_common_pars_fragment ?? '') + '\n' + String(shaderChunk.envmap_pars_fragment ?? '');
   if (!/\bflipEnvMap\b/.test(envCommon)) {

@@ -6,7 +6,7 @@ import type { ReplayHeaderMeta, Track } from '../types.js';
 export class ReplayMetaPanel {
   constructor(private readonly root: HTMLElement) {}
 
-  /** 轨道增删 / 跟随切换后调用（`apps/viewer/src/app.ts` 的 `syncTracks`）。 */
+  /** 轨道增删 / 跟随切换后调用（由 `src/replay/session.ts` 的 `sync` 统一同步）。 */
   setTracks(follow: Track | null): void {
     // 跟随轨道的解析只在 `TrackSet.follow` 一处（避免两处口径漂移）。
     const meta = follow?.clip.meta ?? null;

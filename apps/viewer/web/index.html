@@ -22,8 +22,8 @@
     if (!isResource) return;
     var name = (t.src || t.href || '').split('/').pop();
     var hint = name && name.indexOf('.wasm') >= 0
-      ? '缺少 WASM 产物：请在 viewer/ 目录先运行 npm run build:wasm'
-      : '缺少构建产物（' + (name || 'app.js') + '）：请在 viewer/ 目录依次运行 npm install、npm run build:wasm、npm run build:ts';
+      ? '缺少 WASM 产物：请在 apps/viewer/ 目录先运行 npm run build:wasm'
+      : '缺少构建产物（' + (name || 'app.js') + '）：请先在仓库根运行 npm ci，再在 apps/viewer/ 目录运行 npm run build:wasm 与 npm run build:ts';
     var fatal = document.getElementById('fatal');
     var detail = document.getElementById('fatalDetail');
     if (fatal && detail) {

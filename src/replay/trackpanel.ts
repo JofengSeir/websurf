@@ -5,15 +5,15 @@ import type { ReplayPlayer } from './player.js';
 import type { Track } from './types.js';
 
 export interface TrackPanelOptions {
-  /** 轨道属性变化（显隐 / 偏移 / 重命名 / 跟随 / 移除 / 位置归零）后回调，供 `apps/viewer/src/app.ts` 重建 3D 可视化、时间轴与记录信息条；列表自身已由本类重绘。 */
+  /** 轨道属性变化（显隐 / 偏移 / 重命名 / 跟随 / 移除 / 位置归零）后回调，供 `src/replay/observer/app.ts` 重建 3D 可视化、时间轴与记录信息条；列表自身已由本类重绘。 */
   onChange: () => void;
   /** 轨道数变化通知（每次 `refresh` 都按当前轨道数回调）。本仓无调用方传入。 */
   onPresence?: (count: number) => void;
-  /** 清空（含逐条移除到零）回调，接到 `apps/viewer/src/app.ts` 的 `onClearAll` （清播放器、重建可视化、清 HUD 记录提醒行）。缺省时走本类的本地自清兜底。 */
+  /** 清空（含逐条移除到零）回调，接到 `src/replay/observer/app.ts` 的 `onClearAll` （清播放器、重建可视化、清 HUD 记录提醒行）。缺省时走本类的本地自清兜底。 */
   onCleared?: () => void;
 }
 
-/** 状态提示行的写入函数签名（`apps/viewer/src/core/dom.ts` 的 `noteLine` 返回值的形状）。 */
+/** 状态提示行的写入函数签名（`src/replay/support/dom.ts` 的 `noteLine` 返回值的形状）。 */
 type Note = (text: string, kind?: 'info' | 'warn' | 'error') => void;
 
 export class TrackPanel {

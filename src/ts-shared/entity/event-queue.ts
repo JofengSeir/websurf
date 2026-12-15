@@ -183,8 +183,8 @@ export class EventQueue {
       if (!(top.fireTime <= now)) break;
       if (maxEvents > 0 && processed >= maxEvents) {
         // 保险丝：只丢弃本次本会派发的到期事件（fireTime <= now），未来事件全部保留。
-        // 原实现 `events.length = 0` 把同一帧 / 后续 tick 的无关延迟输出一起吞掉，一次
-        // 0 延迟自环会让整张地图的 I/O 静默失效。
+        // 不能清空整个堆：一次 0 延迟自环会把同一帧 / 后续 tick 的无关延迟输出一起吞掉，
+        // 让整张地图的 I/O 静默失效。
         this.heap = this.heap.filter((node) => Number.isFinite(node.fireTime) && node.fireTime > now);
         this.heapify();
         break;

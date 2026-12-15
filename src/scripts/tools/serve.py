@@ -1,15 +1,14 @@
-"""WebSurf 静态服务器（Python 版，保留兼容；dev 链已改用 Node 版 serve.mjs）。
+"""WebSurf 静态服务器（Python 版参考实现；常规 dev 链使用 Node 版 src/scripts/serve.mjs）。
 
-⚠️ 三端 dev.cmd / npm run dev / start.cmd 的仓库内兜底**不再调用本文件**。
-   原因：Windows 上 `where python` 会命中 Microsoft Store 的 App Execution Alias
-   （WindowsApps\\python.exe）——检查返回 0，实际执行却静默失败，导致「工具链检查
-   通过、构建全过、服务器窗口空白、就绪探测 fetch failed」反复出现。
-   Node 版 src/scripts/serve.mjs 提供完全相同的 MIME / COOP-COEP / no-store 语义，
-   且只依赖 dev 链里本来就必须存在的 Node。本文件保留给旧脚本 / 外部工具调用。
+三端 dev.cmd / npm run dev / start.cmd 的仓库内兜底由 src/scripts/serve.mjs 承担：
+它提供相同的 MIME / COOP-COEP / no-store 语义，且只依赖构建链必需的 Node，
+避免 Windows 上 `where python` 命中 Microsoft Store 假别名
+（%LOCALAPPDATA%\\Microsoft\\WindowsApps\\python.exe）后静默失败。
+本文件保留为 Python 参考实现，供外部脚本或工具直接调用。
 
-用法：python src/scripts/serve.py [port] [root_dir]
+用法：python src/scripts/tools/serve.py [port] [root_dir]
   - port：默认 8080
-  - root_dir：服务根目录（默认 = 本脚本所在目录，即仓库根的 src/）。
+  - root_dir：服务根目录（默认 = 本脚本所在目录，即 src/scripts/tools/）。
     启动时 os.chdir 到该目录，之后由 SimpleHTTPRequestHandler 按当前工作目录取文件。
     传工程目录 ⇒ /web/index.html 可访问；传 dist 目录本身 ⇒ 页面走 /index.html。
 
@@ -38,9 +37,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def end_headers(self):
         # 放开跨源取用：所有响应都带 Access-Control-Allow-Origin: *
         self.send_header("Access-Control-Allow-Origin", "*")
-        # COOP + COEP → 页面 crossOriginIsolated，SharedArrayBuffer 可用；主线程据此在
-        # SAB 通道与 postMessage 回退之间二选一（src/ts-shared/auth/shared-state.ts
-        # 的 createMainSharedState）。
+        # COOP + COEP → 页面 crossOriginIsolated，SharedArrayBuffer 可用；game 的
+        # 可选渲染 Worker 需要该条件，否则回退主线程渲染
+        # （SAB 通道协议见 src/renderer-shared/render/render-sab.ts）。
         self.send_header("Cross-Origin-Opener-Policy", "same-origin")
         self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
         # 禁用缓存：本服务只服务本地开发，产物是固定文件名（没有内容 hash），
@@ -66,7 +65,7 @@ try:
     server = Server(("", PORT), Handler)
 except OSError as e:
     print(f"[ERROR] 端口 {PORT} 无法监听：{e}")
-    print(f"[HINT] 端口可能已被占用——换一个端口：python serve.py {PORT + 1}")
+    print(f"[HINT] 端口可能已被占用——换一个端口：python src/scripts/tools/serve.py {PORT + 1}")
     sys.exit(1)
 
 with server:

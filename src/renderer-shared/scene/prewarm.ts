@@ -35,8 +35,8 @@ export function runPrewarmPasses(h: PrewarmHost): void {
       __vbspPrewarmPassesEnabled?: boolean;
     };
     if (g.__vbspPrewarmPassesEnabled === false) return;
-    // 预热是「载图后的假帧」：再清一次采样窗口（async 载图期间旧图末尾的帧可能已经采过），
-    // 防止预热帧与载图长帧污染新图的预算评估（审查 P1-3）。
+    // 预热是「载图后的假帧」：再清一次采样窗口（async 载图期间上一张图末尾的帧可能已经采过），
+    // 防止预热帧与载图长帧污染新图的预算评估。
     h.budget.reset();
     // 临时放开「不可见 / 视锥剔除」，让整帧 pass 覆盖到全部对象；结束后按逆序还原。
     const restore: Array<() => void> = [];
@@ -57,9 +57,9 @@ export function runPrewarmPasses(h: PrewarmHost): void {
       }
     });
     const prevTarget = h.renderer.getRenderTarget();
-    // 近平面探测的块级三角形网格也是懒建的（整图建一遍实测 ~58ms）。首飞第一帧正好是第一次
-    // 探测（`tick` 每 2 帧一次、物理就绪后才开），这笔开销会整段落在那一帧上（实测 near 段
-    // 57.66ms / 整帧 64.91ms，且 program 数没变 ⇒ 与着色器无关）。载图期先建好；幂等。
+    // 近平面探测的块级三角形网格也是懒建的（整图建一遍约几十毫秒）。首飞第一帧正好是第一次
+    // 探测（`tick` 每 2 帧一次、物理就绪后才开），这笔开销会整段落在那一帧上。
+    // 载图期先建好；幂等。
     const nearGrids = h.nearPlane.prewarmGrids(h.getRoot());
     // 临时关 PVS、剔除距离放到无穷、关水面「视锥高度门控」：预热帧要把整张图都画一遍。
     // 还原时刻意写字段而不是调 setCullDistance：后者会按当前 PVS 档重算 auto 距离，
@@ -96,8 +96,7 @@ export function runPrewarmPasses(h: PrewarmHost): void {
     const t0 = performance.now();
     let ok = true;
     // 预热序号：既用于诊断，也用于相机挪动幅度——两趟预热不能挪到同一个坐标，
-    // 否则第二趟会被 `cameraChangedSinceRt` 判成「没动」而整趟跳过水面折射/镜像
-    // （实测第二趟 draws 只有 645 = 仅主遍，programs 只 +7；折射变体一个都没编）。
+    // 否则第二趟会被 `cameraChangedSinceRt` 判成「没动」而整趟跳过水面折射/镜像。
     const callNo = ((g as { __vbspPrewarmCalls?: number }).__vbspPrewarmCalls ?? 0) + 1;
     (g as { __vbspPrewarmCalls?: number }).__vbspPrewarmCalls = callNo;
     // 诊断：这一帧到底画了多少 draw、编了多少 program、场景里有几个子节点。
@@ -167,7 +166,7 @@ export function runPrewarmPasses(h: PrewarmHost): void {
       gw.__vbspBudgetOn = savedBudgetOn;
       gc.__vbspParticleCullOff = savedParticleCullOff;
       // 预热期间 `__vbspBudgetOn=false` 不采样；把起点清零，让预热后的第一帧 dt 记为 0。
-      // 否则那帧间隔会跨整个载图/预热段（数百 ms），被预算当成一次双槽（审查 P1-3）。
+      // 否则那帧间隔会跨整个载图/预热段（数百 ms），被预算当成一次双槽。
       h.budget.lastStart = 0;
       for (let i = restore.length - 1; i >= 0; i--) restore[i]();
       // 按真实状态重算一次：把 PVS 裁过的 index / 块可见性还原成出生点该有的样子。

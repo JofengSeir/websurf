@@ -21,7 +21,7 @@ import {
 const PREFS = 'vbsp:gameControls:v1';
 const HUD_KEYS = ['showCrosshair', 'showSpeed', 'showKeys', 'showFps'] as const;
 
-/** 旧面板档只读取仍开放的个人偏好。物理及体型参数由引擎与地图提供（computeRateCap 除外）。 */
+/** 还原面板偏好（hud、input、physics.computeRateCap、optimize）。也用于旧面板偏好档（`vbsp:panelPrefs`，仅 `__version === 2`）：只恢复仍开放的个人偏好，物理与体型参数由引擎和地图提供。 */
 export function restoreControls(config: RuntimeConfig, raw: unknown): void {
   if (!raw || typeof raw !== 'object') return;
   const data = raw as Partial<RuntimeConfig>;

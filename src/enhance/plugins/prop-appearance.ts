@@ -78,7 +78,7 @@ interface SceneRootLike {
   traverse(callback: (object: MeshLike) => void): void;
 }
 
-/** PVS 逐三角形过滤状态（见 `src/renderer-shared/scene/cluster-filter.ts` 与 brush-visibility）。 */
+/** PVS 逐三角形过滤状态（见 `src/renderer-shared/scene/cluster-filter.ts` 与 `brush-entity-visibility.ts`）。 */
 interface ClusterIndexLike {
   readonly origIndex?: NumericArray;
 }
@@ -94,7 +94,7 @@ interface SourceTableLike {
   readonly ranges?: unknown;
 }
 
-/** 区间隐藏口径（与 brush-visibility 同一套）： */
+/** 区间隐藏口径（与 `brush-entity-visibility.ts` 同一套）： */
 type SlotKind = 'index' | 'position' | 'vertex';
 
 interface RangeSlot {
@@ -274,7 +274,7 @@ function applyTranslucentMaterial(material: MaterialLike, appearance: EntityAppe
   material.needsUpdate = true;
 }
 
-// 来源表 / 区间隐藏（与 brush-visibility 同口径）
+// 来源表 / 区间隐藏（与 brush-entity-visibility 同口径）
 
 /** 从区间名解析 prop 实体下标；非 prop 区间 / 名字不合法返回 null。 */
 function propEntityIndexFromRangeName(meshName: string): number | null {
@@ -294,7 +294,7 @@ function sourceTableOf(geometry: GeometryLike): SourceTableLike | null {
   return table;
 }
 
-/** 校验来源表区间。先用 brush-visibility 的严格口径（升序首尾相接覆盖整个 buffer、%3 对齐）。 */
+/** 校验来源表区间。先用 `brush-entity-visibility.ts` 的严格口径（升序首尾相接覆盖整个 buffer、%3 对齐）。 */
 function validateRanges(
   rawRanges: readonly unknown[],
   bufferLength: number,

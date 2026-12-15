@@ -25,7 +25,7 @@ export function installEntityClasses(force = false): void {
   registerBrushClasses();
   registerMiscClasses();
   // 装饰/特效实体（env_sprite / prop_dynamic / info_particle_system / point_worldtext）
-  // 必须在 Misc 之后：Misc 不再注册 info_particle_system，这里给出带 I/O 的完整类。
+  // 必须在 Misc 之后：Misc 不注册 info_particle_system，这里给出带 I/O 的完整类。
   registerExtrasClasses();
   installed = true;
 }

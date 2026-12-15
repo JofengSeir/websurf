@@ -12,7 +12,7 @@
 //! - 下游（消费）：`player::player_tick` 用 `World::trace` 做移动裁剪、台阶、贴地
 //!   与落地判定，用 `World::is_position_free` 做空中起立与卡死挤出，用
 //!   `World::ladder_at` 判抓梯；`src/phys/mod.rs` 的 `PhysWorld::debug_trace`
-//!   把一次 `World::trace` 直接暴露给诊断脚本。
+//!   把一次 `World::trace` 暴露给宿主诊断调用。
 //!
 //! 三份数据 ↔ 两套索引（`World::build_index` 一次建齐）：
 //! - `solids` 按实体归属拆两路：`entity < 0` 的世界几何进 `BrushGrid`（cell 512）；
@@ -50,8 +50,8 @@
 //! （只增不减、无复位入口，同模块内所有实例共享一份）。
 //!
 //! 测试归属：`p2_gate_tests`（4 项）直接构造 60° 坡面 brush 调 `trace_box`；
-//! `tri_surface_tests`（4 项）钉三角形「面」语义（面不成实心、边墙不出法线、陡面仍挡）；
-//! `duck_surf_tests`（6 项）经 `World::new` + `World::build_index` 后驱动 `player_tick`。
+//! `tri_surface_tests`（7 项）钉三角形「面」语义（面不成实心、边墙不出法线、陡面仍挡）；
+//! `duck_surf_tests`（9 项）经 `World::new` + `World::build_index` 后驱动 `player_tick`。
 //! 本文件自身无 `#[test]`。
 
 // ---------------------------------------------------------------------------
@@ -119,7 +119,7 @@ impl LadderVolume {
     ///
     /// 盒子梯子的竖直面法线水平分量全是 1，`compute_ladder_facing` 的「取最大」会
     /// 退化成按平面顺序任选一面；若选中切线方向，攀爬会变成「只推墙不上升」（表现为
-    /// 挂住不动）。这里改为：取玩家到 AABB 最近点（水平）的方向，在梯子竖直面法线里
+    /// 挂住不动）。本函数取玩家到 AABB 最近点（水平）的方向，在梯子竖直面法线里
     /// 选与其夹角最小者（即玩家所站那一面），退化时回退 [`Self::facing`]。
     pub fn facing_toward(&self, origin: &V3) -> V3 {
         // 玩家水平投影相对梯子 AABB 的方位（最近点法：玩家在 AABB 外时稳定）。
@@ -217,9 +217,8 @@ pub struct TriMesh {
     /// **只用于诊断归属**：`World::collide_attrib` 报「哪个碰撞体挡住了玩家」时经
     /// `PhysWorld::debug_tri_mesh_name` 把它交给 JS。碰撞判定本身不读它。
     ///
-    /// 此前该字段在 `parse_tri_meshes` 的 `WasmTriMesh` 上**没有声明**，serde 按默认行为
-    /// 忽略未知字段，于是 `export_model_phy_colliders` 明明吐了 `name`、落地后却查不到
-    /// 「这条三角形属于哪个模型」——看板 `T-065` 的待裁决第 ① 条就是它。
+    /// `parse_tri_meshes` 的反序列化结构必须显式声明该字段：serde 默认忽略未知字段，
+    /// 漏声明时 `export_model_phy_colliders` 导出的名字会静默丢失。
     pub name: String,
     /// 顶点表（Y-up、HU）。
     pub vertices: Vec<V3>,
@@ -343,7 +342,7 @@ const ESCAPE_TOUCH_EPS: f64 = 1e-6;
 /// 进入分数的"同处一地"容差：两次进入分数之差小于它即视为**同时接触**，法线一并计入
 /// 平均（见 `clip_planes`）。
 ///
-/// 取值理由：玩家沿坡上行时 tick 位移 ~0.3 HU，盒半高 ~16 HU；真正"同一处"的多个面
+/// 取值理由：玩家沿坡上行时 tick 位移 ~0.3 HU，盒水平半宽 ~16 HU；真正"同一处"的多个面
 /// （棱、谷、台阶棱）彼此的分数差是浮点级（两条面 `d1 ≈ 0` ⇒ `f_true ≈ 0`），而不同
 /// 几何处的接触分数差至少是 `盒尺寸 / 位移` 量级。故 1e-4 足以覆盖棱线、又不至于把
 /// 相邻两级台阶的不同面混成一组。
@@ -358,10 +357,8 @@ const CONTACT_FRAC_TIE: f64 = 1e-4;
 /// 这两件事共用同一个 `else`），以及"起点在体内"分支被 `aabb_overlaps_at` 否决。
 /// 因此它读作"否决路径被走到的次数"，而不是纯假进入计数。
 ///
-/// 唯一 Rust 读取方是 `src/phys/mod.rs` 的 `PhysWorld::gate_veto_count`；
-/// 消费方是三个排查脚本（`apps/game/scripts/phys-p2-trace.mjs`（已移除）、
-/// `apps/game/scripts/phys-p2-ground.mjs`（已移除）、`apps/game/scripts/phys-gate-probe2.mjs`（已移除）
-/// 里的 `gate_veto_count` 调用）。
+/// 唯一 Rust 读取方是 `src/phys/mod.rs` 的 `PhysWorld::gate_veto_count`；当前仓内无脚本消费者，
+/// 仅供调试与回归统计（`p2_gate_tests` 复核其增量）。
 pub static GATE_VETO_COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// 在命中分数 `f` 处，盒 AABB 与实体 AABB 三轴都重叠（真实相交的**必要条件**）。
@@ -403,8 +400,8 @@ fn aabb_overlaps_at(
 /// `clip_planes` 的 AABB 入参：盒相对盒心的偏移（`mins` / `maxs`）与**实体**自身的
 /// 世界 AABB（`bmin` / `bmax`，只服务 `aabb_overlaps_at` 的必要条件校验）。
 ///
-/// 打成一个结构只是为了把参数个数压到 clippy 的阈值内（8 → 5）；字段语义、取值来源与
-/// 原先的四个独立引用参数完全一致，不引入任何新的计算。
+/// 打成一个结构只是为了把参数个数压到 clippy 的阈值内（8 → 5）；字段语义与取值来源不变，
+/// 不引入任何新的计算。
 struct ClipBounds<'a> {
     mins: &'a V3,
     maxs: &'a V3,
@@ -459,8 +456,8 @@ fn clip_planes(
     //
     // 只有"真正压入"（max d1 < -ESCAPE_TOUCH_EPS）才给方向：盒与面**恰好相切**时
     // 最大 d1 == 0（如站立时盒底贴在水平 ground 面上），这时 start_solid 为真只是
-    // 接触语义，推 0.1 HU 会把贴地的玩家每 tick 抬起来（旧代码在 fraction==1.0 直接
-    // break，不会走到 push）。因此相切 ⇒ 不写 escape normal，由移动方保持旧行为。
+    // 接触语义，推 0.1 HU 会把贴地的玩家每 tick 抬起来。因此相切 ⇒ 不写 escape normal，
+    // 移动方不得据此推出。
     let mut escape_n: Option<V3> = None;
     let mut escape_d = f64::NEG_INFINITY;
 
@@ -566,9 +563,9 @@ fn clip_planes(
         if !get_out {
             result.all_solid = true;
         }
-        // 给移动方一个推出方向（缺陷：本分支原先不写 normal，try_player_move 只能
-        // 用 [0,0,1] 兜底，单刷体嵌住时把玩家朝 +z 推）。已有真实命中法线时不覆盖；
-        // 恰好相切（escape_d 约等于 0）不给方向，保持「接触不推」的旧语义。
+        // 给移动方一个推出方向：没有 escape normal 时 try_player_move 只能拿 [0,0,1]
+        // 兜底，单刷体嵌住会把玩家朝 +z 推。已有真实命中法线时不覆盖；恰好相切
+        // （escape_d 约等于 0）不给方向，保持「接触不推」语义。
         if result.normal.is_none() && escape_d < -ESCAPE_TOUCH_EPS {
             result.normal = escape_n;
             result.steepest_normal = escape_n;
@@ -636,39 +633,35 @@ fn clip_box_to_brush(
 /// 它以 `AxisPlanesXYZ`（第 3 类）+ `Cache_EdgeCrossAxisX/Y/Z`（第 2 类）+ 三角面逐面求交，
 /// 再用 `ResolveRayPlaneIntersect` 定进入/离开分数 —— 即引擎对置换面那套「盒 vs 三角」扫掠。
 ///
-/// **为什么不能只留第 1 类**（2026-10-08 实测）：盒的脚印**跨过三角形棱线**时，面平面的进入
-/// 分数是用「盒沿 n 的支撑角」算的，而那个角可能落在三角形面域**之外** ⇒ 命中处盒 AABB 与
-/// 该三角形 AABB 分离 ⇒ `aabb_overlaps_at` 正当否决 ⇒ 该三角形一次接触都不产生 ⇒ 盒**从棱线
-/// 处穿过去**（`surf_boreas` 13183,10060 附近 `__disp_176` 的棱上，连跳几下就掉到 -256）。
-/// 补上第 2/3 类后棱线自会被 `cross(edge, axis)` 面接住。
+/// **为什么不能只留第 1 类**：盒的脚印**跨过三角形棱线**时，面平面的进入
+/// 分数用「盒沿 n 的支撑角」计算，而那个角可能落在三角形面域**之外** ⇒ 命中处
+/// 盒 AABB 与该三角形 AABB 分离 ⇒ `aabb_overlaps_at` 正当否决 ⇒ 该三角形
+/// 不产生接触 ⇒ 盒**从棱线处穿过去**。第 2/3 类由 `cross(edge, axis)` 面接住棱线。
 ///
-/// **为什么不能用「边墙」`cross(edge, n)` 代替第 2 类**（2026-10-07/08 两轮实测）：那条法线
-/// **不是** `Tri ⊕ (-Box)` 的面（其支撑集是 1 维的），它属于 `Tri ⊕ 线段(n)` ⇒ 障碍集被放大，
-/// 贴坡行走时盒的前缘会在相邻三角的棱线上被一张横法线挡住、法线又几乎与移动方向相反 ⇒
-/// 速度被整段剪掉、每 tick 只挪零点几 HU（表现为「脚底黏住」）。第 2 类的法线是斜的，
-/// 接触后盒沿坡面滑走。
+/// **为什么不能用「边墙」`cross(edge, n)` 代替第 2 类**：那条法线**不是**
+/// `Tri ⊕ (-Box)` 的面（其支撑集是 1 维），它属于 `Tri ⊕ 线段(n)` ⇒ 障碍集被放大，
+/// 贴坡行走时盒的前缘会在相邻三角的棱线上被一张横法线挡住，法线又几乎与移动方向
+/// 相反 ⇒ 速度被整段剪掉、每 tick 只挪零点几 HU（表现为「脚底黏住」）。第 2 类的
+/// 法线是斜的，接触后盒沿坡面滑走。
 ///
-/// **第 2 类必须两个朝向都压入**（2026-11-17 实测修复）：按上面的 `cross(edge, axis)`
-/// 只用**一个**朝向时，约一半的 (边, 盒轴) 组合拿到的是「反 inward」方向 —— 它仍是障碍集的
-/// 合法支撑面，但**不是外法线那张面**；真正的那张（`-u`，`dist = support(-u)`）漏掉后，
-/// 半空间交集比 `Tri ⊕ (-Box)` 大，盒在**两块三角的折痕附近**会被提前挡住。`surf_boreas`
-/// 雪山 `(-1148,11618)`（两块 512 HU 置换三角的对角折痕，法线相差约 20°）实测：32×72×32 盒
-/// 下扫命中 12603.44，而严格 SAT（盒 vs 三角 13 轴）真值是 12597.52 ⇒ 幽灵台阶高 5.92 HU；
-/// 补上 `-u` 后该点命中 12597.52（沿线 9 个采样点全部收敛到 SAT 值）。物理上这就是玩家
-/// 报的「慢速跨接缝时莫名抬升/下降几个单位，像走台阶」。
+/// **第 2 类必须两个朝向都压入**：只用 `cross(edge, axis)` 的**一个**朝向时，
+/// 约一半的 (边, 盒轴) 组合拿到的是「反 inward」方向——它仍是障碍集的合法支撑面，
+/// 但**不是外法线那张面**；真正的那张（`-u`，`dist = support(-u)`）漏掉后，
+/// 半空间交集比 `Tri ⊕ (-Box)` 大，盒在**两块三角的折痕附近**会被提前挡住，
+/// 表现为「慢速跨接缝时莫名抬升/下降几个单位，像走台阶」。
 ///
-/// **实心标记按面朝向 + 盒中心位置有条件传播**（T-444 面语义与 W2-1 穿顶修复的交界）：
+/// **实心标记按面朝向 + 盒中心位置有条件传播**：
 ///
 /// - 朝上的三角面（`n[1] > 0`：地面/坡面/置换面这类**支撑面**）**不写** `start_solid` /
 ///   `all_solid` —— 盒跨在支撑面两侧是站/贴坡的常态，判实心会让贴面行走每 tick 命中
 ///   「起点实心」、check_stuck 冻结。
 /// - 朝下/侧向三角面（`n[1] <= 0`：模型天花板、底面、竖直侧壁）且**盒中心越到面法线外侧**
 ///   （`dot(n, 盒中心) > d`，朝下即「盒大部分已钻到面以下」）时传播实心标记。没有这道中心闸门，
-///   盒只是**跨面 1 HU 的擦边**（水平地面三角面、盒底压面）也会被判实心 —— 那正是 T-444 的
-///   回归形态；而蹲伏玩家站起来时头把盒顶推过天花板，盒中心仍在面下方（dot > d 成立），
+///   盒只是**跨面 1 HU 的擦边**（水平地面三角面、盒底压面）也会被判实心，站/贴面行走会因此
+///   误报嵌入；而蹲伏玩家站起来时头把盒顶推过天花板，盒中心仍在面下方（dot > d 成立），
 ///   故穿顶能被 `is_position_free` / `collide_attrib` 检出。
-/// - 没有实心标记时，`is_position_free` / `collide_attrib` 对 TriMesh 完全免疫（旧行为），
-///   蹲伏者可在模型天花板下站起穿顶 —— 这是 W2-1 修掉的缺陷。
+/// - 没有实心标记时，`is_position_free` / `collide_attrib` 对 TriMesh 完全免疫，
+///   蹲伏者可在模型天花板下站起穿顶。
 ///
 /// 位移面是高度场、法线恒朝上，贴坡滑行语义不受影响。
 ///
@@ -711,7 +704,7 @@ fn clip_box_to_triangle(
     //
     // 面集上限恰为 26：±n（2）+ 3 条三角边 × 3 条盒轴 × 2 个朝向（最多 18）+ ±三轴（6）。
     // 用栈上定长数组替代 `Vec<Plane>`：本函数是 trace 热路径（一条扫掠可命中数百个
-    // 三角形），原实现每个候选三角形一次堆分配。写入顺序与旧实现逐条一致。
+    // 三角形），避免每个候选三角形一次堆分配。写入顺序固定。
     let mut planes = [Plane {
         normal: [0.0, 0.0, 0.0],
         dist: 0.0,
@@ -780,7 +773,7 @@ fn clip_box_to_triangle(
     // 在哪一侧」要拿几何中心（start + (mins+maxs)/2）。只有中心越到面法线外侧
     // （dot(n,center) > d，朝下即「盒大部分已钻到面以下」）才算穿入实体 —— 这正是蹲起/
     // 跳跃时头顶穿模的形态；盒大部分仍在面外侧、只跨面 1 HU 的贴面/擦边（水平地面三角面
-    // 盒底压面 1 HU 的 T-444 回归夹具）继续按「面」处理，保持既有契约。
+    // 盒底压面 1 HU 的擦边）继续按「面」处理，保持既有契约。
     let box_center = [
         start[0] + (mins[0] + maxs[0]) * 0.5,
         start[1] + (mins[1] + maxs[1]) * 0.5,
@@ -1078,7 +1071,7 @@ impl<T> GridCells<T> {
 
     /// 把对象写进它覆盖的各个 cell；实际写入由 `insert_fn` 闭包完成（调用方已算过
     /// `span`，这里不重复计算）。
-    /// `key_span > BIG_CELL_LIMIT` 时**直接返回、什么都不写** —— 调用方已在此之前调
+    /// `key_span > BIG_CELL_LIMIT` 时**直接返回、什么都不写** —— 调用方须先调
     /// `push_big` 把它登记为大对象。本函数返回 `()`，不回报走了哪条路径。
     fn insert(&mut self, key_span: i64, insert_fn: impl FnOnce(&mut CellMap)) {
         if key_span > BIG_CELL_LIMIT {
@@ -1238,7 +1231,7 @@ impl BrushGrid {
 pub struct TriEntry {
     /// 三角形所属网格，按 `Rc` **共享**：`TriangleGrid::build` 对每个网格只深克隆一次
     /// （`Rc::new(mesh.clone())`），网格内所有三角形各持一个 `Rc::clone`。
-    /// 若改成按值持有，每个三角形都会深克隆整份 `vertices` + `indices`，
+    /// 按值持有会让每个三角形深克隆整份 `vertices` + `indices`，
     /// 拷贝量随"三角形数 × 网格大小"增长。
     /// 约束：`Rc` 不是线程安全的，此处只适用于 wasm 单线程。
     pub mesh: std::rc::Rc<TriMesh>,
@@ -1372,7 +1365,7 @@ impl TriangleGrid {
     /// `out` 同样先清空。
     ///
     /// 去重完全交给 `GridCells::query` 的 `epoch`：同一三角形在一次查询里至多回调一次，
-    /// 因此这里**不再**做 `out.contains(&id)` 线性扫描（旧实现在候选多时是平方级开销）。
+    /// 因此本函数不做 `out.contains(&id)` 线性扫描，避免候选多时的平方级开销。
     /// `pub(crate)` 供 `brush_offset_tests` 验证跨多 cell 的三角形只出现一次。
     pub(crate) fn query_indices(&mut self, min: &V3, max: &V3, out: &mut Vec<usize>) {
         out.clear();

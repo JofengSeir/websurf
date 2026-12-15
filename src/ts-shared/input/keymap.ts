@@ -53,7 +53,7 @@ export function loadKeymap(): Record<BindableAction, string[]> {
         merged[action] = parsed[action]!.filter(c => typeof c === 'string' && isBindableCode(c));
       }
     }
-    // 旧档中 V 已被其他动作占用时，保留原绑定。
+    // 旧档兼容：存档未带 noclip 且 V 已被其他动作占用时保留原绑定，避免同一键位绑两个动作；待停止读取当前键位存储格式后可删。
     if (!parsed.noclip && Object.entries(merged).some(([a, keys]) => a !== 'noclip' && keys.includes('KeyV'))) merged.noclip = [];
     return merged;
   } catch {

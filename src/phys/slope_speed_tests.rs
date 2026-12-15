@@ -8,8 +8,8 @@
 //! - 爬坡靠 `CGameMovement::StepMove`（`:1515`）的"地面滑 / 抬 18-滑-落 18 择优" ⇒
 //!   **上坡的水平位移与平地一样**，爬升量 `tanθ × 水平位移` 是白送的。
 //!
-//! 修前（`categorize_position` 把地面速度投影到坡面）实测：40.5° 上坡水平速度 220.28，
-//! 再叠加"地面上清竖直分量"后 140.24 —— owner 2026-10-06 在真图更陡处读到 190。
+//! 注意：若 `categorize_position` 把地面速度投影到坡面，再叠加"地面上清竖直分量"，
+//! 水平速度会被压低；本文件要求投影不改变水平速度。
 
 use crate::phys::player::{create_player, player_tick, PhysParams, RUN_SPEED};
 use crate::phys::world::{Brush, Plane, World};

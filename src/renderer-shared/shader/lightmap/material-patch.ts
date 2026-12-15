@@ -425,7 +425,7 @@ export function applyLightmapToMeshes(
 		applied++;
 	});
 
-	// 兜底：未被上面任何分支接管的图元不得保留原材质上面三条分支覆盖的是 `hasLightmap === false` / `=== true`（且带 uv1）/ 无 uv1&uv2。
+	// 兜底：未被上面三条分支（`hasLightmap === false` / `=== true` 且带 uv1 / 无 uv1&uv2）接管的图元不能保留原材质，统一换成 fullbright 材质。
 	let fallbackRouted = 0;
 	scene.traverse((obj) => {
 		if (!(obj as THREE.Mesh).isMesh) return;
@@ -549,7 +549,7 @@ function injectLightmapShader(
 			return;
 		}
 
-		// `broken`：故意用旧的失配字面量（拼成一行）→ 预期命中 0（根因负控）
+		// `broken`：故意用失配字面量（拼成一行）→ 预期命中 0（根因负控）
 		const inlineSrc =
 			stage === 'broken' ? BASIC_INLINE_LIGHTMAP_SRC_LEGACY_MISMATCH : BASIC_INLINE_LIGHTMAP_SRC;
 
@@ -558,7 +558,7 @@ function injectLightmapShader(
 		const inlineHits = frag.split(inlineSrc).length - 1;
 		const chunkHits = frag.split(CHUNK_LIGHTMAP_INCLUDE).length - 1;
 
-		// 插入函数定义（在 void main 之前）
+		// 插入函数定义（在 void main 前）
 		const injected = VBSP_DECOMPRESS_LIGHTMAP_SAMPLE + '\n' + VBSP_APPLY_LIGHTMAP + '\n';
 
 		// 先替换内联 lightmap 块（MeshBasicMaterial 实际路径）
@@ -618,7 +618,7 @@ function injectLightmapShader(
 			);
 		}
 
-		// 插入函数定义 + uniform 声明（vbspExposure 与 atlasSize 并列，S1 曝光旋钮）
+		// 插入函数定义 + uniform 声明（vbspExposure 与 atlasSize 并列，曝光旋钮）
 		updated = VBSP_LIGHTMAP_UNIFORM_DECLS.join('\n') + '\n' + injected + updated;
 
 		// spot 直接光：声明 + 在 lightmap 项之后累加（无 spot 时 count=0，循环体直接 break，零开销）。
@@ -639,7 +639,7 @@ function injectLightmapShader(
 				'vbspLmTerm = vbsp_ApplyLightmap(lightMap, vLightMapUv);\n\treflectedLight.indirectDiffuse += vbspLmTerm;\n\treflectedLight.indirectDiffuse += vbspSpotLight(vbspSpotWPos);',
 			)
 			.replace(ENVMAP_INCLUDE_SRC, ENVMAP_MODULATED('vbspLmTerm'));
-		// 调试：临时把 spot 结果画出来（验证完必须删掉）。
+		// 挂上 spot 光 uniform（与 `vbspSpotLight` 注入配对）。
 		shader.uniforms = Object.assign(shader.uniforms, spotUniforms);
 		shader.vertexShader =
 			SPOT_VERT_DECL +
@@ -769,7 +769,7 @@ function applyVertexLightingShader(mat: THREE.MeshBasicMaterial): void {
 		const fsA = fs
 			.replace('#include <common>', decls + '\n' + fn + '\n#include <common>')
 			.replace(mulSrc, mulSrc.slice(0, -1) + ' * vbspVertexLightTerm();')
-			// `$envmap` 反射要被烘焙光照调制，见 `ENVMAP_MODULATED` 的实测说明
+			// `$envmap` 反射要被烘焙光照调制，见 `ENVMAP_MODULATED` 说明
 			.replace(ENVMAP_INCLUDE_SRC, ENVMAP_MODULATED('vbspVertexLightTerm()'));
 		const fsChanged = fsA !== fs;
 		const applied = vsChanged && fsChanged;

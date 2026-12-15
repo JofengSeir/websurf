@@ -1,4 +1,4 @@
-/** 运行时配置树（debug 侧唯一配置来源）：主线程 `apps/debug/src/app.ts` 与 Worker `apps/debug/src/worker/main.ts` 各持一份 `createConfig` 深拷贝。 */
+/** 运行时配置树（debug 侧唯一配置来源）：主线程持有的 `createConfig` 深拷贝，面板、渲染与主线程物理共用。 */
 
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { COMPUTE_CAP_DEFAULT } from '../../../src/ts-shared/app/compute-cap.js';
@@ -27,16 +27,16 @@ export interface PhysicsConfig {
   stopSpeed: number;
   groundAngle: number; // 弧度；可站立地面判据取 `Math.cos(groundAngle)`（collider-debug 的 groundAngleCos）
   slideAngle: number; // 弧度；斜坡滑行判据取 `Math.cos(slideAngle)`（collider-debug 的 slideAngleCos）
-  /** 物理模拟频率（Hz）。JS 驱动层参数，不进 Rust：Worker 侧由 `apps/debug/src/worker/main.ts` 把 `physicsWorker.params.onTickRateChange` 接到权威固定步长，主线程侧的交错渲染循环按同一值步进。 */
+  /** 物理模拟频率（Hz）。JS 驱动层参数，不进 Rust：由 InputBridge 接到主线程渲染器的固定步长，交错渲染循环按同一值步进。 */
   tickRate: number;
-  /** 计算帧率上限（Hz，默认 1000、最高 2000）：主线程固定步长模拟时钟的目标频率，与呈现（rAF）解耦，只影响主线程每秒算多少步预测/呈现，不影响权威物理步长与难度（那是 `tickRate`）。 */
+  /** 计算帧率上限（Hz，默认 1000、最高 2000）：主线程固定步长模拟时钟的目标频率，与呈现（rAF）解耦，只影响主线程每秒算多少步预测/呈现，不影响物理步长与难度（那是 `tickRate`）。 */
   computeRateCap: number;
   /** 横向（水平）速度模长上限（HU/s，0 = 关闭）：用户设置项，与地图 `sv_maxvelocity` 取更小者生效（只钳 `hypot(vx,vz)`，竖直不受限）。 */
   maxHorizontalSpeed: number;
 }
 
 export interface PlayerConfig {
-  /** 玩家箱半宽（HU）：`set_hull` 的第一个实参。Worker 侧取用于 `syncParamsToWasm`，主线程侧取用于 `rendererMain.setPredictionHull`。 */
+  /** 玩家箱半宽（HU）：`set_hull` 的第一个实参；主线程装配时写入物理箱体并同步渲染器。 */
   radius: number;
   /** 站立箱高（HU）：`set_hull` 的第二个实参；collider-debug 也用它由相机 Y 反推脚底 Y。 */
   standHeight: number;
@@ -99,7 +99,7 @@ export interface HudConfig {
   showSpeed: boolean;
   showKeys: boolean;
   showFps: boolean;
-  /** 显示右上角 HUD（控制 `hudEl` 的 display）。Worker 侧无读取点。 */
+  /** 显示右上角 HUD（控制 `hudEl` 的 display）。 */
   visible: boolean;
   /** 是否显示中心准星（切换 `crosshairEl` 的 hidden 类）。 */
   showCrosshair: boolean;
@@ -128,9 +128,8 @@ export interface DebugConfig {
   showVis: boolean;
   /** 可视网格线框可视距离（HU，0 = 全量）：`setTriDebugFlags` 的第四个实参。 */
   visViewDistance: number;
-  // 原先此处有两个「显示过棱切平面线框 + 可视距离」字段，与页面上对应控件一并删除
-  // 那路黄线框画的是过棱的切平面，零面积、不构成任何影响运动的表面，
-  // 属于「debug 画出不存在的物理面」。判定与理由见 看板 `` 的 01 号篇。
+  // 不画「过棱切平面」线框：那路黄线框画的是过棱的切平面，零面积、不构成任何影响运动的表面，
+  // 属于「debug 画出不存在的物理面」，因此不提供该显示项及可视距离控件。
   /** 准星射线检测开关（写进 `RendererMain.planeInfoEnabled`）。 */
   showPlaneInfo: boolean;
 }
@@ -166,7 +165,7 @@ export interface RuntimeConfig {
   texture: TextureConfig;
 }
 
-/** 全量默认值；物理段取值统一引用 `src/ts-shared/phys/param-defaults.ts`（与 `PARAM_DEFS`、Worker/主线程预测参数同源）。 */
+/** 全量默认值；物理段取值统一引用 `src/ts-shared/phys/param-defaults.ts`（与 `PARAM_DEFS`、预测参数同源）。 */
 export const DEFAULT_CONFIG: RuntimeConfig = {
   physics: {
     mode: 'physics',
@@ -200,7 +199,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
   },
   lighting: {
     ambientColor: 0xffffff,
-    // 三盏基础灯默认归零（owner 裁决三应用渲染对齐 game 纪律：烘焙 lightmap 已含灯实体贡献，运行时再打是重复计光）。
+    // 三盏基础灯默认归零：烘焙 lightmap 已含灯实体贡献，运行时再打是重复计光（三应用渲染对齐 game 纪律）。
     ambientIntensity: 0,
     hemiSkyColor: 0xb0c4de,
     hemiGroundColor: 0x404030,

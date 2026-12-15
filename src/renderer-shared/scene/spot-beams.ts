@@ -558,7 +558,7 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 		const length = hit ? hit.length : maxLength;
 		const hitPoint = hit ? hit.point : origin.clone().addScaledVector(axis, length);
 		const width = Math.min(MAX_BEAM_WIDTH, s.beamWidth as number);
-		// 灯头紧凑聚拢（halfStart 窄口）→ 随照射距离自然散开成体积光锥，消除旧版大矩形灯头。
+		// 灯头紧凑聚拢（halfStart 窄口）→ 随照射距离自然散开成体积光锥，灯头不做成大矩形。
 		const halfStart = Math.max(2.2, Math.min(7.5, width * 0.12));
 		const halfEnd = Math.max(halfStart + 4, (width * 0.5) * (0.28 + 0.72 * (length / maxLength)));
 		const color = new THREE.Color(s.color[0], s.color[1], s.color[2]);

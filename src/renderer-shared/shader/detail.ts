@@ -115,7 +115,7 @@ export function applyDetailToMaterial(material: THREE.Material, entry: DetailEnt
 			'uniform float vbspDetailFactor;',
 			'uniform float vbspDetailMode;',
 		].join('\n');
-		// WVT 地形在 detail 之前注入：seamless 模式移除了 `#include <map_fragment>`，普通 WVT 也应作用在双贴图混合后的漫反射色上
+		// WVT 地形在 detail 前注入：seamless 模式移除了 `#include <map_fragment>`，普通 WVT 也应作用在双贴图混合后的漫反射色上
 		const wvtMixAnchor = 'diffuseColor.rgb = mix(diffuseColor.rgb, vbspSecondColor, vbspFinalBlend);';
 		const mapAnchor = '#include <map_fragment>';
 		const useWvtAnchor = shader.fragmentShader.includes(wvtMixAnchor);

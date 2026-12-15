@@ -9,7 +9,7 @@ import { ACTION_LABELS, codeLabel, loadKeymap, type BindableAction } from '../..
 import type { KeyState } from '../../../src/ts-shared/input/key-mask.js';
 import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
 import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
-import { createHealthLogger, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import { readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
@@ -72,16 +72,16 @@ let bridge: InputBridge | null = null;
 let renderer: RendererMain | null = null;
 /** 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示。 */
 let chatOverlay: ChatOverlay | null = null;
-/** 共享 bootstrap 实例（Step2）：死亡阈值等「端侧决定时机」的下发必须经它。 */
+/** 共享 bootstrap 实例：死亡阈值等「端侧决定时机」的下发必须经它。 */
 let appRuntime: AppRuntime<RuntimeConfig, RendererMain, InputBridge> | null = null;
 let panel: PanelController | null = null;
 let sceneReady = false;
 /** 主线程 wasm 初始化 promise：handleLoadBsp 调 buildWorldBundle 前 await 它（decompress_mtz 依赖）。 */
 let mainWasmReady: Promise<void> = Promise.resolve();
 
-/** config-sync（P5）：game 段清单（与旧 syncFullConfig 一致：4 段；副作用全在 bridge.sendConfig 内）。 */
+/** game 段同步清单（4 段：physics/input/player/hud；下发副作用全在 bridge.sendConfig 内）。 */
 const CONFIG_SYNC_SECTIONS: ReadonlyArray<keyof RuntimeConfig> = ['physics', 'input', 'player', 'hud'];
-/** config 段同步实例（P5）：AppRuntime 就绪后构造。 */
+/** config 段同步实例：AppRuntime 就绪后构造。 */
 let configSync: ConfigSync<RuntimeConfig> | null = null;
 /** 速度面板刷新门控时刻（ms）：输入循环间隔 ≥125ms 才调 updateSpeedHud。 */
 let speedUpdateAt = 0;
@@ -91,7 +91,7 @@ let wheelJumpPending = false;
 let currentMapName = '';
 let practice: ReturnType<typeof bindPractice>;
 
-/** P2 Step2：game 薄入口——通道判定/renderMode/wasm 注入/桥接/渲染器+通用回调骨架/ init·start/主线程 wasm 预热全部走共享 createAppRuntime（9 步固定序见 runtime 文件头）。 */
+/** game 薄入口：通道判定/renderMode/wasm 注入/桥接/渲染器与通用回调骨架/init·start/主线程 wasm 预热全部走共享 createAppRuntime（9 步固定序见 runtime 文件头）。 */
 async function main(): Promise<void> {
   if (!dom.canvas) {
     console.error('[app] canvas#preview 未找到');
@@ -116,7 +116,7 @@ async function main(): Promise<void> {
   );
   appRuntime = runtime;
 
-  // 3. 旧模块级引用直接指向 runtime 装配结果（面板/输入/载图与错误处理代码不改）
+  // 3. 模块级引用直接指向 runtime 装配结果（面板/输入/载图与错误处理代码不改）
   chatOverlay = new ChatOverlay({ left: 12, bottom: 56 });
   renderer = runtime.renderer;
   if (renderer) renderer.onChatMessage = (text) => chatOverlay?.push(text);
@@ -129,15 +129,15 @@ async function main(): Promise<void> {
 
   renderer.onMapPhysicsParam = (name, value) => bridge?.sendSetMapPhysicsParam(name, value);
 
-  // 3.1 config 段同步实例（P5）：构造点=AppRuntime 就绪后；render 缺省（副作用全在 bridge.sendConfig 内）。
-  // applyPatch 用端 applyConfigPatch 保留旧守卫；send 直接走 bridge。
+  // 3.1 config 段同步实例：构造点=AppRuntime 就绪后；render 缺省（副作用全在 bridge.sendConfig 内）。
+  // applyPatch 调端 applyConfigPatch（段缺失或非对象时静默返回）；send 直接走 bridge。
   configSync = createConfigSync<RuntimeConfig, RendererMain | null, InputBridge>({
     config,
     sections: CONFIG_SYNC_SECTIONS,
     applyPatch: (section, patch) => applyConfigPatch(config, section, patch),
     send: (section, patch) => bridge?.sendConfig(section, patch),
   });
-  // 启动段：此时世界未建，与物理相关的段先暂存（既有行为，不在此修）
+  // 启动段：此时世界未建，与物理相关的段由 bridge 暂存，载图后再统一同步。
   syncFullConfig();
 
   // 面板和共享练习动作在初始偏好加载后接线。
@@ -201,7 +201,7 @@ function createGameHooks(
     ensureMainWasm: (ctx) =>
       ctx.renderer!.initPrediction('./websurf_wasm_bg.wasm', readEmbedded('__VBSP_WASM_B64__')),
     deathThresholdPolicy: 'after-scene',
-    // Step2 只迁装配骨架；BSP→SceneData 流程仍在 handleLoadBsp，Step3（scene-loader）再收。
+    // createAppRuntime 负责通用装配骨架；BSP→SceneData 流程在 handleLoadBsp（onSceneBundle 留空占位）。
     onSceneBundle: (_bundle, _message) => {},
     createRenderer: () => new RendererMain(renderMode),
     createInputBridge: (ctx) => new InputBridge(ctx.renderer!, ctx.config),
@@ -211,7 +211,6 @@ function createGameHooks(
     },
     status: (message, kind) => setStatus(message, kind ?? ''),
     error: (message) => setError(message),
-    health: (message) => pushHealthLog(message),
     // 只记录；下发仍由 handleLoadBsp 在 buildPredictionWorld 之后经 bridge 发一次
     onSceneLoaded: (deathY) => {
       pendingDeathY = deathY;
@@ -224,7 +223,7 @@ function bindInput(): void {
   keyboard.bind(window);
 
   // +use：F 键（按住不重复触发）。与 WASD 同口径，只在 Pointer Lock 锁定时生效；
-  // 选靶由渲染器按相机视线完成，按钮/门走地图既有实体 I/O（不再单独加掩码位）。
+  // 选靶由渲染器按相机视线完成，按钮/门走地图既有实体 I/O。
   window.addEventListener('keydown', (event) => {
     if (event.code !== 'KeyF' || event.repeat || !pointerLock.isLocked()) return;
     const target = event.target as Element | null;
@@ -257,8 +256,7 @@ function bindInput(): void {
     if (!sceneReady || pointerLock.isLocked()) return;
     const target = e.target as Element | null;
     if (target && typeof target.closest === 'function' && target.closest(UI_HIT_SELECTOR)) return;
-    // `requestLock` 恒返回 `Promise<boolean>`（`src/ts-shared/input/pointer-lock.ts:63`）：
-    // 原先的 `instanceof Promise` 判门在当前签名下恒真、只是死分支，故直接走 promise。
+    // `requestLock` 返回 `Promise<boolean>`，直接等待锁定结果。
     const p = pointerLock.requestLock(dom.canvas!);
     p.then((ok) => {
       if (!ok) setStatus('锁定失败，请再次点击画布（确保焦点在页面内）', 'error');
@@ -336,7 +334,7 @@ function bindInput(): void {
 
   dom.respawnBtn?.addEventListener('click', () => bridge?.sendRespawn());
 
-  // Spawn 选择（input + change 双监听：重选当前值/部分浏览器只触发 input 时也能响应；去重防重复传送——同步自主项目修复）注意：统一走 bridge.sendTeleport
+  // Spawn 选择（input + change 双监听：重选当前值/部分浏览器只触发 input 时也能响应；去重防重复传送）。统一走 bridge.sendTeleport
   let lastTeleportIdx = -1;
   const onSpawnPick = (idx: number): void => {
     if (idx === lastTeleportIdx || Number.isNaN(idx)) return;
@@ -367,7 +365,7 @@ function reportLowFps(fps: number, now: number): void {
   lowFpsWarnedAt = now;
   lowFpsStreak = 0;
   // 仅在低频自检（≥8s 一次）时按有效样本排序；复用模块级 scratch（零分配），
-  // 环形缓冲未回绕时 tail 槽是旧 0，只取前 `count` 个有效样本。
+  // 环形缓冲未回绕时 tail 槽是初始 0，只取前 `count` 个有效样本。
   const count = frameDeltaCount;
   const sorted = sortedFrameDeltas.subarray(0, count);
   sorted.set(frameDeltas.subarray(0, count));
@@ -457,7 +455,7 @@ function startInputLoop(): void {
     // 滚轮跳：仅锁定时并入本帧输入（消费一次即清；renderer.feedInput 内对 wheelJump 做锁存，防被高刷覆盖）
     const maskWithWheel = pointerLock.isLocked() && wheelJumpPending ? mask | KEY_MASK.wheelJump : mask;
     wheelJumpPending = false;
-    // Q/E 转向 → 等效鼠标增量（用户定调：按住时作用到鼠标的量上，但独立增量）：与真实鼠标同一输入通道（feedInput + SAB 累积，双端消费同源输入 →角度天然一致，无 Q/E 分叉）。
+    // Q/E 转向 → 等效鼠标增量：按住时折算到鼠标的量上，但作为独立增量；与真实鼠标同一输入通道（feedInput 入队、计算步消费同源输入 → 角度天然一致）。
     const dtF = lastQeMs === 0 ? 1 / 144 : Math.min((now - lastQeMs) / 1000, 0.1);
     lastQeMs = now;
     const qe = qeEquivalentDx(config.input.yawBindSpeed, dtF);
@@ -491,7 +489,7 @@ let speedHudNodes: SpeedHudNodes | null = null;
 /** 上一次渲染内容键（mode|主数字|次数字）：未变化时零 DOM 写。 */
 let lastSpeedKey = '';
 
-/** 首次建持久子节点（彻底替代 8Hz 的 innerHTML 重建）。 */
+/** 首次创建持久子节点（后续只更新文本节点）。 */
 function ensureSpeedHudNodes(el: HTMLElement): SpeedHudNodes {
   if (speedHudNodes) return speedHudNodes;
   el.textContent = '';
@@ -541,7 +539,7 @@ function initKeyHud(): void {
   syncKeyHudLabels();
 }
 
-/** 写入标签：取该动作第一个绑定键的显示名（与面板「按键」模块同源： `loadKeymap` + `codeLabel`）⇒ 面板里改成什么，HUD 就显示什么。 */
+/** 写入标签：取该动作第一个绑定键的显示名（与面板「按键」模块同源：`loadKeymap` + `codeLabel`），随面板改键更新。 */
 function syncKeyHudLabels(): void {
   if (keyHudEls.size === 0) return;
   const keymap = loadKeymap();
@@ -569,14 +567,11 @@ function updateKeyHud(state: KeyState): void {
   for (const [action, el] of keyHudEls) el.classList.toggle('on', action !== 'noclip' && state[action] === true);
 }
 
-/** 主线程加载 BSP（物理与渲染均在主线程；BSP 解析可经短生命周期 Loader Worker）。 */
 /** 最近一次载入的地图文件引用（面板重载类项改完要重建它；File 引用不占内存）。 */
 let lastMapFile: File | null = null;
 /** loadScene 回调先记下场景包围盒最小 Y（death_y）；buildPredictionWorld 之后再下发——回调到达时 predPhys 还是 null，当场 setDeathY 是空跑。 */
 let pendingDeathY: number | null = null;
-/** 面板「重载类」项改完后的重建计时器（250 ms 内多次写入只重建一次）。 */
-
-/** 重载类面板项改完后自动重建地图（owner 清单）。 */
+/** 面板重载类项改完后自动重建已载入地图（250 ms 内多次写入只重建一次；未载图时提示载入后生效）。 */
 const mapReloader = createMapReloadScheduler({
   getFile: () => lastMapFile,
   onNoMap: () => setStatus('面板已改；当前未载入地图，载入后生效。', ''),
@@ -586,6 +581,7 @@ function scheduleMapReload(): void {
   mapReloader.schedule();
 }
 
+/** 主线程加载 BSP（物理与渲染均在主线程；BSP 解析优先短生命周期 Loader Worker，不可用回退主线程）。 */
 async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void> {
   if (!renderer) {
     setError('渲染器未就绪');
@@ -606,7 +602,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
   // 主线程 wasm 就绪（BspProcessor / decompress_mtz 都来自该模块；失败即无法解析，报错并中止）
   await mainWasmReady.catch((e) => { console.error('[app] 主线程 wasm 初始化失败，无法解析地图：', e); setStatus('主线程 wasm 初始化失败，无法加载地图（详见控制台）', 'error'); throw e; });
   renderer.disposeScene();
-  setStatus(`正在加载 ${fileName}（后台 Worker 解析 BSP）...`, '');
+  setStatus(`正在加载 ${fileName}（解析 BSP）...`, '');
   showLoading(fileName);
   await new Promise((r) => setTimeout(r, 0)); // 让 UI 先更新（解析耗时较长）
   try {
@@ -635,7 +631,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
         skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
         entitiesJson = proc.parse_entities();
         bundle = await buildWorldBundle(proc, {
-          // 主线程物理与 BSP Loader Worker 只吃 WSBW 二进制，不再序列化两份大 JSON。
+          // 主线程物理与 BSP Loader Worker 只接收 WSBW 二进制（colliderEncoding: 'bin'），避免序列化两份大 JSON。
           colliderEncoding: 'bin',
           decompressMtz: decompress_mtz,
           onProgress: (stage) => advanceLoading(stage),
@@ -673,7 +669,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 
     // 主线程物理世界（唯一物理世界）
     advanceLoading('构建物理世界');
-    // 二进制块先给主线程建世界，之后才允许 transfer（顺序即所有权，见 worker-protocol-types）。
+    // 二进制碰撞块直接交给主线程构建唯一物理世界。
     renderer.buildPredictionWorld({
       brushBin: bundle.brushBin,
       triBin: bundle.triBin,
@@ -682,7 +678,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       teleportJson: bundle.teleportJson,
       spawn: bundle.spawn,
     });
-    // death_y 现在补设。
+    // 物理世界就绪后补设 death_y（loadScene 回调到达时 predPhys 尚未建立）。
     if (pendingDeathY !== null) {
       appRuntime?.sendDeathThreshold(pendingDeathY);
       pendingDeathY = null;
@@ -730,17 +726,14 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 
 function syncFullConfig(): void {
   if (!bridge || !configSync) return;
-  // V8/P2：锁定模式下强制 tickRate=64（防面板/外部消息绕过）——保留在 sync 前（旧行为）
+  // 锁定模式下强制 tickRate=LOCKED_TICK_RATE（66Hz，防面板/外部消息绕过），必须在 sync 前写入。
   if (config.lockTickRate) {
     config.physics.tickRate = LOCKED_TICK_RATE;
   }
-  // 段顺序/下发由 createConfigSync 保证（P5）：4 段，bridge.sendConfig 内部展开全量参数并做预测镜像。
+  // 4 段配置由 createConfigSync 按固定顺序下发；bridge.sendConfig 内部合入配置并重建全量物理参数（player 段只同步箱体）。
   configSync.syncConfig();
 }
 
-/** 权威健康消息缓冲（面板「权威健康」控制台；最新在顶，限 30 条）。 */
-const healthLogger = createHealthLogger(30);
-const pushHealthLog = (msg: string) => healthLogger.push(msg);
 function setStatus(msg: string, cls: 'success' | 'error' | ''): void {
   setStatusBadge(dom.statusEl, msg, cls);
 }

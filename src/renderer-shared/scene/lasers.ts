@@ -7,9 +7,9 @@ import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from './parti
 
 /** 屏幕空间最小全宽（px）：细梁在远处不足 1 px 时会随机闪烁甚至整条消失，这里按到梁中点的距离反算最小半宽保证 1 px。只保证可见，不加宽、不产生软边。 */
 const LASER_MIN_CORE_PX = 1;
-/** 亮度补偿：Source 侧链是 `rendercolor/255 × renderamt/255` 的加法色（`view_beams.cpp` 的 `kRenderTransAdd`），本工程再经过一次 sRGB→线性→屏幕编码后实测峰值只有 L≈108（起源同机位约 L≈150，scout task-19 的反推值）。 */
+/** 亮度补偿：Source 侧链是 `rendercolor/255 × renderamt/255` 的加法色（`kRenderTransAdd`），本工程再经过 sRGB→线性→屏幕编码，峰值亮度低于起源同机位的观感，用该系数拉回。 */
 const LASER_CORE_BOOST = 2;
-/** 中距亮度增益：Auto42 实测 near/far 已对齐起源（178.9/170.5 vs ref 174.4），只有 mid（≈600 HU）的 150.3 偏低 14%。 */
+/** 中距亮度增益：near/far 距离段已对齐起源观感，只有中距（≈600 HU）偏暗约 14%，按距离分段补偿并在远端淡出。 */
 const LASER_MID_GAIN = 1.15;
 const LASER_MID_GAIN_RAMP_IN_HU = 300;
 const LASER_MID_GAIN_FULL_HU = 450;
@@ -52,7 +52,7 @@ export interface LaserBeam {
   readonly end: THREE.Vector3;
   /** 被墙面截断后的终点（`trace` 更新）。 */
   readonly clippedEnd: THREE.Vector3;
-  /** `width` key（HU）；视觉全宽 = 2×width（见文件头 DrawSegs）。 */
+  /** `width` key（HU）；视觉全宽 = 2×width。 */
   readonly width: number;
   /** `TextureScroll`：贴图 V 周期/秒（本图可见的 12 条都是 0）。 */
   readonly scrollRate: number;
@@ -64,8 +64,8 @@ export interface LaserBeam {
   readonly noTrace?: boolean;
 }
 
-/** `sprites/laserbeam.spr` 在现代 Source 里其实是材质 `materials/sprites/laserbeam.vmt` → `sprites/laserbeam.vtf`（32×64 DXT1，VTF v7.1）。 */
-/** 起源的可见宽度由 `materials/sprites/laserbeam.vmt → sprites/laserbeam.vtf`（32×64 DXT1）的 U 向亮度剖面决定（scout task-19 解码，见 `.tmp/pcf/LASER_WIDTH.md`）：满亮平台 37.5%、半亮带 62.5%、≥10% 到 90.6%。 */
+/** Source 的 `sprites/laserbeam.spr` 实际对应材质 `materials/sprites/laserbeam.vmt` → `sprites/laserbeam.vtf`（32×64 DXT1，VTF 7.1）。 */
+/** 可见宽度由 `sprites/laserbeam.vtf`（32×64 DXT1）的 U 向亮度剖面决定：满亮平台 37.5%、半亮带 62.5%、≥10% 到 90.6%。 */
 const LASER_VISIBLE_HALF_FRACTION = 0.625; // 半亮带 / 四边形全宽
 
 /** 激光的视锥/距离剔除上限（HU，地图剔除档的上限量级）。 */
@@ -80,7 +80,7 @@ function makeLaserTexture(): THREE.Texture {
     for (let x = 0; x < size; x++) {
       const u = x / (size - 1);
       const d = Math.abs(u - 0.5) * 2; // 0 = 梁心，1 = 四边形边缘
-      // 平顶 + 1 像素收边：可见带 = 0.625 HU（与起源半亮带一致），边缘硬（用户要求「实」）。
+      // 平顶 + 1 像素收边：可见带 = 0.625（与起源半亮带一致），边缘取硬边，不做软边。
       const profile = d <= LASER_VISIBLE_HALF_FRACTION ? 1 : 0;
       const l = Math.round(profile * 255);
       const i = (y * size + x) * 4;

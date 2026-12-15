@@ -1,14 +1,14 @@
 /**
- * 三联活态对比页（T-650 v3 U0）：默认 | 本轮 | 参考图 的翻页播放对比。
- * T-650 已结案（2026-10-27）；本工具不在任何构建/CI 链上，保留作水体 A/B 台架——无自动引用是有意为之。
+ * 三联活态对比页：默认 | 本轮 | 参考图 的翻页播放对比。
+ * 本工具不在任何构建/CI 链上，保留作水体 A/B 台架——无自动引用是有意为之。
  *
  * 用法：
- *   node src/scripts/capture-strip.mjs \
+ *   node src/scripts/tools/capture-strip.mjs \
  *     --default ../../round-base --round ../../rounds/R0 \
  *     --ref ../../ref/target-refined.png \
  *     --positions p0,p1,p2,p4 --out ../../rounds/R0/strip.html
  * 路径相对 --out 所在目录写进 HTML（file:// 直接打开）。列一/列二为 120ms 轮换的活态
- * 序列（同一播放头全局同步，可暂停），列三为静态参考图。owner 打开一个文件看全部。
+ * 序列（同一播放头全局同步，可暂停），列三为静态参考图；一个页面即可查看三列。
  */
 import { readdirSync, writeFileSync } from 'node:fs';
 import { relative, resolve, join, dirname, basename } from 'node:path';
@@ -51,7 +51,7 @@ const maxFrames = Math.max(1, ...rows.flatMap((r) => [r.a.length, r.b.length]));
 const esc = (p) => p.split('\\').join('/');
 const html = `<!doctype html>
 <html lang="zh"><meta charset="utf-8">
-<title>T-650 v3 活态三联对比</title>
+<title>活态三联对比</title>
 <style>
  body{font-family:system-ui,sans-serif;background:#14181d;color:#d8dee6;margin:16px}
  h1{font-size:18px} .row{margin:18px 0}
@@ -67,7 +67,7 @@ const html = `<!doctype html>
 <div class="bar">
  <button id="toggle">暂停</button>
  <span id="frameNo" style="margin-left:12px">frame 1/${maxFrames}</span>
- <span style="margin-left:12px;opacity:.7">三列：默认（HEAD 活态）｜本轮（变量）｜owner 参考图。120ms/帧，两列活态同步播放。</span>
+ <span style="margin-left:12px;opacity:.7">三列：默认（HEAD 活态）｜本轮（变量）｜参考图。120ms/帧，两列活态同步播放。</span>
 </div>
 ${rows.map((r) => {
 	if (!r.a.length && !r.b.length) return `<div class="row"><div class="head">${r.pos}: <span class="missing">两列都缺帧</span></div></div>`;
@@ -78,7 +78,7 @@ ${rows.map((r) => {
 <div class="cols">
 ${cell('默认', r.a, '默认序列缺帧')}
 ${cell('本轮', r.b, '本轮序列缺帧')}
-<div class="cell"><div class="tag">参考图（owner 提供）</div><img src="${esc(relative(dirname(resolve(out)), resolve(dirname(out), ref)))}"></div>
+<div class="cell"><div class="tag">参考图</div><img src="${esc(relative(dirname(resolve(out)), resolve(dirname(out), ref)))}"></div>
 </div></div>`;
 }).join('\n')}
 <script>

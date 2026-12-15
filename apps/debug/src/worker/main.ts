@@ -1,4 +1,4 @@
-/** debug Worker 入口：短生命周期 BSP 解析与 GLB/碰撞导出 Worker（`bsp-load`）。 */
+/** debug Worker 入口：短生命周期 BSP 解析与 GLB/碰撞导出 Worker（`bsp-load`），兼处理回放导入（`import`）。 */
 
 /// <reference lib="webworker" />
 

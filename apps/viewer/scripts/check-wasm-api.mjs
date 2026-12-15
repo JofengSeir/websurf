@@ -9,12 +9,12 @@
  * 清单取自**实际消费面**，而非与其他工程对齐——多列未使用的 API 会让契约失去含义。
  * 反向断言由 `assertTsImportsCoveredByExports` 完成：源码新增导入而清单未跟上时本检查失败。
  *
- * 第三层（2026-10-09 起）：`BspMetadata`（Rust serde 键名）↔ `BspMeta`（TS 接口键名）逐键对齐
+ * 第三层：`BspMetadata`（Rust serde 键名）↔ `BspMeta`（TS 接口键名）逐键对齐
  * （`assertStructFieldsMatchInterface`）——两侧都不把对方纳入编译期校验，字段改名即失败。
  *
  * 用法：node scripts/check-wasm-api.mjs [--source-only]
  *   `--source-only` 只跑第三层（Rust serde 键名 ↔ TS 接口键名）：该层只读源码、不碰 `pkg/`，
- *   故可进 CI 的轻量 job（`OWNER.md` D-022 选项 (a)）；不带参数时三层全跑，需先 `build:wasm`。
+ *   故可进 CI 的轻量 job；不带参数时三层全跑，需先 `build:wasm`。
  * 退出码：0 = 通过，1 = 不匹配
  */
 import { dirname, join } from 'node:path';
@@ -32,13 +32,13 @@ const ROOT = join(HERE, '..');
 const PKG_BASE = 'websurf_viewer_wasm';
 const DTS = join(ROOT, 'pkg', `${PKG_BASE}.d.ts`);
 
-// viewer 消费面：BSP 解析类 + wasm 同步初始化 + MTZ 解压（2026-10-04 起缺失纹理回退链路）
+// viewer 消费面：BSP 解析类 + wasm 同步初始化 + MTZ 解压（缺失纹理回退链路）
 const VIEWER_API = ['initSync', 'decompress_mtz'];
 
-// 第三层先算（只读源码）：`--source-only` 在读 `pkg/` 之前就返回，故该模式不要求 build:wasm
+// 第三层先算（只读源码）：`--source-only` 在读 `pkg/` 前就返回，故该模式不要求 build:wasm
 const metaFields = assertStructFieldsMatchInterface({
-  // 三端绑定已收敛到共享 crate（f763297）：BspMetadata 只在 src/wasm-bindings/src/bsp/glb.rs，
-  // 且同名有 glb-lite / viewer-export 两个变体，须按 viewer 实际启用的 feature 选定。
+  // 三端绑定在共享 crate：BspMetadata 定义在 src/wasm-bindings/src/bsp/glb.rs，
+  // 同名有 glb-lite / viewer-export 两个变体，须按 viewer 实际启用的 feature 选定。
   rustPath: join(ROOT, 'crates', 'wasm', 'src', 'lib.rs'),
   structName: 'BspMetadata',
   tsPath: join(ROOT, '../../src/replay/observer/core/bsp.ts'),

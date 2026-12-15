@@ -16,7 +16,7 @@ export const DYNAMIC_ENTITY_PIVOT_KEY = 'vbspDynamicEntityPivot';
 export interface DynamicEntityGroupPlacement {
   /** 组 `position`（世界坐标 = 实体 origin，旋转围绕它进行）。 */
   readonly position: [number, number, number];
-  /** 组内 mesh 的局部 `position`（未旋转时与组位置相加仍等于原来的世界坐标）。 */
+  /** 组内 mesh 的局部 `position`（未旋转时加上组位置即世界坐标）。 */
   readonly meshOffset: [number, number, number];
 }
 
@@ -94,7 +94,7 @@ function findBrushEntityNode(mesh: THREE.Object3D, entityIndex: number): THREE.O
   return null;
 }
 
-/** 给动态实体下的 mesh 打标，必须在合并之前调用（合并后模型身份就没了）。 */
+/** 给动态实体下的 mesh 打标，必须在合并步骤前调用（合并后模型身份就没了）。 */
 export function markDynamicEntities(
   root: THREE.Object3D,
   dynamicEntityIndices: ReadonlySet<number>,

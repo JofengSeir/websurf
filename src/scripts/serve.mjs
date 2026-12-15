@@ -1,27 +1,25 @@
 #!/usr/bin/env node
 /**
- * WebSurf 开发服务器（Node 版；与 src/scripts/serve.py 等价，且不依赖系统 Python）。
+ * WebSurf 开发服务器（Node 版；行为与 src/scripts/tools/serve.py 等价，不依赖系统 Python）。
  *
  * 用法：node src/scripts/serve.mjs [port] [root_dir] [host]
  *   - port：默认 8080
  *   - root_dir：服务根目录，默认 = 当前工作目录。dev.cmd 传各自工程目录（服务根 = 工程根
  *     ⇒ /web/index.html 可访问）；start.cmd 传 dist 目录本身 ⇒ 页面走 /index.html。
  *
- * 为什么存在：三端 dev.cmd / npm run dev / start.cmd 原先都调用 `python serve.py`。
- * Windows 上 `where python` 常命中 Microsoft Store 的 App Execution Alias
- * （C:\Users\<u>\AppData\Local\Microsoft\WindowsApps\python.exe）——where 返回 0，
- * 但实际执行静默失败 / exit 9009。于是「工具链检查通过、构建全过、服务器窗口空白、
- * 就绪探测 10 秒 fetch failed」成了反复出现的故障。Node 在 dev 链里已被 build:ts /
- * build:wasm / check:api 证明可用，故把静态服务也收敛到 Node，彻底移除 Python 运行时依赖。
+ * 为什么存在：Windows 上 `where python` 常命中 Microsoft Store 的 App Execution Alias
+ * （%LOCALAPPDATA%\Microsoft\WindowsApps\python.exe）——where 返回 0，但实际执行
+ * 静默失败 / exit 9009。Node 在 dev 链里已被 build:ts / build:wasm / check:api 证明可用，
+ * 故静态服务只用 Node，不依赖 Python 运行时。
  *
- * 与 serve.py 的等价点：
+ * 与 `src/scripts/tools/serve.py` 的等价点：
  *   - 默认 bind 到 127.0.0.1:<port>（仅本机可达；需要局域网访问时设 WEBSURF_HOST=0.0.0.0 或传第 3 参数）；
  *   - 所有响应（含 3xx / 4xx / 5xx）都带 Access-Control-Allow-Origin: *、
  *     Cross-Origin-Opener-Policy: same-origin、Cross-Origin-Embedder-Policy: require-corp
  *     ⇒ 页面 crossOriginIsolated，SharedArrayBuffer 可用；
  *   - Cache-Control: no-store；.wasm / .bsp / .js / .mjs / .html 的 MIME 覆盖；
  *   - 访问日志写 stderr，stdout 只留启动提示；端口占用时明确报错并 exit 1。
- * 有意差异：目录且无 index.html 时返回 404，不生成 python 版那种目录列表（dev 链不需要）。
+ * 有意差异：目录且无 index.html 时返回 404，不生成 Python 版服务的目录列表（dev 链不需要）。
  *
  * 另外启动时把自身 PID 写到 .tmp/dev-server-<port>.pid，供 dev-port.mjs 精确识别并
  * 回收「上一次的 WebSurf 服务」，避免误杀占用同一端口的其它 node 进程。

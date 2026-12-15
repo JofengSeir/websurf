@@ -1,4 +1,4 @@
-/** debug ↔ game 共用的 renderer 主类基座：两端 `RendererMain` 的相机槽位池、视觉视角队列、待喂输入、出生点/速度查询、物理参数/传送/重生、实体 I/O 宿主装配与物理世界构建口径完全同构，抽到这里只做「同一份实现」，不改变任何时序。 */
+/** debug ↔ game 共用的 renderer 主类基座：两端 `RendererMain` 的相机槽位池、视觉视角队列、待喂输入、出生点/速度查询、物理参数/传送/重生、实体 I/O 宿主装配与物理世界构建共用同一实现。 */
 
 import {
   COMPUTE_CAP_DEFAULT,
@@ -147,7 +147,7 @@ export abstract class RendererMainBase {
   /** 上次写入相机控制器的位姿（角度为弧度）：位姿未变时跳过重复同步与 `needsRender`。 */
   protected readonly lastCamPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, pitch: NaN };
 
-  /** 三槽相机物理采样历史（供低刷/高刷位置插值与突变判定）。 */
+  /** 三槽相机物理采样记录（供低刷/高刷位置插值与突变判定）。 */
   protected cameraPrev2: CameraState | null = null;
   protected cameraPrev: CameraState | null = null;
   protected cameraCur: CameraState | null = null;
@@ -213,7 +213,7 @@ export abstract class RendererMainBase {
     return now - this.cameraCurAtMs > 200;
   }
 
-  /** 轮转物理眼位历史。正常步进保留视觉线的最新朝向，避免被较旧的物理角度覆盖。 */
+  /** 轮转物理眼位记录。正常步进保留视觉线的最新朝向，避免被较旧的物理角度覆盖。 */
   protected recordCameraSample(st: PredictionPhysState, now: number, forceSnap = false): void {
     const next = this.takeCameraSlot();
     next.x = st.posX;

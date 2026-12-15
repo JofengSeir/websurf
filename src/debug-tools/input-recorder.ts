@@ -12,7 +12,7 @@ export interface InputFrame {
   dx: number;
   /** 本帧鼠标 Y 像素增量；来源同 `dx`。 */
   dy: number;
-  /** 本帧按键位掩码（位定义见 `src/ts-shared/auth/shared-state.ts` 的 `KEY_MASK`）。 */
+  /** 本帧按键位掩码（位定义见 `src/ts-shared/input/key-mask.ts` 的 `KEY_MASK`）。 */
   keys: number; /** 本帧物理步长（秒）；0 = 未记录（对象数组形式里可选，`load` 缺省按 0）。 */ dt?: number;
 }
 
@@ -186,7 +186,7 @@ export class InputRecorder {
     this.nextWarnAt = WARN_FRAMES;
   }
 
-  /** 五个数组各分配为旧长度的两倍并搬运已写样本；旧容量为 0 时长度为 `0 * 2 = 0`，不会增长。 */
+  /** 五个数组各分配为当前长度的两倍并搬运已写样本；当前容量为 0 时长度为 `0 * 2 = 0`，不会增长。 */
   private grow(): void {
     const cap = this.times.length;
     const nt = new Float64Array(cap * 2);
@@ -326,7 +326,7 @@ export class InputRecorder {
     return this.load(JSON.parse(text));
   }
 
-  /** 扩容到至少 n：从当前容量反复翻倍，然后重新分配五个数组（不搬运旧内容）。只由 `load` 在写入之前调用，故无需保留原内容。当前容量为 0 时翻倍不增长。 */
+  /** 扩容到至少 n：从当前容量反复翻倍，然后重新分配五个数组（不搬运已有内容）。只由 `load` 在写入前调用，故无需保留原内容。当前容量为 0 时翻倍不增长。 */
   private ensure(n: number): void {
     if (n <= this.times.length) return;
     let cap = this.times.length;
@@ -491,7 +491,7 @@ export class InputPlayer {
     this.playing = false;
   }
 
-  /** 只接受 0（回到第 0 帧之前）；其他值直接返回，不报错、不改状态。本仓无调用点。 */
+  /** 只接受 0（回到第 0 帧前）；其他值直接返回，不报错、不改状态。本仓无调用点。 */
   seekTo(frame: number): void {
     if (frame !== 0) return; // 只支持从起点整段放，不支持跳到中间
     this.i = -1;
@@ -587,7 +587,7 @@ export class InputPlayer {
   }
 }
 
-/** 位掩码 → `KeyState` 布尔对象：逐位与字面量比较（1/2/4/8/16/32/64/128/256/512/1024），位序与 `src/ts-shared/auth/shared-state.ts` 的 `KEY_MASK`、`maskToKeys` 相同（`maskToKeys` 在本仓同样没有导入点）。 */
+/** 位掩码 → `KeyState` 布尔对象：逐位与字面量比较（1/2/4/8/16/32/64/128/256/512/1024），位序与 `src/ts-shared/input/key-mask.ts` 的 `KEY_MASK`、`maskToKeys` 相同；本仓无调用点。 */
 export function keysFromMask(mask: number): KeyState {
   return {
     forward: (mask & 1) !== 0,

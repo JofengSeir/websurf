@@ -35,8 +35,9 @@
 //! 边界：只做文本切分与键值解析。不读 lump 字节（那是 `reader.rs` 的职责），不做实体语义
 //! 校验（不存在「某 classname 必须带哪些键」这类检查），也不拆分 `outputs` 之类的键族。
 //!
-//! 测试归属：本文件无 `#[test]`；`src/wasm-core/vbsp/mod.rs` 的 `tf2_file`（默认 `#[ignore]`）
-//! 会经 `Bsp::read` 间接走到 `read_entities`。
+//! 测试归属：本文件内联 5 个 `#[test]`，覆盖实体块大括号切分、属性顺序/重复键语义与类型转换；
+//! `src/wasm-core/vbsp/mod.rs` 的 `tf2_file`（默认 `#[ignore]`）也会经 `Bsp::read` 间接走到
+//! `read_entities`。
 //!
 //! 同名干扰：`src/wasm-core/model_integrator/mod.rs` 另有自己的 `Entity` /
 //! `EntityProperties`（字段全是 `String`，供 `resolve_placements` 使用），与本文件的

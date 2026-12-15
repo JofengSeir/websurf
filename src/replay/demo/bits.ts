@@ -87,7 +87,7 @@ export class BitReader {
     let v = 0;
     if (this.p + n <= this.limit) {
       // 快路（不越界）：按字节整块取出再拼 —— 与逐位 `bit` 低位在前完全等价，
-      // 但不做 n 次越界判断和函数调用。`u` 是 `decodeProp` 的最内层，逐位版在真录像上占解析时间大头。
+      // 但不做 n 次越界判断和函数调用。`u` 是 `decodeProp` 的最内层，逐位实现的重复判断是解析热路径开销。
       const bytes = this.bytes;
       const end = this.p + n;
       let p = this.p;
@@ -102,8 +102,8 @@ export class BitReader {
       }
       this.p = end;
     } else {
-      // 慢路（越界）：退化成逐位读，越界位由 `bit` 置 `overflowed` 并返回 0 ——
-      // 与改造前逐位语义一致（游标钉在末尾、不抛错）。越界是异常路径，不做优化。
+      // 慢路（越界）：退化成逐位读，越界位由 `bit` 置 `overflowed` 并返回 0；
+      // 游标钉在末尾、不抛错。越界是异常路径，不做优化。
       for (let i = 0; i < n; i++) v |= this.bit() << i;
     }
     if (onU) onU(n, uStart, this.p, this.overflowed);
@@ -113,8 +113,8 @@ export class BitReader {
   /** 读 n 位有符号（符号位为第 n−1 位）。 */
   s(n: number): number {
     const r = this.u(n);
-    // 符号位 = 2^(n−1)。n 超出 1..32 时 `u` 已截到 32 位，原实现（`Math.pow`）在
-    // n>32 时因 sign > 2^32-1 恒走「不解释符号」分支 ⇒ 这里显式保持同一行为。
+    // 符号位 = 2^(n−1)。n 超出 1..32 时按无符号原值返回：此时 `u` 已截到 32 位，
+    // 符号位无法在 32 位内表示，不做符号解释。
     if (n <= 0 || n > 32) return r;
     const sign = (1 << (n - 1)) >>> 0;
     return r >= sign ? r - sign - sign : r;

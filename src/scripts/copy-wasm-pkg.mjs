@@ -1,17 +1,14 @@
 #!/usr/bin/env node
 /**
- * 把 wasm-pack 的产物从「沙箱可写区」拷进应用（T-643），拷完**逐项校验 sha256**（T-652）。
+ * 把 wasm-pack 的输出从 `.tmp/wasm-out` 拷进应用 `pkg/` 与 `web/`，拷完**逐项校验 sha256**。
  *
  * ## 为什么需要这一层
  *
- * 本机在 agent 会话（DSH / WorkBuddy 之类带文件策略的宿主）里跑 `dev.cmd` / `build.cmd` 时，
- * `wasm-bindgen.exe`（`<repo>/.wasm-pack-cache/wasm-bindgen-<hash>/wasm-bindgen.exe`）**不在允许写工作区的
- * 二进制名单里**：直接 `--out-dir apps/<app>/pkg` 会得到
- * `failed to write ...\pkg\<crate>_bg.wasm: 拒绝访问 (os error 5)`，重试也一样（实测连新目录、连
- * `node.exe` 的副本都写不进去）。而 ① `<repo>/.tmp/**` 对任何二进制都可写、② `node` 本身可写工作区
- * ⇒ 把 wasm-pack 的输出改到 `<repo>/.tmp/wasm-out/<app>`，再用本脚本（node）拷回 `pkg/` 与 `web/`。
- *
- * 该做法在普通控制台里同样成立（只是多一次本地拷贝），因此构建脚本不再依赖宿主策略。
+ * 在带文件策略的宿主（如 DSH / WorkBuddy 的 agent 会话）里跑 `dev.cmd` / `build.cmd` 时，
+ * `wasm-bindgen.exe` 可能不在允许写工作区的二进制名单里：直接 `--out-dir apps/<app>/pkg` 会报
+ * `failed to write ...\pkg\<crate>_bg.wasm: 拒绝访问 (os error 5)`，而 `.tmp/**` 对任何二进制可写、
+ * `node` 本身可写工作区。故 wasm-pack 固定输出到 `.tmp/wasm-out/<app>`，再由本脚本（node）
+ * 拷回 `pkg/` 与 `web/`。普通控制台同样适用，构建脚本因此不依赖宿主策略。
  *
  * ## 用法
  *
@@ -20,11 +17,10 @@
  * 只拷 wasm-pack 的四类产物（`*.js` / `*.d.ts` / `*.wasm` / `*.wasm.d.ts`），**不碰** `pkg/.gitignore`，
  * 也不拷 wasm-pack 生成的 `package.json`（仓库内无人读它）。`*_bg.wasm` 额外拷一份到 `<app>/web/`。
  *
- * ## 拷后校验（T-652）
+ * ## 拷后校验
  *
- * 历史症状：`npm run build:wasm` 报成功，但 `apps/<app>/pkg|web` 下仍是**旧产物**（T-649 全程手动比对
- * 字节数才没被假数据带偏）。故本脚本拷完后**重新读回目标文件**、与源逐项比 sha256；任一项不一致就
- * 逐条列出并 **exit 1**，让 `build:wasm` 整条链失败 —— 宁可报错，也不把旧 wasm 当成功交付。
+ * 本脚本拷完后**重新读回目标文件**、与源逐项比 sha256；任一项不一致就逐条列出并 **exit 1**，
+ * 让 `build:wasm` 整条链失败，防止目标目录残留旧产物却被当作成功交付。
  */
 import fs from 'node:fs';
 import path from 'node:path';

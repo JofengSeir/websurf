@@ -1,15 +1,15 @@
 /**
- * 渲染/物理归属静态门禁：三端的「共享步骤」必须只在共享层存在（task-57 起分两层判据；
- * task-84/B3 起补「绑定解析 + 拼接/模板串联 + 别名/解构 + 动态 require/import + 构造参数」检测）。
+ * 渲染/物理归属静态门禁：三端的「共享步骤」必须只在共享层存在；分两层判据，
+ * 并检测「绑定解析 + 拼接/模板串联 + 别名/解构 + 动态 require/import + 构造参数」。
  *
- * 背景（2026-10-23）：`assembleScene` 只统一了 GLB→终扫的 7 步；load/环境/天空/相机/可见性/
- * 画质/每帧 draw 仍是三份。事故：回退 VMT 表只装在 viewer 的 `core/bsp.ts`，debug/game 没装
+ * 背景：`assembleScene` 只统一了 GLB→终扫的 7 步；load/环境/天空/相机/可见性/
+ * 画质/每帧 draw 仍是三份。若回退 VMT 表只装在 viewer 的 `core/bsp.ts`，debug/game 没装
  * ⇒ debug 水层 alpha=0 不绘制。本脚本把「哪些调用只许出现在共享层」写成可执行判据。
  *
  * 判据（全部满足才 exit 0）：
  *   1. `apps/<app>/src` 下的 TS 不得出现共享步骤的调用/构造（注释不算）——两层：
  *      1a. 逐行字符串兜底（包含 `renderer.render(`、`scene.fog =` 这类原文命中）；
- *      1b. 语义层（task-84/B3）：剥注释 + 折叠字符串拼接/模板后，
+ *      1b. 语义层：剥注释 + 折叠字符串拼接/模板后，
  *          - 调用点解析（含 `(0, obj.fn)()` 间接调用、`obj['lit']()` 动态属性调用）；
  *          - `new X(` 构造；`scene.fog =` 这类成员赋值；
  *          - 括号字符串属性名（`obj['set_'+'jump_height']` 折叠后命中）；
@@ -63,7 +63,7 @@ const FORBIDDEN = [
   ['applyBumpShaders(', '法线注入'],
   ['applyWaterShaders(', '水面注入'],
   ['disposeObject(', '渲染资源释放'],
-  // task-57 新增：主循环渲染/环境登记 —— 必须由 RenderSession 内部完成
+  // 主循环渲染/环境登记 —— 必须由 RenderSession 内部完成
   ['renderer.render(', '主循环渲染'],
   ['scene.fog =', '雾参数登记'],
   ['scene.fog=', '雾参数登记'],
@@ -71,7 +71,7 @@ const FORBIDDEN = [
   ['scene.background=', '背景登记'],
 ];
 
-/** 只许由共享层 `EntityGameplay` / `worker-dispatch` 下发的物理副作用 API（Rust 侧 snake_case）。 */
+/** 只许由共享层 `EntityGameplay` / 实体宿主适配层下发的物理副作用 API（Rust 侧 snake_case）。 */
 const FORBIDDEN_PHYS = [
   ['add_velocity(', '物理冲量（add 语义）'],
   ['set_push_velocity(', '推力板速度（set 语义）'],
@@ -82,7 +82,7 @@ const FORBIDDEN_PHYS = [
   ['set_player_base_velocity(', '基础速度（AddOutput basevelocity）'],
 ];
 
-/** 实体→物理宿主适配层 API（camelCase）：只许 EntityGameplay/worker-dispatch 内部使用。 */
+/** 实体→物理宿主适配层 API（camelCase）：只许 EntityGameplay 与实体宿主适配层内部使用。 */
 const FORBIDDEN_HOST = [
   ['addPlayerVelocity', '物理冲量（host add）'],
   ['setPlayerBaseVelocity', '基础速度（host set）'],
@@ -119,7 +119,7 @@ const ASSEMBLY = [
   },
 ];
 
-/** 别名/宿主符号的敏感清单（task-57 起保留，task-84 起与禁词派生集合合并）。 */
+/** 别名/宿主符号的敏感清单（与禁词派生集合合并）。 */
 const ALIAS_SENSITIVE = new Set([
   'PhysWorld',
   'attachEntitySystem',
@@ -318,7 +318,7 @@ for (const scope of [...APPS.map(app => `${app}/src`), 'src/replay/observer']) {
 
 /**
  * 共享层也要扫「装配点」：共享层是装配步骤的合法位置，但只允许登记的那几处。
- * 防的是「共享层里又冒出第二个 new PhysWorld / createMainSharedState」这类暗分叉。
+ * 防的是「共享层里又冒出第二个 new PhysWorld / SAB 通道」这类暗分叉。
  */
 const sharedFiles = [];
 for (const dir of ['src/ts-shared', 'src/renderer-shared']) {
@@ -339,7 +339,7 @@ const addViolation = (line, msg) => {
   violations.push(line === null ? msg : `${line}  ${msg}`);
 };
 
-// ── 1) 渲染禁词 + 物理 API 禁词（逐行字符串兜底；保持 task-57 判据不缩水）─────
+// ── 1) 渲染禁词 + 物理 API 禁词（逐行字符串兜底）─────────────────────────
 for (const f of files) {
   if (ALLOWED_FILES.has(f.rel)) continue;
   const lines = f.code.split('\n');
@@ -353,7 +353,7 @@ for (const f of files) {
   for (const [needle, what] of FORBIDDEN_PHYS) {
     for (let i = 0; i < lines.length; i++) {
       if (lines[i].includes(needle)) {
-        addViolation(`${f.rel}:${i + 1}`, `${what} 只许由共享 EntityGameplay/worker-dispatch 下发（命中：${needle}）`);
+        addViolation(`${f.rel}:${i + 1}`, `${what} 只许由共享 EntityGameplay 下发（命中：${needle}）`);
       }
     }
   }
@@ -510,7 +510,7 @@ for (const guard of SHARED_GUARDS) {
 if (violations.length) {
   console.error(`[render-parity] 违规 ${violations.length} 处：`);
   for (const v of violations) console.error('  - ' + v);
-  console.error('\n规则：渲染步骤只在 src/renderer-shared/scene/render-session.ts；物理副作用只在共享 EntityGameplay/worker-dispatch；' +
+  console.error('\n规则：渲染步骤只在 src/renderer-shared/scene/render-session.ts；物理副作用只在共享 EntityGameplay；' +
     '装配点仅限上面登记的白名单文件（含共享层唯一装配点），新增装配点必须显式登记。');
   process.exit(1);
 }

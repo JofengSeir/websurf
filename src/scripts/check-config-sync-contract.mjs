@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * config-sync 段契约门禁（P5 B5，2026-11-18）。
+ * config-sync 段契约门禁。
  *
  * 目的：`createConfigSync` 的段清单/顺序是两端行为契约（debug 启动 5 段、载图 7 段；
  * game 4 段），下沉后没有类型系统能约束「数组内容与顺序」——这里做源码级静态断言。

@@ -12,9 +12,8 @@
 //! - 两工程渲染端的 `replaceMapWithMosaic`，固定传 `scale = 8`。
 //!
 //! 校验范围：调色板色数（1..=8）、格数上限 100000、`R[` 与 `A[` 的字节长度，以及
-//! `宽 ≥ 1` / `高 ≥ 1` 与「解出的索引落在调色板区间内」——后两条原先只由编码侧的不变量
-//! 保证，但 MTZ 纹理包是外部文件、字节码可能损坏，越界会让 wasm 直接 panic（整个页面挂掉），
-//! 故解码侧也各补一道（T-401）。
+//! `宽 ≥ 1` / `高 ≥ 1` 与「解出的索引落在调色板区间内」——MTZ 纹理包是外部文件、字节码可能损坏，
+//! 越界会让 wasm 直接 panic（整个页面挂掉），故解码侧也必须做这两项检查。
 
 /// base64url 解码（不要求 `=` 填充）。逐 6 bit 累积、满 8 bit 出一字节，
 /// 末尾不足 8 bit 的残余位直接丢弃。遇字母表外字符返回 `None`。
@@ -187,8 +186,7 @@ pub fn code_to_img(code: &str, scale: u32) -> Result<Vec<u8>, String> {
 
 #[cfg(test)]
 mod tests {
-    //! 测试归属：本文件原本无 #[test]；本模块为 S8 补齐的解码侧测试（含畸形字节码的
-    //! 防 panic 校验，不改生产实现）。
+    //! 测试归属：本文件覆盖解码侧（含畸形字节码的防 panic 校验），只读生产接口。
     use super::*;
     use image::{DynamicImage, ImageFormat as PngFormat, Rgba, RgbaImage};
     use std::io::Cursor;

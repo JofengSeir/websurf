@@ -1,4 +1,4 @@
-/** 回退 VMT 文本表的装载（三端共用一处，owner 规则：装配不得各端各写一份）。 */
+/** 回退 VMT 文本表的装载（三端共用一处；装配不得各端各写一份）。 */
 export interface VmtFallbackInstaller {
   setVmtFallback?: (json: string) => void;
 }

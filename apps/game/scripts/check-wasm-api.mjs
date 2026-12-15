@@ -10,7 +10,7 @@
  *      以拦住「清单写全了、源码却引用了声明里没有的符号」这类漂移。
  *
  * 已知覆盖缺口（只记录，未改清单）：`PHYS_API` 的项数少于 `src/phys/mod.rs` 的导出面，
- * 差额与处置见根 `AGENTS.md` 的待决表。
+ * 本检查只断言清单项；补全清单前，其余导出漂移不会被这里拦下。
  *
  * 用法：node scripts/check-wasm-api.mjs
  * 退出码：0 = 通过，1 = 不匹配
@@ -55,7 +55,7 @@ const EXPORT_API = [
   'decompress_mtz',
 ];
 
-// 物理层：PhysWorld 类（Rust phys 模块，双 Worker 权威/预测共用）
+// 物理层：PhysWorld 类（Rust phys 模块，主线程单权威物理使用）
 const PHYS_API = [
   'build_world',
   'build_world_binary',

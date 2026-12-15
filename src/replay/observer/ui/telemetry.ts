@@ -73,7 +73,7 @@ export class TelemetryHud {
     keysRoot.appendChild(keys);
   }
 
-  /** 会话状态变化后调用（`apps/viewer/src/app.ts` 的 `syncTelemetry`）：本会话没有内容时给速度行加 `hidden` 类（按键簇随记录会话那条 `#timeline` 自身显隐）。 */
+  /** 会话状态变化后调用（`src/replay/observer/app.ts` 的 `syncTelemetry`）：本会话没有内容时给速度行加 `hidden` 类（按键簇随记录会话那条 `#timeline` 自身显隐）。 */
   setTracks(hasTracks: boolean): void {
     this.speedRoot.classList.toggle('hidden', !hasTracks);
   }
@@ -81,7 +81,7 @@ export class TelemetryHud {
   /** 每帧刷新：速度双读数 + 按键高亮。 `s` 为 null 或 `s.vel` 为 null 时两格写 `—`；`buttons` 为 null 时全部键位熄灭。高亮只切 `on` 类，不改文本与结构。 */
   update(s: Sample | null, buttons: number | null): void {
     if (s?.vel) {
-      const h = horizontalSpeed(s) ?? 0; // 与 sampling / player 同源，本处不再自算
+      const h = horizontalSpeed(s) ?? 0; // 与 sampling / player 同源，本处不自算
       this.horizEl.textContent = h.toFixed(0);
       this.vertEl.textContent = Math.abs(s.vel[1]).toFixed(0);
       // 电平表：400u/s 满格钳制，末 2 段（11/12）点亮时加 hot 转 REC 红

@@ -4,9 +4,10 @@ setlocal EnableExtensions
 title WebSurf-debug - Stop dev/start servers
 
 REM Stops this app's dev (8080) and start (8081) servers.
-REM Delegates to dev-port.mjs: it only kills WebSurf own server on that port
-REM (node serve.mjs with a matching PID file, or legacy python serve.py) and
-REM never touches a foreign process. Optional arg: stop a single port.
+REM Delegates to dev-port.mjs: it recycles node serve.mjs only when its PID
+REM matches a PID file, or a python.exe listener running serve.py; other
+REM processes are left
+REM alone and reported. Optional arg: stop a single port.
 REM dev/start servers run in their own launcher console; Ctrl+C there stops them,
 REM and the menu lets you restart in place. This script is the from-anywhere kill switch.
 

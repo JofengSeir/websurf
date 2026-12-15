@@ -873,8 +873,8 @@ export class TransparentSorter {
     const point = this.sortPoint;
     const cameraPos = camera.position;
     // 早退：排序结果只取决于「相机位置」和「这帧哪些半透明块可见」。原地转视角（Q/E）相机位置不变，
-    // 可见集不变时重排是纯浪费 —— pose3 实测 sortTransparentFaces 占整帧 CPU 的 7%（≈0.22ms），
-    // 而它算的三角形-相机距离一个都没变。哈希用 id 的加权和，碰撞只会让顺序不变时多做一次排序。
+    // 可见集不变时重排是纯浪费 —— 距离与排序结果都没变。
+    // 哈希用 id 的加权和，碰撞只会让顺序不变时多做一次排序。
     let visHash = 0;
     let visCount = 0;
     for (const mesh of list) {
@@ -883,7 +883,7 @@ export class TransparentSorter {
       visHash = (visHash * 31 + mesh.id) | 0;
     }
     // 逐面排序（每块逐三角形算距离 + 重排 + index 重传）只在相机位置真的变了或 PVS cluster 变化时才做：
-    // 转视角时相机位置不变 ⇒ 距离不变 ⇒ 排序结果与上一帧逐位相同（实测占整帧 7%）。
+    // 转视角时相机位置不变 ⇒ 距离不变 ⇒ 排序结果与上一帧逐位相同。
     const moved = !(cameraPos.distanceToSquared(this.faceSortLastPos) <= 0.0625);
     if (moved) this.faceSortLastPos.copy(cameraPos);
     const pvsChanged = camCluster !== this.lastPvsCluster;

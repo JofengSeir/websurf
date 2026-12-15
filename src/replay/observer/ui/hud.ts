@@ -44,7 +44,7 @@ export class Hud {
     if (this.statusEl) this.statusEl.textContent = text;
   }
 
-  /** 地图行当前文本（`apps/viewer/src/app.ts` 的 `loadBsp` 用它保存换图前的摘要）。 */
+  /** 地图行当前文本（`src/replay/observer/app.ts` 的 `loadBsp` 用它保存换图前的摘要）。 */
   statusText(): string {
     return this.statusEl?.textContent ?? '';
   }
@@ -106,7 +106,7 @@ export class Hud {
     this.fatalDetailEl.textContent =
       detail +
       '\n\n建议：使用最新版 Chrome / Edge / Firefox（需 WebGL）；' +
-      '若首次构建请先在 viewer/ 目录运行 npm install → npm run build:wasm → npm run build:ts。';
+      '若首次构建请先在仓库根运行 npm ci，再在 apps/viewer/ 目录运行 npm run build:wasm 与 npm run build:ts。';
     this.fatalEl.classList.add('show');
   }
 

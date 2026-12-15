@@ -14,17 +14,16 @@
 //!   `apps/debug/src/renderer/renderer-main.ts`）；渲染与相机消费同一份状态，没有第二权威实例。
 //! - 每个工程运行时恰有 1 个实例：`RendererMain.buildPredictionWorld` 建的主线程物理世界
 //!   （`apps/game/src/renderer/renderer-main.ts`、`apps/debug/src/renderer/renderer-main.ts`）。
-//!   旧双线时代的 Worker 权威实例已退役（`apps/*/src/worker/main.ts` 现在只是短生命周期
-//!   BSP Loader Worker，不建 `PhysWorld`）。
+//!   `apps/*/src/worker/main.ts` 只是短生命周期 BSP Loader Worker，不建 `PhysWorld`。
 //! - 本 crate 只被 `apps/debug` 与 `apps/game` 依赖：两者的 `crates/wasm/src/lib.rs`
 //!   各有一行 `pub use websurf_phys::phys::PhysWorld;`，两边的 `crates/wasm/Cargo.toml`
 //!   都以 `path = "../../../../src"` 指到本目录。`apps/viewer` 是纯查看器，
 //!   其 `crates/wasm` 只依赖 `websurf-wasm-core`，不含 `websurf-phys`。
 //!
-//! 导出面：本文件 `#[wasm_bindgen] impl PhysWorld`共 **42 个 `pub fn`**（含 `new`）；默认构建
-//! （不开 `phys-debug`）**30 个**（T-D135 新增 `build_world_binary`，与 `build_world` 共用装配）。
-//! 另外 12 个仅 debug 的导出放在文件末尾的
-//! `#[cfg(feature = "phys-debug")] impl` 块里（`set_state_ex` / `state_full_json` /
+//! 导出面：本文件 `#[wasm_bindgen] impl PhysWorld` 共 **44 个 `pub fn`**（含 `new`）；默认构建
+//! （不开 `phys-debug`）**32 个**：主 impl 31 个（含 `new` 与 `build_world_binary`，后者与
+//! `build_world` 共用装配），加文件末尾独立 impl 的 `set_auto_restore_hull`。
+//! 此外 12 个仅 debug 的导出放在 `#[cfg(feature = "phys-debug")] impl` 块里（`set_state_ex` / `state_full_json` /
 //! `gate_veto_count` / `debug_trace` / `debug_position_probe` / `debug_collide_attrib` /
 //! `debug_tri_mesh_name` / `debug_stuck_probe` / `debug_hull_stats` / `debug_hull` /
 //! `debug_free_table` / `debug_normal_escape`）：只有 `apps/debug` 经 `websurf-wasm-bindings`
@@ -40,7 +39,9 @@
 //! 测试归属：`p2_gate_tests`（门校验）、`duck_surf_tests`（surf/蹲姿）、`ridge_contact_tests`、
 //! `step_gate_tests`、`stuck_gate_tests`、`spawn_deembed_tests`、`contact_push_tests`、
 //! `bevel_rest_tests`、`hull_bevel_tests`、`phy_hull_gate_tests`、`slope_speed_tests`、
-//! `tri_surface_tests`、`jump_height_tests`（起跳高度）；`cargo test -p websurf-phys` 全绿。
+//! `tri_surface_tests`、`jump_height_tests`（起跳高度）、`brush_solid_tests`、`brush_offset_tests`、
+//! `ladder_tests`、`teleport_switch_tests`、`world_bin_tests`、`css_trace_tests`、
+//! `w2_invariants_tests`；`sv_maxvelocity` 断言内联在本模块测试块。
 
 pub mod player;
 pub mod teleport;
@@ -56,7 +57,7 @@ pub mod hull_bevels;
 /// `.phy` 网格 → 凸体 brush：按连通分量拆块、逐块生成补面、转成 `Brush`（走 brush 追踪器）。
 pub mod phy_hulls;
 
-/// 种子面 v2：实例状态的可序列化投影（`src/phys/seed.rs` 的 `SEED_SCHEMA_VERSION = 2`），
+/// 种子面：实例状态的可序列化投影（`src/phys/seed.rs` 的 `SEED_SCHEMA_VERSION = 2`），
 /// 供调试/回放工具实例从主线程物理单向播种，不做任何反向写入。
 #[cfg(feature = "phys-debug")]
 mod seed;
@@ -64,7 +65,7 @@ mod seed;
 /// 门校验回归（4 项）：端帽 / 起始实心 / 悬浮滑行三类幽灵面被否决，贴地落地被保留。
 #[cfg(test)]
 mod p2_gate_tests;
-/// surf 坡面与蹲姿释放回归（6 项）：含地面/空中起立判定与蹲姿限速。
+/// surf 坡面与蹲姿释放回归（9 项）：含地面/空中起立判定与蹲姿限速。
 #[cfg(test)]
 mod duck_surf_tests;
 /// 棱线接触回归（4 项）：凸棱上多张面同时接触时的平均法线与逐面最陡判据。
@@ -76,7 +77,7 @@ mod step_gate_tests;
 /// 卡死判据着地门回归（2 项）：前方地面更高时不得原地抖动。
 #[cfg(test)]
 mod stuck_gate_tests;
-/// 出生点去嵌入回归（3 项，T-731/F1）：嵌入 relocate / 全封闭保持 / 空闲零位移。
+/// 出生点去嵌入回归（4 项）：嵌入 relocate / 全封闭保持 / 空闲零位移。
 #[cfg(test)]
 mod spawn_deembed_tests;
 /// 贴面推开的步长无关性回归（2 项）：高刷屏步长下贴墙不得被"每次撞面都推"推着走。
@@ -89,7 +90,7 @@ mod bevel_rest_tests;
 /// 撤掉生成即回到「按斜面扩张提前触停」的虚浮停位。
 #[cfg(test)]
 mod hull_bevel_tests;
-/// `.phy` 网格拆块 + 转凸体 brush 的门回归（3 项）：多块并集拆开后脊可站、非凸块退回三角形路径。
+/// `.phy` 网格拆块 + 转凸体 brush 的门回归（4 项）：多块并集拆开后脊可站、非凸块退回三角形路径。
 #[cfg(test)]
 mod phy_hull_gate_tests;
 
@@ -125,7 +126,7 @@ mod world_bin_tests;
 #[cfg(test)]
 mod css_trace_tests;
 
-/// 深度优化冲刺 W2-1 不变量回归：TriMesh 实心语义 / start_solid 推出与 escape 法线 /
+/// 物理不变量回归：TriMesh 实心语义 / start_solid 推出与 escape 法线 /
 /// all_solid 跨路径保留 / trigger_teleport 空 Y 区间 / 网格与 WSBW 溢出 / NaN 与实体上限。
 #[cfg(test)]
 mod w2_invariants_tests;
@@ -190,7 +191,7 @@ pub struct PhysWorld {
     death_y: f64,
     /// noclip 自由视角开关。置位后 `step_core`改走 `noclip_step`：
     /// **位置由本实例自行推进**，不走碰撞、不触发传送与死亡。
-    noclip: bool, auto_restore_hull: bool, // 后者：卡死（离地判定）时自动恢复默认碰撞箱，debug 面板开关（T-310）
+    noclip: bool, auto_restore_hull: bool, // 后者：离地卡死时自动恢复默认碰撞箱的调试开关，经 set_auto_restore_hull 设置
     /// 是否已成功执行过 `build_world`。为 false 时 `tick` 直接返回现状。
     ready: bool,
     /// `build_world` 里 `.phy` 凸体转 brush 的统计（只读诊断，`debug_hull_stats` 出口）：
@@ -322,7 +323,7 @@ impl PhysWorld {
     /// 死亡线 `-100000`。
     ///
     /// **不加载任何地图数据** —— 世界由随后的 `build_world` 建立。在 `build_world`
-    /// 之前 `tick` 只返回当前（默认）状态，不做物理推进。
+    /// 完成前，`tick` 只返回当前（默认）状态，不做物理推进。
     #[wasm_bindgen(constructor)]
     pub fn new() -> PhysWorld {
         PhysWorld {
@@ -350,7 +351,7 @@ impl PhysWorld {
     ///
     /// **约束**：本方法只追加不清空（直接 `push`），对同一实例重复调用会把
     /// brush 再入一份；调用方按"每次 `world-json` 丢弃旧实例、建新实例再调用"使用
-    /// （`src/ts-shared/auth/worker-dispatch.ts` 先 `free` 再 `createPhysWorld`）。
+    /// （debug / game 的 `RendererMain.buildPredictionWorld` 每次新建实例并调用 `buildPhysWorldData`）。
     ///
     /// 参数：`brush_json` 为 `WasmBrush[]`（Y-up、法线朝外）；`tri_json` 为空串等价于
     /// 无三角形碰撞；`teleport_json` 解析失败返回 `Err`，此时 `ready` 不变。
@@ -416,7 +417,7 @@ impl PhysWorld {
             .map_err(|e| format!("brush binary: {e}"))?;
         let tri_meshes = world_bin::decode_tri_meshes(tri_bin)
             .map_err(|e| format!("tri binary: {e}"))?;
-        // 入参防御（W2-1）：先校验再装配。这里返回 String（宿主可测、不构造 JsValue）；
+        // 入参防御：先校验再装配。这里返回 String（宿主可测、不构造 JsValue）；
         // build_world_from_parts 内部会再校验一次，那边负责在 wasm 边界构造 JsValue。
         validate_world_inputs(&brushes, [spawn_x, spawn_y, spawn_z, spawn_yaw])
             .map_err(|e| format!("build_world_binary: {e}"))?;
@@ -430,7 +431,7 @@ impl PhysWorld {
     }
 
     /// build_world / build_world_binary 的共同实现：入参已是 Rust 侧解析结果。
-    /// 只做世界装配与实例状态写入，顺序与旧 build_world 完全一致。
+    /// 只做世界装配与实例状态写入。
     #[allow(clippy::too_many_arguments)]
     fn build_world_from_parts(
         &mut self,
@@ -442,7 +443,7 @@ impl PhysWorld {
         spawn_z: f64,
         spawn_yaw: f64,
     ) -> Result<(), JsValue> {
-        // 入参防御（W2-1）：spawn 非有限 / 实体下标超上限时拒绝建世界 —— 前者会让 NaN
+        // 入参防御：spawn 非有限 / 实体下标超上限时拒绝建世界 —— 前者会让 NaN
         // 毒化玩家状态（trace 的区间比较对 NaN 恒 false），后者会让 `vec![true; 2^31]`
         // 在 wasm32 上 OOM。错误只在确实非法时构造 JsValue（宿主单测走
         // build_world_binary_checked 的前置校验，不触发本 Err 分支）。
@@ -568,10 +569,8 @@ impl PhysWorld {
         // 5. 出生点 + 玩家
         self.spawn = [spawn_x, spawn_y, spawn_z];
         self.player = create_player(self.spawn, &self.params);
-        // T-731/F1：出生点通用去嵌入。create_player 只落位不判嵌入（本文件 build_world
-        // 原注释与 player.rs 的 create_player 文档一致：出生点是否悬空由第一个 tick 决定），
-        // 而出生盒一旦与几何相交，后续每个 tick 的 check_stuck 都走"全候选失败 → 清速 +
-        // 整帧跳过"链 = 永久悬空（T-731 实测：非默认体型进 surf_666 即全程冻结）。
+        // 出生点去嵌入：create_player 只落位不判嵌入，而出生盒一旦与几何相交，后续每个
+        // tick 的 check_stuck 都走「全候选失败 → 清速 + 整帧跳过」，玩家永久悬空。
         // 这里按 check_stuck 同一套候选集（player::find_free_origin，方向/距离/顺序同源）
         // 找最近空闲位；找到就把 spawn 字段一并搬过去（respawn 与死亡重生都回这个点），
         // 找不到保持原位并留日志。不用纯 +Y 上搜：surf_666 出生间顶部 12 HU 即实心，
@@ -662,7 +661,7 @@ impl PhysWorld {
     /// `tick` 的核心步进：
     /// 输入 → 角度 → （noclip 分支 ｜ 传送/死亡/reset → 碰撞移动）。
     ///
-    /// 角度写入必须排在 `player_tick` 之前 —— 移动方向由玩家 yaw 决定，
+    /// 角度写入必须在 `player_tick` 前完成 —— 移动方向由玩家 yaw 决定，
     /// 顺序反过来会让本步移动用上一帧的朝向。
     fn step_core(&mut self, dt: f64, keys_mask: u32, dx: f64, dy: f64) {
         // 输入：键位掩码 → InputState；鼠标增量 → yaw/pitch
@@ -671,7 +670,7 @@ impl PhysWorld {
         self.player.pitch -= dy * (self.params.sensitivity * player::M_YAW);
         self.player.pitch = clamp_pitch(self.player.pitch);
         // Q/E 已由 JS 输入层生成等效鼠标量（yaw_bind_speed/M_YAW 像素/秒，与鼠标同通道，
-        // 只喂主线程物理 → 角度输入单源），物理不再内部旋转
+        // 只喂主线程物理 → 角度输入单源），物理不内部旋转
         if self.noclip {
             noclip_step(&mut self.player, dt, &self.params);
         } else {
@@ -705,7 +704,7 @@ impl PhysWorld {
                 }
                 self.teleport.on_teleported();
                 // 不重置冷却：check 命中时已置 0.5 s，保留它可避免「落点仍在触发区内」
-                // 时每 tick 重复传送（surf_666 起点回卷点的实测症状）。
+                // 时每 tick 重复传送。
             }
             // 死亡判定
             if let Some(sp) = check_death(&self.player.origin, self.death_y, &self.spawn) {
@@ -718,8 +717,8 @@ impl PhysWorld {
                 self.player.input.reset = false;
                 self.player.respawn(&self.spawn);
             }
-            // Source 的 `sv_maxvelocity` 在加速前与移动（含碰撞）后再各钳一次；只钳水平，
-            // 竖直分量保留（板子/斜坡/传送的抛射需要它）。
+            // Source 的 `sv_maxvelocity` 在加速前与移动（含碰撞）后各钳一次；本实现对
+            // x / y / z 三轴独立夹取到 [-cap, cap]（见 clamp_horizontal_speed）。
             self.clamp_horizontal_speed();
             player_tick(&mut self.world, &mut self.player, &self.params, dt); self.maybe_restore_hull();
             self.clamp_horizontal_speed();
@@ -747,7 +746,7 @@ impl PhysWorld {
     ///
     /// 只影响 `teleport_to_spawn` 的可选目标；**不改** `spawn` 字段，
     /// 所以 `respawn` 与掉落死亡重生仍然回到 `build_world` 时给定的那个出生点。
-    /// 解析失败返回 `Err`，此时旧列表保持不变。
+    /// 解析失败返回 `Err`，此时现有列表保持不变。
     pub fn set_spawn_points(&mut self, json: &str) -> Result<(), JsValue> {
         let list: Vec<[f64; 4]> =
             serde_json::from_str(json).map_err(|e| to_js_err(e, "set_spawn_points"))?;
@@ -769,7 +768,7 @@ impl PhysWorld {
     /// 用途是把状态写回实例、再从该点继续推进（重锚 / 回放对齐）。只改这 9 项：
     /// 不改蹲伏态、不改计时器、不改传送冷却、不产生事件。
     ///
-    /// 9 个标量里任一 f64 非有限（NaN / ±Inf）时**整体忽略**（W2-1）：重锚数据来自
+    /// 9 个标量里任一 f64 非有限（NaN / ±Inf）时**整体忽略**：重锚数据来自
     /// 回放/调试面板，坏一帧不该把实例的 origin / yaw / velocity 永久毒化 —— NaN 的
     /// 区间比较恒 false，进去之后所有 trace 失效、玩家永久失联。
     // 9 个标量是跨端重锚契约（TS 侧按位置传方位/朝向/速度/着地），改签名会跨端漂移；
@@ -787,7 +786,7 @@ impl PhysWorld {
         vel_z: f64,
         on_ground: bool,
     ) {
-        // NaN/Inf 防御（W2-1）：整体 no-op，不写任何字段（pitch 另有 clamp_pitch 收敛 NaN）。
+        // NaN/Inf 防御：整体 no-op，不写任何字段（pitch 另有 clamp_pitch 收敛 NaN）。
         if !all_finite(&[pos_x, pos_y, pos_z, yaw, pitch, vel_x, vel_y, vel_z]) {
             return;
         }
@@ -836,34 +835,18 @@ impl PhysWorld {
         }
     }
 
-    /// 把玩家速度**设成**给定向量（HU/s，Y-up），对应 `trigger_push` 非 `SF_TRIG_PUSH_ONCE`
-    /// 分支的「设置速度」语义：玩家在触发区内时把水平速度置为该方向/大小。
+    /// 把玩家速度设为给定触发推送速度（HU/s，Y-up）：水平方向取 `(vx, vz)` 的方向，
+    /// 大小取 `max(当前水平速度, sqrt(vx² + vz²))`，保留已有动量；水平模长为 0 时直接返回。
     ///
-    /// **已弃用（2026-11-20）**：Source SDK 的 `CTriggerPush::Touch` 并不直接改速度，而是
-    /// `SetBaseVelocity(push)` + `AddFlag(FL_BASEVELOCITY)`；`CPlayerMove::CheckMovingGround()`
-    /// （player_command.cpp:93-125）只在 flag 未置位时才 `ApplyAbsVelocityImpulse((1+dt/2)*basevelocity)`，
-    /// 所以玩家**留在区内时速度不变**，**离开后的下一帧**才把 `≈pushdir*speed` 叠加到当前速度上
-    /// （进入越快、离开越快，且保留原有动量与方向）。实体层已改为「touch 记下待施加值、endTouch
-    /// 调 `add_velocity` 一次性叠加」（见 `src/ts-shared/entity/classes/triggers.ts`），本函数仅留作
-    /// 旧回放/兼容通道，常规路径不再调用。保留原实现避免 wasm 导出面与消息协议一起改动。
+    /// 竖直分量：仅当 `|vy| > 25` HU/s 时把 `vy / 64` 叠加到当前竖直速度，且 `vy > 0` 时脱地；
+    /// 其余情况保持当前竖直速度（板子/斜坡上的上升速度不能被清零）。水平分量随后受
+    /// `max_horizontal_speed`（Source `sv_maxvelocity`）钳制。
     ///
-    /// 旧语义（历史）：水平方向取 pushdir 方向、大小取 `max(当前水平速度, |dir|*speed)`，`vy` 为 0 时保留当前 vy。
-    /// **竖直分量特殊处理**：`pushdir` 的 vy 为 0 时**保留玩家当前 vy**——板子/斜坡上
-    /// 由碰撞投影积累起来的上升速度不能被每帧清零（旧实现 `velocity = [vx,vy,vz]`
-    /// 会把它归零，导致「过了斜坡垂直速度没了」，surf_666 起点实测）。只有地图真的
-    /// 给了竖直推送分量（`vy != 0`）时才覆盖竖直速度，并按需脱地。
+    /// 当前实体层的 `trigger_push`（`src/ts-shared/entity/classes/triggers.ts`）在 touch 时
+    /// 直接通过 `add_velocity` 叠加；本方法保留作回放兼容与 `entity:baseVelocity` 消息通道，
+    /// 只有在 wasm 导出面与消息协议可一并修改时才能删除。
     ///
-    /// **竖直分量完全不动**：Source 里 base velocity 的竖直分量只在 `StartGravity` 加一次，
-    /// 不该被每帧 touch 覆盖——旧实现 `velocity = [vx, vy, vz]` 会把斜坡上积累的上升速度
-    /// 抹掉（surf_666 lane1 顶部板 `pushdir.vy≈-15` 即触发该 bug，task-50 实测 vy 1191→-15）。
-    /// 只有地图真的给了**明显竖直**推送分量（|vy| > 25 HU/s）时才把 `vy*dt` 叠进竖直速度，
-    /// 并按需脱地。
-    ///
-    /// 水平大小取 `max(当前水平速度, |pushdir|*speed)`：进板不丢已有动量；斜坡把速度投影成
-    /// 水平+竖直后，下一帧仍接触板时还能把水平补回 push 值（「过斜坡掉 600」的可感知来源）。
-    /// 水平模长另受 `max_horizontal_speed` 钳制（Source `sv_maxvelocity`）。
-    ///
-    /// 不改位置/朝向，不产生事件；由实体层 `host.setPlayerBaseVelocity` 事件驱动。
+    /// 不改位置/朝向，不产生事件；由 `EntityGameplay` 的 `entity:baseVelocity` 落到物理线。
     pub fn set_push_velocity(&mut self, vx: f64, vy: f64, vz: f64) {
         let speed = (vx * vx + vz * vz).sqrt();
         if speed <= 1e-9 {
@@ -884,13 +867,12 @@ impl PhysWorld {
         }
     }
 
-    /// 设置水平速度上限（HU/s，**不含竖直分量**）：`<= 0` 表示关闭钳制。
+    /// 设置速度上限（HU/s）：按 Source `sv_maxvelocity`（`CheckVelocity`）对 x / y / z
+    /// 三轴分别钳在 `[-cap, +cap]`；`<= 0` 或非有限值表示关闭钳制。
     ///
-    /// 对应 Source 的 `sv_maxvelocity`。宿主在实体装载后按「地图 `logic_auto` 的
-    /// `servercommand sv_maxvelocity <n>` ∩ 用户面板限速」下发（见共享 `EntityGameplay`）；
-    /// 构造默认 5000 与 TS `PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed` 单源（owner 2026-11-20
-    /// 产品默认；Source 的 3500 不再作为兜底值）。surf_666 写的是 10000。
-    /// 只钳水平模长：板子/斜坡/传送带来的竖直速度需要保留。
+    /// 宿主在实体装载后按「地图 `logic_auto` 的 `servercommand sv_maxvelocity <n>` ∩
+    /// 用户面板限速」下发（见共享 `EntityGameplay`，回退 3500）；构造默认 3500，与 TS
+    /// `DEFAULT_SV_MAXVELOCITY` 一致。surf_666 写的是 10000。
     pub fn set_max_horizontal_speed(&mut self, cap: f64) {
         self.max_horizontal_speed = cap;
     }
@@ -902,7 +884,7 @@ impl PhysWorld {
     /// 世界未 `build_world` 时调用无效果（状态表为空，越界按实心处理）。
     ///
     /// 只更新 `World::entity_solid` 状态表，不重建空间索引，下一次碰撞查询立即生效。
-    /// 返回切换前的状态（`true` = 之前实心）。消费方：TS `EntityGameplay` 把
+    /// 返回切换前是否实心（`true` = 切换前为实心）；`entity < 0` 直接返回 `false`。消费方：TS `EntityGameplay` 把
     /// `brush` 事件（`func_wall_toggle` / `func_door` Open/Close）落到物理与渲染两侧。
     pub fn set_brush_solid(&mut self, entity: i32, solid: bool) -> bool {
         if entity < 0 {
@@ -954,7 +936,7 @@ impl PhysWorld {
     ///
     /// 判定用**移动前**的几何（`dynamic_base_solids + previous`）：脚底 y 与 brush 顶面差 ≤ 2 HU、
     /// 水平位置落在 brush AABB 外扩 2 HU 内即视为「站在上面」。命中第一个这样的 brush 就
-    /// 整段位移，不再重复叠加。
+    /// 整段位移，忽略其余 brush。
     fn carry_player_on_moved_brush(&mut self, entity: i32, previous: [f64; 3], delta: [f64; 3]) {
         if !self.player.on_ground {
             return;
@@ -1006,7 +988,7 @@ impl PhysWorld {
     /// 跳高、离开时发回默认值（见 `apps/debug/src/renderer/renderer-main.ts`）。
     ///
     /// 只影响**之后**的起跳初速，不改当前速度/位置/姿态；`<= 0` 或非有限值忽略。
-    /// 不在种子面里（`set_state_ex` / `state_full_json` 不携带）——它属于宿主配置，世界重建后由宿主重放。
+    /// 不在种子状态里（`set_state_ex` / `state_full_json` 不携带）——它属于宿主配置，世界重建后由宿主重放。
     pub fn set_jump_height(&mut self, height: f64) {
         if height.is_finite() && height >= 0.0 {
             self.params.jump_height = height;
@@ -1053,7 +1035,7 @@ impl PhysWorld {
     }
 
     /// 名门控总开关（默认开，`from_json` 置 true）。`false` = 忽略所有 `filter_name`，
-    /// 退回「碰到就传」的旧行为；供 `__vbspTeleportFilterOff` 逃生舱使用。
+    /// 触碰即传送（仍受启用状态、客户端掩码与 `dest_index` 约束）；供 `__vbspTeleportFilterOff` 逃生舱使用。
     pub fn set_teleport_filter_enabled(&mut self, enabled: bool) {
         self.teleport.filter_enabled = enabled;
     }
@@ -1074,7 +1056,7 @@ impl PhysWorld {
     ///
     /// 三项碰撞箱尺寸不在这里，走 `set_hull`。
     /// JSON 解析失败返回 `Err`；逐字段赋值在解析之后，故失败时参数保持原值。
-    /// 数值项必须是**有限数**（W2-1）：NaN / ±Inf（如 JSON 的 `1e999`）会毒化积分与
+    /// 数值项必须是**有限数**：NaN / ±Inf（如 JSON 的 `1e999`）会毒化积分与
     /// trace，其错误同样在赋值前返回 `Err`，参数保持原值。
     pub fn set_params(&mut self, json: &str) -> Result<(), JsValue> {
         // 校验是纯函数（宿主可测）；只有确实非法时才在 wasm 边界构造 JsValue。
@@ -1217,7 +1199,7 @@ impl PhysWorld {
 #[wasm_bindgen]
 impl PhysWorld {
     // -----------------------------------------------------------------------
-    // 种子面 v2：整实例状态的可序列化投影，实现在 `phys::seed`（phys-debug 专属）
+    // 种子面：整实例状态的可序列化投影，实现在 `phys::seed`（phys-debug 专属）
     // （`extract_seed` / `apply_seed` 互逆一对）。本文件只负责 JSON 边界与借用规则。
     // -----------------------------------------------------------------------
 
@@ -1251,7 +1233,7 @@ impl PhysWorld {
     /// 诊断计数：盒-AABB 门校验被否决的次数（进程内单调递增，无复位入口）。
     /// 计数点在 `src/phys/world.rs` 的 `clip_planes` 的两个否决分支，
     /// 计数器是 `world::GATE_VETO_COUNT` —— **同一 wasm 模块内所有实例共享一份**，
-    /// 因此它不是"本实例的"统计。消费方只有 `apps/game/scripts` 的三个排查脚本。
+    /// 因此它不是"本实例的"统计。无当前脚本消费者，仅供调试与回归统计。
     pub fn gate_veto_count(&self) -> u32 {
         world::GATE_VETO_COUNT.load(std::sync::atomic::Ordering::Relaxed)
     }
@@ -1260,7 +1242,7 @@ impl PhysWorld {
     ///
     /// 扫掠盒取玩家**当前**碰撞箱（`self.player.mins()` / `maxs()`）——
     /// 蹲伏时用的是蹲箱，所以同一线段在站/蹲两态下结果不同。未命中时法线回填 `[0,0,0]`。
-    /// 不推进物理、不改任何状态。消费方只有 `apps/game/scripts/phys-gate-probe2.mjs`（已移除）。
+    /// 不推进物理、不改任何状态；仅供调试与回归统计，无当前脚本消费者。
     pub fn debug_trace(&mut self, sx: f64, sy: f64, sz: f64, ex: f64, ey: f64, ez: f64) -> Vec<f64> {
         let mins = self.player.mins();
         let maxs = self.player.maxs();
@@ -1288,10 +1270,8 @@ impl PhysWorld {
     /// 全失败 → `stuck_ticks` 自增、速度清零、返回 true → `player_tick` **跳过本 tick
     /// 全部移动与落地判定**，表现为「有速度、周围无障碍、却完全不动」。
     ///
-    /// 实测触发场景（`surf_666`，`models/props/666/s1_ramp1b.mdl` 的 .phy 三角网格）：
-    /// 玩家在 `(x=-13536.41, y=14560.03, z=-9786.37)` 卡住 3.5 秒，同位置 60 HU 的水平
-    /// 扫掠 `debug_trace` 全部 `fraction = 1.0`（畅通），但本方法会报
-    /// `is_position_free = 0` ⇒ 卡死分支。
+    /// 典型场景是站立点压在某模型 `.phy` 三角网格的实心判定内：同位置水平扫掠畅通，
+    /// 但 `is_position_free` 报不空闲，于是落入卡死分支。
     ///
     /// 扫掠盒取玩家**当前**碰撞箱，与 [`PhysWorld::debug_trace`] 同口径。不推进物理、
     /// 不改任何状态。
@@ -1333,8 +1313,8 @@ impl PhysWorld {
     /// 碰撞箱取玩家**当前**箱，与 [`PhysWorld::debug_trace`] 同口径；不推进物理、不改状态。
     /// 名字经 [`PhysWorld::debug_tri_mesh_name`] 按下标 10 取。
     ///
-    /// 用途：看板 `T-065` 的待裁决第 ① 条 —— 查明把玩家判成实心的到底是
-    /// 世界 brush 还是某个模型的 .phy 三角网格，以及是哪一个模型。
+    /// 用途：查明把玩家判成实心的是世界 brush 还是某个模型的 `.phy` 三角网格，
+    /// 以及是哪一个模型。
     #[wasm_bindgen]
     pub fn debug_collide_attrib(&mut self, x: f64, y: f64, z: f64) -> Vec<f64> {
         let mins = self.player.mins();
@@ -1435,11 +1415,9 @@ impl PhysWorld {
     /// 第 `hi * (max_hz + 1) + zi` 格 = 盒高 `hi`、z 半伸 `zi` 时是否空闲（1 = 空）。
     /// JS 侧按下式还原坐标轴：`hi = floor(i / (max_hz + 1))`、`zi = i % (max_hz + 1)`。
     ///
-    /// **为什么需要它**：`player::check_stuck` 判"卡住"用的是**整个身体盒**
-    /// （`set_hull(16, 72, 54)` ⇒ 高 72、z 半伸 54）。而玩家盒 z 半伸 54 意味着身体向前
-    /// 探出 54 HU —— 在任何一个"前方地面比脚下高"的坡上，那 54 HU 内的坡面都会落进身体盒，
-    /// 于是判据必然报"卡在实体里"。本表把"多小的盒才不误报"直接量出来，
-    /// 使看板 `T-065` §7 第 ④ 条（判据是否选错盒）可裁决。
+    /// **用途**：`player::check_stuck` 判「卡住」使用整个身体盒（默认半宽 16、站高 72，
+    /// z 半伸等于半宽）。站在「前方地面比脚下高」的坡上时，身体盒前缘会与坡面相交而报
+    /// 「卡在实体里」。本表扫描盒高与 z 半伸两个轴，量出判据在该位置对盒尺寸的敏感度。
     #[wasm_bindgen]
     pub fn debug_free_table(
         &mut self,
@@ -1471,7 +1449,7 @@ impl PhysWorld {
         out
     }
 
-    /// 「沿指定方向能否脱身」的扫描：看板 `T-065` §8 修法 **E** 的实测入口。
+    /// 「沿指定方向能否脱身」的扫描：用于验证卡死挤出方向或法线逃逸是否可行。
     ///
     /// 对 `d = 1 ..= max_d` 每个整数距离，逐步做两件事并各记一个数：
     /// ① 用 `World::trace` 把当前盒体沿 `(nx,ny,nz)` 扫 `d` HU，取 `fraction`；
@@ -1483,7 +1461,7 @@ impl PhysWorld {
     /// 盒取玩家**当前**箱；不推进物理、不改任何状态。
     ///
     /// **为什么两个数都要**：只有 fraction = 1 不够 —— 沿法线抬起来可能仍落在实体里
-    /// （看板 `T-065` §7 实测：卡死点沿 +y 抬 1~8 HU 全部仍不空闲）。
+    /// （例如沿 +y 抬 1~8 HU 仍不空闲）。
     /// 只有终点空闲也不够 —— 终点可能恰好在实体的另一侧，中间隔着材料。
     /// **两个同时成立**才等于「这一步真的能脱身」。
     // 7 个入参是调试探针的 JS 契约（坐标 3 + 法线 3 + 步数），收成结构体反而让
@@ -1516,9 +1494,10 @@ impl PhysWorld {
 }
 
 impl PhysWorld {
-    /// 把 `player` 的当前值写成一个**新建**的 JS 对象，是 `tick` / `state`
-    /// 两个导出方法的共同出口。字段集固定 12 项（含调试用的 `contactTicks`），见 `state`
-    /// （`pub fn state`）的文档。
+    /// 把当前状态写入调用方提供的 f64 缓冲，字段与 `state` 的 13 项同序
+    /// （原点 xyz / yaw / pitch / 速度 xyz / onGround / onLadder / ducked /
+    /// contactTicks / eyeHeight），供 `tick_into` 与 `state_into` 共用。
+    /// 缓冲长度不足 13 时返回 0，否则返回写入项数 13。
     fn write_state_buf(&self, out: &mut [f64]) -> usize {
         if out.len() < 13 {
             return 0;
@@ -1607,7 +1586,7 @@ fn clamp_pitch(pitch: f64) -> f64 {
 }
 
 /// 键位掩码 → `InputState`。位定义与 TS 侧 `KEY_MASK` 逐位对应
-/// （`src/ts-shared/auth/shared-state.ts` 的 `KEY_MASK`），两侧无单边位：
+/// （`src/ts-shared/input/key-mask.ts` 的 `KEY_MASK`），两侧无单边位：
 /// `0x01` forward / `0x02` back / `0x04` left / `0x08` right / `0x10` jump /
 /// `0x20` duck / `0x40` walk（TS 侧叫 `sprint`）/ `0x80` reset /
 /// `0x100` wheelJump / `0x200` yawLeft / `0x400` yawRight。
@@ -1675,10 +1654,10 @@ fn parse_brushes(json: &str) -> Result<Vec<PhysBrush>, JsValue> {
         max: [f32; 3],
         is_ladder: bool,
         is_solid: bool,
-        /// 实体枚举下标（-1 = worldspawn）。旧产物没有该字段时按 worldspawn 处理。
+        /// 实体枚举下标（-1 = worldspawn）。缺少该字段的产物按 worldspawn 处理。
         #[serde(default = "default_brush_entity")]
         entity: i32,
-        /// 出生时是否实心。缺省 true（旧产物 = 载图即实心，行为不变）。
+        /// 出生时是否实心。缺省 true（缺少该字段的产物按载图即实心处理）。
         #[serde(default = "default_brush_start_solid")]
         start_solid: bool,
     }

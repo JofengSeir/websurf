@@ -27,7 +27,7 @@ export const DEFAULT_BLOOM_PARAMS: BloomParams = { strength: 0.3, nearWeight: 0.
 /** 亮部提取阈值（线性）。 */
 const BLOOM_THRESHOLD = 0.3;
 
-/** 运行期调试/测量用覆盖（默认值 = 正式行为，不改参数时与旧版完全一致）。 */
+/** 运行期调试/测量用覆盖（默认值 = 正式行为，不改参数时不影响正式效果）。 */
 const globalScope = globalThis as Record<string, unknown>;
 
 function envPositiveNumber(name: string, fallback: number): number {
@@ -260,7 +260,7 @@ export class BloomPostFx {
     this.hasRenderedGlow = false;
     this.deferStreak = 0;
     // 光晕是低频信号，默认用半个分辨率（远处一层再降一半，两级模糊叠加）。
-    // 终点机位实测双槽帧是 GPU 填充瓶颈（136 draw 的光效层 + 深度代理），降分辨率
+    // 双槽帧的瓶颈在 GPU 填充（136 draw 的光效层 + 深度代理），降分辨率
     // 直接省填充；模糊半径按分辨率缩放，保持屏幕空间光晕范围不变（见 `blur`）。
     const farDiv = glowDiv * 2;
     this.glowTarget.setSize(Math.max(1, w / glowDiv), Math.max(1, h / glowDiv));
@@ -343,7 +343,7 @@ export class BloomPostFx {
     const dt = lastFrameDt(this.frameCtx);
     // 隔帧：奇数帧直接复用上一帧画好的光效缓冲（见 glowTick 注释）。
     const lvl = budgetLevel(this.frameCtx);
-    // P3 低刷满帧：60Hz 屏 + 预算 L0（没有降级理由）且预测没要求让路时，光效层不再隔帧
+    // 低刷满帧：60Hz 屏 + 预算 L0（没有降级理由）且预测没要求让路时，光效层不隔帧
     // （隔帧在 60Hz 上是 30fps 的光晕更新）。高刷屏 / 降级档保持原节拍；
     // `__vbspBloomBudgetCadence=false` 逃生舱仍优先。
     const lowRefreshFullFrame =
@@ -370,7 +370,7 @@ export class BloomPostFx {
     this.deferStreak = 0;
     this.hasRenderedGlow = true;
     if (this.frameCtx) this.frameCtx.heavyPassUsed = true;
-    // 预测预算（PB-3）：只实测本趟 renderGlow（深度预渲 + 光效层）；overlay 的模糊不计。
+    // 预测预算只统计本趟 renderGlow（深度预渲 + 光效层）的耗时；overlay 的模糊不计。
     const tBloomPass = performance.now();
     const skipDepth = envFlag('__vbspBloomSkipDepth');
     const background = scene.background;
@@ -446,7 +446,7 @@ export class BloomPostFx {
 
     // ② 光效层：只画 GLOW_LAYER，深度测试相对上面①写好的实体深度。
     // 必须先关 autoClear：render 默认会清色/深度，一清就把①的预渲深度抹掉，
-    // 遮挡等于没做（实测 bloom on/off 在岩壁后仍有 2–4% 差异）。
+    // 遮挡等于没做（bloom on/off 在岩壁后仍有 2–4% 差异）。
     camera.layers.set(GLOW_LAYER);
     const prevAutoClear = this.renderer.autoClear;
     this.renderer.autoClear = false;

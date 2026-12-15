@@ -232,7 +232,7 @@ interface GlowProfile {
   boxFall?: GlowBoxFallSpec;
 }
 
-/** 其余辉光/降雪效果（`tendies_snow01` 参数取自内嵌 `tendies_particles.pcf` 实测值）。 */
+/** 其余辉光/降雪效果（`tendies_snow01` 参数取自内嵌 `tendies_particles.pcf`）。 */
 const GLOW_PROFILES: Record<string, GlowProfile> = {
   tendies_snow01: {
     size: 24,
@@ -262,7 +262,7 @@ interface RopePoint {
 /** 一次解析后的实体键值块（每块「首键优先」的扁平 key/value 记录）。 */
 export type EntityBlockRecords = Array<Record<string, string>>;
 
-/** 把 `KeyValuePair[][]`（`src/ts-shared/entity/map-data.ts` 的解析结果）合并成键值记录：块顺序不变、块内重复键只保留第一次出现的值（与旧版逐行解析器的「首键优先」等价）。 */
+/** 把 `KeyValuePair[][]`（`src/ts-shared/entity/map-data.ts` 的解析结果）合并成键值记录：块顺序不变、块内重复键保留首次出现的值（首键优先）。 */
 function toEntityBlockRecords(blocks: readonly KeyValuePair[][]): EntityBlockRecords {
   const out: EntityBlockRecords = [];
   for (const pairs of blocks) {
@@ -339,7 +339,7 @@ function makeBeamTexture(): THREE.Texture {
   const ctx = canvas.getContext('2d') as CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D | null;
   if (!ctx) return new THREE.Texture();
   const img = ctx.createImageData(width, height);
-  // V≥0.375 的基础阶梯剖面（U 升序，RGB 来自 laser01 实测；线性插值，黑带保留）。
+  // V≥0.375 的基础阶梯剖面（U 升序，RGB 取自 laser01 贴图；线性插值，黑带保留）。
   const base: Array<[number, number, number, number]> = [
     [0.0, 115, 89, 123],
     [0.045, 115, 89, 123],
@@ -380,9 +380,9 @@ function makeBeamTexture(): THREE.Texture {
   };
   for (let y = 0; y < height; y++) {
     const v = y / (height - 1);
-    // laser01 的三条 V 带（原图亮带位置约 U=0.23 / 0.36 / 0.11）。round-2把三条带的
-    // U 位置统一到 U=0.355：三条带各自错位会让各层亮核在横截面上叠加成 ±400 HU 的宽肩
-    // （实测 w60/w40 265/485 HU 偏宽），统一后亮核叠在同一处、V 向仍保留三段颜色变化。
+    // laser01 的三条 V 带（原图亮带位置约 U=0.23 / 0.36 / 0.11）；三条带
+    // 统一取 U=0.355：各自错位会让各层亮核在横截面上叠加成 ±400 HU 的宽肩
+    // （w60/w40 265/485 HU 偏宽），统一后亮核叠在同一处、V 向仍保留三段颜色变化。
     const c = v < 0.125 ? { u: 0.355, rgb: [206, 182, 214] } : v < 0.375 ? { u: 0.355, rgb: [247, 235, 255] } : { u: 0.355, rgb: [239, 239, 247] };
     for (let x = 0; x < width; x++) {
       const u = x / (width - 1);
@@ -526,7 +526,7 @@ function billboardBasisOf(camera: THREE.Camera, out: BillboardBasis): BillboardB
   return out;
 }
 
-/** 加法光效合批容器：把大量「贴图 × 顶点色 × alpha」的四边形写进一张动态 BufferGeometry，一次 draw 画完。语义与原来的 `THREE.Sprite`／单 quad 光效 mesh 对齐： */
+/** 加法光效合批容器：把大量四边形写进一张动态 BufferGeometry，一次 draw 画完；每个槽位可写入带独立顶点色/透明度的相机朝向四边形，或塌成零面积隐藏。 */
 class AdditiveQuadBatch {
   readonly mesh: THREE.Mesh;
   private readonly geometry: THREE.BufferGeometry;
@@ -568,7 +568,7 @@ class AdditiveQuadBatch {
       blending: THREE.AdditiveBlending,
       depthWrite: false,
       // 屏幕朝向 quad 的绕序在极端视角下可能翻面；加法混合下双面与单面等价，
-      // 用 DoubleSide 省掉绕序校验（原 Sprite 走的是自己的着色器，不存在这个问题）。
+      // 用 DoubleSide 省掉绕序校验。
       side: THREE.DoubleSide,
       fog: false,
       toneMapped: false,
@@ -578,10 +578,10 @@ class AdditiveQuadBatch {
     this.mesh.renderOrder = renderOrder;
     // 全局合批网格不参与 tagCullBounds/cullByCamera 的整片剔除（见 tagCullBounds）。
     this.mesh.userData.vbspNoCull = true;
-    // 首帧 update 之前没有顶点，先不画（否则多一次空 draw）。
+    // 首帧 update 前没有顶点，先不画（否则多一次空 draw）。
     this.mesh.visible = false;
-    // 原来是 Sprite 的光效不进 bloom 光效层（markGlowMeshes 只认 Mesh）；合批成 Mesh 后
-    // 必须显式标记 vbspNoGlow，否则会额外多出一份泛光。
+    // 不进 bloom 光效层的光效必须显式标记 vbspNoGlow：markGlowMeshes 只认 Mesh，
+    // 合批网格不标记会额外多出一份泛光。
     if (noGlow) this.mesh.userData.vbspNoGlow = true;
   }
 
@@ -685,17 +685,17 @@ class AdditiveQuadBatch {
   }
 }
 
-/** rope 光柱的一层：贴图只有两种，各层只是「宽度系数 + 不透明度系数」不同。（task-11 round-3 的分层依据见 `ParticleSystems` 构造处注释，AB 结论不变。） */
+/** rope 光柱的一层：贴图只有两种，各层只是「宽度系数 + 不透明度系数」不同。 */
 interface RopeLayerSpec {
   /** 用哪张贴图：laser01 阶梯纹理 / softBar 软边纹理。 */
   texture: 'beam' | 'softBar';
-  /** 相对 `RopeProfile.opacity` 的不透明度系数（原 material.opacity 的乘子）。 */
+  /** 相对 `RopeProfile.opacity` 的不透明度乘子。 */
   opacity: number;
-  /** 相对 `profile.width / 2` 的宽度系数（原 widthScale）。 */
+  /** 相对 `profile.width / 2` 的宽度系数。 */
   widthScale: number;
 }
 
-/** 4 层叠加顺序与 task-11 round-3 一致：core / halo / plateau / inner。 */
+/** 4 层叠加顺序：core / halo / plateau / inner。 */
 const ROPE_LAYERS: RopeLayerSpec[] = [
   { texture: 'beam', opacity: 0.1, widthScale: 0.3 },
   { texture: 'softBar', opacity: 0.35, widthScale: 0.7 },
@@ -766,7 +766,7 @@ class RopeRibbon {
       const indexCount = index.length;
       geometry.setDrawRange(0, indexCount);
       // 层的不透明度烘进顶点 alpha（步 3 的 color.a），材质保持 opacity=1：
-      // additive 的贡献 = 贴图 × 顶点色 × 顶点 alpha × material.opacity，与原实现等价。
+      // additive 的贡献 = 贴图 × 顶点色 × 顶点 alpha × material.opacity。
       const material = new THREE.MeshBasicMaterial({
         map: textures[name],
         vertexColors: true,
@@ -843,7 +843,7 @@ class RopeRibbon {
     this.step(dt);
     const n = this.points.length;
     if (n < 2) {
-      // 顶点全部清到原点（零面积），避免残留上一帧的旧几何。
+      // 顶点全部清到原点（零面积），避免残留上一帧的几何。
       for (const group of this.groups) {
         group.positions.fill(0);
         group.colors.fill(0);
@@ -882,7 +882,7 @@ class RopeRibbon {
       // 锥形：越靠上（越老）越宽，形成「喇叭口」的体积感
       const frac = i / Math.max(1, n - 1);
       // 源贴图：顶端（V=0）碎裂且更宽、底部连续亮刃更窄 => 上宽下窄（喇叭口）。
-      // round-3：底部翼展 2.40→1.70，配合 halo 宽度控制 wEff（收窄光晕翼展）。
+      // 锥形：基宽 0.34 + 1.70·frac^2.6，顶部展开到约 2.04，配合 halo 宽度控制 wEff。
       const widen = 0.34 + 1.70 * Math.pow(frac, 2.6);
       const tint = frac;
       for (const group of this.groups) {
@@ -897,8 +897,7 @@ class RopeRibbon {
           for (let side = 0; side < 2; side++) {
             const vi = (base + side) * 3;
             const sign = side === 0 ? -1 : 1;
-            // 原实现先 perp *= halfW 再乘 widen；这里 perp 保持单位向量，等价写成
-            // perp * sign * widen * halfW（逐层 halfW 不同）。
+            // perp 保持单位向量，最终宽度写成 halfW * widen（逐层 halfW 不同）。
             const half = widen * halfW;
             group.positions[vi] = p.pos.x + wob + perp.x * sign * half;
             group.positions[vi + 1] = p.pos.y + perp.y * sign * half;
@@ -1001,7 +1000,7 @@ class BeamMotes {
   }
 }
 
-/** 静态光球/光斑/辉光簇的描述：原来是独立的 `THREE.Sprite`（每个 1 draw），现在只记参数，`ParticleSystems.update` 每帧按当前相机基向量写进共享的 `AdditiveQuadBatch`。 */
+/** 静态光球/光斑/辉光簇的描述：只记参数，`ParticleSystems.update` 每帧按当前相机基向量写进共享的 `AdditiveQuadBatch`。 */
 interface StaticBillboard {
   x: number;
   y: number;
@@ -1225,7 +1224,7 @@ class AlchParticleField {
   update(dt: number, camera: THREE.Camera, basis: BillboardBasis): void {
     const spriteLayer = this.profile.sprite;
     const trailLayer = this.profile.trail;
-    // 距离粗剔除：原来按 group 包围球做，合批后没有独立顶层对象可挂 visible，改在这里整体塌掉。
+    // 距离粗剔除：合批网格没有独立顶层对象可挂 visible，远场时在这里把整批槽位塌成零面积。
     // 先判距离再推进模拟：远场整批塌掉时这一步的粒子推进纯属浪费。
     const far = camera.position.distanceTo(this.origin) - this.cullRadius > PARTICLE_CULL_DISTANCE;
     if (far) {
@@ -1463,7 +1462,7 @@ export class ParticleSystems {
     );
     this.trailBatch = new AdditiveQuadBatch(this.glowTexture, alchCount * alchTrailMax, 10, false);
     // 合批网格是「全局一张」：不参与光效的距离/视锥剔除，细粒度可见性由各站点在 update 里
-    // 把槽位塌成零面积（等价于原来逐个 Sprite/Group 改 visible）。
+    // 把槽位塌成零面积。
     this.root.add(this.ballBatch.mesh, this.spriteBatch.mesh, this.trailBatch.mesh);
 
     let ballSlot = 0;
@@ -1475,15 +1474,15 @@ export class ParticleSystems {
       const startActive = entity.startActive !== false;
       const rope = ROPE_PROFILES[entity.effect];
       if (rope) {
-        // 四层叠加： core = laser01 阶梯贴图，窄亮刃（左偏 U≈0.113 的激光刃，非对称细节） halo = softBar 宽翼展（控制 w60/w40；宽度 0.48→0.60、opacity 0.52→0.35）
+        // 四层叠加：core = laser01 阶梯贴图，窄亮刃（左偏 U≈0.113 的非对称激光刃）；halo = softBar 宽翼展（控制 w60/w40）。
         const ribbon = new RopeRibbon(entity, rope, { beam: this.beamTexture, softBar: this.softBarTexture });
         this.ropes.push(ribbon);
         if (!startActive) this.suppressed.add(entityIndex);
         this.root.add(...ribbon.meshes);
-        // 柱底「白热光球」= `tendies_endparticle04`（pcf-scout task-15 实测）： render_animated_sprites + particle_glow_11，radius 800
+        // 柱底「白热光球」= `tendies_endparticle04`（render_animated_sprites + particle_glow_11，radius 800）。
         const ballColor = new THREE.Color(0xffeef6);
         const ballCenterY = entity.origin[1] - 456;
-        // 白核对齐实机 531 HU：单 sprite 1600 HU × 34% = 544 HU，靠「近同心 + 少量散布」保持核心不被撑大。
+        // 白核目标直径约 531 HU：单 sprite 1600 HU × 34% = 544 HU，靠「近同心 + 少量散布」保持核心不被撑大。
         const balls: StaticBillboard[] = [];
         for (let i = 0; i < BALL_SPRITES; i += 1) {
           const angle = i * 2.399963; // 黄金角散布，避免规则条纹
@@ -1511,8 +1510,8 @@ export class ParticleSystems {
         this.root.add(motes.points);
         this.motes.push(motes);
         // 柱底大光斑（源 render_animated_sprites 04：radius 800 => 1600x1600 的 32 个大光斑堆在底部）
-        // round-3：32 个加法 sprite 在中心叠加会抬高 wEff/造成底部行饱和；28 个、opacity
-        // 0.010→0.007（约 -30%），峰值缺口由 plateau 层补，不偏离 PCF 语义（这层本就是近似）。
+        // 加法 sprite 在中心叠加会抬高 wEff/造成底部行饱和；28 个、单层 alpha 0.009
+        // 控制峰值，缺口由 plateau 层补，不偏离 PCF 语义（这层本就是近似）。
         const flareWarm = new THREE.Color(0xf4f6ff);
         const flareCool = new THREE.Color(0xd9deff);
         const flares: StaticBillboard[] = [];
@@ -1546,8 +1545,8 @@ export class ParticleSystems {
             side: THREE.DoubleSide,
             fog: false,
             toneMapped: false,
-            // round-3：满高度雾面是「梁外背景中位 L」偏高的主因（0.11→0.035，
-            // 实测背景 300–600HU medL 78→66.6、600–1200HU 59→51.6，目标 55–70）。
+            // 满高度雾面是「梁外背景中位 L」偏高的主因；透明度压到 0.022，
+            // 目标背景 medL 55–70。
             opacity: 0.022,
           }),
         );
@@ -1568,7 +1567,7 @@ export class ParticleSystems {
       }
       const alch = ALCH_PROFILES[entity.effect];
       if (alch) {
-        // task-32：父层光点 / 子层拖尾都写进共享批（不再各自建 Sprite / Mesh）。
+        // 父层光点 / 子层拖尾都写进共享批。
         const field = new AlchParticleField(entity, alch, this.spriteBatch, spriteSlot, this.trailBatch, trailSlot);
         this.alchFields.push(field);
         if (!startActive) this.suppressed.add(entityIndex);
@@ -1602,7 +1601,7 @@ export class ParticleSystems {
     return owned ? !this.suppressed.has(entityIndex) : null;
   }
 
-  /** 辉光/降雪簇改成描述符：每帧按相机基向量写进共享的 sprite 批（0 额外 draw call）。 */
+  /** 辉光/降雪簇：每帧按相机基向量写进共享的 sprite 批（0 额外 draw call）。 */
   private buildGlow(entity: ParticleEntity, glow: GlowProfile, firstSlot: number): GlowCluster {
     const basePositions: THREE.Vector3[] = [];
     const phases: number[] = [];
@@ -1691,7 +1690,7 @@ export class ParticleSystems {
     // 门控必须压在剔除之后：剔除会按包围球把 rope/haze/motes 重新置 visible。
     this.applyEntityGate();
 
-    // task-32：光效四边形全部写进三张共享批。drawRange 恒定，所以每帧每个槽位要么写
+    // 光效四边形全部写进三张共享批。drawRange 恒定，所以每帧每个槽位要么写
     // 真实四边形、要么塌成零面积（否则会残留上一帧的顶点）。
     billboardBasisOf(camera, this.basis);
     this.ballBatch.begin();
@@ -1717,8 +1716,7 @@ export class ParticleSystems {
         }
       }
     }
-    // 辉光簇：呼吸 alpha + 上飘漂移（公式与原 Sprite 版逐项一致）；远处按距离整簇塌掉，
-    // 等价于原来每个 Sprite 各自的包围球距离剔除。
+    // 辉光簇：呼吸 alpha + 上飘漂移；远处按距离整簇塌掉，对应逐 Sprite 各自的包围球距离剔除。
     const maxDist = PARTICLE_CULL_DISTANCE;
     for (const cluster of this.glowClusters) {
       if (this.suppressed.has(cluster.ownerIndex)) {
@@ -1807,7 +1805,7 @@ export class ParticleSystems {
     }
   }
 
-  /** 光效不参与块级 PVS/距离剔除（它们挂在实体上、不在合并块里），旧实现是「永远画」：远处/身后的大面积加法面片照样提交、照样过一遍混合与泛光，末尾水区这类视野里会明显掉帧。 */
+  /** 光效不参与块级 PVS/距离剔除（它们挂在实体上、不在合并块里），由这里按相机视锥与距离做粗剔除：否则远处/身后的大面积加法面片照样提交、混合与泛光，末尾水区这类视野里会明显掉帧。 */
   private cullByCamera(camera: THREE.Camera): void {
     const dbg = globalThis as { __vbspParticleCullOff?: boolean };
     if (dbg.__vbspParticleCullOff) {

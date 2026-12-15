@@ -27,7 +27,8 @@
 //! 边界：只解析 VTF 头与解码像素。不生成 mipmap、不改写 VTF、不读 zip；唯一会落盘的是
 //! `VTF::save_as_png`，三个工程的调用点都不用它。
 //!
-//! 测试归属：`mod.rs` / `image.rs` / `vtf.rs` 均无 `#[test]`。
+//! 测试归属：`image.rs` 与 `vtf.rs` 各内联 `#[cfg(test)]`，覆盖格式往返、帧定位、越界与资源查找；
+//! `mod.rs` 无内联测试。
 #![allow(dead_code)]
 /// VTF 图像：`ImageFormat` 的逐格式尺寸表与像素解码。
 pub mod image;

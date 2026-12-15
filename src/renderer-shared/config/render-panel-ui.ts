@@ -58,7 +58,7 @@ interface RenderPanelSkin {
   checkRowClass: string;
   /** checkbox 行用 `<label>` 还是 `<div>` 作容器（viewer 是 label，点哪都能勾）。 */
   checkRowTag: 'div' | 'label';
-  /** checkbox 行里控件是否在标注之前。 */
+  /** checkbox 行里控件是否在标签前。 */
   checkInputFirst: boolean;
   /** 标注元素标签（viewer 用 `span.field-label`；debug/game 用裸 `<label>`）。 */
   labelTag: 'label' | 'span';
@@ -501,7 +501,7 @@ function buildToggleRow(item: RenderPanelItem, skin: RenderPanelSkin, api: Rende
     api.afterWrite?.(item);
     onChange();
   });
-  // 两端既有复选框行都是 input 在前：debug `.ctrl-checkbox-row`（html:703）、viewer `.field.field-check`（dom.ts:125）
+  // 两端既有复选框行都是 input 在前：debug 的 `.ctrl-checkbox-row`、viewer 的 `.field.field-check`。
   const label = document.createElement(skin.labelTag === 'span' ? 'span' : 'label');
   if (skin.labelClass) label.className = skin.labelClass;
   if (label instanceof HTMLLabelElement) label.htmlFor = id;
@@ -682,7 +682,7 @@ export function syncRenderPanel(host: HTMLElement, api: RenderPanelApi): void {
     else if (el instanceof HTMLSelectElement) { if (el !== focused) el.value = String(v); }
     else if (el instanceof HTMLInputElement) {
       if (el !== focused) el.value = String(v);
-      // tags 控件的胶囊跟着重画：否则「全部恢复默认」之后旧胶囊还挂着
+      // tags 控件的胶囊跟着重画：否则「全部恢复默认」之后残留胶囊还挂着
       (el as HTMLInputElement & { __rpTags?: () => void }).__rpTags?.();
     }
     if (num && num !== focused) num.value = String(v);
@@ -793,7 +793,7 @@ export interface CreateRenderPanelApiOptions {
   hideGroupTitles?: boolean;
 }
 
-/** 三端统一的 RenderPanelApi 工厂：收敛原本在 debug / game / viewer 各自重复的 read / write / reset / afterWrite（含 applyRenderPrefs 与 rebuild 提示）。 */
+/** 三端统一的 RenderPanelApi 工厂：封装 read / write / reset / afterWrite（含 applyRenderPrefs 与 rebuild 提示）。 */
 export function createRenderPanelApi(opts: CreateRenderPanelApiOptions): RenderPanelApi {
   const allowGlobal = opts.allowGlobalSwitches === true;
   const applyAndSync = (item: RenderPanelItem, value: RenderPanelValue): void => {

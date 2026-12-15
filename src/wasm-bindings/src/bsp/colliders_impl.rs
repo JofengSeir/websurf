@@ -1,10 +1,8 @@
-//! colliders_impl.rs —— 碰撞 / 传送 / PVS 导出的共享实现（T-P1-1a）。
+//! colliders_impl.rs —— 碰撞 / 传送 / PVS 导出的共享实现。
 //!
-//! `glb.rs`（game/viewer）与 `debug_tools.rs`（debug）历史上各自持有一份逐字相近的实现，
-//! 本模块收拢 5 个函数体；`#[wasm_bindgen]` 外壳、`#[cfg]` 分块与公开签名仍留在原文件，
-//! 外壳只保留「取 bsp / 取 pak」与各自的错误文案、`VhvLog` 档位，然后委托到这里。
-//!
-//! 无导出面变化：本模块不含 `#[wasm_bindgen]`，函数名与 JS 侧无关。
+//! `glb.rs`（game/viewer）与 `debug_tools.rs`（debug）各自的 `#[wasm_bindgen]` 外壳只负责
+//! 「取 bsp / 取 pak」、错误文案与 `VhvLog` 档位，然后委托到这里；`#[cfg]` 分块与公开签名
+//! 留在原文件。本模块不含 `#[wasm_bindgen]`，函数名与 JS 侧无关。
 
 use super::to_js_err;
 use wasm_bindgen::prelude::*;
@@ -252,8 +250,8 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
     let mut triggers: Vec<TeleportTrigger> = Vec::new();
 
     // 名门控表：`filter_activator_name.targetname` → (玩家名模式, 是否取反)。
-    // 与 debug-tools 路径共用 `teleport_filters` 一份实现（2026-11-19：此前 glb-lite
-    // 这份缺名门控，game 端把 `*361` 当无门控 → 拿到 krazy1 仍每 0.5s 回卷）。
+    // 名门控与 debug-tools 路径共用 `teleport_filters` 一份实现：缺了它，被名称过滤的
+    // 触发器会退化成无门控，条件不匹配也继续每 0.5s 回卷。
     let filter_names = super::teleport_filters::build_filter_names(bsp);
 
     for (idx, ent) in bsp.entities.iter().enumerate() {
@@ -318,15 +316,14 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
 
             // StartDisabled：实体文本在读入时已整体转小写（`src/wasm-core/vbsp/reader.rs` 的
             // `read_entities` 调 `to_ascii_lowercase`），而 `RawEntity::prop` 是 `key == prop_key`
-            // 的逐字节比较 ⇒ 这里必须传**小写**键，否则取不到、被 `.unwrap_or(false)` 吞掉
-            // （2026-10-09 T-015 修；此前恒 false）。
+            // 的逐字节比较 ⇒ 这里必须传**小写**键，否则取不到、被 `.unwrap_or(false)` 吞掉。
             let start_disabled = ent
                 .prop("startdisabled")
                 .map(|s| s == "1")
                 .unwrap_or(false);
 
             // 名门控：trigger.filtername 指向 filter 实体，filter.filtername 是玩家名模式。
-            // 解析不到（比如指向不存在的 filter）按无门控处理，保持旧地图行为。
+            // 解析不到（比如指向不存在的 filter）按无门控处理，避免阻塞这类 trigger。
             let filtername_raw = ent.prop("filtername").ok().map(|s| s.to_string());
             let (filtername, filter_name, filter_negated) =
                 super::teleport_filters::resolve_trigger_filter(&filter_names, filtername_raw);
@@ -971,7 +968,7 @@ pub(crate) fn export_model_tri_colliders_data(
     Ok(out)
 }
 
-/// JSON 出口（对外字符串契约不变；字段顺序与旧 `TriMeshOut` 逐字一致）。
+/// JSON 出口：字段顺序属于对外字符串契约，不得重排。
 #[cfg(any(feature = "glb-lite", feature = "debug-tools"))]
 pub(crate) fn export_model_tri_colliders(
     bsp: &vbsp::Bsp,

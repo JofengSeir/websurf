@@ -37,7 +37,7 @@ export class SavePointStore {
       this.writeQueued = false;
       this.persist();
     }
-    this.mapGen++; // 换图：此前排队的微任务作废
+    this.mapGen++; // 换图：已排队的微任务作废
     this.map = mapName || '';
     this.list = [];
     if (!this.map) return this.list;
@@ -106,7 +106,7 @@ export class SavePointStore {
     }
   }
 
-  /** 合并写：同一同步批次内的多次改动只落盘一次（`add` / `delete` / `clear` 都走它，）。 */
+  /** 合并写：同一同步批次内的多次改动只落盘一次（`add` / `delete` / `clear` 都走它）。 */
   private persistSoon(): void {
     if (!this.map) return;
     if (this.writeQueued) return;

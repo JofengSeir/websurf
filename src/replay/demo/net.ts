@@ -68,24 +68,24 @@ const MAX_TABLES = 32;
 /** 留档的文本消息条数上限（`NetContext.chat`）。 */
 const CHAT_LINE_LIMIT = 4000;
 
-/** 一条实体的属性快照（属性名 → 值）。 */
 /** 实体号越界警告的逐条上限；超过只累加 `DemoParseStats.entityOverflow`（见越界分支注释）。 */
 const OVERFLOW_WARN_LIMIT = 20;
 
+/** 一条实体的属性快照（属性名 → 值）。 */
 export type EntityProps = Map<string, number | number[] | string>;
 /** `svc_ServerInfo` 解出的服务器身份（录像页信息条展示；`skyName` 在 `.dem` 里的唯一来源）。 */
 export interface DemoServerInfo {
-  /** 引擎协议号（本工程实现 3 的演示协议外层；这里是消息内层协议，实测 24）。 */
+  /** 引擎协议号（本工程实现的演示协议外层为 3；这里是消息内层协议号，CS:S 录像为 24）。 */
   protocol: number;
   /** 游戏目录（`cstrike`）。 */
   gameDir: string;
   /** 服务器自报的地图名（与文件头 `mapName` 对照）。 */
   mapName: string;
-  /** 天空盒名（实测 `Clear_night_sky`）——`.dem` 里只有这一处记它。 */
+  /** 天空盒名——`.dem` 里只有这一处记它。 */
   skyName: string;
-  /** 服务器自报的主机名（实测与文件头 `serverName` 不同）。 */
+  /** 服务器自报的主机名（可与文件头 `serverName` 不同）。 */
   hostName: string;
-  /** 服务器类别数上限（用于推类别号位宽；实测 197 与真实类别数一致）。 */
+  /** 服务器类别数上限（用于推类别号位宽；实际位宽以 `svc_ClassInfo` 的类别数为准）。 */
   maxClasses: number;
 }
 /** 一次 `.dem` 解析的统计与诊断。 */
@@ -169,7 +169,7 @@ export class NetContext {
   legacyPropOrder = false;
   /** 服务器类别号的位宽 = `Q_log2(maxClasses) + 1`，`maxClasses` 由 `svc_ServerInfo` 给出（缺省退回类别表长度推算）。 */
   classIdBits = 0;
-  /** `svc_CreateStringTable` 是否带 `m_bDataCompressed` 位（引擎读侧在演示协议 > 14 时读它，而经实测的 CS:S 解析器 demboyz 不读）。 */
+  /** 诊断留档字段：`CreateStringTable` 的 compressed 位已无条件读取，此值不参与解析。 */
   readCompressedFlag = false;
   /** 诊断开关：实体号 = `基准 + entityIndexPlusOne?1:0 + uBitVar`。 */
   entityIndexPlusOne = true;
@@ -210,7 +210,7 @@ export class NetContext {
   updateTraced = 0;
   /** 诊断计数：已留痕的极小 PE 消息数（见 `[SMALLPE]`）。 */
   smallPeTraced = 0;
-  /** 诊断：每条实体记录的属性列表之后额外跳过的位数（可负）。缺省 0（生产路径）。用于一维搜索「第 1 条记录到底该占多少位」——实测第 1 条永远合法、第 2 条永远越界。 */
+  /** 诊断：每条实体记录的属性列表之后额外跳过的位数（可负）。缺省 0（生产路径），用于一维搜索属性列表的固定长度偏差。 */
   propListPadBits = 0;
   /** 实体循环的终止口径：`'count'` = 读 `updatedEntries` 条（实现依据见 `readPacketEntities` 注释）； `'untilEnd'` = 一直读到 `dataStart + length` 为止。 */
   entityLoopMode: 'count' | 'untilEnd' = 'count';
@@ -294,9 +294,8 @@ export function parsePacket(bytes: Uint8Array, ctx: NetContext, stats: DemoParse
     if (ok) stats.seenByType[`${type}`] = (stats.seenByType[`${type}`] ?? 0) + 1;
     if (ctx.trace) ctx.trace.push(`type=${type} @${before}..${r.pos} ok=${ok}`);
     if (!ok) {
-      // 包尾的孤立消息头按填充处理：CS:S 的签入包 2 末尾只剩 6 位，恰好读成 32（本工程枚举外），
-      // 后面没有任何载荷。早先把它记成一次失败，整份录像的 `packetsFailed` 因此恒为 2。
-      // 判据：读掉类型头后游标已到包尾 ⇒ 这 6 位不可能是真消息（真消息至少还要有长度/载荷）。
+      // 包尾的孤立消息头按填充处理：CS:S 的签入包末尾可能只剩 6 位，恰好读成枚举外的 32，
+      // 后面没有任何载荷。判据：读掉类型头后游标已到包尾 ⇒ 这些位不可能是真消息（真消息至少还要有长度/载荷）。
       if (r.pos >= limit) {
         stats.warnings.push(`包 ${ctx.packetIndex}：包尾 ${type} 位按填充忽略`);
         break;
@@ -404,8 +403,7 @@ function dispatch(type: number, r: BitReader, ctx: NetContext, stats: DemoParseS
     case NetMsgType.UpdateStringTable:
       return readUpdateStringTable(r, ctx, stats);
     case NetMsgType.VoiceInit: {
-      // 权威 `VoiceInitMessage`：codec 串 + quality u8；quality == 255 时再跟 u16 采样率。
-      // 早先漏了这一个可选字段 ⇒ 该消息之后整条位流偏移 16 位，签入包读出假消息号（实测恒失败 1 包）。
+      // 权威 `VoiceInitMessage`：codec 串 + quality u8；quality == 255 时再跟 u16 采样率，必须读到可选字段以免位流错位。
       r.str();
       const quality = r.u(8);
       if (quality === 255) r.u(16);
@@ -516,7 +514,6 @@ function dispatch(type: number, r: BitReader, ctx: NetContext, stats: DemoParseS
       return !r.overflowed;
     case NetMsgType.CmdKeyValues: {
       // 权威布局（本仓 `test/project/tf2-demo-parser` 的 `CmdKeyValuesMessage`）：u32 字节长 + 该长度的 KV 块。
-      // 早先没有这个 case ⇒ 每份 CS:S 夹具的签入包都在这里失败、其后全部消息被丢（实测每份恒 1 次）。
       const len = r.u(32);
       if (len * 8 > r.remaining) return false;
       r.skip(len * 8);
@@ -524,8 +521,7 @@ function dispatch(type: number, r: BitReader, ctx: NetContext, stats: DemoParseS
     }
     case NetMsgType.File:
       // 权威布局（本仓 `test/project/tf2-demo-parser` 的 `FileMessage`）：u32 transfer_id + 文件名 + 1 位 requested。
-      // 早先读 8 位 ⇒ 每次 `svc_File` 之后整条位流前移 7 位，后面的消息类型全读成垃圾（实测：签入包里
-      // 读出一个不存在的 32 号消息，整包被弃）。
+      // 字段必须读全，否则后续消息类型错位。
       r.u(32);
       r.str();
       r.u(1);
@@ -561,8 +557,7 @@ function readServerInfo(r: BitReader, ctx: NetContext, stats: DemoParseStats): b
   const skyName = r.str();
   const hostName = r.str();
   r.bit();
-  // 如实收进上下文（此前只拼一行 warnings 文本就丢掉）：录像页信息条要用这几个字段，
-  // 而 `skyName` 在整个 `.dem` 里只有这一处来源。
+  // 如实收进上下文：录像页信息条要用这几个字段，而 `skyName` 在整个 `.dem` 里只有这一处来源。
   ctx.serverInfo = { protocol, gameDir, mapName, skyName, hostName, maxClasses };
   stats.warnings.push(`#serverinfo protocol=${protocol} game=${gameDir} map=${mapName} host=${hostName}`);
   return !r.overflowed;
@@ -579,15 +574,14 @@ function qLog2(n: number): number {
   return n <= 1 ? 0 : Math.floor(Math.log2(n));
 }
 
-/** `svc_ClassInfo`：`numServerClasses u16、createOnClient 1 位；为假时逐项 `classId u(Q_log2(n)+1)、className 串、dataTableNa */
+/** `svc_ClassInfo`：`numServerClasses u16`、`createOnClient` 1 位；为假时逐项 `classId u(Q_log2(n)+1)`、`className` 串、`dataTableName` 串。 */
 function readClassInfo(r: BitReader, ctx: NetContext, stats: DemoParseStats): boolean {
   const n = r.u(16);
   classBitsDiag.n = n;
   try { classBitsDiag.classes = ctx.dataTables.classes.length; } catch { classBitsDiag.classes = -2; }
   classBitsDiag.bits = ctx.classIdBits;
   // 类别号位宽以「服务器类别数」为准（权威：`log_base2(state.server_classes.len) + 1`）。
-  // 此前取的是 `svc_ServerInfo` 的 `max_classes`，实测推得 14 位，而真实类别数 197 ⇒ 应为 8 位；
-  // 多读 6 位会让每条 `Enter` 之后的位流整体前移（实测：类别号读出 8475、类别未知 229,613 次）。
+  // `svc_ServerInfo` 的 `max_classes` 只是上限，可能远大于实际类别数；多读位数会让每条 `Enter` 之后的位流整体错位。
   if (n > 0) ctx.classIdBits = qLog2Plus1(n);
   const createOnClient = r.bit();
   if (!createOnClient) {
@@ -620,9 +614,8 @@ function readCreateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
     userDataSizeBits = r.u(4);
     void fixedBytes;
   }
-  // compressed 位必须读（权威 `CreateStringTableMessage::parse`：fixed 之后无条件读 1 位 compressed）。
-  // 早先由 `ctx.readCompressedFlag` 控制且缺省 false ⇒ 每条 CreateStringTable 少读 1 位，其后整包位流前移，
-  // 读出不存在的消息号（实测 32/63 等），签入包因此整包被弃。
+  // compressed 位必须读（权威 `CreateStringTableMessage::parse`：fixed 之后无条件读 1 位 compressed）；
+  // 少读会让后续消息类型错位，签入包因此整包被弃。
   const compressed = r.bit() === 1;
   const table = ctx.stringTables.get(name) ?? new Map<number, { key: string; value: Uint8Array | null }>();
   ctx.stringTables.set(name, table);
@@ -637,9 +630,9 @@ function readCreateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
     return !r.overflowed;
   }
   const dataStart = r.pos;
-  // 条目流解错不得毁掉整包：早先这里解完直接 seek。CS:S 的 `downloadables`（max=8192、97 条）
-  // 在现布局下解到一半就越界 ⇒ `overflowed` 置位后 seek 也清不掉，整包被判失败，包里后续消息全丢
-  // （实测每份夹具都恰好失败 1 个包）。改为：先解到临时表，溢出就丢弃内容、只按声明长度跳过去。
+  // 条目流解错不得毁掉整包：CS:S 的 `downloadables`（max=8192、97 条）在当前布局下可能解到一半就越界，
+  // `overflowed` 置位后 seek 也清不掉，整包会被判失败并丢掉后续消息。
+  // 故先解到临时表，溢出就丢弃内容、只按声明长度跳过去。
   if (dataBits > r.remaining) {
     stats.warnings.push(`包 ${ctx.packetIndex}：字符串表 ${name} 声明 ${dataBits} 位超出包剩余 ${r.remaining} 位，跳过`);
     r.seek(r.limit);
@@ -659,7 +652,7 @@ function readCreateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
 function readUpdateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseStats): boolean {
   updateStringTableCount++;
   const updateStart = r.pos;
-  // `SVC_UpdateStringTable_t::WriteToBuffer`：表号位宽 = `Q_log2(MAX_STRING_TABLES) + 1`（MAX=32 ⇒ 6 位），随后是 16 位「本次变更的条目数」，再往
+  // `SVC_UpdateStringTable_t`：表号 5 位，随后 `changed`（1 位标志为真时读 16 位，否则为 1）与 20 位数据长度。
   const tableId = r.u(5);
   const changed = r.bit() === 1 ? r.u(16) : 1;
   const dataBits = r.u(20);
@@ -678,9 +671,8 @@ function readUpdateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
     ctx.stringTables.set(name, table);
   }
   const dataStart = r.pos;
-  // 必须夹住：该字段偶尔会读出离谱值（实测 14656、16480 位，远超包长）。若照它 seek，游标会
-  // 直接跳出包外，把该包之后的所有消息一起毁掉 —— 实测后果是玩家类轨迹整批消失、导入退回
-  // `posed` 口径（301 条服务器实体）。故上界取「包内剩余位数」，宁可少读也不越界。
+  // 必须夹住：`dataBits` 偶尔会读出远超包长的值，若照它 seek，游标会直接跳出包外，把该包之后的
+  // 所有消息一起毁掉（玩家类轨迹整批消失、导入退回 `posed` 口径）。故上界取「包内剩余位数」，宁可少读也不越界。
   const dataEnd = Math.min(dataStart + dataBits, r.pos + r.remaining);
   // `stringTableMaxEntries` 只由 `svc_CreateStringTable` 填；签入段建的表（含 `userinfo`）不走该消息⇒ 这里走兜底。
   const signonBuilt = !ctx.stringTableMaxEntries.has(name);
@@ -719,11 +711,10 @@ function readUpdateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
     }
     ctx.trace.push(`  [UI] 包 ${ctx.packetIndex} dataBits=${dataBits} 可打印名命中偏移：${hits.join(' ') || '（无）'}`);
   }
-  // 只对 `userinfo` 做条目解码（键已建、更新只发数据 —— 该形态已实测确认）。其它表的更新形式
-  // 本工程尚未定死，若一并按此读会把位流读飞、连带把实体流传坏（实测后果：玩家类轨迹整批消失、
-  // 导入退回 `posed` 口径）。故其它表只按（夹住后的）长度跳过，不解析内容。
+  // 只对 `userinfo` 做条目解码（键已建、更新只发数据）。其它表的更新形式尚未定死，若一并按此读
+  // 会把位流读飞、连带把实体流传坏（玩家类轨迹整批消失、导入退回 `posed` 口径）。
+  // 其它表只按（夹住后的）长度跳过，不解析内容。
   if (updateEntryShift !== 0) r.skip(updateEntryShift);
-  // 只有 `userinfo` 的更新条目形态已定死（键已建好、更新只带 `player_info_s` 数据）。
   if (decodeUpdateEntries && name === 'userinfo') {
     // 改用与创建期完全相同的条目解码器 —— 权威 Source 1 实现就是这么做的（`parse_string_table_update` 与建表共用 `read_table_entry`），条目数取头部读到的 `changed`。
     readStringTableEntries(r, dataBits, changed, table, maxEntries, false, 0, signonBuilt ? 4 : 0, 14);
@@ -738,8 +729,7 @@ function readUpdateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
     }
     r.overflowed = false;
   }
-  // 无条件对齐到声明终点：条目解码可能读得比 `dataEnd` 多（早期实现只在 `r.pos < dataEnd` 时前移，
-  // 多读时把游标留在数据段之外，同样会让后续消息错位）。
+  // 无条件对齐到声明终点：条目解码可能读得比 `dataEnd` 多，不 seek 会把游标留在数据段之外，让后续消息错位。
   if (r.pos !== dataEnd) r.seek(dataEnd);
   // 名称时间线：每次 userinfo 更新后快照一次（tick + 条目值），供面板按时间轮换显示。
   // 快照上限：几十号人反复进出时，每个快照都会复制当时全部条目的值（每条约 132B）。
@@ -752,7 +742,7 @@ function readUpdateStringTable(r: BitReader, ctx: NetContext, stats: DemoParseSt
   return !r.overflowed;
 }
 
-/** 字符串表条目流（引擎 `CNetworkStringTable::WriteUpdate` 的等价读取）： 1 位「下标是否连续」：1 → 下标 = 上一条 + 1。 */
+/** 字符串表条目流（引擎 `CNetworkStringTable::WriteUpdate` 的等价读取）：1 位「下标是否连续」（1 → 上一条 + 1，否则读 `Q_log2(maxEntries)` 位下标），随后可选键（含前缀压缩）、可选值与元数据。 */
 function readStringTableEntries(
   r: BitReader,
   _dataBits: number,
@@ -761,13 +751,13 @@ function readStringTableEntries(
   maxEntries: number,
   userDataFixed: boolean,
   userDataSizeBits: number,
-  /** *签入段建的表在更新条目里于「有无文本」与「有无值」之间多 5 位（实测：userinfo 的条目起点 bit0=连续标志、bit1..4=下标、bit5=有无文本、bit6..10 多出 5 位**、bit11=有无值、bit12..25 = u14 = 132 正好等于 player_info_s 大小）。 */
+  /** 签入段建的表在更新条目里于「有无文本」与「有无值」之间多出的位数（`userinfo` 为 5）。 */
   extraBeforeValue: number,
-  /** *长度字段位宽。签入段建的表实测为 10 位（downloadables 等走 svc_CreateStringTable 的表为 14）。 */
+  /** 长度字段位宽（当前两处调用都传 14）。 */
   lenBits: number,
 ): void {
   const entryBits = qLog2(maxEntries);
-  // 前缀历史是「本次调用内已解出的条目」，不是表里已有的条目 —— 依据权威 `read_string_table_update` / `TableEntries`：`TableEntries::new` 每次都建空 history，只有 `push`（本次解出的条目）才会往里加，`read_table_entry` 的 `get_history` 也只查它。
+  // 前缀历史只记录本次调用内已解出的条目，不是表里已有的条目：权威 `TableEntries::new` 每次都新建空 history，只有 `push`（本次解出的条目）才加入，`read_table_entry` 的 `get_history` 也只查它。
   const history: string[] = [];
   let lastEntry = -1;
   for (let i = 0; i < numEntries && !r.overflowed; i++) {
@@ -883,7 +873,7 @@ function decodePacketEntities(
   let exitReason = 'count';
   for (let i = 0; i < maxIter && !r.overflowed; i++) {
     // 读到声明长度为止时，剩余位数不足以再容纳一条最小实体头（`uBitVar` 6 位 + 2 位标志 = 8 位）
-    // 就停——否则会从删除表结束位与包尾对齐位里"读"出phantom实体，实测会多读 1..7 位。
+    // 就停——否则会从删除表结束位与包尾对齐位里"读"出 phantom 实体。
     if (ctx.entityLoopMode === 'untilEnd' && end - r.pos < entityStopThreshold) {
       exitReason = 'guard';
       break;
@@ -897,18 +887,18 @@ function decodePacketEntities(
       ctx.trace &&
       ctx.overflowTraced < 8
     ) {
-      // 只留痕第一次越界：本条消息此前每条记录的位区间与实体号，用于定位退化的起点
+      // 只留痕第一次越界：记录本条消息前面每条记录的位区间与实体号，用于定位退化的起点
       ctx.overflowTraced++;
       ctx.trace.push(
         `  [OVF] 首次越界：包 ${ctx.packetIndex} 消息第 ${decoded} 条，实体号 ${entityIndex}（上限 ${maxEntries}）\n` +
           `        前面各级记录：${recs.join(' ')}`,
       );
     }
-    // 越界判据用实体号真上限（MAX_EDICT_BITS ⇒ 2048），而不是头里的 maxEntries （本录像读到 333）。
+    // 越界判据用实体号真上限（MAX_EDICT_BITS ⇒ 2048），而不是头里的 maxEntries。
     if (entityIndex >= MAX_EDICT_COUNT || entityIndex < 0) {
-      // 实体号越界：只记录，不中断——中断会让整段实体流错位（早期实现即因此少读实体）。
-      // 警告必须限量：真录像上关闭中断时越界可达 90 万次，逐条 push 字符串既吃掉内存也把
-      // 解析拖慢两个数量级（实测 4 MB 从 0.3 s 涨到 75 s），而前若干条已足够定位。
+      // 实体号越界：只记录，不中断——中断会让整段实体流错位。
+      // 警告必须限量：越界可能成千上万次，逐条 push 字符串既吃内存也显著拖慢解析，
+      // 前若干条已足够定位。
       stats.entityOverflow++;
       if (stats.entityOverflow <= OVERFLOW_WARN_LIMIT) {
         stats.warnings.push(`包 ${ctx.packetIndex}：实体号 ${entityIndex} 越界（上限 ${maxEntries}）`);
@@ -950,9 +940,9 @@ function decodePacketEntities(
     const isEnter = (flags & FHDR_ENTERPVS) !== 0;
     if (isEnter) {
       if (ctx.preClassBits > 0) r.u(ctx.preClassBits);
-      // 优先用已解析类别表的位宽（log_base2(类别数)+1，实测 197 ⇒ 8 位）：`svc_ServerInfo` 的
-      // `max_classes` 实测为 8194（⇒14 位，与引擎实际使用的位宽不符），而 `svc_ClassInfo` / 发送表
-      // 要晚于首批实体消息才到 ⇒ 早期消息必须直接以类别表为准，否则每条 `Enter` 多读 6 位。
+      // 优先用已解析类别表的位宽（log_base2(类别数)+1）：`svc_ServerInfo` 的 `max_classes` 是上限，
+      // 可能与引擎实际使用的位宽不符；而 `svc_ClassInfo` / 发送表晚于首批实体消息才到
+      // ⇒ 早期消息必须直接以类别表为准，否则每条 `Enter` 多读位。
       const effBits = ctx.classIdBitsOverride
         || (ctx.dataTables.classIdBits > 0 ? ctx.dataTables.classIdBits : ctx.classIdBits)
         || MAX_SERVER_CLASS_BITS;
@@ -964,8 +954,7 @@ function decodePacketEntities(
       }
       ctx.entityClass.set(entityIndex, classId);
       // 实体属性表只存本帧 delta 写过的项；取值时再用该类基线兜底（见 `demo.ts` 的
-      // `effectiveProp`）。早先这里直接 `new Map(baseline)` 整表复制，对 `CCSPlayerResource`
-      // 这类上千属性的类别每条实体都要复制一次，实测把解析耗时放大了两个数量级。
+      // `effectiveProp`）。避免对 `CCSPlayerResource` 这类上千属性的类别每条实体都整表复制基线。
       ctx.entityProps.set(entityIndex, new Map());
     }
     if (classId < 0) {
@@ -988,9 +977,8 @@ function decodePacketEntities(
       }
       continue;
     }
-    // 属性列表必须无条件读取：原先这里是 if (ctx.trace || ctx.indexHistogram.size >= 0) {，
-    // 该条件恒为真（Map 的 size 永不为负），却把「诊断关闭时整条属性列表被跳过」的结构错误
-    // 藏在了死条件背后。现在主路径无条件读属性；轨迹与下标直方图这类诊断只在 trace 打开时收。
+    // 属性列表必须无条件读取：任何按诊断开关跳过属性列表的分支都会破坏后续实体的位流；
+    // 轨迹与下标直方图这类诊断只在 trace 打开时收集。
     const tracing = ctx.trace !== null;
     const seen: number[] = [];
     const snapBefore = ctx.trace ? new Map(props) : null;
@@ -1011,8 +999,7 @@ function decodePacketEntities(
           `头起=${headStart} 下标=[${seen.join(',')}]`,
       );
     }
-    // 诊断：在每条实体记录的属性列表之后额外跳 N 位（可负）。用途——实测「第 1 条记录永远合法、
-    // 第 2 条永远越界」，说明第 1 条稳定地少读/多读了一段固定长度的位；这里用一维搜索找那个 N。
+    // 诊断：在每条实体记录的属性列表之后额外跳 N 位（可负），用于一维搜索属性列表的固定长度偏差。
     if (ctx.propListPadBits !== 0) r.skip(ctx.propListPadBits);
     if (steps) ctx.trace!.push(`      [ITEMS] 包${ctx.packetIndex} #${entityIndex} ${steps.join(' ')}`);
     // 追踪两类：前 40 条解码；以及任何带「世界坐标 / 视向」下标的解码（真录像里玩家才有）
@@ -1106,12 +1093,12 @@ export let updateStringTableCount = 0;
 export let updateStringTableEntries = 0;
 export const updateStringTableNames = new Map<string, number>();
 
-/** 诊断：类别号位宽的三个候选来源实测值。 */
+/** 诊断：类别号位宽的三个候选来源当前值。 */
 export const classBitsDiag = { maxClasses: -1, n: -1, classes: -1, bits: -1 };
 
-/** *名称时间线：记录机器人会共用同一人物、改名显示当前关卡** ⇒ 名字是时变属性，必须按 (tick, 槽位) 记录成历史，面板按当前 tick 取用，而不是只留一张快照。 */
+/** 名称时间线：记录机器人会共用同一人物、改名显示当前关卡 ⇒ 名字是时变属性，必须按 (tick, 槽位) 记录，面板按当前 tick 取用，而不是只留一张快照。 */
 export const userinfoTimeline: Array<{ tick: number; entries: Array<{ idx: number; value: Uint8Array }> }> = [];
-/** 名称时间线的条数上限（几十人进出时不够用的旧值是 4000）。 */
+/** 名称时间线的条数上限。 */
 const USERINFO_SNAPSHOT_MAX = 20000;
 /** 名称时间线的字节预算：快照会复制全部条目值，人多时先撞这一条。 */
 const USERINFO_SNAPSHOT_BUDGET = 24 * 1024 * 1024;
@@ -1169,7 +1156,7 @@ export function setVectorNoScaleAsCoord(v: boolean): void {
   vectorNoScaleAsCoord = v;
 }
 
-/** `untilEnd` 口径下的循环停止阈值（剩余位数小于它就停）。缺省 8（= 一条最小实体头的位数）。诊断开关：实测多读恒为 7 位、且与类别/属性无关，而 7 与「阈值 8」只差 1，故扫描该阈值。 */
+/** `untilEnd` 口径下的循环停止阈值（剩余位数小于它就停）。缺省 8（= 一条最小实体头的位数）；扫描该值可校准多读位数。 */
 export let entityStopThreshold = 8;
 
 /** 设置循环停止阈值（见 `entityStopThreshold`）。 */
@@ -1238,9 +1225,8 @@ export function readPropList(
     const value = decodeProp(flat[index].prop, r, flat[index].elementProp, flat[index].vectorElems);
     if (steps) {
       const pd = flat[index].prop;
-      // 同时打出定义本身（类型 / 标志 / 位宽）与本次 `flat` 的长度：用来判定「同一下标在不同帧
-      // 是否拿到了不同定义」—— 实测 `m_vecOrigin` 的值位宽在帧间出现 17 位与 96 位两种，而静态表项
-      // 本不该变，故必须把定义一并留痕。
+      // 同时打出定义本身（类型 / 标志 / 位宽）与本次 `flat` 的长度：静态表项不应在帧间变化，
+      // 若同一下标的值位宽或定义对不上，可据留痕判定。
       steps.push(
         `${index}:${pd.name}(t=${pd.type},f=0x${pd.flags.toString(16)},n=${pd.numBits ?? '-'},len=${flat.length})[${itemStart}..${r.pos}]=${JSON.stringify(value).slice(0, 24)}`,
       );
@@ -1283,7 +1269,7 @@ export function decodeProp(
     case PropType.Float:
       return decodeFloat(p, r);
     case PropType.Vector: {
-      // 诊断钩子：让运行时自报走了哪一支、消耗多少位（此前一直是按标志位推理，见 `onVectorBranch`）。
+      // 诊断钩子：让运行时自报走了哪一支、消耗多少位（见 `onVectorBranch`）。
       const vbStart = r.pos;
       const vb = (branch: string, v: string | number | number[]): string | number | number[] => {
         if (onVectorBranch) onVectorBranch(p.name, branch, r.pos - vbStart, r.overflowed);
@@ -1291,7 +1277,7 @@ export function decodeProp(
       };
       if ((p.flags & SPROP.NORMAL) !== 0) return vb('NORMAL', r.vec3Normal());
       // `SPROP_COORD` 的向量是逐轴定点坐标（三轴各一次 ReadBitCoord），
-      // 不是 `WriteBitVec3Coord` 的「三轴存在位 + 各轴坐标」形式——用 7 条类别基线实测判定。
+      // 不是 `WriteBitVec3Coord` 的「三轴存在位 + 各轴坐标」形式。
       if ((p.flags & SPROP.COORD) !== 0) return vb('COORD', [r.coord(), r.coord(), r.coord()]);
       // 多人坐标变体（玩家 `m_vecOrigin` 走的就是这几支）：`SPROP_COORD_MP` / `_LOWPRECISION` / `_INTEGRAL`（`dt_common.h` 的 `1<<13` / `1<<14` / `1<<15`）。
       if ((p.flags & SPROP.COORD_MP_INTEGRAL) !== 0) {
@@ -1306,8 +1292,8 @@ export function decodeProp(
       // 向量的位宽是「三轴合计」（权威实现把向量记成 `32*3`，其 `Display` 再 `/3` 显示）。
       const axis: SendProp = p;
       // 诊断开关：NOSCALE 向量改按定点（`coord`）读，用来判定线上到底是哪一种编码。
-      // 判据：若改后属性下标列表不再冒出 ≥ 扁平表长度的垃圾值（实测出现 1053，而表长 634），
-      // 说明定点才是对的；反之维持定长 32 位浮点。
+      // 判据：属性下标列表若出现 ≥ 扁平表长度的值，说明编码判错；全部合法则定点编码成立；
+      // 反之维持定长 32 位浮点。
       if (vectorNoScaleAsCoord) return vb('COORD_FORCED', [r.coord(), r.coord(), r.coord()]);
       const vOut = vb('SCALED', [decodeFloat(axis, r), decodeFloat(axis, r), decodeFloat(axis, r)]);
       return vOut;
@@ -1316,9 +1302,8 @@ export function decodeProp(
       return [decodeFloat(p, r), decodeFloat(p, r)];
     case PropType.String: {
       const n = r.u(9);
-      // 必须按 UTF-8 解码：早先逐字节 `String.fromCharCode(r.u(8))` 等于按 Latin-1 解释，
-      // 多字节字符全成乱码 —— 实测 `m_szClan` 里应有的 `主关卡 48.505 | tl` 解出 `48ï¼ - N`
-      // 这种形态（`ï¼` 正是 `％`(U+FF05 = EF BC 85) 被当 Latin-1 的结果），玩家名因此不可读。
+      // 必须按 UTF-8 解码：逐字节 `String.fromCharCode` 等于按 Latin-1 解释，多字节字符
+      // （如 `m_szClan` 中的中文）会变乱码，玩家名因此不可读。
       const raw = new Uint8Array(n);
       for (let i = 0; i < n; i++) raw[i] = r.u(8);
       return utf8Decoder.decode(raw);
@@ -1364,7 +1349,7 @@ function decodeVarInt(p: SendProp, r: BitReader): number {
   return r.uBitVar();
 }
 
-/** 浮点属性解码（规则见文件头注释）。 */
+/** 浮点属性解码：按 `SPROP_*` 标志分支到对应编码。 */
 function decodeFloat(p: SendProp, r: BitReader): number {  const f = p.flags;
   if ((f & SPROP.COORD) !== 0) return r.coord();
   if ((f & SPROP.COORD_MP_INTEGRAL) !== 0) return r.coordMp(true, false);
@@ -1372,8 +1357,7 @@ function decodeFloat(p: SendProp, r: BitReader): number {  const f = p.flags;
   if ((f & SPROP.COORD_MP) !== 0) return r.coordMp(false, false);
   if ((f & SPROP.NOSCALE) !== 0) return r.f32();
   // 权威 `FloatDefinition::new` 的第 6 支：`SPROP_NORMAL`（0x20，即 `SPROP_VARINT`）在浮点上
-  // 表示变长浮点。Int 侧早已按此分流，Float 侧此前缺这一支。**本录像实测：全类别中
-  // 「Float 且带 0x20」为 0 个**，故它不是本录像错位的原因，但补上以免在别的录像上静默读错。
+  // 表示变长浮点，与 Int 侧同规则。
   if ((f & SPROP.NORMAL) !== 0) return decodeVarInt(p, r);
   const bits = p.numBits ?? 0;
   // `numBits <= 0`（发送表里写作 -1）或 >= 32 都表示「不量化，直接 32 位浮点」

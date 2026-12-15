@@ -92,8 +92,7 @@ export class ReplayVisuals {
       const visible = entry ? entry.track.visible : true;
       o.trail.visible = this.showTrail && visible;
       // 总开关是权威：`showTickNodes`（时间轴「tick 点」复选框）与「这条轨道自己有没有被关掉」
-      // 是相与关系。早先写成 `tickByTrack.get(...) ?? showTickNodes`（覆写），而录像会话每次切人都会
-      // 写一条 per-track 的「显示」⇒ 总开关永远轮不到生效，那个复选框点了没反应（owner 实测：像装饰品）。
+      // 是相与关系；per-track 设置只能进一步关闭，不能绕过总开关重新点亮。
       o.tickNodes.visible = this.showTickNodes && (this.tickByTrack.get(o.trackId) ?? true) && visible;
       o.startMark.visible = visible;
       o.endMark.visible = visible;

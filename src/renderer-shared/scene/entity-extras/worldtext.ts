@@ -11,7 +11,7 @@ import {
 } from './billboard-batch.js';
 import { parseEntityColor } from './colors.js';
 
-/** 画在其它半透明光效之前（文字不被光晕盖掉）。 */
+/** 画在其它半透明光效前（文字不被光晕盖掉）。 */
 const WORLDTEXT_RENDER_ORDER = 11;
 const DEFAULT_TEXT_SIZE = 10;
 /** 图集固定宽度（POT）：2048 足够本图最长一行（约 500 px @32 px 字高）。 */

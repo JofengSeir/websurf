@@ -213,8 +213,7 @@ export class EntitySystem implements EntityRuntime {
       data: event.data,
     };
     this.events.push(full);
-    // 摊还截断：原实现每条超限都 `splice(0, 1)`，在地图连锁输出 / 长会话高频 emit 下
-    // 每次都要搬移整个数组（O(n²)）。改为攒到 2×上限再一次性削回上限：单条摊还 O(1)，
+    // 摊还截断：攒到 2×上限再一次削回上限，单条摊还 O(1)，避免高频 emit 下每次搬移整个数组（O(n²)）；
     // 长度始终不超过 2×上限，仍保留最近 MAX_DIAG_EVENTS 条供诊断。
     if (this.events.length >= MAX_DIAG_EVENTS * 2) {
       this.events.splice(0, this.events.length - MAX_DIAG_EVENTS);
@@ -352,7 +351,7 @@ export class EntitySystem implements EntityRuntime {
         }
       }
     }
-    // targetname 在这里被写回 ''：实体名字索引（entity-list.ts）要同步摘掉旧名字，
+    // targetname 在这里被写回 ''：实体名字索引（entity-list.ts）要同步摘掉原名字，
     // 否则下一张图 `findFirstByName` 还能命中这个跨图残留的玩家伪实体。
     this.entList.refresh(player);
   }
@@ -544,7 +543,7 @@ export class EntitySystem implements EntityRuntime {
         entity.touchLinks.delete(other);
       }
     }
-    // 单次遍历摘 link：原实现每个被删实体都把 `entList.entities` 全扫一遍（O(N×D)）。
+    // 单次遍历摘 link：避免每个被删实体各扫一遍 `entList.entities`（O(N×D)）。
     for (const alive of this.entList.entities) {
       if (alive.touchLinks.size === 0) continue;
       for (const entity of doomed) alive.touchLinks.delete(entity);
@@ -725,7 +724,7 @@ export class EntitySystem implements EntityRuntime {
     return registryFor(this).suppressedBrushIndices();
   }
 
-  /** 模板接管概况（诊断 / 测试）：managed 与留给 b 的多站点清单。 */
+  /** 模板接管概况（诊断 / 测试）：managed 与多站点未接管清单。 */
   templateStats(): TemplateSummary {
     return registryFor(this).summary();
   }

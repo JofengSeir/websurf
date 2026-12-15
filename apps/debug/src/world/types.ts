@@ -1,4 +1,4 @@
-/** `apps/debug` 侧 WASM 导出 JSON 的类型面：标注 `BspProcessor` （`apps/debug/crates/wasm/src/lib.rs`）的 `export_brushes_planes` / */
+/** `apps/debug` 侧 WASM 导出 JSON 的类型面：`BspProcessor`（`apps/debug/crates/wasm/src/lib.rs`）的 `export_brushes_planes` 等导出结构。 */
 
 // brush 平面与 brush（export_brushes_planes）
 

@@ -17,11 +17,11 @@
 //! 边界：只做解析与装配，产出 Rust 类型；转 JS 错误值、序列化 JSON、`Option::take` 消费 BSP 等
 //! 薄壳职责留在各端。本模块不接触 DOM / 渲染 / 物理模拟。
 //!
-//! 不变量（搬动自各端时逐条保留，导出结果须与搬动前逐字节相同）：
+//! 跨端不变量（改动会影响三端 WASM 导出）：
 //! - 跨端差异一律用**形参**表达，不留分叉实现：`collect_pakfile_models` 的
 //!   `vhv_log`（三端 stderr 口径不同）；`resolve_pakfile_materials` 的 `decode_textures`
-//!   （viewer 恒 `true`）。模型名比对口径自 T-460 WP5 起**不再是形参**：固定逐字符精确相等
-//!   （D-111 取 (a)+(c)，三端不再各传）。
+//!   （viewer 恒 `true`）。模型名比对固定为逐字符精确相等、不随端传参：zip 条目名不做
+//!   ASCII 小写折叠，否则同一张图会在不同端导出不同结果。
 //! - 提取与解析**不产生失败返回**：单条目读取失败、`vhv` 解析失败、三件套缺件都只跳过并计数。
 //!   [`collect_pakfile_models`] 的唯一 `Err` 是 PAKFILE 互斥锁被毒化，文本为
 //!   `pakfile 锁定失败: <Debug>`；各端把该文本原样转成 JS 错误值，不经 `to_js_err`
@@ -47,7 +47,7 @@ pub struct PakMaterials {
     /// `材质名 → mosaic 字节码`，键与 [`PakMaterials::textures`] **逐一对应**（含 `#bump` 那条）。
     ///
     /// 为什么在这里顺手出：mosaic 只要把图缩到 ≤50 像素，而本函数本来就已经把 VTF 解成了图 ——
-    /// 分开算就等于把同一批贴图再解一遍。实测 `surf_kraken` 的整个 mosaic pass 要 45~57 s，其中
+    /// 分开算就等于把同一批贴图再解一遍（`surf_kraken` 的整个 mosaic pass 约 45~57 s，其中
     /// **模型那一半与 GLB 导出完全重复**（两边都跑 `collect_pakfile_models` + 本函数）；
     /// 这份缓存让 `BspProcessor::export_mosaic_manifest` 不必再解析一遍模型材质。
     pub mosaic: HashMap<String, String>,
@@ -61,8 +61,10 @@ pub struct PakMaterials {
     pub additive: HashSet<String>,
     /// 双面渲染材质名集合（`$nocull 1`）。
     pub nocull: HashSet<String>,
+    /// `材质名 → 法线贴图表键`：值形如 `<材质名>#bump`，指向 `textures` 里解出的 `$bumpmap` PNG；
+    /// 材质 extras 只记这个键。
+    pub bumpmaps: HashMap<String, String>,
     /// `材质名 → $envmaptint`（仅 `$envmap` 材质）：渲染端据此挂 env_cubemap 近似反射。
-    pub bumpmaps: HashMap<String, String>, // `材质名 → 法线贴图表键`（T-627/P8）：值形如 `<材质名>#bump`，指向 `textures` 里解出的 `$bumpmap` PNG；材质 extras 只记这个键
     pub envmap_tints: HashMap<String, [f32; 3]>,
     pub envmap_params: HashMap<String, [f32; 2]>,
     pub phong: HashMap<String, [f32; 5]>,
@@ -87,7 +89,7 @@ pub struct PakMaterials {
     pub animated_textures: HashMap<String, (u32, f32)>,
 }
 
-/// `collect_pakfile_models` 末尾那条 `vhv` 统计日志的口径（三端历史差异，逐端保留）。
+/// `collect_pakfile_models` 末尾那条 `vhv` 统计日志的口径；三端 stderr 输出不同，由调用方传入。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum VhvLog {
     /// 不打印（viewer 口径）。
@@ -99,7 +101,7 @@ pub enum VhvLog {
 }
 
 /// 一次 [`collect_pakfile_models`] 的完整产物；三份数据一起缓存，供同一个 `BspProcessor`
-/// 的多个导出入口复用（T-730：debug / game 一次加载会跑 4 遍同一份收集）。
+/// 的多个导出入口复用，避免 debug / game 一次加载重复跑同一份收集。
 pub struct PakfileModels {
     pub models: Vec<InMemoryModel>,
     pub static_props: Vec<StaticProp>,
@@ -121,9 +123,8 @@ pub fn collect_pakfile_models_bundle(
 /// 返回 `(模型三件套, 静态道具放置表, PAKFILE 全部条目名)`；第三项是**未过滤**的全部条目名，
 /// 供 [`pakfile_models::PakIndex`] 复用，避免为找材质再遍历 zip。
 ///
-/// 模型名比对口径**固定为逐字符精确相等**（T-460 WP5 / D-111 取 (a)+(c)）：被引用模型名与
-/// zip 条目名不做 ASCII 小写折叠——该口径此前由形参表达，viewer 传 `true` 会让同一张图在
-/// 三端导出不同的 prop 集合。`vhv_log` 见 [`VhvLog`]。
+/// 模型名比对**固定为逐字符精确相等**：被引用模型名与 zip 条目名不做 ASCII 小写折叠——
+/// 折叠会让同一张图因大小写差异在不同端导出不同的 prop 集合。`vhv_log` 见 [`VhvLog`]。
 ///
 /// 失败语义：zip 互斥锁被毒化时返回已成型的中文错误文本，其余情况一律不失败——单个条目读取出错、
 /// `sp_*.vhv` 解析失败、模型三件套缺件都只跳过该条目并计数。
@@ -370,8 +371,8 @@ pub fn resolve_pakfile_materials(
 ) -> PakMaterials {
     let mut out = PakMaterials::default();
 
-    // 基名索引只建一次：回退表通常约 1 万键，而旧实现把它放在 `fallback_texture_png` 内部，
-    // 每次基名兜底都重建一遍（「10×–200× 加载热点」之一）；这里按调用建一份，下面 5 个取图点复用。
+    // 基名索引只建一次：回退表通常约 1 万键，按调用建一份，下面 5 个取图点复用，
+    // 避免每次基名兜底都重建。
     let fallback_stems = fallback.map(bsp_to_gltf_core::FallbackStemIndex::build);
     let fallback_png = |paths: &[&str]| -> Option<Vec<u8>> {
         let fallback = fallback?;
@@ -416,7 +417,7 @@ pub fn resolve_pakfile_materials(
                 // VMT 未打包 ⇒ 连 `$basetexture` 都无从得知。按**同一组候选键**（`<搜索路径>/<材质名>`
                 // 加末尾的裸名）查一次回退表：模型材质名常是裸基名（`metalfence007a`），其真实键却是
                 // 源资源路径（`materials/metal/metalfence007a`），`search_paths` 正是补前缀的来源。
-                // 查不到再按不透明处理（保留碰撞）。此前这里直接 `continue`，回退表永不参与（T-662）。
+                // 查不到再按不透明处理（保留碰撞）。
                 if decode_textures {
                     let keys: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
                     if let Some((png, code)) =
@@ -561,12 +562,11 @@ pub fn resolve_pakfile_materials(
                     );
                 }
             }
-            // `$bumpmap`（T-627/P8）：法线贴图也解成 PNG 进同一张贴图表，键用 `<材质名>#bump`
+            // `$bumpmap`：法线贴图也解成 PNG 进同一张贴图表，键用 `<材质名>#bump`
             // （与基色键同源且不会与基色/其它材质重名）；`bumpmaps` 记下这层映射，`push_material`
             // 据此把**纹理下标**写进材质 extras。与基色贴图无关：基色缺失也照样收法线图。
-            // 取图两路与基色同策：先 pakfile，再默认纹理包（T-667 —— 此前只有 pakfile 一路，
-            // 法线 VTF 没打进图的材质会**静默丢法线图**，实测地图 pakfile 内声明 `$bumpmap` 的
-            // VMT 里有约 6% 属这种情况）。查表键用 `$bumpmap` 路径本身：包内若以该路径为键，
+            // 取图两路与基色同策：先 pakfile，再默认纹理包；法线 VTF 没打进图的材质若只查
+            // pakfile 会静默丢法线图。查表键用 `$bumpmap` 路径本身：包内若以该路径为键，
             // 那条内容就是这张法线图；材质名作为第二候选。
             if let Some(bump) = info.bumpmap.clone() {
                 let key = format!("{}#bump", tex.name);
@@ -731,15 +731,15 @@ fn default_true() -> bool {
 /// 这些实体 brush 不参与玩家碰撞（MASK_PLAYERSOLID 不包含 trigger 面）：
 /// `trigger_*` / `func_illusionary` / `func_occluder` / `func_dustmotes` / `func_areaportal` /
 /// `func_precipitation` / `func_dustcloud` / `func_smokevolume` / `func_lod`。
-/// 若导出为固体碰撞体，玩家会在触发区域踩到透明空气墙（用户实测的导出 bug）。
+/// 若导出为固体碰撞体，玩家会在触发区域踩到透明空气墙。
 ///
 /// `func_dustcloud` / `func_smokevolume` 是纯视觉体积（`CFunc_DustCloud` / `CFuncSmokeVolume`
-/// 都 `SetSolid(SOLID_NONE)`）；`func_lod` 同理（`CFunc_LOD` 只做距离淡出）。surf_voyager 的
-/// 全部 64 个出生点都在一个 `func_dustcloud` 体积内，之前被当固体把玩家整局卡死（用户实测）。
+/// 都 `SetSolid(SOLID_NONE)`）；`func_lod` 同理（`CFunc_LOD` 只做距离淡出）。如 `surf_voyager` 的
+/// 全部 64 个出生点都在一个 `func_dustcloud` 体积内，当固体导出会把玩家整局卡死。
 ///
 /// `func_buyzone` 是 CS:GO 的购买区触发体积（L4D2 引擎没有该类，实体创建失败、brush 不参与
 /// 玩家碰撞）；ze_cursed_bear_tales 的 3 个 `func_buyzone` 体积正好罩住 T/CT 出生点房间，
-/// 被当固体后玩家出生即嵌在实心里、全候选无解 ⇒ 整局冻结（WASD 完全不动，2026-11-23 实测）。
+/// 若被当固体，玩家出生即嵌在实心里、全候选无解 ⇒ 整局冻结（WASD 完全不动）。
 pub fn entity_is_non_solid(classname: &str) -> bool {
     classname.starts_with("trigger_")
         || classname == "func_illusionary"
@@ -905,8 +905,7 @@ pub fn brush_entity_indices(bsp: &vbsp::Bsp) -> Vec<i32> {
 /// `src/scripts/check-entity-start-solid.mjs` 都读同一份）。改规则必须同时改两侧与夹具。
 ///
 /// 消费方是 brush JSON 导出：初始关的实体 brush 带上 `start_solid=false`，物理世界建好后
-/// 这些碰撞体不参与查询——修复「实体层判关、物理层仍当实心墙」（ze_cursed 的 `lvl3_wt03`
-/// 横在购买区出口，玩家出不去）。
+/// 这些碰撞体不参与查询，避免出现「实体层判关、物理层仍当实心墙」。
 pub fn entity_start_solid(bsp: &vbsp::Bsp) -> Vec<bool> {
     bsp.entities
         .iter()
@@ -928,7 +927,7 @@ pub fn entity_start_solid(bsp: &vbsp::Bsp) -> Vec<bool> {
 ///
 /// 口径与 Source 一致：`spawnflags` / `StartDisabled` / `spawnpos` 都是 KV 文本，
 /// `trim()` 后必须**整体**是 i64，否则当 0（`"1abc"` 是 0，不是 1——`parseFloat`/`atoi`
-/// 会截断成 1，这正是 TS 侧旧实现与 Rust 漂移的来源）。
+/// 会截断成 1，TS 侧须用同样的整体解析）。
 ///
 /// - `func_wall_toggle`：`spawnflags & 1 == 0`（bit0 = START_OFF；**不看** StartDisabled）；
 /// - `func_brush`：`StartDisabled == 0`（不看 spawnflags）；
@@ -959,7 +958,7 @@ pub fn eval_entity_start_solid(
 /// 确定每个 brush 应平移的模型 origin（Z-up 世界坐标）。
 ///
 /// 实体模型的 brush 几何以局部坐标存储（相对实体 origin），而 `dmodel_t.origin` 字段在本工具链的
-/// BSP 中不可靠（实测为垃圾值/0），权威来源是 entities lump 中实体的 `origin` keyvalue（与
+/// BSP 中不可靠（常为垃圾值或 0），权威来源是 entities lump 中实体的 `origin` keyvalue（与
 /// `parse_teleports` 一致）。worldspawn（model[0]）局部即世界，无需平移；无实体引用的 model 跳过。
 pub fn build_brush_model_origins(bsp: &vbsp::Bsp) -> Vec<[f32; 3]> {
     let mut origins = vec![[0.0f32; 3]; bsp.brushes.len()];
@@ -1385,8 +1384,8 @@ mod tests {
 
     #[test]
     fn func_buyzone_is_non_solid() {
-        // CS:GO 购买区体积在 L4D2 下不创建、不参与玩家碰撞；被当固体时
-        // ze_cursed 的 T/CT 出生点整局冻结（2026-11-23 实测）。
+        // CS:GO 购买区体积在 L4D2 下不创建、不参与玩家碰撞；若被当固体，
+        // T/CT 出生点会被封死。
         assert!(entity_is_non_solid("func_buyzone"));
         assert!(entity_is_non_solid("trigger_multiple"));
         assert!(entity_is_non_solid("func_dustcloud"));

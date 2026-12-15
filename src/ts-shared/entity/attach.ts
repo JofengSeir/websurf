@@ -49,7 +49,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
   };
   const host = createObservingHost(options.getPlayerState, {
     // 载荷带上 angles/velocity：增强插件（`entity:teleport` 消费方）需要朝向才能按
-    // Source 语义落点；旧格式（裸 origin）不再产生，但插件仍兼容解析。
+    // Source 语义落点；插件同时兼容仅带裸 origin 的载荷。
     teleport: (origin, angles, velocity) => effect('entity:teleport', JSON.stringify({ origin, angles, velocity })),
     addVelocity: (v) => effect('entity:addVelocity', JSON.stringify(v), { x: v[0], y: v[1], z: v[2] }),
     baseVelocity: (v) => effect('entity:baseVelocity', JSON.stringify(v), v ? { x: v[0], y: v[1], z: v[2] } : undefined),
@@ -59,7 +59,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     removePlayer: () => effect('entity:removePlayer', ''),
     gameText: (message) => effect('game_text', message),
     // 载荷带上颜色：增强插件（`env_fade` 消费方）要用 rendercolor/renderamt 才能按参数
-    // 呈现过场渐变；旧格式（duration/hold/flags 三个数字）不再产生，但插件仍兼容解析。
+    // 呈现过场渐变；插件同时兼容裸数字三元组 `duration/hold/flags` 载荷（颜色按黑色处理）。
     fade: (color, duration, hold, flags) => effect('env_fade', JSON.stringify({ color, duration, hold, flags })),
     serverCommand: (c) => effect('servercommand', c),
     clientCommand: (c) => effect('clientcommand', c),

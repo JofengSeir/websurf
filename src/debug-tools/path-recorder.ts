@@ -10,13 +10,13 @@ import {
 
 /** 路径节点。 */
 export interface PathPoint {
-  /** 时间戳（ms）：调用方传入的 `performance.now`；tick 节点另经非递减钳制（见文件头）。 */
+  /** 时间戳（ms）：调用方传入的 `performance.now`；tick 节点另经非递减钳制。 */
   t: number;
   /** 脚底中心坐标（HU）——`PhysWorld` 状态的三元组原样，不做任何换算。 */
   x: number;
   y: number;
   z: number;
-  /** 残差（HU）：历史字段（旧双线时代的权威/发布位置差）；当前调用点恒传 `undefined`，故实际不出现。 */
+  /** 残差（HU）：权威位置与发布位置的差；当前调用点恒传 `undefined`，导出 CSV 该列为空。 */
   residual?: number;
   /** 垂距（HU）：该 tick 点到渲染折线的最短距离；仅当 `perpDistAt` 返回有限值时才存在。 */
   perp?: number;
@@ -291,7 +291,7 @@ class LineBuffer {
     this.geo.setDrawRange(0, 0);
   }
 
-  /** 前 `count` 个顶点的坐标视图（`subarray`，与内部缓冲共享内存）：只读使用； `grow` 换数组后旧视图不再跟随。 */
+  /** 前 `count` 个顶点的坐标视图（`subarray`，与内部缓冲共享内存）：只读使用；`grow` 重新分配后先前返回的视图失效。 */
   positions(): Float32Array {
     return this.pos.subarray(0, this.count * 3);
   }
@@ -521,7 +521,7 @@ export class PathRecorder {
     return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f };
   }
 
-  /** 垂距（面板用，近似）：点 p 到渲染折线的最短距离， d = min over 合格线段 的 |p − proj_clamped(p, seg)|，合格线段 = 长度 ≤ `JUMP_BREAK`（更长的段被跳过，零长段也跳过）。 */
+  /** 垂距（面板用，近似）：点 p 到渲染折线的最短距离，d = min over 合格线段 |p − proj_clamped(p, seg)|，合格线段 = 长度 ≤ `JUMP_BREAK`（更长的段被跳过，零长段也跳过）。 */
   private perpDistAt(t: number, x: number, y: number, z: number): number {
     const R = this.renderNodes;
     const n = R.length;
@@ -845,7 +845,7 @@ export class PathRecorder {
         render: this.renderNodes.filter((p) => p.rec).map((p) => {
           const out: Record<string, number> = { t: p.t, x: p.x, y: p.y, z: p.z };
           // 逐步状态（速度/着地/按键/步长）：有就带上，供离线逐帧重放；
-          // 老调用方不传时字段自然缺席，导出形状保持向后兼容。
+          // 调用方未提供时字段缺席，消费方需按可选字段读取。
           if (p.vx !== undefined) { out.vx = p.vx; out.vy = p.vy as number; out.vz = p.vz as number; }
           if (p.g !== undefined) out.g = p.g;
           if (p.k !== undefined) out.k = p.k;
@@ -878,7 +878,7 @@ export class PathRecorder {
     return rows.join('\n');
   }
 
-  /** 释放 render 线与 tick 线的几何体与材质；tick 节点方点与偏差梳两个缓冲不在其中。本仓无调用点（见类头注的「生命周期」）。 */
+  /** 释放 render 线与 tick 线的几何体与材质；tick 节点方点与偏差梳两个缓冲不在其中。本仓无调用点。 */
   dispose(): void {
     this.renderBuf.dispose();
     this.tickBuf.dispose();
