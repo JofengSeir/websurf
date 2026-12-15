@@ -4,9 +4,9 @@
  *
  * 只管高确定性的机械红线，不做风格审查：
  * 1) 当前分支为 `main`：禁止直接往 main 提交（§0 红线，除非 PRECHECK_BYPASS=1）；
- * 2) staged 了生成物 / 本地目录：pkg/、dist/、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache/、.tmp/、.dsh/；
+ * 2) staged 了生成物 / 本地目录或约定不入库的本机文档：pkg/、dist/、web/*.wasm、web/*.js（不含已知源码）、web/*.d.ts、web/textures.mtz、web/vmts.json、.wasm-pack-cache/、.tmp/、.dsh/、docs/；
  * 3) staged 的 .cmd / .bat / .ps1 必须是纯 CRLF + 纯 ASCII（cmd.exe 解析 LF-only 脚本会撕行，chcp 65001 下非 ASCII 会咬命令）；
- * 4) staged 的文本源码/配置（ts/js/mjs/cjs/json/rs/yml/yaml/md）不得带 UTF-8 BOM（EF BB BF）。
+ * 4) staged 的文本源码/配置（ts/js/mjs/cjs/json/rs/yml/yaml/md/html/css）不得带 UTF-8 BOM（EF BB BF）。
  *
  * 逃生门：PRECHECK_BYPASS=1 git commit ...（只用于确知无害或已获准直接提交 main 的情况；输出里会留痕）。
  * 安装：npm run hooks:install（设置 core.hooksPath=.githooks）。
@@ -18,13 +18,18 @@ const GENERATED = [
   /(^|\/)pkg\//,
   /(^|\/)dist\//,
   /(^|\/)web\/[^/]+\.wasm$/,
-  /(^|\/)web\/(app|worker)\.js$/,
+  /(^|\/)web\/(app|worker|render-worker)\.js$/,
+  /(^|\/)web\/websurf(?:_viewer)?_wasm\.js$/,
+  /(^|\/)web\/[^/]+\.d\.ts$/,
+  /(^|\/)web\/(textures\.mtz|vmts\.json|coi-serviceworker\.js)$/,
   /(^|\/)\.wasm-pack-cache\//,
   /(^|\/)\.tmp\//,
   /(^|\/)\.dsh\//,
+  /^(?:TODO|OWNER)\.md$/,
+  /^docs\//,
 ];
 const SCRIPT_EXT = /\.(cmd|bat|ps1)$/i;
-const NO_BOM_EXT = /\.(ts|tsx|js|mjs|cjs|json|rs|yml|yaml|md)$/i;
+const NO_BOM_EXT = /\.(ts|tsx|js|mjs|cjs|json|rs|yml|yaml|md|html|css)$/i;
 
 const problems = [];
 

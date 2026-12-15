@@ -207,8 +207,7 @@ try {
         continue;
       }
       results[app] = analyze(glb);
-      // 为差异定位临时保留一次解析结果（仅 viewer/debug 对；用完即弃）
-      if (app === 'viewer' || app === 'debug') results[app]._json = splitGlb(glb).json;
+      results[app]._json = splitGlb(glb).json;
     }
     if (!results.debug || !results.game || !results.viewer) continue; // 已记 fail，继续下一张图
     const pairs = [['debug', 'game'], ['debug', 'viewer'], ['game', 'viewer']];
@@ -217,7 +216,7 @@ try {
       const A = results[a], B = results[b];
       if (A.binSha !== B.binSha) fail(`${m.name} ${a}~${b}: BIN chunk sha 不同（${A.binSha.slice(0, 12)} vs ${B.binSha.slice(0, 12)}）`);
       if (A.f32Sha !== B.f32Sha) {
-        const d = a === 'debug' || a === 'game' ? firstDiffF32({ json: A._json }, { json: B._json }) : '(跳过定位)';
+        const d = A._json && B._json ? firstDiffF32({ json: A._json }, { json: B._json }) : '(跳过定位)';
         fail(`${m.name} ${a}~${b}: f32 归一化 JSON sha 不同（首差 ${d}）`);
       }
       for (const k of Object.keys(A.counts)) {

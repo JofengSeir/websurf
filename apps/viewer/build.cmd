@@ -85,9 +85,11 @@ if errorlevel 1 (
 echo [5/6] TypeScript ready.
 
 echo [6/6] Building dist package (mode: %DIST_MODE%)...
-set "DIST_ARG="
-if /i "%DIST_MODE%"=="multi" set "DIST_ARG=--multi"
-call node "%~dp0scripts\build-dist.mjs" %DIST_ARG%
+if /i "%DIST_MODE%"=="multi" (
+  call npm run build:dist -- --multi
+) else (
+  call npm run build:dist
+)
 if errorlevel 1 (
   echo [ERROR] dist build failed.
   echo [HINT] See the build-dist.mjs errors printed above, then retry.

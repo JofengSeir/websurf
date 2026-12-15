@@ -20,13 +20,28 @@ if not exist "%CARGO_HOME%" mkdir "%CARGO_HOME%"
 if not exist "%WASM_PACK_CACHE%" mkdir "%WASM_PACK_CACHE%"
 if not exist "%TMP%" mkdir "%TMP%"
 
-rem Prebuilt wasm-bindgen detection: enumerate the `.wasm-bindgen-cargo-install-*`
-rem dirs under WASM_PACK_CACHE (put there by src/scripts/install-wasm-bindgen.cmd)
-rem and keep the LAST one that has bin\wasm-bindgen.exe; if none matched, fall back
-rem to CARGO_HOME\bin. The variable is set for callers and downstream build tooling --
-rem no .cmd script in this repo reads it back.
-if not defined WASM_BINDGEN for /d %%D in (%WASM_PACK_CACHE%\.wasm-bindgen-cargo-install-*) do (
-    if exist "%%D\bin\wasm-bindgen.exe" set "WASM_BINDGEN=%%D\bin\wasm-bindgen.exe"
+if exist "%CARGO_HOME%\bin" set "PATH=%CARGO_HOME%\bin;%PATH%"
+
+for /d %%D in ("%WASM_PACK_CACHE%\.wasm-bindgen-cargo-install-*") do (
+    if exist "%%D\bin\wasm-bindgen.exe" (
+        set "WASM_BINDGEN=%%D\bin\wasm-bindgen.exe"
+        set "PATH=%%D\bin;%PATH%"
+    )
 )
 if not defined WASM_BINDGEN if exist "%CARGO_HOME%\bin\wasm-bindgen.exe" set "WASM_BINDGEN=%CARGO_HOME%\bin\wasm-bindgen.exe"
+
+for /d %%D in ("%WASM_PACK_CACHE%\binaryen-*") do (
+    if exist "%%D\bin\wasm-opt.exe" (
+        set "WASM_OPT=%%D\bin\wasm-opt.exe"
+        set "PATH=%%D\bin;%PATH%"
+    )
+)
+if not defined WASM_OPT if exist "%WASM_PACK_CACHE%\bin\wasm-opt.exe" (
+    set "WASM_OPT=%WASM_PACK_CACHE%\bin\wasm-opt.exe"
+    set "PATH=%WASM_PACK_CACHE%\bin;%PATH%"
+)
+if not defined WASM_OPT if exist "%WASM_PACK_CACHE%\wasm-opt.exe" (
+    set "WASM_OPT=%WASM_PACK_CACHE%\wasm-opt.exe"
+    set "PATH=%WASM_PACK_CACHE%;%PATH%"
+)
 exit /b 0

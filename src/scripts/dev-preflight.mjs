@@ -59,18 +59,26 @@ function maxMtimeMs(paths) {
 
 function checkStaleArtifacts(app, root, glue) {
   const stale = [];
-  const tsSrc = maxMtimeMs([
+  const tsInputs = [
     join(REPO, 'src', 'ts-shared'),
     join(REPO, 'src', 'renderer-shared'),
+    join(REPO, 'src', 'enhance'),
     join(root, 'src'),
-  ]);
-  for (const rel of ['web/app.js', 'web/worker.js']) {
+  ];
+  if (app !== 'game') tsInputs.push(join(REPO, 'src', 'replay'));
+  if (app === 'debug') tsInputs.push(join(REPO, 'src', 'debug-tools'));
+  const tsSrc = maxMtimeMs(tsInputs);
+  const tsOutputs = ['web/app.js', 'web/worker.js'];
+  if (app === 'game') tsOutputs.push('web/render-worker.js');
+  for (const rel of tsOutputs) {
     const p = join(root, rel);
     if (existsSync(p) && tsSrc > statSync(p).mtimeMs + 2000) {
       stale.push(`${rel} <- npm run build:ts`);
     }
   }
   const rustInputs = [
+    join(REPO, 'Cargo.toml'),
+    join(REPO, 'Cargo.lock'),
     join(REPO, 'src', 'wasm-core'),
     join(REPO, 'src', 'wasm-bindings'),
     join(root, 'crates'),
@@ -81,6 +89,17 @@ function checkStaleArtifacts(app, root, glue) {
   const wasmPath = join(root, wasmRel);
   if (existsSync(wasmPath) && rustSrc > statSync(wasmPath).mtimeMs + 2000) {
     stale.push(`${wasmRel} <- npm run build:wasm`);
+  }
+  const assetPairs = [
+    [join(REPO, 'src', 'materials', 'textures.mtz'), 'web/textures.mtz'],
+    [join(REPO, 'src', 'materials', 'vmts-fallback.json'), 'web/vmts.json'],
+    [join(REPO, 'src', 'web', 'coi-serviceworker.js'), 'web/coi-serviceworker.js'],
+  ];
+  for (const [srcPath, dstRel] of assetPairs) {
+    const dstPath = join(root, dstRel);
+    if (existsSync(srcPath) && existsSync(dstPath) && statSync(srcPath).mtimeMs > statSync(dstPath).mtimeMs + 2000) {
+      stale.push(`${dstRel} <- node src/scripts/sync-web-assets.mjs`);
+    }
   }
   return stale;
 }
@@ -94,6 +113,7 @@ function checkApp(app) {
     { f: 'web/index.html', fix: 'tracked file - check your checkout' },
     { f: 'web/app.js', fix: 'npm run build:ts' },
     { f: 'web/worker.js', fix: 'npm run build:ts' },
+    ...(app === 'game' ? [{ f: 'web/render-worker.js', fix: 'npm run build:ts' }] : []),
     { f: `web/${glue}.js`, fix: 'npm run build:wasm' },
     { f: `web/${glue}_bg.wasm`, fix: 'npm run build:wasm' },
   ];

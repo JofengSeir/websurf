@@ -57,17 +57,30 @@ globalThis.__websurfMapNames = mapNames;
 if (mapNames.length === 0) {
   console.log('  SKIP  C wasm 产物探针：test/maps 下无地图夹具（本地自备）');
 } else {
-  try {
-    const gluePath = path.join(root, 'apps', 'game', 'pkg', 'websurf_wasm.js');
-    const wasmPath = path.join(root, 'apps', 'game', 'pkg', 'websurf_wasm_bg.wasm');
-    const glue = await import(pathToFileURL(gluePath).href);
-    glue.initSync({ module: readFileSync(wasmPath) });
-    globalThis.__websurfEntityIoFromBsp = (file) => {
-      const proc = new glue.BspProcessor(new Uint8Array(readFileSync(file)));
-      return proc.export_entity_io();
-    };
-  } catch (e) {
-    console.log(`  SKIP  C wasm 产物探针（未重建或加载失败）：${e instanceof Error ? e.message : String(e)}`);
+  const gluePath = path.join(root, 'apps', 'game', 'pkg', 'websurf_wasm.js');
+  const wasmPath = path.join(root, 'apps', 'game', 'pkg', 'websurf_wasm_bg.wasm');
+  if (!existsSync(gluePath) || !existsSync(wasmPath)) {
+    console.log('  SKIP  C wasm 产物探针（apps/game/pkg 尚未构建）');
+  } else {
+    try {
+      const glue = await import(pathToFileURL(gluePath).href);
+      glue.initSync({ module: readFileSync(wasmPath) });
+      globalThis.__websurfEntityIoFromBsp = (file) => {
+        const proc = new glue.BspProcessor(new Uint8Array(readFileSync(file)));
+        try {
+          return proc.export_entity_io();
+        } finally {
+          try {
+            proc.free();
+          } catch {
+            /* noop */
+          }
+        }
+      };
+    } catch (e) {
+      console.error(`  FAIL  C wasm 产物探针（apps/game/pkg 存在但加载失败）：${e instanceof Error ? e.message : String(e)}`);
+      process.exit(1);
+    }
   }
 }
 

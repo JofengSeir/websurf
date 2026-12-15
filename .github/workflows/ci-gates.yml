@@ -263,14 +263,15 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Cache cargo (debug)
+        uses: actions/cache@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: '**/package-lock.json'
-
-      - name: Install wasm-pack
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: wasm-debug-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: wasm-debug-${{ runner.os }}-
         shell: bash
         run: |
           set -euo pipefail
@@ -364,14 +365,15 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Cache cargo (debug)
+        uses: actions/cache@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: '**/package-lock.json'
-
-      - name: Install wasm-pack
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: wasm-debug-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: wasm-debug-${{ runner.os }}-
         shell: bash
         run: |
           set -euo pipefail
@@ -461,14 +463,15 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Cache cargo (debug)
+        uses: actions/cache@v4
         with:
-          node-version: 22
-          cache: npm
-          cache-dependency-path: '**/package-lock.json'
-
-      - name: Install wasm-pack
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: wasm-debug-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: wasm-debug-${{ runner.os }}-
         shell: bash
         run: |
           set -euo pipefail
@@ -566,7 +569,7 @@ jobs:
 
       # config-sync 段契约门禁：断言 debug/game 的配置同步段清单与顺序（createConfigSync）；
       # 放在 build:ts 之后、产物指纹之前。
-      - name: Config sync contract (B5, task-86)
+      - name: Config sync contract
         run: node src/scripts/check-config-sync-contract.mjs
 
       - name: Three-end shared artifact fingerprints (skip-safe)

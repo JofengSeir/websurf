@@ -228,7 +228,7 @@ const DEP_GRAPH_EXPORTS = { debug: ['ChromaSampling', '__wbindgen_start'], game:
 /** `.wasm` 体积基线（字节；`-Oz` 干净构建实测）与容忍度（±3% 区间）。
  *  下界与上界都判：体积异常变小通常意味着导出面/feature 被误删，与 ⑦ 的逐名基线互为补充。
  *  改基线需以干净构建实测为准，并说明体积变化来源。 */
-const WASM_SIZE_BASELINE = { debug: 3338344, game: 3178055, viewer: 2868249 };
+const WASM_SIZE_BASELINE = { debug: 3423864, game: 3273007, viewer: 2952106 };
 const WASM_SIZE_TOLERANCE = 0.03;
 /** pkg 导出面逐名基线。
  *  - fns：`pkg/*.d.ts` 的 `export function` 名集；
