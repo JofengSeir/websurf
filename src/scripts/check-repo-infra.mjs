@@ -33,9 +33,13 @@ function listFiles(dir, extRe) {
 function getTrackedFiles() {
   if (!existsSync(join(REPO, '.git'))) return null;
   try {
-    const out = execFileSync('git', ['ls-files', '-z'], { cwd: REPO, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 });
+    const out = execFileSync('git', ['ls-files', '-z'], { cwd: REPO, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true });
     return out.split('\0').filter(Boolean);
-  } catch {
+  } catch (err) {
+    const reason = err && typeof err.code === 'string'
+      ? `${err.code}: ${err.message}`
+      : `exit ${err?.status ?? 'unknown'}: ${(err?.stderr || err?.message || '').toString().trim()}`;
+    fail(`无法运行 git ls-files（${reason}），拒绝静默跳过已跟踪文件扫描`);
     return null;
   }
 }

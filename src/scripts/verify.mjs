@@ -11,7 +11,7 @@
  *   npm run verify:fast     # L1 + L2 + 三端 typecheck（无 pkg 时传 --skip-wasm 自动跳过未生成 wasm 类型）
  *   npm run verify:ts       # L1 + L2 + 三端 build:ts + 共享产物指纹
  *   npm run verify:rust     # websurf-phys + websurf-wasm-core 宿主机单测
- *   npm run verify:full     # rust + wasm + check:api + ts + L1 + L2 + GLB 门禁
+ *   npm run verify:full     # L1 纯源码先行 + rust + wasm + check:api/锁契约 + ts + L2 + GLB 门禁
  *   npm run verify:changed  # 按 git diff 自动路由最小充分门禁（默认推荐入口）
  */
 import { existsSync, readdirSync } from 'node:fs';
@@ -204,12 +204,18 @@ function buildPhases(name) {
         args: ['--prefix', `apps/${app}`, 'run', 'build:wasm'],
         needsWasmCache: true,
       }));
+  const lockConsistencyStep = L1_STATIC_GATES.find((s) => s.id === 'lock-consistency');
+  const l1SourcePhase = {
+    name: 'L1 静态架构与契约门禁（纯源码 fail-fast）',
+    parallel: !serial,
+    steps: L1_STATIC_GATES.filter((s) => s.id !== 'lock-consistency'),
+  };
   return [
+    l1SourcePhase,
     rustPhase,
     ...(wasmBuildSteps.length ? [{ name: 'L4 三端 WASM 构建', parallel: false, steps: wasmBuildSteps }] : []),
-    { name: 'L4 三端 WASM API 契约', parallel: !serial, steps: wasmApiSteps },
+    { name: 'L4 三端 WASM API 与锁/导出面契约', parallel: !serial, steps: [...wasmApiSteps, ...(lockConsistencyStep ? [lockConsistencyStep] : [])] },
     l3BuildPhase,
-    l1Phase,
     l2Phase,
     {
       name: 'L4 三端 GLB 一致性',
@@ -257,6 +263,20 @@ function buildEnv(step) {
   return env;
 }
 
+function inspectSkipOutput(combined) {
+  const lines = combined.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const fullSkipLine = lines.find((l) => /^\[[^\]]+\]\s*SKIP\b/.test(l)) ?? '';
+  const hasOkLine = lines.some((l) => /^\[[^\]]+\]\s*OK\b/.test(l));
+  const anySkipLine = lines.find((l) => /^(?:\[[^\]]+\]\s*)?SKIP\b/.test(l)) ?? '';
+  if (fullSkipLine && !hasOkLine) {
+    return { skipped: true, partialSkip: false, skipReason: fullSkipLine };
+  }
+  if (anySkipLine) {
+    return { skipped: false, partialSkip: true, skipReason: anySkipLine };
+  }
+  return { skipped: false, partialSkip: false, skipReason: '' };
+}
+
 function spawnStepAsync(step) {
   const started = Date.now();
   return new Promise((resolve) => {
@@ -295,7 +315,7 @@ function spawnStepAsync(step) {
     child.stdout?.on('data', (d) => { stdout += d.toString(); });
     child.stderr?.on('data', (d) => { stderr += d.toString(); });
     child.on('error', (err) => {
-      resolve({ step, ok: false, code: 1, ms: Date.now() - started, output: err.message });
+      resolve({ step, ok: false, skipped: false, partialSkip: false, skipReason: '', code: 1, ms: Date.now() - started, output: err.message });
     });
     child.on('close', (code) => {
       const combined = (stdout + (stderr ? `\n${stderr}` : '')).trim();
@@ -304,13 +324,32 @@ function spawnStepAsync(step) {
           .split(/\r?\n/)
           .filter((l) => l.trim() && !/Cannot find module '.*pkg\/websurf/.test(l));
         if (nonPkg.length === 0) {
-          resolve({ step, ok: true, code: 0, ms: Date.now() - started, output: '(0 non-pkg errors; pkg/ not built)' });
+          resolve({
+            step,
+            ok: true,
+            skipped: true,
+            partialSkip: false,
+            skipReason: 'pkg/ 未构建（仅忽略 pkg 导入，其余 0 错误）',
+            code: 0,
+            ms: Date.now() - started,
+            output: '(0 non-pkg errors; pkg/ not built)',
+          });
           return;
         }
-        resolve({ step, ok: false, code: code ?? 1, ms: Date.now() - started, output: nonPkg.join('\n') });
+        resolve({ step, ok: false, skipped: false, partialSkip: false, skipReason: '', code: code ?? 1, ms: Date.now() - started, output: nonPkg.join('\n') });
         return;
       }
-      resolve({ step, ok: code === 0, code: code ?? 1, ms: Date.now() - started, output: combined });
+      if (code === 77) {
+        const skipReason = combined.split(/\r?\n/).find((l) => l.trim()) || 'exit 77';
+        resolve({ step, ok: true, skipped: true, partialSkip: false, skipReason, code: 77, ms: Date.now() - started, output: combined });
+        return;
+      }
+      if (code === 0) {
+        const { skipped, partialSkip, skipReason } = inspectSkipOutput(combined);
+        resolve({ step, ok: true, skipped, partialSkip, skipReason, code: 0, ms: Date.now() - started, output: combined });
+        return;
+      }
+      resolve({ step, ok: false, skipped: false, partialSkip: false, skipReason: '', code: code ?? 1, ms: Date.now() - started, output: combined });
     });
   });
 }
@@ -335,7 +374,13 @@ for (const phase of phases) {
   for (const r of phaseResults) {
     results.push(r);
     const sec = (r.ms / 1000).toFixed(2).padStart(5, ' ');
-    console.log(`  ${r.ok ? 'PASS' : 'FAIL'}  ${sec}s  ${r.step.label}`);
+    const status = !r.ok ? 'FAIL' : r.skipped ? 'SKIP' : 'PASS';
+    const suffix = r.skipped && r.skipReason
+      ? `  [${r.skipReason}]`
+      : r.ok && r.partialSkip && r.skipReason
+        ? `  [部分 SKIP: ${r.skipReason}]`
+        : '';
+    console.log(`  ${status}  ${sec}s  ${r.step.label}${suffix}`);
     if (!r.ok) {
       hasFailure = true;
       if (r.output) {
@@ -349,7 +394,9 @@ for (const phase of phases) {
 }
 
 const totalSec = ((Date.now() - totalStarted) / 1000).toFixed(2);
-const passed = results.filter((r) => r.ok).length;
-const failed = results.length - passed;
-console.log(`\n[verify:${profile}] ${hasFailure ? 'FAIL' : 'PASS'} — ${passed}/${results.length} 通过，${failed} 失败（总耗时 ${totalSec}s）`);
+const passed = results.filter((r) => r.ok && !r.skipped).length;
+const skipped = results.filter((r) => r.ok && r.skipped).length;
+const failed = results.filter((r) => !r.ok).length;
+const skipPart = skipped > 0 ? `，${skipped} 跳过` : '';
+console.log(`\n[verify:${profile}] ${hasFailure ? 'FAIL' : 'PASS'} — ${passed}/${results.length} 通过${skipPart}，${failed} 失败（总耗时 ${totalSec}s）`);
 if (hasFailure) process.exit(1);

@@ -18,20 +18,29 @@ import { GENERATED, SCRIPT_EXT, NO_BOM_EXT } from './lib/staged-rules.mjs';
 const problems = [];
 
 try {
-  const branch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8' }).trim();
+  const branch = execFileSync('git', ['symbolic-ref', '--short', 'HEAD'], { encoding: 'utf8', windowsHide: true }).trim();
   if (branch === 'main') {
     problems.push('当前分支为 main：禁止直接往 main 提交（请切回 dev；owner 明确要求时用 PRECHECK_BYPASS=1）');
   }
-} catch {
+} catch (err) {
+  if (err && typeof err.code === 'string') {
+    console.error(`[precheck-staged] 无法运行 git 检查当前分支（${err.code}）：${err.message}`);
+    console.error('拒绝静默放行，请检查沙箱权限或 git 环境。');
+    process.exit(1);
+  }
   // detached HEAD（如 bisect/rebase）放行
 }
 
 let files = [];
 try {
-  const out = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], { encoding: 'utf8' });
+  const out = execFileSync('git', ['diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z'], { encoding: 'utf8', windowsHide: true });
   files = out.split('\0').filter(Boolean);
-} catch {
-  process.exit(0);
+} catch (err) {
+  const reason = err && typeof err.code === 'string'
+    ? `${err.code}: ${err.message}`
+    : `exit ${err?.status ?? 'unknown'}: ${(err?.stderr || err?.message || '').toString().trim()}`;
+  console.error(`[precheck-staged] 无法获取暂存区文件列表（${reason}），拒绝静默放行。`);
+  process.exit(1);
 }
 
 function readStagedBytes(file) {

@@ -51,7 +51,7 @@
 | `npm run verify:fast` | L1 + L2 + 三端类型检查 |
 | `npm run verify:ts` | L1 + L2 + 三端 `build:ts` + 共享产物指纹 |
 | `npm run verify:rust` | `websurf-phys` 默认与 `phys-debug` 两轮、`websurf-wasm-core` 宿主单测 |
-| `npm run verify:full` | Rust 单测、三端 WASM 构建与 `check:api`、TS 构建及门禁、GLB 一致性（缺夹具时可跳过） |
+| `npm run verify:full` | L1 纯源码 fail-fast 先行、Rust 单测、三端 WASM 构建与 `check:api`/锁契约、TS 构建、L2 单测、GLB 一致性（缺夹具或 `pkg/` 显式标 `SKIP`） |
 | `npm run verify:changed` | **推荐默认入口**：按 `git diff` 自动路由最小充分门禁（支持 `--list` / `--base <ref>` / `--skip-wasm`） |
 | `npm run check:comments` | 注释卫生门禁（日期、决定/任务编号、历史哈希、仓内行号与本机绝对路径等），规则见 §4.1 |
 
