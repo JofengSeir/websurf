@@ -452,10 +452,15 @@ impl Default for MaterialData {
     }
 }
 
-/// 贴图载荷：优先直通 VTF 原生 DXT1/DXT3/DXT5 块数据，回退/缩放路径使用解码图像。
+/// 贴图载荷：优先直通 VTF 原生 DXT1/DXT3/DXT5 块数据，回退/缩放路径使用解码图像或预编码字节。
 pub enum TexturePayload {
     Image(DynamicImage),
     Dxt(crate::texture_utils::dxt::DxtTexture),
+    Encoded {
+        mime: &'static str,
+        bytes: Vec<u8>,
+        has_alpha_holes: bool,
+    },
 }
 
 /// 一张已加载的贴图：名字 + 载荷。
@@ -487,10 +492,28 @@ impl TextureData {
         }
     }
 
+    pub fn from_encoded(
+        name: String,
+        mime: &'static str,
+        bytes: Vec<u8>,
+        has_alpha_holes: bool,
+    ) -> Self {
+        Self {
+            name,
+            payload: TexturePayload::Encoded {
+                mime,
+                bytes,
+                has_alpha_holes,
+            },
+            vtf_flags: 0,
+        }
+    }
+
     pub fn has_alpha_holes(&self) -> bool {
         match &self.payload {
             TexturePayload::Image(img) => crate::bsp_to_gltf_core::gltf_builder::texture_has_alpha_holes(img),
             TexturePayload::Dxt(dxt) => dxt.has_alpha_holes(),
+            TexturePayload::Encoded { has_alpha_holes, .. } => *has_alpha_holes,
         }
     }
 
@@ -504,6 +527,7 @@ impl TextureData {
                     String::new()
                 }
             }
+            TexturePayload::Encoded { .. } => String::new(),
         }
     }
 }
@@ -583,19 +607,91 @@ pub fn fallback_key(path: &str) -> String {
 /// 成本：精确键是 O(候选数)；基名索引由调用方用 [`FallbackStemIndex::build`] 建一次复用
 /// （`ConvertOptions::fallback_texture_png` 用 `OnceLock` 缓存，`render_bundle` 按调用建一份），
 /// 单次兜底是 O(候选数) 哈希查找。不要在热路径里重建索引。
-pub fn fallback_texture_png(
+/// 回退贴图查表结果：可能是预编码的 AVIF/WebP/PNG 字节，或由旧版 `#mosaic v4` 解出的 PNG。
+pub struct FallbackImage {
+    pub mime: &'static str,
+    pub bytes: Vec<u8>,
+    pub has_alpha_holes: bool,
+}
+
+fn decode_b64url(s: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut nb = 0u32;
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a') as u32 + 26,
+            b'0'..=b'9' => (b - b'0') as u32 + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => continue,
+            _ => return None,
+        };
+        acc = (acc << 6) | v;
+        nb += 6;
+        if nb >= 8 {
+            nb -= 8;
+            out.push((acc >> nb) as u8);
+            acc &= (1 << nb) - 1;
+        }
+    }
+    Some(out)
+}
+
+fn decode_fallback_entry<'a>(
+    fallback: &'a std::collections::HashMap<String, String>,
+    mut val: &'a str,
+    scale: u32,
+) -> Option<FallbackImage> {
+    for _ in 0..4 {
+        let Some(target) = val.strip_prefix("#ref ") else {
+            break;
+        };
+        val = fallback.get(target)?;
+    }
+    if let Some(rest) = val.strip_prefix("#img v1 ") {
+        let mut parts = rest.splitn(3, ' ');
+        let mime = match parts.next()? {
+            "a" => "image/avif",
+            "w" => "image/webp",
+            "p" => "image/png",
+            _ => return None,
+        };
+        let has_alpha_holes = match parts.next()? {
+            "1" => true,
+            "0" => false,
+            _ => return None,
+        };
+        let bytes = decode_b64url(parts.next()?)?;
+        return Some(FallbackImage {
+            mime,
+            bytes,
+            has_alpha_holes,
+        });
+    }
+    let png = crate::mosaic::decode::code_to_img(val, scale).ok()?;
+    Some(FallbackImage {
+        mime: "image/png",
+        bytes: png,
+        has_alpha_holes: false,
+    })
+}
+
+/// 按与 `fallback_texture_png` 相同的键顺序与基名兜底规则查回退表，返回 [`FallbackImage`]。
+pub fn fallback_texture(
     fallback: &std::collections::HashMap<String, String>,
     stems: &FallbackStemIndex,
     paths: &[&str],
     scale: u32,
-) -> Option<Vec<u8>> {
+) -> Option<FallbackImage> {
     for p in paths {
         if p.is_empty() {
             continue;
         }
         if let Some(code) = fallback.get(&fallback_key(p)) {
-            if let Ok(png) = crate::mosaic::decode::code_to_img(code, scale) {
-                return Some(png);
+            if let Some(img) = decode_fallback_entry(fallback, code, scale) {
+                return Some(img);
             }
         }
     }
@@ -609,12 +705,21 @@ pub fn fallback_texture_png(
         let key = fallback_key(p);
         let stem = key.rsplit('/').next().unwrap_or(key.as_str());
         if let Some(code) = stems.key_for_stem(stem).and_then(|k| fallback.get(k)) {
-            if let Ok(png) = crate::mosaic::decode::code_to_img(code, scale) {
-                return Some(png);
+            if let Some(img) = decode_fallback_entry(fallback, code, scale) {
+                return Some(img);
             }
         }
     }
     None
+}
+
+pub fn fallback_texture_png(
+    fallback: &std::collections::HashMap<String, String>,
+    stems: &FallbackStemIndex,
+    paths: &[&str],
+    scale: u32,
+) -> Option<Vec<u8>> {
+    fallback_texture(fallback, stems, paths, scale).map(|fb| fb.bytes)
 }
 
 /// 缺失纹理回退表的**基名索引**：`基名 → 回退表键`；同一基名对应多条键时记 `None`（歧义，
@@ -1278,9 +1383,7 @@ fn load_refract_material(
                 payload,
                 vtf_flags,
             }),
-            Err(_) => options.fallback_texture_png(&[np.as_str(), name], 8)
-                .and_then(|png| image::load_from_memory(&png).ok())
-                .map(|image| TextureData::from_image(tex_name, image)),
+            Err(_) => options.fallback_texture_data(&[np.as_str(), name], tex_name, 8),
         }
     });
     let (_, lower) = strip_comments_and_nested(vdf);
@@ -1345,9 +1448,7 @@ fn load_bsp_blend_modulate(
             payload,
             vtf_flags,
         }),
-        Err(_) => options.fallback_texture_png(&[norm.as_str()], 8)
-            .and_then(|png| image::load_from_memory(&png).ok())
-            .map(|image| TextureData::from_image(tex_name, image)),
+        Err(_) => options.fallback_texture_data(&[norm.as_str()], tex_name, 8),
     };
     (tex, false)
 }
@@ -1375,9 +1476,7 @@ fn load_bsp_detail(
             payload,
             vtf_flags,
         }),
-        Err(_) => options.fallback_texture_png(&[detail_path], 8)
-            .and_then(|png| image::load_from_memory(&png).ok())
-            .map(|image| TextureData::from_image(tex_name, image)),
+        Err(_) => options.fallback_texture_data(&[detail_path], tex_name, 8),
     };
     if tex.is_none() {
         return (None, None);
@@ -1536,14 +1635,12 @@ pub fn load_material_fallback_bsp(
             // 缺失纹理回退：按材质名查表（VMT 都找不到时没有 `$basetexture` 可用），
             // 解出的低清纹理随 GLB 一起下发。透明度未知，链路上的 `push_material`
             // 会按贴图自身的 alpha 镂空补判 MASK。
-            if let Some(image) = options.fallback_texture_png(&[name], 8)
-                .and_then(|png| image::load_from_memory(&png).ok())
-            {
+            if let Some(tex) = options.fallback_texture_data(&[name], name.to_string(), 8) {
                 return MaterialData {
                     name: name.to_string(),
                     path: String::new(),
                     color: [255, 255, 255, 255],
-                    texture: Some(TextureData::from_image(name.to_string(), image)),
+                    texture: Some(tex),
                     // 贴图自带 alpha 通道时混合系数保持 1（透明度交给贴图），只开混合档位。
                     translucent: tex_translucent,
                     ..MaterialData::default()
@@ -1854,10 +1951,8 @@ pub(crate) fn load_material_bsp(
             // ② 必须在**这里**回退，而不是在外层 `Err` 分支：外层按材质名查表并返回
             //    `MaterialData::default()`，会把本 VMT 已解析到的
             //    `translucent` / `alpha_test` 一并丢掉（实机表现：镂空画成近黑实心块）；③ 半透明材质贴图拿不到时占位 alpha=51（BLEND+alpha=1 会把烟/雾画成白墙）。
-            match options.fallback_texture_png(&[base_texture, name], 8)
-                .and_then(|png| image::load_from_memory(&png).ok())
-            {
-                Some(image) => Some(TextureData::from_image(base_texture.to_string(), image)),
+            match options.fallback_texture_data(&[base_texture, name], base_texture.to_string(), 8) {
+                Some(tex) => Some(tex),
                 None => {
                     println!("Failed to load texture: {:?}, using default material", e);
                     None
@@ -2174,9 +2269,7 @@ fn load_second_texture(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option
     let name = parse_dollar_basetexture2(vdf)?;
     match load_texture_payload_bsp(&name, bsp, options) {
         Ok((payload, vtf_flags)) => Some(TextureData { name, payload, vtf_flags }),
-        Err(_) => options.fallback_texture_png(&[name.as_str()], 8)
-            .and_then(|png| image::load_from_memory(&png).ok())
-            .map(|image| TextureData::from_image(name, image)),
+        Err(_) => options.fallback_texture_data(&[name.as_str()], name.clone(), 8),
     }
 }
 

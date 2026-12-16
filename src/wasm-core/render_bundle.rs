@@ -374,10 +374,16 @@ pub fn resolve_pakfile_materials(
     // 基名索引只建一次：回退表通常约 1 万键，按调用建一份，下面 5 个取图点复用，
     // 避免每次基名兜底都重建。
     let fallback_stems = fallback.map(bsp_to_gltf_core::FallbackStemIndex::build);
-    let fallback_png = |paths: &[&str]| -> Option<Vec<u8>> {
+    let fallback_asset = |paths: &[&str], name: &str| -> Option<(Vec<u8>, Option<String>)> {
         let fallback = fallback?;
         let stems = fallback_stems.as_ref()?;
-        bsp_to_gltf_core::fallback_texture_png(fallback, stems, paths, 8)
+        let fb = bsp_to_gltf_core::fallback_texture(fallback, stems, paths, 8)?;
+        if fb.mime == "image/png" {
+            let (png, code) = png_with_mosaic(fb.bytes, name)?;
+            Some((png, Some(code)))
+        } else {
+            Some((fb.bytes, None))
+        }
     };
 
     // 从 PAKFILE 取 VMT 文本并解析成标注（索引未命中或整包取不到字节都算未命中）
@@ -420,11 +426,11 @@ pub fn resolve_pakfile_materials(
                 // 查不到再按不透明处理（保留碰撞）。
                 if decode_textures {
                     let keys: Vec<&str> = candidates.iter().map(|s| s.as_str()).collect();
-                    if let Some((png, code)) =
-                        fallback_png(&keys).and_then(|png| png_with_mosaic(png, &tex.name))
-                    {
-                        out.textures.insert(tex.name.clone(), png);
-                        out.mosaic.insert(tex.name.clone(), code);
+                    if let Some((bytes, code)) = fallback_asset(&keys, &tex.name) {
+                        out.textures.insert(tex.name.clone(), bytes);
+                        if let Some(code) = code {
+                            out.mosaic.insert(tex.name.clone(), code);
+                        }
                     }
                 }
                 out.alpha_modes.insert(tex.name.clone(), 0);
@@ -528,13 +534,14 @@ pub fn resolve_pakfile_materials(
                     .find(&norm_path, "vtf")
                     .and_then(|e| bsp.pack.get(e).ok().flatten())
                     .and_then(|b| decode_vtf_assets(&b, &key));
-                let got = from_pak.or_else(|| {
-                    fallback_png(&[norm_path.as_str(), tex.name.as_str()])
-                        .and_then(|png| png_with_mosaic(png, &key))
-                });
-                if let Some((png, code)) = got {
-                    out.textures.insert(key.clone(), png);
-                    out.mosaic.insert(key.clone(), code);
+                let got = from_pak
+                    .map(|(p, c)| (p, Some(c)))
+                    .or_else(|| fallback_asset(&[norm_path.as_str(), tex.name.as_str()], &key));
+                if let Some((bytes, code)) = got {
+                    out.textures.insert(key.clone(), bytes);
+                    if let Some(code) = code {
+                        out.mosaic.insert(key.clone(), code);
+                    }
                     out.refract_normals.insert(tex.name.clone(), key);
                 }
             }
@@ -544,13 +551,14 @@ pub fn resolve_pakfile_materials(
                     .find(&detail_path, "vtf")
                     .and_then(|e| bsp.pack.get(e).ok().flatten())
                     .and_then(|b| decode_vtf_assets(&b, &key));
-                let got = from_pak.or_else(|| {
-                    fallback_png(&[detail_path.as_str()])
-                        .and_then(|png| png_with_mosaic(png, &key))
-                });
-                if let Some((png, code)) = got {
-                    out.textures.insert(key.clone(), png);
-                    out.mosaic.insert(key.clone(), code);
+                let got = from_pak
+                    .map(|(p, c)| (p, Some(c)))
+                    .or_else(|| fallback_asset(&[detail_path.as_str()], &key));
+                if let Some((bytes, code)) = got {
+                    out.textures.insert(key.clone(), bytes);
+                    if let Some(code) = code {
+                        out.mosaic.insert(key.clone(), code);
+                    }
                     out.detail_textures.insert(tex.name.clone(), key);
                     out.details.insert(
                         tex.name.clone(),
@@ -574,13 +582,14 @@ pub fn resolve_pakfile_materials(
                     .find(&bump, "vtf")
                     .and_then(|e| bsp.pack.get(e).ok().flatten())
                     .and_then(|b| decode_vtf_assets(&b, &key));
-                let got = from_pak.or_else(|| {
-                    fallback_png(&[bump.as_str(), tex.name.as_str()])
-                        .and_then(|png| png_with_mosaic(png, &key))
-                });
-                if let Some((png, code)) = got {
-                    out.textures.insert(key.clone(), png);
-                    out.mosaic.insert(key.clone(), code);
+                let got = from_pak
+                    .map(|(p, c)| (p, Some(c)))
+                    .or_else(|| fallback_asset(&[bump.as_str(), tex.name.as_str()], &key));
+                if let Some((bytes, code)) = got {
+                    out.textures.insert(key.clone(), bytes);
+                    if let Some(code) = code {
+                        out.mosaic.insert(key.clone(), code);
+                    }
                     out.bumpmaps.insert(tex.name.clone(), key);
                 }
             }
@@ -628,11 +637,11 @@ pub fn resolve_pakfile_materials(
             // `bsp_to_gltf_core::fallback_key` 归一成 `materials/<小写路径>`，故这里按
             // `$basetexture` 路径与材质名依次试：模型材质名常是裸基名（`metalfence007a`），
             // 包里的键却是源资源路径（`materials/metal/metalfence007a`）。
-            if let Some((png, code)) = fallback_png(&[base.as_str(), tex.name.as_str()])
-                .and_then(|png| png_with_mosaic(png, &tex.name))
-            {
-                out.textures.insert(tex.name.clone(), png);
-                out.mosaic.insert(tex.name.clone(), code);
+            if let Some((bytes, code)) = fallback_asset(&[base.as_str(), tex.name.as_str()], &tex.name) {
+                out.textures.insert(tex.name.clone(), bytes);
+                if let Some(code) = code {
+                    out.mosaic.insert(tex.name.clone(), code);
+                }
             }
         }
     }

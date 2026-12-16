@@ -50,7 +50,7 @@ pub(crate) mod materials;
 // `resolve_pakfile_materials`：它用 `fallback_texture_png` 给 PAKFILE 模型材质
 // 补 pakfile 内没有的贴图；`fallback_key` 在 crate 外无调用点，
 // 只由 `fallback_texture_png` 在 `materials.rs` 内部调用。
-pub use materials::{fallback_key, fallback_texture_png, FallbackStemIndex};
+pub use materials::{fallback_key, fallback_texture, fallback_texture_png, FallbackImage, FallbackStemIndex};
 
 use thiserror::Error;
 use ahash::RandomState;
@@ -245,15 +245,41 @@ impl ConvertOptions {
         hasher.finish()
     }
 
+    /// 按 [`fallback_texture`] 的规则查 `missing_fallback`，直接构造 [`materials::TextureData`]
+    /// （AVIF/WebP 零重编码直通，旧版 `#mosaic v4` 解码为 PNG 图像）。
+    pub fn fallback_texture_data(
+        &self,
+        paths: &[&str],
+        tex_name: String,
+        scale: u32,
+    ) -> Option<materials::TextureData> {
+        let fb = self.fallback_texture_raw(paths, scale)?;
+        if fb.mime == "image/png" {
+            let image = image::load_from_memory(&fb.bytes).ok()?;
+            Some(materials::TextureData::from_image(tex_name, image))
+        } else {
+            Some(materials::TextureData::from_encoded(
+                tex_name,
+                fb.mime,
+                fb.bytes,
+                fb.has_alpha_holes,
+            ))
+        }
+    }
+
+    fn fallback_texture_raw(&self, paths: &[&str], scale: u32) -> Option<FallbackImage> {
+        let stems = self
+            .fallback_stems
+            .get_or_init(|| FallbackStemIndex::build(&self.missing_fallback));
+        materials::fallback_texture(&self.missing_fallback, stems, paths, scale)
+    }
+
     /// 按 [`fallback_texture_png`] 的规则查 `missing_fallback`（精确键 → 基名兜底）。
     ///
     /// 基名索引由 [`FallbackStemIndex`] 建一次并缓存在选项里；同一份选项被反复用于多张材质时
     /// 不再为每张材质重建约 1 万键的索引。语义与直接调自由函数完全一致。
     pub fn fallback_texture_png(&self, paths: &[&str], scale: u32) -> Option<Vec<u8>> {
-        let stems = self
-            .fallback_stems
-            .get_or_init(|| FallbackStemIndex::build(&self.missing_fallback));
-        materials::fallback_texture_png(&self.missing_fallback, stems, paths, scale)
+        self.fallback_texture_raw(paths, scale).map(|fb| fb.bytes)
     }
 }
 

@@ -655,6 +655,10 @@ fn push_texture(buffer: &mut Vec<u8>, gltf: &mut Root, texture: TextureData) -> 
             buffer.extend_from_slice(&vdxt);
             crate::texture_utils::dxt::VDXT_MIME
         }
+        crate::bsp_to_gltf_core::materials::TexturePayload::Encoded { mime, bytes, .. } => {
+            buffer.extend_from_slice(&bytes);
+            mime
+        }
         crate::bsp_to_gltf_core::materials::TexturePayload::Image(mut image) => {
             if image.color() != ColorType::Rgba8 && image.color() != ColorType::Rgb8 {
                 if image.color().has_alpha() {

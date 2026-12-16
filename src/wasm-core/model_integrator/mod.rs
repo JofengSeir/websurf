@@ -1045,6 +1045,16 @@ impl ModelIntegrator {
 
         let mime = if texture_data.starts_with(crate::texture_utils::dxt::VDXT_MAGIC) {
             crate::texture_utils::dxt::VDXT_MIME
+        } else if texture_data.len() >= 12
+            && &texture_data[0..4] == b"RIFF"
+            && &texture_data[8..12] == b"WEBP"
+        {
+            "image/webp"
+        } else if texture_data.len() >= 12
+            && &texture_data[4..8] == b"ftyp"
+            && matches!(&texture_data[8..12], b"avif" | b"avis" | b"mif1")
+        {
+            "image/avif"
         } else {
             "image/png"
         };

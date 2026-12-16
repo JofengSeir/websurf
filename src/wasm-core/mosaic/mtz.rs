@@ -45,6 +45,8 @@
 pub const MAGIC: &[u8; 4] = b"MTZ6";
 /// 兼容读入的旧魔数：`decompress_mtz` 认它时 meta 记录按 7 B 读。
 pub const MAGIC_V5: &[u8; 4] = b"MTZ5";
+/// 高清回退包魔数：支持内容去重（`#ref` 别名）与直通 AVIF/WebP/PNG 载荷（`#img v1`）。
+pub const MAGIC_V7: &[u8; 4] = b"MTZ7";
 
 // ---------------------------------------------------------------------------
 // Huffman：字节级规范码；码表由频次现场重建，不随数据落盘
@@ -898,6 +900,9 @@ pub fn compress_json(text: &str) -> Result<Vec<u8>, String> {
 /// 一次"先 `lz_compress` 再 Huffman"，仅当后者更短（严格小于）才采用并置 flags 的
 /// `1 << (r - 1)` 位。输出 = `MAGIC` + 条目数(u32 小端) + flags(1 B) + 6 段块首尾相接。
 pub fn compress_json_detailed(text: &str) -> Result<(Vec<u8>, CompressReport), String> {
+    if is_mtz7_json(text) {
+        return compress_mtz7_detailed(text);
+    }
     let entries = parse_json(text)?;
     let regions = pack_regions(&entries);
 
@@ -952,6 +957,9 @@ pub fn decompress_mtz(bytes: &[u8]) -> Result<String, String> {
     if bytes.len() < 13 {
         return Err("非 MTZ 压缩文件".into());
     }
+    if &bytes[0..4] == MAGIC_V7 {
+        return decompress_mtz7(bytes);
+    }
     let meta_len = if &bytes[0..4] == MAGIC {
         8
     } else if &bytes[0..4] == MAGIC_V5 {
@@ -983,6 +991,280 @@ pub fn decompress_mtz(bytes: &[u8]) -> Result<String, String> {
     }
     let entries = unpack_regions(&regions, count, meta_len)?;
     Ok(render_json(&entries))
+}
+
+// ---------------------------------------------------------------------------
+// MTZ7：内容去重（#ref）+ 直通 AVIF/WebP/PNG 载荷（#img v1）
+// ---------------------------------------------------------------------------
+
+const B64URL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+
+fn b64url_encode(data: &[u8]) -> String {
+    let mut s = String::with_capacity((data.len() * 4).div_ceil(3));
+    for c in data.chunks(3) {
+        let n = ((c[0] as u32) << 16)
+            | ((*c.get(1).unwrap_or(&0) as u32) << 8)
+            | (*c.get(2).unwrap_or(&0) as u32);
+        s.push(B64URL[((n >> 18) & 63) as usize] as char);
+        s.push(B64URL[((n >> 12) & 63) as usize] as char);
+        if c.len() > 1 {
+            s.push(B64URL[((n >> 6) & 63) as usize] as char);
+        }
+        if c.len() > 2 {
+            s.push(B64URL[(n & 63) as usize] as char);
+        }
+    }
+    s
+}
+
+fn b64url_decode(s: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let mut acc: u32 = 0;
+    let mut nb = 0u32;
+    for b in s.bytes() {
+        let v = match b {
+            b'A'..=b'Z' => (b - b'A') as u32,
+            b'a'..=b'z' => (b - b'a') as u32 + 26,
+            b'0'..=b'9' => (b - b'0') as u32 + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            b'=' => continue,
+            _ => return Err(format!("非法 base64url 字符: 0x{b:02x}")),
+        };
+        acc = (acc << 6) | v;
+        nb += 6;
+        if nb >= 8 {
+            nb -= 8;
+            out.push((acc >> nb) as u8);
+            acc &= (1 << nb) - 1;
+        }
+    }
+    Ok(out)
+}
+
+fn is_mtz7_json(text: &str) -> bool {
+    for raw in text.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l == "{" || l == "}" {
+            continue;
+        }
+        return l.contains("\"#img v1 ") || l.contains("\"#ref ");
+    }
+    false
+}
+
+fn parse_img_v1(val: &str) -> Result<(u8, u8, Vec<u8>), String> {
+    let rest = val
+        .strip_prefix("#img v1 ")
+        .ok_or_else(|| "缺少 #img v1 前缀".to_string())?;
+    let mut parts = rest.splitn(3, ' ');
+    let codec_tok = parts.next().ok_or("缺少 codec 标记")?;
+    let alpha_tok = parts.next().ok_or("缺少 alpha 标记")?;
+    let b64_tok = parts.next().ok_or("缺少 base64url 载荷")?;
+    let codec = match codec_tok {
+        "a" => 1u8,
+        "w" => 2u8,
+        "p" => 3u8,
+        _ => return Err(format!("未知 codec 标记: {codec_tok}")),
+    };
+    let pflags = match alpha_tok {
+        "0" => 0u8,
+        "1" => 1u8,
+        _ => return Err(format!("未知 alpha 标记: {alpha_tok}")),
+    };
+    let bytes = b64url_decode(b64_tok)?;
+    Ok((codec, pflags, bytes))
+}
+
+fn compress_mtz7_detailed(text: &str) -> Result<(Vec<u8>, CompressReport), String> {
+    let mut items: Vec<(String, String)> = Vec::new();
+    for raw in text.lines() {
+        let l = raw.trim();
+        if l.is_empty() || l == "{" || l == "}" {
+            continue;
+        }
+        let s = l.strip_suffix(',').unwrap_or(l);
+        let sep = s.find("\": \"").ok_or_else(|| format!("JSON 行格式错误: {s}"))?;
+        let key = unescape_json(&s[..sep + 1])?;
+        let val = unescape_json(&s[sep + 3..])?;
+        items.push((key, val));
+    }
+
+    let mut payloads: Vec<(u8, u8, Vec<u8>)> = Vec::new();
+    let mut dedup: std::collections::HashMap<(u8, u8, Vec<u8>), u32> =
+        std::collections::HashMap::new();
+    let mut key_to_pid: std::collections::HashMap<String, u32> =
+        std::collections::HashMap::with_capacity(items.len());
+    let mut pairs: Vec<(String, u32)> = Vec::with_capacity(items.len());
+    let mut refs: Vec<(String, String)> = Vec::new();
+
+    for (key, val) in items {
+        if let Some(target) = val.strip_prefix("#ref ") {
+            refs.push((key, target.to_string()));
+            continue;
+        }
+        let (codec, pflags, bytes) = parse_img_v1(&val)?;
+        let pid = if let Some(&existing) = dedup.get(&(codec, pflags, bytes.clone())) {
+            existing
+        } else {
+            let id = payloads.len() as u32;
+            dedup.insert((codec, pflags, bytes.clone()), id);
+            payloads.push((codec, pflags, bytes));
+            id
+        };
+        key_to_pid.insert(key.clone(), pid);
+        pairs.push((key, pid));
+    }
+
+    for (key, target) in refs {
+        let pid = *key_to_pid
+            .get(&target)
+            .ok_or_else(|| format!("MTZ7 #ref 目标不存在: {key} -> {target}"))?;
+        key_to_pid.insert(key.clone(), pid);
+        pairs.push((key, pid));
+    }
+
+    let mut names_raw = String::new();
+    for (i, (k, pid)) in pairs.iter().enumerate() {
+        if i > 0 {
+            names_raw.push('\n');
+        }
+        names_raw.push_str(k);
+        names_raw.push('\t');
+        names_raw.push_str(&pid.to_string());
+    }
+    let names_bytes = names_raw.as_bytes();
+    let h_only = huffman_compress(names_bytes);
+    let lz = lz_compress(names_bytes);
+    let h_lz = huffman_compress(&lz);
+    let use_lz = h_lz.len() < h_only.len();
+    let names_block = if use_lz { h_lz } else { h_only };
+    let flags: u8 = if use_lz { 1 } else { 0 };
+
+    let total_blobs: usize = payloads.iter().map(|(_, _, b)| b.len()).sum();
+    let mut out = Vec::with_capacity(13 + names_block.len() + payloads.len() * 6 + total_blobs);
+    out.extend_from_slice(MAGIC_V7);
+    out.extend_from_slice(&(payloads.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(pairs.len() as u32).to_le_bytes());
+    out.push(flags);
+    out.extend_from_slice(&names_block);
+    for (codec, pflags, bytes) in &payloads {
+        out.push(*codec);
+        out.push(*pflags);
+        out.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+    }
+    for (_, _, bytes) in &payloads {
+        out.extend_from_slice(bytes);
+    }
+
+    let mut report = CompressReport::default();
+    report.regions.push((
+        "索引".into(),
+        names_bytes.len(),
+        lz.len(),
+        0,
+        names_block.len(),
+        use_lz,
+    ));
+    Ok((out, report))
+}
+
+fn decompress_mtz7(bytes: &[u8]) -> Result<String, String> {
+    let payload_count = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let key_count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let flags = bytes[12];
+    let mut pos = 13usize;
+    let (hz, consumed) = huffman_decompress(&bytes[pos..])?;
+    pos += consumed;
+    let names_bytes = if flags & 1 != 0 { lz_decompress(&hz)? } else { hz };
+    let names_str = std::str::from_utf8(&names_bytes)
+        .map_err(|e| format!("MTZ7 索引非 UTF-8: {e}"))?;
+
+    let table_bytes = payload_count
+        .checked_mul(6)
+        .ok_or_else(|| "MTZ7 payload_count 溢出".to_string())?;
+    if pos + table_bytes > bytes.len() {
+        return Err("MTZ7 payload 表截断".into());
+    }
+    let mut table: Vec<(u8, u8, usize)> = Vec::with_capacity(payload_count);
+    for i in 0..payload_count {
+        let off = pos + i * 6;
+        let codec = bytes[off];
+        if !matches!(codec, 1 | 2 | 3) {
+            return Err(format!("MTZ7 非法 codec: {codec}"));
+        }
+        let pflags = bytes[off + 1];
+        let len = u32::from_le_bytes(bytes[off + 2..off + 6].try_into().unwrap()) as usize;
+        table.push((codec, pflags, len));
+    }
+    pos += table_bytes;
+
+    let mut blobs: Vec<(u8, u8, &[u8])> = Vec::with_capacity(payload_count);
+    for (codec, pflags, len) in table {
+        if pos + len > bytes.len() {
+            return Err("MTZ7 payload 数据截断".into());
+        }
+        blobs.push((codec, pflags, &bytes[pos..pos + len]));
+        pos += len;
+    }
+    if pos != bytes.len() {
+        return Err(format!("MTZ7 文件尾部有多余数据: {pos} ≠ {}", bytes.len()));
+    }
+
+    let mut pairs: Vec<(&str, usize)> = Vec::with_capacity(key_count);
+    if !names_str.is_empty() {
+        for line in names_str.split('\n') {
+            let (k, pid_s) = line
+                .split_once('\t')
+                .ok_or_else(|| "MTZ7 索引行缺少制表符".to_string())?;
+            let pid: usize = pid_s
+                .parse()
+                .map_err(|_| format!("MTZ7 非法 payload_id: {pid_s}"))?;
+            if pid >= payload_count {
+                return Err(format!("MTZ7 payload_id 越界: {pid} >= {payload_count}"));
+            }
+            pairs.push((k, pid));
+        }
+    }
+    if pairs.len() != key_count {
+        return Err(format!(
+            "MTZ7 键数量不符: 期望 {key_count}，实际 {}",
+            pairs.len()
+        ));
+    }
+
+    let mut canonical: Vec<Option<&str>> = vec![None; payload_count];
+    let mut out = String::with_capacity(key_count * 64 + total_blob_b64_est(&blobs));
+    out.push_str("{\n");
+    for (i, (key, pid)) in pairs.iter().enumerate() {
+        if i > 0 {
+            out.push_str(",\n");
+        }
+        out.push_str("  ");
+        out.push_str(&escape_json(key));
+        out.push_str(": ");
+        if let Some(canon_key) = canonical[*pid] {
+            let val = format!("#ref {canon_key}");
+            out.push_str(&escape_json(&val));
+        } else {
+            canonical[*pid] = Some(key);
+            let (codec, pflags, blob) = blobs[*pid];
+            let c_tok = match codec {
+                1 => 'a',
+                2 => 'w',
+                _ => 'p',
+            };
+            let a_tok = if pflags & 1 != 0 { '1' } else { '0' };
+            let val = format!("#img v1 {c_tok} {a_tok} {}", b64url_encode(blob));
+            out.push_str(&escape_json(&val));
+        }
+    }
+    out.push_str("\n}\n");
+    Ok(out)
+}
+
+fn total_blob_b64_est(blobs: &[(u8, u8, &[u8])]) -> usize {
+    blobs.iter().map(|(_, _, b)| (b.len() * 4).div_ceil(3) + 16).sum()
 }
 
 #[cfg(test)]
@@ -1098,5 +1380,31 @@ mod tests {
         assert!(decompress_mtz(b"hello").is_err());
         assert!(decompress_mtz(&[0u8; 12]).is_err());
         assert!(parse_json("not json").is_err());
+    }
+
+    #[test]
+    fn mtz7_roundtrip_and_alias_dedup() {
+        let avif_b64 = b64url_encode(b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00");
+        let webp_b64 = b64url_encode(b"RIFF\x10\x00\x00\x00WEBPVP8 ");
+        let json = format!(
+            "{{\n  \"materials/brick/wall01\": \"#img v1 a 0 {avif_b64}\",\n  \"materials/decals/splash\": \"#img v1 w 1 {webp_b64}\",\n  \"materials/brick/wall01_alias\": \"#ref materials/brick/wall01\"\n}}\n"
+        );
+        let bytes = compress_json(&json).unwrap();
+        assert_eq!(&bytes[0..4], MAGIC_V7);
+        let back = decompress_mtz(&bytes).unwrap();
+        assert_eq!(back, json);
+        let again = decompress_mtz(&compress_json(&back).unwrap()).unwrap();
+        assert_eq!(again, back);
+    }
+
+    #[test]
+    fn mtz7_rejects_malformed() {
+        let avif_b64 = b64url_encode(b"avifdata");
+        let json = format!("{{\n  \"materials/a\": \"#img v1 a 0 {avif_b64}\"\n}}\n");
+        let mut bytes = compress_json(&json).unwrap();
+        bytes.push(0x00);
+        assert!(decompress_mtz(&bytes).is_err());
+        bytes.truncate(13);
+        assert!(decompress_mtz(&bytes).is_err());
     }
 }
