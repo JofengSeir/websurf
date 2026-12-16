@@ -17,7 +17,7 @@
 //! `if let Ok(...)`）；因此 manifest 长度可以小于纹理去重后的总数，
 //! 差额由 `collect_missing_textures` 补齐。
 
-use crate::bsp_to_gltf_core::materials::load_material_bsp;
+use crate::bsp_to_gltf_core::materials::{load_material_bsp, load_material_fallback_bsp};
 use crate::bsp_to_gltf_core::ConvertOptions;
 use crate::vbsp::Bsp;
 
@@ -68,13 +68,65 @@ pub fn collect_missing_textures_with(bsp: &Bsp, options: &ConvertOptions) -> Vec
     options.probe_only = true;
     let options = options;
     let mut missing = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for name in &names {
         match load_material_bsp(name, &[String::new()], bsp, &options) {
             Ok(m) if !m.texture_absent => {}
-            _ => missing.push(name.clone()),
+            Ok(m) => {
+                let key = m.missing_texture_key.unwrap_or_else(|| name.clone());
+                if seen.insert(key.clone()) {
+                    missing.push(key);
+                }
+            }
+            _ => {
+                if seen.insert(name.clone()) {
+                    missing.push(name.clone());
+                }
+            }
         }
     }
     missing
+}
+
+/// 预扫可见世界面材质在回退阶段会查询的所有候选键组（含 `$basetexture`、`$basetexture2`、
+/// `$detail`、`$blendmodulatetexture`、`$refracttexture` 等与实际 GLB 导出完全同源的候选列表）。
+pub fn collect_world_fallback_candidates(bsp: &Bsp, options: &ConvertOptions) -> Vec<Vec<String>> {
+    let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let mut probe_opts = options.clone();
+    probe_opts.probe_only = true;
+    probe_opts.generate_missing_list = false;
+    probe_opts.fallback_probe_sink = Some(std::sync::Arc::clone(&sink));
+    let mut names: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for tex in bsp.textures() {
+        let name = tex.name().to_ascii_lowercase();
+        if seen.insert(name.clone()) {
+            names.push(name);
+        }
+    }
+    for raw in bsp.entities.iter() {
+        let Ok(cn) = raw.prop("classname") else { continue };
+        if !cn.eq_ignore_ascii_case("infodecal") {
+            continue;
+        }
+        let Ok(tex_str) = raw.prop("texture") else { continue };
+        let tex = tex_str.trim().replace('\\', "/").to_ascii_lowercase();
+        if !tex.is_empty() && seen.insert(tex.clone()) {
+            names.push(tex);
+        }
+    }
+    let mut dummy_missing = Vec::new();
+    for name in &names {
+        let _ = load_material_fallback_bsp(
+            name,
+            &[String::new()],
+            bsp,
+            &probe_opts,
+            &mut dummy_missing,
+            None,
+        );
+    }
+    sink.lock().map(|g| g.clone()).unwrap_or_default()
 }
 
 /// 生成整图 manifest：`[(纹理名小写, 字节码), ...]`，顺序同 `collect_face_texture_names`。

@@ -63,6 +63,44 @@ impl BspProcessor {
                 .map_err(|e| to_js_err(e, "序列化 mosaic manifest 失败"))
         }
 
+    /// 预扫 BSP 世界面与嵌入模型在导出 GLB 时会查询的回退材质候选键组（JSON `string[][]`）。
+    /// 须在 `setVmtFallback` 之后、`export_glb*` 之前调用。
+    pub fn collect_fallback_candidates(&self) -> Result<String, JsValue> {
+        let bsp = self
+            .bsp
+            .as_ref()
+            .ok_or_else(|| JsValue::from_str("BSP 未解析"))?;
+        let pak = self.collect_models_for(bsp, VhvLog::Never)?;
+        let stem_index = build_vmt_stem_index(&pak.entry_names);
+        let options = bsp_to_gltf_core::ConvertOptions {
+            vmt_stem_index: stem_index,
+            vmt_fallback: self.vmt_fallback.clone(),
+            ..Default::default()
+        };
+        let mut groups =
+            websurf_wasm_core::mosaic::manifest::collect_world_fallback_candidates(bsp, &options);
+        if !pak.models.is_empty() {
+            let pak_index = pakfile_models::PakIndex::build(&pak.entry_names);
+            groups.extend(
+                websurf_wasm_core::render_bundle::collect_pakfile_fallback_candidates(
+                    bsp,
+                    &pak.models,
+                    &pak_index,
+                    Some(&self.vmt_fallback),
+                ),
+            );
+        }
+        let mut seen: std::collections::HashSet<Vec<String>> = std::collections::HashSet::new();
+        let mut deduped: Vec<Vec<String>> = Vec::with_capacity(groups.len());
+        for g in groups {
+            if seen.insert(g.clone()) {
+                deduped.push(g);
+            }
+        }
+        serde_json::to_string(&deduped)
+            .map_err(|e| to_js_err(e, "序列化回退候选键列表失败"))
+    }
+
 }
 
 // ---------------- 内部方法/辅助（普通 impl） ----------------

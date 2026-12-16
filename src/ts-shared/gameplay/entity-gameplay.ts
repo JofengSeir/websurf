@@ -7,13 +7,19 @@ import type { EntitySystem, EntitySystemStats } from '../entity/entity-system.js
 import type { EntityEvent, PlayerState } from '../entity/types.js';
 import { mapCvarsToPhysicsParams } from '../phys/map-cvars.js';
 import { PANEL_TO_RUST } from '../phys/param-names.js';
-
-/** 「跳跃增幅区」（surf_null 的 `autohop_zone`）内的起跳高度（HU）。 */
-export const AUTOHOP_ZONE_JUMP_HEIGHT = 80;
+import { evalPlayerVScriptOverlay, evalPlayerVScriptVelocity } from './vscript-velocity.js';
+import {
+  isAabbIntersectingVolumes,
+  parseDestinationsFromTeleportJson,
+  parseMapZones,
+  type MapZone,
+  type MapZoneLayout,
+} from './map-zones.js';
 
 /** 宿主需要的最小物理面（`PhysWorld` 的相关子集；各方法都可缺省，缺省即跳过该副作用）。 */
 export interface GameplayPhysLike {
   add_velocity?(vx: number, vy: number, vz: number): void;
+  set_velocity?(vx: number, vy: number, vz: number): void;
   set_push_velocity?(vx: number, vy: number, vz: number): void;
   set_max_horizontal_speed?(cap: number): void;
   set_jump_height?(height: number): void;
@@ -54,6 +60,14 @@ export interface EntityGameplayOptions {
   getPhys: () => GameplayPhysLike | null;
   /** 起跳高度默认值（HU）；缺省 57（对应 gravity 800 / jumpSpeed 302）。 */
   defaultJumpHeight?: number;
+  /** 面板默认自动连跳开关（用于离开 autohop_zone 时恢复）。 */
+  defaultAutobhop?: boolean;
+  /** 面板默认连跳限速开关（用于离开 nobhop_zone / autohop_zone 时恢复）。 */
+  defaultBhopSpeedClamp?: boolean;
+  /** 地图区域解析完成回调（含无区域老图的落点回退结果）。 */
+  onZonesLoaded?: (layout: MapZoneLayout) => void;
+  /** 玩家当前所在区域集合变化回调。 */
+  onActiveZonesChange?: (activeZones: readonly MapZone[]) => void;
   /** 实体事件的观测出口（debug 面板用；不赋值也无副作用）。 */
   onEntityEvent?: (event: EntityEvent) => void;
   /** 地图聊天文本（`point_servercommand` / `point_clientcommand` 的 `say ...`）。 */
@@ -66,6 +80,8 @@ export interface EntityGameplayOptions {
   initialUserSpeedCap?: number;
   /** 跳跃增幅区内/外的起跳高度变化。 */
   onJumpHeightChange?: (height: number) => void;
+  /** 玩家屏幕覆盖层材质变化（VScript `SetScriptOverlayMaterial`，如 `chroma` / `null`）。 */
+  onScriptOverlayChange?: (material: string | null) => void;
   /** 玩家 targetname 变化（传送 filter 门控用；首次为空串也会回调一次）。 */
   onPlayerNameChange?: (name: string) => void;
   /** 地图 `servercommand` 映射出的物理参数（`name` 是物理面板参数名）。 */
@@ -224,8 +240,10 @@ export class EntityGameplay {
   private defaultJumpHeight: number;
   /** 上次看到的物理实例；换图后主线程会建全新 `PhysWorld`，按实例镜像的状态需要重放。 */
   private physRef: GameplayPhysLike | null = null;
-  /** `autohop_zone` 体积 + 实体引用（玩家碰撞箱与之求交决定跳高）。 */
-  private autohopZones: {
+  /** 当前激活的屏幕覆盖层材质（VScript `SetScriptOverlayMaterial`）。 */
+  private scriptOverlay: string | null = null;
+  /** `func_conveyor` 表面传送带体积列表。 */
+  private conveyors: {
     entity: Entity;
     min: [number, number, number];
     max: [number, number, number];
@@ -242,6 +260,14 @@ export class EntityGameplay {
   private speedModScale = 1;
   private speedModSuppressJump = false;
   private gravityScale = 1;
+  private baseGravity = 800;
+  private defaultAutobhop: boolean;
+  private defaultBhopSpeedClamp: boolean;
+  private autobhopApplied: boolean | null = null;
+  private bhopClampApplied: boolean | null = null;
+  private inNoJumpZone = false;
+  private zoneLayoutCache: MapZoneLayout | null = null;
+  private lastActiveZoneSig = '';
   /** 已镜像给权威侧的玩家名与 filter 开关（`null` = 还没同步过）。 */
   private playerNamePushed: string | null = null;
   private teleportFilterPushed: boolean | null = null;
@@ -293,6 +319,8 @@ export class EntityGameplay {
   constructor(options: EntityGameplayOptions) {
     this.options = options;
     this.defaultJumpHeight = options.defaultJumpHeight ?? 52.5625;
+    this.defaultAutobhop = options.defaultAutobhop ?? true;
+    this.defaultBhopSpeedClamp = options.defaultBhopSpeedClamp ?? false;
     const initialCap = options.initialUserSpeedCap;
     if (initialCap != null && Number.isFinite(initialCap) && initialCap > 0) {
       this.userSpeedCap = initialCap;
@@ -348,6 +376,27 @@ export class EntityGameplay {
     this.defaultJumpHeight = height;
   }
 
+  /** 更新面板默认自动连跳开关（离开 autohop_zone 时恢复此值）。 */
+  setDefaultAutobhop(enabled: boolean): void {
+    this.defaultAutobhop = enabled;
+  }
+
+  /** 更新面板默认连跳限速开关（离开 nobhop_zone / autohop_zone 时恢复此值）。 */
+  setDefaultBhopSpeedClamp(enabled: boolean): void {
+    this.defaultBhopSpeedClamp = enabled;
+  }
+
+  /** 更新面板基准重力（HU/s²，用于 entity:gravity 倍数乘法）。 */
+  setBaseGravity(gravity: number): void {
+    if (!Number.isFinite(gravity)) return;
+    this.baseGravity = gravity;
+  }
+
+  /** 当前地图的区域解析结果（未装载时为 null）。 */
+  zoneLayout(): MapZoneLayout | null {
+    return this.zoneLayoutCache;
+  }
+
   /** 当前下发的起跳高度（诊断/测试用）。 */
   get jumpHeightApplied(): number | null {
     return this.jumpHeight;
@@ -380,14 +429,23 @@ export class EntityGameplay {
     return true;
   }
 
-  /** 换图装载：装配实体系统、收集 trigger 体积与跳跃增幅区；换图时自动释放旧实例。 */
-  load(entityIoJson?: string | null): void {
+  /** 换图装载：装配实体系统、收集 trigger 体积与地图区域；换图时自动释放旧实例。 */
+  load(entityIoJson?: string | null, teleportJson?: string | null, mapName?: string): void {
     this.entitySystem?.dispose();
     // 换图/重装实体前先清空上一张图的运行期镜像与地图级覆盖： `attachEntitySystem` 内会同步执行实体 `spawn`
     this.jumpHeight = null;
+    this.autobhopApplied = null;
+    this.bhopClampApplied = null;
+    this.inNoJumpZone = false;
+    this.zoneLayoutCache = null;
+    this.lastActiveZoneSig = '';
     this.speedModScale = 1;
     this.speedModSuppressJump = false;
     this.gravityScale = 1;
+    if (this.scriptOverlay !== null) {
+      this.scriptOverlay = null;
+      this.options.onScriptOverlayChange?.(null);
+    }
     // 换图后地图 `sv_maxvelocity` 会重新下发；这里只清地图值，用户设置项（userSpeedCap）保留。
     this.mapSpeedCap = null;
     this.brushSolid.clear();
@@ -407,6 +465,9 @@ export class EntityGameplay {
       onEvent: (event) => this.onEntityEvent(event),
     });
     this.collectTriggerVolumes();
+    const dests = parseDestinationsFromTeleportJson(teleportJson);
+    this.zoneLayoutCache = parseMapZones(this.entitySystem?.entList.entities ?? [], dests, mapName ?? '');
+    this.options.onZonesLoaded?.(this.zoneLayoutCache);
     // 出生即「关」的 brush（START_OFF 墙 / StartDisabled 的 func_brush / 拿不到 movedir 的回退门）：Rust 侧建物理世界时已按 `start_solid=false` 排除碰撞，但渲染层没有事件就不会藏几何，于是会出现「能穿过去但看着是关着的门/墙」。
     const attached = this.entitySystem;
     if (attached) {
@@ -477,12 +538,14 @@ export class EntityGameplay {
           // buildPredictionWorld 的顺序）：按实例镜像的状态整体重放一次。跳高置 null 让
           // `updateAutohopZoneJump` 用当前基线重发；玩家名/filter 也要重新推。
           this.jumpHeight = null;
+          this.autobhopApplied = null;
+          this.bhopClampApplied = null;
           this.pushSpeedCapToPhys();
           if (Math.abs(this.speedModScale - 1) > 1e-6) {
             this.pushSpeedModToPhys(phys);
           }
           if (Math.abs(this.gravityScale - 1) > 1e-6) {
-            phys.set_params?.(JSON.stringify({ gravity: Math.max(0, 800 * this.gravityScale) }));
+            phys.set_params?.(JSON.stringify({ gravity: this.baseGravity * this.gravityScale }));
           }
           this.playerNamePushed = null;
           this.teleportFilterPushed = null;
@@ -510,7 +573,9 @@ export class EntityGameplay {
       // 实体层 `trigger_teleport` 的 Enable/Disable → Rust 静态传送表（每帧只在状态变化时下发）。
       this.syncTeleportTriggers(phys);
       const st = rawState ?? this.options.getPlayerState();
-      this.updateAutohopZoneJump(st, phys);
+      this.updateMapZones(st, phys);
+      this.syncJumpHeight(phys);
+      this.updateConveyors(dt, st, phys);
       this.syncPlayerName(phys);
     } finally {
       this.stepPlayerState = null;
@@ -570,11 +635,20 @@ export class EntityGameplay {
   dispose(): void {
     this.entitySystem?.dispose();
     this.entitySystem = null;
-    this.autohopZones = [];
+    this.conveyors = [];
+    if (this.scriptOverlay !== null) {
+      this.scriptOverlay = null;
+      this.options.onScriptOverlayChange?.(null);
+    }
     this.triggerBoxes = [];
     this.teleportTriggerEntities = [];
     this.stepPlayerState = null;
     this.jumpHeight = null;
+    this.autobhopApplied = null;
+    this.bhopClampApplied = null;
+    this.inNoJumpZone = false;
+    this.zoneLayoutCache = null;
+    this.lastActiveZoneSig = '';
     this.speedCap = null;
     this.mapSpeedCap = null;
     this.physRef = null;
@@ -601,8 +675,8 @@ export class EntityGameplay {
     } else if (event.kind === 'entity:gravity') {
       const g = Number.parseFloat(event.detail ?? '');
       if (Number.isFinite(g)) {
-        this.gravityScale = Math.max(0, g);
-        this.options.getPhys()?.set_params?.(JSON.stringify({ gravity: Math.max(0, 800 * this.gravityScale) }));
+        this.gravityScale = Math.max(-20, Math.min(40, g));
+        this.options.getPhys()?.set_params?.(JSON.stringify({ gravity: this.baseGravity * this.gravityScale }));
       }
     } else if (event.kind === 'entity:speedmod') {
       const parts = (event.detail ?? '').split(':');
@@ -694,6 +768,18 @@ export class EntityGameplay {
       }
     } else if (event.kind === 'entity:clonedBatch') {
       this.refreshDynamicClonedIndices();
+    } else if (event.kind === 'vscript' && event.data?.isPlayer && event.data.code) {
+      const st = this.stepPlayerState ?? this.options.getPlayerState();
+      const v = evalPlayerVScriptVelocity(event.data.code, [st.velX ?? 0, st.velY ?? 0, st.velZ ?? 0]);
+      if (v) {
+        this.options.getPhys()?.set_velocity?.(v[0], v[1], v[2]);
+        this.options.onPlayerVelocity?.(v, 'set');
+      }
+      const overlay = evalPlayerVScriptOverlay(event.data.code);
+      if (overlay && overlay.material !== this.scriptOverlay) {
+        this.scriptOverlay = overlay.material;
+        this.options.onScriptOverlayChange?.(overlay.material);
+      }
     }
     this.options.onEntityEvent?.(event);
   }
@@ -798,39 +884,84 @@ export class EntityGameplay {
     }
   }
 
-  /** 「跳跃增幅区」判定：玩家碰撞箱是否与任一 `autohop_zone` 体积相交，按结果切换起跳高度。 */
-  private updateAutohopZoneJump(st: RawPlayerState, phys: GameplayPhysLike | null): void {
-    if (!phys) return;
-    // 用玩家碰撞箱（与实体 touch 同一口径）与区域 AABB 求交，而不是只测脚底点：格栅坑的地板比区域底沿还低 32 HU，站坑底时脚底在区域外但身体在区内——实体层 `serviceTouch` 也是用 `state.origin + hullMins/Maxs` 建盒，口径必须一致。
-    const hullMaxY = isDucked(st) ? DUCK_HULL_HEIGHT : DEFAULT_HULL_MAXS[1];
+  /** 每帧检测玩家所在地图区域，驱动功能区物理（nojump / nobhop / autohop）并广播区域边沿变化。 */
+  private updateMapZones(st: RawPlayerState, phys: GameplayPhysLike | null): void {
+    const layout = this.zoneLayoutCache;
+    if (!layout || layout.zones.length === 0) return;
+
     const px0 = st.posX + DEFAULT_HULL_MINS[0];
     const px1 = st.posX + DEFAULT_HULL_MAXS[0];
     const py0 = st.posY + DEFAULT_HULL_MINS[1];
-    const py1 = st.posY + hullMaxY;
+    const py1 = st.posY + (isDucked(st) ? DUCK_HULL_HEIGHT : DEFAULT_HULL_MAXS[1]);
     const pz0 = st.posZ + DEFAULT_HULL_MINS[2];
     const pz1 = st.posZ + DEFAULT_HULL_MAXS[2];
-    let inside = false;
-    for (const z of this.autohopZones) {
-      // 启停/Kill 取实体实时状态：`StartDisabled` 在 spawn 期写成 `disabled=true`，
-      // 运行期 `Enable`/`Disable` 走 `setTriggerEnabled`，`Kill` 置 `markedForDeletion`；
-      // 载入时的纯 AABB 快照感知不到这些变化，会把已关闭的增幅区一直当生效。
-      if (z.entity.disabled || z.entity.markedForDeletion) continue;
-      if (
-        px1 >= z.min[0] && px0 <= z.max[0] &&
-        py1 >= z.min[1] && py0 <= z.max[1] &&
-        pz1 >= z.min[2] && pz0 <= z.max[2]
-      ) {
-        inside = true;
-        break;
+
+    let inNoJump = false;
+    let inAutohop = false;
+    let inNoBhop = false;
+    const active: MapZone[] = [];
+    let sig = '';
+
+    for (let i = 0; i < layout.zones.length; i++) {
+      const z = layout.zones[i];
+      if (!isAabbIntersectingVolumes(px0, py0, pz0, px1, py1, pz1, z.volumes)) continue;
+      active.push(z);
+      sig += z.id + '|';
+      if (z.kind === 'nojump') inNoJump = true;
+      else if (z.kind === 'autohop') inAutohop = true;
+      else if (z.kind === 'nobhop') inNoBhop = true;
+    }
+
+    this.inNoJumpZone = inNoJump;
+    if (phys?.set_params) {
+      const targetAutobhop = inAutohop ? true : this.defaultAutobhop;
+      const targetClamp = inAutohop ? false : (inNoBhop ? true : this.defaultBhopSpeedClamp);
+      if (this.autobhopApplied !== targetAutobhop || this.bhopClampApplied !== targetClamp) {
+        this.autobhopApplied = targetAutobhop;
+        this.bhopClampApplied = targetClamp;
+        phys.set_params(JSON.stringify({ autobhop: targetAutobhop, bhop_speed_clamp: targetClamp }));
       }
     }
-    const target = this.speedModSuppressJump
-      ? 0
-      : (inside ? Math.max(this.defaultJumpHeight, AUTOHOP_ZONE_JUMP_HEIGHT) : this.defaultJumpHeight);
+
+    if (sig !== this.lastActiveZoneSig) {
+      this.lastActiveZoneSig = sig;
+      this.options.onActiveZonesChange?.(active);
+    }
+  }
+
+  /** 同步起跳高度（受 `player_speedmod` 禁跳、`nojump_zone` 与面板 `defaultJumpHeight` 控制）。 */
+  private syncJumpHeight(phys: GameplayPhysLike | null): void {
+    if (!phys) return;
+    const target = this.speedModSuppressJump || this.inNoJumpZone ? 0 : this.defaultJumpHeight;
     if (this.jumpHeight !== null && Math.abs(this.jumpHeight - target) < JUMP_HEIGHT_EPS) return;
     this.jumpHeight = target;
     phys.set_jump_height?.(target);
     this.options.onJumpHeightChange?.(target);
+  }
+
+  /** 表面传送带（`func_conveyor`）：玩家站在其顶面时沿 `movedir` 加速至 `speed`。 */
+  private updateConveyors(dt: number, st: RawPlayerState, phys: GameplayPhysLike | null): void {
+    if (!phys || !st.onGround || this.conveyors.length === 0 || !(dt > 0)) return;
+    const px0 = st.posX + DEFAULT_HULL_MINS[0];
+    const px1 = st.posX + DEFAULT_HULL_MAXS[0];
+    const pz0 = st.posZ + DEFAULT_HULL_MINS[2];
+    const pz1 = st.posZ + DEFAULT_HULL_MAXS[2];
+    for (const c of this.conveyors) {
+      if (c.entity.markedForDeletion) continue;
+      if (st.posY < c.max[1] - 4 || st.posY > c.max[1] + 4) continue;
+      if (px1 < c.min[0] || px0 > c.max[0] || pz1 < c.min[2] || pz0 > c.max[2]) continue;
+      const dir = c.entity.get<[number, number, number]>('conveyorDir');
+      const rawSpeed = c.entity.getNumber('speed', 0);
+      if (!dir || rawSpeed === 0) continue;
+      const pushDir: [number, number, number] = rawSpeed < 0 ? [-dir[0], -dir[1], -dir[2]] : dir;
+      const targetSpeed = Math.abs(rawSpeed);
+      const curProj = (st.velX ?? 0) * pushDir[0] + (st.velY ?? 0) * pushDir[1] + (st.velZ ?? 0) * pushDir[2];
+      if (curProj < targetSpeed) {
+        const delta = Math.min(targetSpeed - curProj, targetSpeed * Math.min(1, dt * 10));
+        phys.add_velocity?.(pushDir[0] * delta, pushDir[1] * delta, pushDir[2] * delta);
+      }
+      break;
+    }
   }
 
   /** 把玩家实体当前 targetname 同步给权威侧（变化才回调）。 */
@@ -848,16 +979,26 @@ export class EntityGameplay {
     this.options.onPlayerNameChange?.(name);
   }
 
-  /** 收集实体运行时里带体积的 `trigger_*`（排除 `trigger_teleport*`：传送触发器由各端自己的凸包可视化绘制），并把 `autohop_zone` 的体积收进跳跃增幅区表。 */
+  /** 收集实体运行时里带体积的 `trigger_*`（排除 `trigger_teleport*`：传送触发器由各端自己的凸包可视化绘制）与 `func_conveyor` 体积。 */
   private collectTriggerVolumes(): void {
     const boxes: EntityTriggerVolumeView[] = [];
-    const zones: {
+    const conveyors: {
       entity: Entity;
       min: [number, number, number];
       max: [number, number, number];
     }[] = [];
     const entities = this.entitySystem?.entList.entities ?? [];
     for (const entity of entities) {
+      if (entity.classname === 'func_conveyor') {
+        for (const volume of entity.volumes) {
+          conveyors.push({
+            entity,
+            min: [volume.mins[0], volume.mins[1], volume.mins[2]],
+            max: [volume.maxs[0], volume.maxs[1], volume.maxs[2]],
+          });
+        }
+        continue;
+      }
       if (!entity.classname.startsWith('trigger')) continue;
       if (entity.classname.startsWith('trigger_teleport')) continue;
       for (const volume of entity.volumes) {
@@ -867,19 +1008,9 @@ export class EntityGameplay {
           min: { x: volume.mins[0], y: volume.mins[1], z: volume.mins[2] },
           max: { x: volume.maxs[0], y: volume.maxs[1], z: volume.maxs[2] },
         });
-        // 「跳跃增幅区」：surf_null 用 `autohop_zone` 这套 targetname 给服务器插件做区域
-        // 接口（地图本身没有输出/脚本）。原服插件在区内提高跳高，本引擎没有插件层，
-        // 所以在这里把体积收下来，由 `updateAutohopZoneJump` 按玩家位置切换跳高。
-        if (entity.targetname === 'autohop_zone') {
-          zones.push({
-            entity,
-            min: [volume.mins[0], volume.mins[1], volume.mins[2]],
-            max: [volume.maxs[0], volume.maxs[1], volume.maxs[2]],
-          });
-        }
       }
     }
     this.triggerBoxes = boxes;
-    this.autohopZones = zones;
+    this.conveyors = conveyors;
   }
 }

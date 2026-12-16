@@ -704,7 +704,7 @@ impl BspProcessor {
                 .map_err(|e| to_js_err(e, "默认纹理包 JSON 解析失败"))?;
             let pak = self.collect_models(VhvLog::Never)?;
             let index = pakfile_models::PakIndex::build(&pak.entry_names);
-            let mat = resolve_pakfile_materials(bsp, &pak.models, &index, true, Some(&fallback));
+            let mat = resolve_pakfile_materials(bsp, &pak.models, &index, true, Some(&fallback), Some(&self.vmt_fallback));
             let mut missing: Vec<String> = mat
                 .alpha_modes
                 .keys()
@@ -1240,9 +1240,10 @@ impl BspProcessor {
                 .bsp
                 .take()
                 .ok_or_else(|| JsValue::from_str("BSP 未解析或已被导出消费，请重新 new"))?;
-            super::glb_impl::run_glb_export(
+            // 失败不消费实例：失败时把原 Arc 放回，TS 侧可回退裸导出
+            match super::glb_impl::run_glb_export(
                 self,
-                bsp,
+                bsp.clone(),
                 super::glb_impl::GlbExportOpts {
                     vhv_log: VhvLog::IfAnyProp,
                     options: super::glb_impl::OptionsSource::Defaults {
@@ -1255,7 +1256,13 @@ impl BspProcessor {
                     cache_mosaic: true,
                     materials_win_mosaic: false,
                 },
-            )
+            ) {
+                Ok(output) => Ok(output),
+                Err(e) => {
+                    self.bsp = Some(bsp);
+                    Err(e)
+                }
+            }
         }
 
 }

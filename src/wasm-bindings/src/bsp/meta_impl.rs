@@ -69,7 +69,7 @@ pub(crate) fn export_mosaic_manifest(
     let mut pairs = websurf_wasm_core::mosaic::manifest::build_mosaic_manifest(bsp);
     if let Some(pak) = pak {
         let index = pakfile_models::PakIndex::build(&pak.entry_names);
-        let materials = resolve_pakfile_materials(bsp, &pak.models, &index, true, None);
+        let materials = resolve_pakfile_materials(bsp, &pak.models, &index, true, None, None);
         for (name, png) in materials.textures {
             if let Ok(code) = websurf_wasm_core::mosaic::encode::img_to_code(&png, &name) {
                 pairs.push((name.to_ascii_lowercase(), code));

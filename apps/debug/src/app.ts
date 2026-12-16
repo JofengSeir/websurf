@@ -23,9 +23,10 @@ import type { InputReplayMeta } from '../../../src/debug-tools/input-recorder.js
 import { createConfig, applyConfigPatch } from './config.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { loadDefaultTexturePack } from './default-pack.js';
+import { buildStemIndex } from '../../../src/ts-shared/materials/defaults.js';
 import { ensureMainWasm, mainWasmUrl, mosaic_decode } from './main-wasm.js';
 // 主线程侧的 WASM 入口：BSP 解析与 MTZ 解压（与 Worker 各自的 wasm 模块实例）
-import { BspProcessor, decode_vtf_to_png, decompress_mtz } from '../pkg/websurf_wasm.js';
+import { BspProcessor, decode_vtf_to_png, decompress_mtz, parse_mtz_index } from '../pkg/websurf_wasm.js';
 import type { RuntimeConfig } from './config.js';
 import type {
 	SceneDataMessage,
@@ -47,6 +48,7 @@ import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js
 // 可选增强插件宿主（默认全关；见 src/enhance/ 与本文件 main 的装配点）
 import { EnhanceHost } from '../../../src/enhance/enhance-host.js';
 import { formatTime, GameState } from './game-state.js';
+import type { MapZoneLayout, ZoneJumpTarget } from '../../../src/ts-shared/gameplay/map-zones.js';
 // 物理控制面板：参数定义表（主线程渲染用，不含物理实现依赖）
 import { PARAM_DEFS, PARAM_NAMES, type ParamSource } from './physics/param-defs.js';
 // 面板参数名 → Rust set_params snake_case（physics-params.ts 导出）
@@ -73,7 +75,7 @@ import { startObserver } from '../../../src/replay/observer/app.js';
 // 部署新鲜度自检：线上页面检测到新部署时提示并默认强制刷新；本地占位符下自动 no-op。
 if (observing) {
 	document.getElementById('playStyles')?.remove();
-	startObserver({ ready: ensureMainWasm, BspProcessor, decode_vtf_to_png, decompress_mtz, mosaic_decode }, true, simulating);
+	startObserver({ ready: ensureMainWasm, BspProcessor, decode_vtf_to_png, decompress_mtz, parse_mtz_index, mosaic_decode }, true, simulating);
 } else {
 	installDeployFreshness();
 }
@@ -132,6 +134,10 @@ const dom = {
 	cullDistNum: document.getElementById('cullDistanceNum') as HTMLInputElement | null,
 	respawnBtn: document.getElementById('respawnBtn') as HTMLButtonElement | null,
 	spawnSelect: document.getElementById('spawnSelect') as HTMLSelectElement | null,
+	zoneJumpRow: document.getElementById('zoneJumpRow') as HTMLElement | null,
+	zoneSelect: document.getElementById('zoneSelect') as HTMLSelectElement | null,
+	zoneTeleportBtn: document.getElementById('zoneTeleportBtn') as HTMLButtonElement | null,
+	zoneSummary: document.getElementById('zoneSummary') as HTMLElement | null,
 	// 纹理画质（显示设置面板）
 	textureQualityRadios: document.querySelectorAll('input[name="textureQuality"]') as NodeListOf<HTMLInputElement>,
 	// 光照模式（预烘焙 / 纯纹理：预烘焙纹理多、进图更卡；纯纹理最快但无明暗）
@@ -153,8 +159,22 @@ const dom = {
 	pathDeviVisibleChk: document.getElementById('pathDeviVisibleChk') as HTMLInputElement | null,
 	pathDotsVisibleChk: document.getElementById('pathDotsVisibleChk') as HTMLInputElement | null,
 	pathGhostVisibleChk: document.getElementById('pathGhostVisibleChk') as HTMLInputElement | null,
+	pathGhostStartBtn: document.getElementById('pathGhostStartBtn') as HTMLButtonElement | null,
+	pathGhostPrevTickBtn: document.getElementById('pathGhostPrevTickBtn') as HTMLButtonElement | null,
+	pathGhostPrevFrameBtn: document.getElementById('pathGhostPrevFrameBtn') as HTMLButtonElement | null,
 	pathGhostPlayBtn: document.getElementById('pathGhostPlayBtn') as HTMLButtonElement | null,
+	pathGhostNextFrameBtn: document.getElementById('pathGhostNextFrameBtn') as HTMLButtonElement | null,
+	pathGhostNextTickBtn: document.getElementById('pathGhostNextTickBtn') as HTMLButtonElement | null,
+	pathGhostEndBtn: document.getElementById('pathGhostEndBtn') as HTMLButtonElement | null,
+	pathGhostSpeedSel: document.getElementById('pathGhostSpeedSel') as HTMLSelectElement | null,
+	pathGhostLoopChk: document.getElementById('pathGhostLoopChk') as HTMLInputElement | null,
+	pathGhostSetABtn: document.getElementById('pathGhostSetABtn') as HTMLButtonElement | null,
+	pathGhostSetBBtn: document.getElementById('pathGhostSetBBtn') as HTMLButtonElement | null,
+	pathGhostClearRangeBtn: document.getElementById('pathGhostClearRangeBtn') as HTMLButtonElement | null,
+	pathGhostRangeBand: document.getElementById('pathGhostRangeBand') as HTMLElement | null,
+	pathGhostFill: document.getElementById('pathGhostFill') as HTMLElement | null,
 	pathGhostTimeEl: document.getElementById('pathGhostTime') as HTMLElement | null,
+	pathGhostDetailEl: document.getElementById('pathGhostDetail') as HTMLElement | null,
 	pathGhostScrub: document.getElementById('pathGhostScrub') as HTMLInputElement | null,
 	pathCountsEl: document.getElementById('pathCounts') as HTMLElement | null,
 	// 飞行轨迹（noclip 复播）：录相机位姿，导出 JSON 后可原样重放
@@ -180,6 +200,7 @@ const dom = {
 	showTriggersChk: document.getElementById('showTriggers') as HTMLInputElement | null,
 	showPushTriggersChk: document.getElementById('showPushTriggers') as HTMLInputElement | null,
 	showOtherTriggersChk: document.getElementById('showOtherTriggers') as HTMLInputElement | null,
+	showZoneBoxesChk: document.getElementById('showZoneBoxes') as HTMLInputElement | null,
 	triggerViewDistanceRange: document.getElementById('triggerViewDistance') as HTMLInputElement | null,
 	triggerViewDistanceNum: document.getElementById('triggerViewDistanceNum') as HTMLInputElement | null,
 	showPhyChk: document.getElementById('showPhy') as HTMLInputElement | null,
@@ -273,6 +294,7 @@ let sceneReady = false;
 
 /** 计时挑战状态机（主线程本地持有）：由主线程物理事件与输入循环驱动。 */
 const game = new GameState();
+let zoneJumpTargets: ZoneJumpTarget[] = [];
 
 /** 场景死亡阈值 Y（rendererMain.onSceneLoaded 的回调入参）：写主线程物理； handleLoadBsp 在主线程物理重建后再写一次。 */
 let sceneDeathY: number | null = null;
@@ -343,6 +365,14 @@ async function main(): Promise<void> {
 	// 模块级引用指向 runtime 装配结果，供后续 UI/加载/输入循环代码使用
 	inputBridge = runtime.bridge;
 	rendererMain = runtime.renderer;
+	rendererMain.setPathRenderVisible(dom.pathRenderVisibleChk?.checked ?? true);
+	rendererMain.setPathTickVisible(dom.pathTickVisibleChk?.checked ?? true);
+	rendererMain.setPathDotsVisible(dom.pathDotsVisibleChk?.checked ?? true);
+	rendererMain.setPathDeviVisible(dom.pathDeviVisibleChk?.checked ?? false);
+	rendererMain.setPathGhostVisible(dom.pathGhostVisibleChk?.checked ?? true);
+	rendererMain.setPathGhostSpeed(Number(dom.pathGhostSpeedSel?.value ?? '1'));
+	rendererMain.setPathGhostLoop(dom.pathGhostLoopChk?.checked ?? true);
+	rendererMain.setFlightVisualVisible(dom.flightVisualVisibleChk?.checked ?? true);
 	// 地图聊天框（`point_servercommand` / `point_clientcommand` 的 `say`）；debug 左侧面板占
 	// 300px，左移避开，底部给状态栏留位。换图时由载图入口清空（见 handleLoadBsp 开头）。
 	chatOverlay = new ChatOverlay({ left: 312, bottom: 56 });
@@ -351,6 +381,8 @@ async function main(): Promise<void> {
 
 	// 地图 servercommand 物理参数：写入面板参数表（来源记地图）并刷新快照。
 	rendererMain.onMapPhysicsParam = (name, value) => inputBridge?.sendSetMapPhysicsParam(name, value);
+	rendererMain.onZonesLoaded = (layout) => applyLoadedZones(layout);
+	rendererMain.onActiveZonesChange = (zones) => game.onActiveZonesChange(zones);
 
 	// 可选增强插件宿主（默认全关 ⇒ 不动态 import 插件、rendererMain.onEntityEvent 保持 null、零成本）。
 	// 传送只走 InputBridge 一条路：它直接写主线程权威物理。
@@ -499,6 +531,11 @@ async function onSceneReadyUi(
 		};
 		if (dom.showPushTriggersChk) dom.showPushTriggersChk.checked = readFlag('vbsp:debug:pushTriggers');
 		if (dom.showOtherTriggersChk) dom.showOtherTriggersChk.checked = readFlag('vbsp:debug:otherTriggers');
+		if (dom.showZoneBoxesChk) {
+			const zoneBoxesOn = preferences().getItem('vbsp:debug:zoneBoxes') === '1';
+			dom.showZoneBoxesChk.checked = zoneBoxesOn;
+			rendererMain?.setZoneBoxesVisible(zoneBoxesOn);
+		}
 	}
 	if (dom.triggerViewDistanceRange) dom.triggerViewDistanceRange.value = String(config.debug.triggerViewDistance);
 	if (dom.triggerViewDistanceNum) dom.triggerViewDistanceNum.value = String(config.debug.triggerViewDistance);
@@ -534,11 +571,16 @@ function handleMissingFallback(): void {
 async function showMissingTextures(missing: string[] | undefined): Promise<void> {
 	if (!missing || missing.length === 0) return;
 	const pack = await loadDefaultTexturePack();
+	const stems = pack ? buildStemIndex(Object.keys(pack)) : null;
 	const covered: string[] = [];
 	const orphan: string[] = [];
 	for (const name of missing) {
-		const key = `materials/${name}`.toLowerCase();
-		if (pack && key in pack) {
+		const normalized = name.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '').toLowerCase();
+		const rel = normalized.startsWith('materials/') ? normalized.slice('materials/'.length) : normalized;
+		const key = `materials/${rel}`;
+		const slash = key.lastIndexOf('/');
+		const stem = slash >= 0 ? key.slice(slash + 1) : key;
+		if (pack && (key in pack || Boolean(stems?.get(stem)))) {
 			covered.push(name);
 		} else {
 			orphan.push(name);
@@ -697,7 +739,7 @@ function updatePathCountsUI(): void {
 	// 偏差梳 = tick 点与渲染线同一时刻位置的差（时间对齐，含切向滞后）。
 	const perp = d.perp.n
 		? `　<b>垂距</b> p50 ${d.perp.p50.toFixed(1)} / <b>p95 ${d.perp.p95.toFixed(1)}</b> / max ${d.perp.max.toFixed(1)} HU` +
-			`（n=${d.perp.n}；HUD 近似 ±250ms 窗，**验收以 CI 脚本为准**）`
+			`（n=${d.perp.n}；HUD 近似 ±250ms 窗，<b>验收以 CI 脚本为准</b>）`
 		: '';
 	const devi = d.n
 		? `　<b>偏差梳</b>（时间对齐）均值 ${d.mean.toFixed(1)} / 最大 ${d.max.toFixed(1)} HU` +
@@ -719,16 +761,61 @@ function updatePathCountsUI(): void {
 	}
 	dom.pathCountsEl.innerHTML =
 		`${rec} · 渲染 ${c.render} 点 / tick ${c.tick} 点${perp}${devi}${resid}${shape}`;
+	updatePathGhostTimelineUI();
+}
+function updatePathGhostTimelineUI(): void {
+	if (!rendererMain) return;
 	const gs = rendererMain.getPathGhostStatus();
-	if (dom.pathGhostPlayBtn) dom.pathGhostPlayBtn.textContent = gs.playing ? '暂停模型' : '播放模型';
-	if (dom.pathGhostTimeEl) {
-		dom.pathGhostTimeEl.textContent =
-			gs.durationMs > 0
-				? `${(gs.elapsedMs / 1000).toFixed(2)}s / ${(gs.durationMs / 1000).toFixed(2)}s · 渲染:${gs.renderPosture} / tick:${gs.tickPosture}`
-				: '无记录';
+	if (dom.pathGhostPlayBtn) {
+		dom.pathGhostPlayBtn.textContent = gs.playing ? '⏸' : '▶';
+		dom.pathGhostPlayBtn.title = gs.playing ? '暂停播放' : '播放模型';
+		dom.pathGhostPlayBtn.classList.toggle('playing', gs.playing);
 	}
-	if (dom.pathGhostScrub && document.activeElement !== dom.pathGhostScrub) {
-		dom.pathGhostScrub.value = String(Math.round(gs.ratio * 1000));
+	const hasNodes = gs.durationMs > 0 || gs.renderCount > 0 || gs.tickCount > 0;
+	if (dom.pathGhostTimeEl) {
+		if (!hasNodes) {
+			dom.pathGhostTimeEl.textContent = '无记录';
+		} else {
+			const rIdx = gs.renderIndex >= 0 ? gs.renderIndex + 1 : 0;
+			const tIdx = gs.tickIndex >= 0 ? gs.tickIndex + 1 : 0;
+			dom.pathGhostTimeEl.innerHTML =
+				`<span>${(gs.elapsedMs / 1000).toFixed(3)}s / ${(gs.durationMs / 1000).toFixed(3)}s</span>` +
+				`<span>R ${rIdx}/${gs.renderCount} · T ${tIdx}/${gs.tickCount}</span>`;
+		}
+	}
+	if (dom.pathGhostDetailEl) {
+		if (!hasNodes) {
+			dom.pathGhostDetailEl.textContent = '渲染:无 / tick:无';
+		} else {
+			const gap = gs.gapHu !== null ? ` · 距 ${gs.gapHu.toFixed(1)} HU` : '';
+			const ab =
+				gs.rangeStartMs !== null || gs.rangeEndMs !== null
+					? ` · A:${((gs.rangeStartMs ?? 0) / 1000).toFixed(2)}s-B:${((gs.rangeEndMs ?? gs.durationMs) / 1000).toFixed(2)}s`
+					: '';
+			dom.pathGhostDetailEl.innerHTML =
+				`<span class="lg-render">渲染:${gs.renderPosture}</span> / ` +
+				`<span class="lg-tick">tick:${gs.tickPosture}</span>${gap}${ab}`;
+		}
+	}
+	if (dom.pathGhostScrub) {
+		dom.pathGhostScrub.max = String(Math.max(1, Math.round(gs.durationMs)));
+		if (document.activeElement !== dom.pathGhostScrub) {
+			dom.pathGhostScrub.value = String(Math.round(gs.elapsedMs));
+		}
+	}
+	if (dom.pathGhostFill) {
+		dom.pathGhostFill.style.width = `${(gs.ratio * 100).toFixed(2)}%`;
+	}
+	if (dom.pathGhostRangeBand) {
+		if (gs.durationMs > 0 && (gs.rangeStartMs !== null || gs.rangeEndMs !== null)) {
+			const aRatio = Math.max(0, Math.min(1, (gs.rangeStartMs ?? 0) / gs.durationMs));
+			const bRatio = Math.max(aRatio, Math.min(1, (gs.rangeEndMs ?? gs.durationMs) / gs.durationMs));
+			dom.pathGhostRangeBand.style.display = 'block';
+			dom.pathGhostRangeBand.style.left = `${(aRatio * 100).toFixed(2)}%`;
+			dom.pathGhostRangeBand.style.width = `${((bRatio - aRatio) * 100).toFixed(2)}%`;
+		} else {
+			dom.pathGhostRangeBand.style.display = 'none';
+		}
 	}
 }
 
@@ -889,18 +976,83 @@ dom.pathDotsVisibleChk?.addEventListener('change', () => {
 
 dom.pathGhostVisibleChk?.addEventListener('change', () => {
 	rendererMain?.setPathGhostVisible(dom.pathGhostVisibleChk?.checked ?? true);
-	updatePathCountsUI();
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostStartBtn?.addEventListener('click', () => {
+	rendererMain?.seekPathGhostEdge('start');
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostEndBtn?.addEventListener('click', () => {
+	rendererMain?.seekPathGhostEdge('end');
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostPrevTickBtn?.addEventListener('click', () => {
+	rendererMain?.stepPathGhost('tick', -1);
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostNextTickBtn?.addEventListener('click', () => {
+	rendererMain?.stepPathGhost('tick', 1);
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostPrevFrameBtn?.addEventListener('click', () => {
+	rendererMain?.stepPathGhost('render', -1);
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostNextFrameBtn?.addEventListener('click', () => {
+	rendererMain?.stepPathGhost('render', 1);
+	updatePathGhostTimelineUI();
 });
 
 dom.pathGhostPlayBtn?.addEventListener('click', () => {
 	rendererMain?.togglePathGhostPlay();
-	updatePathCountsUI();
+	updatePathGhostTimelineUI();
 });
 
 dom.pathGhostScrub?.addEventListener('input', () => {
-	const v = Number(dom.pathGhostScrub?.value ?? '1000');
-	rendererMain?.setPathGhostRatio(v / 1000);
-	updatePathCountsUI();
+	const v = Number(dom.pathGhostScrub?.value ?? '0');
+	rendererMain?.setPathGhostElapsedMs(v);
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostScrub?.addEventListener(
+	'wheel',
+	(e) => {
+		e.preventDefault();
+		rendererMain?.stepPathGhost(e.shiftKey ? 'render' : 'tick', e.deltaY > 0 ? 1 : -1);
+		updatePathGhostTimelineUI();
+	},
+	{ passive: false },
+);
+
+dom.pathGhostSpeedSel?.addEventListener('change', () => {
+	rendererMain?.setPathGhostSpeed(Number(dom.pathGhostSpeedSel?.value ?? '1'));
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostLoopChk?.addEventListener('change', () => {
+	rendererMain?.setPathGhostLoop(dom.pathGhostLoopChk?.checked ?? true);
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostSetABtn?.addEventListener('click', () => {
+	rendererMain?.setPathGhostRangeA();
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostSetBBtn?.addEventListener('click', () => {
+	rendererMain?.setPathGhostRangeB();
+	updatePathGhostTimelineUI();
+});
+
+dom.pathGhostClearRangeBtn?.addEventListener('click', () => {
+	rendererMain?.clearPathGhostRange();
+	updatePathGhostTimelineUI();
 });
 
 // 确定性回放（调试 API）用法：把录制 JSON 交给 `__wsInput.load`，再 `__wsInput.play` 逐帧复现；无头脚本用 `__wsInput.tickReplay` 接管推进。
@@ -1133,6 +1285,10 @@ function updateGameStatsUI(): void {
 			phaseLabel = '待开始';
 			timeLabel = formatTime(snap.elapsedMs);
 			break;
+		case 'in_start':
+			phaseLabel = '起点就绪';
+			timeLabel = formatTime(0);
+			break;
 		case 'running':
 			phaseLabel = '挑战中';
 			timeLabel = formatTime(snap.elapsedMs);
@@ -1142,11 +1298,38 @@ function updateGameStatsUI(): void {
 			timeLabel = formatTime(snap.finishTimeMs);
 			break;
 	}
-	const cpLabel = snap.checkpointCount > 0
-		? `${snap.checkpointCount}(${snap.lastCheckpointName})`
-		: '0';
-	dom.gameStatsEl.innerHTML =
-		`<div class="hud-row"><span class="hud-k">计时</span><span class="hud-v hud-split"><span>${phaseLabel} · ${timeLabel}</span><span class="hud-sub">CP ${escapeHtml(cpLabel)} · 死 ${snap.deaths}</span></span></div>`;
+	if (snap.hasZones) {
+		const prog =
+			snap.track > 0
+				? (snap.totalCheckpoints > 0 ? `CP ${snap.checkpointCount}/${snap.totalCheckpoints}` : '')
+				: snap.mapType === 'staged' && snap.totalStages > 0
+					? `S${snap.currentStage || 1}/${snap.totalStages}`
+					: snap.totalCheckpoints > 0
+						? `CP ${snap.checkpointCount}/${snap.totalCheckpoints}`
+						: '';
+		const subParts = [prog, `死 ${snap.deaths}`].filter(Boolean).join(' · ');
+		let html =
+			`<div class="hud-row"><span class="hud-k">${escapeHtml(snap.trackLabel)}</span>` +
+			`<span class="hud-v hud-split"><span>${phaseLabel} · ${timeLabel}</span>` +
+			`<span class="hud-sub">${escapeHtml(subParts)}</span></span></div>`;
+		if (snap.activeFunctionalLabels.length > 0 || snap.lastSplitLabel) {
+			const extraLeft = snap.activeFunctionalLabels.join(' / ');
+			const extraRight = snap.lastSplitLabel
+				? `${snap.lastSplitLabel} ${formatTime(snap.lastSplitTimeMs)}`
+				: '';
+			html +=
+				`<div class="hud-row"><span class="hud-k">区域</span>` +
+				`<span class="hud-v hud-split"><span>${escapeHtml(extraLeft || '—')}</span>` +
+				`<span class="hud-sub">${escapeHtml(extraRight)}</span></span></div>`;
+		}
+		dom.gameStatsEl.innerHTML = html;
+	} else {
+		const cpLabel = snap.checkpointCount > 0
+			? `${snap.checkpointCount}(${snap.lastCheckpointName})`
+			: '0';
+		dom.gameStatsEl.innerHTML =
+			`<div class="hud-row"><span class="hud-k">计时</span><span class="hud-v hud-split"><span>${phaseLabel} · ${timeLabel}</span><span class="hud-sub">CP ${escapeHtml(cpLabel)} · 死 ${snap.deaths}</span></span></div>`;
+	}
 	// justDied 闪烁提示（500ms 后恢复）；色值取页面样式的 --err（index.html 的 <style> 块）
 	if (game.consumeJustDied()) {
 		dom.gameStatsEl.style.color = 'var(--err)';
@@ -1662,6 +1845,17 @@ function bindUI(): void {
 		onSpawnPick(parseInt((e.target as HTMLSelectElement).value, 10));
 	});
 
+	const teleportSelectedZone = (): void => {
+		if (!dom.zoneSelect) return;
+		const idx = Number.parseInt(dom.zoneSelect.value, 10);
+		const target = zoneJumpTargets[idx];
+		if (!target) return;
+		inputBridge?.sendTeleportToPos(target.pos, target.yawDeg);
+		rendererMain?.resetTo(target.pos, target.yawDeg);
+	};
+	dom.zoneTeleportBtn?.addEventListener('click', teleportSelectedZone);
+	dom.zoneSelect?.addEventListener('change', teleportSelectedZone);
+
 	// 捕获当前位置为自定义传送点（主线程本地 state）
 	dom.capturePosBtn?.addEventListener('click', () => {
 		if (!sceneReady) {
@@ -1913,6 +2107,9 @@ function bindUI(): void {
 	};
 	dom.showPushTriggersChk?.addEventListener('change', applyEntityTriggerVisibility);
 	dom.showOtherTriggersChk?.addEventListener('change', applyEntityTriggerVisibility);
+	dom.showZoneBoxesChk?.addEventListener('change', (e) => {
+		rendererMain?.setZoneBoxesVisible((e.target as HTMLInputElement).checked);
+	});
 	bindSlider(dom.triggerViewDistanceRange, dom.triggerViewDistanceNum, (v) => {
 		applyConfigPatch(config, 'debug', { triggerViewDistance: v });
 		rendererMain?.applyConfigPatch('debug', { triggerViewDistance: v });
@@ -1994,6 +2191,15 @@ function bindUI(): void {
 				applyConfigPatch(config, 'debug', { ...def.debug });
 				rendererMain?.applyConfigPatch('debug', { ...config.debug });
 				if (dom.pvsRegionsChk) dom.pvsRegionsChk.checked = false;
+				rendererMain?.setPvsRegionOverlay(false);
+				if (dom.showPushTriggersChk) dom.showPushTriggersChk.checked = false;
+				if (dom.showOtherTriggersChk) dom.showOtherTriggersChk.checked = false;
+				rendererMain?.setEntityTriggerVisibility(false, false);
+				if (dom.showZoneBoxesChk) dom.showZoneBoxesChk.checked = false;
+				rendererMain?.setZoneBoxesVisible(false);
+				uiVhvLinear = false;
+				if (dom.vhvLinearChk) dom.vhvLinearChk.checked = false;
+				rendererMain?.setVhvLinear(false);
 				clearPhysicsPrefs();
 				inputBridge?.sendResetPhysicsParam();
 				inputBridge?.sendResetHull();
@@ -2286,7 +2492,11 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 
 	// 渲染场景（GLB + PVS + spawn；直接使用主线程解析结果）
 	loadingOverlay.advance('构建渲染场景 (GLB)');
-	const diag = (await rendererMain.loadScene(sceneData)) ?? null;
+	const diag = (await rendererMain.loadScene({
+		...sceneData,
+		teleportJson: bundle.teleportJson,
+		mapName: fileName,
+	} as typeof sceneData)) ?? null;
 	// 主线程物理世界（唯一物理渲染线）
 	loadingOverlay.advance('构建物理世界');
 	rendererMain.buildPredictionWorld({
@@ -2354,6 +2564,36 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	// UI 激活（控件/面板同步/缺失纹理弹窗）
 	await onSceneReadyUi(diag, sceneData);
 	loadingOverlay.finish();
+}
+
+function applyLoadedZones(layout: MapZoneLayout): void {
+	game.setZoneLayout(layout);
+	zoneJumpTargets = layout.jumpTargets;
+	const hasTargets = zoneJumpTargets.length > 0;
+	if (dom.zoneJumpRow) dom.zoneJumpRow.classList.toggle('hidden', !hasTargets);
+	if (dom.zoneSelect) {
+		dom.zoneSelect.disabled = !hasTargets;
+		dom.zoneSelect.innerHTML = hasTargets
+			? zoneJumpTargets
+					.map((t, i) => `<option value="${i}">${escapeHtml(t.label)}</option>`)
+					.join('')
+			: '<option>（未识别区域）</option>';
+	}
+	if (dom.zoneTeleportBtn) dom.zoneTeleportBtn.disabled = !hasTargets;
+	if (dom.zoneSummary) {
+		const parts: string[] = [];
+		if (layout.source === 'destinations') {
+			parts.push('老图落点回退');
+		} else if (layout.mapType === 'staged') {
+			parts.push(`分关 ${layout.stages.length} 关`);
+		} else if (layout.mapType === 'linear') {
+			parts.push(layout.checkpoints.length > 0 ? `线性 ${layout.checkpoints.length} CP` : '线性图');
+		}
+		if (layout.bonuses.length > 0) parts.push(`${layout.bonuses.length} 奖励关`);
+		if (layout.functionalZones.length > 0) parts.push(`${layout.functionalZones.length} 功能区`);
+		dom.zoneSummary.textContent = parts.length > 0 ? `区域识别：${parts.join(' · ')}` : '';
+		dom.zoneSummary.classList.toggle('hidden', parts.length === 0);
+	}
 }
 
 /** 场景元数据面板（文件名 + 统计行；公共化：数据来自 ts-shared WorldMetadata）。 */
@@ -2795,6 +3035,7 @@ function startInputLoop(): void {
 	// HUD 本地采样：FPS 主线程 rAF 计数；stats/game-stats 10Hz
 	let lastStatsAt = 0;
 	let lastGameStatsAt = 0;
+	let lastPathGhostUiAt = 0;
 	// 跨屏 DPR 变化（浏览器不派发 resize）：共享轮询器每 30 帧读一次，变了按新 dpr 重设尺寸。
 	const dprWatcher = createDprWatcher((dpr) => {
 		const cv = document.getElementById('preview');
@@ -2905,6 +3146,10 @@ function startInputLoop(): void {
 		if (now - lastGameStatsAt >= 100) {
 			lastGameStatsAt = now;
 			updateGameStatsUI();
+		}
+		if (rendererMain?.isPathGhostPlaying() && now - lastPathGhostUiAt >= 30) {
+			lastPathGhostUiAt = now;
+			updatePathGhostTimelineUI();
 		}
 	};
 	if (rendererMain) {

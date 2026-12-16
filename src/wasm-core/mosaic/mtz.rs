@@ -1267,6 +1267,104 @@ fn total_blob_b64_est(blobs: &[(u8, u8, &[u8])]) -> usize {
     blobs.iter().map(|(_, _, b)| (b.len() * 4).div_ceil(3) + 16).sum()
 }
 
+/// 仅解析 MTZ7 头部索引与 payload 偏移表（供 HTTP Range 按需切片拉取），不要求传入完整文件。
+///
+/// 返回 JSON：
+/// - 索引 Huffman 块尚未拉够：`{"needMore":true}`
+/// - 索引已解出但 payload 偏移表尚未拉够：`{"needBytes":<header_len>}`
+/// - 完整头部就绪：`{"headerLen":...,"totalLen":...,"payloads":[["a"|"w"|"p",0|1,offset,len],...],"keys":{"materials/...":pid,...}}`
+pub fn parse_mtz_index(bytes: &[u8]) -> Result<String, String> {
+    if bytes.len() < 13 || &bytes[0..4] != MAGIC_V7 {
+        return Err("非 MTZ7 压缩文件".into());
+    }
+    let payload_count = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+    let key_count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let flags = bytes[12];
+    let (hz, consumed) = match huffman_decompress(&bytes[13..]) {
+        Ok(v) => v,
+        Err(e) if e == "Huffman 块过短" || e == "位流截断" => {
+            return Ok("{\"needMore\":true}".into());
+        }
+        Err(e) => return Err(e),
+    };
+    let table_bytes = payload_count
+        .checked_mul(6)
+        .ok_or_else(|| "MTZ7 payload_count 溢出".to_string())?;
+    let header_len = 13usize
+        .checked_add(consumed)
+        .and_then(|v| v.checked_add(table_bytes))
+        .ok_or_else(|| "MTZ7 header_len 溢出".to_string())?;
+    if bytes.len() < header_len {
+        return Ok(format!("{{\"needBytes\":{header_len}}}"));
+    }
+
+    let names_bytes = if flags & 1 != 0 { lz_decompress(&hz)? } else { hz };
+    let names_str = std::str::from_utf8(&names_bytes)
+        .map_err(|e| format!("MTZ7 索引非 UTF-8: {e}"))?;
+
+    let mut pairs: Vec<(&str, usize)> = Vec::with_capacity(key_count);
+    if !names_str.is_empty() {
+        for line in names_str.split('\n') {
+            let (k, pid_s) = line
+                .split_once('\t')
+                .ok_or_else(|| "MTZ7 索引行缺少制表符".to_string())?;
+            let pid: usize = pid_s
+                .parse()
+                .map_err(|_| format!("MTZ7 非法 payload_id: {pid_s}"))?;
+            if pid >= payload_count {
+                return Err(format!("MTZ7 payload_id 越界: {pid} >= {payload_count}"));
+            }
+            pairs.push((k, pid));
+        }
+    }
+    if pairs.len() != key_count {
+        return Err(format!(
+            "MTZ7 键数量不符: 期望 {key_count}，实际 {}",
+            pairs.len()
+        ));
+    }
+
+    let table_start = 13 + consumed;
+    let mut offset = header_len;
+    let mut payloads_json = String::with_capacity(payload_count * 24);
+    payloads_json.push('[');
+    for i in 0..payload_count {
+        if i > 0 {
+            payloads_json.push(',');
+        }
+        let off = table_start + i * 6;
+        let codec = match bytes[off] {
+            1 => 'a',
+            2 => 'w',
+            3 => 'p',
+            c => return Err(format!("MTZ7 非法 codec: {c}")),
+        };
+        let holes = if bytes[off + 1] & 1 != 0 { 1 } else { 0 };
+        let len = u32::from_le_bytes(bytes[off + 2..off + 6].try_into().unwrap()) as usize;
+        payloads_json.push_str(&format!("[\"{codec}\",{holes},{offset},{len}]"));
+        offset = offset
+            .checked_add(len)
+            .ok_or_else(|| "MTZ7 totalLen 溢出".to_string())?;
+    }
+    payloads_json.push(']');
+
+    let mut keys_json = String::with_capacity(key_count * 40);
+    keys_json.push('{');
+    for (i, (k, pid)) in pairs.iter().enumerate() {
+        if i > 0 {
+            keys_json.push(',');
+        }
+        keys_json.push_str(&escape_json(k));
+        keys_json.push(':');
+        keys_json.push_str(&pid.to_string());
+    }
+    keys_json.push('}');
+
+    Ok(format!(
+        "{{\"headerLen\":{header_len},\"totalLen\":{offset},\"payloads\":{payloads_json},\"keys\":{keys_json}}}"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1406,5 +1504,39 @@ mod tests {
         assert!(decompress_mtz(&bytes).is_err());
         bytes.truncate(13);
         assert!(decompress_mtz(&bytes).is_err());
+    }
+
+    #[test]
+    fn mtz7_parse_index_full_and_partial() {
+        let avif_raw = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00";
+        let webp_raw = b"RIFF\x10\x00\x00\x00WEBPVP8 ";
+        let json = format!(
+            "{{\n  \"materials/brick/wall01\": \"#img v1 a 0 {}\",\n  \"materials/decals/splash\": \"#img v1 w 1 {}\",\n  \"materials/brick/wall01_alias\": \"#ref materials/brick/wall01\"\n}}\n",
+            b64url_encode(avif_raw),
+            b64url_encode(webp_raw)
+        );
+        let bytes = compress_json(&json).unwrap();
+        assert_eq!(parse_mtz_index(&bytes[..20]).unwrap(), "{\"needMore\":true}");
+        let full_idx = parse_mtz_index(&bytes).unwrap();
+        assert!(full_idx.contains("\"headerLen\":"));
+        assert!(full_idx.contains("\"materials/brick/wall01\":0"));
+        assert!(full_idx.contains("\"materials/brick/wall01_alias\":0"));
+        assert!(full_idx.contains("\"materials/decals/splash\":1"));
+
+        let hl_start = full_idx.find("\"headerLen\":").unwrap() + 12;
+        let hl_end = full_idx[hl_start..].find(',').unwrap() + hl_start;
+        let header_len: usize = full_idx[hl_start..hl_end].parse().unwrap();
+        assert!(header_len > 13 && header_len < bytes.len());
+        assert_eq!(
+            parse_mtz_index(&bytes[..header_len - 1]).unwrap(),
+            format!("{{\"needBytes\":{header_len}}}")
+        );
+        assert_eq!(parse_mtz_index(&bytes[..header_len]).unwrap(), full_idx);
+        assert_eq!(&bytes[header_len..header_len + avif_raw.len()], avif_raw);
+        assert_eq!(
+            &bytes[header_len + avif_raw.len()..header_len + avif_raw.len() + webp_raw.len()],
+            webp_raw
+        );
+        assert!(parse_mtz_index(b"MTZ6\x00\x00\x00\x00\x00\x00\x00\x00\x00").is_err());
     }
 }

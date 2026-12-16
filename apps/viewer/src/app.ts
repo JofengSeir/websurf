@@ -1,5 +1,5 @@
 import { startObserver } from '../../../src/replay/observer/app.js';
-import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync, mosaic_decode } from '../pkg/websurf_viewer_wasm.js';
+import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync, mosaic_decode, parse_mtz_index } from '../pkg/websurf_viewer_wasm.js';
 import { base64ToBytes, readEmbeddedWasmB64 } from '../../../src/ts-shared/wasm/loader.js';
 
 let wasmReady: Promise<void> | null = null;
@@ -57,4 +57,4 @@ export function ensureWasm(): Promise<void> {
 }
 
 
-startObserver({ ready: ensureWasm, BspProcessor, decode_vtf_to_png, decompress_mtz, mosaic_decode });
+startObserver({ ready: ensureWasm, BspProcessor, decode_vtf_to_png, decompress_mtz, parse_mtz_index, mosaic_decode });

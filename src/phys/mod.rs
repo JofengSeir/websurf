@@ -814,11 +814,16 @@ impl PhysWorld {
         }
     }
 
-    /// 只覆盖速度（HU/s）：位置、朝向、着地均不动。
-    /// 保留给"位置不覆盖、仅用速度渐进对齐"的重锚路径（wasm 导出基线登记），
-    /// 避免改写位置造成视觉跳变；当前仓内无调用点。
+    /// 只覆盖速度（HU/s，Y-up）：位置、朝向均不动；`vy > 0` 时脱地，避免 `stay_on_ground` 吃掉向上弹跳。
+    /// 非有限值（NaN/Inf）直接忽略。
     pub fn set_velocity(&mut self, vx: f64, vy: f64, vz: f64) {
+        if !all_finite(&[vx, vy, vz]) {
+            return;
+        }
         self.player.velocity = [vx, vy, vz];
+        if vy > 0.0 {
+            self.player.on_ground = false;
+        }
     }
 
     /// 给玩家叠加一个速度冲量（HU/s，Y-up），对应 Source 的
@@ -1634,18 +1639,11 @@ fn apply_input(p: &mut Player, mask: u32) {
     p.input.yaw_right = mask & 0x400 != 0;
 }
 
-/// noclip 单步：先按 Q/E 位转 yaw，再沿输入方向推进位置，全程不做碰撞。
+/// noclip 单步：沿输入方向推进位置，全程不做碰撞（Q/E 偏航已在 `step_core` 通过 `dx` 单源施加）。
 /// 位移 = `params.noclip_speed × (sprint ? 4 : 1) × dt`；前进方向含 pitch 分量
 /// （可上下飞），右移只在水平面内。
 /// 无输入时提前返回，此时**不更新 `prev_origin`**。
 fn noclip_step(p: &mut Player, dt: f64, params: &PhysParams) {
-    // Q/E 转向在 noclip 下同样生效
-    if p.input.yaw_left {
-        p.yaw += params.yaw_bind_speed * dt;
-    }
-    if p.input.yaw_right {
-        p.yaw -= params.yaw_bind_speed * dt;
-    }
     let fmove = (if p.input.forward { 1.0 } else { 0.0 }) - (if p.input.back { 1.0 } else { 0.0 });
     let smove = (if p.input.right { 1.0 } else { 0.0 }) - (if p.input.left { 1.0 } else { 0.0 });
     if fmove == 0.0 && smove == 0.0 {

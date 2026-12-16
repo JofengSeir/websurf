@@ -33,7 +33,7 @@ const PKG_BASE = 'websurf_viewer_wasm';
 const DTS = join(ROOT, 'pkg', `${PKG_BASE}.d.ts`);
 
 // viewer 消费面：BSP 解析类 + wasm 同步初始化 + MTZ 解压（缺失纹理回退链路）
-const VIEWER_API = ['initSync', 'decompress_mtz'];
+const VIEWER_API = ['initSync', 'decompress_mtz', 'parse_mtz_index'];
 
 // 第三层先算（只读源码）：`--source-only` 在读 `pkg/` 前就返回，故该模式不要求 build:wasm
 const metaFields = assertStructFieldsMatchInterface({

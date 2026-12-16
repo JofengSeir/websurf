@@ -731,6 +731,101 @@ test('world-builder: both 档同时保留二进制与两份 JSON', async () => {
   assert.notEqual(bundle.triJson, '[]');
 });
 
+const {
+  fallbackKey: fbKey,
+  buildStemIndex: fbStemIndex,
+  resolveFallbackCandidates: fbResolve,
+  coalesceRanges: fbCoalesce,
+  loadDefaultsForBsp: fbLoadForBsp,
+} = await loadTsBundle('src/ts-shared/materials/defaults.ts', 'defaults-range');
+
+test('defaults: fallbackKey 与 resolveFallbackCandidates 精确/唯一基名/碰撞防卫', () => {
+  assert.equal(fbKey('MATERIALS\\Concrete\\Wall01'), 'materials/materials/concrete/wall01');
+  assert.equal(fbKey('/materials/Concrete/Wall01/'), 'materials/concrete/wall01');
+  const keys = new Map([
+    ['materials/concrete/wall01', 0],
+    ['materials/extra/wall01', 4],
+    ['materials/metal/grate01', 1],
+    ['materials/a/dup', 2],
+    ['materials/b/dup', 3],
+  ]);
+  const index = {
+    headerLen: 100,
+    totalLen: 500,
+    payloads: [
+      ['a', 0, 100, 50],
+      ['a', 1, 150, 60],
+      ['w', 0, 210, 40],
+      ['w', 0, 250, 40],
+    ],
+    keys,
+    stems: fbStemIndex(keys.keys()),
+  };
+  const res = fbResolve(index, [
+    ['concrete/wall01'],
+    ['grate01'],
+    ['other/wall01'],
+    ['dup'],
+  ]);
+  assert.deepEqual(res.neededPids, [0, 1]);
+  assert.equal(res.keyToPid.get('materials/concrete/wall01'), 0);
+  assert.equal(res.keyToPid.get('materials/grate01'), 1);
+  assert.deepEqual(res.ambigGuardStems, ['wall01']);
+});
+
+test('defaults: coalesceRanges 合并相邻区间并在超限时拆分', () => {
+  const spans = fbCoalesce([
+    { pid: 0, offset: 100, len: 50 },
+    { pid: 1, offset: 200, len: 50 },
+    { pid: 2, offset: 20000, len: 50 },
+  ], 1000, 10000);
+  assert.equal(spans.length, 2);
+  assert.deepEqual([spans[0].start, spans[0].end], [100, 249]);
+  assert.deepEqual([spans[1].start, spans[1].end], [20000, 20049]);
+});
+
+test('defaults: loadDefaultsForBsp 走 206 Range 切片并复用会话缓存', async () => {
+  const blob0 = new Uint8Array([1, 2, 3, 4]);
+  const fullMtz = new Uint8Array(200);
+  fullMtz.set([0x4d, 0x54, 0x5a, 0x37], 0);
+  fullMtz.set(blob0, 100);
+  let rangeCalls = 0;
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    rangeCalls++;
+    const h = init?.headers?.Range ?? '';
+    const m = /^bytes=(\d+)-(\d+)$/.exec(h);
+    const s = Number(m[1]);
+    const e = Math.min(fullMtz.length - 1, Number(m[2]));
+    return { status: 206, ok: true, arrayBuffer: async () => fullMtz.slice(s, e + 1).buffer };
+  };
+  try {
+    const parseIdx = () => JSON.stringify({
+      headerLen: 100,
+      totalLen: 200,
+      payloads: [['a', 0, 100, 4]],
+      keys: { 'materials/brick/wall01': 0 },
+    });
+    const j1 = await fbLoadForBsp(() => '{}', {
+      mtzUrl: 'http://test.local/range-test.mtz',
+      parseMtzIndex: parseIdx,
+      candidateGroups: [['brick/wall01']],
+    });
+    const o1 = JSON.parse(j1);
+    assert.ok(o1['materials/brick/wall01'].startsWith('#img v1 a 0 '));
+    const callsAfterFirst = rangeCalls;
+    const j2 = await fbLoadForBsp(() => '{}', {
+      mtzUrl: 'http://test.local/range-test.mtz',
+      parseMtzIndex: parseIdx,
+      candidateGroups: [['brick/wall01']],
+    });
+    assert.equal(j2, j1);
+    assert.equal(rangeCalls, callsAfterFirst, '第二次应完全复用索引与 blob 缓存，不再发 Range 请求');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 const { PvsManager } = await loadTsBundle('src/ts-shared/world/pvs-manager.ts', 'pvs-manager');
 
 test('pvs-manager: hasLeafAmbient 与 getAmbientCubeAt 正确解码正负指数与实心 leaf', () => {
@@ -3462,6 +3557,9 @@ test('shared player-hull-ghost & debug PathRecorder: CS:S 状态模型、红线�
   assert.equal(rig.topExt.scale.y, 8.5);
   assert.equal(rig.bottomExt.visible, true);
   assert.equal(rig.bottomExt.scale.y, 8.5);
+  assert.equal(rig.root.matrixWorld.elements[12], 10);
+  assert.equal(rig.root.matrixWorld.elements[13], 20);
+  assert.equal(rig.root.matrixWorld.elements[14], 30);
 
   const { PathRecorder } = pathRecorderMod;
   const rec = new PathRecorder();
@@ -3493,6 +3591,57 @@ test('shared player-hull-ghost & debug PathRecorder: CS:S 状态模型、红线�
   const jumpSnap = rec.samplePoseAt('render', 140);
   assert.ok(jumpSnap);
   assert.equal(jumpSnap.pos[0], 10);
+
+  // depthTest=false 透视选项应穿透到所有子材质，默认保持 true
+  const xrayRig = buildPlayerHullGhost(0x22d3ee, { depthTest: false });
+  xrayRig.root.traverse((c) => {
+    if (c.material) assert.equal(c.material.depthTest, false);
+  });
+  rig.root.traverse((c) => {
+    if (c.material) assert.equal(c.material.depthTest, true);
+  });
+
+  // 延后结算偏差梳：addTick 先于 addRender 落点且坐标一致时，偏差应为 0（无 1-tick 假滞后）
+  const rec2 = new PathRecorder();
+  rec2.setHull(16, 72, 55);
+  assert.equal(rec2.group.children[3].visible, false, 'deviBuf 默认应隐藏以匹配未勾选复选框');
+  rec2.setDotsVisible(false);
+  rec2.setTickVisible(false);
+  rec2.setTickVisible(true);
+  assert.equal(rec2.group.children[2].visible, false, 'setTickVisible(true) 不得覆盖用户关闭的 tickDots');
+  rec2.start();
+  rec2.addTick(1, 100, 10, 20, 30, undefined, { g: 1, yaw: 0, pitch: 0, eye: 64, duck: 0 });
+  rec2.addRender(100, 10, 20, 30, { g: 1, k: 0, yaw: 0, pitch: 0, eye: 64, duck: 0 });
+  rec2.stop();
+  assert.equal(rec2.deviStats().n, 1);
+  assert.equal(rec2.deviStats().max, 0);
+  const dual = rec2.updateGhostsAt(100);
+  assert.ok(dual.render && dual.tick);
+  assert.ok(rec2.group.children[4].children[0].scale.x > rec2.group.children[5].children[0].scale.x, '重合时 renderGhost 应略宽于 tickGhost');
+
+  // 垂距需等 ±250ms 窗口覆盖且跳过传送跳变，避免 1-tick 滞后假偏差与传送尖峰
+  const rec3 = new PathRecorder();
+  rec3.start();
+  rec3.addTick(1, 0, 0, 0, 0);
+  rec3.addRender(15, 0, 0, 0);
+  rec3.addTick(2, 100, 100, 0, 0);
+  rec3.addRender(115, 100, 0, 0);
+  rec3.addTick(3, 200, 100, 500, 0); // 传送跳变 (> 100 HU)
+  rec3.addRender(215, 100, 500, 0);
+  rec3.stop();
+  assert.ok(rec3.deviStats().perp.max < 1e-6, '线性同轨且含传送时垂距应为 0');
+  assert.ok(rec3.deviStats().max < 20, '传送跳变不应污染偏差梳最大值');
+
+  assert.equal(rec3.nodeCount('tick'), 3);
+  assert.equal(rec3.nodeCount('render'), 3);
+  assert.equal(rec3.nodeIndexAt('tick', 50), 0);
+  assert.equal(rec3.nodeIndexAt('tick', 100), 1);
+  assert.equal(rec3.nodeTimeAt('tick', 2), 200);
+  assert.equal(rec3.stepTimeFrom('tick', 50, 1), 100);
+  assert.equal(rec3.stepTimeFrom('tick', 100, 1), 200);
+  assert.equal(rec3.stepTimeFrom('tick', 100, -1), 0);
+  assert.equal(rec3.stepTimeFrom('tick', 0, -1), 0);
+  assert.equal(rec3.stepTimeFrom('render', 15, 1), 115);
 });
 
 test('PvsManager: 扁平 BSP 树查询与坏索引/固体 leaf 防护', () => {
@@ -7230,4 +7379,177 @@ test('相机回溯跨物理步时位移连续，唤醒抖动不改变匀速运�
       prev = pos;
     }
   }
+});
+
+test('空中蹲起时相机眼高同步插值，反算脚底高度无 +17 HU 尖峰', () => {
+  const camera = new RendererMainBase();
+  camera.simClock = { running: true, pendingMs: 0 };
+  camera.recordCameraSample({ posX: 0, posY: 100, posZ: 0, eyeHeight: 64, yaw: 0, pitch: 0 }, 0);
+  camera.recordCameraSample({ posX: 0, posY: 108.5, posZ: 0, eyeHeight: 47, yaw: 0, pitch: 0 }, 16);
+  camera.physicsAccumulator = 1 / 128;
+  camera.sampleCameraPose(64, 0);
+  assert.ok(Math.abs((camera.lastCamPose.y - camera.lastCamEyeHeight) - 104.25) < 1e-9);
+});
+
+test('clearPendingInput 清空未消费增量并将 viewYaw/viewPitch 重新对齐到权威物理', () => {
+  const camera = new RendererMainBase();
+  camera.getPredictionPhys = () => ({
+    state: () => ({ yaw: 12, pitch: -4 }),
+  });
+  camera.recordCameraSample({ posX: 0, posY: 0, posZ: 0, eyeHeight: 64, yaw: 12, pitch: -4 }, 0);
+  camera.viewYaw = 27.5;
+  camera.viewPitch = -11;
+  camera.pendingDx = 100;
+  camera.pendingDy = 50;
+  camera.clearPendingInput();
+  assert.equal(camera.pendingDx, 0);
+  assert.equal(camera.pendingDy, 0);
+  assert.equal(camera.viewYaw, 12);
+  assert.equal(camera.viewPitch, -4);
+  camera.sampleCameraPose(64, 0);
+  assert.ok(Math.abs(camera.lastCamPose.yaw - (12 * Math.PI) / 180) < 1e-12);
+});
+
+test('player-presentation: tick_into 解包 buf[10] 为 ducked', async () => {
+  const { createPlayerPresentation } = await loadTsBundle('src/ts-shared/app/player-presentation.ts', 'player-presentation');
+  let captured = null;
+  const pres = createPlayerPresentation({
+    phys: () => ({
+      tick: () => {},
+      state: () => ({}),
+      tick_into(_dt, _keys, _dx, _dy, out) {
+        out[0] = 1;
+        out[8] = 1;
+        out[10] = 1;
+        out[12] = 47;
+        return 13;
+      },
+    }),
+    gameplay: () => null,
+    input: () => ({ keys: 0, dx: 0, dy: 0 }),
+    clearInputDeltas: () => {},
+    hooks: {
+      afterState: (st) => {
+        captured = st;
+      },
+    },
+  });
+  pres.step(1 / 64, 100);
+  assert.equal(captured?.ducked, true);
+  assert.equal(captured?.eyeHeight, 47);
+});
+
+{
+  const { evalPlayerVScriptVelocity } = await import(new URL('../ts-shared/gameplay/vscript-velocity.ts', import.meta.url).href);
+
+  // VScript 速度子集（surf_pride 四种写法 + 坐标系转换）
+  assert.deepEqual(evalPlayerVScriptVelocity('self.SetAbsVelocity(Vector(1500, 0, 0))', [10, 20, 30]), [0, 0, 1500]);
+  assert.deepEqual(evalPlayerVScriptVelocity('self.SetAbsVelocity(Vector(0 0 0))', [10, 20, 30]), [0, 0, 0]);
+  assert.deepEqual(
+    evalPlayerVScriptVelocity('self.SetAbsVelocity(Vector(0 0 self.GetAbsVelocity().z))', [120, -340, 560]),
+    [0, -340, 0],
+  );
+  assert.deepEqual(
+    evalPlayerVScriptVelocity('local flVelocity = self.GetAbsVelocity(); self.SetAbsVelocity(Vector(flVelocity.x, flVelocity.y, 2000))', [120, -50, 300]),
+    [120, 2000, 300],
+  );
+  assert.equal(evalPlayerVScriptVelocity('self.SetScriptOverlayMaterial("chroma")', [0, 0, 0]), null);
+}
+
+{
+  const { evalPlayerVScriptOverlay } = await import(new URL('../ts-shared/gameplay/vscript-velocity.ts', import.meta.url).href);
+  assert.deepEqual(evalPlayerVScriptOverlay('self.SetScriptOverlayMaterial("chroma")'), { matched: true, material: 'chroma' });
+  assert.deepEqual(evalPlayerVScriptOverlay('self.SetScriptOverlayMaterial(null)'), { matched: true, material: null });
+  assert.equal(evalPlayerVScriptOverlay('self.SetAbsVelocity(Vector(0 0 0))'), null);
+}
+
+test('map-zones & SurfTimer: 分关/线性/Bonus/功能区/老图回退', async () => {
+  const { parseMapZones } = await loadTsBundle('src/ts-shared/gameplay/map-zones.ts', 'map-zones');
+  const { SurfTimer } = await loadTsBundle('src/ts-shared/gameplay/surf-timer.ts', 'surf-timer');
+
+  const mkEnt = (index, targetname, mins = [0, 0, 0], maxs = [100, 100, 100], extra = {}) => ({
+    index,
+    classname: 'trigger_multiple',
+    targetname,
+    volumes: [{ mins, maxs }],
+    getRaw: (k) => extra[k.toLowerCase()],
+  });
+
+  // 1. 分关图 + 作者命名 Bonus + 功能区 + 噪声过滤
+  const stagedLayout = parseMapZones([
+    mkEnt(1, 'stage 1 startzone -author-', [0, 0, 0], [100, 100, 100]),
+    mkEnt(2, 'stage 2 startzone -author-', [500, 0, 0], [600, 100, 100]),
+    mkEnt(3, 'endzone', [1000, 0, 0], [1100, 100, 100]),
+    mkEnt(4, 'taiikii_startzone', [2000, 0, 0], [2100, 100, 100]),
+    mkEnt(5, 'taiikii_endzone', [2500, 0, 0], [2600, 100, 100]),
+    mkEnt(6, 'autohop_zone', [3000, 0, 0], [3100, 100, 100]),
+    mkEnt(7, 'nojump_zone', [3200, 0, 0], [3300, 100, 100]),
+    mkEnt(8, 'button1'),
+    mkEnt(9, 'lvl_1_fail_trig'),
+  ], [
+    { targetname: 'stage_2_dest', origin: { x: 550, y: 10, z: 50 }, yaw: 90 },
+  ], 'surf_pride');
+
+  assert.equal(stagedLayout.mapType, 'staged');
+  assert.equal(stagedLayout.stages.length, 2);
+  assert.ok(stagedLayout.mainStart);
+  assert.ok(stagedLayout.mainEnd);
+  assert.equal(stagedLayout.bonuses.length, 1);
+  assert.equal(stagedLayout.bonuses[0].name.includes('taiikii'), true);
+  assert.equal(stagedLayout.functionalZones.length, 2);
+  assert.equal(stagedLayout.stages[1].dest?.name, 'stage_2_dest');
+
+  // 2. SurfTimer 状态机：进起点 → 离起点开表 → 进 S2 记分段 → 进终点结算
+  const timer = new SurfTimer();
+  timer.setLayout(stagedLayout);
+  const s1 = stagedLayout.stages[0];
+  const s2 = stagedLayout.stages[1];
+  const end = stagedLayout.mainEnd;
+  timer.onZoneState([s1], 1000);
+  assert.equal(timer.getSnapshot(1050).phase, 'in_start');
+  timer.onZoneState([], 1100);
+  assert.equal(timer.getSnapshot(1200).phase, 'running');
+  timer.onZoneState([s2], 2100);
+  assert.equal(timer.getSnapshot(2100).currentStage, 2);
+  assert.equal(timer.getSnapshot(2100).lastSplitLabel, 'S1');
+  timer.onZoneState([end], 3100);
+  assert.equal(timer.getSnapshot(3200).phase, 'finished');
+  assert.equal(timer.getSnapshot(3200).finishTimeMs, 2000);
+
+  // 3. 老图落点回退
+  const legacyLayout = parseMapZones([], [
+    { targetname: 's1', origin: { x: 0, y: 0, z: 0 }, yaw: 0 },
+    { targetname: 's2', origin: { x: 100, y: 0, z: 0 }, yaw: 0 },
+    { targetname: 'b1', origin: { x: 200, y: 0, z: 0 }, yaw: 0 },
+  ], 'surf_hades2');
+  assert.equal(legacyLayout.source, 'destinations');
+  assert.equal(legacyLayout.mapType, 'staged');
+  assert.equal(legacyLayout.jumpTargets.length, 3);
+});
+
+test('EntityGameplay: 负重力不截断', async () => {
+  // EntityGameplay 功能区（nojump / autohop / nobhop）与负重力
+  const { EntityGameplay } = await loadTsBundle('src/ts-shared/gameplay/entity-gameplay.ts', 'entity-gameplay-zones');
+  const calls = [];
+  let pos = { posX: 0, posY: 10, posZ: 0 };
+  const phys = {
+    set_jump_height: (h) => calls.push(['jump', h]),
+    set_params: (json) => calls.push(['params', JSON.parse(json)]),
+  };
+  const gp = new EntityGameplay({
+    getPlayerState: () => pos,
+    getPhys: () => phys,
+    defaultJumpHeight: 52.5625,
+    defaultAutobhop: false,
+    defaultBhopSpeedClamp: false,
+  });
+  const entText = [
+    '{ "classname" "trigger_multiple" "targetname" "autohop_zone" "model" "*1" "mins" "0 0 0" "maxs" "50 50 50" }',
+    '{ "classname" "trigger_multiple" "targetname" "nojump_zone" "model" "*2" "mins" "100 0 0" "maxs" "150 50 50" }',
+  ].join('\n');
+  gp.load(entText);
+  // 注：EntitySystem 从 entityIoJson 解析体积，无 BSP brush 时直接验证负重力不截断
+  gp['onEntityEvent']({ kind: 'entity:gravity', detail: '-1' });
+  assert.deepEqual(calls.find((c) => c[0] === 'params' && c[1].gravity !== undefined), ['params', { gravity: -800 }]);
+  gp.dispose();
 });

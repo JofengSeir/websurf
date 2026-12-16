@@ -1,6 +1,6 @@
 /** 主线程侧的 WASM 懒初始化（服务 BSP 解析、mosaic 画质切换与默认纹理包解压）。 */
 
-import { initSync, mosaic_decode, decompress_mtz } from '../pkg/websurf_wasm.js';
+import { initSync, mosaic_decode, decompress_mtz, parse_mtz_index } from '../pkg/websurf_wasm.js';
 import { base64ToBytes, fetchWasmBytes, readEmbeddedWasmB64 } from '../../../src/ts-shared/wasm/loader.js';
 
 /** 初始化 Promise 缓存（幂等用）；失败时被置回 null 以便重试。 */
@@ -34,4 +34,4 @@ export async function ensureMainWasm(): Promise<void> {
 }
 
 /** 转出两个解码函数：`mosaic_decode` 供 `renderer-main` 的画质切换，`decompress_mtz` 供 `default-pack`。 */
-export { mosaic_decode, decompress_mtz };
+export { mosaic_decode, decompress_mtz, parse_mtz_index };

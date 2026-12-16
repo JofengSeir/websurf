@@ -32,9 +32,10 @@ export interface PlayerHullGhostOptions {
   standHeight?: number;
   eyeStand?: number;
   renderOrder?: number;
+  depthTest?: boolean;
 }
 
-function buildHullPlate(color: number, yOffset: number): THREE.Group {
+function buildHullPlate(color: number, yOffset: number, depthTest: boolean): THREE.Group {
   const g = new THREE.Group();
   const hw = BASE_HALF_WIDTH;
 
@@ -51,7 +52,7 @@ function buildHullPlate(color: number, yOffset: number): THREE.Group {
       3,
     ),
   );
-  const outlineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
+  const outlineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest, depthWrite: depthTest });
   g.add(new THREE.LineLoop(outlineGeo, outlineMat));
 
   const fillGeo = new THREE.PlaneGeometry(hw * 2, hw * 2);
@@ -60,6 +61,7 @@ function buildHullPlate(color: number, yOffset: number): THREE.Group {
     transparent: true,
     opacity: 0.14,
     side: THREE.DoubleSide,
+    depthTest,
     depthWrite: false,
   });
   const fill = new THREE.Mesh(fillGeo, fillMat);
@@ -70,10 +72,10 @@ function buildHullPlate(color: number, yOffset: number): THREE.Group {
   return g;
 }
 
-function buildVerticalAxis(color: number, dirY: 1 | -1): THREE.Line {
+function buildVerticalAxis(color: number, dirY: 1 | -1, depthTest: boolean): THREE.Line {
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0, 0, dirY, 0], 3));
-  return new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9 }));
+  return new THREE.Line(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.9, depthTest, depthWrite: depthTest }));
 }
 
 /** 构造极简 Source AABB 玩家状态模型（世界轴对齐，仅 `viewDir` 随朝向旋转）。 */
@@ -81,20 +83,21 @@ export function buildPlayerHullGhost(color: number, opts: PlayerHullGhostOptions
   const halfWidth = opts.halfWidth ?? BASE_HALF_WIDTH;
   const standHeight = opts.standHeight ?? 72;
   const eyeStand = opts.eyeStand ?? 64;
+  const depthTest = opts.depthTest ?? true;
   const scaleXZ = halfWidth / BASE_HALF_WIDTH;
 
   const root = new THREE.Group();
 
-  const bottomPlate = buildHullPlate(color, 0.08);
+  const bottomPlate = buildHullPlate(color, 0.08, depthTest);
   bottomPlate.scale.set(scaleXZ, 1, scaleXZ);
   root.add(bottomPlate);
 
-  const topPlate = buildHullPlate(color, -0.08);
+  const topPlate = buildHullPlate(color, -0.08, depthTest);
   topPlate.scale.set(scaleXZ, 1, scaleXZ);
   topPlate.position.y = standHeight;
   root.add(topPlate);
 
-  const spine = buildVerticalAxis(color, 1);
+  const spine = buildVerticalAxis(color, 1, depthTest);
   spine.scale.y = standHeight;
   root.add(spine);
 
@@ -112,15 +115,15 @@ export function buildPlayerHullGhost(color: number, opts: PlayerHullGhostOptions
       3,
     ),
   );
-  const dirMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95 });
+  const dirMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest, depthWrite: depthTest });
   viewDir.add(new THREE.LineSegments(dirGeo, dirMat));
   root.add(viewDir);
 
-  const topExt = buildVerticalAxis(STAND_REF_COLOR, 1);
+  const topExt = buildVerticalAxis(STAND_REF_COLOR, 1, depthTest);
   topExt.visible = false;
   root.add(topExt);
 
-  const bottomExt = buildVerticalAxis(STAND_REF_COLOR, -1);
+  const bottomExt = buildVerticalAxis(STAND_REF_COLOR, -1, depthTest);
   bottomExt.visible = false;
   root.add(bottomExt);
 
@@ -160,6 +163,7 @@ export function updatePlayerHullGhost(rig: PlayerHullGhost, pose: PlayerHullPose
 
   rig.viewDir.position.y = pose.eyeHeight;
   rig.viewDir.rotation.set(pose.pitchDeg * DEG2RAD, pose.yawDeg * DEG2RAD, 0, 'YXZ');
+  rig.root.updateMatrixWorld(true);
 }
 
 /** 按 CS:S 对称蹲起语义计算当前姿态的箱高、红线延伸与默认眼高。 */

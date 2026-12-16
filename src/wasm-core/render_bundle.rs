@@ -304,6 +304,7 @@ pub fn collect_light_entities(bsp: &vbsp::Bsp) -> Vec<model_integrator::Entity> 
     out
 }
 
+
 /// 把内存三件套读成 `vmdl::Model`：按 `Mdl` → `Vtx` → `Vvd` 顺序读，任一环节 `Err` 即返回 `None`。
 ///
 /// 只判成败、不区分失败原因，故调用点无法分辨是哪一个文件坏了。
@@ -342,6 +343,7 @@ pub fn build_vmt_stem_index(entry_names: &[String]) -> HashMap<String, String> {
     out
 }
 
+
 /// 解析所有被引用模型的材质：从 PAKFILE 取 `.vmt` 得透明度标注，再按 `$basetexture` 取 `.vtf`
 /// 解码为 PNG。
 ///
@@ -368,6 +370,7 @@ pub fn resolve_pakfile_materials(
     index: &pakfile_models::PakIndex,
     decode_textures: bool,
     fallback: Option<&HashMap<String, String>>,
+    vmt_fallback: Option<&HashMap<String, String>>,
 ) -> PakMaterials {
     let mut out = PakMaterials::default();
 
@@ -386,14 +389,23 @@ pub fn resolve_pakfile_materials(
         }
     };
 
-    // 从 PAKFILE 取 VMT 文本并解析成标注（索引未命中或整包取不到字节都算未命中）
+    // 从 PAKFILE 取 VMT 文本并解析成标注（索引未命中时回退 vmt_fallback）
     let fetch_vmt = |path: &str| -> Option<pakfile_models::VmtInfo> {
-        let entry = index.find(path, "vmt")?;
-        let bytes = match bsp.pack.get(entry) {
-            Ok(Some(b)) => b,
-            _ => return None,
-        };
-        Some(pakfile_models::parse_vmt(&String::from_utf8_lossy(&bytes)))
+        if let Some(entry) = index.find(path, "vmt") {
+            if let Ok(Some(bytes)) = bsp.pack.get(entry) {
+                return Some(pakfile_models::parse_vmt(&String::from_utf8_lossy(&bytes)));
+            }
+        }
+        if let Some(vmts) = vmt_fallback {
+            let lower = path.replace('\\', "/").to_ascii_lowercase();
+            let trimmed = lower.trim_matches('/');
+            let no_prefix = trimmed.strip_prefix("materials/").unwrap_or(trimmed);
+            let key = no_prefix.strip_suffix(".vmt").unwrap_or(no_prefix);
+            if let Some(text) = vmts.get(key) {
+                return Some(pakfile_models::parse_vmt(text));
+            }
+        }
+        None
     };
 
     for m in models {
@@ -584,7 +596,7 @@ pub fn resolve_pakfile_materials(
                     .and_then(|b| decode_vtf_assets(&b, &key));
                 let got = from_pak
                     .map(|(p, c)| (p, Some(c)))
-                    .or_else(|| fallback_asset(&[bump.as_str(), tex.name.as_str()], &key));
+                    .or_else(|| fallback_asset(&[bump.as_str()], &key));
                 if let Some((bytes, code)) = got {
                     out.textures.insert(key.clone(), bytes);
                     if let Some(code) = code {
@@ -646,6 +658,108 @@ pub fn resolve_pakfile_materials(
         }
     }
 
+    out
+}
+
+fn probe_pakfile_vtf(bsp: &vbsp::Bsp, index: &pakfile_models::PakIndex, path: &str) -> bool {
+    let Some(entry) = index.find(path, "vtf") else {
+        return false;
+    };
+    let Ok(Some(bytes)) = bsp.pack.get(entry) else {
+        return false;
+    };
+    texture_utils::dxt::extract_vtf_dxt(&bytes).is_some() || texture_utils::from_bytes(&bytes).is_ok()
+}
+
+/// 预扫嵌入模型（MDL）材质在 `resolve_pakfile_materials` 中会查询的所有回退候选键组，
+/// 仅做 VTF 头部存在性/可解性探测，不解码像素。
+pub fn collect_pakfile_fallback_candidates(
+    bsp: &vbsp::Bsp,
+    models: &[InMemoryModel],
+    index: &pakfile_models::PakIndex,
+    vmt_fallback: Option<&HashMap<String, String>>,
+) -> Vec<Vec<String>> {
+    let mut out: Vec<Vec<String>> = Vec::new();
+    let mut seen_mats: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let fetch_vmt = |path: &str| -> Option<pakfile_models::VmtInfo> {
+        if let Some(entry) = index.find(path, "vmt") {
+            if let Ok(Some(bytes)) = bsp.pack.get(entry) {
+                return Some(pakfile_models::parse_vmt(&String::from_utf8_lossy(&bytes)));
+            }
+        }
+        if let Some(vmts) = vmt_fallback {
+            let lower = path.replace('\\', "/").to_ascii_lowercase();
+            let trimmed = lower.trim_matches('/');
+            let no_prefix = trimmed.strip_prefix("materials/").unwrap_or(trimmed);
+            let key = no_prefix.strip_suffix(".vmt").unwrap_or(no_prefix);
+            if let Some(text) = vmts.get(key) {
+                return Some(pakfile_models::parse_vmt(text));
+            }
+        }
+        None
+    };
+
+    for m in models {
+        let Ok(mdl) = vmdl::Mdl::read(&m.mdl) else {
+            continue;
+        };
+        for tex in &mdl.textures {
+            if !seen_mats.insert(tex.name.clone()) {
+                continue;
+            }
+            let mut candidates: Vec<String> = Vec::new();
+            for sp in tex.search_paths.iter().chain(mdl.texture_paths.iter()) {
+                let sp = sp.replace('\\', "/");
+                let sp = sp.trim_matches('/');
+                if sp.is_empty() {
+                    continue;
+                }
+                candidates.push(format!("{sp}/{}", tex.name));
+            }
+            candidates.push(tex.name.clone());
+
+            let Some(mut info) = candidates.iter().find_map(|c| fetch_vmt(c)) else {
+                out.push(candidates);
+                continue;
+            };
+            if info.basetexture.is_none() && info.refract.is_none() {
+                if let Some(inc) = info.include.clone() {
+                    if let Some(base_info) = fetch_vmt(&inc) {
+                        info.basetexture = base_info.basetexture;
+                        info.refract = base_info.refract;
+                        info.refract_normal = base_info.refract_normal;
+                        if info.bumpmap.is_none() {
+                            info.bumpmap = base_info.bumpmap;
+                        }
+                        if info.detail.is_none() {
+                            info.detail = base_info.detail;
+                        }
+                    }
+                }
+            }
+            if let Some(norm_path) = info.refract_normal.as_deref() {
+                if !probe_pakfile_vtf(bsp, index, norm_path) {
+                    out.push(vec![norm_path.to_string(), tex.name.clone()]);
+                }
+            }
+            if let Some(detail_path) = info.detail.as_deref() {
+                if !probe_pakfile_vtf(bsp, index, detail_path) {
+                    out.push(vec![detail_path.to_string()]);
+                }
+            }
+            if let Some(bump) = info.bumpmap.as_deref() {
+                if !probe_pakfile_vtf(bsp, index, bump) {
+                    out.push(vec![bump.to_string()]);
+                }
+            }
+            if let Some(base) = info.basetexture.as_deref() {
+                if !probe_pakfile_vtf(bsp, index, base) {
+                    out.push(vec![base.to_string(), tex.name.clone()]);
+                }
+            }
+        }
+    }
     out
 }
 
@@ -1232,6 +1346,7 @@ fn model_brush_convexes(
     }
     out
 }
+
 
 /// model 下标 → 实体 origin（BSP Z-up）。权威来源是 entities lump 的 `origin` keyvalue，
 /// 与 `build_brush_model_origins` / `parse_teleports` 口径一致。

@@ -248,6 +248,53 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
 
     let mut teleports: Vec<TeleportDest> = Vec::new();
     let mut triggers: Vec<TeleportTrigger> = Vec::new();
+    let mut dest_names_added: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    // 供 landmark 相对传送与非 info_teleport_destination 落点（如 trigger_multiple / info_target）查询：
+    // targetname(小写) -> (entity_index, origin_yup, angles, origin_raw, angles_raw, is_dest)
+    let mut entity_origins: std::collections::HashMap<
+        String,
+        (usize, [f32; 3], [f32; 3], String, Option<String>, bool),
+    > = std::collections::HashMap::new();
+    for (idx, ent) in bsp.entities.iter().enumerate() {
+        let Ok(tname) = ent.prop("targetname") else {
+            continue;
+        };
+        let key = tname.trim().to_ascii_lowercase();
+        if key.is_empty() {
+            continue;
+        }
+        let Ok(origin_raw) = ent.prop("origin") else {
+            continue;
+        };
+        let Some(origin) = parse_vec3(origin_raw) else {
+            continue;
+        };
+        let classname = ent.prop("classname").unwrap_or("");
+        let is_dest = classname == "info_teleport_destination"
+            || classname.starts_with("info_teleport_destination_");
+        if let Some(existing) = entity_origins.get(&key) {
+            if existing.5 && !is_dest {
+                continue;
+            }
+        }
+        let angles_raw = ent.prop("angles").ok().map(|s| s.to_string());
+        let angles = angles_raw
+            .as_ref()
+            .and_then(|s| parse_vec3(s))
+            .unwrap_or([0.0, 0.0, 0.0]);
+        entity_origins.insert(
+            key,
+            (
+                idx,
+                rotate_yup(origin),
+                angles,
+                origin_raw.to_string(),
+                angles_raw,
+                is_dest,
+            ),
+        );
+    }
 
     // 名门控表：`filter_activator_name.targetname` → (玩家名模式, 是否取反)。
     // 名门控与 debug-tools 路径共用 `teleport_filters` 一份实现：缺了它，被名称过滤的
@@ -274,6 +321,7 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                 .as_ref()
                 .and_then(|s| parse_vec3(s))
                 .unwrap_or([0.0, 0.0, 0.0]);
+            dest_names_added.insert(targetname.to_ascii_lowercase());
             teleports.push(TeleportDest {
                 index: idx,
                 targetname,
@@ -288,22 +336,60 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
             || classname == "trigger_teleport_random"
             || classname == "trigger_teleport_relative"
         {
-            let is_relative = classname == "trigger_teleport_relative";
-            let teleport_offset = if is_relative {
+            let is_relative_class = classname == "trigger_teleport_relative";
+            let origin_raw = ent.prop("origin").unwrap_or("").to_string();
+            let origin = parse_vec3(&origin_raw).unwrap_or([0.0, 0.0, 0.0]);
+            let origin_yup = rotate_yup(origin);
+            let landmark_name = ent
+                .prop("landmark")
+                .ok()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty());
+            let target = match ent.prop("target") {
+                Ok(t) => t.to_string(),
+                Err(_) if is_relative_class => String::new(),
+                Err(_) => continue,
+            };
+            let target_lower = target.trim().to_ascii_lowercase();
+            let teleport_offset = if is_relative_class {
                 ent.prop("teleportoffset")
                     .ok()
                     .and_then(parse_vec3)
                     .map(rotate_yup)
+            } else if let Some(lm_key) = landmark_name.as_deref() {
+                let lm_pos = entity_origins
+                    .get(lm_key)
+                    .map(|e| e.1)
+                    .or_else(|| {
+                        let self_name = ent.prop("targetname").ok()?.trim().to_ascii_lowercase();
+                        (self_name == lm_key).then_some(origin_yup)
+                    });
+                let dest_pos = entity_origins.get(&target_lower).map(|e| e.1);
+                match (lm_pos, dest_pos) {
+                    (Some(lm), Some(dest)) => {
+                        Some([dest[0] - lm[0], dest[1] - lm[1], dest[2] - lm[2]])
+                    }
+                    _ => None,
+                }
             } else {
                 None
             };
-            let target = match ent.prop("target") {
-                Ok(t) => t.to_string(),
-                Err(_) if is_relative && teleport_offset.is_some() => String::new(),
-                Err(_) => continue,
-            };
-            let origin_raw = ent.prop("origin").unwrap_or("").to_string();
-            let origin = parse_vec3(&origin_raw).unwrap_or([0.0, 0.0, 0.0]);
+            if teleport_offset.is_none() && !target_lower.is_empty() && !dest_names_added.contains(&target_lower) {
+                if let Some((d_idx, d_pos, d_ang, d_oraw, d_araw, _)) = entity_origins.get(&target_lower) {
+                    dest_names_added.insert(target_lower.clone());
+                    teleports.push(TeleportDest {
+                        index: *d_idx,
+                        targetname: target.clone(),
+                        origin: *d_pos,
+                        angles: *d_ang,
+                        origin_raw: d_oraw.clone(),
+                        angles_raw: d_araw.clone(),
+                    });
+                }
+            }
+            if is_relative_class && teleport_offset.is_none() && target.is_empty() {
+                continue;
+            }
             let model_raw = ent.prop("model").ok().map(|s| s.to_string());
             let model = model_raw.clone();
 

@@ -2,8 +2,17 @@
 
 import * as THREE from 'three';
 import type { Brush, TriMesh } from '../ts-shared/world/collision-types.js';
+import type { ZoneKind } from '../ts-shared/gameplay/map-zones.js';
 import type { DebugRuntimeConfig as RuntimeConfig } from './types.js';
 import type { DebugTeleportTrigger as TeleportTrigger } from './types.js';
+
+/** 地图区域线框条目（Y-up AABB，由 `renderer-main` 从 `MapZoneLayout` 注入）。 */
+export interface MapZoneBoxView {
+	kind: ZoneKind;
+	label: string;
+	min: { x: number; y: number; z: number };
+	max: { x: number; y: number; z: number };
+}
 
 /** 实体层 `trigger_*` 体积（世界 AABB，Y-up）：由 `renderer-main` 从实体运行时收集后注入。传送触发器不进这里（走 `TeleportTrigger` 那条更精确的凸包路径）。 */
 export interface EntityTriggerBoxView {
@@ -50,6 +59,28 @@ const COLOR_TRIGGER_NON_PLAYER: RgbColor = { r: 1.0, g: 0.6, b: 0.2 };
 const COLOR_ENTITY_TRIGGER_PUSH: RgbColor = { r: 0.2, g: 1.0, b: 0.35 };
 /** 实体层其它带体积的 trigger（黄）：trigger_multiple / hurt / gravity 等。 */
 const COLOR_ENTITY_TRIGGER_OTHER: RgbColor = { r: 1.0, g: 0.85, b: 0.3 };
+
+function zoneColorForKind(kind: ZoneKind): RgbColor {
+	switch (kind) {
+		case 'start':
+		case 'bonus_start':
+			return { r: 0.15, g: 0.95, b: 0.35 };
+		case 'end':
+		case 'stage_end':
+		case 'bonus_end':
+			return { r: 1.0, g: 0.22, b: 0.22 };
+		case 'stage':
+			return { r: 0.25, g: 0.65, b: 1.0 };
+		case 'checkpoint':
+		case 'bonus_cp':
+			return { r: 1.0, g: 0.85, b: 0.15 };
+		case 'autohop':
+			return { r: 0.15, g: 0.95, b: 0.95 };
+		case 'nojump':
+		case 'nobhop':
+			return { r: 0.9, g: 0.25, b: 0.95 };
+	}
+}
 
 /** `.phy` 生成补面的颜色（品红）：与 BSP 原生 bevel 的白分开两路。 */
 const PHY_BEVEL_COLOR = 0xff33ff;
@@ -477,6 +508,11 @@ export class ColliderDebug {
 	private bevelGroup: THREE.Group | null = null;
 	/** `.phy` 生成补面（品红）：画法与 `bevelGroup` 同一套（平面被该块自身 AABB 截出的截面）。 */
 	private phyBevelGroup: THREE.Group | null = null;
+	/** 地图区域框线组（起点绿 / 终点红 / 关卡蓝 / CP 黄 / 功能区青紫）。 */
+	private zoneGroup: THREE.Group | null = null;
+	private showZoneBoxes = false;
+	private zoneDirty = true;
+	private zoneBoxes: readonly MapZoneBoxView[] = [];
 	/** 实体碰撞箱开关。 */
 	private showSolids = false;
 	/** 实体碰撞箱可视距离（HU，XZ 平面内点到 brush AABB 的距离；<= 0 = 全量）。 */
@@ -555,6 +591,12 @@ export class ColliderDebug {
 		this.phyBevelGroup.name = '__model_phy_bevel_debug__';
 		this.phyBevelGroup.visible = false;
 		scene.add(this.phyBevelGroup);
+
+		this.zoneGroup = new THREE.Group();
+		this.zoneGroup.name = '__map_zone_debug__';
+		this.zoneGroup.visible = this.showZoneBoxes;
+		this.zoneDirty = true;
+		scene.add(this.zoneGroup);
 	}
 
 	/** 注入模型三角形网格，并置 `phyDirty`、把限流计数推到上限，使下次 `update` 立即重建。 */
@@ -577,6 +619,22 @@ export class ColliderDebug {
 	setEntityTriggerBoxes(boxes: readonly EntityTriggerBoxView[]): void {
 		this.entityTriggerBoxes = boxes;
 		this.triggerDirty = true;
+	}
+
+	/** 注入地图区域框线列表（起点/终点/关卡/CP/功能区）。 */
+	setMapZoneBoxes(boxes: readonly MapZoneBoxView[]): void {
+		this.zoneBoxes = boxes;
+		this.zoneDirty = true;
+	}
+
+	/** 开关地图区域框线显示。 */
+	setZoneBoxesVisible(visible: boolean): void {
+		this.showZoneBoxes = visible;
+		if (this.zoneGroup) {
+			this.zoneGroup.visible = visible;
+			if (!visible) this.clearGroup(this.zoneGroup);
+		}
+		if (visible) this.zoneDirty = true;
 	}
 
 	/** 设置实体 trigger 线框的两类语义开关（加速板 / 其它）。 */
@@ -739,10 +797,16 @@ export class ColliderDebug {
 			rebuilt = true;
 		}
 
+		// 3. 地图区域框线：全量绘制，仅在开关或数据变化时重建
+		if (this.showZoneBoxes && this.zoneGroup && this.zoneDirty) {
+			this.rebuildZoneBoxes();
+			rebuilt = true;
+		}
+
 		return rebuilt;
 	}
 
-	/** 六个开关中任一为真即返回 true；`renderer-main` 据此决定本帧是否调用 `update`。 */
+	/** 开关中任一为真即返回 true；`renderer-main` 据此决定本帧是否调用 `update`。 */
 	get hasDebugWork(): boolean {
 		return (
 			this.showSolids ||
@@ -752,7 +816,8 @@ export class ColliderDebug {
 			this.showPushTriggers ||
 			this.showOtherTriggers ||
 			this.showPhy ||
-			this.showVis
+			this.showVis ||
+			this.showZoneBoxes
 		);
 	}
 
@@ -1249,6 +1314,61 @@ export class ColliderDebug {
 		this.triggerGroup!.add(new THREE.LineSegments(geom, mat));
 	}
 
+	/** 重建地图区域框线（AABB 12 棱 + 地面投影底面半透明填充）。 */
+	private rebuildZoneBoxes(): void {
+		const group = this.zoneGroup!;
+		this.clearGroup(group);
+		this.zoneDirty = false;
+		if (!this.showZoneBoxes || this.zoneBoxes.length === 0) return;
+
+		const linePos: number[] = [];
+		const lineCol: number[] = [];
+		const fillPos: number[] = [];
+		const fillCol: number[] = [];
+
+		for (const box of this.zoneBoxes) {
+			const c = zoneColorForKind(box.kind);
+			pushAabbEdges(linePos, lineCol, box.min, box.max, c);
+			const y = box.min.y + 0.5;
+			fillPos.push(
+				box.min.x, y, box.min.z,
+				box.max.x, y, box.min.z,
+				box.max.x, y, box.max.z,
+				box.min.x, y, box.min.z,
+				box.max.x, y, box.max.z,
+				box.min.x, y, box.max.z,
+			);
+			for (let i = 0; i < 6; i++) fillCol.push(c.r, c.g, c.b);
+		}
+
+		if (fillPos.length > 0) {
+			const fgeom = new THREE.BufferGeometry();
+			fgeom.setAttribute('position', new THREE.Float32BufferAttribute(fillPos, 3));
+			fgeom.setAttribute('color', new THREE.Float32BufferAttribute(fillCol, 3));
+			const fmat = new THREE.MeshBasicMaterial({
+				vertexColors: true,
+				transparent: true,
+				opacity: 0.14,
+				side: THREE.DoubleSide,
+				depthWrite: false,
+			});
+			group.add(new THREE.Mesh(fgeom, fmat));
+		}
+
+		if (linePos.length > 0) {
+			const lgeom = new THREE.BufferGeometry();
+			lgeom.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
+			lgeom.setAttribute('color', new THREE.Float32BufferAttribute(lineCol, 3));
+			const lmat = new THREE.LineBasicMaterial({
+				vertexColors: true,
+				transparent: true,
+				opacity: 0.9,
+				depthTest: false,
+			});
+			group.add(new THREE.LineSegments(lgeom, lmat));
+		}
+	}
+
 	/** 逐个摘除 Group 的子对象并 dispose 其 geometry 与 material（材质数组逐项）；不改 Group 的 visible。 */
 	private clearGroup(group: THREE.Group): void {
 		for (let i = group.children.length - 1; i >= 0; i--) {
@@ -1272,6 +1392,7 @@ export class ColliderDebug {
 		if (this.phyGroup) this.clearGroup(this.phyGroup);
 		if (this.visGroup) this.clearGroup(this.visGroup);
 		if (this.triggerGroup) this.clearGroup(this.triggerGroup);
+		if (this.zoneGroup) this.clearGroup(this.zoneGroup);
 	}
 
 	/** 清空 6 个 Group、从 scene 摘除并置空全部引用（含 scene）。之后 `update` 因 scene 为 null 恒返回 false；六个开关字段保持不变，`hasDebugWork` 仍可为 true。 */
@@ -1284,6 +1405,7 @@ export class ColliderDebug {
 			if (this.phyGroup) this.scene.remove(this.phyGroup);
 			if (this.visGroup) this.scene.remove(this.visGroup);
 			if (this.triggerGroup) this.scene.remove(this.triggerGroup);
+			if (this.zoneGroup) this.scene.remove(this.zoneGroup);
 		}
 		this.scene = null;
 		this.solidGroup = null;
@@ -1292,6 +1414,7 @@ export class ColliderDebug {
 		this.phyGroup = null;
 		this.visGroup = null;
 		this.triggerGroup = null;
+		this.zoneGroup = null;
 		// 松开大体量模型数据引用（GPU 缓冲已由 clearAll 释放；这里是 CPU 侧数组残留）。
 		this.triMeshes = [];
 		this.phyBevels = [];

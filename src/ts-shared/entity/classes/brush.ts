@@ -1,5 +1,6 @@
 /** brush 实体与可交互实体家族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
+import { parseVec3 } from '../map-data.js';
 import { entityStartSolidRaw } from '../start-solid.js';
 import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { fire, input } from './common.js';
@@ -1006,10 +1007,36 @@ const PLAIN_BRUSH = [
   'func_instance', 'func_vehicleclip', 'func_clip_vphysics', 'func_guntarget',
 ];
 
+// func_conveyor
+export const FuncConveyorClass: EntityClass = {
+  name: 'func_conveyor',
+  base: 'base_toggle',
+  brush: true,
+  keyfields: [
+    { name: 'movedir', type: 'vec3', defaultValue: [0, 0, 0] },
+    { name: 'speed', type: 'float', defaultValue: 0 },
+  ],
+  inputs: [
+    {
+      name: 'ToggleDirection',
+      type: FIELD_VOID,
+      handler: (e) => {
+        e.set('speed', -e.getNumber('speed', 0));
+      },
+    },
+    { name: 'SetSpeed', type: FIELD_FLOAT, key: 'speed' },
+  ],
+  spawn: (e) => {
+    const rawMovedir = e.getRaw('movedir');
+    const dir = rawMovedir ? doorMoveDirection(parseVec3(rawMovedir)) : null;
+    e.set('conveyorDir', dir ?? [0, 0, 1]);
+  },
+};
+
 export function registerBrushClasses(): void {
   for (const cls of [
     FuncButtonClass, FuncDoorClass, FuncBrushClass, FuncWallToggleClass,
-    FuncMovelinearClass, FuncRotatingClass, FuncBreakableClass,
+    FuncMovelinearClass, FuncRotatingClass, FuncBreakableClass, FuncConveyorClass,
   ]) registerClass(cls);
   // 旋转门有独立的角度状态机（doors.cpp CRotDoor），不能复用 func_door 的平移/0.1s 隐藏近似。
   registerClass(FuncDoorRotatingClass);

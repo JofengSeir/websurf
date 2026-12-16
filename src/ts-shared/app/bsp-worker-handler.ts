@@ -44,6 +44,7 @@ export interface BspWorkerHandlerDeps {
   createProcessor: (bytes: Uint8Array) => BspProcessorLike & SkyboxProcessorLike & { parse_entities(): string };
   decodeVtfToPng: (vtf: Uint8Array) => Uint8Array;
   decompressMtz: (bytes: Uint8Array) => string;
+  parseMtzIndex?: (bytes: Uint8Array) => string;
 }
 
 let wasmInitialized = false;
@@ -91,6 +92,7 @@ export async function handleBspLoadMessage(
       colliderSource: req.colliderSource,
       collectMissingTextures: req.collectMissingTextures,
       decompressMtz: deps.decompressMtz,
+      parseMtzIndex: deps.parseMtzIndex,
       mtzUrl: req.mtzUrl,
       vmtsUrl: req.vmtsUrl,
       embeddedMtzB64: req.embeddedMtzB64,

@@ -66,6 +66,8 @@ const TYPES = {
   '.jpeg': 'image/jpeg',
   '.gif': 'image/gif',
   '.webp': 'image/webp',
+  '.avif': 'image/avif',
+  '.mtz': 'application/octet-stream',
   '.ico': 'image/x-icon',
   '.bmp': 'image/bmp',
   '.glb': 'model/gltf-binary',
@@ -89,6 +91,7 @@ const TYPES = {
 
 const BASE_HEADERS = {
   'Access-Control-Allow-Origin': '*',
+  'Access-Control-Expose-Headers': 'Content-Range, Accept-Ranges, Content-Length',
   'Cross-Origin-Opener-Policy': 'same-origin',
   'Cross-Origin-Embedder-Policy': 'require-corp',
   'Cache-Control': 'no-store, no-cache, must-revalidate, max-age=0',
@@ -167,8 +170,54 @@ const server = http.createServer((req, res) => {
   }
 
   const type = TYPES[extname(full).toLowerCase()] ?? 'application/octet-stream';
+  const rangeHeader = req.headers.range;
+  if (typeof rangeHeader === 'string' && st.size > 0) {
+    const m = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim());
+    if (m && (m[1] !== '' || m[2] !== '')) {
+      let start;
+      let end;
+      if (m[1] === '') {
+        const suffix = Number(m[2]);
+        start = Math.max(0, st.size - suffix);
+        end = st.size - 1;
+      } else {
+        start = Number(m[1]);
+        end = m[2] === '' ? st.size - 1 : Math.min(st.size - 1, Number(m[2]));
+      }
+      if (!Number.isInteger(start) || !Number.isInteger(end) || start > end || start >= st.size) {
+        res.writeHead(416, {
+          ...BASE_HEADERS,
+          'Accept-Ranges': 'bytes',
+          'Content-Range': `bytes */${st.size}`,
+          'Content-Length': 0,
+        });
+        res.end();
+        process.stderr.write(`${req.socket.remoteAddress ?? '-'} - "${method} ${req.url}" 416 -\n`);
+        return;
+      }
+      const chunkLen = end - start + 1;
+      res.writeHead(206, {
+        ...BASE_HEADERS,
+        'Accept-Ranges': 'bytes',
+        'Content-Type': type,
+        'Content-Range': `bytes ${start}-${end}/${st.size}`,
+        'Content-Length': chunkLen,
+        'Last-Modified': st.mtime.toUTCString(),
+      });
+      if (headOnly) {
+        res.end();
+      } else {
+        const stream = createReadStream(full, { start, end });
+        stream.on('error', () => res.destroy());
+        stream.pipe(res);
+      }
+      process.stderr.write(`${req.socket.remoteAddress ?? '-'} - "${method} ${req.url}" 206 -\n`);
+      return;
+    }
+  }
   res.writeHead(200, {
     ...BASE_HEADERS,
+    'Accept-Ranges': 'bytes',
     'Content-Type': type,
     'Content-Length': st.size,
     'Last-Modified': st.mtime.toUTCString(),

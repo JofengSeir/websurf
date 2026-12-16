@@ -33,7 +33,8 @@ import { CameraController } from '../../../../src/debug-tools/camera-controller.
 import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
 import { ColliderDebug } from '../../../../src/debug-tools/collider-debug.js';
 import { installDropRecorder, dropRecorderTick } from '../../../../src/debug-tools/drop-recorder.js';
-import type { PhyBevelPiece } from '../../../../src/debug-tools/collider-debug.js';
+import type { MapZone, MapZoneLayout } from '../../../../src/ts-shared/gameplay/map-zones.js';
+import type { MapZoneBoxView, PhyBevelPiece } from '../../../../src/debug-tools/collider-debug.js';
 import { PathRecorder } from '../../../../src/debug-tools/path-recorder.js';
 import type { DistStats, PathGhostSample } from '../../../../src/debug-tools/path-recorder.js';
 import { FlightPathRecorder } from '../../../../src/debug-tools/flight-path.js';
@@ -130,9 +131,13 @@ export class RendererMain extends RendererMainBase {
 
   /** 物理轨迹记录器：渲染物理线与 tick 物理线都按本地物理步采样，采样点均为脚底中心。 */
   private readonly pathRecorder = new PathRecorder();
-  private pathGhostRatio = 1;
+  private pathGhostTMs: number | null = null;
   private pathGhostPlaying = false;
   private pathGhostLastMs = 0;
+  private pathGhostSpeed = 1;
+  private pathGhostLoop = true;
+  private pathGhostRangeA: number | null = null;
+  private pathGhostRangeB: number | null = null;
   /** 飞行轨迹（相机位姿）录制/复播：noclip 自由飞一遍再原样重放，用于复现「说不清坐标」的场景。与 `pathRecorder` 的区别见 `flight-path.ts` 文件头：这个是相机、那个是物理节点。 */
   private readonly flightPath = new FlightPathRecorder();
   private readonly flightVisuals = new FlightPathVisuals();
@@ -175,7 +180,10 @@ export class RendererMain extends RendererMainBase {
   private running = false;
 
   // Source 实体运行期（共享宿主）
-  /** 实体副作用宿主（`src/ts-shared/gameplay/entity-gameplay.ts`）：装配 `EntitySystem`、把实体 I/O 落到主线程物理线、维护跳跃增幅区与玩家名门控。 */
+  /** 实体副作用宿主（`src/ts-shared/gameplay/entity-gameplay.ts`）：装配 `EntitySystem`、把实体 I/O 落到主线程物理线、维护功能区与玩家名门控。 */
+  onZonesLoaded?: (layout: MapZoneLayout) => void;
+  onActiveZonesChange?: (activeZones: readonly MapZone[]) => void;
+  private zoneBoxesVisible = false;
 
   // 主线程物理线（渲染直读 state，无插值副本）
   /** 渲染物理实例：`buildPredictionWorld` 里构造并 `build_world`，`disposeScene` 置空。 */
@@ -189,6 +197,13 @@ export class RendererMain extends RendererMainBase {
   private wasPoseHeld = false;
   /** 本地物理步序号（pathRecorder 的 tick 线去重键；传送/重生也不归零）。 */
   private tickSeq = 0;
+  private lastPhysEyeHeight = 64;
+  private lastPhysOnGround = false;
+  private lastPhysDucked = false;
+  private lastPhysVelX = 0;
+  private lastPhysVelY = 0;
+  private lastPhysVelZ = 0;
+  private lastRenderRecordAtMs = 0;
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun: { run: boolean; dtOverride?: number | null; stepTimebase?: boolean } = {
     run: true,
@@ -339,22 +354,23 @@ export class RendererMain extends RendererMainBase {
           }
           this.onPhysEvent?.(ev);
         },
-        afterState: (st, dt, now) => {
-          // 路径记录 —— tick 物理线：与渲染物理同源，用本地单调步号（tickSeq）采样；
-          // tickSeq 不因传送/重生归零，避免路径点去重键回卷。
+        afterState: (st, _dt, now) => {
+          // 路径记录 —— tick 物理线：固定步长步进后采样，用本地单调步号（tickSeq）去重。
           const tick = this.tickSeq++;
+          const ducked = Boolean((st as { ducked?: boolean }).ducked);
+          this.lastPhysEyeHeight = st.eyeHeight;
+          this.lastPhysOnGround = st.onGround;
+          this.lastPhysDucked = ducked;
+          this.lastPhysVelX = st.velX;
+          this.lastPhysVelY = st.velY;
+          this.lastPhysVelZ = st.velZ;
           if (this.pathRecorder.isRecording) {
             this.pathRecorder.addTick(tick, now, st.posX, st.posY, st.posZ, undefined, {
               yaw: st.yaw,
               pitch: st.pitch,
               g: st.onGround ? 1 : 0,
               eye: st.eyeHeight,
-            });
-            this.pathRecorder.addRender(now, st.posX, st.posY, st.posZ, {
-              vx: st.velX, vy: st.velY, vz: st.velZ, g: st.onGround ? 1 : 0, k: this.pendingKeys, dt,
-              yaw: st.yaw, pitch: st.pitch,
-              eye: st.eyeHeight,
-              duck: (st as { ducked?: boolean }).ducked ? 1 : 0,
+              duck: ducked ? 1 : 0,
             });
           }
         },
@@ -372,6 +388,7 @@ export class RendererMain extends RendererMainBase {
             held.z = hold.z;
             held.yaw = yawDeg;
             held.pitch = pitchDeg;
+            held.eyeHeight = st.eyeHeight;
             this.cameraPrev2 = held;
             this.cameraPrev = held;
             this.cameraCur = held;
@@ -442,12 +459,30 @@ export class RendererMain extends RendererMainBase {
     return this.poseHold !== null || super.isPoseHeld();
   }
 
-  private setupGameplay(entityIoJson?: string): void {
+  private setupGameplay(entityIoJson?: string, teleportJson?: string, mapName?: string): void {
     this.setupGameplayHost(entityIoJson, {
       initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
+      teleportJson,
+      mapName,
       onEntityEvent: (event) => this.onEntityEvent?.(event),
       onChatMessage: (text) => this.onChatMessage?.(text),
       onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),
+      onZonesLoaded: (layout) => {
+        const boxes: MapZoneBoxView[] = [];
+        for (const z of layout.zones) {
+          for (const v of z.volumes) {
+            boxes.push({
+              kind: z.kind,
+              label: z.label,
+              min: { x: v.min[0], y: v.min[1], z: v.min[2] },
+              max: { x: v.max[0], y: v.max[1], z: v.max[2] },
+            });
+          }
+        }
+        this.colliderDebug.setMapZoneBoxes(boxes);
+        this.onZonesLoaded?.(layout);
+      },
+      onActiveZonesChange: (activeZones) => this.onActiveZonesChange?.(activeZones),
     });
     this.colliderDebug.setEntityTriggerBoxes(this.gameplay!.entityTriggerBoxes());
   }
@@ -465,6 +500,7 @@ export class RendererMain extends RendererMainBase {
       this.lastCamPose.z = hold.z;
       this.lastCamPose.yaw = hold.yawRad;
       this.lastCamPose.pitch = hold.pitchRad;
+      this.lastCamEyeHeight = this.lastPhysEyeHeight;
       this.needsRender = true;
       return;
     }
@@ -565,6 +601,13 @@ export class RendererMain extends RendererMainBase {
       counts: (): { render: number; tick: number } => this.getPathCounts(),
       setGhostVisible: (v: boolean): void => this.setPathGhostVisible(v),
       setGhostRatio: (r: number): void => this.setPathGhostRatio(r),
+      seekMs: (ms: number): void => this.setPathGhostElapsedMs(ms),
+      step: (line: 'render' | 'tick', delta: number): boolean => this.stepPathGhost(line, delta),
+      setSpeed: (s: number): void => this.setPathGhostSpeed(s),
+      setLoop: (on: boolean): void => this.setPathGhostLoop(on),
+      setRangeA: (): void => this.setPathGhostRangeA(),
+      setRangeB: (): void => this.setPathGhostRangeB(),
+      clearRange: (): void => this.clearPathGhostRange(),
       toggleGhostPlay: (): boolean => this.togglePathGhostPlay(),
       getGhostStatus: () => this.getPathGhostStatus(),
     };
@@ -627,6 +670,7 @@ export class RendererMain extends RendererMainBase {
       this.pushTriggerDebugVisible,
       this.otherTriggerDebugVisible,
     );
+    this.colliderDebug.setZoneBoxesVisible(this.zoneBoxesVisible);
     this.planeInfoEnabled = config.debug.showPlaneInfo;
     this.pacer.setGlAttrs(this.session.getContextAttributes());
     installPacingDiag(this.pacer);
@@ -773,7 +817,11 @@ export class RendererMain extends RendererMainBase {
     this.interactVisualizer.attach(this.getSceneRoot() as THREE.Object3D);
     // 实体副作用宿主（实体 I/O → 主线程物理线）。渲染侧的粒子/激光已在
     // `session.loadScene` 内部装配并进入载图期预热帧，这里不重复 update/预热。
-    this.setupGameplay(data.entityIoJson);
+    this.setupGameplay(
+      data.entityIoJson,
+      (data as { teleportJson?: string }).teleportJson,
+      (data as { mapName?: string }).mapName,
+    );
     this.emitCullStats();
     return {
       diagonal: result.diagonal,
@@ -793,6 +841,18 @@ export class RendererMain extends RendererMainBase {
       /* 隐私模式 / 无 localStorage：只影响下次启动的初值 */
     }
     this.colliderDebug.setEntityTriggerVisibility(showPush, showOther);
+    this.needsRender = true;
+  }
+
+  /** 开关地图区域框线（起点/终点/关卡/CP/功能区），会话内持久化到 localStorage。 */
+  setZoneBoxesVisible(visible: boolean): void {
+    this.zoneBoxesVisible = visible;
+    try {
+      preferences().setItem('vbsp:debug:zoneBoxes', visible ? '1' : '0');
+    } catch {
+      /* 隐私模式 / 无 localStorage：只影响下次启动的初值 */
+    }
+    this.colliderDebug.setZoneBoxesVisible(visible);
     this.needsRender = true;
   }
 
@@ -843,6 +903,31 @@ export class RendererMain extends RendererMainBase {
     // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并按 VSync 相位扣减唤醒抖动。
     this.stepVisual(frameNow, pacing.overshootSec);
 
+    if (this.pathRecorder.isRecording && this.predReady && !this.isPoseHeld() && Number.isFinite(this.lastCamPose.x)) {
+      const dtRender = this.lastRenderRecordAtMs > 0
+        ? Math.max(0, Math.min(0.1, (frameNow - this.lastRenderRecordAtMs) / 1000))
+        : 0;
+      this.lastRenderRecordAtMs = frameNow;
+      this.pathRecorder.addRender(
+        frameNow,
+        this.lastCamPose.x,
+        this.lastCamPose.y - this.lastCamEyeHeight,
+        this.lastCamPose.z,
+        {
+          vx: this.lastPhysVelX,
+          vy: this.lastPhysVelY,
+          vz: this.lastPhysVelZ,
+          g: this.lastPhysOnGround ? 1 : 0,
+          k: this.pendingKeys,
+          dt: dtRender,
+          yaw: this.viewYaw,
+          pitch: this.viewPitch,
+          eye: this.lastCamEyeHeight,
+          duck: this.lastPhysDucked ? 1 : 0,
+        },
+      );
+    }
+
     // ⓪-2 飞行轨迹录制：记相机位姿（不是脚底），所以放在相机摆放后、渲染前；
     // 复播中也照记（可以把一条轨迹的某一段再录成新轨迹）。
     if (this.flightPath.isRecording) {
@@ -855,13 +940,21 @@ export class RendererMain extends RendererMainBase {
       if (!range || range.durationMs <= 0 || this.pathRecorder.isRecording) {
         this.pathGhostPlaying = false;
       } else {
-        const dtMs = Math.max(0, now - this.pathGhostLastMs);
+        const dtMs = Math.max(0, Math.min(100, now - this.pathGhostLastMs));
         this.pathGhostLastMs = now;
-        this.pathGhostRatio += dtMs / range.durationMs;
-        if (this.pathGhostRatio >= 1) {
-          this.pathGhostRatio = 1;
-          this.pathGhostPlaying = false;
+        const { minMs, maxMs } = this.pathGhostBounds(range);
+        let nextT = this.currentPathGhostTMs(range) + dtMs * this.pathGhostSpeed;
+        if (nextT >= maxMs) {
+          if (this.pathGhostLoop && maxMs > minMs) {
+            nextT = minMs + ((nextT - minMs) % (maxMs - minMs));
+          } else {
+            nextT = maxMs;
+            this.pathGhostPlaying = false;
+          }
+        } else if (nextT < minMs) {
+          nextT = minMs;
         }
+        this.pathGhostTMs = nextT;
         this.syncPathGhosts();
         this.needsRender = true;
       }
@@ -1068,6 +1161,7 @@ export class RendererMain extends RendererMainBase {
   /** 让记录器开始收点（之后每个物理步都会在两条线上各落一点）。 */
   startPathRecording(): void {
     this.pathGhostPlaying = false;
+    this.lastRenderRecordAtMs = 0;
     this.pathRecorder.start();
     this.syncPathGhosts();
     this.needsRender = true;
@@ -1076,7 +1170,8 @@ export class RendererMain extends RendererMainBase {
   /** 停止收点，已落的点保留在记录器里。 */
   stopPathRecording(): void {
     this.pathRecorder.stop();
-    this.pathGhostRatio = 1;
+    const range = this.pathRecorder.timeRange();
+    this.pathGhostTMs = range ? range.endMs : null;
     this.pathGhostPlaying = false;
     this.syncPathGhosts();
     this.needsRender = true;
@@ -1090,7 +1185,10 @@ export class RendererMain extends RendererMainBase {
   /** 清空已落的点与序号空间，但不改变当前的记录状态。 */
   clearPath(): void {
     this.pathGhostPlaying = false;
-    this.pathGhostRatio = 1;
+    this.pathGhostTMs = null;
+    this.pathGhostRangeA = null;
+    this.pathGhostRangeB = null;
+    this.lastRenderRecordAtMs = 0;
     this.pathRecorder.clear();
     this.needsRender = true;
   }
@@ -1121,10 +1219,26 @@ export class RendererMain extends RendererMainBase {
     this.needsRender = true;
   }
 
+  private pathGhostBounds(range: { startMs: number; endMs: number }): { minMs: number; maxMs: number } {
+    const minMs = this.pathGhostRangeA !== null
+      ? Math.max(range.startMs, Math.min(range.endMs, this.pathGhostRangeA))
+      : range.startMs;
+    const rawMax = this.pathGhostRangeB !== null
+      ? Math.max(range.startMs, Math.min(range.endMs, this.pathGhostRangeB))
+      : range.endMs;
+    const maxMs = rawMax > minMs ? rawMax : range.endMs;
+    return { minMs, maxMs };
+  }
+
+  private currentPathGhostTMs(range: { startMs: number; endMs: number }): number {
+    if (this.pathGhostTMs === null) return range.endMs;
+    return Math.max(range.startMs, Math.min(range.endMs, this.pathGhostTMs));
+  }
+
   private syncPathGhosts(): { render: PathGhostSample | null; tick: PathGhostSample | null } {
     const range = this.pathRecorder.timeRange();
     if (!range) return this.pathRecorder.updateGhostsAt(null, { hideWhileRecording: true });
-    const tMs = range.startMs + range.durationMs * Math.max(0, Math.min(1, this.pathGhostRatio));
+    const tMs = this.currentPathGhostTMs(range);
     return this.pathRecorder.updateGhostsAt(tMs, { hideWhileRecording: true });
   }
 
@@ -1136,9 +1250,80 @@ export class RendererMain extends RendererMainBase {
 
   setPathGhostRatio(ratio: number): void {
     this.pathGhostPlaying = false;
-    this.pathGhostRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 1));
+    const range = this.pathRecorder.timeRange();
+    if (range) {
+      const clamped = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 1));
+      this.pathGhostTMs = range.startMs + range.durationMs * clamped;
+    }
     this.syncPathGhosts();
     this.needsRender = true;
+  }
+
+  setPathGhostElapsedMs(elapsedMs: number): void {
+    this.pathGhostPlaying = false;
+    const range = this.pathRecorder.timeRange();
+    if (range) {
+      const clamped = Math.max(0, Math.min(range.durationMs, Number.isFinite(elapsedMs) ? elapsedMs : range.durationMs));
+      this.pathGhostTMs = range.startMs + clamped;
+    }
+    this.syncPathGhosts();
+    this.needsRender = true;
+  }
+
+  stepPathGhost(line: 'render' | 'tick', delta: number): boolean {
+    this.pathGhostPlaying = false;
+    const range = this.pathRecorder.timeRange();
+    if (!range) return false;
+    const nextT = this.pathRecorder.stepTimeFrom(line, this.currentPathGhostTMs(range), delta);
+    if (nextT === null) return false;
+    this.pathGhostTMs = nextT;
+    this.syncPathGhosts();
+    this.needsRender = true;
+    return true;
+  }
+
+  seekPathGhostEdge(edge: 'start' | 'end'): void {
+    this.pathGhostPlaying = false;
+    const range = this.pathRecorder.timeRange();
+    if (!range) return;
+    const { minMs, maxMs } = this.pathGhostBounds(range);
+    this.pathGhostTMs = edge === 'start' ? minMs : maxMs;
+    this.syncPathGhosts();
+    this.needsRender = true;
+  }
+
+  setPathGhostSpeed(speed: number): void {
+    if (!Number.isFinite(speed)) return;
+    this.pathGhostSpeed = Math.max(0.05, Math.min(4, speed));
+  }
+
+  setPathGhostLoop(loop: boolean): void {
+    this.pathGhostLoop = loop;
+  }
+
+  setPathGhostRangeA(): void {
+    const range = this.pathRecorder.timeRange();
+    if (!range) return;
+    const cur = this.currentPathGhostTMs(range);
+    this.pathGhostRangeA = cur;
+    if (this.pathGhostRangeB !== null && this.pathGhostRangeB <= cur) this.pathGhostRangeB = null;
+  }
+
+  setPathGhostRangeB(): void {
+    const range = this.pathRecorder.timeRange();
+    if (!range) return;
+    const cur = this.currentPathGhostTMs(range);
+    this.pathGhostRangeB = cur;
+    if (this.pathGhostRangeA !== null && this.pathGhostRangeA >= cur) this.pathGhostRangeA = null;
+  }
+
+  clearPathGhostRange(): void {
+    this.pathGhostRangeA = null;
+    this.pathGhostRangeB = null;
+  }
+
+  isPathGhostPlaying(): boolean {
+    return this.pathGhostPlaying;
   }
 
   togglePathGhostPlay(): boolean {
@@ -1151,7 +1336,10 @@ export class RendererMain extends RendererMainBase {
       this.pathGhostPlaying = false;
       return false;
     }
-    if (this.pathGhostRatio >= 0.999) this.pathGhostRatio = 0;
+    const { minMs, maxMs } = this.pathGhostBounds(range);
+    const cur = this.currentPathGhostTMs(range);
+    if (cur >= maxMs - 0.5 || cur < minMs) this.pathGhostTMs = minMs;
+    else this.pathGhostTMs = cur;
     this.pathGhostPlaying = true;
     this.pathGhostLastMs = performance.now();
     this.syncPathGhosts();
@@ -1162,26 +1350,53 @@ export class RendererMain extends RendererMainBase {
   getPathGhostStatus(): {
     visible: boolean;
     playing: boolean;
+    speed: number;
+    loop: boolean;
     ratio: number;
     elapsedMs: number;
     durationMs: number;
+    renderIndex: number;
+    renderCount: number;
+    tickIndex: number;
+    tickCount: number;
     renderPosture: string;
     tickPosture: string;
+    gapHu: number | null;
+    rangeStartMs: number | null;
+    rangeEndMs: number | null;
   } {
     const range = this.pathRecorder.timeRange();
     const durationMs = range?.durationMs ?? 0;
-    const elapsedMs = durationMs * this.pathGhostRatio;
+    const tMs = range ? this.currentPathGhostTMs(range) : null;
+    const elapsedMs = range && tMs !== null ? Math.max(0, tMs - range.startMs) : 0;
+    const ratio = durationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / durationMs)) : 1;
     const samples = this.syncPathGhosts();
     const fmt = (s: PathGhostSample | null): string =>
       !s ? '无' : s.ducked ? (s.onGround ? '地面蹲' : '空中蹲') : s.onGround ? '地面站' : '空中站';
+    const gapHu = samples.render && samples.tick
+      ? Math.hypot(
+          samples.render.pos[0] - samples.tick.pos[0],
+          samples.render.pos[1] - samples.tick.pos[1],
+          samples.render.pos[2] - samples.tick.pos[2],
+        )
+      : null;
     return {
       visible: this.pathRecorder.isGhostVisible(),
       playing: this.pathGhostPlaying,
-      ratio: this.pathGhostRatio,
+      speed: this.pathGhostSpeed,
+      loop: this.pathGhostLoop,
+      ratio,
       elapsedMs,
       durationMs,
+      renderIndex: tMs !== null ? this.pathRecorder.nodeIndexAt('render', tMs) : -1,
+      renderCount: this.pathRecorder.nodeCount('render'),
+      tickIndex: tMs !== null ? this.pathRecorder.nodeIndexAt('tick', tMs) : -1,
+      tickCount: this.pathRecorder.nodeCount('tick'),
       renderPosture: fmt(samples.render),
       tickPosture: fmt(samples.tick),
+      gapHu,
+      rangeStartMs: range && this.pathGhostRangeA !== null ? Math.max(0, this.pathGhostRangeA - range.startMs) : null,
+      rangeEndMs: range && this.pathGhostRangeB !== null ? Math.max(0, this.pathGhostRangeB - range.startMs) : null,
     };
   }
 
@@ -1549,7 +1764,9 @@ export class RendererMain extends RendererMainBase {
       z: st.posZ,
       yaw: st.yaw,
       pitch: st.pitch,
+      eyeHeight: st.eyeHeight,
     };
+    this.lastCamEyeHeight = st.eyeHeight;
     this.cameraPrev = next;
     this.cameraCur = next;
     this.cameraCurAtMs = performance.now();

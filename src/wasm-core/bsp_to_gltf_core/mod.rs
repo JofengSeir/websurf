@@ -24,7 +24,7 @@
 //!   无 crate 外调用点；`fallback_key` 只由 `fallback_texture_png` 内部调用。
 //! - lightmap 单页上界由 `lightmap` 的常量与 [`ConvertOptions::lightmap_max_atlas_area`]
 //!   共同决定：单边上界 `MAX_ATLAS_SIDE = 4096` px、面积上界
-//!   `MAX_ATLAS_PAGE_AREA = 4096 × 4096 / 2 = 8,388,608` px²（即 4096×2048）；
+//!   `MAX_ATLAS_PAGE_AREA = 4096 × 4096 = 16,777,216` px²（即 4096×4096）；
 //!   单面 luxel 边长上界 `MAX_LUXEL_SIDE = 256`。
 //! - 本模块整体 `#![allow(dead_code)]`：未接线项不会以编译告警的形式暴露，
 //!   判断某项是否在用必须查调用点。
@@ -193,7 +193,7 @@ pub struct ConvertOptions {
     #[serde(default)]
     pub vmt_fallback: std::collections::HashMap<String, String>,
     /// 单页图集面积上界（px²）的**显式覆盖**：`0` = 用政策上界
-    /// `MAX_ATLAS_PAGE_AREA = 4096 × 4096 / 2 = 8,388,608`（即 4096×2048）。
+    /// `MAX_ATLAS_PAGE_AREA = 4096 × 4096 = 16,777,216`（即 4096×4096）。
     ///
     /// `> 0` 时 `lightmap::effective_max_atlas_area` 直接把它当判定阈值，
     /// `lightmap::is_allowed_page_shape` 仍要求单边 ≤ `MAX_ATLAS_SIDE`(4096) 且面积 ≤ 该值；
@@ -228,6 +228,10 @@ pub struct ConvertOptions {
     /// 加 `..ConvertOptions::default()` 构造——私有字段会破坏外部 FRU。正常路径不要手动填。
     #[serde(skip)]
     pub fallback_stems: std::sync::OnceLock<FallbackStemIndex>,
+
+    /// 候选回退键探测收集器：仅预扫缺失材质时设置，命中 `fallback_texture_data` 时只记录候选路径而不解码。
+    #[serde(skip)]
+    pub fallback_probe_sink: Option<std::sync::Arc<std::sync::Mutex<Vec<Vec<String>>>>>,
 }
 
 impl ConvertOptions {
@@ -253,6 +257,12 @@ impl ConvertOptions {
         tex_name: String,
         scale: u32,
     ) -> Option<materials::TextureData> {
+        if let Some(sink) = &self.fallback_probe_sink {
+            if let Ok(mut guard) = sink.lock() {
+                guard.push(paths.iter().map(|s| (*s).to_string()).collect());
+            }
+            return None;
+        }
         let fb = self.fallback_texture_raw(paths, scale)?;
         if fb.mime == "image/png" {
             let image = image::load_from_memory(&fb.bytes).ok()?;
@@ -297,6 +307,7 @@ impl Default for ConvertOptions {
             lightmap_max_atlas_area: 0,
             probe_only: false,
             fallback_stems: std::sync::OnceLock::new(),
+            fallback_probe_sink: None,
         }
     }
 }

@@ -388,6 +388,7 @@ const WASM_STRING_CONTRACT = [
   'vbsp_water', 'vbsp_additive', 'vbsp_render_color',
   'vbsp_render_mode', 'vbsp_rot_button', 'vbsp_texture_scroll',
   'take_mosaic_manifest', 'setVmtFallback', 'export_entity_io',
+  'parse_mtz_index', 'collect_fallback_candidates',
 ];
 const PHYS_EXPORT_RE = /^physworld_|^PhysWorld$/;
 

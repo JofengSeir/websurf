@@ -2,7 +2,7 @@
 
 /// <reference lib="webworker" />
 
-import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync } from '../../pkg/websurf_wasm.js';
+import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync, parse_mtz_index } from '../../pkg/websurf_wasm.js';
 import { handleReplayImport } from '../../../../src/replay/worker-handler.js';
 import {
   handleBspLoadMessage,
@@ -20,6 +20,7 @@ self.onmessage = (e: MessageEvent) => {
         createProcessor: (bytes) => new BspProcessor(bytes),
         decodeVtfToPng: (vtf) => decode_vtf_to_png(vtf),
         decompressMtz: (bytes) => decompress_mtz(bytes),
+        parseMtzIndex: (bytes) => parse_mtz_index(bytes),
       },
       (msg, transfer) => (transfer ? self.postMessage(msg, transfer) : self.postMessage(msg)),
     );

@@ -11,6 +11,7 @@ import { EntityGameplay } from '../gameplay/entity-gameplay.js';
 import type { EntitySystemStats } from '../entity/entity-system.js';
 import type { RawPlayerState } from '../entity/host.js';
 import type { EntityEvent } from '../entity/types.js';
+import type { MapZone, MapZoneLayout } from '../gameplay/map-zones.js';
 import type { LightingMode } from '../../renderer-shared/shader/lightmap-shader.js';
 import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
 import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
@@ -25,6 +26,7 @@ export interface CameraState {
   z: number;
   yaw: number;
   pitch: number;
+  eyeHeight: number;
 }
 
 /** `buildPredictionWorld` 的入参：地图世界数据。 */
@@ -94,6 +96,10 @@ export interface GameplayHostOptions {
   onChatMessage?: (text: string) => void;
   onMapPhysicsParam?: (name: string, value: number | boolean) => void;
   onRenderEntityCmd?: (cmd: RenderEntityCmd) => void;
+  teleportJson?: string;
+  mapName?: string;
+  onZonesLoaded?: (layout: MapZoneLayout) => void;
+  onActiveZonesChange?: (activeZones: readonly MapZone[]) => void;
 }
 
 /** 把地图世界数据喂进物理实例（两端逐字相同的构建口径：二进制优先，缺省回退 JSON）。 */
@@ -140,12 +146,14 @@ export abstract class RendererMainBase {
 
   /** 相机位姿槽位池（3 个预分配对象）：每个物理步轮转复写，避免 64Hz 每步新建 `CameraState`。任一时刻最多只有当前/上一份两个槽位被引用，第三槽可安全复用。 */
   protected readonly cameraSlots: CameraState[] = [
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
-    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0 },
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eyeHeight: 64 },
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eyeHeight: 64 },
+    { x: 0, y: 0, z: 0, yaw: 0, pitch: 0, eyeHeight: 64 },
   ];
   /** 上次写入相机控制器的位姿（角度为弧度）：位姿未变时跳过重复同步与 `needsRender`。 */
   protected readonly lastCamPose = { x: NaN, y: NaN, z: NaN, yaw: NaN, pitch: NaN };
+  /** 与 `lastCamPose` 同拍插值出的眼高（HU），用于从相机眼位反算脚底高度而不引入蹲起阶跃。 */
+  protected lastCamEyeHeight = 64;
 
   /** 三槽相机物理采样记录（供低刷/高刷位置插值与突变判定）。 */
   protected cameraPrev2: CameraState | null = null;
@@ -161,6 +169,9 @@ export abstract class RendererMainBase {
   protected computeRateCap = COMPUTE_CAP_DEFAULT;
   /** 默认跳高基线（HU），随面板 `jump_height` 实时更新并同步给 `EntityGameplay`。 */
   protected defaultJumpHeight = 52.5625;
+  protected defaultAutobhop = true;
+  protected defaultBhopSpeedClamp = false;
+  protected defaultGravity = 800;
 
   /** 共享渲染会话与动态实体显隐/位移控制器。 */
   protected session: RenderSession | null = null;
@@ -221,6 +232,7 @@ export abstract class RendererMainBase {
     next.z = st.posZ;
     next.yaw = st.yaw;
     next.pitch = st.pitch;
+    next.eyeHeight = st.eyeHeight;
     const prev = this.cameraCur;
     const snap = forceSnap || !prev || !this.viewInitialized || this.shouldSnapCamera(prev, next, now);
     this.cameraPrev2 = snap ? next : (this.cameraPrev ?? prev);
@@ -240,6 +252,7 @@ export abstract class RendererMainBase {
     if (!cur) return false;
     const prev = this.cameraPrev;
     let x = cur.x, y = cur.y, z = cur.z;
+    let eyeHeight = cur.eyeHeight;
     if (prev && this.simClock?.running) {
       const step = 1 / tickHz;
       const phase = this.physicsAccumulator + this.simClock.pendingMs / 1000 - overshootSec;
@@ -251,8 +264,10 @@ export abstract class RendererMainBase {
         x = alpha === 1 ? to.x : from.x + (to.x - from.x) * alpha;
         y = alpha === 1 ? to.y : from.y + (to.y - from.y) * alpha;
         z = alpha === 1 ? to.z : from.z + (to.z - from.z) * alpha;
+        eyeHeight = alpha === 1 ? to.eyeHeight : from.eyeHeight + (to.eyeHeight - from.eyeHeight) * alpha;
       }
     }
+    this.lastCamEyeHeight = eyeHeight;
     const yaw = (this.viewInitialized ? this.viewYaw : cur.yaw) * DEG2RAD;
     const pitch = (this.viewInitialized ? this.viewPitch : cur.pitch) * DEG2RAD;
     const last = this.lastCamPose;
@@ -283,13 +298,20 @@ export abstract class RendererMainBase {
     this.viewInitialized = false;
   }
 
-  /** 清空待喂输入（Pointer Lock 退锁/重锁时调用，防残留输入污染）。 */
+  /** 清空待喂输入（Pointer Lock 退锁/重锁时调用，防残留输入污染），并将视觉视角重新对齐到权威物理。 */
   clearPendingInput(): void {
     this.pendingDx = 0;
     this.pendingDy = 0;
     this.pendingKeys = 0;
     this.viewDx = 0;
     this.viewDy = 0;
+    if (this.viewInitialized && !this.isPoseHeld()) {
+      const st = this.getPredictionPhys()?.state() as { yaw?: number; pitch?: number } | undefined;
+      const yaw = typeof st?.yaw === 'number' && Number.isFinite(st.yaw) ? st.yaw : this.cameraCur?.yaw;
+      const pitch = typeof st?.pitch === 'number' && Number.isFinite(st.pitch) ? st.pitch : this.cameraCur?.pitch;
+      if (typeof yaw === 'number' && Number.isFinite(yaw)) this.viewYaw = yaw;
+      if (typeof pitch === 'number' && Number.isFinite(pitch)) this.viewPitch = pitch;
+    }
   }
 
   /** 设置计算循环频率上限（Hz，钳到 `[COMPUTE_CAP_MIN, COMPUTE_CAP_MAX]`）。 */
@@ -357,6 +379,18 @@ export abstract class RendererMainBase {
       this.defaultJumpHeight = jumpHeight;
       this.gameplay?.setDefaultJumpHeight(jumpHeight);
     }
+    if (typeof params.autobhop === 'boolean') {
+      this.defaultAutobhop = params.autobhop;
+      this.gameplay?.setDefaultAutobhop(params.autobhop);
+    }
+    if (typeof params.bhop_speed_clamp === 'boolean') {
+      this.defaultBhopSpeedClamp = params.bhop_speed_clamp;
+      this.gameplay?.setDefaultBhopSpeedClamp(params.bhop_speed_clamp);
+    }
+    if (typeof params.gravity === 'number' && Number.isFinite(params.gravity)) {
+      this.defaultGravity = params.gravity;
+      this.gameplay?.setBaseGravity(params.gravity);
+    }
   }
 
   /** 当前实体系统统计（诊断/HUD 用）。 */
@@ -418,10 +452,14 @@ export abstract class RendererMainBase {
       // EntityGameplay 期望完整 PhysWorld；此处按结构透传，物理侧实为 PhysWorld 实例。
       getPhys: () => this.getPredictionPhys() as unknown as Parameters<typeof EntityGameplay.prototype.load> extends never ? never : any,
       defaultJumpHeight: this.defaultJumpHeight,
+      defaultAutobhop: this.defaultAutobhop,
+      defaultBhopSpeedClamp: this.defaultBhopSpeedClamp,
       initialUserSpeedCap: opts.initialUserSpeedCap,
       onEntityEvent: opts.onEntityEvent,
       onChatMessage: opts.onChatMessage,
       onMapPhysicsParam: opts.onMapPhysicsParam,
+      onZonesLoaded: opts.onZonesLoaded,
+      onActiveZonesChange: opts.onActiveZonesChange,
       onBrushSolidChange: (entity, solid) => {
         this.brushVisibility?.setEntityHidden(entity, !solid);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !solid });
@@ -465,8 +503,13 @@ export abstract class RendererMainBase {
         this.session?.setParticleActive(entity, active);
         emitCmd?.({ kind: 'particle-active', entity, active });
       },
+      onScriptOverlayChange: (material) => {
+        this.session?.setScriptOverlay(material);
+        emitCmd?.({ kind: 'script-overlay', material });
+      },
     });
-    this.gameplay.load(entityIoJson);
+    this.gameplay.setBaseGravity(this.defaultGravity);
+    this.gameplay.load(entityIoJson, opts.teleportJson, opts.mapName);
   }
 }
 

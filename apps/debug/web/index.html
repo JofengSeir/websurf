@@ -245,6 +245,43 @@
     .lg-break { color: #ff2626; }
     .path-legend-note { font-size: 10px; color: var(--muted); }
     .path-counts { font-size: 11px; color: var(--muted); margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .path-tl-card {
+      background: var(--bg); border: 1px solid var(--border); border-radius: var(--r);
+      padding: 7px 8px; margin-top: 6px; display: flex; flex-direction: column; gap: 6px;
+    }
+    .path-tl-head {
+      display: flex; justify-content: space-between; align-items: baseline; gap: 6px;
+      font: 11px/1.3 var(--mono); color: var(--text); font-variant-numeric: tabular-nums;
+    }
+    .path-tl-track { position: relative; height: 18px; display: flex; align-items: center; }
+    .path-tl-rail {
+      position: absolute; left: 0; right: 0; height: 4px; border-radius: 2px;
+      background: var(--border-strong); pointer-events: none; overflow: hidden;
+    }
+    .path-tl-range {
+      position: absolute; top: 0; bottom: 0; display: none;
+      background: rgba(245, 158, 11, 0.3);
+      border-left: 2px solid var(--accent); border-right: 2px solid var(--accent);
+    }
+    .path-tl-fill {
+      position: absolute; left: 0; top: 0; bottom: 0; width: 100%;
+      background: var(--accent); opacity: 0.72;
+    }
+    #pathGhostScrub {
+      position: relative; z-index: 2; width: 100%; margin: 0; background: transparent;
+    }
+    .path-tl-transport {
+      display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px;
+    }
+    .path-tl-transport button { padding: 3px 0; font-size: 11px; text-align: center; }
+    .path-tl-play.playing {
+      border-color: var(--accent); color: var(--accent); background: rgba(245, 158, 11, 0.14);
+    }
+    .path-tl-opts { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; font-size: 11px; }
+    .path-tl-opts select, .path-tl-opts button { padding: 2px 6px; font-size: 11px; }
+    .path-tl-detail {
+      font: 11px/1.45 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
+    }
 
     /* 参数来源徽记（HTML 图例与 JS 写入的行内色共用这套语义：
        默认 = --ok、手动 = --accent、地图设置 = --warn，见 SOURCE_LABEL） */
@@ -775,7 +812,10 @@
       background: var(--bg); border: 1px solid var(--border-strong); border-radius: 2px;
       cursor: pointer;
     }
-    input[type="checkbox"]:checked { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+    input[type="checkbox"]:checked {
+      border-color: var(--accent);
+      background: var(--accent) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 6.2l2.3 2.3 4.7-5' fill='none' stroke='%23111111' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/10px 10px no-repeat;
+    }
     input[type="checkbox"]:hover { border-color: var(--accent); }
     /* radio：自绘圆点（checked = 仪表橙心），替换 accent-color 原生渲染 */
     input[type="radio"] {
@@ -1093,6 +1133,13 @@
               </select>
               <button id="respawnBtn" disabled title="传回当前选中出生点">重生</button>
             </div>
+            <div class="spawn-row diagnostic-only hidden" id="zoneJumpRow">
+              <select id="zoneSelect" class="spawn-select" disabled title="按地图区域/落点快速传送到主线、关卡或奖励关">
+                <option>（未识别区域）</option>
+              </select>
+              <button id="zoneTeleportBtn" disabled title="传送到选中关卡/奖励关起点">传送</button>
+            </div>
+            <div class="hint diagnostic-only hidden" id="zoneSummary"></div>
             <div class="acc-divider">
               <div class="acc-section-title">穿墙飞行</div>
               <div class="practice-row"><label for="noclipToggle">穿墙开关 <kbd id="noclipKey">V</kbd></label><button type="button" id="noclipToggle" aria-label="穿墙飞行"></button></div>
@@ -1359,6 +1406,10 @@
                 <input type="checkbox" id="showOtherTriggers" />
                 <label for="showOtherTriggers" title="其它实体 trigger 体积线框（黄色，trigger_multiple 等）">其它 trigger</label>
               </div>
+              <div class="ctrl-checkbox-row ctrl-full diagnostic-only">
+                <input type="checkbox" id="showZoneBoxes" />
+                <label for="showZoneBoxes" title="地图区域框线：绿=起点 / 红=终点 / 蓝=关卡 / 黄=CP / 青=自动连跳 / 紫=禁跳禁连跳">地图区域框线</label>
+              </div>
               <label title="触发区域线框可视距离（HU）：0 = 全量">触发器距离</label>
               <input type="range" id="triggerViewDistance" min="0" max="16384" step="64" value="0" />
               <div class="val"><input type="number" id="triggerViewDistanceNum" class="param-num" min="0" max="16384" step="any" value="0" /></div>
@@ -1488,11 +1539,41 @@
               <label class="ctrl-check-row ctrl-full" title="在记录轨迹上展示极简 Source AABB 人物碰撞箱与蹲/站红线（录制中自动隐藏）">
                 <input type="checkbox" id="pathGhostVisibleChk" checked /> 显示人物状态模型（渲染 / tick）
               </label>
-              <div class="ctrl-full btn-row">
-                <button id="pathGhostPlayBtn">播放模型</button>
-                <span id="pathGhostTime" class="hint">无记录</span>
+              <div class="ctrl-full path-tl-card">
+                <div class="path-tl-head" id="pathGhostTime">无记录</div>
+                <div class="path-tl-track" title="拖动定位；滚轮逐 tick 步进，Shift+滚轮逐渲染帧步进">
+                  <div class="path-tl-rail">
+                    <div class="path-tl-range" id="pathGhostRangeBand"></div>
+                    <div class="path-tl-fill" id="pathGhostFill"></div>
+                  </div>
+                  <input type="range" id="pathGhostScrub" min="0" max="1000" step="1" value="1000" />
+                </div>
+                <div class="path-tl-transport">
+                  <button type="button" id="pathGhostStartBtn" title="跳到起点">|◀</button>
+                  <button type="button" id="pathGhostPrevTickBtn" title="上一 tick 节点">◀T</button>
+                  <button type="button" id="pathGhostPrevFrameBtn" title="上一渲染帧">◀F</button>
+                  <button type="button" id="pathGhostPlayBtn" class="path-tl-play" title="播放 / 暂停">▶</button>
+                  <button type="button" id="pathGhostNextFrameBtn" title="下一渲染帧">F▶</button>
+                  <button type="button" id="pathGhostNextTickBtn" title="下一 tick 节点">T▶</button>
+                  <button type="button" id="pathGhostEndBtn" title="跳到终点">▶|</button>
+                </div>
+                <div class="path-tl-opts">
+                  <select id="pathGhostSpeedSel" title="播放倍速">
+                    <option value="0.05">0.05×</option>
+                    <option value="0.1">0.1×</option>
+                    <option value="0.25">0.25×</option>
+                    <option value="0.5">0.5×</option>
+                    <option value="1" selected>1×</option>
+                    <option value="2">2×</option>
+                    <option value="4">4×</option>
+                  </select>
+                  <label class="ctrl-check-row"><input type="checkbox" id="pathGhostLoopChk" checked /> 循环</label>
+                  <button type="button" id="pathGhostSetABtn" title="设为 A-B 区间起点">设A</button>
+                  <button type="button" id="pathGhostSetBBtn" title="设为 A-B 区间终点">设B</button>
+                  <button type="button" id="pathGhostClearRangeBtn" title="清除 A-B 区间">整段</button>
+                </div>
+                <div class="path-tl-detail" id="pathGhostDetail">渲染:无 / tick:无</div>
               </div>
-              <input type="range" class="ctrl-full" id="pathGhostScrub" min="0" max="1000" step="1" value="1000" />
 
               <div class="ctrl-full acc-divider"></div>
               <div class="ctrl-full acc-section-title">相机飞行复播（noclip）</div>

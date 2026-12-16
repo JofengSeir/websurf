@@ -22,6 +22,7 @@ import {
 } from '../environment/scene-environment.js';
 import { lastSkyPassTiming, renderSkyPass, type MapFogParams } from '../environment/render-sky-pass.js';
 import { BloomPostFx, DEFAULT_BLOOM_PARAMS, buildDepthProxy, markGlowMeshes, type BloomParams } from '../environment/post-fx.js';
+import { ScreenOverlayFx } from '../environment/screen-overlay-fx.js';
 import { createSkyCamera, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import {
   CULL_DISTANCE_PVS_DEFAULT,
@@ -340,6 +341,7 @@ export class RenderSession {
   private skyFog: THREE.Fog | null = null;
   /** 屏幕泛光（HDR 亮部软晕）。 */
   private bloomFx: BloomPostFx | null = null;
+  private screenOverlayFx: ScreenOverlayFx | null = null;
   /** 上一次标记到 `GLOW_LAYER` 的加色光效 mesh 数（变化时打日志，便于核对）。 */
   private glowMarked = 0;
   /** 场景结构变更或子节点数变化时才重新扫描 `GLOW_LAYER`，避免每帧全树遍历。 */
@@ -839,7 +841,7 @@ export class RenderSession {
     };
   }
 
-  /** 冻结静态对象的本地矩阵（`matrixAutoUpdate = false`）。 */
+  /** 冻结静态对象的本地矩阵（`matrixAutoUpdate = false`），仅作用于场景自身子树，不触碰宿主挂载的叠加层。 */
   private freezeStaticMatrices(): number {
     let frozen = 0;
     // `__vbspDynamicEntityGroups=false` 时 dynGroups 恒为空：下面的组检查整段跳过。
@@ -852,14 +854,20 @@ export class RenderSession {
       // matrixAutoUpdate=true（77 组约 1804 mesh，自动更新矩阵会让帧时间明显增加）。
       for (let node = group.parent; node; node = node.parent) groupAncestors.add(node);
     }
-    this.scene.traverse((obj) => {
-      if (obj.userData.vbspRotPivot === true) return;
-      if (obj.userData.vbspDynamicSpot === true) return;
-      // 组节点运行期要改 `position`，祖先也要保持可更新；组内子节点照常冻结。
-      if (groupNodes.has(obj) || groupAncestors.has(obj)) return;
-      obj.matrixAutoUpdate = false;
-      frozen++;
-    });
+    const freezeSubtree = (subtree: THREE.Object3D | null): void => {
+      if (!subtree) return;
+      subtree.traverse((obj) => {
+        if (obj.userData.vbspRotPivot === true) return;
+        if (obj.userData.vbspDynamicSpot === true) return;
+        // 组节点运行期要改 `position`，祖先也要保持可更新；组内子节点照常冻结。
+        if (groupNodes.has(obj) || groupAncestors.has(obj)) return;
+        obj.matrixAutoUpdate = false;
+        frozen++;
+      });
+    };
+    freezeSubtree(this.root);
+    freezeSubtree(this.skyGroup);
+    freezeSubtree(this.spotBeams);
     (globalThis as { __vbspStaticFrozen?: number }).__vbspStaticFrozen = frozen;
     return frozen;
   }
@@ -1302,6 +1310,18 @@ export class RenderSession {
     return fx?.currentParams ?? null;
   }
 
+  /** 设置 VScript 全屏覆盖滤镜（如 `chroma` / `null`）。 */
+  setScriptOverlay(material: string | null): void {
+    if (!material) {
+      this.screenOverlayFx?.setMaterial(null);
+      return;
+    }
+    if (!this.screenOverlayFx) {
+      this.screenOverlayFx = new ScreenOverlayFx(this.renderer);
+    }
+    this.screenOverlayFx.setMaterial(material);
+  }
+
   /** 懒建泛光实例（首次 setBloom 时；上下文不支持时返回 null）。 */
   private getOrCreateBloomFx(): BloomPostFx | null {
     if (this.bloomFx) return this.bloomFx;
@@ -1468,6 +1488,23 @@ export class RenderSession {
         if (this.entityExtras) this.entityExtras.root.updateMatrixWorld(true);
         if (this.spotBeams) this.spotBeams.updateMatrixWorld(true);
       }
+      // 宿主挂载的叠加层（路径记录器、回放幽灵/起终点标记等）同样需要刷新世界矩阵。
+      const children = this.scene.children;
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i];
+        if (
+          !child.visible ||
+          child === this.root ||
+          child === this.skyGroup ||
+          child === this.spotBeams ||
+          child === this.laserBeams?.root ||
+          child === this.particleSystems?.root ||
+          child === this.entityExtras?.root
+        ) {
+          continue;
+        }
+        child.updateMatrixWorld();
+      }
     }
     const tMatEnd = performance.now();
     mark('mat');
@@ -1528,6 +1565,9 @@ export class RenderSession {
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
     const tWaterEnd = performance.now();
     mark('water');
+    const overlayFx = this.screenOverlayFx?.active ? this.screenOverlayFx : null;
+    const prevOverlayTarget = overlayFx ? this.renderer.getRenderTarget() : null;
+    const overlaySceneRt = overlayFx ? overlayFx.beginScenePass() : null;
     this.skyFog = renderSkyPass({
       renderer: this.renderer,
       scene: this.scene,
@@ -1556,7 +1596,10 @@ export class RenderSession {
         this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
       }
       bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
-      bloom.overlay();
+      bloom.overlay(overlaySceneRt);
+    }
+    if (overlayFx) {
+      overlayFx.present(prevOverlayTarget);
     }
     // 预测预算：帧末回填四个通道的记录耗时（没跑的通道是 0，不参与 EMA）。
     // bloom 为 null 时也要回填 —— main/sky 已经有值。
@@ -1816,6 +1859,8 @@ export class RenderSession {
     this.disposeScene();
     this.bloomFx?.dispose();
     this.bloomFx = null;
+    this.screenOverlayFx?.dispose();
+    this.screenOverlayFx = null;
     this.renderer.dispose();
   }
 

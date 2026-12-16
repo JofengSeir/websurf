@@ -773,9 +773,12 @@ impl ModelIntegrator {
                 .get(&material_name)
                 .and_then(|k| self.push_texture(buffer, gltf, k));
 
-            // 有真实贴图或 Refract 时基色必须为白（否则给贴图/折射叠加染色）；
-            // 无贴图时才回退到「按材质名生成的可区分颜色」。
-            let color = if texture_index.is_some() || self.in_memory.material_refract.contains_key(&material_name) {
+            // 有真实贴图、Refract 或 VMT 显式声明颜色（如 `$color2`）时优先用贴图/VMT 颜色；
+            // 仅无贴图且无 VMT 颜色时才回退到「按材质名生成的可区分颜色」。
+            let color = if texture_index.is_some()
+                || self.in_memory.material_refract.contains_key(&material_name)
+                || self.in_memory.material_color.contains_key(&material_name)
+            {
                 let c = self
                     .in_memory
                     .material_color

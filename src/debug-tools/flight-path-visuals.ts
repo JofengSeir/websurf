@@ -12,7 +12,7 @@ const FLIGHT_COLOR = 0xc084fc;
 
 export class FlightPathVisuals {
   readonly group = new THREE.Group();
-  private readonly ghost: PlayerHullGhost = buildPlayerHullGhost(FLIGHT_COLOR, { renderOrder: 6 });
+  private readonly ghost: PlayerHullGhost = buildPlayerHullGhost(FLIGHT_COLOR, { renderOrder: 6, depthTest: false });
   private trail: THREE.Line | null = null;
   private visible = true;
   private hull = { halfWidth: 16, standHeight: 72, duckHeight: 55 };
@@ -66,6 +66,7 @@ export class FlightPathVisuals {
       color: FLIGHT_COLOR,
       transparent: true,
       opacity: 0.85,
+      depthTest: false,
       depthWrite: false,
     });
     const line = new THREE.Line(geo, mat);

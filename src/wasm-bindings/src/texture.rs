@@ -53,3 +53,10 @@ pub fn decompress_mtz(bytes: &[u8]) -> Result<String, JsValue> {
     websurf_wasm_core::mosaic::mtz::decompress_mtz(bytes)
         .map_err(|e| JsValue::from_str(&format!("decompress_mtz: {e}")))
 }
+
+/// 仅解析 MTZ7 头部索引与 payload 偏移表，供 HTTP Range 按需切片拉取；错误文本前缀 `parse_mtz_index`。
+#[wasm_bindgen]
+pub fn parse_mtz_index(bytes: &[u8]) -> Result<String, JsValue> {
+    websurf_wasm_core::mosaic::mtz::parse_mtz_index(bytes)
+        .map_err(|e| JsValue::from_str(&format!("parse_mtz_index: {e}")))
+}

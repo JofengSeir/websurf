@@ -352,6 +352,8 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         session?.setSpriteVisible(c.entity, c.visible);
       } else if (c.kind === 'particle-active') {
         session?.setParticleActive(c.entity, c.active);
+      } else if (c.kind === 'script-overlay') {
+        session?.setScriptOverlay(c.material);
       } else if (c.kind === 'laser-clips') {
         pendingLaserClips = c.fractions;
         if (sceneReady) session?.setLaserClipFractions(c.fractions);

@@ -77,7 +77,10 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     spriteVisible: (i, on) => effect('sprite', `${i}:${on}`, { entity: i, on }),
     particleActive: (i, on) => effect('particle', `${i}:${on}`, { entity: i, on }),
     propVisible: (i, on) => effect('prop', `${i}:${on}`, { entity: i, on }),
-    script: (code, ctx) => effect('vscript', `${ctx.kind}:${code}`),
+    script: (code, ctx) => effect('vscript', `${ctx.kind}:${code}`, {
+      isPlayer: ctx.entity.classname === 'player',
+      code,
+    }),
     terminateScriptScope: (i) => effect('vscript:terminate', String(i)),
   });
   try {

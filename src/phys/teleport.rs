@@ -350,15 +350,16 @@ impl TeleportManager {
             self.cooldown -= dt;
             return None;
         }
-        // 滑行中不算进入传送区（`surfing` 由 player 侧碰撞法线 0.05 < n.y < 0.7 置位）
-        if surfing {
-            return None;
-        }
         // 唯一的"落地"口径：调用方传进来的接触计数 > 0
         let grounded = ground_ticks > 0;
 
         for t in &mut self.triggers {
             if !t.enabled {
+                continue;
+            }
+            let is_relative = t.teleport_offset.is_some();
+            // 滑行中不触发普通传送区（避免贴坡时误触回卷）；landmark/relative 传送门不受限
+            if surfing && !is_relative {
                 continue;
             }
             // 名门控（`filter_activator_name`）：玩家名要与 filter 匹配才放行；
@@ -378,7 +379,6 @@ impl TeleportManager {
             if t.spawnflags != 0 && (t.spawnflags & 0x01) == 0 && (t.spawnflags & 0x40) == 0 {
                 continue;
             }
-            let is_relative = t.teleport_offset.is_some();
             if !is_relative {
                 if t.dest_index < 0 {
                     continue; // 孤儿触发器
@@ -396,7 +396,11 @@ impl TeleportManager {
                 if let Some(off) = t.teleport_offset {
                     return Some(TeleportDestination {
                         index: t.index,
-                        targetname: String::from("relative"),
+                        targetname: if t.target.is_empty() {
+                            String::from("relative")
+                        } else {
+                            t.target.clone()
+                        },
                         origin: [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]],
                         yaw: 0.0,
                         preserve_vel_and_angles: true,

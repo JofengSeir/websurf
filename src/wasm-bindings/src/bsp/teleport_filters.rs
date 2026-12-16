@@ -31,7 +31,10 @@ pub(crate) fn build_filter_names(bsp: &vbsp::Bsp) -> HashMap<String, (String, bo
             let negated = ent
                 .prop("Negated")
                 .or_else(|_| ent.prop("negated"))
-                .map(|v| v == "1")
+                .map(|v| {
+                    let trimmed = v.trim();
+                    trimmed == "1" || trimmed.to_ascii_lowercase().starts_with("disallow")
+                })
                 .unwrap_or(false);
             Some((targetname.to_string(), (filtername.to_string(), negated)))
         })

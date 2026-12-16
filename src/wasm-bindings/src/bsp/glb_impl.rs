@@ -121,7 +121,8 @@ fn export_glb_impl(
     }
 
     let index = pakfile_models::PakIndex::build(&entry_names);
-    let materials = resolve_pakfile_materials(&bsp, &models, &index, true, fallback.as_ref());
+    let vmt_opt = if fallback.is_some() { Some(&vmt_fallback) } else { None };
+    let materials = resolve_pakfile_materials(&bsp, &models, &index, true, fallback.as_ref(), vmt_opt);
     let resources = InMemoryResources {
         models,
         entities: model_integrator::collect_model_entities(&bsp),

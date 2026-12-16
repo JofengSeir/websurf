@@ -430,6 +430,31 @@ fn phys_world_rejects_poisoned_state_before_allocating() {
     assert!(!pw.ready);
 }
 
+#[test]
+fn noclip_qe_does_not_double_rotate_yaw() {
+    let mut pw = PhysWorld::new();
+    pw.set_params(r#"{"sensitivity":1.0,"yaw_bind_speed":210.0}"#)
+        .expect("set_params 失败");
+    pw.set_noclip(true);
+    pw.player.yaw = 0.0;
+
+    let dt = 1.0 / 64.0;
+    let qe_dx = -(210.0 / crate::phys::player::M_YAW) * dt;
+    pw.step_core(dt, 0x200, qe_dx, 0.0);
+    assert!(
+        (pw.player.yaw - (210.0 * dt)).abs() < 1e-6,
+        "noclip Q/E 只能通过 dx 单源旋转 1×，实际 yaw={}",
+        pw.player.yaw
+    );
+
+    let yaw_before = pw.player.yaw;
+    pw.step_core(dt, 0x400, 0.0, 0.0);
+    assert!(
+        (pw.player.yaw - yaw_before).abs() < 1e-12,
+        "dx=0 时 yaw_right 位不应在 noclip_step 内部重复改写 yaw"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 6. 随机几何属性（不变量）
 // ---------------------------------------------------------------------------

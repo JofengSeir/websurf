@@ -208,6 +208,7 @@ const APP_ONLY_ALLOW = {
   'src/ts-shared/input/pointer-lock.ts': ['debug', 'game'],
   'src/ts-shared/phys/constants.ts': ['debug', 'game'],
   'src/renderer-shared/scene/inject-stats.ts': ['game'],
+  'src/ts-shared/gameplay/surf-timer.ts': ['debug'],
   // 物理参数持久化：目前只有 debug 物理面板接入；game 的物理参数随面板
   // 持久化走 apps/game/src/panel/panel-controller.ts 的 vbsp:panelPrefs，不引用本模块。
   // 若 game/viewer 将来接入同一存档格式，必须删除本登记（回到跨端一致性比对）。

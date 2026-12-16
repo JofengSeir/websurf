@@ -15,7 +15,7 @@
 //!   （如 `surf_boreas` 有 7.3% 的顶点取样落在空纹素上，其中 86% 恰好差 1 纹素）。
 //! - 页形状取 `size_width` / `size_height` 给出的尺寸序列（`1 << ((i + 1) >> 1)` 与
 //!   `1 << (i >> 1)`），按**面积升序**选第一个能装下全部矩形的**允许**形状。允许 = 单边 ≤
-//!   [`MAX_ATLAS_SIDE`] **且** 面积 ≤ [`MAX_ATLAS_PAGE_AREA`] ⇒ **4096×4096 不在允许集内**。
+//!   [`MAX_ATLAS_SIDE`] **且** 面积 ≤ [`MAX_ATLAS_PAGE_AREA`]（最大允许 `4096×4096`）。
 //!   连允许的最大形状都装不下时**显式报错**，错误文本自报 packedArea / 允许的最大形状 /
 //!   所需页数下界；不静默截断、不降采样、不部分写入。
 //! - 像素编码 `R=mantissa_r, G=mantissa_g, B=mantissa_b, A=exp+128`（`exp` 是 `i8`，按 `u8`
@@ -58,17 +58,15 @@ use image::{ColorType, ImageEncoder};
 const MAX_LUXEL_SIDE: i32 = 256;
 /// 单页图集**单边**上界（px）。
 ///
-/// 约束是两条并列：单边 ≤ 本常量 **且** 面积 ≤ [`MAX_ATLAS_PAGE_AREA`]。只看单边会放行
-/// 4096×4096（16,777,216 px），它由面积上界挡掉。
+/// 约束是两条并列：单边 ≤ 本常量 **且** 面积 ≤ [`MAX_ATLAS_PAGE_AREA`]。
 const MAX_ATLAS_SIDE: u32 = 4096;
-/// 单页图集**面积**上界（px）= 4096 × 2048 = 8,388,608。
-/// 4096×4096 = 16,777,216 px > 本值 ⇒ 该形状不在允许集内。
-const MAX_ATLAS_PAGE_AREA: u64 = (MAX_ATLAS_SIDE as u64) * (MAX_ATLAS_SIDE as u64) / 2;
+/// 单页图集**面积**上界（px）= 4096 × 4096 = 16,777,216。
+const MAX_ATLAS_PAGE_AREA: u64 = (MAX_ATLAS_SIDE as u64) * (MAX_ATLAS_SIDE as u64);
 /// 允许的最大页形状名，**只用于错误文本自报**。
 ///
 /// 它是 [`MAX_ATLAS_SIDE`] 与 [`MAX_ATLAS_PAGE_AREA`] 的**字符串副本**：改那两个数值时必须同步
 /// 改本串（`max_allowed_shape_name` 在上界 ≥ [`MAX_ATLAS_PAGE_AREA`] 时直接返回本串）。
-const MAX_ALLOWED_SHAPE: &str = "4096×2048";
+const MAX_ALLOWED_SHAPE: &str = "4096×4096";
 
 /// 解析**生效的**单页面积上界：`override_area > 0` 时用它，否则用 [`MAX_ATLAS_PAGE_AREA`]。
 ///
@@ -868,13 +866,14 @@ mod tests {
         assert_eq!((size_width(5), size_height(5)), (8, 4));
         assert_eq!((size_width(11), size_height(11)), (64, 32));
         assert_eq!((size_width(22), size_height(22)), (2048, 2048));
-        // 序号 23 是新政策允许的最后一档（4096×2048）；24 起为 4096×4096 ⇒ 超面积
-        assert_eq!((size_width(23), size_height(23)), (4096, 2048));
+        // 序号 24 为 4096×4096（政策允许的最大形状）；25 起单边超 4096 ⇒ 不允许
+        assert_eq!((size_width(24), size_height(24)), (4096, 4096));
         assert!(is_allowed_page_shape(4096, 2048, MAX_ATLAS_PAGE_AREA), "4096×2048 必须允许");
         assert!(is_allowed_page_shape(2048, 4096, MAX_ATLAS_PAGE_AREA), "2048×4096 必须允许");
+        assert!(is_allowed_page_shape(4096, 4096, MAX_ATLAS_PAGE_AREA), "4096×4096 必须允许");
         assert!(
-            !is_allowed_page_shape(size_width(24), size_height(24), MAX_ATLAS_PAGE_AREA),
-            "4096×4096 面积超限，必须不允许"
+            !is_allowed_page_shape(size_width(25), size_height(25), MAX_ATLAS_PAGE_AREA),
+            "8192×4096 单边超限，必须不允许"
         );
     }
 
@@ -884,16 +883,16 @@ mod tests {
         let a = MAX_ATLAS_PAGE_AREA;
         assert!(is_allowed_page_shape(2048, 2048, a));
         assert!(is_allowed_page_shape(4096, 2048, a));
-        assert!(!is_allowed_page_shape(4096, 4096, a));
+        assert!(is_allowed_page_shape(4096, 4096, a));
+        assert!(!is_allowed_page_shape(8192, 2048, a));
         assert!(!is_allowed_page_shape(8192, 1024, a));
         assert!(is_allowed_page_shape(size_width(1), size_height(1), a));
-        assert_eq!(a, 8_388_608);
-        assert!(MAX_ATLAS_SIDE as u64 * MAX_ATLAS_SIDE as u64 > a);
+        assert_eq!(a, 16_777_216);
         // 压小上界后：允许集随之缩小，自报的最大形状同步（见 `max_allowed_shape_name`）
-        let small = 4_194_304; // 2048×2048
-        assert!(is_allowed_page_shape(2048, 2048, small));
-        assert!(!is_allowed_page_shape(4096, 2048, small));
-        assert_eq!(max_allowed_shape_name(small), "2048×2048");
+        let small = 8_388_608; // 4096×2048
+        assert!(is_allowed_page_shape(4096, 2048, small));
+        assert!(!is_allowed_page_shape(4096, 4096, small));
+        assert_eq!(max_allowed_shape_name(small), "4096×2048");
         assert_eq!(max_allowed_shape_name(MAX_ATLAS_PAGE_AREA), MAX_ALLOWED_SHAPE);
     }
 

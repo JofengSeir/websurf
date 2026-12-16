@@ -202,6 +202,10 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     let mut phong_boost: Option<f32> = None;
     let mut phong_exponent: Option<f32> = None;
     let mut phong_tint: Option<[f32; 3]> = None;
+    let mut emissive_enabled = false;
+    let mut emissive_base: Option<String> = None;
+    let mut emissive_tint: Option<[f32; 3]> = None;
+    let mut emissive_strength: f32 = 1.0;
 
     // 行尾必须按 `\r` / `\n` **都切**：`str::lines()` 只认 `\n`，孤立 CR 会把相邻两行
     // 并成一行，于是 `toks[0]` 变成前一行的键 ⇒ 取不到 `$basetexture`。本文件用
@@ -307,6 +311,35 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             "$envmaptint" => {
                 if let Some(t) = parse_tint3(val) {
                     envmap_tint = Some(t);
+                }
+            }
+            "$emissiveblendenabled" => {
+                if val != "0" && !val.is_empty() {
+                    emissive_enabled = true;
+                }
+            }
+            "$emissiveblendbasetexture" => {
+                if emissive_base.is_none() {
+                    let v = val.replace('\\', "/").trim_matches('/').to_string();
+                    if !v.is_empty() {
+                        emissive_base = Some(v);
+                    }
+                }
+            }
+            "$emissiveblendtint" => {
+                if val.trim_start().starts_with('{') {
+                    if let Some(c) = parse_color_rgb(val) {
+                        emissive_tint = Some(c);
+                    }
+                } else if let Some(t) = parse_tint3(val) {
+                    emissive_tint = Some(t);
+                }
+            }
+            "$emissiveblendstrength" => {
+                if let Ok(v) = val.parse::<f32>() {
+                    if v.is_finite() && v >= 0.0 {
+                        emissive_strength = v;
+                    }
                 }
             }
             "$envmapcontrast" => {
@@ -430,6 +463,22 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
                 }
             }
             _ => {}
+        }
+    }
+
+    if emissive_enabled && info.basetexture.is_none() {
+        if let Some(base) = emissive_base {
+            info.basetexture = Some(base);
+        }
+        unlit = true;
+        if !has_color_tint {
+            let t = emissive_tint.unwrap_or([1.0, 1.0, 1.0]);
+            let s = emissive_strength.max(0.0);
+            info.color = Some([
+                (t[0] * s).clamp(0.0, 1.0),
+                (t[1] * s).clamp(0.0, 1.0),
+                (t[2] * s).clamp(0.0, 1.0),
+            ]);
         }
     }
 
@@ -688,5 +737,41 @@ mod tests {
         assert_eq!(info.refract_normal.as_deref(), Some("watersource/ice_reflections/ice1_nrm"));
         assert!((r.refract_amount - 1.0).abs() < 1e-4);
         assert!((r.blur_amount - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn parses_model_emissive_blend_and_color2() {
+        let swirl = r#"
+"VertexLitGeneric"
+{
+    "$additive" "1"
+    "$emissiveblendenabled" "1"
+    "$emissiveblendbasetexture" "disres/decal/swirl"
+    "$emissiveblendtint" "[7.43 9.53 9.92]"
+    "$emissiveblendstrength" "0.100000"
+}
+"#;
+        let info = parse_vmt(swirl);
+        assert_eq!(info.basetexture.as_deref(), Some("disres/decal/swirl"));
+        assert!(info.unlit);
+        assert!(info.additive);
+        let c = info.color.expect("emissive color");
+        assert!((c[0] - 0.743).abs() < 1e-3);
+        assert!((c[1] - 0.953).abs() < 1e-3);
+        assert!((c[2] - 0.992).abs() < 1e-3);
+
+        let purple = r#"
+"VertexLitGeneric"
+{
+    "$model" "1"
+    "$color2" "[0.60 0 0.80]"
+}
+"#;
+        let p = parse_vmt(purple);
+        assert!(p.basetexture.is_none());
+        let pc = p.color.expect("color2");
+        assert!((pc[0] - 0.60).abs() < 1e-3);
+        assert!(pc[1].abs() < 1e-3);
+        assert!((pc[2] - 0.80).abs() < 1e-3);
     }
 }

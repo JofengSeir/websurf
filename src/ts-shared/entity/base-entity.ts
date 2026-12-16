@@ -115,8 +115,12 @@ function keyFieldValue(type: KeyFieldType, raw: string): unknown {
       return atof(raw);
     case 'int':
       return atoi(raw);
-    case 'bool':
+    case 'bool': {
+      const trimmed = raw.trim().toLowerCase();
+      if (trimmed.startsWith('disallow')) return true;
+      if (trimmed.startsWith('allow')) return false;
       return atoi(raw) !== 0;
+    }
     case 'vec3':
       return parseVec3(raw);
     case 'color32': {

@@ -30,8 +30,10 @@ const arg = (k, d) => {
 const OUT = resolve(ROOT, arg('out', 'src/materials/textures.mtz'));
 const CONCURRENCY = Math.max(1, Number(arg('concurrency', '8')));
 const CACHE_DIR = join(ROOT, '.tmp', 'mtz7-cache');
+const HD_CACHE_DIR = join(ROOT, '.tmp', 'mtz7-hd-cache');
 const BACKUP_V6 = join(ROOT, '.tmp', 'textures-v6-backup.mtz');
 mkdirSync(CACHE_DIR, { recursive: true });
+mkdirSync(HD_CACHE_DIR, { recursive: true });
 
 function findFfmpeg() {
   const cli = arg('ffmpeg', '');
@@ -58,8 +60,9 @@ if (!existsSync(BACKUP_V6) && existsSync(OUT)) {
   console.log(`[mtz7] 已备份旧包至 ${relative(ROOT, BACKUP_V6)}`);
 }
 
-const WASTE_RE = /^materials\/(vgui|hud|console|overviews|voice|shadertest|maps)\/|cubemap/;
-const NON_COLOR_RE = /(_normal|_bump|_height|_ref|_spec|_mask|_ssbump)$/;
+const WASTE_RE = /^materials\/(vgui|hud|console|overviews|voice|shadertest|maps)\/|\/shadertest\/|cubemap/;
+const NON_COLOR_RE = /(_height|_ref|_spec|_mask|_dudv)$/;
+const NORMAL_NAME_RE = /(_normal|_bump|_ssbump)$/;
 
 function walkVtfs(dir, rootDir, outMap) {
   if (!existsSync(dir)) return;
@@ -106,17 +109,110 @@ if (existsSync(resolvedPath)) {
   }
 }
 const vmtsPath = join(ROOT, 'src', 'materials', 'vmts-fallback.json');
+const texVmtInfo = new Map();
+function ensureTexInfo(key) {
+  let info = texVmtInfo.get(key);
+  if (!info) {
+    info = { referenced: false, needsAlphaTransparency: false, needsAlphaEnvMask: false, isNormal: false };
+    texVmtInfo.set(key, info);
+  }
+  return info;
+}
+function extractVmtVal(vdf, keyRe) {
+  const m = keyRe.exec(vdf);
+  return m ? m[1].replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase().replace(/\.vtf$/, '') : null;
+}
 if (existsSync(vmtsPath)) {
   const vmts = JSON.parse(readFileSync(vmtsPath, 'utf8'));
-  for (const [mat, vdf] of Object.entries(vmts)) {
+  for (const [mat, vdfRaw] of Object.entries(vmts)) {
     const mk = 'materials/' + mat.toLowerCase().replace(/^materials\//, '');
-    if (keyToSha.has(mk) || aliasToKey.has(mk)) continue;
-    const m = /"\$basetexture"\s+"([^"]+)"/i.exec(String(vdf));
-    if (m) {
-      const tk = 'materials/' + m[1].replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase().replace(/\.vtf$/, '');
-      if (keyToSha.has(tk)) aliasToKey.set(mk, tk);
+    const vdf = String(vdfRaw);
+    const s = vdf.toLowerCase();
+    const explicitTrans = /"?\$(?:translucent|alphatest|decal|vertexalpha|additive)"?\s+"?1"?/i.test(s);
+    const baseEnvMask = /"?\$basealphaenvmapmask"?\s+"?1"?/i.test(s);
+    const normEnvMask = /"?\$normalmapalphaenvmapmask"?\s+"?1"?/i.test(s);
+
+    const base1 = extractVmtVal(vdf, /"?\$basetexture"?\s+"([^"]+)"/i);
+    if (base1) {
+      const tk = 'materials/' + base1;
+      const bi = ensureTexInfo(tk);
+      bi.referenced = true;
+      if (explicitTrans) bi.needsAlphaTransparency = true;
+      if (baseEnvMask) bi.needsAlphaEnvMask = true;
+      if (!keyToSha.has(mk) && !aliasToKey.has(mk) && keyToSha.has(tk)) {
+        aliasToKey.set(mk, tk);
+      }
+    }
+    const base2 = extractVmtVal(vdf, /"?\$basetexture2"?\s+"([^"]+)"/i);
+    if (base2) {
+      const bi2 = ensureTexInfo('materials/' + base2);
+      bi2.referenced = true;
+      if (explicitTrans) bi2.needsAlphaTransparency = true;
+    }
+    const bump = extractVmtVal(vdf, /"?\$bumpmap"?\s+"([^"]+)"/i);
+    if (bump) {
+      const ni = ensureTexInfo('materials/' + bump);
+      ni.referenced = true;
+      ni.isNormal = true;
+      if (normEnvMask) ni.needsAlphaEnvMask = true;
+    }
+    const detail = extractVmtVal(vdf, /"?\$detail"?\s+"([^"]+)"/i);
+    if (detail) {
+      ensureTexInfo('materials/' + detail).referenced = true;
     }
   }
+}
+
+const SOLID_WORLD_CATS = new Set([
+  'concrete', 'stone', 'wood', 'brick', 'plaster', 'dev', 'tile',
+  'de_dust', 'de_aztec', 'de_chateau', 'de_piranesi', 'de_cbble',
+  'de_train', 'de_inferno', 'de_nuke', 'de_port', 'de_prodigy', 'de_tides',
+  'cs_havana', 'cs_italy', 'cs_assault', 'cs_compound', 'cs_office', 'cs_militia',
+  'composite', 'nature',
+]);
+const TRANSPARENCY_NAME_RE = /(\{|grate|fence|bush|ivy|tree|leaf|leaves|foliage|wire|chain|net|glass|window|web|vine|branch|grass|fern|plant|sign|decal|overlay|rail|ladder|grill|bars|arch|railing|truss|lattice|hedge|reed|weed|flower|moss|cloth|curtain|banner|flag|rope|cable|scaffold|vent|screen|mesh|iron|gate)/i;
+const LOW_PRIORITY_MODEL_RE = /^materials\/models\/(weapons|humans|police|combine_|zombie|antlion|barnacle|headcrab|manhack|stalker|vortigaunt|alyx|barney|breen|eli|gman|kleiner|mossman|monk|odessa|player|gibs|effects|items|v_|w_)/;
+const DECAL_SPRITE_CATS = new Set(['decals', 'sprites', 'particle', 'effects', 'editor', 'overlays', 'cable']);
+
+function alphaPolicyForKeys(keys) {
+  let anyTrans = false;
+  let anyMask = false;
+  let anySkybox = false;
+  let allReferenced = true;
+  for (const k of keys) {
+    if (k.startsWith('materials/skybox/')) anySkybox = true;
+    const info = texVmtInfo.get(k);
+    if (!info || !info.referenced) {
+      allReferenced = false;
+    } else {
+      if (info.needsAlphaTransparency) anyTrans = true;
+      if (info.needsAlphaEnvMask) anyMask = true;
+    }
+  }
+  if (anyTrans) return 'trans';
+  if (anyMask) return 'mask';
+  if (anySkybox || allReferenced) return 'strip';
+  for (const k of keys) {
+    const cat = k.split('/')[1] || '';
+    if (!SOLID_WORLD_CATS.has(cat) || TRANSPARENCY_NAME_RE.test(k)) return 'trans';
+  }
+  return 'strip';
+}
+
+function tierForKeys(keys) {
+  let best = { maxSide: 128, crf: 38, alphaCrf: 32, webpQ: 45, pixFmt: 'yuv420p' };
+  for (const k of keys) {
+    if (NORMAL_NAME_RE.test(k) || texVmtInfo.get(k)?.isNormal) {
+      return { maxSide: 256, crf: 30, alphaCrf: 32, webpQ: 60, pixFmt: 'yuv444p' };
+    }
+    const cat = k.split('/')[1] || '';
+    if (cat !== 'models' && !DECAL_SPRITE_CATS.has(cat)) {
+      best = { maxSide: 256, crf: 34, alphaCrf: 30, webpQ: 55, pixFmt: 'yuv420p' };
+    } else if (cat === 'models' && !LOW_PRIORITY_MODEL_RE.test(k) && best.maxSide < 192) {
+      best = { maxSide: 192, crf: 36, alphaCrf: 32, webpQ: 50, pixFmt: 'yuv420p' };
+    }
+  }
+  return best;
 }
 
 // 保留旧包中仓库无本地 VTF 的有用条目
@@ -234,8 +330,13 @@ function encodeB64Url(buf) {
 }
 
 async function encodeOne(task) {
-  const metaPath = join(CACHE_DIR, `${task.sha}.json`);
-  const binPath = join(CACHE_DIR, `${task.sha}.bin`);
+  const tier = tierForKeys(task.keys);
+  const alphaMode = task.legacyCode ? 'trans' : alphaPolicyForKeys(task.keys);
+  const allowAlpha = alphaMode !== 'strip';
+  const pfTag = tier.pixFmt === 'yuv444p' ? '_444' : '';
+  const tag = `${tier.maxSide}_${tier.crf}_${allowAlpha ? 1 : 0}${pfTag}${alphaMode === 'mask' ? '_m' : ''}`;
+  const metaPath = join(HD_CACHE_DIR, `${task.sha}.${tag}.json`);
+  const binPath = join(HD_CACHE_DIR, `${task.sha}.${tag}.bin`);
   if (existsSync(metaPath) && existsSync(binPath)) {
     const meta = JSON.parse(readFileSync(metaPath, 'utf8'));
     return { ...meta, bytes: readFileSync(binPath) };
@@ -243,20 +344,27 @@ async function encodeOne(task) {
 
   const pngPath = join(CACHE_DIR, `${task.sha}.png`);
   let pngBuf;
-  if (task.legacyCode) {
-    pngBuf = Buffer.from(wasm.mosaic_decode(task.legacyCode, 1));
+  if (existsSync(pngPath)) {
+    pngBuf = readFileSync(pngPath);
   } else {
-    try {
-      pngBuf = Buffer.from(wasm.decode_vtf_to_png(new Uint8Array(readFileSync(task.full))));
-    } catch {
-      return null;
+    if (task.legacyCode) {
+      pngBuf = Buffer.from(wasm.mosaic_decode(task.legacyCode, 1));
+    } else {
+      try {
+        pngBuf = Buffer.from(wasm.decode_vtf_to_png(new Uint8Array(readFileSync(task.full))));
+      } catch {
+        return null;
+      }
     }
+    writeFileSync(pngPath, pngBuf);
   }
-  writeFileSync(pngPath, pngBuf);
 
-  const { hasAlpha, hasAlphaHoles } = analyzePngAlpha(pngBuf);
-  const webpPath = join(CACHE_DIR, `${task.sha}.webp`);
-  const avifPath = join(CACHE_DIR, `${task.sha}.avif`);
+  const alphaInfo = allowAlpha ? analyzePngAlpha(pngBuf) : { hasAlpha: false, hasAlphaHoles: false };
+  const hasAlpha = alphaInfo.hasAlpha;
+  const hasAlphaHoles = alphaMode === 'trans' ? alphaInfo.hasAlphaHoles : false;
+  const webpPath = join(HD_CACHE_DIR, `${task.sha}.webp`);
+  const avifPath = join(HD_CACHE_DIR, `${task.sha}.avif`);
+  const scaleVf = `scale='min(${tier.maxSide},iw)':'min(${tier.maxSide},ih)':force_original_aspect_ratio=decrease:flags=lanczos`;
 
   let codec = 'w';
   let outBytes = null;
@@ -272,8 +380,8 @@ async function encodeOne(task) {
     try {
       await execFileAsync(FFMPEG, [
         '-loglevel', 'error', '-y', '-i', pngPath,
-        '-vf', "scale='min(128,iw)':'min(128,ih)':force_original_aspect_ratio=decrease:flags=lanczos",
-        '-c:v', 'libaom-av1', '-still-picture', '1', '-crf', '38', '-cpu-used', '6', '-pix_fmt', 'yuv420p', '-f', 'avif',
+        '-vf', scaleVf,
+        '-c:v', 'libaom-av1', '-still-picture', '1', '-crf', String(tier.crf), '-cpu-used', '6', '-pix_fmt', tier.pixFmt, '-f', 'avif',
         avifPath,
       ]);
       codec = 'a';
@@ -281,8 +389,8 @@ async function encodeOne(task) {
     } catch {
       await execFileAsync(FFMPEG, [
         '-loglevel', 'error', '-y', '-i', pngPath,
-        '-vf', "scale='min(128,iw)':'min(128,ih)':force_original_aspect_ratio=decrease:flags=lanczos",
-        '-c:v', 'libwebp', '-quality', '45', '-compression_level', '6',
+        '-vf', scaleVf,
+        '-c:v', 'libwebp', '-quality', String(tier.webpQ), '-compression_level', '6',
         webpPath,
       ]);
       codec = 'w';
@@ -291,19 +399,20 @@ async function encodeOne(task) {
   } else {
     await execFileAsync(FFMPEG, [
       '-loglevel', 'error', '-y', '-i', pngPath,
-      '-vf', "scale='min(128,iw)':'min(128,ih)':force_original_aspect_ratio=decrease:flags=lanczos",
-      '-c:v', 'libwebp', '-quality', '45', '-compression_level', '6',
+      '-vf', scaleVf,
+      '-c:v', 'libwebp', '-quality', String(tier.webpQ), '-compression_level', '6',
       webpPath,
     ]);
     const webpBytes = readFileSync(webpPath);
+    const yuvaFmt = tier.pixFmt === 'yuv444p' ? 'yuva444p' : 'yuva420p';
     let avifBytes = null;
     try {
       await execFileAsync(FFMPEG, [
         '-loglevel', 'error', '-y', '-i', pngPath,
-        '-filter_complex', "[0:v]scale='min(128,iw)':'min(128,ih)':force_original_aspect_ratio=decrease:flags=lanczos,format=yuva420p,split[c][a];[a]alphaextract[al]",
+        '-filter_complex', `[0:v]${scaleVf},format=${yuvaFmt},split[c][a];[a]alphaextract[al]`,
         '-map', '[c]', '-map', '[al]',
-        '-c:v', 'libaom-av1', '-still-picture', '1', '-crf:0', '38', '-crf:1', '32', '-cpu-used', '6',
-        '-pix_fmt:0', 'yuv420p', '-pix_fmt:1', 'gray', '-f', 'avif',
+        '-c:v', 'libaom-av1', '-still-picture', '1', '-crf:0', String(tier.crf), '-crf:1', String(tier.alphaCrf), '-cpu-used', '6',
+        '-pix_fmt:0', tier.pixFmt, '-pix_fmt:1', 'gray', '-f', 'avif',
         avifPath,
       ]);
       const cand = readFileSync(avifPath);

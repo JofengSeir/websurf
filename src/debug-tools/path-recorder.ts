@@ -308,16 +308,18 @@ export class PathRecorder {
   /** 挂进场景的组（两条线 + tick 节点方点 + 偏差梳四个对象），组名固定 `'phys-path'`。 */
   readonly group = new THREE.Group();
   /** render 线的绘制缓冲（分段、固定色；节点真值是 `renderNodes`）。 */
-  private readonly renderBuf = new LineBuffer(RENDER_COLOR, 1, 'segments');
+  private readonly renderBuf = new LineBuffer(RENDER_COLOR, 3, 'segments');
   /** tick 线的绘制缓冲（分段、顶点色按折角；计数与导出用 `tickNodes`）。 */
   private readonly tickBuf = new LineBuffer(TICK_COLOR, 2, 'segments', 4, true);
   /** tick 节点方点缓冲（`'points'` 模式，屏幕尺寸恒定，跳变点也会落点）。 */
   private readonly tickDots = new LineBuffer(TICK_COLOR, 4, 'points', 4);
   /** 偏差梳缓冲（分段、顶点色按偏差分级）。 */
   private readonly deviBuf = new LineBuffer(DEVI_COLOR, 5, 'segments', 4, true);
-  /** 两条线对应的极简 Source AABB 人物状态模型（渲染=青，tick=琥珀）。 */
-  private readonly renderGhost: PlayerHullGhost = buildPlayerHullGhost(RENDER_COLOR, { renderOrder: 6 });
-  private readonly tickGhost: PlayerHullGhost = buildPlayerHullGhost(TICK_COLOR, { renderOrder: 7 });
+  /** 两条线对应的极简 Source AABB 人物状态模型（渲染=青，tick=琥珀，穿透遮挡）。 */
+  private readonly renderGhost: PlayerHullGhost = buildPlayerHullGhost(RENDER_COLOR, { renderOrder: 6, depthTest: false });
+  private readonly tickGhost: PlayerHullGhost = buildPlayerHullGhost(TICK_COLOR, { renderOrder: 7, depthTest: false });
+  private tickVisible = true;
+  private dotsVisible = true;
   private ghostVisible = true;
   private hull = { halfWidth: 16, standHeight: 72, duckHeight: 55 };
   /** render 线节点真值：含未记录期 append 的节点（绘制/导出/垂距参照都读这份）。 */
@@ -326,6 +328,12 @@ export class PathRecorder {
   private recordedRenderCount = 0;
   /** tick 线节点真值（也是导出与统计的口径）。 */
   private tickNodes: PathPoint[] = [];
+  /** 每个 tick 节点是否发生跳变（与 `tickNodes` 同长，供延后结算偏差梳跳过跳变）。 */
+  private tickJumped: boolean[] = [];
+  /** 尚未结算偏差梳的首个 `tickNodes` 下标。 */
+  private pendingDeviIdx = 0;
+  /** 尚未结算垂距（需等 `renderNodes` 覆盖 `t + PERP_WINDOW_MS`）的首个 `tickNodes` 下标。 */
+  private pendingPerpIdx = 0;
   /** 分段绘制用：上一个已记录的 render 节点；未记录时不更新，跳变时照常前移（只跳过连线）。 */
   private prevRender: PathPoint | null = null;
   /** 最近两个已落点的 tick 节点：着色需要 `prevTick2 → prevTick1 → p` 三点折角。 */
@@ -361,6 +369,7 @@ export class PathRecorder {
   /** 建组（组名 `'phys-path'`）并把绘制对象与人物状态模型挂入。 */
   constructor() {
     this.group.name = 'phys-path';
+    this.deviBuf.object.visible = false;
     this.renderGhost.root.visible = false;
     this.tickGhost.root.visible = false;
     this.group.add(
@@ -392,9 +401,10 @@ export class PathRecorder {
     this.lastTickVa = -1;
   }
 
-  /** 停止记录（已落点保留，`start` 后继续累加到同一份数据）。 */
+  /** 停止记录（已落点保留，`start` 后继续累加到同一份数据），并结算末尾尚未对齐的偏差统计。 */
   stop(): void {
     this.recording = false;
+    this.settlePendingTicks(true);
   }
 
   /** 点数统计（UI 显示用；均为节点数，不是绘制顶点数）。 `render` = 记录期落点数（未记录期 `addRender` 直接早退，见 `addRender`）； `tick` = tick 节点数。 */
@@ -432,6 +442,7 @@ export class PathRecorder {
     if (prev && !isJump(prev, p)) this.renderBuf.pushPair([prev.x, prev.y, prev.z], [x, y, z], [0, 0, 0]);
     this.prevRender = p;
     this.renderNodes.push(p);
+    this.settlePendingTicks(false);
   }
 
   /** 记一个 tick 物理节点（主线程物理的固定步）。仅当 `va` 变化才落点；未在记录时直接返回，连 `lastTickVa` 也不更新。 */
@@ -459,9 +470,6 @@ export class PathRecorder {
       p.eye = extra.eye;
       p.duck = extra.duck;
     }
-    // 垂距（面板近似窗）
-    const perp = this.perpDistAt(t, x, y, z);
-    if (Number.isFinite(perp)) p.perp = perp;
     const p1 = this.prevTick1;
     const p2 = this.prevTick2;
     // 跳变那一拍两线会因时序差异短暂拉开很远，那不是物理分歧：排除它，否则偏差统计与着色被传送污染
@@ -482,22 +490,48 @@ export class PathRecorder {
     this.prevTick1 = p;
     this.tickDots.push(x, y, z);
     this.tickNodes.push(p);
-    // 偏差梳：连到渲染线「同一时刻」的位置（时间对齐插值，不是最近点）
-    if (!jumped) {
-      const r = this.sampleRenderAt(t);
-      if (r) {
-        const d = Math.hypot(x - r.x, y - r.y, z - r.z);
-        this.deviBuf.pushPair([x, y, z], [r.x, r.y, r.z], deviColor(d));
-        this.deviSum += d;
-        this.deviCount++;
-        if (d > this.deviMax) this.deviMax = d;
-        if (d <= 10) this.deviGreen++;
-        else if (d <= 30) this.deviYellow++;
-        else this.deviRed++;
-      }
-    }
+    this.tickJumped.push(jumped);
+    this.settlePendingTicks(false);
     // 数据变了：统计缓存失效（面板下次轮询重算）
     this.statsVersion++;
+  }
+
+  /** 等 `renderNodes` 覆盖到 `tick.t` 后再结算偏差梳，等覆盖到 `tick.t + PERP_WINDOW_MS` 后再结算垂距，避免刚落点时采不到后续渲染段造成假滞后。 */
+  private settlePendingTicks(flushAll: boolean): void {
+    const rn = this.renderNodes;
+    if (rn.length === 0) return;
+    const latestRenderT = rn[rn.length - 1].t;
+    while (this.pendingDeviIdx < this.tickNodes.length) {
+      const idx = this.pendingDeviIdx;
+      const tp = this.tickNodes[idx];
+      if (!flushAll && tp.t > latestRenderT) break;
+      if (!this.tickJumped[idx]) {
+        const r = this.sampleRenderAt(tp.t);
+        if (r) {
+          const d = Math.hypot(tp.x - r.x, tp.y - r.y, tp.z - r.z);
+          this.deviBuf.pushPair([tp.x, tp.y, tp.z], [r.x, r.y, r.z], deviColor(d));
+          this.deviSum += d;
+          this.deviCount++;
+          if (d > this.deviMax) this.deviMax = d;
+          if (d <= 10) this.deviGreen++;
+          else if (d <= 30) this.deviYellow++;
+          else this.deviRed++;
+        }
+      }
+      this.pendingDeviIdx++;
+      this.statsVersion++;
+    }
+    while (this.pendingPerpIdx < this.tickNodes.length) {
+      const idx = this.pendingPerpIdx;
+      const tp = this.tickNodes[idx];
+      if (!flushAll && tp.t + PERP_WINDOW_MS > latestRenderT) break;
+      if (!this.tickJumped[idx]) {
+        const perp = this.perpDistAt(tp.t, tp.x, tp.y, tp.z);
+        if (Number.isFinite(perp)) tp.perp = perp;
+      }
+      this.pendingPerpIdx++;
+      this.statsVersion++;
+    }
   }
 
   /** 在渲染节点链上按 `t` 线性插值出位置（偏差梳用）。 */
@@ -517,6 +551,10 @@ export class PathRecorder {
     }
     const a = this.renderNodes[lo];
     const b = this.renderNodes[hi];
+    if (isJump(a, b)) {
+      const pick = t - a.t <= b.t - t ? a : b;
+      return { x: pick.x, y: pick.y, z: pick.z };
+    }
     const f = (t - a.t) / Math.max(b.t - a.t, 1e-6);
     return { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f, z: a.z + (b.z - a.z) * f };
   }
@@ -624,6 +662,9 @@ export class PathRecorder {
     this.renderNodes.length = 0;
     this.recordedRenderCount = 0;
     this.tickNodes.length = 0;
+    this.tickJumped.length = 0;
+    this.pendingDeviIdx = 0;
+    this.pendingPerpIdx = 0;
     this.prevRender = null;
     this.prevTick1 = null;
     this.prevTick2 = null;
@@ -674,6 +715,76 @@ export class PathRecorder {
     }
     if (!Number.isFinite(startMs) || !Number.isFinite(endMs)) return null;
     return { startMs, endMs, durationMs: Math.max(0, endMs - startMs) };
+  }
+
+  /** 指定线路已记录的节点总数。 */
+  nodeCount(line: 'render' | 'tick'): number {
+    return (line === 'render' ? this.renderNodes : this.tickNodes).length;
+  }
+
+  /** 返回 `tMs` 所在或之前最近节点的 0-based 下标；无节点返回 -1。 */
+  nodeIndexAt(line: 'render' | 'tick', tMs: number): number {
+    const nodes = line === 'render' ? this.renderNodes : this.tickNodes;
+    const n = nodes.length;
+    if (n === 0) return -1;
+    if (tMs <= nodes[0].t + 1e-4) return 0;
+    if (tMs >= nodes[n - 1].t - 1e-4) return n - 1;
+    let lo = 0;
+    let hi = n - 1;
+    while (lo <= hi) {
+      const m = (lo + hi) >> 1;
+      if (nodes[m].t <= tMs + 1e-4) lo = m + 1;
+      else hi = m - 1;
+    }
+    return Math.max(0, Math.min(n - 1, hi));
+  }
+
+  /** 返回指定下标节点的时间戳（ms）；无节点返回 null。 */
+  nodeTimeAt(line: 'render' | 'tick', index: number): number | null {
+    const nodes = line === 'render' ? this.renderNodes : this.tickNodes;
+    if (nodes.length === 0) return null;
+    const clamped = Math.max(0, Math.min(nodes.length - 1, Math.trunc(index)));
+    return nodes[clamped].t;
+  }
+
+  /** 从 `currentTMs` 按指定线路向前或向后步进 `delta` 个节点，返回目标时间戳（ms）。 */
+  stepTimeFrom(line: 'render' | 'tick', currentTMs: number, delta: number): number | null {
+    const nodes = line === 'render' ? this.renderNodes : this.tickNodes;
+    const n = nodes.length;
+    if (n === 0) return null;
+    if (delta === 0) {
+      return nodes[Math.max(0, this.nodeIndexAt(line, currentTMs))].t;
+    }
+    if (delta > 0) {
+      let lo = 0;
+      let hi = n - 1;
+      let firstAfter = -1;
+      while (lo <= hi) {
+        const m = (lo + hi) >> 1;
+        if (nodes[m].t > currentTMs + 1e-4) {
+          firstAfter = m;
+          hi = m - 1;
+        } else {
+          lo = m + 1;
+        }
+      }
+      if (firstAfter < 0) return nodes[n - 1].t;
+      return nodes[Math.min(n - 1, firstAfter + delta - 1)].t;
+    }
+    let lo = 0;
+    let hi = n - 1;
+    let lastBefore = -1;
+    while (lo <= hi) {
+      const m = (lo + hi) >> 1;
+      if (nodes[m].t < currentTMs - 1e-4) {
+        lastBefore = m;
+        lo = m + 1;
+      } else {
+        hi = m - 1;
+      }
+    }
+    if (lastBefore < 0) return nodes[0].t;
+    return nodes[Math.max(0, lastBefore + delta + 1)].t;
   }
 
   /** 按时间戳 `tMs` 采样指定线路的人物位置、朝向与蹲/站碰撞状态（跳变段自动对齐端点不插值）。 */
@@ -768,13 +879,23 @@ export class PathRecorder {
       return { render: null, tick: null };
     }
     const renderSample = this.renderBuf.object.visible ? this.samplePoseAt('render', tMs) : null;
+    const tickSample = this.tickBuf.object.visible ? this.samplePoseAt('tick', tMs) : null;
+    const nearlyCoincident = Boolean(
+      renderSample &&
+      tickSample &&
+      Math.hypot(
+        renderSample.pos[0] - tickSample.pos[0],
+        renderSample.pos[1] - tickSample.pos[1],
+        renderSample.pos[2] - tickSample.pos[2],
+      ) < 1.0,
+    );
     if (renderSample) {
       this.renderGhost.root.visible = true;
       updatePlayerHullGhost(this.renderGhost, {
         pos: renderSample.pos,
         yawDeg: renderSample.yawDeg,
         pitchDeg: renderSample.pitchDeg,
-        halfWidth: this.hull.halfWidth,
+        halfWidth: this.hull.halfWidth + (nearlyCoincident ? 0.8 : 0),
         hullHeight: renderSample.hullHeight,
         eyeHeight: renderSample.eyeHeight,
         standTopExt: renderSample.standTopExt,
@@ -784,7 +905,6 @@ export class PathRecorder {
       this.renderGhost.root.visible = false;
     }
 
-    const tickSample = this.tickBuf.object.visible ? this.samplePoseAt('tick', tMs) : null;
     if (tickSample) {
       this.tickGhost.root.visible = true;
       updatePlayerHullGhost(this.tickGhost, {
@@ -808,10 +928,11 @@ export class PathRecorder {
     this.renderBuf.object.visible = visible;
   }
 
-  /** 单独控制 tick 线显隐：线与节点方点一起切换。 */
+  /** 单独控制 tick 线显隐：线与节点方点一起切换（保留 `dotsVisible` 独立偏好）。 */
   setTickVisible(visible: boolean): void {
+    this.tickVisible = visible;
     this.tickBuf.object.visible = visible;
-    this.tickDots.object.visible = visible;
+    this.tickDots.object.visible = visible && this.dotsVisible;
   }
   /** 单独控制偏差梳显隐。 */
   setDeviVisible(visible: boolean): void {
@@ -820,7 +941,8 @@ export class PathRecorder {
 
   /** 单独控制 tick 节点方点显隐（方点密集时会在屏幕上连成链，可只留线）。 */
   setDotsVisible(visible: boolean): void {
-    this.tickDots.object.visible = visible;
+    this.dotsVisible = visible;
+    this.tickDots.object.visible = this.tickVisible && visible;
   }
 
   /** 导出 JSON。 */
@@ -882,6 +1004,8 @@ export class PathRecorder {
   dispose(): void {
     this.renderBuf.dispose();
     this.tickBuf.dispose();
+    this.tickDots.dispose();
+    this.deviBuf.dispose();
     disposePlayerHullGhost(this.renderGhost);
     disposePlayerHullGhost(this.tickGhost);
   }

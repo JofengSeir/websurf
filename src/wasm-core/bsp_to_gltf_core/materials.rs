@@ -409,6 +409,8 @@ pub struct MaterialData {
     pub selfillum_tint: Option<[f32; 3]>,
     /// VMT `$selfillummask` 贴图路径。
     pub selfillum_mask: Option<String>,
+    /// 缺失主贴图时对应的归一 `$basetexture` / `$emissiveblendbasetexture` 键（供缺失清单与回退表对齐）。
+    pub missing_texture_key: Option<String>,
 }
 
 impl Default for MaterialData {
@@ -448,6 +450,7 @@ impl Default for MaterialData {
             selfillum: false,
             selfillum_tint: None,
             selfillum_mask: None,
+            missing_texture_key: None,
         }
     }
 }
@@ -756,21 +759,93 @@ impl FallbackStemIndex {
     }
 }
 
-/// 取 VMT 的着色器名：文件里**首个双引号对**内的 token
-/// （VMT 首行形如 `"Wireframe"` / `"VertexLitGeneric"`）。
+/// 取 VMT 的着色器名：跳过前导空白与 `//` 注释后读取首个 token（兼容带引号与无引号写法）。
 ///
-/// 返回 `None` 的两种情形：括号内为空串，或以 `$` 开头（那是键名而非着色器名）。
-/// 不做大小写归一，也不校验 token 是不是已知着色器——调用方用
-/// `eq_ignore_ascii_case("wireframe")` 自行比对；`vmt_parser` 只认它枚举里的着色器，
-/// 未被识别的那些仍需要按名字区分处理。
+/// 返回 `None` 的情形：空串，或以 `$` / `%` 开头（键名/编译标记而非着色器名）。
 fn parse_shader_name(vdf: &str) -> Option<String> {
-    let start = vdf.find('"')? + 1;
-    let end = vdf[start..].find('"')? + start;
-    let s = vdf[start..end].trim();
-    if s.is_empty() || s.starts_with('$') {
+    let mut rest = vdf.trim_start();
+    loop {
+        if rest.starts_with("//") {
+            match rest.find('\n') {
+                Some(i) => rest = rest[i + 1..].trim_start(),
+                None => return None,
+            }
+        } else {
+            break;
+        }
+    }
+    let token = if let Some(after_q) = rest.strip_prefix('"') {
+        let end = after_q.find('"')?;
+        after_q[..end].trim()
+    } else {
+        let end = rest
+            .find(|c: char| c.is_whitespace() || c == '{' || c == '}' || c == '"')
+            .unwrap_or(rest.len());
+        rest[..end].trim()
+    };
+    if token.is_empty() || token.starts_with('$') || token.starts_with('%') {
         return None;
     }
-    Some(s.to_string())
+    Some(token.to_string())
+}
+
+/// 解析显式 `$alpha`：优先读原文 `"$alpha"`（保留 `0.0`），其次读 `vmt_parser` 解析值（`< 1.0`）。
+fn parse_explicit_alpha(vdf: &str, lower: &str, vmt_alpha: Option<f32>) -> Option<f32> {
+    if let Some(a) = parse_dollar_f32(vdf, lower, "\"$alpha\"") {
+        if a.is_finite() {
+            return Some(a.clamp(0.0, 1.0));
+        }
+    }
+    vmt_alpha.filter(|&a| a.is_finite() && a >= 0.0 && a < 1.0)
+}
+
+/// 解析 `$emissiveblendenabled` 材质的 `$emissiveblendbasetexture` 与色调（RGB 0–255）。
+fn parse_emissive_blend(vdf: &str) -> Option<(String, [u8; 3])> {
+    if !parse_dollar_flag(vdf, "$emissiveblendenabled") {
+        return None;
+    }
+    let lower = vdf.to_ascii_lowercase();
+    let raw_tex = parse_dollar_value(vdf, &lower, "\"$emissiveblendbasetexture\"")?;
+    let tex = raw_tex.replace('\\', "/").trim_matches('/').to_string();
+    if tex.is_empty() {
+        return None;
+    }
+    let tint = parse_emissive_tint_f32(vdf, &lower).unwrap_or([1.0, 1.0, 1.0]);
+    let strength = parse_dollar_f32(vdf, &lower, "\"$emissiveblendstrength\"")
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .unwrap_or(1.0);
+    let ch = |v: f32| ((v * strength).clamp(0.0, 1.0) * 255.0).round() as u8;
+    Some((tex, [ch(tint[0]), ch(tint[1]), ch(tint[2])]))
+}
+
+/// 解析 `$emissiveblendtint`：`[f f f]` 恒按浮点解析（允许 >1 HDR 值），`{R G B}` 按 0–255 除以 255。
+fn parse_emissive_tint_f32(vdf: &str, lower: &str) -> Option<[f32; 3]> {
+    let after = find_dollar_key_end(lower, "\"$emissiveblendtint\"")?;
+    let rest = vdf[after..].trim_start();
+    let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
+    let (is_brace, close_ch, body) = if let Some(r) = rest.strip_prefix('{') {
+        (true, '}', r)
+    } else if let Some(r) = rest.strip_prefix('[') {
+        (false, ']', r)
+    } else {
+        return None;
+    };
+    let end = body.find(close_ch)?;
+    let nums: Vec<f32> = body[..end]
+        .split(|c: char| c.is_whitespace() || c == ',')
+        .filter(|s| !s.is_empty())
+        .filter_map(|s| s.parse::<f32>().ok())
+        .filter(|v| v.is_finite())
+        .collect();
+    if nums.len() < 3 {
+        return None;
+    }
+    let scale = if is_brace { 1.0 / 255.0 } else { 1.0 };
+    Some([
+        (nums[0] * scale).max(0.0),
+        (nums[1] * scale).max(0.0),
+        (nums[2] * scale).max(0.0),
+    ])
 }
 
 /// 从未被 `vmt_parser` 识别的 VMT 文本里取 `$color`（形如 `"$color" "{ 73 73 73 }"`）。
@@ -1405,13 +1480,14 @@ fn load_bsp_bumpmap(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option<Te
     let (cleaned, lower) = strip_comments_and_nested(vdf);
     let bump = parse_dollar_value(&cleaned, &lower, "\"$bumpmap\"")?;
     let tex_name = format!("{}#bump", bump);
-    load_texture_payload_bsp(bump, bsp, options)
-        .ok()
-        .map(|(payload, vtf_flags)| TextureData {
+    match load_texture_payload_bsp(bump, bsp, options) {
+        Ok((payload, vtf_flags)) => Some(TextureData {
             name: tex_name,
             payload,
             vtf_flags,
-        })
+        }),
+        Err(_) => options.fallback_texture_data(&[bump], tex_name, 8),
+    }
 }
 
 fn normalize_vtf_ref(raw: &str) -> String {
@@ -1762,26 +1838,85 @@ pub(crate) fn load_material_bsp(
             {
                 return Ok(load_window_imposter_material(name, vmt_path, &vdf, bsp));
             }
-            // 处理不支持的材质类型
+            // 处理不支持的材质类型（如 Modulate 等）：从原文兜底提取贴图与混合参数
             println!("Unsupported material type: {:?}", e);
-            return Ok(MaterialData {
-                name: name.to_string(),
-                path: vmt_path,
-                color: parse_dollar_color(&vdf).unwrap_or([255, 255, 255, 255]),
-                wireframe: parse_shader_name(&vdf)
-                    .map(|s| s.eq_ignore_ascii_case("wireframe"))
-                    .unwrap_or(false),
-                unlit: parse_shader_name(&vdf)
+            let shader = parse_shader_name(&vdf);
+            let lower = vdf.to_ascii_lowercase();
+            let emissive = parse_emissive_blend(&vdf);
+            let base_tex_path = parse_dollar_value(&vdf, &lower, "\"$basetexture\"")
+                .map(|s| s.replace('\\', "/").trim_matches('/').to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| emissive.as_ref().map(|(t, _)| t.clone()));
+            let texture_data = base_tex_path.as_deref().and_then(|tex_path| {
+                match load_texture_payload_bsp_ex(tex_path, bsp, options, parse_animated_texture_fps(&vdf)) {
+                    Ok((payload, vtf_flags, anim_info)) => {
+                        let tex_name = match anim_info {
+                            Some((frames, _)) => format!("{}#anim{}", tex_path, frames),
+                            None => tex_path.to_string(),
+                        };
+                        Some(TextureData {
+                            name: tex_name,
+                            payload,
+                            vtf_flags,
+                        })
+                    }
+                    Err(_) => options.fallback_texture_data(&[tex_path, name], tex_path.to_string(), 8),
+                }
+            });
+            let explicit_alpha = parse_explicit_alpha(&vdf, &lower, None);
+            let alpha01 = explicit_alpha.unwrap_or(1.0);
+            let alpha_u8 = if explicit_alpha.is_some() {
+                (alpha01 * 255.0).round() as u8
+            } else {
+                255
+            };
+            let color_rgb = if let Some((_, rgb)) = emissive {
+                rgb
+            } else {
+                parse_vmt_color_tint(&vdf).unwrap_or([255, 255, 255])
+            };
+            let additive = parse_dollar_flag(&vdf, "$additive");
+            let translucent = parse_dollar_flag(&vdf, "$translucent") || alpha01 < 1.0;
+            let no_cull = parse_dollar_flag(&vdf, "$nocull");
+            let alpha_test = if parse_dollar_flag(&vdf, "$alphatest") {
+                Some(
+                    parse_dollar_f32(&vdf, &lower, "\"$alphatestreference\"")
+                        .filter(|&r| r > 0.0 && r < 1.0)
+                        .unwrap_or(0.5),
+                )
+            } else {
+                None
+            };
+            let is_unlit = emissive.is_some()
+                || shader
+                    .as_deref()
                     .map(|s| {
                         s.eq_ignore_ascii_case("unlitgeneric")
                             || s.eq_ignore_ascii_case("unlittwotexture")
+                            || (s.eq_ignore_ascii_case("modulate") && additive)
                     })
+                    .unwrap_or(false);
+            return Ok(MaterialData {
+                name: name.to_string(),
+                path: vmt_path,
+                color: [color_rgb[0], color_rgb[1], color_rgb[2], alpha_u8],
+                texture_absent: base_tex_path.is_some() && texture_data.is_none(),
+                missing_texture_key: if texture_data.is_none() {
+                    base_tex_path.clone()
+                } else {
+                    None
+                },
+                texture: texture_data,
+                alpha_test,
+                translucent,
+                no_cull,
+                wireframe: shader
+                    .as_deref()
+                    .map(|s| s.eq_ignore_ascii_case("wireframe"))
                     .unwrap_or(false),
-                // `vmt_parser` 不认这个着色器 ⇒ 整条 typped 通路都走不到，
-                // 但 VMT 文本里写的 `$envmap` 仍然算数（否则这类玻璃一律零反射）。
+                unlit: is_unlit,
                 envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
-                // 加色混合（烟幕/光晕类 UnlitGeneric 常用）：文本扫描，`vmt_parser` 不解析。
-                additive: parse_dollar_flag(&vdf, "$additive"),
+                additive,
                 vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
                 texture_scroll: parse_texture_scroll(&vdf),
                 ..MaterialData::default()
@@ -1823,11 +1958,11 @@ pub(crate) fn load_material_bsp(
         }
         // 回退 VMT 文本：地图 patch 材质 `$include` 的基 VMT 往往不在 pakfile（游戏本体自带），
         // 与顶层查找共用同一张表；键归一（去 .vmt 后缀/反斜杠/小写）后再查，查不到才报错。
-        let fallback_key = path
-            .replace('\\', "/")
-            .trim_end_matches(".vmt")
-            .to_ascii_lowercase();
-        if let Some(text) = options.vmt_fallback.get(&fallback_key) {
+        let lower_path = path.replace('\\', "/").to_ascii_lowercase();
+        let trimmed = lower_path.trim_matches('/');
+        let no_prefix = trimmed.strip_prefix("materials/").unwrap_or(trimmed);
+        let fallback_key = no_prefix.strip_suffix(".vmt").unwrap_or(no_prefix);
+        if let Some(text) = options.vmt_fallback.get(fallback_key) {
             if included_vdf.is_none() {
                 included_vdf = Some(text.clone());
             }
@@ -1846,7 +1981,19 @@ pub(crate) fn load_material_bsp(
     // 但扫描是纯文本的，对所有材质都算一次（命中才 Some）。
     let texture_scroll = parse_texture_scroll(&vdf);
 
-    let base_texture = match material.base_texture() {
+    let is_water_or_refract = matches!(
+        material,
+        vmt_parser::material::Material::Water(_) | vmt_parser::material::Material::Refract(_)
+    );
+    let vdf_lower_base = vdf.to_ascii_lowercase();
+    let raw_base_fallback = if !is_water_or_refract && material.base_texture().is_none() {
+        parse_dollar_value(&vdf, &vdf_lower_base, "\"$basetexture\"")
+            .map(|s| s.replace('\\', "/").trim_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let base_texture = match material.base_texture().or(raw_base_fallback.as_deref()) {
         Some(texture) => texture,
         None => {
             let water = matches!(material, vmt_parser::material::Material::Water(_)); // Water 无 $basetexture ⇒ 上游口径的半透明水色
@@ -1859,16 +2006,81 @@ pub(crate) fn load_material_bsp(
                 mat.no_cull = mat.no_cull || material.no_cull();
                 return Ok(mat);
             }
+            if let Some((emissive_tex, emissive_rgb)) = parse_emissive_blend(&vdf) {
+                let vdf_lower = vdf.to_ascii_lowercase();
+                let explicit_alpha = parse_explicit_alpha(&vdf, &vdf_lower, Some(material.alpha()));
+                let alpha01 = explicit_alpha.unwrap_or(1.0);
+                let alpha_u8 = if explicit_alpha.is_some() {
+                    (alpha01 * 255.0).round() as u8
+                } else {
+                    255
+                };
+                let texture_data = match load_texture_payload_bsp_ex(&emissive_tex, bsp, options, parse_animated_texture_fps(&vdf)) {
+                    Ok((payload, vtf_flags, anim_info)) => {
+                        let tex_name = match anim_info {
+                            Some((frames, _)) => format!("{}#anim{}", emissive_tex, frames),
+                            None => emissive_tex.clone(),
+                        };
+                        Some(TextureData {
+                            name: tex_name,
+                            payload,
+                            vtf_flags,
+                        })
+                    }
+                    Err(_) => options.fallback_texture_data(&[emissive_tex.as_str(), name], emissive_tex.clone(), 8),
+                };
+                let additive = parse_dollar_flag(&vdf, "$additive");
+                let translucent = material.translucent() || parse_dollar_flag(&vdf, "$translucent") || alpha01 < 1.0;
+                let no_cull = material.no_cull() || parse_dollar_flag(&vdf, "$nocull");
+                return Ok(MaterialData {
+                    name: name.to_string(),
+                    path: vmt_path,
+                    color: [emissive_rgb[0], emissive_rgb[1], emissive_rgb[2], alpha_u8],
+                    texture_absent: texture_data.is_none(),
+                    missing_texture_key: if texture_data.is_none() {
+                        Some(emissive_tex.to_ascii_lowercase())
+                    } else {
+                        None
+                    },
+                    texture: texture_data,
+                    translucent,
+                    no_cull,
+                    additive,
+                    vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
+                    unlit: true,
+                    envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
+                    texture_scroll,
+                    ..MaterialData::default()
+                });
+            }
+            let vdf_lower = vdf.to_ascii_lowercase();
+            let explicit_alpha = parse_explicit_alpha(&vdf, &vdf_lower, Some(material.alpha()));
+            let alpha01 = explicit_alpha.unwrap_or(1.0);
             let color = if water {
                 WATER_COLOR
             } else {
-                parse_dollar_color(&vdf).unwrap_or([255, 255, 255, 255])
+                let rgb = parse_vmt_color_tint(&vdf).unwrap_or([255, 255, 255]);
+                let a = if explicit_alpha.is_some() { (alpha01 * 255.0).round() as u8 } else { 255 };
+                [rgb[0], rgb[1], rgb[2], a]
             };
+            let additive = parse_dollar_flag(&vdf, "$additive");
+            let translucent = water || material.translucent() || parse_dollar_flag(&vdf, "$translucent") || alpha01 < 1.0;
+            let no_cull = material.no_cull() || parse_dollar_flag(&vdf, "$nocull");
+            let is_unlit = matches!(material, vmt_parser::material::Material::UnlitGeneric(_))
+                || parse_shader_name(&vdf)
+                    .map(|s| {
+                        s.eq_ignore_ascii_case("unlitgeneric")
+                            || s.eq_ignore_ascii_case("unlittwotexture")
+                    })
+                    .unwrap_or(false);
             return Ok(MaterialData {
                 name: name.to_string(), path: vmt_path,
                 color,
                 texture: None,
-                translucent: water,
+                translucent,
+                no_cull,
+                additive,
+                unlit: is_unlit,
                 // 水面的 tint 缺省用 `WATER_DEFAULT_ENVMAP_TINT`（Source 的 `$reflectamount` 量级），
                 // 其余材质保持 `$envmaptint` 缺省 `[1,1,1]`。
                 envmap_tint: parse_dollar_envmap(
@@ -1920,14 +2132,12 @@ pub(crate) fn load_material_bsp(
                 None
             }
         });
-    let translucent = material.translucent() || (alpha_test.is_none() && parse_dollar_flag(&vdf, "$decal"));
-
-    // `$alpha`（[0,1]，1 = 完全不透明）：直接取 VMT 的解析值。
-    // `vmt-parser 0.2.1` 的 `Material::alpha()` 对未声明的键返还 1.0、对不支持的着色器
-    // 同样返还 1.0 ⇒ 缺省即不透明，不需要额外判定。
-    // 越界值（≤ 0 会让材质整体隐形、≥ 1 无意义）统一归一到 1.0。
-    let vmt_alpha = material.alpha();
-    let alpha01 = if vmt_alpha > 0.0 && vmt_alpha < 1.0 { vmt_alpha } else { 1.0 };
+    let vdf_lower = vdf.to_ascii_lowercase();
+    let explicit_alpha = parse_explicit_alpha(&vdf, &vdf_lower, Some(material.alpha()));
+    let alpha01 = explicit_alpha.unwrap_or(1.0);
+    let translucent = material.translucent()
+        || alpha01 < 1.0
+        || (alpha_test.is_none() && parse_dollar_flag(&vdf, "$decal"));
 
     let animated_fps = parse_animated_texture_fps(&vdf);
     let mut animated_texture: Option<(u32, f32)> = None;
@@ -1986,7 +2196,7 @@ pub(crate) fn load_material_bsp(
     //   ② 没声明、但贴图本身带 alpha 通道 ⇒ 这里给 255，透明度交给贴图的 alpha 通道
     //      （glTF 的 `baseColorTexture.a` 会自然参与混合，不需要在 factor 上重复表达）；
     //   ③ 两者都没有、却声明了半透明 ⇒ 落到 [TRANSLUCENT_PLACEHOLDER_ALPHA] 占位。
-    let alpha_u8 = if alpha01 < 1.0 {
+    let alpha_u8 = if explicit_alpha.is_some() {
         (alpha01 * 255.0).round() as u8
     } else if (translucent | glass) && texture_data.is_none() {
         TRANSLUCENT_PLACEHOLDER_ALPHA
@@ -2009,12 +2219,14 @@ pub(crate) fn load_material_bsp(
             .as_ref()
             .map(|t| t.has_alpha_holes())
             .unwrap_or(false);
+    let additive = parse_dollar_flag(&vdf, "$additive");
     let is_unlit = full_selfillum
         || matches!(material, vmt_parser::material::Material::UnlitGeneric(_))
         || parse_shader_name(&vdf)
             .map(|s| {
                 s.eq_ignore_ascii_case("unlitgeneric")
                     || s.eq_ignore_ascii_case("unlittwotexture")
+                    || (s.eq_ignore_ascii_case("modulate") && additive)
             })
             .unwrap_or(false);
 
@@ -2022,7 +2234,12 @@ pub(crate) fn load_material_bsp(
         color: [color_tint[0], color_tint[1], color_tint[2], alpha_u8],
         name: name.to_string(),
         path: vmt_path,
-        texture_absent: material.base_texture().is_some() && texture_data.is_none(),
+        texture_absent: texture_data.is_none(),
+        missing_texture_key: if texture_data.is_none() {
+            Some(base_texture.replace('\\', "/").trim_matches('/').to_ascii_lowercase())
+        } else {
+            None
+        },
         texture: texture_data,
         basetexture2: second_texture,
         blend_modulate,
@@ -2031,11 +2248,11 @@ pub(crate) fn load_material_bsp(
         ssbump,
         alpha_test,
         translucent: translucent | glass,
-        no_cull: material.no_cull(),
+        no_cull: material.no_cull() || parse_dollar_flag(&vdf, "$nocull"),
         // 加色混合：`vmt_parser 0.2.1` 的 UnlitGeneric 不解析 `$additive`，按原文扫。
         // 典型用例 `project_tendies/tendies_endsmoke`：Source 里是加法滚动的烟幕，
         // 按普通 alpha 混合会画成一堵白墙（boreas 光柱旁那根白柱）。
-        additive: parse_dollar_flag(&vdf, "$additive"),
+        additive,
         vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
         window_imposter: None,
         texture_scroll,
@@ -2467,5 +2684,65 @@ mod tests {
 
         let empty = super::FallbackStemIndex::build(&HashMap::new());
         assert_eq!(empty.key_for_stem("anything.vmt"), None);
+    }
+
+    #[test]
+    fn parse_shader_name_supports_quoted_and_unquoted_headers() {
+        assert_eq!(
+            super::parse_shader_name("// comment\nModulate\n{\n\t$basetexture \"lody/rainbow\"\n}").as_deref(),
+            Some("Modulate")
+        );
+        assert_eq!(
+            super::parse_shader_name("Refract { $bumpmap \"dev/water_dudv\" }").as_deref(),
+            Some("Refract")
+        );
+        assert_eq!(
+            super::parse_shader_name("\"UnlitGeneric\" { \"$basetexture\" \"foo/bar\" }").as_deref(),
+            Some("UnlitGeneric")
+        );
+        assert_eq!(super::parse_shader_name("$basetexture \"foo\""), None);
+    }
+
+    #[test]
+    fn parse_emissive_blend_extracts_texture_and_hdr_scaled_tint() {
+        let glowypink = r#"
+VertexLitGeneric
+{
+    $emissiveblendenabled 1
+    $emissiveblendbasetexture "glow/white"
+    $emissiveblendtint "[0.961 0.662 0.722]"
+    $emissiveblendstrength 0.2
+}
+"#;
+        let (tex, rgb) = super::parse_emissive_blend(glowypink).expect("glowypink");
+        assert_eq!(tex, "glow/white");
+        assert_eq!(rgb, [49, 34, 37]);
+
+        let saytglow = r#"
+VertexLitGeneric
+{
+    $emissiveblendenabled 1
+    $emissiveblendbasetexture "sayt/pridedecal"
+    $emissiveblendtint "[0.8 0.2 1.92]"
+    $emissiveblendstrength 0.4
+}
+"#;
+        let (tex2, rgb2) = super::parse_emissive_blend(saytglow).expect("saytglow");
+        assert_eq!(tex2, "sayt/pridedecal");
+        assert_eq!(rgb2, [82, 20, 196]);
+    }
+
+    #[test]
+    fn parse_explicit_alpha_preserves_zero() {
+        let vmt_zero = "UnlitGeneric { $basetexture \"tools/toolsplayerclip\" $alpha 0 }";
+        assert_eq!(
+            super::parse_explicit_alpha(vmt_zero, &vmt_zero.to_ascii_lowercase(), Some(1.0)),
+            Some(0.0)
+        );
+        let vmt_none = "UnlitGeneric { $basetexture \"dev/dev_measurewall01\" }";
+        assert_eq!(
+            super::parse_explicit_alpha(vmt_none, &vmt_none.to_ascii_lowercase(), Some(1.0)),
+            None
+        );
     }
 }

@@ -84,3 +84,58 @@ fn set_trigger_enabled_is_idempotent_and_handles_unknown_entity() {
     assert_eq!(m.set_trigger_enabled(194, true), 1);
     assert_eq!(m.set_trigger_enabled(194, true), 0, "重复开不应算变化");
 }
+
+#[test]
+fn relative_teleport_works_while_surfing_and_preserves_targetname() {
+    let json = r#"{
+        "teleports": [],
+        "triggers": [{
+            "index": 1045,
+            "classname": "trigger_teleport",
+            "target": "destination",
+            "origin": [0.0, 0.0, 0.0],
+            "model_mins": [-64.0, -64.0, -64.0],
+            "model_maxs": [64.0, 64.0, 64.0],
+            "teleport_offset": [1000.0, 500.0, -200.0]
+        }]
+    }"#;
+    let mut mgr = TeleportManager::from_json(json).expect("relative teleport json");
+    let dest = mgr
+        .check(&[10.0, 20.0, 30.0], 0, 0.01, false, true, 72.0)
+        .expect("relative teleport should fire even when surfing=true");
+    assert_eq!(dest.targetname, "destination");
+    assert!(dest.preserve_vel_and_angles);
+    assert_eq!(dest.origin, [1010.0, 520.0, -170.0]);
+}
+
+#[test]
+fn set_velocity_clears_on_ground_on_upward_launch_and_ignores_nan() {
+    let mut pw = crate::phys::PhysWorld::new();
+    pw.build_world(
+        "[]",
+        "[]",
+        r#"{"teleports":[],"triggers":[]}"#,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+    )
+    .expect("build_world");
+    pw.set_state(0.0, 0.0, 0.0, 0.0, 0.0, 100.0, 0.0, 0.0, true);
+    pw.set_velocity(1500.0, 0.0, 0.0);
+    let mut buf = [0.0f64; 13];
+    pw.state_into(&mut buf);
+    assert_eq!(buf[5], 1500.0);
+    assert_eq!(buf[8], 1.0);
+
+    pw.set_velocity(200.0, 2000.0, -100.0);
+    pw.state_into(&mut buf);
+    assert_eq!(buf[5], 200.0);
+    assert_eq!(buf[6], 2000.0);
+    assert_eq!(buf[7], -100.0);
+    assert_eq!(buf[8], 0.0);
+
+    pw.set_velocity(f64::NAN, 0.0, 0.0);
+    pw.state_into(&mut buf);
+    assert_eq!(buf[5], 200.0);
+}

@@ -216,6 +216,7 @@ export type RenderEntityCmd =
   | { kind: 'brush-remove'; entity: number }
   | { kind: 'sprite-visible'; entity: number; visible: boolean }
   | { kind: 'particle-active'; entity: number; active: boolean }
+  | { kind: 'script-overlay'; material: string | null }
   | { kind: 'laser-clips'; fractions: number[] };
 
 export type RenderPrefsCmd =

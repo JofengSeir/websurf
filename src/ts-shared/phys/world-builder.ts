@@ -1,7 +1,7 @@
 /** 世界构建器：把 `BspProcessorLike` 的一串字节级导出收敛成一份可跨线程传递的 `WorldBundle`。 */
 
 import { bspYawToCsYaw } from './angles.js';
-import { loadDefaultsJson } from '../materials/defaults.js';
+import { loadDefaultsForBsp, type ParseMtzIndex } from '../materials/defaults.js';
 import { installVmtFallback } from '../materials/vmt-fallback.js';
 
 /** 本函数用到的 `BspProcessor` 结构面（各工程 `pkg` 的 `BspProcessor` 都满足）。 */
@@ -30,6 +30,7 @@ export interface BspProcessorLike {
   export_glb_with_pakfile_models_with_defaults(defaultsJson: string): Uint8Array;
   export_glb_with_pakfile_models_with_defaults_and_lights(defaultsJson: string): Uint8Array;
   export_glb_with_pakfile_models(): Uint8Array;
+  collect_fallback_candidates?(): string;
 }
 
 /** 模型碰撞体的来源档位：`visual` 取可视网格，`phy` 取模型自带 `.phy` 凸包，`auto` 先 `phy`、缺失的模型再回退可视网格。 */
@@ -91,6 +92,8 @@ export interface WorldBuilderOptions {
   collectMissingTextures?: boolean;
   /** 默认纹理包解压函数（两端 pkg decompress_mtz 注入；缺省跳过 mtz 回退）。 */
   decompressMtz?: (bytes: Uint8Array) => string;
+  /** MTZ7 头部索引解析函数（两端 pkg parse_mtz_index 注入；启用 HTTP Range 按需切片）。 */
+  parseMtzIndex?: ParseMtzIndex;
   /** 解析阶段提示回调（debug 刷状态区；回调后让出主线程）。 */
   onProgress?: (stage: string) => void;
   /** 可选：textures.mtz 绝对 URL（Worker 环境不能解析相对 './textures.mtz'）。 */
@@ -263,6 +266,8 @@ export async function buildWorldBundle(
   }
 
   await stage('导出 GLB（含 PAKFILE 模型）');
+  // 回退 VMT 文本表（游戏本体自带材质的原文）：必须在缺失纹理扫描、预扫与导出前装入；取不到只降级为「缺 VMT」
+  await installVmtFallback(proc, options.vmtsUrl ?? 'vmts.json');
   // 缺失纹理必须在 export_glb* 前取：导出会消费 BSP 的 face/材质数据。
   // （mosaic manifest 相反，必须在 GLB 之后 take）
   let missingTextures: string[] | undefined;
@@ -273,19 +278,25 @@ export async function buildWorldBundle(
       console.warn('[load-bsp] 缺失纹理列表生成失败:', e);
     }
   }
-
-  // 默认纹理包：注入 decompressMtz 才走这段；两路取字节（内嵌 base64 或 fetch），
-  // 解出的 JSON 交给 Rust 侧在导出 GLB 时替换缺失材质——渲染端不做后期处理。
-  // （两路取值抽到 src/ts-shared/materials/defaults.ts，viewer 的 GLB 导出共用。）
+  // 默认纹理包：注入 decompressMtz 才走这段；若同时注入 parseMtzIndex 与 collect_fallback_candidates
+  // 则仅通过 HTTP Range 拉取当前地图实际缺失的贴图分片，否则回退整包。
   let defaultsJson = '{}';
   if (options.decompressMtz) {
-    defaultsJson = await loadDefaultsJson(options.decompressMtz, {
+    let candidateGroups: string[][] | undefined;
+    if (options.parseMtzIndex && typeof proc.collect_fallback_candidates === 'function') {
+      try {
+        candidateGroups = JSON.parse(proc.collect_fallback_candidates()) as string[][];
+      } catch (e) {
+        console.warn('[load-bsp] 预扫回退候选键失败，回退整包加载:', e);
+      }
+    }
+    defaultsJson = await loadDefaultsForBsp(options.decompressMtz, {
       mtzUrl: options.mtzUrl,
       embeddedMtzB64: options.embeddedMtzB64,
+      parseMtzIndex: options.parseMtzIndex,
+      candidateGroups,
     });
   }
-  // 回退 VMT 文本表（游戏本体自带材质的原文）：必须在导出前装入；取不到只降级为「缺 VMT」
-  await installVmtFallback(proc, options.vmtsUrl ?? 'vmts.json');
   let glbBytes: Uint8Array;
   try {
     glbBytes = proc.export_glb_with_pakfile_models_with_defaults_and_lights(defaultsJson);

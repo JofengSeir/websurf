@@ -48,11 +48,13 @@ const EXPORT_API = [
   'export_glb',
   'export_mosaic_manifest',
   'export_missing_textures',
+  'collect_fallback_candidates',
   'take_event',
   // 独立函数（纹理压缩/解压）
   'mosaic_encode',
   'mosaic_decode',
   'decompress_mtz',
+  'parse_mtz_index',
 ];
 
 // 物理层：PhysWorld 类（Rust phys 模块，主线程单权威物理使用）

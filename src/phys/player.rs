@@ -191,8 +191,7 @@ pub struct PhysParams {
     pub bhop_speed_clamp: bool,
     /// 鼠标灵敏度倍率。**本文件不读它** —— `src/phys/mod.rs` 的 `step_core` 用它乘 `M_YAW`。
     pub sensitivity: f64,
-    /// Q/E 转向速度（度/秒）。**只有 `noclip_step` 读它**：常规移动的 `compute_wish` 与
-    /// `ladder_move` 都不看 `input.yaw_left` / `yaw_right`。
+    /// Q/E 转向速度（度/秒），由 JS 输入层折算成等效 `dx` 喂入物理步。
     pub yaw_bind_speed: f64,
     /// noclip 单步位移的基准速度（HU/s）。实际位移 = 本值 ×（按住 walk 位 0x40 时 ×4）× dt，
     /// 默认 800 时即 800 / 3200 HU/s 两档。

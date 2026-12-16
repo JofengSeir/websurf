@@ -26,6 +26,7 @@ export interface PredictionPhysState {
   velY: number;
   velZ: number;
   onGround: boolean;
+  ducked?: boolean;
 }
 
 /** 本帧待喂输入（app 从设备/回放缓冲合并后传入；本模块只喂给物理，不写任何共享槽）。 */
@@ -93,6 +94,7 @@ function unpackStateBuf(buf: Float64Array): PredictionPhysState {
     velY: buf[6],
     velZ: buf[7],
     onGround: buf[8] !== 0,
+    ducked: buf[10] !== 0,
     eyeHeight: buf[12],
   };
 }

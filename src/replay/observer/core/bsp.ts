@@ -10,14 +10,16 @@ export interface ObserverBindings {
     export_entity_io?(): string;
     export_glb_with_pakfile_models_with_defaults_and_lights(defaults: string): Uint8Array;
     export_glb_with_pakfile_models(): Uint8Array;
+    collect_fallback_candidates?(): string;
     take_mosaic_manifest(): string;
     free(): void;
   };
   decode_vtf_to_png(bytes: Uint8Array): Uint8Array;
   decompress_mtz(bytes: Uint8Array): string;
+  parse_mtz_index?(bytes: Uint8Array): string;
   mosaic_decode(code: string, scale: number): Uint8Array;
 }
-import { loadDefaultsJson } from '../../../ts-shared/materials/defaults.js';
+import { loadDefaultsForBsp } from '../../../ts-shared/materials/defaults.js';
 import { installVmtFallback } from '../../../ts-shared/materials/vmt-fallback.js';
 import { fogParamsFromEntities } from '../../../renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities, type SkyCameraParams } from '../../../renderer-shared/environment/miniature-sky.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../renderer-shared/environment/skybox.js';
 
@@ -59,7 +61,7 @@ export interface BspLoadResult {
 }
 
 export async function loadBspFile(bindings: ObserverBindings, file: File, onProgress?: (stage: string) => void): Promise<BspLoadResult> {
-  const { BspProcessor, decode_vtf_to_png, decompress_mtz } = bindings;
+  const { BspProcessor, decode_vtf_to_png, decompress_mtz, parse_mtz_index } = bindings;
   await bindings.ready();
   const stage = async (s: string): Promise<void> => {
     if (onProgress) {
@@ -92,10 +94,20 @@ export async function loadBspFile(bindings: ObserverBindings, file: File, onProg
     }
   }
   await stage('加载默认纹理包');
-  // 缺失纹理回退（与 game 同款）：装载失败回落 '{}'（无回退表），导出失败回落裸导出
-  const defaultsJson = await loadDefaultsJson(decompress_mtz);
-  // 回退 VMT 文本表（游戏本体自带材质的原文）：必须在导出前装入；取不到只降级为「缺 VMT」
+  // 回退 VMT 文本表（游戏本体自带材质的原文）：必须在预扫与导出前装入；取不到只降级为「缺 VMT」
   await installVmtFallback(proc);
+  let candidateGroups: string[][] | undefined;
+  if (parse_mtz_index && typeof proc.collect_fallback_candidates === 'function') {
+    try {
+      candidateGroups = JSON.parse(proc.collect_fallback_candidates()) as string[][];
+    } catch (e) {
+      console.warn('[bsp] 预扫回退候选键失败，回退整包加载:', e);
+    }
+  }
+  const defaultsJson = await loadDefaultsForBsp(decompress_mtz, {
+    parseMtzIndex: parse_mtz_index,
+    candidateGroups,
+  });
   await stage('导出 GLB（含 PAKFILE 模型）');
   let glb: Uint8Array;
   try {

@@ -873,7 +873,7 @@ impl Bsp {
     ///
     /// 逐条检查的关系（括号里是 `ReferenceOutOfRange` 的 `source_` / `target` 标签）：
     /// face→displacement、displacement→face、face→surface_edge（取 `first_edge + num_edges - 1`）、
-    /// surface_edge→edge、edge→vertex、displacement→displacement（角邻居与边邻居两处）、
+    /// surface_edge→edge、edge→vertex（仅被 faces 引用的边）、displacement→displacement（角邻居与边邻居两处）、
     /// face→texture_info、texture_info→texture_data、textures_data→texture_string_tables、
     /// texture_string_tables→texture_string_data（按**字节**长度）、node→plane、node→node、
     /// node→leaf、static prop→模型名、顶点法线索引→顶点法线表。
@@ -914,9 +914,19 @@ impl Bsp {
             "surface_edge",
             "edge",
         )?;
+        // 只校验被 `faces` 实际引用的边：VBSP 保留 `edges[0]` 为哨兵槽，部分编译/优化工具
+        // 会在未引用的边槽写入 `u16::MAX`（65535），不应因此拒绝整张合法地图。
         self.validate_indexes(
-            self.edges
+            self.faces
                 .iter()
+                .flat_map(|face| {
+                    let start = face.first_edge.max(0) as usize;
+                    let end = start
+                        .saturating_add(face.num_edges.max(0) as usize)
+                        .min(self.surface_edges.len());
+                    self.surface_edges[start..end].iter()
+                })
+                .filter_map(|se| self.edges.get(se.edge_index() as usize))
                 .flat_map(|edge| [edge.start_index, edge.end_index]),
             &self.vertices,
             "edge",
@@ -1173,6 +1183,95 @@ mod tests {
                 z: 0.0,
             })
             .is_none());
+    }
+
+    #[test]
+    fn validate_ignores_unreferenced_sentinel_edges_but_rejects_face_referenced_ones() {
+        let mut bsp = Bsp {
+            header: unsafe { std::mem::zeroed() },
+            entities: Entities { raw: String::new(), entities: String::new() },
+            textures_data: Vec::new(),
+            textures_info: Vec::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Leaves { leaves: Vec::new() },
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            vertices: Vec::new(),
+            edges: Vec::new(),
+            surface_edges: Vec::new(),
+            faces: Vec::new(),
+            lighting: None,
+            original_faces: Vec::new(),
+            vis_data: VisData::default(),
+            displacements: Vec::new(),
+            displacement_vertices: Vec::new(),
+            displacement_triangles: Vec::new(),
+            vertex_normals: Vec::new(),
+            vertex_normal_indices: Vec::new(),
+            static_props: PropStaticGameLump {
+                dict: StaticPropDictLump { entries: 0, name: Vec::new() },
+                leaf: StaticPropLeafLump { entries: 0, leaves: Vec::new() },
+                props: StaticPropLumps { entries: 0, props: Vec::new() },
+            },
+            pack: Packfile::read(std::borrow::Cow::Owned(vec![
+                0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ]))
+            .expect("empty packfile"),
+            texture_string_tables: Vec::new(),
+            texture_string_data: String::new(),
+            leaf_ambient_lighting: Vec::new(),
+            leaf_ambient_lighting_hdr: Vec::new(),
+            leaf_ambient_indices: Vec::new(),
+            leaf_ambient_indices_hdr: Vec::new(),
+            faces_hdr: Vec::new(),
+            overlays: Vec::new(),
+        };
+        // 安全：以下 vbsp::data POD 结构体全零初始化在测试中合法
+        unsafe {
+            bsp.nodes.push(std::mem::zeroed());
+            bsp.planes.push(std::mem::zeroed());
+            bsp.leaves.leaves.push(std::mem::zeroed());
+            bsp.textures_info.push(std::mem::zeroed());
+            bsp.textures_data.push(std::mem::zeroed());
+        }
+        bsp.texture_string_tables.push(0);
+        bsp.texture_string_data = "\0".to_string();
+        bsp.vertices.push(Vertex { position: Vector { x: 0.0, y: 0.0, z: 0.0 } });
+        bsp.vertices.push(Vertex { position: Vector { x: 1.0, y: 0.0, z: 0.0 } });
+        bsp.edges = vec![
+            Edge { start_index: u16::MAX, end_index: u16::MAX },
+            Edge { start_index: 0, end_index: 1 },
+            Edge { start_index: u16::MAX, end_index: 0 },
+        ];
+        bsp.surface_edges = unsafe {
+            vec![
+                std::mem::transmute::<i32, SurfaceEdge>(1),
+                std::mem::transmute::<i32, SurfaceEdge>(2),
+            ]
+        };
+        let mut face: Face = unsafe { std::mem::zeroed() };
+        face.first_edge = 0;
+        face.num_edges = 1;
+        face.displacement_info = -1;
+        bsp.faces.push(face);
+
+        assert!(bsp.validate().is_ok(), "未被引用的哨兵边不应拒绝整张地图");
+
+        bsp.faces[0].num_edges = 2;
+        let err = bsp.validate().unwrap_err();
+        assert!(matches!(
+            err,
+            BspError::Validation(ValidationError::ReferenceOutOfRange {
+                source_: "edge",
+                target: "vertex",
+                index: 65535,
+                size: 2,
+            })
+        ));
     }
 }
 

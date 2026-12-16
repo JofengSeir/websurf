@@ -137,6 +137,9 @@ export interface EntityEventData {
   x?: number;
   y?: number;
   z?: number;
+  /** `vscript` 事件：接收脚本的实体是否为玩家及脚本文本。 */
+  isPlayer?: boolean;
+  code?: string;
 }
 
 /** 一个实体被宿主观测到的事件，用于 debug HUD / 回放 / 计时状态机。 */
