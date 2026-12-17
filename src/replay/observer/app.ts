@@ -29,6 +29,8 @@ import { ReplayPanel } from '../panel.js';
 import { DemoPanel } from '../demopanel.js';
 import { ReplaySession } from '../session.js';
 import type { SessionKind } from '../session.js';
+import { ComparePanel } from '../compare/panel.js';
+import { CompareVisuals } from '../compare/visuals.js';
 import { looksLikeShavitReplay, SHAVIT_SNIFF_BYTES } from '../shavit-replay.js';
 import { defaultRule, unionBbox } from '../types.js';
 import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../renderer-shared/config/render-panel-ui.js';
@@ -189,9 +191,25 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     telemetry.setTracks(activeSession().ready);
   }
 
+  // 双轨录像比对（VW-05 侧栏 + 底部可收起比对带 + 3D 快慢着色/偏差连线）
+  const compareVisuals = new CompareVisuals(scene);
+  const comparePane = qs('pane-compare');
+  const compareStrip = qs('compareStrip');
+  const comparePanel = comparePane && compareStrip
+    ? new ComparePanel(comparePane, compareStrip, compareVisuals, {
+        onSeek: (clockTimeSec) => {
+          setActiveSession('replay');
+          sessions.replay.player.seek(clockTimeSec);
+          sessions.replay.timeline.refresh();
+          comparePanel?.updateCursor(clockTimeSec);
+        },
+      })
+    : null;
+
   /** 会话状态变化后的统一收尾：同步本会话的 3D / 时间轴 / 信息条，并按需刷新全局遥测显隐。 */
   function syncSession(kind: SessionKind): void {
     sessions[kind].sync();
+    if (kind === 'replay') comparePanel?.setTracks(sessions.replay.tracks);
     if (activeKind === kind) syncTelemetry();
   }
 
@@ -200,6 +218,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     if (activeKind !== kind) sessions[activeKind].deactivate();
     activeKind = kind;
     sessions[kind].activate();
+    comparePanel?.setActive(kind === 'replay');
     syncTelemetry();
     sessions[kind].timeline.refresh();
     // 对话浮层只在录像会话上场时露面（记录链路没有对话数据；数据留着，切回来立刻恢复）。
@@ -214,7 +233,8 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   function switchTab(name: string): void {
     for (const t of tabButtons) t.classList.toggle('active', t.dataset.tab === name);
     for (const pane of tabPanes) pane.classList.toggle('active', pane.id === `pane-${name}`);
-    if (name === 'replay' || name === 'demo') setActiveSession(name);
+    if (name === 'replay' || name === 'compare') setActiveSession('replay');
+    else if (name === 'demo') setActiveSession('demo');
     // 回放页的面板在侧栏里：进回放页时把收起的侧栏放回来（dock 全宽与速度 HUD 居中随之还原，
     // 与 sidebarToggle 的 toggle 成对）。
     if (name !== 'map' && sidebarEl?.classList.contains('hidden')) {
@@ -999,6 +1019,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
 
     // 只有活动会话推进主时钟并刷新 3D 呈现：另一个会话停表（时间与轨道全部保留）。
     s.tick(dt);
+    if (s.kind === 'replay') comparePanel?.updateCursor(s.player.time);
 
     const sample = s.cameraSample();
     if (sample) {

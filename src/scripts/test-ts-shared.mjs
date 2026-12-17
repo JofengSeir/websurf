@@ -6168,6 +6168,102 @@ test('viewer shavit: NaN 帧沿用上一帧、末尾多余字节与 offsets 区�
   assert.deepEqual(withOffsets.warnings, []);
 });
 
+test('viewer compare: 朝向局部位置分解、动能/机械能损耗与三种对齐模式', async () => {
+  const { computeReplayComparison, frameAtClockTime } = await loadTsBundle(
+    'src/replay/compare/metrics.ts',
+    'replay-compare-metrics',
+  );
+  const makeTrack = (id, name, frames) => {
+    const n = frames.length;
+    const t = new Float64Array(n);
+    const pos = new Float32Array(n * 3);
+    const ang = new Float32Array(n * 3);
+    const vel = new Float32Array(n * 3);
+    let maxSpeed = 0;
+    for (let i = 0; i < n; i++) {
+      const f = frames[i];
+      t[i] = f.t;
+      pos[i * 3] = f.x;
+      pos[i * 3 + 1] = f.y;
+      pos[i * 3 + 2] = f.z;
+      ang[i * 3] = f.yaw;
+      ang[i * 3 + 1] = f.pitch ?? 0;
+      ang[i * 3 + 2] = 0;
+      vel[i * 3] = f.vx;
+      vel[i * 3 + 1] = f.vy;
+      vel[i * 3 + 2] = f.vz;
+      maxSpeed = Math.max(maxSpeed, Math.hypot(f.vx, f.vy, f.vz));
+    }
+    return {
+      id,
+      name,
+      color: 0xe6c35c,
+      visible: true,
+      offset: 0,
+      clip: {
+        id,
+        name,
+        count: n,
+        t,
+        pos,
+        ang,
+        vel,
+        duration: t[n - 1],
+        bbox: { min: [0, 0, -1000], max: [100, 200, 0] },
+        maxSpeed,
+        resolvedPath: '.replay',
+        rule: { version: 2, name: '内置默认', axesMode: 'shavit', yawMode: 'shavit' },
+        buttons: null,
+        ducked: null,
+        onGround: null,
+        eyeHeight: null,
+        duckProfile: null,
+        meta: null,
+      },
+    };
+  };
+
+  // A 沿 -Z 匀速前进（yaw=0 → forward=-Z, right=+X）；B 在中段偏右 +20u、偏高 +15u、左偏航 +10° 且突然掉速产生机械能损耗
+  const framesA = [];
+  const framesB = [];
+  for (let i = 0; i <= 20; i++) {
+    const sec = i * 0.2;
+    framesA.push({ t: sec, x: 0, y: 100, z: -sec * 500, yaw: 0, vx: 0, vy: 0, vz: -500 });
+    const drop = i >= 10;
+    const spdB = drop ? 300 : 500;
+    const tB = i * 0.22;
+    framesB.push({
+      t: tB,
+      x: 20,
+      y: 115,
+      z: -sec * 500,
+      yaw: 10,
+      vx: 0,
+      vy: 0,
+      vz: -spdB,
+    });
+  }
+  const trackA = makeTrack('a', 'runA.replay', framesA);
+  const trackB = makeTrack('b', 'runB.replay', framesB);
+
+  const spatial = computeReplayComparison(trackA, trackB, 'spatial');
+  assert.ok(spatial);
+  assert.ok(spatial.totalTimeDelta > 0.35, 'B 总耗时更慢');
+  assert.ok(Math.abs(spatial.frames[5].deltaRight - 20) < 1e-3, 'yaw=0 时 +X 投影为偏右 +20u');
+  assert.ok(Math.abs(spatial.frames[5].deltaUp - 15) < 1e-3, '+Y 投影为偏高 +15u');
+  assert.ok(Math.abs(spatial.frames[5].deltaYawDeg - 10) < 1e-3, '偏航角差为 +10°');
+  assert.ok(spatial.summaryB.energyLoss > 0, 'B 掉速应计入机械能损耗');
+  assert.ok(spatial.summaryB.energyRetentionPct < spatial.summaryA.energyRetentionPct, 'B 机械能保持率低于 A');
+  assert.ok(spatial.energyLossBands.length >= 1, '应检测出至少 1 段掉能区间');
+  assert.ok(spatial.keyMoments.length >= 1, '应提取出关键差异时刻');
+  assert.ok(frameAtClockTime(spatial.frames, 2.0) !== null);
+
+  const byTime = computeReplayComparison(trackA, trackB, 'time');
+  const byProg = computeReplayComparison(trackA, trackB, 'progress');
+  assert.ok(byTime && byTime.frames.length === spatial.frames.length);
+  assert.ok(byProg && byProg.frames.length === spatial.frames.length);
+});
+
 // ── 属性测试（Property-Based Tests，确定性 PRNG 驱动）─────────────────────────────────
 function makePrng(seed) {
   let s = seed >>> 0;

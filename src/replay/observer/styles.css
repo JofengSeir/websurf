@@ -13,7 +13,7 @@
  *     与螺钉保留 50% 圆；轨迹色点 .track-dot / .meta-dot 方形化；装饰性切角不出现。
  *   · 线宽系统：2px 结构线（HUD 铭牌左缘）/ 1px 发丝分隔 / 1px 点线
  *     （小节标题右端 3px 短竖刻度，同 game h4）；
- *   · 档案元素成套：四个 tabpane 档案编号（右上，VW-01 ~ VW-04）+
+ *   · 档案元素成套：五个 tabpane 档案编号（右上，VW-01 ~ VW-05）+
  *     侧栏统一页脚（#sidebarFoot 展示点击复制的 RENDER_REV）；硬件件计数：服务孔 1（侧栏左下）+ 引导卡铰链片的 3 颗螺钉
  *     （上片 1 + 下片 2，见下方引导卡段）——viewer 为全屏画布 + 浮层布局，硬件件按「每浮层
  *     至多 1 件」适配，不套用 game 单窗口的 ≥2 口径；
@@ -157,7 +157,7 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 #help p { color: var(--muted); }
 
 /* ── 侧栏面板 #sidebar（右侧，宽 --sidebar-w）：**矩形无切角** + 顶缘
-   时间码黄嵌片；#tabs 标签按钮（地图 / 录像 / 演示等）+ .tabpane（带 active 的那个显示）──
+   时间码黄嵌片；#tabs 标签按钮（地图 / 记录 / 录像 / 比对 / 显示）+ .tabpane（带 active 的那个显示）──
    服务孔保留（只作件计数）。 */
 #sidebar {
   position: absolute; top: 56px; right: 12px; bottom: 12px; z-index: 6;
@@ -184,7 +184,7 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
   z-index: 1; pointer-events: none;
 }
 #tabs {
-  display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px;
+  display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px;
   padding: 12px 12px 10px; border-bottom: 1px solid var(--border);
 }
 /* 标签 = 状态标签条形态（同 game 标签条：无圆角 1px 边；激活 = 场记板白底黑字） */
@@ -209,9 +209,9 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
   display: none; flex: 1; overflow-y: auto; overscroll-behavior: contain;
   padding: 26px 12px 14px;
   /* 槽位只给会滚动的 pane：地图 pane 内容短，常驻槽位会留下不对称的死条；
-     会滚动的 #pane-replay / #pane-demo 在下方单独保留槽位。自绘滚动条见文件尾 webkit 块。 */
+     会滚动的 #pane-replay / #pane-demo / #pane-compare 在下方单独保留槽位。自绘滚动条见文件尾 webkit 块。 */
 }
-#pane-replay, #pane-demo { scrollbar-gutter: stable; }
+#pane-replay, #pane-demo, #pane-compare { scrollbar-gutter: stable; }
 .tabpane.active { display: flex; flex-direction: column; }
 
 /* 档案编号（tabpane 右上，等宽 12px）——不占文档流，顶部 26px 内边距避免压住内容 */
@@ -219,6 +219,7 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
 #pane-replay::before { content: "VW-02"; }
 #pane-demo::before { content: "VW-03"; }
 #pane-display::before { content: "VW-04"; }
+#pane-compare::before { content: "VW-05"; }
 .tabpane::before {
   position: absolute; top: 8px; right: 12px;
   font-family: var(--mono); font-size: 12px; color: var(--muted);
@@ -1296,3 +1297,89 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
 body.cinema-mode #hud,
 body.cinema-mode #telemetry,
 body.cinema-mode #chatOverlay { display: none !important; }
+
+/* ── 录像比对（VW-05 侧栏 + 底部可收起双轨比对带；严格零圆角、克制字号） ── */
+.cmp-pick-label { display: inline-flex; align-items: center; gap: 6px; min-width: 64px; }
+.cmp-swatch { display: inline-block; width: 8px; height: 8px; flex: 0 0 auto; border: 1px solid var(--border-strong); }
+.cmp-pick-select { flex: 1; min-width: 0; }
+.cmp-seg-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin-top: 2px; }
+.cmp-seg-btn.active {
+  color: var(--strip-dark); background: var(--strip-light);
+  border-color: var(--strip-light); box-shadow: none; font-weight: 600;
+}
+.cmp-verdict {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 8px;
+  padding: 6px 8px; margin-bottom: 2px;
+  background: var(--bg); border: 1px solid var(--border); border-left: 2px solid var(--border-strong);
+}
+.cmp-verdict.is-err { border-left-color: var(--err); }
+.cmp-verdict.is-ok { border-left-color: var(--ok); }
+.cmp-verdict-main { font-size: 13px; font-weight: 600; font-family: var(--mono); color: var(--text); }
+.cmp-verdict.is-err .cmp-verdict-main { color: var(--err); }
+.cmp-verdict.is-ok .cmp-verdict-main { color: var(--ok); }
+.cmp-verdict-sub { font-size: 10.5px; font-family: var(--mono); color: var(--muted); white-space: nowrap; }
+.cmp-bar-item { display: flex; flex-direction: column; gap: 3px; }
+.cmp-bar-track { height: 4px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
+.cmp-bar-fill { height: 100%; }
+.cmp-bar-fill.is-a { background: var(--accent); }
+.cmp-bar-fill.is-b { background: var(--text); }
+.cmp-moment-btn {
+  display: grid; grid-template-columns: 46px 1fr auto; gap: 6px; align-items: baseline;
+  width: 100%; padding: 5px 7px; text-align: left; cursor: pointer;
+  background: var(--bg); border: 1px solid var(--border); border-left: 2px solid var(--warn);
+  font-family: inherit; color: var(--text);
+}
+.cmp-moment-btn.is-err { border-left-color: var(--err); }
+.cmp-moment-btn:hover { background: rgba(232, 232, 228, 0.06); border-color: var(--border-strong); }
+.cmp-moment-t { font-family: var(--mono); font-size: 11px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.cmp-moment-label { font-size: 11.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-moment-detail { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+
+.compare-strip {
+  display: grid; grid-template-columns: 205px 1fr; gap: 10px; align-items: stretch;
+  padding: 6px 10px;
+  background: var(--panel-trans); border: 1px solid var(--border);
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
+}
+.compare-strip.collapsed { display: block; padding: 4px 10px; }
+.cmp-strip-mini { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.cmp-mini-text { font-size: 11.5px; font-family: var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cmp-strip-toggle { padding: 1px 7px; font-size: 10.5px; }
+.cmp-live {
+  display: flex; flex-direction: column; justify-content: center; gap: 2px;
+  padding-left: 8px; border-left: 2px solid var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.cmp-live-main { font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text); }
+.cmp-live-main.is-err { color: var(--err); }
+.cmp-live-main.is-ok { color: var(--ok); }
+.cmp-live-sub { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmp-lanes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.cmp-lanes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.cmp-ruler {
+  flex: 1; display: flex; justify-content: space-between; padding-left: 34px;
+  font-family: var(--mono); font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
+}
+.cmp-lanes-stack { position: relative; display: flex; flex-direction: column; gap: 4px; cursor: pointer; }
+.cmp-lane-row { display: grid; grid-template-columns: 28px 1fr; gap: 6px; align-items: center; }
+.cmp-lane-label { font-size: 10.5px; color: var(--muted); text-align: right; user-select: none; }
+.cmp-lane-track {
+  position: relative; height: 11px;
+  background: var(--bg); border: 1px solid var(--border); overflow: hidden;
+}
+.cmp-seg { position: absolute; top: 0; bottom: 0; }
+.cmp-seg.is-faster { background: var(--ok); opacity: 0.78; }
+.cmp-seg.is-even { background: #26262b; }
+.cmp-seg.is-slower { background: var(--err); opacity: 0.85; }
+.cmp-seg.is-loss-warn { background: var(--warn); opacity: 0.85; }
+.cmp-seg.is-loss-err { background: var(--err); opacity: 0.92; }
+.cmp-pin {
+  position: absolute; top: 0; width: 4px; height: 4px; margin-left: -2px;
+  background: var(--accent); pointer-events: auto;
+}
+.cmp-playhead {
+  position: absolute; top: -2px; bottom: -2px;
+  left: calc(34px + (100% - 34px) * var(--cmp-ratio, 0));
+  width: 1px; background: var(--strip-light); pointer-events: none;
+}
+body.cinema-mode #compareStrip { display: none !important; }

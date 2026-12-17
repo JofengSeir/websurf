@@ -79,7 +79,7 @@ const controls = html => [...html.matchAll(/<(?:button|select|input|textarea)\b[
 const presets = ['balanced', 'competitive', 'quality'];
 const declared = new Set([...common, ...training, ...gameChrome, ...presets]);
 for (const key of training) if (![practice, editor].some(text => text.includes(`'${key}'`))) errors.push(`缺少共享练习绑定 ${key}`);
-for (const key of ['new ReplaySession(', 'new FlyCam(', 'new ReplayPanel(', 'new DemoPanel(', 'setupDisplayPanel();']) {
+for (const key of ['new ReplaySession(', 'new FlyCam(', 'new ReplayPanel(', 'new DemoPanel(', 'new ComparePanel(', 'setupDisplayPanel();']) {
   if (!observer.includes(key)) errors.push(`共享观察会话缺少 ${key}`);
 }
 const groups = [...debug.matchAll(/groups: \[([^\]]+)\]/g)].map(m => m[1]).join();

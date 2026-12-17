@@ -1,0 +1,728 @@
+/**
+ * 两条回放轨迹的逐帧比对纯计算层（无 DOM / Three.js 依赖）。
+ *
+ * 所有指标严格基于两条记录的真实帧数据（时间戳、3D 位置、朝向 yaw/pitch、速度与重力），
+ * 不假设或编造地图地形名称；位置偏差按基准轨 A 当前帧的水平朝向分解为前后 / 左右 / 高低分量。
+ */
+import type { Clip, Track } from '../types.js';
+
+/** 默认 Source / Surf 重力加速度（HU/s²），按单位质量 m = 1 计算比势能与比机械能。 */
+export const DEFAULT_COMPARE_GRAVITY = 800;
+
+export type CompareAlignMode = 'spatial' | 'time' | 'progress';
+
+export type PaceState = 'faster' | 'even' | 'slower';
+
+export interface CompareFrame {
+  /** 基准轨 A 正式跑内的相对时间（秒）。 */
+  relTimeA: number;
+  /** 基准轨 A 在主时钟下的时间（秒，用于跳转播放头）。 */
+  clockTimeA: number;
+  /** 归一化进度 [0, 1]（用于底部比对带横轴映射）。 */
+  ratio: number;
+  /** 对应基准轨 A 的原始帧下标。 */
+  indexA: number;
+  /** 对应对比轨 B 的原始帧下标。 */
+  indexB: number;
+  /** 基准轨 A 3D 位置（viewer 坐标系：Y 为高度）。 */
+  posA: [number, number, number];
+  /** 对比轨 B 3D 位置。 */
+  posB: [number, number, number];
+  /** 时间差（秒）：B 相对时间 − A 相对时间；正值表示 B 更慢/落后，负值表示 B 更快/领先。 */
+  deltaTime: number;
+  /** B 相对 A 的局部前向差（HU，沿 A 当前帧水平朝向，正 = B 在前）。 */
+  deltaForward: number;
+  /** B 相对 A 的局部横向差（HU，沿 A 当前帧右侧，正 = 偏右，负 = 偏左）。 */
+  deltaRight: number;
+  /** B 相对 A 的高度差（HU，正 = 偏高，负 = 偏低）。 */
+  deltaUp: number;
+  /** 3D 欧氏距离偏差（HU）。 */
+  dist3d: number;
+  /** 水平偏航角差（度，[-180, 180]，正 = 偏左/逆时针，负 = 偏右）。 */
+  deltaYawDeg: number;
+  /** 俯仰角差（度，B − A）。 */
+  deltaPitchDeg: number;
+  /** 综合视角角差（度）。 */
+  angleDeltaDeg: number;
+  /** 3D 合速度（HU/s）。 */
+  speedA: number;
+  speedB: number;
+  /** 水平速度（HU/s）。 */
+  horizSpeedA: number;
+  horizSpeedB: number;
+  /** 速度差（speedB − speedA）。 */
+  deltaSpeed: number;
+  /** 比动能 0.5 * v²（HU²/s²）。 */
+  keA: number;
+  keB: number;
+  /** 比重力势能 g * (y − yRef)（HU²/s²）。 */
+  peA: number;
+  peB: number;
+  /** 比机械能 E = Ek + Ep（HU²/s²）。 */
+  meA: number;
+  meB: number;
+  /** 相对机械能差比例（(meB − meA) / max(|meA|, 1)，百分比数值）。 */
+  deltaMePct: number;
+  /** 本采样步长内 B 的机械能净损耗（≥ 0）。 */
+  energyLossStepB: number;
+  /** 当前帧的快慢分级（基于速度差）。 */
+  pace: PaceState;
+}
+
+export interface PaceBand {
+  startRatio: number;
+  endRatio: number;
+  state: PaceState;
+}
+
+export interface EnergyLossBand {
+  startRatio: number;
+  endRatio: number;
+  clockTimeA: number;
+  /** 窗口内累计损耗占基准机械能规模的百分比。 */
+  lossPct: number;
+  severity: 'warn' | 'err';
+}
+
+export interface CompareMoment {
+  kind: 'energy' | 'speed' | 'height' | 'angle';
+  clockTimeA: number;
+  relTimeA: number;
+  ratio: number;
+  label: string;
+  detail: string;
+  severity: 'warn' | 'err';
+}
+
+export interface TrackSummary {
+  duration: number;
+  avgSpeed: number;
+  peakSpeed: number;
+  avgHorizSpeed: number;
+  avgKe: number;
+  avgMe: number;
+  energyLoss: number;
+  energyRetentionPct: number;
+}
+
+export interface ReplayComparison {
+  alignMode: CompareAlignMode;
+  gravity: number;
+  trackAId: string;
+  trackBId: string;
+  trackAName: string;
+  trackBName: string;
+  /** 基准轨 A 正式跑在主时钟中的起止秒数（用于游标映射与跳帧）。 */
+  clockStartA: number;
+  clockEndA: number;
+  summaryA: TrackSummary;
+  summaryB: TrackSummary;
+  /** 总耗时差（summaryB.duration − summaryA.duration；正 = B 慢，负 = B 快）。 */
+  totalTimeDelta: number;
+  avgDist3d: number;
+  maxDist3d: number;
+  avgAngleDeltaDeg: number;
+  maxAngleDeltaDeg: number;
+  avgAbsUp: number;
+  avgAbsRight: number;
+  frames: readonly CompareFrame[];
+  paceBands: readonly PaceBand[];
+  energyLossBands: readonly EnergyLossBand[];
+  keyMoments: readonly CompareMoment[];
+}
+
+interface PreparedRun {
+  startIdx: number;
+  endIdx: number;
+  count: number;
+  t0: number;
+  duration: number;
+  relT: Float64Array;
+  arcLen: Float64Array;
+  totalArc: number;
+  vx: Float32Array;
+  vy: Float32Array;
+  vz: Float32Array;
+  speed3d: Float32Array;
+  speedHoriz: Float32Array;
+  minY: number;
+}
+
+function clamp(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function wrapAngle180(deg: number): number {
+  let d = ((deg + 180) % 360 + 360) % 360 - 180;
+  if (d === -180) d = 180;
+  return d;
+}
+
+function runSliceBounds(clip: Clip): [number, number] {
+  const n = clip.count;
+  if (n <= 1) return [0, Math.max(0, n - 1)];
+  const meta = clip.meta;
+  if (meta && meta.frameCount > 1) {
+    const start = clamp(meta.preFrames, 0, n - 2);
+    const end = clamp(start + meta.frameCount - 1, start + 1, n - 1);
+    return [start, end];
+  }
+  return [0, n - 1];
+}
+
+function prepareRun(clip: Clip): PreparedRun {
+  const [startIdx, endIdx] = runSliceBounds(clip);
+  const count = endIdx - startIdx + 1;
+  const relT = new Float64Array(count);
+  const arcLen = new Float64Array(count);
+  const vx = new Float32Array(count);
+  const vy = new Float32Array(count);
+  const vz = new Float32Array(count);
+  const speed3d = new Float32Array(count);
+  const speedHoriz = new Float32Array(count);
+  const t0 = clip.t[startIdx] ?? 0;
+  let minY = Infinity;
+  let totalArc = 0;
+
+  for (let k = 0; k < count; k++) {
+    const i = startIdx + k;
+    relT[k] = clip.t[i] - t0;
+    const p = i * 3;
+    const x = clip.pos[p];
+    const y = clip.pos[p + 1];
+    const z = clip.pos[p + 2];
+    if (y < minY) minY = y;
+    if (k > 0) {
+      const prev = (i - 1) * 3;
+      totalArc += Math.hypot(x - clip.pos[prev], y - clip.pos[prev + 1], z - clip.pos[prev + 2]);
+    }
+    arcLen[k] = totalArc;
+
+    let cvx = 0;
+    let cvy = 0;
+    let cvz = 0;
+    if (clip.vel) {
+      cvx = clip.vel[p];
+      cvy = clip.vel[p + 1];
+      cvz = clip.vel[p + 2];
+    } else if (count >= 2) {
+      const i0 = startIdx + Math.max(0, k - 1);
+      const i1 = startIdx + Math.min(count - 1, k + 1);
+      const dt = clip.t[i1] - clip.t[i0];
+      if (dt > 1e-6) {
+        const p0 = i0 * 3;
+        const p1 = i1 * 3;
+        cvx = (clip.pos[p1] - clip.pos[p0]) / dt;
+        cvy = (clip.pos[p1 + 1] - clip.pos[p0 + 1]) / dt;
+        cvz = (clip.pos[p1 + 2] - clip.pos[p0 + 2]) / dt;
+      }
+    }
+    vx[k] = cvx;
+    vy[k] = cvy;
+    vz[k] = cvz;
+    speed3d[k] = Math.hypot(cvx, cvy, cvz);
+    speedHoriz[k] = Math.hypot(cvx, cvz);
+  }
+
+  return {
+    startIdx,
+    endIdx,
+    count,
+    t0,
+    duration: count > 1 ? relT[count - 1] : 0,
+    relT,
+    arcLen,
+    totalArc,
+    vx,
+    vy,
+    vz,
+    speed3d,
+    speedHoriz,
+    minY: Number.isFinite(minY) ? minY : 0,
+  };
+}
+
+function summarizeRun(clip: Clip, run: PreparedRun, yRef: number, gravity: number): TrackSummary {
+  if (run.count === 0) {
+    return {
+      duration: 0,
+      avgSpeed: 0,
+      peakSpeed: 0,
+      avgHorizSpeed: 0,
+      avgKe: 0,
+      avgMe: 0,
+      energyLoss: 0,
+      energyRetentionPct: 100,
+    };
+  }
+  let sumSpd = 0;
+  let sumHoriz = 0;
+  let peakSpd = 0;
+  let sumKe = 0;
+  let sumMe = 0;
+  let energyLoss = 0;
+  let energyGain = 0;
+  let prevMe = 0;
+  let firstMe = 0;
+
+  for (let k = 0; k < run.count; k++) {
+    const spd = run.speed3d[k];
+    const hspd = run.speedHoriz[k];
+    const y = clip.pos[(run.startIdx + k) * 3 + 1];
+    const ke = 0.5 * spd * spd;
+    const pe = gravity * (y - yRef);
+    const me = ke + pe;
+    sumSpd += spd;
+    sumHoriz += hspd;
+    if (spd > peakSpd) peakSpd = spd;
+    sumKe += ke;
+    sumMe += me;
+    if (k === 0) {
+      firstMe = me;
+    } else {
+      const diff = me - prevMe;
+      if (diff < 0) energyLoss += -diff;
+      else energyGain += diff;
+    }
+    prevMe = me;
+  }
+
+  const denom = Math.max(firstMe + energyGain, 1);
+  const retention = clamp(100 * (1 - energyLoss / denom), 0, 100);
+  return {
+    duration: run.duration,
+    avgSpeed: sumSpd / run.count,
+    peakSpeed: peakSpd,
+    avgHorizSpeed: sumHoriz / run.count,
+    avgKe: sumKe / run.count,
+    avgMe: sumMe / run.count,
+    energyLoss,
+    energyRetentionPct: retention,
+  };
+}
+
+function lowerBound(arr: Float64Array, target: number): number {
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (arr[mid] < target) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(arr[lo - 1] - target) <= Math.abs(arr[lo] - target)) return lo - 1;
+  return lo;
+}
+
+/** 根据基准轨 A 的当前帧下标，按指定对齐模式匹配对比轨 B 的帧下标。 */
+function matchTrackBIndices(
+  clipA: Clip,
+  runA: PreparedRun,
+  clipB: Clip,
+  runB: PreparedRun,
+  sampleIndicesA: number[],
+  alignMode: CompareAlignMode,
+): number[] {
+  const m = sampleIndicesA.length;
+  const out = new Array<number>(m);
+  if (runB.count <= 1) {
+    out.fill(0);
+    return out;
+  }
+
+  if (alignMode === 'time') {
+    for (let s = 0; s < m; s++) {
+      const kA = sampleIndicesA[s];
+      out[s] = lowerBound(runB.relT, runA.relT[kA]);
+    }
+    return out;
+  }
+
+  if (alignMode === 'progress') {
+    const useArc = runA.totalArc > 1e-3 && runB.totalArc > 1e-3;
+    for (let s = 0; s < m; s++) {
+      const kA = sampleIndicesA[s];
+      const frac = useArc
+        ? runA.arcLen[kA] / runA.totalArc
+        : runA.count > 1 ? kA / (runA.count - 1) : 0;
+      out[s] = useArc
+        ? lowerBound(runB.arcLen, frac * runB.totalArc)
+        : clamp(Math.round(frac * (runB.count - 1)), 0, runB.count - 1);
+    }
+    return out;
+  }
+
+  // 'spatial'：单调滑动窗口最近点匹配，兼顾 O(N) 性能与路线顺序一致性。
+  let cursorB = 0;
+  const windowMax = Math.max(64, Math.ceil(runB.count * 0.18));
+  for (let s = 0; s < m; s++) {
+    const kA = sampleIndicesA[s];
+    const pA = (runA.startIdx + kA) * 3;
+    const ax = clipA.pos[pA];
+    const ay = clipA.pos[pA + 1];
+    const az = clipA.pos[pA + 2];
+    const fracA = runA.count > 1 ? kA / (runA.count - 1) : 0;
+    const expectedB = Math.round(fracA * (runB.count - 1));
+    const lo = Math.max(cursorB, expectedB - windowMax);
+    const hi = Math.min(runB.count - 1, Math.max(cursorB + windowMax, expectedB + windowMax));
+    let bestK = cursorB;
+    let bestDistSq = Infinity;
+    for (let kB = lo; kB <= hi; kB++) {
+      const pB = (runB.startIdx + kB) * 3;
+      const dx = clipB.pos[pB] - ax;
+      const dy = clipB.pos[pB + 1] - ay;
+      const dz = clipB.pos[pB + 2] - az;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        bestK = kB;
+      }
+    }
+    cursorB = bestK;
+    out[s] = bestK;
+  }
+  return out;
+}
+
+/** 计算两条轨道从起点到终点的全量比对结果。 */
+export function computeReplayComparison(
+  trackA: Track,
+  trackB: Track,
+  alignMode: CompareAlignMode = 'spatial',
+  gravity = DEFAULT_COMPARE_GRAVITY,
+): ReplayComparison | null {
+  const clipA = trackA.clip;
+  const clipB = trackB.clip;
+  if (clipA.count < 2 || clipB.count < 2) return null;
+
+  const runA = prepareRun(clipA);
+  const runB = prepareRun(clipB);
+  if (runA.count < 2 || runB.count < 2) return null;
+
+  const yRef = Math.min(runA.minY, runB.minY);
+  const summaryA = summarizeRun(clipA, runA, yRef, gravity);
+  const summaryB = summarizeRun(clipB, runB, yRef, gravity);
+
+  // 控制 UI 采样密度在 ≤ 600 点，保证拖动与重绘零卡顿同时保留首末帧。
+  const maxSamples = 600;
+  const stride = Math.max(1, Math.ceil((runA.count - 1) / (maxSamples - 1)));
+  const sampleIndicesA: number[] = [];
+  for (let k = 0; k < runA.count; k += stride) sampleIndicesA.push(k);
+  if (sampleIndicesA[sampleIndicesA.length - 1] !== runA.count - 1) {
+    sampleIndicesA.push(runA.count - 1);
+  }
+
+  const matchedB = matchTrackBIndices(clipA, runA, clipB, runB, sampleIndicesA, alignMode);
+  const frames: CompareFrame[] = [];
+  let sumDist = 0;
+  let maxDist = 0;
+  let sumAng = 0;
+  let maxAng = 0;
+  let sumAbsUp = 0;
+  let sumAbsRight = 0;
+  let prevMeB = 0;
+
+  for (let s = 0; s < sampleIndicesA.length; s++) {
+    const kA = sampleIndicesA[s];
+    const kB = matchedB[s];
+    const idxA = runA.startIdx + kA;
+    const idxB = runB.startIdx + kB;
+    const pA = idxA * 3;
+    const pB = idxB * 3;
+
+    const ax = clipA.pos[pA];
+    const ay = clipA.pos[pA + 1];
+    const az = clipA.pos[pA + 2];
+    const bx = clipB.pos[pB];
+    const by = clipB.pos[pB + 1];
+    const bz = clipB.pos[pB + 2];
+
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const dist3d = Math.hypot(dx, dy, dz);
+
+    // viewer 坐标系约定：yaw = 0 面朝 -Z，逆时针为正（见 types.ts）。
+    const yawA = clipA.ang[pA];
+    const pitchA = clipA.ang[pA + 1];
+    const yawB = clipB.ang[pB];
+    const pitchB = clipB.ang[pB + 1];
+    const radA = (yawA * Math.PI) / 180;
+    const fwdX = -Math.sin(radA);
+    const fwdZ = -Math.cos(radA);
+    const rightX = Math.cos(radA);
+    const rightZ = -Math.sin(radA);
+
+    const deltaForward = dx * fwdX + dz * fwdZ;
+    const deltaRight = dx * rightX + dz * rightZ;
+    const deltaUp = dy;
+
+    const deltaYawDeg = wrapAngle180(yawB - yawA);
+    const deltaPitchDeg = pitchB - pitchA;
+    const angleDeltaDeg = Math.hypot(deltaYawDeg, deltaPitchDeg);
+
+    const speedA = runA.speed3d[kA];
+    const speedB = runB.speed3d[kB];
+    const horizSpeedA = runA.speedHoriz[kA];
+    const horizSpeedB = runB.speedHoriz[kB];
+    const deltaSpeed = speedB - speedA;
+
+    const keA = 0.5 * speedA * speedA;
+    const keB = 0.5 * speedB * speedB;
+    const peA = gravity * (ay - yRef);
+    const peB = gravity * (by - yRef);
+    const meA = keA + peA;
+    const meB = keB + peB;
+    const deltaMePct = ((meB - meA) / Math.max(Math.abs(meA), 1e4)) * 100;
+    const energyLossStepB = s > 0 ? Math.max(0, prevMeB - meB) : 0;
+    prevMeB = meB;
+
+    const relTimeA = runA.relT[kA];
+    const relTimeB = runB.relT[kB];
+    const deltaTime = relTimeB - relTimeA;
+    const clockTimeA = trackA.offset + clipA.t[idxA];
+    const ratio = runA.duration > 1e-6 ? clamp(relTimeA / runA.duration, 0, 1) : s / Math.max(1, sampleIndicesA.length - 1);
+
+    const pace: PaceState = deltaSpeed > 25 ? 'faster' : deltaSpeed < -25 ? 'slower' : 'even';
+
+    sumDist += dist3d;
+    if (dist3d > maxDist) maxDist = dist3d;
+    sumAng += angleDeltaDeg;
+    if (angleDeltaDeg > maxAng) maxAng = angleDeltaDeg;
+    sumAbsUp += Math.abs(deltaUp);
+    sumAbsRight += Math.abs(deltaRight);
+
+    frames.push({
+      relTimeA,
+      clockTimeA,
+      ratio,
+      indexA: idxA,
+      indexB: idxB,
+      posA: [ax, ay, az],
+      posB: [bx, by, bz],
+      deltaTime,
+      deltaForward,
+      deltaRight,
+      deltaUp,
+      dist3d,
+      deltaYawDeg,
+      deltaPitchDeg,
+      angleDeltaDeg,
+      speedA,
+      speedB,
+      horizSpeedA,
+      horizSpeedB,
+      deltaSpeed,
+      keA,
+      keB,
+      peA,
+      peB,
+      meA,
+      meB,
+      deltaMePct,
+      energyLossStepB,
+      pace,
+    });
+  }
+
+  const paceBands = buildPaceBands(frames);
+  const energyLossBands = buildEnergyLossBands(frames, Math.max(summaryA.avgMe, summaryB.avgMe, 1e5));
+  const keyMoments = extractKeyMoments(frames, energyLossBands);
+
+  return {
+    alignMode,
+    gravity,
+    trackAId: trackA.id,
+    trackBId: trackB.id,
+    trackAName: trackA.name,
+    trackBName: trackB.name,
+    clockStartA: trackA.offset + clipA.t[runA.startIdx],
+    clockEndA: trackA.offset + clipA.t[runA.endIdx],
+    summaryA,
+    summaryB,
+    totalTimeDelta: summaryB.duration - summaryA.duration,
+    avgDist3d: sumDist / frames.length,
+    maxDist3d: maxDist,
+    avgAngleDeltaDeg: sumAng / frames.length,
+    maxAngleDeltaDeg: maxAng,
+    avgAbsUp: sumAbsUp / frames.length,
+    avgAbsRight: sumAbsRight / frames.length,
+    frames,
+    paceBands,
+    energyLossBands,
+    keyMoments,
+  };
+}
+
+function buildPaceBands(frames: readonly CompareFrame[]): PaceBand[] {
+  if (frames.length < 2) return [];
+  const raw: PaceBand[] = [];
+  let start = 0;
+  for (let i = 1; i <= frames.length; i++) {
+    const endOfRun = i === frames.length || frames[i].pace !== frames[start].pace;
+    if (!endOfRun) continue;
+    const startRatio = frames[start].ratio;
+    const endRatio = i < frames.length ? frames[i].ratio : 1;
+    if (endRatio > startRatio) {
+      raw.push({ startRatio, endRatio, state: frames[start].pace });
+    }
+    start = i;
+  }
+  return raw;
+}
+
+function buildEnergyLossBands(frames: readonly CompareFrame[], meScale: number): EnergyLossBand[] {
+  if (frames.length < 3) return [];
+  // 单步损耗超过平均机械能的 1.2% 即视为明显掉能帧，相邻帧合并为一个掉能区间。
+  const stepThresh = meScale * 0.012;
+  const bands: EnergyLossBand[] = [];
+  let i = 0;
+  while (i < frames.length) {
+    if (frames[i].energyLossStepB < stepThresh) {
+      i++;
+      continue;
+    }
+    const start = i;
+    let totalLoss = 0;
+    while (i < frames.length && frames[i].energyLossStepB >= stepThresh * 0.45) {
+      totalLoss += frames[i].energyLossStepB;
+      i++;
+    }
+    const end = Math.min(i, frames.length - 1);
+    const lossPct = (totalLoss / meScale) * 100;
+    if (lossPct >= 1.5) {
+      const startRatio = frames[start].ratio;
+      const endRatio = Math.max(frames[end].ratio, Math.min(1, startRatio + 0.015));
+      bands.push({
+        startRatio,
+        endRatio,
+        clockTimeA: frames[start].clockTimeA,
+        lossPct,
+        severity: lossPct >= 5 ? 'err' : 'warn',
+      });
+    }
+  }
+  return bands;
+}
+
+function extractKeyMoments(
+  frames: readonly CompareFrame[],
+  energyBands: readonly EnergyLossBand[],
+): CompareMoment[] {
+  if (frames.length === 0) return [];
+  const candidates: (CompareMoment & { score: number })[] = [];
+
+  // 1. 最大掉能区段
+  let worstEnergy: EnergyLossBand | null = null;
+  for (const b of energyBands) {
+    if (!worstEnergy || b.lossPct > worstEnergy.lossPct) worstEnergy = b;
+  }
+  if (worstEnergy) {
+    const f = frameAtClockTime(frames, worstEnergy.clockTimeA);
+    if (f) {
+      candidates.push({
+        kind: 'energy',
+        clockTimeA: f.clockTimeA,
+        relTimeA: f.relTimeA,
+        ratio: f.ratio,
+        label: `掉能 -${worstEnergy.lossPct.toFixed(1)}%`,
+        detail: `机械能骤降`,
+        severity: worstEnergy.severity,
+        score: worstEnergy.lossPct * 20,
+      });
+    }
+  }
+
+  // 2. 最大掉速点
+  let worstSpeed = frames[0];
+  for (const f of frames) {
+    if (f.deltaSpeed < worstSpeed.deltaSpeed) worstSpeed = f;
+  }
+  if (worstSpeed.deltaSpeed < -40) {
+    candidates.push({
+      kind: 'speed',
+      clockTimeA: worstSpeed.clockTimeA,
+      relTimeA: worstSpeed.relTimeA,
+      ratio: worstSpeed.ratio,
+      label: `速度 ${Math.round(worstSpeed.deltaSpeed)} u/s`,
+      detail: `${Math.round(worstSpeed.speedB)} vs ${Math.round(worstSpeed.speedA)}`,
+      severity: worstSpeed.deltaSpeed < -120 ? 'err' : 'warn',
+      score: Math.abs(worstSpeed.deltaSpeed),
+    });
+  }
+
+  // 3. 最大空间偏离点（用高度 / 左右白话表达）
+  let worstDist = frames[0];
+  for (const f of frames) {
+    if (f.dist3d > worstDist.dist3d) worstDist = f;
+  }
+  if (worstDist.dist3d > 16) {
+    const dir = Math.abs(worstDist.deltaUp) >= Math.abs(worstDist.deltaRight)
+      ? `${worstDist.deltaUp >= 0 ? '偏高' : '偏低'} ${Math.round(Math.abs(worstDist.deltaUp))}u`
+      : `${worstDist.deltaRight >= 0 ? '偏右' : '偏左'} ${Math.round(Math.abs(worstDist.deltaRight))}u`;
+    candidates.push({
+      kind: 'height',
+      clockTimeA: worstDist.clockTimeA,
+      relTimeA: worstDist.relTimeA,
+      ratio: worstDist.ratio,
+      label: dir,
+      detail: `空间偏离 ${Math.round(worstDist.dist3d)}u`,
+      severity: worstDist.dist3d > 64 ? 'err' : 'warn',
+      score: worstDist.dist3d * 1.5,
+    });
+  }
+
+  // 4. 最大视角朝向差
+  let worstAng = frames[0];
+  for (const f of frames) {
+    if (f.angleDeltaDeg > worstAng.angleDeltaDeg) worstAng = f;
+  }
+  if (worstAng.angleDeltaDeg > 8) {
+    candidates.push({
+      kind: 'angle',
+      clockTimeA: worstAng.clockTimeA,
+      relTimeA: worstAng.relTimeA,
+      ratio: worstAng.ratio,
+      label: `视角差 ${worstAng.angleDeltaDeg.toFixed(0)}°`,
+      detail: `偏航 ${worstAng.deltaYawDeg >= 0 ? '左' : '右'}${Math.abs(worstAng.deltaYawDeg).toFixed(0)}°`,
+      severity: worstAng.angleDeltaDeg > 25 ? 'err' : 'warn',
+      score: worstAng.angleDeltaDeg * 3,
+    });
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const picked: CompareMoment[] = [];
+  for (const c of candidates) {
+    if (picked.some((p) => Math.abs(p.relTimeA - c.relTimeA) < 1.2)) continue;
+    picked.push({
+      kind: c.kind,
+      clockTimeA: c.clockTimeA,
+      relTimeA: c.relTimeA,
+      ratio: c.ratio,
+      label: c.label,
+      detail: c.detail,
+      severity: c.severity,
+    });
+    if (picked.length >= 4) break;
+  }
+  picked.sort((a, b) => a.relTimeA - b.relTimeA);
+  return picked;
+}
+
+/** 按主时钟秒数在比对帧序列中二分查找最接近的一帧。 */
+export function frameAtClockTime(
+  frames: readonly CompareFrame[],
+  clockTime: number,
+): CompareFrame | null {
+  if (frames.length === 0) return null;
+  let lo = 0;
+  let hi = frames.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (frames[mid].clockTimeA < clockTime) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(frames[lo - 1].clockTimeA - clockTime) <= Math.abs(frames[lo].clockTimeA - clockTime)) {
+    return frames[lo - 1];
+  }
+  return frames[lo];
+}
