@@ -1335,13 +1335,25 @@ body.cinema-mode #chatOverlay { display: none !important; }
 .cmp-moment-label { font-size: 11.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmp-moment-detail { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
 
+/* 底部双轨比对带：沿用时间轴的胶片齿孔、刻度尺与白竖线播放头语彙；
+   色带用与 .tl-zone-run 同族的斜纹硬停带，保持「导演工作台」零圆角。 */
 .compare-strip {
-  display: grid; grid-template-columns: 205px 1fr; gap: 10px; align-items: stretch;
-  padding: 6px 10px;
+  position: relative;
+  display: grid; grid-template-columns: 205px 1fr auto; gap: 10px; align-items: stretch;
+  padding: 10px 12px;
   background: var(--panel-trans); border: 1px solid var(--border);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
 }
+.compare-strip > .cmp-strip-toggle { align-self: start; }
+.compare-strip::before, .compare-strip::after {
+  content: ""; position: absolute; left: 12px; right: 12px; height: 4px;
+  background: repeating-linear-gradient(90deg,
+    var(--strip-dark) 0 5px, transparent 5px 13px);
+}
+.compare-strip::before { top: 3px; }
+.compare-strip::after { bottom: 3px; }
 .compare-strip.collapsed { display: block; padding: 4px 10px; }
+.compare-strip.collapsed::before, .compare-strip.collapsed::after { content: none; }
 .cmp-strip-mini { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .cmp-mini-text { font-size: 11.5px; font-family: var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmp-strip-toggle { padding: 1px 7px; font-size: 10.5px; }
@@ -1350,12 +1362,12 @@ body.cinema-mode #chatOverlay { display: none !important; }
   padding-left: 8px; border-left: 2px solid var(--text);
   font-variant-numeric: tabular-nums;
 }
-.cmp-live-main { font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text); }
+ .cmp-live-main { font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text); }
 .cmp-live-main.is-err { color: var(--err); }
 .cmp-live-main.is-ok { color: var(--ok); }
 .cmp-live-sub { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cmp-lanes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
-.cmp-lanes-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+ .cmp-lanes-head { display: flex; align-items: center; gap: 8px; min-height: 14px; }
 .cmp-ruler {
   flex: 1; display: flex; justify-content: space-between; padding-left: 34px;
   font-family: var(--mono); font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums;
@@ -1364,22 +1376,63 @@ body.cinema-mode #chatOverlay { display: none !important; }
 .cmp-lane-row { display: grid; grid-template-columns: 28px 1fr; gap: 6px; align-items: center; }
 .cmp-lane-label { font-size: 10.5px; color: var(--muted); text-align: right; user-select: none; }
 .cmp-lane-track {
-  position: relative; height: 11px;
-  background: var(--bg); border: 1px solid var(--border); overflow: hidden;
+  position: relative; height: 20px;
+  background-color: var(--bg);
+  background-image:
+    repeating-linear-gradient(90deg, var(--border) 0 1px, transparent 1px 10%),
+    linear-gradient(var(--border-strong), var(--border-strong));
+  background-size: calc(100% - 1px) 5px, 100% 2px;
+  background-position: left bottom, center;
+  background-repeat: no-repeat;
+  border: 1px solid var(--border); overflow: hidden;
 }
-.cmp-seg { position: absolute; top: 0; bottom: 0; }
-.cmp-seg.is-faster { background: var(--ok); opacity: 0.78; }
-.cmp-seg.is-even { background: #26262b; }
-.cmp-seg.is-slower { background: var(--err); opacity: 0.85; }
-.cmp-seg.is-loss-warn { background: var(--warn); opacity: 0.85; }
-.cmp-seg.is-loss-err { background: var(--err); opacity: 0.92; }
+ .cmp-seg {
+  position: absolute; top: 3px; bottom: 4px; z-index: 1;
+  border-left: 1px solid rgba(232, 232, 228, 0.25);
+  border-right: 1px solid rgba(232, 232, 228, 0.25);
+ }
+ .cmp-seg.is-faster {
+  background:
+    repeating-linear-gradient(-45deg, rgba(140, 201, 143, 0.58) 0 3px, transparent 3px 8px),
+    rgba(140, 201, 143, 0.34);
+ }
+ .cmp-seg.is-even {
+  background:
+    repeating-linear-gradient(-45deg, rgba(232, 232, 228, 0.2) 0 3px, transparent 3px 8px),
+    rgba(232, 232, 228, 0.13);
+  border-color: var(--border-strong);
+ }
+ .cmp-seg.is-slower {
+  background:
+    repeating-linear-gradient(-45deg, rgba(224, 85, 72, 0.62) 0 3px, transparent 3px 8px),
+    rgba(224, 85, 72, 0.4);
+ }
+ .cmp-seg.is-loss-warn {
+  background:
+    repeating-linear-gradient(-45deg, rgba(224, 149, 92, 0.6) 0 3px, transparent 3px 8px),
+    rgba(224, 149, 92, 0.36);
+ }
+ .cmp-seg.is-loss-err {
+  background:
+    repeating-linear-gradient(-45deg, rgba(224, 85, 72, 0.68) 0 3px, transparent 3px 8px),
+    rgba(224, 85, 72, 0.46);
+ }
 .cmp-pin {
-  position: absolute; top: 0; width: 4px; height: 4px; margin-left: -2px;
-  background: var(--accent); pointer-events: auto;
+  position: absolute; top: 0; bottom: 0; width: 8px; margin-left: -4px;
+  background: transparent; pointer-events: auto; z-index: 2;
+ }
+ .cmp-pin::before {
+  content: ""; position: absolute; left: 3px; top: 0; bottom: 0; width: 2px;
+  background: var(--accent); box-shadow: 0 0 0 1px rgba(16, 16, 18, 0.75);
 }
 .cmp-playhead {
-  position: absolute; top: -2px; bottom: -2px;
+  position: absolute; top: 1px; bottom: 1px;
   left: calc(34px + (100% - 34px) * var(--cmp-ratio, 0));
-  width: 1px; background: var(--strip-light); pointer-events: none;
+  width: 3px; margin-left: -1.5px; background: var(--strip-light);
+  box-shadow: 0 0 0 1px rgba(16, 16, 18, 0.55);
+  pointer-events: none; z-index: 3;
 }
+ .cmp-lanes-stack:hover .cmp-playhead {
+  box-shadow: 0 0 0 1px rgba(16, 16, 18, 0.55), 0 0 6px rgba(232, 232, 228, 0.35);
+ }
 body.cinema-mode #compareStrip { display: none !important; }

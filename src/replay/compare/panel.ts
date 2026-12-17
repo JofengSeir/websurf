@@ -367,7 +367,7 @@ export class ComparePanel {
       this.stripCollapsed = true;
       this.renderStrip();
     };
-    topRow.append(ruler, collapseBtn);
+    topRow.append(ruler);
 
     const trackArea = document.createElement('div');
     trackArea.className = 'cmp-track-area';
@@ -431,7 +431,7 @@ export class ComparePanel {
 
     trackArea.appendChild(lanesWrap);
     right.append(topRow, trackArea);
-    this.stripHost.append(left, right);
+    this.stripHost.append(left, right, collapseBtn);
   }
 
   private makeSec(title: string): { root: HTMLElement; body: HTMLElement } {
