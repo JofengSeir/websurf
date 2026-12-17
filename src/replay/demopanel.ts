@@ -14,51 +14,35 @@ import {
   recordJumpSeconds,
   type ChatKind,
 } from './demo/chatkind.js';
-import { userinfoTimeline } from './demo/net.js';
-import { decodePlayerInfoRecords, type PlayerSample } from './demo/demo.js';
 import { buildAliasRegistry, normalizeName, type AliasRegistry } from './identity.js';
-import { buildSessions } from './demo/sessions.js';
 import { trackToClip } from './democlip.js';
 import { TRACK_PALETTE } from './tracks.js';
 import { FILE_KIND_LABEL, sniffFileKind } from './support/filekind.js';
 import type { Clip, RuleConfig } from './types.js';
+import {
+  clamp,
+  fmtSize,
+  teamLabel,
+  trackFacts,
+  trackFactsAcross,
+  type TrackFacts,
+} from './demo/track-facts.js';
+import {
+  MAX_PLAYER_ENTITY,
+  buildOccupancySessions,
+  buildPresenceWindows,
+  buildRosterRows,
+  buildSlotNameIndex,
+  buildUserinfoEvents,
+  nameAndGuidAtSlotFromIndex,
+  nameAtSlotFromIndex,
+  type OccupancySession,
+  type PresenceWindow,
+  type RosterRow,
+  type SlotNameIndex,
+} from './demo/roster.js';
 
-/** 名称时间线里的一条「某槽位在某 tick 的名字」事件（预解码后的结果，不再保留原始字节）。 */
-interface SlotNameEvent {
-  tick: number;
-  slot: number;
-  name: string;
-  guid: string;
-  userId: number;
-  isBot: boolean;
-}
-
-/** userinfo 名称时间线的预解码索引（载入后不变）。 */
-interface SlotNameIndex {
-  /** 槽位 → 该槽位的全部名称事件（按快照顺序，tick 单调不减）。 */
-  bySlot: Map<number, SlotNameEvent[]>;
-  /** 同 `bySlot`，但只收「条目键号 == 记录槽号」的事件；`nameAndGuidAtSlot` 按它查名字与 guid。 */
-  byKeyedSlot: Map<number, SlotNameEvent[]>;
-  /** guid → userinfo 里见过的名字（别名表用）。 */
-  accounts: Map<string, Set<string>>;
-}
-
-/** 二分：`list` 中最后一个 `tick <= atTick` 的下标；没有则 -1。 */
-function lastAtOrBefore(list: SlotNameEvent[], atTick: number): number {
-  let lo = 0;
-  let hi = list.length - 1;
-  let ans = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (list[mid].tick <= atTick) {
-      ans = mid;
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
-  }
-  return ans;
-}
+export type { RosterRow } from './demo/roster.js';
 
 /** 一位玩家在面板上的完整呈现数据：身份信息 + 其轨迹统计 + 在时间轴上的区间。 */
 interface DemoPlayerRow {
@@ -69,208 +53,6 @@ interface DemoPlayerRow {
   span: { from: number; to: number } | null;
   /** 轨迹汇总（帧数 / 跨度 / 队伍 / 生命 / 阵亡）；无轨迹时为 `null`。 */
   facts: TrackFacts | null;
-}
-
-/** 一个数值夹在区间内。 */
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-/** 把同一身份的多次在场并成互不重叠的区间列表（按起始升序）。 */
-function mergeSpans(list: Array<{ from: number; to: number; entity: number }>): Array<{ from: number; to: number; entity: number }> {
-  const sorted = [...list].sort((a, b) => a.from - b.from);
-  const out: Array<{ from: number; to: number; entity: number }> = [];
-  for (const s of sorted) {
-    const last = out[out.length - 1];
-    // `>=` 而不是 `>`：相邻（上一段结束 = 下一段开始）也算连续，不画一条零宽断口
-    if (last && s.from <= last.to) {
-      last.to = Math.max(last.to, s.to);
-      continue;
-    }
-    out.push({ from: s.from, to: s.to, entity: s.entity });
-  }
-  return out;
-}
-
-/** 一条采样是不是观察/未分配状态（team 0 = 未选阵营、1 = 观察者）。 */
-function isObserveSample(p: PlayerSample): boolean {
-  return p.team === 0 || p.team === 1;
-}
-
-/** Source 队伍号 → 显示标签（CS:S：0 未分配、1 观察者、2 T、3 CT）。 */
-function teamLabel(team: number | null | undefined): string {
-  switch (team) {
-    case 1:
-      return '观察者';
-    case 2:
-      return 'T';
-    case 3:
-      return 'CT';
-    case 0:
-      return '未分配';
-    default:
-      return '—';
-  }
-}
-
-/** 一条轨迹的运动 + 生命体征汇总：全部取自采样里已有的字段，不做推算。 */
-interface TrackFacts {
-  frames: number;
-  distance: number;
-  yawRange: number;
-  /** 本人走位跨度（世界包围盒对角线，HU）：只取非观察采样的包围盒。 */
-  extent: number;
-  teams: number[];
-  hp: { min: number; max: number } | null;
-  deaths: number[];
-  deadFrames: number;
-  /** 死亡后的自由视角时长（秒，时间加权，口径同 `observeSeconds`）。 */
-  deadSeconds: number;
-  /** 观察/未分配的采样条数（`team === 0` 未选阵营 / `1` 观察者）。 */
-  observeFrames: number;
-  /** 这些采样点覆盖的总时长（秒）与其中观察/未分配的时长 —— 占比一律用这两个数算。 */
-  seconds: number;
-  observeSeconds: number;
-}
-
-/** 从一条轨迹的采样里切出落在 `ranges`（升序、互不重叠）内的采样段，追加到 `out`。 */
-function collectSegments(
-  samples: ReadonlyArray<PlayerSample>,
-  ranges: ReadonlyArray<{ from: number; to: number }>,
-  out: PlayerSample[][],
-): void {
-  let k = 0;
-  for (const r of ranges) {
-    const seg: PlayerSample[] = [];
-    while (k < samples.length && samples[k].tick < r.from) k++;
-    while (k < samples.length && samples[k].tick <= r.to) {
-      seg.push(samples[k]);
-      k++;
-    }
-    if (seg.length > 0) out.push(seg);
-  }
-}
-
-/** 一份采样集合的运动 + 生命体征汇总 —— 全仓唯一实现（花名册行与详情都走这里）。 */
-function factsFromSegments(segs: ReadonlyArray<PlayerSample[]>, tickInterval: number): TrackFacts | null {
-  if (segs.length === 0) return null;
-  // 段可能来自不同轨迹 ⇒ 按起始 tick 排一次，`deaths` 才是升序的
-  // （其余读数都与顺序无关：极值、集合、求和、逐段位移）
-  const ordered = [...segs].sort((a, b) => a[0].tick - b[0].tick);
-  const bmin = [Infinity, Infinity, Infinity];
-  const bmax = [-Infinity, -Infinity, -Infinity];
-  let ylo = Infinity;
-  let yhi = -Infinity;
-  let ownFrames = 0;
-  const teams = new Set<number>();
-  let hpMin: number | null = null;
-  let hpMax: number | null = null;
-  let deadFrames = 0;
-  let deadSeconds = 0;
-  let observeFrames = 0;
-  let totalSeconds = 0;
-  let observeSeconds = 0;
-  let frames = 0;
-  const deaths: number[] = [];
-  const deathTicks = new Set<number>();
-  for (const s of ordered) {
-    frames += s.length;
-    for (let i = 0; i < s.length; i++) {
-      const p = s[i];
-      // 观察时段的位姿是镜头跟着别人：既不算他的走位（包围盒 / 朝向 / 位移），
-      // 也不算「本人操作」的采样条数
-      if (!isObserveSample(p)) {
-        ownFrames++;
-        for (let k = 0; k < 3; k++) {
-          const v = p.pos[k];
-          if (v < bmin[k]) bmin[k] = v;
-          if (v > bmax[k]) bmax[k] = v;
-        }
-        if (p.yaw < ylo) ylo = p.yaw;
-        if (p.yaw > yhi) yhi = p.yaw;
-      }
-      if (p.team !== null) teams.add(p.team);
-      // 每条采样代表它到下一条之间的时长（段内最后一条沿用本段前一段的间隔）——占比按时间加权
-      const dur = (i + 1 < s.length ? s[i + 1].tick - p.tick : i > 0 ? p.tick - s[i - 1].tick : 0) * tickInterval;
-      if (dur > 0) totalSeconds += dur;
-      if (isObserveSample(p)) {
-        observeFrames++;
-        if (dur > 0) observeSeconds += dur;
-      }
-      if (p.health !== null) {
-        hpMin = hpMin === null ? p.health : Math.min(hpMin, p.health);
-        hpMax = hpMax === null ? p.health : Math.max(hpMax, p.health);
-        if (p.health <= 0 || p.lifeState === 2) {
-          deadFrames++;
-          // 死后自由视角的时长：与 `observeSeconds` 同一套「每条采样代表它到下一条之间的时长」
-          if (dur > 0) deadSeconds += dur;
-        }
-      }
-      if (i > 0) {
-        const prev = s[i - 1];
-        const byLife = prev.lifeState !== 2 && p.lifeState !== null && p.lifeState === 2;
-        const byHp = (prev.health === null || prev.health > 0) && p.health !== null && p.health <= 0;
-        if ((byLife || byHp) && !deathTicks.has(p.tick)) {
-          deathTicks.add(p.tick);
-          deaths.push(p.tick * tickInterval);
-        }
-      }
-    }
-  }
-  let distance = 0;
-  for (const s of ordered) {
-    for (let i = 1; i < s.length; i++) {
-      // 观察时段的位移不算他的（镜头在跟别人）；两侧任一为观察态就跳过这一步
-      if (isObserveSample(s[i - 1]) || isObserveSample(s[i])) continue;
-      const a = s[i - 1].pos;
-      const b = s[i].pos;
-      distance += Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-    }
-  }
-  return {
-    frames,
-    distance,
-    // 一条「本人操作」的采样都没有（全程观察）时朝向跨幅无定义 ⇒ 记 0，不写 -Infinity
-    yawRange: ownFrames > 0 ? yhi - ylo : 0,
-    extent:
-      ownFrames > 0 ? Math.round(Math.hypot(bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2])) : 0,
-    teams: [...teams].sort((a, b) => a - b),
-    hp: hpMin === null || hpMax === null ? null : { min: hpMin, max: hpMax },
-    deaths,
-    deadFrames,
-    deadSeconds,
-    observeFrames,
-    seconds: totalSeconds,
-    observeSeconds,
-  };
-}
-
-/** 一整条轨迹的汇总（= 把这个实体的全部采样当一段）—— 用于「身份没有切出在场段」或「按实体而非身份看」的场合（`buildRows` / `jumpTo` 的整条口径）。 */
-function trackFacts(track: PlayerTrack, tickInterval: number): TrackFacts | null {
-  if (track.samples.length === 0) return null;
-  return factsFromSegments([track.samples], tickInterval);
-}
-
-/** 一个身份自己的读数 —— 按它自己的在场区间逐段裁切，并跨轨迹合并。 */
-function trackFactsAcross(
-  tracks: ReadonlyMap<number, PlayerTrack>,
-  spans: ReadonlyArray<{ from: number; to: number; entity: number }>,
-  tickInterval: number,
-): TrackFacts | null {
-  // 逐实体分组：同一实体的多段用一趟扫描切（`spans` 已按起点升序且互不重叠）
-  const rangesByEntity = new Map<number, Array<{ from: number; to: number }>>();
-  for (const s of spans) {
-    const list = rangesByEntity.get(s.entity);
-    if (list) list.push({ from: s.from, to: s.to });
-    else rangesByEntity.set(s.entity, [{ from: s.from, to: s.to }]);
-  }
-  const segs: PlayerSample[][] = [];
-  for (const [entity, ranges] of rangesByEntity) {
-    const track = tracks.get(entity);
-    if (!track || track.samples.length === 0) continue;
-    collectSegments(track.samples, ranges, segs);
-  }
-  return factsFromSegments(segs, tickInterval);
 }
 
 /** 面板与 3D 场景的挂钩：选中一条有轨迹的对象时把它变成可播放的轨道并切到对应视角。 */
@@ -309,92 +91,7 @@ export interface DemoPanelOptions {
   onWhoName?: (entity: number, name: string) => void;
 }
 
-/** Source 把实体号 1..64 留给玩家槽位；更大的实体号是地图物件 / NPC，不是「人物视角」。 */
-const MAX_PLAYER_ENTITY = 64;
 
-
-/** 文件大小的可读写法：小于 1 MB 用 KB，否则 MB（一位小数）。仅用于展示，不参与解析判断。 */
-function fmtSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '—';
-  return bytes < 1048576 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / 1048576).toFixed(1)} MB`;
-}
-
-/** 花名册行：一次在场（占用会话）或一条可用轨迹，二者合并后的呈现单位。 */export interface RosterRow {
-  key: number;
-  name: string;
-  /** 这个人在录像里出现过的全部写法（本行当前显示名 + 聊天/连接行里同账号的其它名字）。 */
-  aliases: string[];
-  /** 真账号的 guid（bot / 无 userinfo 的行为空串）；用户手工并入名字时用它当键。 */
-  guid: string;
-  /** 观察/未分配的采样条数与该行统计用的总采样条数（比例见 `sampledFrames`；0 表示没统计到）。 */
-  observeFrames: number;
-  sampledFrames: number;
-  /** 时长口径（秒）：观察占比用它算，避免采样密度带偏（见 `TrackFacts.seconds`）。 */
-  seconds: number;
-  observeSeconds: number;
-  /** 死亡后自由视角时长（秒），与 `observeSeconds` 分开标注。 */
-  deadSeconds: number;
-  isBot: boolean;
-  /** 该行是不是真账号（依据：`userinfo` 更新流里出现过 非空且不是 `BOT` 的 guid）。 */
-  human: boolean;
-  /** 该行的主实体号：点选跳转与轨迹配色取它 —— 主实体 = 他最早那一段的实体，因此「点这个人」= 从头看他，不会被采样最长的那段带到中途。 */
-  entity: number;
-  /** 该身份占过的全部实体号（升序，`entity` 必在其中）。 */
-  entities: number[];
-  /** 该身份逐次在场的区间（tick，升序，相邻/重叠已并段）—— `entities` 是「占过哪些实体」，这里是「什么时候在、什么时候不在」。 */
-  spans: Array<{ from: number; to: number; entity: number }>;
-  /** 连接区间（会话口径，与位姿无关）：被踢的人在重连窗口里"连着但没出生"，`spans` 里没有段，这里仍算在场。`spans` 回答"能不能看他的位姿"，`connected` 回答"他在不在服务器上"。 */
-  connected: Array<{ from: number; to: number }>;
-  from: number;
-  to: number;
-  moving: number;
-  /** 该行是否有可用位姿轨迹。 */
-  hasTrack: boolean;
-  /** 队伍标签（`PlayerSample.team` → `teamLabel`）；没轨迹 / 没下发过队伍时为 `'—'`。 */
-  team: string;
-  /** 该行区间内的阵亡次数（无轨迹时为 0）。 */
-  deaths: number;
-  /** 该身份在场期间被管理员踢出的次数（出自断开公告）。 */
-  kicks: number;
-}
-
-/** 「在场窗口」：一条实体轨迹的 tick 覆盖范围 + 它的生命体征汇总（花名册的候选行）。由 `presenceWindows` 计算并缓存在 `presenceCache` 里（载入后不变）。 */
-interface PresenceWindow {
-  slot: number;
-  name: string;
-  isBot: boolean;
-  from: number;
-  to: number;
-  /** 本人走位跨度（非观察采样的世界包围盒对角线，HU）= 该轨迹 `trackFacts.extent`。 */
-  moving: number;
-  /** 该窗口对应的轨迹本身。 */
-  track: PlayerTrack;
-  team: number | null;
-  deaths: number;
-  /** 观察/未分配的采样条数与总采样条数（条数口径，仅留档；占比请用下面的秒数）。 */
-  observeFrames: number;
-  sampledFrames: number;
-  /** 该窗口覆盖的时长（秒）与其中观察/未分配时长 —— 占比一律按这两个数算（见 `TrackFacts.seconds`）。 */
-  seconds: number;
-  observeSeconds: number;
-  /** 其中死亡后自由视角的时长（秒）；与 `observeSeconds` 分开标注。 */
-  deadSeconds: number;
-}
-
-/** 「占用会话」：一个槽位一次「进服 → 换人/退场」（由 `occupancySessions` 计算并缓存）。 */
-interface OccupancySession {
-  slot: number;
-  name: string;
-  /** `player_info_s` 的 guid（`BOT` = 服务器机器人；解码失败为空串）。花名册按它判身份。 */
-  guid: string;
-  isBot: boolean;
-  from: number;
-  to: number;
-  /** 会话是怎么结束的：下一条 userinfo / 断开公告（`被管理员踢出` 等）/ 片尾。 */
-  endReason?: string;
-  /** 该次结束是断开公告给出的（而不是被下一条 userinfo 截断）⇒ 可精确到秒。 */
-  fromDisconnect?: boolean;
-}
 
 /** 详情面板的取值主体：一个身份，以及只属于它的那些读数。 */
 interface DetailSubject {
@@ -622,13 +319,7 @@ export class DemoPanel {
   /** 按当前 tick 取该槽位的显示名（名称轮换）。 */
   private nameAtSlot(slot: number, atTick?: number): string {
     const now = atTick ?? (this.opts.currentTick ? this.opts.currentTick() : Infinity);
-    const list = this.nameIndex?.bySlot.get(slot);
-    if (!list || list.length === 0) return '';
-    // 取最后一个 <= now 且名字非空的事件（解码器已过滤乱码）
-    for (let i = lastAtOrBefore(list, now); i >= 0; i--) {
-      if (list[i].name.length > 0) return list[i].name;
-    }
-    return '';
+    return nameAtSlotFromIndex(this.nameIndex, slot, now);
   }
 
   /** 按当前 tick 刷新「在服是谁」的抬头（名称轮换，帧循环调用）。 */
@@ -759,56 +450,8 @@ export class DemoPanel {
   /** 在场区间：每条实体轨迹的 tick 覆盖范围 = 这个占用者「在场」的时间窗。 */
   private presenceWindows(): PresenceWindow[] {
     if (this.presenceCache) return this.presenceCache;
-    const r = this.result;
-    if (!r) return [];
-    const out: PresenceWindow[] = [];
-    for (const t of r.players) {
-      // 只收录有有效视角的轨迹：采样点太少的实体切过去也看不出动作，不该占一个圆。
-      if (t.samples.length < 50) continue;
-      // 只收录玩家实体：`r.players` 里混着地图物件与 NPC（如 `CWorld`、`CBaseEntity`、`CDynamicProp`、`CFuncRotating`），它们不是「人物视角」，列进花名册会让数量与人对不上。
-      if (t.entityIndex < 1 || t.entityIndex > MAX_PLAYER_ENTITY) continue;
-      if (!isPlayerClass(t.className)) continue;
-      const slot = t.entityIndex - 1;
-      // 不要求该槽在 `userinfo` 里有名字：部分录像的 `userinfo` 只有槽 0（录制机器人），其余人只出现在轨迹里。
-      const gapTicks = Math.max(60, Math.round(4 / Math.max(1e-6, this.tickInterval)));
-      const runs: Array<{ from: number; to: number; seg: PlayerSample[] }> = [];
-      let run: { from: number; to: number; seg: PlayerSample[] } | null = null;
-      for (const s of t.samples) {
-        if (!run) run = { from: s.tick, to: s.tick, seg: [s] };
-        else if (s.tick - run.to > gapTicks) {
-          runs.push(run);
-          run = { from: s.tick, to: s.tick, seg: [s] };
-        } else {
-          run.to = s.tick;
-          run.seg.push(s);
-        }
-      }
-      if (run) runs.push(run);
-      for (const w of runs) {
-      const name = this.nameFor(slot, t.entityIndex, w.to);
-      const guidIsBot = (this.nameAndGuidAtSlot(slot, w.to)?.guid ?? 'BOT') === 'BOT';
-      // 运动量（本人走位跨度＝非观察采样的世界包围盒对角线）：给自动跟随当判据用。
-      const facts = factsFromSegments([w.seg], this.tickInterval);
-      out.push({
-        slot,
-        name,
-        isBot: guidIsBot,
-        from: w.from,
-        to: w.to,
-        track: t,
-        moving: facts ? facts.extent : 0,
-        team: facts && facts.teams.length > 0 ? facts.teams[0] : null,
-        deaths: facts ? facts.deaths.length : 0,
-        observeFrames: facts ? facts.observeFrames : 0,
-        sampledFrames: facts ? facts.frames : 0,
-        seconds: facts ? facts.seconds : 0,
-        observeSeconds: facts ? facts.observeSeconds : 0,
-        deadSeconds: facts ? facts.deadSeconds : 0,
-      });
-      }
-    }
-    this.presenceCache = out;
-    return out;
+    this.presenceCache = buildPresenceWindows(this.result, this.nameIndex, this.tickInterval);
+    return this.presenceCache;
   }
 
   /** 时间线：横轴 = 录像时长；每位在场过的人一行。 */
@@ -899,41 +542,7 @@ export class DemoPanel {
 
   /** 把 `userinfoTimeline` 一次性解成按槽位分桶的事件数组（`SlotNameIndex`）。 */
   private buildNameIndex(): SlotNameIndex {
-    const bySlot = new Map<number, SlotNameEvent[]>();
-    const byKeyedSlot = new Map<number, SlotNameEvent[]>();
-    const accounts = new Map<string, Set<string>>();
-    const push = (target: Map<number, SlotNameEvent[]>, slot: number, ev: SlotNameEvent): void => {
-      const list = target.get(slot);
-      if (list) list.push(ev);
-      else target.set(slot, [ev]);
-    };
-    for (const snap of userinfoTimeline) {
-      for (const e of snap.entries) {
-        if (!e.value || e.value.length === 0) continue;
-        for (const rec of decodePlayerInfoRecords(e.value, e.idx)) {
-          const ev: SlotNameEvent = {
-            tick: snap.tick,
-            slot: rec.slot,
-            name: rec.name,
-            guid: rec.guid,
-            userId: rec.userId,
-            isBot: rec.isBot,
-          };
-          push(bySlot, rec.slot, ev);
-          // `nameAndGuidAtSlot` 只认「条目键号 == 记录槽号」的条目（记入 `byKeyedSlot`）。
-          if (rec.slot === e.idx) push(byKeyedSlot, rec.slot, ev);
-          if (rec.guid.length > 0 && rec.guid !== 'BOT') {
-            let names = accounts.get(rec.guid);
-            if (!names) {
-              names = new Set<string>();
-              accounts.set(rec.guid, names);
-            }
-            names.add(rec.name);
-          }
-        }
-      }
-    }
-    return { bySlot, byKeyedSlot, accounts };
+    return buildSlotNameIndex();
   }
 
   /** 真账号的已知名字（guid → userinfo 里见到的名字）。别名表用它把聊天里完全同名的候选名连回账号。 */
@@ -946,7 +555,6 @@ export class DemoPanel {
     this.aliases = buildAliasRegistry(
       this.result?.chat ?? [],
       this.accountNames(),
-      // 发送者槽位 → guid：聊天行的 `from`（ent_idx）与 userinfo 同一坐标系，据此把发言连回账号
       (slot, tick) => {
         const at = this.nameAndGuidAtSlot(slot, tick);
         return at ? at.guid : '';
@@ -956,10 +564,7 @@ export class DemoPanel {
 
   /** 某槽位在 tick 时刻的 userinfo 名字与 guid（取最后一个 <= tick 的快照；没有则 null）。 */
   private nameAndGuidAtSlot(slot: number, tick: number): { name: string; guid: string } | null {
-    const list = this.nameIndex?.byKeyedSlot.get(slot);
-    if (!list || list.length === 0) return null;
-    const i = lastAtOrBefore(list, tick);
-    return i >= 0 ? { name: list[i].name, guid: list[i].guid } : null;
+    return nameAndGuidAtSlotFromIndex(this.nameIndex, slot, tick);
   }
 
   /** 刷新「档案里连不到账号的名字」提示：这些名字在聊天里出现过，但没有任何字段能把它们连到账号（同一个显示名可能被两个账号先后用过 ⇒ 程序不硬猜，如实列出即可，不需要用户操作）。 */
@@ -972,13 +577,7 @@ export class DemoPanel {
         : '';
   }
 
-  /** 该账号的别名集合（含本行当前显示名）；没有额外写法时只含它自己。 */
-  private aliasesFor(guid: string, ownName: string): string[] {
-    const set = new Set<string>();
-    if (ownName) set.add(ownName);
-    for (const n2 of this.aliases.namesByGuid.get(guid) ?? []) set.add(n2);
-    return [...set];
-  }
+
 
   /** 按名字找人（供「点过关记录跳转」切视角）：先原样比，再按归一化名（剥服务器前缀）比，最后查别名表 —— 服务器改过名的人也能被认出来。 */
   resolveEntityByName(name: string): number | null {
@@ -1349,120 +948,16 @@ export class DemoPanel {
   roster(ratio: number): RosterRow[] {
     void ratio;
     if (!this.result) return [];
-    // 载入后不变 ⇒ 整表缓存（见 `rosterCache` 的说明）；帧循环每帧都会调到这里
     if (this.rosterCache) return this.rosterCache;
-    const rows: RosterRow[] = [];
-    // 一个实体可能有多段在场窗（实体号被回收，见 `presenceWindows` 的分段）⇒ 值必须是数组
-    const wins = new Map<number, PresenceWindow[]>();
-    for (const p of this.presenceWindows()) {
-      const list = wins.get(p.slot + 1);
-      if (list) list.push(p);
-      else wins.set(p.slot + 1, [p]);
-    }
-    // 读数裁切用的轨迹表（口径同 `presenceWindows`）—— 行与详情共用同一张，见 `viewTracks`
-    const tracks = this.viewTracks();
-    const covered = new Set<number>();
-    // ① 占用身份（已按身份合并）
-    for (const g of this.occupancyIdentities()) {
-      for (const e of g.entities) covered.add(e);
-      // 逐次在场的区间列表（合并身份会抹掉「退出又进来」这件事）：每次占用一条，有位姿就用该实体的采样窗口（与点击跳转同口径），没有就用占用事件本身的 tick 区间；相邻/重叠的再并成一段，免得同一段被画成两条。
-      const spans = mergeSpans(
-        g.sessions
-          .flatMap((s) => {
-            const ws = wins.get(s.entity) ?? [];
-            // 没有窗的实体（还没进实体流）沿用占用事件本身的区间；有窗的交集可能不止一段。
-            if (ws.length === 0) return [{ from: s.from, to: s.to, entity: s.entity }];
-            return ws
-              .map((w) => ({ from: Math.max(w.from, s.from), to: Math.min(w.to, s.to), entity: s.entity }))
-              .filter((x) => x.to > x.from);
-          })
-          // 该次占用期间实体没有任何采样 ⇒ 这一段没有位姿，丢掉；
-          // 丢掉后 spans 为空时，下面用占用事件本身的区间兜底。
-          ,
-      );
-      // 主实体 = 他最早那一段的实体：点花名册就是「从头看他」，`jumpTo` 也以它为跳转基准。
-      const entity = spans.length > 0 ? spans[0].entity : g.entities[0];
-      const slot = entity - 1;
-      // 读数 = 该身份自己的那几段在场区间的汇总：逐段取「该段那条轨迹」再合并。
-      const facts = trackFactsAcross(tracks, spans, this.tickInterval);
-      // 该身份有没有「可用视角」（任一实体有采样窗口）—— 无位姿的行照常列出，只是点它切不过去。
-      const hasTrack = g.entities.some((e) => (wins.get(e)?.length ?? 0) > 0);
-      // 行的区间取自 `spans`（与进度条上画的区间、点击跳转同口径）：`spans` 已按 from 升序，
-      // 首段起点、末段终点就是这一行的时间范围。没有任何位姿时才退回占用事件本身的并集。
-      const from = spans.length > 0 ? spans[0].from : g.from;
-      const to = spans.length > 0 ? spans[spans.length - 1].to : g.to;
-      // 名字可能整场都取不到（例如该槽位的 userinfo 值为空）⇒ 与其留空，不如在名字位写明「存档 userinfo 为空」。
-      const ownNames = g.guid ? [...(this.aliases.namesByGuid.get(g.guid) ?? [])] : [];
-      const rowName =
-        ownNames[0] || this.nameFor(slot, entity, to) || `未知名 · 实体 #${entity}（存档 userinfo 为空）`;
-      rows.push({
-        key: rows.length,
-        name: rowName,
-        aliases: this.aliasesFor(g.guid, rowName),
-        guid: g.guid,
-        observeFrames: facts ? facts.observeFrames : 0,
-        sampledFrames: facts ? facts.frames : 0,
-        seconds: facts ? facts.seconds : 0,
-        observeSeconds: facts ? facts.observeSeconds : 0,
-        // 死后自由视角：与观察时长分开标注，不参与观察占比
-        deadSeconds: facts ? facts.deadSeconds : 0,
-        isBot: g.isBot,
-        human: g.human,
-        entity,
-        entities: g.entities,
-        spans,
-        connected: mergeSpans(g.sessions.map((s) => ({ from: s.from, to: s.to, entity: s.entity }))).map((s) => ({ from: s.from, to: s.to })),
-        from,
-        to,
-        moving: facts ? facts.extent : 0,
-        hasTrack,
-        team: facts && facts.teams.length > 0 ? teamLabel(facts.teams[0]) : '—',
-        kicks: g.sessions.filter((s) => /踢|kick/i.test(s.reason ?? '')).length,
-        deaths: facts ? facts.deaths.length : 0,
-      });
-    }
-    // ② 有轨迹但更新流里没有的实体（录制机器人：只在签名表里、从不更新 userinfo）
-    // 同一实体可能有多段在场窗（实体号回收）⇒ 先按实体归组，一行画多段，不拆成多行。
-    const winByEntity = new Map<number, PresenceWindow[]>();
-    for (const p of this.presenceWindows()) {
-      const entity = p.slot + 1;
-      const list = winByEntity.get(entity);
-      if (list) list.push(p);
-      else winByEntity.set(entity, [p]);
-    }
-    for (const [entity, ws] of winByEntity) {
-      if (covered.has(entity)) continue;
-      const spans = ws.map((w) => ({ from: w.from, to: w.to, entity }));
-      const facts = trackFactsAcross(tracks, spans, this.tickInterval);
-      const head = ws[0];
-      rows.push({
-        key: rows.length,
-        name: this.nameFor(head.slot, entity, head.to) || `未知名 · 实体 #${entity}（存档 userinfo 为空）`,
-        // 这一支没有 userinfo 会话 ⇒ 没有 guid 可查别名（聊天里连不连得上另说，见详情面板的说明）
-        aliases: [],
-        guid: '',
-        observeFrames: facts ? facts.observeFrames : 0,
-        sampledFrames: facts ? facts.frames : 0,
-        seconds: facts ? facts.seconds : 0,
-        observeSeconds: facts ? facts.observeSeconds : 0,
-        deadSeconds: facts ? facts.deadSeconds : 0,
-        isBot: head.isBot,
-        // 这一支来自「可用轨迹」而没有 `userinfo` 会话 ⇒ 无 guid 可判，不当作真账号
-        human: false,
-        entity,
-        entities: [entity],
-        spans,
-        connected: spans.map((s) => ({ from: s.from, to: s.to })),
-        from: spans[0].from,
-        to: spans[spans.length - 1].to,
-        moving: facts ? facts.extent : 0,
-        hasTrack: true,
-        team: facts && facts.teams.length > 0 ? teamLabel(facts.teams[0]) : '—',
-        kicks: 0,
-        deaths: facts ? facts.deaths.length : 0,
-      });
-    }
-    this.rosterCache = rows.sort((a, b) => a.from - b.from);
+    this.rosterCache = buildRosterRows({
+      result: this.result,
+      nameIndex: this.nameIndex,
+      aliases: this.aliases,
+      presence: this.presenceWindows(),
+      sessions: this.occupancySessions(),
+      tracks: this.viewTracks(),
+      tickInterval: this.tickInterval,
+    });
     return this.rosterCache;
   }
 
@@ -1474,122 +969,23 @@ export class DemoPanel {
     return this.viewTrackCache;
   }
 
-  /** 占用身份表：把「占用会话」按身份合并 —— 花名册要回答的是「这段录像里有谁」。 */
-  private occupancyIdentities(): Array<{
-    entities: number[];
-    /** 真账号的 guid（bot 为空串）；别名表按它取该人的其它写法。 */
-    guid: string;
-    isBot: boolean;
-    /** 该身份是不是真账号（`userinfo` 里 guid 非空且不是 `BOT`）。见 `RosterRow.human`。 */
-    human: boolean;
-    from: number;
-    to: number;
-    sessions: Array<{ entity: number; from: number; to: number; reason?: string }>;
-  }> {
-    const groups = new Map<
-      string,
-      {
-        entities: Set<number>;
-        guid: string;
-        isBot: boolean;
-        human: boolean;
-        from: number;
-        to: number;
-        sessions: Array<{ entity: number; from: number; to: number; reason?: string }>;
-      }
-    >();
-    for (const s of this.occupancySessions()) {
-      const human = s.guid.length > 0 && s.guid !== 'BOT';
-      const key = human ? `g:${s.guid}` : `s:${s.slot}`;
-      const one = { entity: s.slot + 1, from: s.from, to: s.to, reason: s.endReason };
-      const cur = groups.get(key);
-      if (!cur) {
-        groups.set(key, {
-          entities: new Set([s.slot + 1]),
-          guid: human ? s.guid : '',
-          isBot: s.isBot,
-          human,
-          from: s.from,
-          to: s.to,
-          sessions: [one],
-        });
-        continue;
-      }
-      cur.entities.add(s.slot + 1);
-      cur.isBot = cur.isBot && s.isBot;
-      cur.human = cur.human || human;
-      cur.from = Math.min(cur.from, s.from);
-      cur.to = Math.max(cur.to, s.to);
-      cur.sessions.push(one);
-    }
-    return [...groups.values()].map((g) => ({
-      entities: [...g.entities].sort((a, b) => a - b),
-      guid: g.guid,
-      isBot: g.isBot,
-      human: g.human,
-      from: g.from,
-      to: g.to,
-      sessions: g.sessions.sort((a, b) => a.from - b.from),
-    }));
-  }
-
   /** 占用会话表：某槽位一次「进服 → 换人/退场」= 一条。 */
   private occupancySessions(): OccupancySession[] {
     if (this.sessionsCache) return this.sessionsCache;
-    if (!this.result) return [];
-    // 会话由 `demo/sessions.ts` 的状态机统一产出（按事件推，不依赖槽位顺序）；这里只做形状适配。
-    const out: OccupancySession[] = buildSessions(this.result, this.totalTicks).map((s) => ({
-      slot: s.slot,
-      name: s.name,
-      guid: s.guid,
-      isBot: s.isBot,
-      from: s.from,
-      to: s.to,
-      endReason: s.endReason,
-      fromDisconnect: s.end === 'disconnect',
-    }));
-    this.sessionsCache = out;
-    return out;
-  }
-
-  /** 名字三级兜底（顺序固定，判据都是「拿得到才用」）： */
-  private nameFor(slot: number, entity: number, atTick: number): string {
-    const live = this.nameAtSlot(slot, atTick);
-    if (live.length > 0) return live;
-    const signed = this.result?.playerInfos.find((p) => p.slot === slot)?.name;
-    if (signed !== undefined && signed.length > 0) return signed;
-    const cls = this.result?.players.find((t) => t.entityIndex === entity)?.className;
-    return cls ? `${cls} #${entity}` : `#${entity}`;
+    this.sessionsCache = buildOccupancySessions(this.result, this.totalTicks);
+    return this.sessionsCache;
   }
 
   /** 供底部时间轴使用的占用标记：每个「进服 / 换人」点一条，带那一刻的在场名单（供滑杆上的圆簇按播放头查询）。 */
   occupancyMarks(): Array<{ ratio: number; items: Array<{ name: string; isBot: boolean; entity: number }> }> {
     const total = Math.max(1, this.totalTicks);
     const presence = this.presenceWindows();
-    return this.buildEvents().map((e) => ({
+    return buildUserinfoEvents().map((e) => ({
       ratio: clamp(e.tick / total, 0, 1),
       items: presence
         .filter((p) => e.tick >= p.from && e.tick <= p.to)
         .map((p) => ({ name: p.name, isBot: p.isBot, entity: p.slot + 1 })),
     }));
-  }
-
-  /** 占用事件：从 `userinfoTimeline` 里按「槽位的 `userId` 发生变化」抽出进服 / 换人点。 */
-  private buildEvents(): Array<{ tick: number; slot: number; name: string; userId: number; guid: string; isBot: boolean }> {
-    const out: Array<{ tick: number; slot: number; name: string; userId: number; guid: string; isBot: boolean }> = [];
-    // 去重键是记录自己的槽号（一个条目可能含多条 `player_info_s`，槽号 ≠ 条目键）；
-    // 名字/guid 的可打印性与 userID 合理性统一在解码器里判。
-    const lastUid = new Map<number, number>();
-    for (const snap of userinfoTimeline) {
-      for (const ent of snap.entries) {
-        for (const rec of decodePlayerInfoRecords(ent.value, ent.idx)) {
-          if (lastUid.get(rec.slot) === rec.userId) continue;
-          lastUid.set(rec.slot, rec.userId);
-          out.push({ tick: snap.tick, slot: rec.slot, name: rec.name, userId: rec.userId, guid: rec.guid, isBot: rec.isBot });
-        }
-      }
-    }
-    return out;
   }
 
   /** 按「一个身份 + 实际要看的那个实体」拼出详情主体。 */
