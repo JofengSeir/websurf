@@ -191,7 +191,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     telemetry.setTracks(activeSession().ready);
   }
 
-  // 双轨录像比对（VW-05 侧栏 + 底部可收起比对带 + 3D 快慢着色/偏差连线）
+  // 双轨录像比对（VW-05 侧栏 + 底部可收起比对带 + 3D 双模型/偏差连线）
   const compareVisuals = new CompareVisuals(scene);
   const comparePane = qs('pane-compare');
   const compareStrip = qs('compareStrip');

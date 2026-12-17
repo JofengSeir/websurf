@@ -273,7 +273,8 @@ export class ReplayPlayer {
     const track = this.tracks.follow;
     if (!track) return 0;
     const local = this.tracks.localTime(track, t);
-    return local === null ? 0 : indexInClip(track.clip, local);
+    // 主时钟减去 track.offset 可能把帧边界舍入成极小的负偏差；留 1e-9 秒容差，逐帧步进才不会原地退回上一帧。
+    return local === null ? 0 : indexInClip(track.clip, local + 1e-9);
   }
 
   /** 当前主时钟下跟随轨道的插值位姿（第一人称相机取它）。 */

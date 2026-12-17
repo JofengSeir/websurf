@@ -7,7 +7,7 @@
 import type { Track } from '../types.js';
 import {
   computeReplayComparison,
-  frameAtClockTime,
+  compareFrameAtClockTime,
   type CompareAlignMode,
   type CompareFrame,
   type ReplayComparison,
@@ -52,6 +52,9 @@ export class ComparePanel {
   private active = true;
   private comparison: ReplayComparison | null = null;
   private lastClockTime = 0;
+  /** 时钟未跨越下一帧且比对结果/激活状态未变时跳过重复求值与 DOM 写入。 */
+  private lastAppliedTime = Number.NaN;
+  private cursorDirty = true;
 
   // 底部比对带实时节点引用（每帧只改这几个文本与 1 根播放头 left，零重建 DOM）
   private stripDeltaEl: HTMLElement | null = null;
@@ -76,6 +79,10 @@ export class ComparePanel {
     this.active = on;
     this.visuals.setActive(on);
     this.syncStripVisibility();
+    if (on) {
+      this.cursorDirty = true;
+      this.updateCursor(this.lastClockTime);
+    }
   }
 
   setTracks(tracks: readonly Track[]): void {
@@ -91,10 +98,15 @@ export class ComparePanel {
   updateCursor(clockTime: number): void {
     this.lastClockTime = clockTime;
     const cmp = this.comparison;
-    if (!cmp || !this.active) return;
-    this.visuals.updateCursor(clockTime);
+    if (!cmp) return;
+    if (!this.active) {
+      this.cursorDirty = true;
+      return;
+    }
+    if (!this.cursorDirty && clockTime === this.lastAppliedTime) return;
 
-    const f = frameAtClockTime(cmp.frames, clockTime);
+    const f = compareFrameAtClockTime(cmp, clockTime);
+    this.visuals.updateCursor(clockTime, f);
     if (!f) return;
     this.paintLiveReadout(f);
     if (this.stripHeadEl) {
@@ -102,6 +114,8 @@ export class ComparePanel {
       const ratio = span > 1e-6 ? Math.max(0, Math.min(1, (clockTime - cmp.clockStartA) / span)) : f.ratio;
       this.stripHeadEl.style.setProperty('--cmp-ratio', ratio.toFixed(4));
     }
+    this.lastAppliedTime = clockTime;
+    this.cursorDirty = false;
   }
 
   private recompute(): void {
@@ -115,6 +129,8 @@ export class ComparePanel {
     this.visuals.setActive(this.active);
     this.callbacks.onComparisonChanged?.(this.comparison);
     this.render();
+    this.cursorDirty = true;
+    this.lastAppliedTime = Number.NaN;
     if (this.comparison) this.updateCursor(this.lastClockTime);
   }
 
@@ -127,25 +143,33 @@ export class ComparePanel {
     if (this.stripDeltaEl) {
       const absT = Math.abs(f.deltaTime);
       if (absT < 0.005) {
-        this.stripDeltaEl.textContent = '持平 0.00s';
-        this.stripDeltaEl.className = 'cmp-live-main';
+        this.setText(this.stripDeltaEl, '持平 0.00s');
+        this.setClass(this.stripDeltaEl, 'cmp-live-main');
       } else if (f.deltaTime > 0) {
-        this.stripDeltaEl.textContent = `落后 ${absT.toFixed(2)}s`;
-        this.stripDeltaEl.className = 'cmp-live-main is-err';
+        this.setText(this.stripDeltaEl, `落后 ${absT.toFixed(2)}s`);
+        this.setClass(this.stripDeltaEl, 'cmp-live-main is-err');
       } else {
-        this.stripDeltaEl.textContent = `领先 ${absT.toFixed(2)}s`;
-        this.stripDeltaEl.className = 'cmp-live-main is-ok';
+        this.setText(this.stripDeltaEl, `领先 ${absT.toFixed(2)}s`);
+        this.setClass(this.stripDeltaEl, 'cmp-live-main is-ok');
       }
     }
     if (this.stripPosEl) {
       const ud = Math.abs(f.deltaUp) < 1 ? '同高' : `${f.deltaUp > 0 ? '偏高' : '偏低'} ${Math.round(Math.abs(f.deltaUp))}u`;
       const lr = Math.abs(f.deltaRight) < 1 ? '居中' : `${f.deltaRight > 0 ? '偏右' : '偏左'} ${Math.round(Math.abs(f.deltaRight))}u`;
-      this.stripPosEl.textContent = `${ud} · ${lr} · 视角 ${f.angleDeltaDeg.toFixed(0)}°`;
+      this.setText(this.stripPosEl, `${ud} · ${lr} · 视角 ${f.angleDeltaDeg.toFixed(0)}°`);
     }
     if (this.stripPhysEl) {
       const meSign = f.deltaMePct >= 0 ? '+' : '';
-      this.stripPhysEl.textContent = `速度 ${fmtSignedInt(f.deltaSpeed)} · 机械能 ${meSign}${f.deltaMePct.toFixed(1)}%`;
+      this.setText(this.stripPhysEl, `速度 ${fmtSignedInt(f.deltaSpeed)} · 机械能 ${meSign}${f.deltaMePct.toFixed(1)}%`);
     }
+  }
+
+  private setText(el: HTMLElement, text: string): void {
+    if (el.textContent !== text) el.textContent = text;
+  }
+
+  private setClass(el: HTMLElement, className: string): void {
+    if (el.className !== className) el.className = className;
   }
 
   private render(): void {
@@ -289,10 +313,9 @@ export class ComparePanel {
 
     // 5. 显示开关
     const optSec = this.makeSec('呈现开关');
-    optSec.body.appendChild(this.makeCheck('3D 快慢着色与当前帧连线', this.show3d, (on) => {
+    optSec.body.appendChild(this.makeCheck('3D 当前帧偏差连线', this.show3d, (on) => {
       this.show3d = on;
       this.visuals.setEnabled(on);
-      if (on) this.visuals.updateCursor(this.lastClockTime);
     }));
     optSec.body.appendChild(this.makeCheck('底部逐帧比对带', this.showStrip, (on) => {
       this.showStrip = on;

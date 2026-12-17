@@ -5,7 +5,7 @@
  * 不假设或编造地图地形名称；位置偏差按基准轨 A 当前帧的水平朝向分解为前后 / 左右 / 高低分量。
  */
 import type { Clip, Track } from '../types.js';
-import { sampleClip } from '../sampling.js';
+import { indexInClip, sampleClip } from '../sampling.js';
 
 /** 默认 Source / Surf 重力加速度（HU/s²），按单位质量 m = 1 计算比势能与比机械能。 */
 export const DEFAULT_COMPARE_GRAVITY = 800;
@@ -141,6 +141,7 @@ export interface ReplayComparison {
   maxAngleDeltaDeg: number;
   avgAbsUp: number;
   avgAbsRight: number;
+  /** 统计、色带与关键点用的抽样帧（最多约 600 点）；游标实时读数用 compareFrameAtClockTime 逐帧求值。 */
   frames: readonly CompareFrame[];
   paceBands: readonly PaceBand[];
   energyLossBands: readonly EnergyLossBand[];
@@ -163,6 +164,19 @@ interface PreparedRun {
   speedHoriz: Float32Array;
   minY: number;
 }
+
+/** 逐帧游标求值所需的数据源；不挂到结果对象上，随 ReplayComparison 被弱引用回收。 */
+interface CompareSource {
+  clipA: Clip;
+  clipB: Clip;
+  runA: PreparedRun;
+  runB: PreparedRun;
+  offsetA: number;
+  gravity: number;
+  yRef: number;
+}
+
+const comparisonSources = new WeakMap<ReplayComparison, CompareSource>();
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
@@ -399,6 +413,147 @@ function matchTrackBIndices(
   return out;
 }
 
+function poseFromSample(sample: NonNullable<ReturnType<typeof sampleClip>>): ComparePose {
+  return {
+    pos: [sample.pos[0], sample.pos[1], sample.pos[2]],
+    yawDeg: sample.ang[0],
+    pitchDeg: sample.ang[1],
+    hullHeight: sample.hullHeight,
+    eyeHeight: sample.eyeHeight,
+    standTopExt: sample.standTopExt,
+    standBottomExt: sample.standBottomExt,
+  };
+}
+
+function fallbackPose(x: number, y: number, z: number, yawDeg: number, pitchDeg: number): ComparePose {
+  return { pos: [x, y, z], yawDeg, pitchDeg, hullHeight: 0, eyeHeight: 0, standTopExt: 0, standBottomExt: 0 };
+}
+
+function mechanicalEnergyAt(
+  clip: Clip,
+  run: PreparedRun,
+  idx: number,
+  gravity: number,
+  yRef: number,
+): number {
+  const k = idx - run.startIdx;
+  const speed = run.speed3d[k] ?? 0;
+  const y = clip.pos[idx * 3 + 1] ?? 0;
+  return 0.5 * speed * speed + gravity * (y - yRef);
+}
+
+/** 用一对原始帧下标现算一帧完整比对指标；抽样帧与逐帧游标共用，保证口径一致。 */
+function buildCompareFrame(
+  clipA: Clip,
+  runA: PreparedRun,
+  clipB: Clip,
+  runB: PreparedRun,
+  idxA: number,
+  idxB: number,
+  trackAOffset: number,
+  gravity: number,
+  yRef: number,
+  prevMeB: number,
+  hasPrevMeB: boolean,
+): CompareFrame {
+  const kA = idxA - runA.startIdx;
+  const kB = idxB - runB.startIdx;
+  const pA = idxA * 3;
+  const pB = idxB * 3;
+
+  const ax = clipA.pos[pA];
+  const ay = clipA.pos[pA + 1];
+  const az = clipA.pos[pA + 2];
+  const bx = clipB.pos[pB];
+  const by = clipB.pos[pB + 1];
+  const bz = clipB.pos[pB + 2];
+
+  const dx = bx - ax;
+  const dy = by - ay;
+  const dz = bz - az;
+  const dist3d = Math.hypot(dx, dy, dz);
+
+  // viewer 坐标系约定：yaw = 0 面朝 -Z，逆时针为正（见 types.ts）。
+  const yawA = clipA.ang[pA];
+  const pitchA = clipA.ang[pA + 1];
+  const yawB = clipB.ang[pB];
+  const pitchB = clipB.ang[pB + 1];
+  const radA = (yawA * Math.PI) / 180;
+  const fwdX = -Math.sin(radA);
+  const fwdZ = -Math.cos(radA);
+  const rightX = Math.cos(radA);
+  const rightZ = -Math.sin(radA);
+
+  const deltaForward = dx * fwdX + dz * fwdZ;
+  const deltaRight = dx * rightX + dz * rightZ;
+  const deltaUp = dy;
+
+  const deltaYawDeg = wrapAngle180(yawB - yawA);
+  const deltaPitchDeg = pitchB - pitchA;
+  const angleDeltaDeg = Math.hypot(deltaYawDeg, deltaPitchDeg);
+
+  const speedA = runA.speed3d[kA];
+  const speedB = runB.speed3d[kB];
+  const horizSpeedA = runA.speedHoriz[kA];
+  const horizSpeedB = runB.speedHoriz[kB];
+  const deltaSpeed = speedB - speedA;
+
+  const keA = 0.5 * speedA * speedA;
+  const keB = 0.5 * speedB * speedB;
+  const peA = gravity * (ay - yRef);
+  const peB = gravity * (by - yRef);
+  const meA = keA + peA;
+  const meB = keB + peB;
+  const deltaMePct = ((meB - meA) / Math.max(Math.abs(meA), 1e4)) * 100;
+  const energyLossStepB = hasPrevMeB ? Math.max(0, prevMeB - meB) : 0;
+
+  const relTimeA = runA.relT[kA];
+  const relTimeB = runB.relT[kB];
+  const deltaTime = relTimeB - relTimeA;
+  const clockTimeA = trackAOffset + clipA.t[idxA];
+  const ratio = runA.duration > 1e-6
+    ? clamp(relTimeA / runA.duration, 0, 1)
+    : runA.count > 1 ? kA / (runA.count - 1) : 0;
+
+  const pace: PaceState = deltaSpeed > 25 ? 'faster' : deltaSpeed < -25 ? 'slower' : 'even';
+  const sampleA = sampleClip(clipA, clipA.t[idxA]);
+  const sampleB = sampleClip(clipB, clipB.t[idxB]);
+
+  return {
+    relTimeA,
+    clockTimeA,
+    ratio,
+    indexA: idxA,
+    indexB: idxB,
+    posA: [ax, ay, az],
+    posB: [bx, by, bz],
+    poseA: sampleA ? poseFromSample(sampleA) : fallbackPose(ax, ay, az, yawA, pitchA),
+    poseB: sampleB ? poseFromSample(sampleB) : fallbackPose(bx, by, bz, yawB, pitchB),
+    deltaTime,
+    deltaForward,
+    deltaRight,
+    deltaUp,
+    dist3d,
+    deltaYawDeg,
+    deltaPitchDeg,
+    angleDeltaDeg,
+    speedA,
+    speedB,
+    horizSpeedA,
+    horizSpeedB,
+    deltaSpeed,
+    keA,
+    keB,
+    peA,
+    peB,
+    meA,
+    meB,
+    deltaMePct,
+    energyLossStepB,
+    pace,
+  };
+}
+
 /** 计算两条轨道从起点到终点的全量比对结果。 */
 export function computeReplayComparison(
   trackA: Track,
@@ -442,123 +597,34 @@ export function computeReplayComparison(
     const kB = matchedB[s];
     const idxA = runA.startIdx + kA;
     const idxB = runB.startIdx + kB;
-    const pA = idxA * 3;
-    const pB = idxB * 3;
-
-    const ax = clipA.pos[pA];
-    const ay = clipA.pos[pA + 1];
-    const az = clipA.pos[pA + 2];
-    const bx = clipB.pos[pB];
-    const by = clipB.pos[pB + 1];
-    const bz = clipB.pos[pB + 2];
-
-    const dx = bx - ax;
-    const dy = by - ay;
-    const dz = bz - az;
-    const dist3d = Math.hypot(dx, dy, dz);
-
-    // viewer 坐标系约定：yaw = 0 面朝 -Z，逆时针为正（见 types.ts）。
-    const yawA = clipA.ang[pA];
-    const pitchA = clipA.ang[pA + 1];
-    const yawB = clipB.ang[pB];
-    const pitchB = clipB.ang[pB + 1];
-    const radA = (yawA * Math.PI) / 180;
-    const fwdX = -Math.sin(radA);
-    const fwdZ = -Math.cos(radA);
-    const rightX = Math.cos(radA);
-    const rightZ = -Math.sin(radA);
-
-    const deltaForward = dx * fwdX + dz * fwdZ;
-    const deltaRight = dx * rightX + dz * rightZ;
-    const deltaUp = dy;
-
-    const deltaYawDeg = wrapAngle180(yawB - yawA);
-    const deltaPitchDeg = pitchB - pitchA;
-    const angleDeltaDeg = Math.hypot(deltaYawDeg, deltaPitchDeg);
-
-    const speedA = runA.speed3d[kA];
-    const speedB = runB.speed3d[kB];
-    const horizSpeedA = runA.speedHoriz[kA];
-    const horizSpeedB = runB.speedHoriz[kB];
-    const deltaSpeed = speedB - speedA;
-
-    const keA = 0.5 * speedA * speedA;
-    const keB = 0.5 * speedB * speedB;
-    const peA = gravity * (ay - yRef);
-    const peB = gravity * (by - yRef);
-    const meA = keA + peA;
-    const meB = keB + peB;
-    const deltaMePct = ((meB - meA) / Math.max(Math.abs(meA), 1e4)) * 100;
-    const energyLossStepB = s > 0 ? Math.max(0, prevMeB - meB) : 0;
-    prevMeB = meB;
-
-    const relTimeA = runA.relT[kA];
-    const relTimeB = runB.relT[kB];
-    const deltaTime = relTimeB - relTimeA;
-    const clockTimeA = trackA.offset + clipA.t[idxA];
-    const ratio = runA.duration > 1e-6 ? clamp(relTimeA / runA.duration, 0, 1) : s / Math.max(1, sampleIndicesA.length - 1);
-
-    const pace: PaceState = deltaSpeed > 25 ? 'faster' : deltaSpeed < -25 ? 'slower' : 'even';
-
-    const sampleA = sampleClip(clipA, clipA.t[idxA]);
-    const sampleB = sampleClip(clipB, clipB.t[idxB]);
-    const poseFromSample = (s: NonNullable<ReturnType<typeof sampleClip>>): ComparePose => ({
-      pos: [s.pos[0], s.pos[1], s.pos[2]],
-      yawDeg: s.ang[0],
-      pitchDeg: s.ang[1],
-      hullHeight: s.hullHeight,
-      eyeHeight: s.eyeHeight,
-      standTopExt: s.standTopExt,
-      standBottomExt: s.standBottomExt,
-    });
-
-    sumDist += dist3d;
-    if (dist3d > maxDist) maxDist = dist3d;
-    sumAng += angleDeltaDeg;
-    if (angleDeltaDeg > maxAng) maxAng = angleDeltaDeg;
-    sumAbsUp += Math.abs(deltaUp);
-    sumAbsRight += Math.abs(deltaRight);
-
-    frames.push({
-      relTimeA,
-      clockTimeA,
-      ratio,
-      indexA: idxA,
-      indexB: idxB,
-      posA: [ax, ay, az],
-      posB: [bx, by, bz],
-      poseA: sampleA ? poseFromSample(sampleA) : { pos: [ax, ay, az], yawDeg: yawA, pitchDeg: pitchA, hullHeight: 0, eyeHeight: 0, standTopExt: 0, standBottomExt: 0 },
-      poseB: sampleB ? poseFromSample(sampleB) : { pos: [bx, by, bz], yawDeg: yawB, pitchDeg: pitchB, hullHeight: 0, eyeHeight: 0, standTopExt: 0, standBottomExt: 0 },
-      deltaTime,
-      deltaForward,
-      deltaRight,
-      deltaUp,
-      dist3d,
-      deltaYawDeg,
-      deltaPitchDeg,
-      angleDeltaDeg,
-      speedA,
-      speedB,
-      horizSpeedA,
-      horizSpeedB,
-      deltaSpeed,
-      keA,
-      keB,
-      peA,
-      peB,
-      meA,
-      meB,
-      deltaMePct,
-      energyLossStepB,
-      pace,
-    });
+    const frame = buildCompareFrame(
+      clipA,
+      runA,
+      clipB,
+      runB,
+      idxA,
+      idxB,
+      trackA.offset,
+      gravity,
+      yRef,
+      prevMeB,
+      s > 0,
+    );
+    prevMeB = frame.meB;
+    sumDist += frame.dist3d;
+    if (frame.dist3d > maxDist) maxDist = frame.dist3d;
+    sumAng += frame.angleDeltaDeg;
+    if (frame.angleDeltaDeg > maxAng) maxAng = frame.angleDeltaDeg;
+    sumAbsUp += Math.abs(frame.deltaUp);
+    sumAbsRight += Math.abs(frame.deltaRight);
+    frames.push(frame);
   }
 
   const paceBands = buildPaceBands(frames);
   const energyLossBands = buildEnergyLossBands(frames, Math.max(summaryA.avgMe, summaryB.avgMe, 1e5));
   const keyMoments = extractKeyMoments(frames, energyLossBands);
 
-  return {
+  const comparison: ReplayComparison = {
     alignMode,
     gravity,
     trackAId: trackA.id,
@@ -581,6 +647,16 @@ export function computeReplayComparison(
     energyLossBands,
     keyMoments,
   };
+  comparisonSources.set(comparison, {
+    clipA,
+    clipB,
+    runA,
+    runB,
+    offsetA: trackA.offset,
+    gravity,
+    yRef,
+  });
+  return comparison;
 }
 
 function buildPaceBands(frames: readonly CompareFrame[]): PaceBand[] {
@@ -755,4 +831,126 @@ export function frameAtClockTime(
     return frames[lo - 1];
   }
   return frames[lo];
+}
+
+/** 帧边界容差（秒）：抵消主时钟 ± track.offset 的浮点舍入，避免刚 seek 到帧边界时退回上一帧。 */
+const CURSOR_EPS = 1e-9;
+
+/** 在抽样帧中找 A 原始帧下标恰好相等的一帧；没有返回 null。 */
+function findSampledFrameAtIndexA(frames: readonly CompareFrame[], idxA: number): CompareFrame | null {
+  let lo = 0;
+  let hi = frames.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const v = frames[mid].indexA;
+    if (v === idxA) return frames[mid];
+    if (v < idxA) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return null;
+}
+
+/**
+ * 就近锚定空间匹配：用前后两个抽样帧的 B 下标线性插值出预期位置，再在有限窗口内找离 A 当前帧最近的一帧。
+ * 全量滑动窗口只在抽样帧上做；这里逐帧按需计算，窗口随抽样步长放大，足够覆盖正常路线摆动。
+ */
+function matchSpatialFrameB(
+  frames: readonly CompareFrame[],
+  clipA: Clip,
+  runA: PreparedRun,
+  clipB: Clip,
+  runB: PreparedRun,
+  kA: number,
+): number {
+  if (frames.length === 0) return 0;
+  const idxA = runA.startIdx + kA;
+  let lo = 0;
+  let hi = frames.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (frames[mid].indexA <= idxA) lo = mid + 1;
+    else hi = mid;
+  }
+  const s1 = Math.min(lo, frames.length - 1);
+  const s0 = Math.max(0, lo - 1);
+  const kA0 = frames[s0].indexA - runA.startIdx;
+  const kA1 = frames[s1].indexA - runA.startIdx;
+  const kB0 = frames[s0].indexB - runB.startIdx;
+  const kB1 = frames[s1].indexB - runB.startIdx;
+  if (s0 === s1 || kA1 <= kA0) return clamp(kB0, 0, runB.count - 1);
+
+  const frac = clamp((kA - kA0) / (kA1 - kA0), 0, 1);
+  const center = kB0 + frac * (kB1 - kB0);
+  const window = Math.max(32, Math.ceil((kA1 - kA0) * 4));
+  const loB = Math.max(0, Math.floor(center) - window);
+  const hiB = Math.min(runB.count - 1, Math.ceil(center) + window);
+  const pA = idxA * 3;
+  const ax = clipA.pos[pA];
+  const ay = clipA.pos[pA + 1];
+  const az = clipA.pos[pA + 2];
+  let bestK = clamp(Math.round(center), loB, hiB);
+  let bestDistSq = Infinity;
+  for (let kB = loB; kB <= hiB; kB++) {
+    const pB = (runB.startIdx + kB) * 3;
+    const dx = clipB.pos[pB] - ax;
+    const dy = clipB.pos[pB + 1] - ay;
+    const dz = clipB.pos[pB + 2] - az;
+    const d2 = dx * dx + dy * dy + dz * dz;
+    if (d2 < bestDistSq) {
+      bestDistSq = d2;
+      bestK = kB;
+    }
+  }
+  return bestK;
+}
+
+/**
+ * 按主时钟秒数取逐帧精确的比对读数（非抽样帧也现算）：A 当前帧由时钟直接定位，B 按对齐模式匹配。
+ * A 夹到正式跑区间，所以 prerun/postrun 期间两具模型停在起止帧。
+ */
+export function compareFrameAtClockTime(
+  comparison: ReplayComparison,
+  clockTime: number,
+): CompareFrame | null {
+  const src = comparisonSources.get(comparison);
+  if (!src || !Number.isFinite(clockTime)) return null;
+  const { clipA, clipB, runA, runB, offsetA, gravity, yRef } = src;
+  if (runA.count < 2 || runB.count < 2) return null;
+
+  const idxA = clamp(indexInClip(clipA, clockTime - offsetA + CURSOR_EPS), runA.startIdx, runA.endIdx);
+  const sampled = findSampledFrameAtIndexA(comparison.frames, idxA);
+  if (sampled) return sampled;
+
+  const kA = idxA - runA.startIdx;
+  let kB: number;
+  if (comparison.alignMode === 'time') {
+    kB = lowerBound(runB.relT, runA.relT[kA]);
+  } else if (comparison.alignMode === 'progress') {
+    const useArc = runA.totalArc > 1e-3 && runB.totalArc > 1e-3;
+    const frac = useArc
+      ? runA.arcLen[kA] / runA.totalArc
+      : runA.count > 1 ? kA / (runA.count - 1) : 0;
+    kB = useArc
+      ? lowerBound(runB.arcLen, frac * runB.totalArc)
+      : clamp(Math.round(frac * (runB.count - 1)), 0, runB.count - 1);
+  } else {
+    kB = matchSpatialFrameB(comparison.frames, clipA, runA, clipB, runB, kA);
+  }
+  kB = clamp(kB, 0, runB.count - 1);
+  const idxB = runB.startIdx + kB;
+  const hasPrevMeB = kB > 0;
+  const prevMeB = hasPrevMeB ? mechanicalEnergyAt(clipB, runB, idxB - 1, gravity, yRef) : 0;
+  return buildCompareFrame(
+    clipA,
+    runA,
+    clipB,
+    runB,
+    idxA,
+    idxB,
+    offsetA,
+    gravity,
+    yRef,
+    prevMeB,
+    hasPrevMeB,
+  );
 }

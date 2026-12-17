@@ -6462,6 +6462,86 @@ test('viewer compare: 真实 .rec 与 .replay 夹具按书签/头部起止计成
   assert.ok(cmp.summaryB.duration > 39 && cmp.summaryB.duration < 40, 'B 也按头部起止切片');
 });
 
+test('viewer compare: 逐帧游标在长跑段不随抽样丢帧，模型位姿每帧变化（含轨道偏移）', async () => {
+  const { computeReplayComparison, compareFrameAtClockTime } = await loadTsBundle(
+    'src/replay/compare/metrics.ts',
+    'replay-compare-cursor',
+  );
+  const nA = 1200;
+  const nB = 1100;
+  const dtA = 0.02;
+  const dtB = 0.021;
+  const makeClip = (id, name, n, dt, xOffset) => {
+    const t = new Float64Array(n);
+    const pos = new Float32Array(n * 3);
+    const ang = new Float32Array(n * 3);
+    const vel = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      t[i] = i * dt;
+      pos[i * 3] = i * 5 + xOffset;
+      pos[i * 3 + 1] = 100 + Math.sin(i * 0.1) * 10;
+      pos[i * 3 + 2] = -i * 2;
+      ang[i * 3] = i % 360;
+      ang[i * 3 + 1] = 0;
+      ang[i * 3 + 2] = 0;
+      vel[i * 3] = 0;
+      vel[i * 3 + 1] = 0;
+      vel[i * 3 + 2] = -100;
+    }
+    return {
+      id,
+      name,
+      count: n,
+      t,
+      pos,
+      ang,
+      vel,
+      duration: t[n - 1],
+      bbox: { min: [0, 0, -3000], max: [6000, 200, 0] },
+      maxSpeed: 100,
+      resolvedPath: '.rec',
+      rule: { version: 2, name: '默认', axesMode: 'shavit', yawMode: 'shavit' },
+      buttons: null,
+      ducked: null,
+      onGround: null,
+      eyeHeight: null,
+      duckProfile: null,
+      meta: null,
+    };
+  };
+  const trackA = { id: 'a', name: 'a.rec', color: 0xe6c35c, visible: true, offset: 0.1, clip: makeClip('a', 'a.rec', nA, dtA, 0) };
+  const trackB = { id: 'b', name: 'b.rec', color: 0x5bc8db, visible: true, offset: 0, clip: makeClip('b', 'b.rec', nB, dtB, 10) };
+
+  for (const mode of ['spatial', 'time', 'progress']) {
+    const cmp = computeReplayComparison(trackA, trackB, mode);
+    assert.ok(cmp);
+    assert.ok(cmp.frames.length < 600, '统计抽样帧仍受上限约束');
+    const seen = new Set();
+    for (let i = 0; i < nA; i++) {
+      const cursor = compareFrameAtClockTime(cmp, trackA.offset + i * dtA);
+      assert.ok(cursor, `${mode} 第 ${i} 帧应有读数`);
+      assert.equal(cursor.indexA, i, `${mode} 游标必须落在 A 当前原始帧`);
+      assert.ok(Math.abs(cursor.poseA.pos[0] - i * 5) < 1e-3, `${mode} 模型位姿取当前帧而非邻近抽样帧`);
+      seen.add(cursor.indexA);
+    }
+    assert.equal(seen.size, nA, `${mode} 1200 帧都应得到不同 indexA`);
+
+    const before = compareFrameAtClockTime(cmp, trackA.offset + 600 * dtA);
+    const after = compareFrameAtClockTime(cmp, trackA.offset + 601 * dtA);
+    assert.equal(before.indexA, 600);
+    assert.equal(after.indexA, 601);
+    assert.ok(Math.abs(after.poseA.pos[0] - before.poseA.pos[0] - 5) < 1e-3, '相邻两帧模型位置必须变化');
+  }
+
+  const cmp = computeReplayComparison(trackA, trackB, 'spatial');
+  assert.ok(cmp);
+  for (const f of cmp.frames) {
+    assert.equal(compareFrameAtClockTime(cmp, f.clockTimeA), f, '抽样帧上逐帧游标与统计帧同源同值');
+  }
+  assert.equal(compareFrameAtClockTime(cmp, 0)?.indexA, 0, '起跑前钳到首帧');
+  assert.equal(compareFrameAtClockTime(cmp, trackA.offset + nA * dtA + 10)?.indexA, nA - 1, '结束后钳到末帧');
+});
+
 // ── 属性测试（Property-Based Tests，确定性 PRNG 驱动）─────────────────────────────────
 function makePrng(seed) {
   let s = seed >>> 0;
@@ -7461,6 +7541,30 @@ test('prop: ReplayPlayer.seek(NaN) 拦截且区间夹取不变（W1-4）', () =>
   assert.equal(player.time, 8, 'Inf 不是 NaN，仍按区间夹取到末端');
   player.seek(Number.NEGATIVE_INFINITY);
   assert.equal(player.time, 2);
+});
+
+test('viewer replay: 轨道有偏移时逐帧步进不因浮点误差原地退格', () => {
+  const player = new ReplayPlayer();
+  player.load({
+    id: 'clip',
+    name: 'clip',
+    count: 3,
+    t: Float64Array.from([0, 0.015, 0.03]),
+    pos: new Float32Array(9),
+    ang: new Float32Array(9),
+    duration: 0.03,
+  });
+  for (const offset of [0, 0.05, 0.1, 0.3, 0.7, 1.1, 2.3]) {
+    const track = player.tracks.tracks[0];
+    track.offset = offset;
+    player.clearRange();
+    player.seek(0.015 + offset);
+    assert.equal(player.indexAt(player.time), 1, `offset=${offset} 起点应落在第 2 帧`);
+    player.stepFrames(1);
+    assert.equal(player.indexAt(player.time), 2, `offset=${offset} 前进一帧必须到末帧`);
+    player.stepFrames(-1);
+    assert.equal(player.indexAt(player.time), 1, `offset=${offset} 后退一帧必须回中帧`);
+  }
 });
 
 test('prop: entity-io timesToFire 非正值永不下溢，正值按次删除（W1-1）', () => {
