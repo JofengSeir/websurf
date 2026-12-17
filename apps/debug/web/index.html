@@ -425,6 +425,27 @@
       background: var(--ch-color); border-radius: 50%;
       box-shadow: 0 0 0 1px rgba(0,0,0,0.85);
     }
+    /* 准星旁飞行轨迹状态条：内容由 `apps/debug/src/app.ts` 的 `updateFlightHudUI` 写入；无轨迹/关开关时 hidden */
+    #flightStatusHud {
+      position: absolute; left: calc(50% + 28px); top: 50%;
+      transform: translateY(-50%);
+      max-width: calc(50% - 36px);
+      padding: 4px 8px;
+      border: 1px solid var(--border);
+      border-left: 2px solid var(--muted);
+      border-radius: var(--r);
+      background: var(--panel-trans);
+      color: var(--text);
+      font-family: var(--mono);
+      font-size: 11px; line-height: 1.45;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      pointer-events: none; z-index: 10;
+    }
+    #flightStatusHud.hidden { display: none; }
+    #flightStatusHud[data-tone="recording"] { border-left-color: var(--err); color: var(--err); }
+    #flightStatusHud[data-tone="playing"] { border-left-color: var(--accent); color: var(--accent); }
+    #flightStatusHud[data-tone="paused"] { border-left-color: var(--warn); color: var(--warn); }
+    #flightStatusHud[data-tone="ready"] { border-left-color: #c084fc; color: #c084fc; }
     #hints {
       position: absolute; bottom: 8px; right: 8px;
       background: var(--panel-trans);
@@ -1605,8 +1626,11 @@
               <label class="ctrl-check-row ctrl-full" title="播到末尾回到开头继续">
                 <input type="checkbox" id="flightLoopChk" /> 循环复播
               </label>
-              <label class="ctrl-check-row ctrl-full" title="显示紫色飞行轨迹线与极简人物模型（录制/复播期间自动隐藏）">
+              <label class="ctrl-check-row ctrl-full" title="显示紫色飞行轨迹线、极简人物模型与轨迹旁状态标签（录制/复播期间自动隐藏）">
                 <input type="checkbox" id="flightVisualVisibleChk" checked /> 显示飞行轨迹与人物模型
+              </label>
+              <label class="ctrl-check-row ctrl-full" title="准星旁显示录制/复播/预览状态条，并在紫色飞行轨迹旁显示点数、时长与预览时刻；录制/复播期间轨迹线与标签自动隐藏">
+                <input type="checkbox" id="flightStatusVisibleChk" checked /> 显示轨迹状态（准星旁与轨迹旁）
               </label>
               <div class="ctrl-full path-counts" id="flightPreviewTime">预览：无轨迹</div>
               <input type="range" class="ctrl-full" id="flightPreviewScrub" min="0" max="1000" step="1" value="1000" />
@@ -1671,6 +1695,7 @@
           <div class="ch-line ch-r"></div>
           <div class="ch-dot"></div>
         </div>
+        <div id="flightStatusHud" class="hidden diagnostic-only" aria-hidden="true"></div>
         <div id="hud">
           <div id="stats" class="hud-sec">
             <div class="hud-row"><span class="hud-k">帧率</span><span class="hud-v">计算 — / 呈现 —</span></div>

@@ -16,6 +16,7 @@ import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
 import { createInputReplayHarness } from '../../../src/debug-tools/input-replay-harness.js';
 import { bindFlightAndPathPanel } from '../../../src/debug-tools/flight-path-panel.js';
+import { formatFlightChip } from '../../../src/debug-tools/flight-status.js';
 import { bindCustomTeleportPanel } from '../../../src/debug-tools/custom-teleport-panel.js';
 import { createConfig, applyConfigPatch } from './config.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
@@ -190,6 +191,8 @@ const dom = {
 	flightPreviewTimeEl: document.getElementById('flightPreviewTime') as HTMLElement | null,
 	flightPreviewScrub: document.getElementById('flightPreviewScrub') as HTMLInputElement | null,
 	flightStatusEl: document.getElementById('flightStatus') as HTMLElement | null,
+	flightStatusVisibleChk: document.getElementById('flightStatusVisibleChk') as HTMLInputElement | null,
+	flightStatusHudEl: document.getElementById('flightStatusHud') as HTMLElement | null,
 	// 显示设置（显示设置面板）
 	showSolidsChk: document.getElementById('showSolids') as HTMLInputElement | null,
 	showBevelChk: document.getElementById('showBevel') as HTMLInputElement | null,
@@ -532,6 +535,7 @@ async function onSceneReadyUi(
 	if (dom.visViewDistanceRange) dom.visViewDistanceRange.value = String(config.debug.visViewDistance);
 	if (dom.visViewDistanceNum) dom.visViewDistanceNum.value = String(config.debug.visViewDistance);
 	if (dom.showPlaneInfoChk) dom.showPlaneInfoChk.checked = config.debug.showPlaneInfo;
+	if (dom.flightStatusVisibleChk) dom.flightStatusVisibleChk.checked = config.debug.showFlightStatus;
 	// 纹理画质：按 config.texture.quality 勾选对应 radio
 	dom.textureQualityRadios.forEach((radio) => {
 		radio.checked = radio.value === config.texture.quality;
@@ -620,6 +624,7 @@ function syncKeyHints(): void {
 }
 
 function updateStatsUI(): void {
+	updateFlightHudUI();
 	if (!dom.statsEl) return;
 	const st = rendererMain?.getCurrentState();
 	if (!st) return;
@@ -663,6 +668,26 @@ function updatePathGhostTimelineUI(): void {
 
 function updateFlightStatusUI(): void {
 	if (rendererMain) syncFlightStatusUi(dom, rendererMain);
+	updateFlightHudUI();
+}
+
+/** 准星旁飞行轨迹状态条：随准星/轨迹状态显示开关同步；无轨迹自动隐藏。 */
+function updateFlightHudUI(): void {
+	const el = dom.flightStatusHudEl;
+	if (!el) return;
+	if (!rendererMain || !config.debug.showFlightStatus || !config.hud.showCrosshair) {
+		el.classList.add('hidden');
+		return;
+	}
+	const model = formatFlightChip(rendererMain.getFlightStatusSnapshot());
+	if (!model.visible) {
+		el.classList.add('hidden');
+		return;
+	}
+	el.classList.remove('hidden');
+	if (el.dataset.tone !== model.tone) el.dataset.tone = model.tone;
+	if (el.textContent !== model.text) el.textContent = model.text;
+	if (el.title !== model.title) el.title = model.title;
 }
 
 bindFlightAndPathPanel(dom, {
@@ -1028,6 +1053,7 @@ function applyCrosshairStyle(): void {
 	el.classList.toggle('hidden', !config.hud.showCrosshair);
 	const dot = el.querySelector('.ch-dot') as HTMLElement | null;
 	if (dot) dot.style.display = c.dot ? 'block' : 'none';
+	updateFlightHudUI();
 }
 
 /** 同步 debug 性能预设按钮高亮。 */
@@ -1079,6 +1105,7 @@ function syncPrefsControls(): void {
 	setNum('visViewDistance', config.debug.visViewDistance);
 	setNum('visViewDistanceNum', config.debug.visViewDistance);
 	setChk('showPlaneInfo', config.debug.showPlaneInfo);
+	setChk('flightStatusVisibleChk', config.debug.showFlightStatus);
 	// 「优化处理」：config（默认/落盘恢复值）→ 复选框
 	setChk('optSkipWaterRt', config.optimize.skipWaterRt);
 	setChk('optSkipBloom', config.optimize.skipBloom);
@@ -1294,6 +1321,7 @@ function bindUI(): void {
 				if (dom.crosshairEl) dom.crosshairEl.classList.toggle('hidden', !visible);
 				applyConfigPatch(config, 'hud', { showCrosshair: visible });
 				inputBridge?.sendConfig('hud', { showCrosshair: visible });
+				updateFlightHudUI();
 				saveUiPrefs();
 			},
 			onStylePatch: (patch) => {
@@ -1390,6 +1418,14 @@ function bindUI(): void {
 		rendererMain?.applyConfigPatch('debug', { showPlaneInfo: enabled });
 		inputBridge?.sendConfig('debug', { showPlaneInfo: enabled });
 		if (dom.planeInfoEl) dom.planeInfoEl.classList.toggle('hidden', !enabled);
+		saveUiPrefs();
+	});
+	dom.flightStatusVisibleChk?.addEventListener('change', (e) => {
+		const enabled = (e.target as HTMLInputElement).checked;
+		applyConfigPatch(config, 'debug', { showFlightStatus: enabled });
+		rendererMain?.applyConfigPatch('debug', { showFlightStatus: enabled });
+		inputBridge?.sendConfig('debug', { showFlightStatus: enabled });
+		updateFlightHudUI();
 		saveUiPrefs();
 	});
 

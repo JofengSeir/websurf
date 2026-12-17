@@ -8597,3 +8597,100 @@ test('EntityGameplay: 负重力不截断', async () => {
   assert.deepEqual(calls.find((c) => c[0] === 'params' && c[1].gravity !== undefined), ['params', { gravity: -800 }]);
   gp.dispose();
 });
+
+test('flight-status: 准星旁状态条与轨迹旁标签文案、优先级与输入归一化', async () => {
+  const { formatFlightChip, formatFlightTrailLabel } = await loadTsBundle('src/debug-tools/flight-status.ts', 'debug-flight-status');
+  const base = {
+    recording: false,
+    count: 0,
+    durationMs: 0,
+    playback: null,
+    preview: { ratio: 1, tMs: 0, durationMs: 0 },
+  };
+
+  // 无轨迹：两处都隐藏
+  const emptyChip = formatFlightChip(base);
+  const emptyLabel = formatFlightTrailLabel(base);
+  assert.equal(emptyChip.visible, false);
+  assert.equal(emptyChip.tone, 'none');
+  assert.equal(emptyLabel.visible, false);
+
+  // 空闲有轨迹：chip 显示点数/时长，轨迹标签次行显示预览时刻
+  const ready = {
+    ...base,
+    count: 120,
+    durationMs: 12500,
+    preview: { ratio: 0.64, tMs: 8000, durationMs: 12500 },
+  };
+  const readyChip = formatFlightChip(ready);
+  const readyLabel = formatFlightTrailLabel(ready);
+  assert.equal(readyChip.visible, true);
+  assert.equal(readyChip.tone, 'ready');
+  assert.equal(readyChip.text, '轨迹 120 点 · 12.5s');
+  assert.ok(readyChip.title.includes('已有飞行轨迹'));
+  assert.equal(readyLabel.visible, true);
+  assert.equal(readyLabel.line1, '飞行轨迹 · 120 点 · 12.5s');
+  assert.equal(readyLabel.line2, '预览 8.0s / 12.5s');
+  assert.equal(readyLabel.tone, 'ready');
+
+  // 录制优先于复播；即使 count=0 也可见
+  const recording = {
+    ...base,
+    recording: true,
+    count: 5,
+    durationMs: 3200,
+    playback: { tMs: 100, durationMs: 500, speed: 1, loop: false, paused: false },
+    preview: { ratio: 1, tMs: 0, durationMs: 0 },
+  };
+  const recChip = formatFlightChip(recording);
+  const recLabel = formatFlightTrailLabel(recording);
+  assert.equal(recChip.tone, 'recording');
+  assert.equal(recChip.text, '● 录制中 3.2s · 5 点');
+  assert.equal(recLabel.tone, 'recording');
+  assert.equal(recLabel.line2, '● 录制中 3.2s · 5 点');
+  const recZero = formatFlightChip({ ...recording, count: 0 });
+  assert.equal(recZero.visible, true);
+  assert.equal(recZero.text, '● 录制中 3.2s · 0 点');
+
+  // 复播与暂停
+  const playing = {
+    ...base,
+    count: 500,
+    durationMs: 5000,
+    playback: { tMs: 2500, durationMs: 5000, speed: 2, loop: true, paused: false },
+    preview: { ratio: 0.5, tMs: 2500, durationMs: 5000 },
+  };
+  const playChip = formatFlightChip(playing);
+  const playLabel = formatFlightTrailLabel(playing);
+  assert.equal(playChip.tone, 'playing');
+  assert.equal(playChip.text, '▶ 复播 2.5s / 5.0s');
+  assert.ok(playChip.title.includes('2× · 循环'));
+  assert.equal(playLabel.line2, '▶ 复播 2.5s / 5.0s · 2× · 循环');
+  const paused = { ...playing, playback: { ...playing.playback, paused: true, speed: 0.5, loop: false } };
+  const pauseChip = formatFlightChip(paused);
+  const pauseLabel = formatFlightTrailLabel(paused);
+  assert.equal(pauseChip.tone, 'paused');
+  assert.equal(pauseChip.text, '⏸ 暂停 2.5s / 5.0s');
+  assert.ok(pauseChip.title.includes('已暂停复播'));
+  assert.equal(pauseLabel.tone, 'paused');
+  assert.equal(pauseLabel.line2, '⏸ 复播暂停 2.5s / 5.0s · 0.5×');
+
+  // 非法/越界输入归一化
+  const weird = {
+    recording: false,
+    count: 3.7,
+    durationMs: -50,
+    playback: { tMs: -100, durationMs: 5000, speed: 0, loop: false, paused: false },
+    preview: { ratio: 0, tMs: 99999, durationMs: 7500 },
+  };
+  assert.equal(formatFlightChip(weird).text, '▶ 复播 0.0s / 5.0s');
+  const weirdLabel = formatFlightTrailLabel(weird);
+  assert.equal(weirdLabel.line1, '飞行轨迹 · 3 点 · 0.0s');
+  const hugePlayback = { ...playing, playback: { ...playing.playback, tMs: 99999 } };
+  assert.equal(formatFlightChip(hugePlayback).text, '▶ 复播 5.0s / 5.0s');
+  const clampedPreview = { ...ready, preview: { ratio: 0, tMs: 99999, durationMs: 12500 } };
+  assert.equal(formatFlightTrailLabel(clampedPreview).line2, '预览 12.5s / 12.5s');
+  assert.equal(formatFlightChip(weird).visible, true);
+  assert.equal(formatFlightChip({ ...base, count: 0 }).visible, false);
+  assert.equal(formatFlightChip({ ...base, count: Number.NaN }).visible, false);
+});

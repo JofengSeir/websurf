@@ -40,6 +40,7 @@ import type { DistStats, PathGhostSample } from '../../../../src/debug-tools/pat
 import { FlightPathRecorder } from '../../../../src/debug-tools/flight-path.js';
 import type { FlightFileMeta, FlightLoadResult, FlightPathStatus } from '../../../../src/debug-tools/flight-path.js';
 import { FlightPathVisuals } from '../../../../src/debug-tools/flight-path-visuals.js';
+import { formatFlightTrailLabel, type FlightStatusSnapshot } from '../../../../src/debug-tools/flight-status.js';
 import type { InputReplayInitialState, InputReplayHull } from '../../../../src/debug-tools/input-recorder.js';
 import { buildDebugPredictionParams } from '../physics/prediction-params.js';
 import { PlaneInspector } from '../../../../src/debug-tools/plane-inspector.js';
@@ -1447,7 +1448,8 @@ export class RendererMain extends RendererMainBase {
 
   private syncFlightVisuals(): void {
     const hideActive = this.flightPath.isRecording || this.flightPlayback !== null;
-    this.flightVisuals.update(this.flightPath, this.flightPreviewRatio, hideActive);
+    const label = this.config.debug.showFlightStatus ? formatFlightTrailLabel(this.getFlightStatusSnapshot()) : null;
+    this.flightVisuals.update(this.flightPath, this.flightPreviewRatio, hideActive, label);
   }
 
   /** 开始录制飞行轨迹（清空已有轨迹；复播中调用会先停掉复播，避免把复播位姿录进去）。 */
@@ -1492,6 +1494,19 @@ export class RendererMain extends RendererMainBase {
   /** 轨迹状态：点数、时长、是否在录（复播状态另见 `getFlightPlayback`）。 */
   getFlightStatus(): FlightPathStatus {
     return this.flightPath.status();
+  }
+
+  /** 准星旁状态条与轨迹旁标签共用的完整状态快照（录制/复播/预览）。 */
+  getFlightStatusSnapshot(): FlightStatusSnapshot {
+    const status = this.flightPath.status();
+    const preview = this.getFlightPreviewStatus();
+    return {
+      recording: status.recording,
+      count: status.count,
+      durationMs: status.durationMs,
+      playback: this.getFlightPlayback(),
+      preview: { ratio: preview.ratio, tMs: preview.tMs, durationMs: preview.durationMs },
+    };
   }
 
   /** 导出轨迹 JSON：`meta.map` 缺省填当前地图名。 */
@@ -1687,6 +1702,7 @@ export class RendererMain extends RendererMainBase {
         this.otherTriggerDebugVisible,
       );
       this.planeInfoEnabled = this.config.debug.showPlaneInfo;
+      this.syncFlightVisuals();
       this.needsRender = true;
     } else if (section === 'input' && this.cameraController) {
       this.cameraController.applyInputConfig(this.config.input);

@@ -74,6 +74,7 @@ export interface DebugConfig {
   showVis: boolean;
   visViewDistance: number;
   showPlaneInfo: boolean;
+  showFlightStatus: boolean;
 }
 
 export interface RuntimeConfig {
@@ -130,6 +131,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     showVis: false,
     visViewDistance: 1024,
     showPlaneInfo: false,
+    showFlightStatus: true,
   },
   optimize: mode === 'game' ? productOptimize('game') : { ...OPTIMIZE_DEFAULTS },
   texture: { quality: 'original' },
