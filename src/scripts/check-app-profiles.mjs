@@ -87,25 +87,46 @@ for (const [, id, group] of spec.matchAll(/^    id: '([^']+)',[\s\S]*?^    group
   if (!groups.includes(`'${group}'`)) errors.push(`debug 未装配 ${id} 的分组 ${group}`);
 }
 if (!ids.size || !debug.includes('setupRenderPanel();')) errors.push('debug 渲染面板未装配');
+const stripComments = text => text.replace(
+  /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+  m => (m.startsWith('/') ? '' : m),
+);
+const stripCommentsAndStrings = text => text.replace(
+  /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
+  '',
+);
 for (const app of discoveredApps) {
   const base = `apps/${app}/src`;
   const files = readdirSync(join(root, base), { recursive: true })
     .map(f => String(f).replaceAll('\\', '/'))
     .filter(f => f.endsWith('.ts') && !f.endsWith('.d.ts'));
-  let source = '';
+  let codeOnly = '';
+  let codeNoStrings = '';
+  const importedTargets = new Set();
   for (const f of files) {
     const file = join(base, f);
     const text = read(file);
-    source += text;
-    for (const [, path] of text.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g)) {
-      const target = relative(resolve(root), resolve(root, dirname(file), path)).replaceAll('\\', '/');
+    const stripped = stripComments(text);
+    codeOnly += `${stripped}\n`;
+    codeNoStrings += `${stripCommentsAndStrings(text)}\n`;
+    for (const [, path] of stripped.matchAll(/(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)['"]([^'"]+)['"]/g)) {
+      if (!path.startsWith('.')) continue;
+      const target = relative(resolve(root), resolve(root, dirname(file), path))
+        .replaceAll('\\', '/')
+        .replace(/\.(?:js|ts|mjs)$/, '');
       if (target.startsWith('apps/') && !target.startsWith(`apps/${app}/`)) errors.push(`${file} 引用其他端 ${path}`);
+      importedTargets.add(target);
     }
   }
-  // 校验 feature-manifest 声明的每项能力在端内真实挂载。
+  // 校验 feature-manifest 声明的每项能力在端内真实导入并挂载（去注释与字面量，防注释/字符串伪装绕过）。
   for (const fid of appFeatures.get(app) ?? []) {
     const feat = featureRegistry.get(fid);
-    if (feat && feat.anchor && !source.includes(feat.anchor)) {
+    if (!feat) continue;
+    const entryStem = feat.entry.replace(/\.(?:js|ts|mjs)$/, '');
+    if (!importedTargets.has(entryStem)) {
+      errors.push(`${app} 在 feature-manifest 中声明了能力 ${fid}，但源码未导入共享入口 ${feat.entry}`);
+    }
+    if (feat.anchor && !codeNoStrings.includes(feat.anchor)) {
       errors.push(`${app} 在 feature-manifest 中声明了能力 ${fid}，但源码未挂载锚点 ${feat.anchor}`);
     }
   }
@@ -124,14 +145,13 @@ for (const app of discoveredApps) {
     for (const id of [...common, ...training, ...presets]) {
       if (bound.filter(key => key === id).length !== 1) errors.push(`${app} 缺少入口或重复绑定 ${id}`);
     }
-    if (!source.includes('bindPractice({') || !source.includes('speedReadout(')) errors.push(`${app} 未接入共享练习功能`);
+    if (!codeNoStrings.includes('bindPractice({') || !codeNoStrings.includes('speedReadout(')) errors.push(`${app} 未接入共享练习功能`);
   }
-  if ((app === 'debug' || app === 'viewer') && !source.includes('startObserver({')) errors.push(`${app} 缺少共享观察会话`);
+  if ((app === 'debug' || app === 'viewer') && !codeNoStrings.includes('startObserver({')) errors.push(`${app} 缺少共享观察会话`);
   if (app !== 'debug') {
     for (const key of bound) if (app === 'viewer' || !declared.has(key)) errors.push(`${app} 未登记控件 ${key}，请先提供共享实现和 debug 入口`);
-    const local = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
-    if (/createElement\(['"](?:input|select|textarea|button)['"]\)/.test(local)) errors.push(`${app} 动态控件应通过共享面板创建`);
-    for (const [, code] of local.matchAll(/['"](Key[A-Z]|Digit\d|F\d+)['"]/g)) {
+    if (/createElement\(['"](?:input|select|textarea|button)['"]\)/.test(codeOnly)) errors.push(`${app} 动态控件应通过共享面板创建`);
+    for (const [, code] of codeOnly.matchAll(/['"](Key[A-Z]|Digit\d|F\d+)['"]/g)) {
       if (app !== 'game' || !['KeyF', 'KeyM'].includes(code)) errors.push(`${app} 端内独有快捷键 ${code}`);
     }
   }
@@ -142,7 +162,7 @@ for (const app of discoveredApps) {
   if (new Set(enabled).size !== enabled.length) errors.push(`${app} 重复开放设置`);
   for (const id of enabled) if (!ids.has(id)) errors.push(`${app} 独有设置 ${id}`);
   for (const [, id, key] of (manual ?? '').matchAll(/(\w+): '([^']+)'/g)) {
-    if (!enabled.includes(id) || !new RegExp(`(?:id|name)="${key}"`).test(html) || !source.includes(key)) {
+    if (!enabled.includes(id) || !new RegExp(`(?:id|name)="${key}"`).test(html) || !codeOnly.includes(key)) {
       errors.push(`${app} 手写控件 ${id} → ${key} 未开放或缺少绑定`);
     }
   }

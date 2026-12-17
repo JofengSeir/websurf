@@ -8,6 +8,11 @@ import {
   formatComputeHudText,
 } from '../../../../src/ts-shared/app/compute-cap.js';
 import { applyCrosshairDom } from '../../../../src/ts-shared/app/dom-helpers.js';
+import {
+  bindComputeCapControls,
+  bindCrosshairControls,
+  bindOptimizeControls,
+} from '../../../../src/ts-shared/app/control-panel-bindings.js';
 import { SPEED_MODES } from '../../../../src/ts-shared/gameplay/practice.js';
 import { readRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { bindTwoStepReset } from '../../../../src/renderer-shared/config/render-panel-ui.js';
@@ -15,7 +20,6 @@ import {
   matchOptimizePreset,
   mergeOptimizeFlags,
   OPTIMIZE_KEYS,
-  OPTIMIZE_PRESETS,
   productOptimize,
 } from '../../../../src/renderer-shared/config/optimize-flags.js';
 
@@ -135,69 +139,65 @@ export class PanelController {
   }
 
   private bindCrosshair(): void {
-    const crosshair = document.getElementById('showCrosshair') as HTMLInputElement;
-    crosshair.onchange = () => { this.config.hud.showCrosshair = crosshair.checked; this.save(); };
-    const chColor = document.getElementById('chColor') as HTMLInputElement | null;
-    if (chColor) {
-      chColor.oninput = () => { this.config.hud.crosshair.color = chColor.value; this.save(); };
-    }
-    for (const [key, min, max] of [['size', 1, 20], ['thickness', 1, 8], ['gap', 0, 16]] as const) {
-      const id = 'ch' + key[0].toUpperCase() + key.slice(1);
-      const slider = document.getElementById(id) as HTMLInputElement | null;
-      const num = document.getElementById(id + 'Num') as HTMLInputElement | null;
-      if (!slider || !num) continue;
-      const commit = (raw: number) => {
-        if (Number.isFinite(raw)) {
-          this.config.hud.crosshair[key] = Math.round(Math.max(min, Math.min(max, raw)));
-          this.save();
-        } else {
-          this.sync();
-        }
-      };
-      slider.oninput = () => commit(slider.valueAsNumber);
-      num.onchange = () => commit(num.valueAsNumber);
-    }
-    for (const [id, key] of [['chOutline', 'outline'], ['chDot', 'dot']] as const) {
-      const chk = document.getElementById(id) as HTMLInputElement | null;
-      if (chk) chk.onchange = () => { this.config.hud.crosshair[key] = chk.checked; this.save(); };
-    }
+    const byId = (id: string) => document.getElementById(id) as HTMLInputElement | null;
+    bindCrosshairControls(
+      {
+        showCrosshair: byId('showCrosshair'),
+        color: byId('chColor'),
+        sizeRange: byId('chSize'),
+        sizeNum: byId('chSizeNum'),
+        thicknessRange: byId('chThickness'),
+        thicknessNum: byId('chThicknessNum'),
+        gapRange: byId('chGap'),
+        gapNum: byId('chGapNum'),
+        outline: byId('chOutline'),
+        dot: byId('chDot'),
+      },
+      {
+        onShowChange: (visible) => { this.config.hud.showCrosshair = visible; this.save(); },
+        onStylePatch: (patch) => { Object.assign(this.config.hud.crosshair, patch); this.save(); },
+        onInvalidInput: () => this.sync(),
+      },
+    );
   }
 
   private bindOptimize(): void {
-    const presets = document.getElementById('optimizePresets')!;
-    presets.onclick = event => {
-      const id = (event.target as Element).closest<HTMLElement>('[data-preset]')?.dataset.preset;
-      const preset = OPTIMIZE_PRESETS.find(p => p.id === id);
-      if (!preset) return;
-      this.config.optimize = { ...preset.flags };
-      this.renderer.setOptimizeFlags(this.config.optimize);
-      this.save();
-    };
-    for (const key of OPTIMIZE_KEYS) {
-      const chk = document.getElementById(key) as HTMLInputElement | null;
-      if (!chk) continue;
-      chk.onchange = () => {
-        this.config.optimize[key] = chk.checked;
-        this.renderer.setOptimizeFlags(this.config.optimize);
-        this.save();
-      };
-    }
-    const capSlider = document.getElementById('computeRateCap') as HTMLInputElement | null;
-    const capNum = document.getElementById('computeRateCapNum') as HTMLInputElement | null;
-    if (capSlider && capNum) {
-      const commit = (raw: number) => {
-        if (Number.isFinite(raw)) {
-          const val = Math.round(Math.max(COMPUTE_CAP_MIN, Math.min(COMPUTE_CAP_MAX, raw)));
+    const byId = (id: string) => document.getElementById(id) as HTMLInputElement | null;
+    bindOptimizeControls(
+      {
+        presetsHost: document.getElementById('optimizePresets'),
+        checkboxes: {
+          skipWaterRt: byId('skipWaterRt'),
+          skipBloom: byId('skipBloom'),
+          skip3dSkybox: byId('skip3dSkybox'),
+          skipDecorEffects: byId('skipDecorEffects'),
+          predictiveBudget: byId('predictiveBudget'),
+        },
+      },
+      {
+        onApplyPreset: (flags) => {
+          this.config.optimize = flags;
+          this.renderer.setOptimizeFlags(this.config.optimize);
+          this.save();
+        },
+        onToggleFlag: (key, enabled) => {
+          this.config.optimize[key] = enabled;
+          this.renderer.setOptimizeFlags(this.config.optimize);
+          this.save();
+        },
+      },
+    );
+    bindComputeCapControls(
+      { range: byId('computeRateCap'), num: byId('computeRateCapNum') },
+      {
+        onChange: (val) => {
           this.config.physics.computeRateCap = val;
           this.renderer.setComputeRateCap(val);
           this.save();
-        } else {
-          this.sync();
-        }
-      };
-      capSlider.oninput = () => commit(capSlider.valueAsNumber);
-      capNum.onchange = () => commit(capNum.valueAsNumber);
-    }
+        },
+        onInvalidInput: () => this.sync(),
+      },
+    );
   }
 
   private bindResets(): void {

@@ -32,12 +32,13 @@ import type {
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { createAppRuntime, type AppHooks } from '../../../src/ts-shared/app/app-runtime.js';
 import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/config-sync.js';
-import { COMPUTE_CAP_DEFAULT, COMPUTE_CAP_MAX, COMPUTE_CAP_MIN, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
+import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
+import { bindComputeCapControls, bindCrosshairControls, bindOptimizeControls } from '../../../src/ts-shared/app/control-panel-bindings.js';
 
 import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
 import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js'; import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags（定义见共享模块头注释）
-import { OPTIMIZE_PRESETS, mergeOptimizeFlags, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { mergeOptimizeFlags, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
 import { RendererMain, type CullStatsLike, type RenderPhysEvent } from './renderer/renderer-main.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
@@ -1274,67 +1275,34 @@ function bindUI(): void {
 		saveUiPrefs();
 	});
 
-	// 准星可见性
-	dom.showCrosshairChk?.addEventListener('change', (e) => {
-		const visible = (e.target as HTMLInputElement).checked;
-		if (dom.crosshairEl) {
-			dom.crosshairEl.classList.toggle('hidden', !visible);
-		}
-		applyConfigPatch(config, 'hud', { showCrosshair: visible });
-		inputBridge?.sendConfig('hud', { showCrosshair: visible });
-		saveUiPrefs();
-	});
-
-	// 准星风格化（颜色/尺寸/粗细/间隙/描边/中心点）
-	const bindCh = (
-		range: HTMLInputElement | null,
-		num: HTMLInputElement | null,
-		apply: (v: number) => void,
-	): void => {
-		const onRange = (): void => {
-			if (!range) return;
-			const v = parseFloat(range.value);
-			if (num) num.value = String(v);
-			apply(v);
-		};
-		const onNum = (): void => {
-			if (!num) return;
-			const v = parseFloat(num.value);
-			if (Number.isNaN(v)) return;
-			if (range) range.value = String(v);
-			apply(v);
-		};
-		range?.addEventListener('input', onRange);
-		num?.addEventListener('change', onNum);
-	};
-	const applyCh = (): void => {
-		applyCrosshairStyle();
-		saveUiPrefs();
-	};
-	dom.chColor?.addEventListener('input', () => {
-		applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, color: dom.chColor!.value } });
-		applyCh();
-	});
-	bindCh(dom.chSizeRange, dom.chSizeNum, (v) => {
-		applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, size: v } });
-		applyCh();
-	});
-	bindCh(dom.chThicknessRange, dom.chThicknessNum, (v) => {
-		applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, thickness: v } });
-		applyCh();
-	});
-	bindCh(dom.chGapRange, dom.chGapNum, (v) => {
-		applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, gap: v } });
-		applyCh();
-	});
-	dom.chOutlineChk?.addEventListener('change', (e) => {
-		applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, outline: (e.target as HTMLInputElement).checked } });
-		applyCh();
-	});
-	dom.chDotChk?.addEventListener('change', (e) => {
-		applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, dot: (e.target as HTMLInputElement).checked } });
-		applyCh();
-	});
+	// 准星可见性与风格化（颜色/尺寸/粗细/间隙/描边/中心点；复用共享控件绑定）
+	bindCrosshairControls(
+		{
+			showCrosshair: dom.showCrosshairChk,
+			color: dom.chColor,
+			sizeRange: dom.chSizeRange,
+			sizeNum: dom.chSizeNum,
+			thicknessRange: dom.chThicknessRange,
+			thicknessNum: dom.chThicknessNum,
+			gapRange: dom.chGapRange,
+			gapNum: dom.chGapNum,
+			outline: dom.chOutlineChk,
+			dot: dom.chDotChk,
+		},
+		{
+			onShowChange: (visible) => {
+				if (dom.crosshairEl) dom.crosshairEl.classList.toggle('hidden', !visible);
+				applyConfigPatch(config, 'hud', { showCrosshair: visible });
+				inputBridge?.sendConfig('hud', { showCrosshair: visible });
+				saveUiPrefs();
+			},
+			onStylePatch: (patch) => {
+				applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, ...patch } });
+				applyCrosshairStyle();
+				saveUiPrefs();
+			},
+		},
+	);
 
 	// 纹理画质（mosaic 切换：渲染器实时替换贴图）
 	dom.textureQualityRadios.forEach((radio) => {
@@ -1523,52 +1491,44 @@ function bindUI(): void {
 		},
 	});
 
-	// 「优化处理」：5 项开关与 3 档预设双向联动（勾选 → config.optimize → 共享运行时开关 + 落盘）。
-	// 唯一施加口是 setOptimizeFlags：water.ts / post-fx.ts 每帧读 optimizeFlag 即时生效，
-	// 不重建场景/材质，仅作用于主线程渲染。
-	const applyOptimizePatch = (patch: Record<string, boolean>): void => {
-		applyConfigPatch(config, 'optimize', patch);
-		applyOptimizeFlags();
-		syncDebugOptimizePresets();
-		saveUiPrefs();
-	};
-	document.getElementById('debugOptPresets')?.addEventListener('click', (e) => {
-		const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-preset]');
-		const id = btn?.dataset.preset;
-		const preset = OPTIMIZE_PRESETS.find((p) => p.id === id);
-		if (!preset) return;
-		applyConfigPatch(config, 'optimize', { ...preset.flags });
-		applyOptimizeFlags();
-		syncPrefsControls();
-		saveUiPrefs();
-	});
-	dom.optSkipWaterRtChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ skipWaterRt: (e.target as HTMLInputElement).checked });
-	});
-	dom.optSkipBloomChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ skipBloom: (e.target as HTMLInputElement).checked });
-	});
-	dom.optSkip3dSkyboxChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ skip3dSkybox: (e.target as HTMLInputElement).checked });
-	});
-	dom.optSkipDecorEffectsChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ skipDecorEffects: (e.target as HTMLInputElement).checked });
-	});
-	dom.optPredictiveBudgetChk?.addEventListener('change', (e) => {
-		applyOptimizePatch({ predictiveBudget: (e.target as HTMLInputElement).checked });
-	});
-	const applyComputeCapControl = (raw: number): void => {
-		if (!Number.isFinite(raw)) return;
-		const v = Math.min(COMPUTE_CAP_MAX, Math.max(COMPUTE_CAP_MIN, Math.round(raw)));
-		physicsPanel.markComputeCapUserTouched();
-		config.physics.computeRateCap = v;
-		if (dom.computeRateCapRange) dom.computeRateCapRange.value = String(v);
-		if (dom.computeRateCapNum && document.activeElement !== dom.computeRateCapNum) dom.computeRateCapNum.value = String(v);
-		rendererMain?.setComputeRateCap(v);
-		inputBridge?.sendSetPhysicsParam('computeRateCap', v);
-	};
-	dom.computeRateCapRange?.addEventListener('input', () => applyComputeCapControl(dom.computeRateCapRange!.valueAsNumber));
-	dom.computeRateCapNum?.addEventListener('change', () => applyComputeCapControl(dom.computeRateCapNum!.valueAsNumber));
+	// 「优化处理」与计算帧率上限（复用共享控件绑定）
+	bindOptimizeControls(
+		{
+			presetsHost: document.getElementById('debugOptPresets'),
+			checkboxes: {
+				skipWaterRt: dom.optSkipWaterRtChk,
+				skipBloom: dom.optSkipBloomChk,
+				skip3dSkybox: dom.optSkip3dSkyboxChk,
+				skipDecorEffects: dom.optSkipDecorEffectsChk,
+				predictiveBudget: dom.optPredictiveBudgetChk,
+			},
+		},
+		{
+			onApplyPreset: (flags) => {
+				applyConfigPatch(config, 'optimize', { ...flags });
+				applyOptimizeFlags();
+				syncPrefsControls();
+				saveUiPrefs();
+			},
+			onToggleFlag: (key, enabled) => {
+				applyConfigPatch(config, 'optimize', { [key]: enabled });
+				applyOptimizeFlags();
+				syncDebugOptimizePresets();
+				saveUiPrefs();
+			},
+		},
+	);
+	bindComputeCapControls(
+		{ range: dom.computeRateCapRange, num: dom.computeRateCapNum },
+		{
+			onChange: (v) => {
+				physicsPanel.markComputeCapUserTouched();
+				config.physics.computeRateCap = v;
+				rendererMain?.setComputeRateCap(v);
+				inputBridge?.sendSetPhysicsParam('computeRateCap', v);
+			},
+		},
+	);
 
 	// 「增强插件（实验）」：默认全关；勾选 → EnhanceHost.setEnabled（落盘 + 动态 import + 订阅实体事件）。
 	// 与「优化处理」不同，这里没有每帧读的共享 flag：关闭时插件根本没加载，事件 sink 为 null。

@@ -35,14 +35,18 @@ export const FEATURE_REGISTRY = {
     entry: 'src/ts-shared/app/deploy-freshness.ts',
     anchor: 'installDeployFreshness(',
   },
+  controlBindings: {
+    entry: 'src/ts-shared/app/control-panel-bindings.ts',
+    anchor: 'bindCrosshairControls(',
+  },
 } as const satisfies Record<string, FeatureSpec>;
 
 export type FeatureId = keyof typeof FEATURE_REGISTRY;
 
 /** 各端启用的共享能力子集；任意删减端都必须是 `debug` 的子集。 */
 export const APP_FEATURES: Record<string, readonly FeatureId[]> = {
-  debug: ['renderPanel', 'practice', 'chatOverlay', 'observer', 'deployFreshness'],
-  game: ['renderPanel', 'practice', 'chatOverlay', 'deployFreshness'],
+  debug: ['renderPanel', 'practice', 'chatOverlay', 'observer', 'deployFreshness', 'controlBindings'],
+  game: ['renderPanel', 'practice', 'chatOverlay', 'deployFreshness', 'controlBindings'],
   viewer: ['observer'],
 };
 
