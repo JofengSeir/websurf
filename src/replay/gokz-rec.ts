@@ -17,11 +17,33 @@ export const GOKZ_REC_SNIFF_BYTES = 24;
 /** tickrate 兜底（tick/s）：文件不含该字段，KSF CSS 服为 66.67（= 200/3）；csgo/cs2 的 `.rec` 不适用该值，须由调用方传入实际 tickrate。 */
 export const GOKZ_FALLBACK_TICKRATE = 200 / 3;
 
-/** bookmark 记录定长（字节）：3 个 i32 + 2 个 64-cell 打包字符串；本模块整段跳过。 */
+/** bookmark 记录定长（字节）：3 个 i32（frame/type/index，区域事件）+ 2 个 64-cell 打包字符串；字符串跳过不读。 */
 const BOOKMARK_BYTES = 524;
 
 /** bookmark 数量上限（嗅探与解析共用的合法性界）。 */
 const BOOKMARK_MAX = 4096;
+
+/** 区域事件：离开起点区（起跑 / 分阶段起跑，index 1 为正式起跑）。 */
+export const GOKZ_ZONE_START = 3;
+
+/** 区域事件：进入检查点或阶段区（type 1）；进入终点区（type 2，index 99）与进入起点区（index 1）。 */
+export const GOKZ_ZONE_STAGE = 1;
+export const GOKZ_ZONE_END = 2;
+
+/** 终点区事件的 index：type 2 且 index 99 记作抵达终点。 */
+export const GOKZ_END_INDEX = 99;
+
+/** 帧间位移超过该值（HU）视为传送（结束后垃圾帧 / 阶段传送标记帧）。 */
+export const GOKZ_TELEPORT_DISTANCE = 1500;
+
+/** 没有终点事件时从末帧向前最多剔除的垃圾帧数。 */
+const END_FALLBACK_FRAMES = 8;
+
+export interface GokzZoneEvent {
+  frame: number;
+  type: number;
+  index: number;
+}
 
 /** 单帧 cell 数上限（合法性界；已见值 = 18）。 */
 const TICK_CELLS_MAX = 4096;
@@ -73,9 +95,9 @@ export interface GokzRecParseOptions {
 
 export interface GokzRecParseResult {
   meta: ReplayHeaderMeta;
-  /** tick 数（= 头部声明与帧区实有二者取小后定稿，见 `parseGokzRec`）。 */
+  /** 保留帧数（原文件 0..终点帧；终点后的结束后帧与垃圾传送帧已丢弃）。 */
   count: number;
-  /** t(i) = i / tickrate（秒）；首帧即起跑（bookmark StartTouch 在 tick 0）。 */
+  /** t(i) = (i − 起跑帧) / tickrate（秒）；起跑帧为 0，prerun 帧为负。 */
   t: Float64Array;
   /** 位置，3 × count；轴序由 `mapping.axesMode` 决定（缺省 = [y,z,x]）。 */
   pos: Float32Array;
@@ -85,6 +107,8 @@ export interface GokzRecParseResult {
   vel: Float32Array;
   /** 逐帧按键位掩码（帧内 cell 0 的 i32 原样存入，Source IN_* 位）。 */
   buttons: Int32Array;
+  /** 合法区域事件（按 frame 升序）；起止帧由这些事件推导，见 `meta.preFrames` / `meta.frameCount`。 */
+  events: GokzZoneEvent[];
   /** 非致命问题的文本：tickrate 估算、帧区多出的字节、数值非有限的帧计数。 */
   warnings: string[];
 }
@@ -121,7 +145,8 @@ export function parseGokzRec(
   // 头部长度：V2 = magic(4) + reserved(4) + tickCount(4) + bookmarkCount(4) = 16 B；
   // V3 再追加 tickCells / extCells 两个 i32 → 24 B。V2 必须按 16 B 起算，否则帧区起点后移 8 B。
   const headerBytes = magic === GOKZ_REC_MAGIC_V3 ? 24 : 16;
-  const firstTickOffset = headerBytes + extCells * 4 + bookMarkCount * BOOKMARK_BYTES;
+  const blocksStart = headerBytes + extCells * 4;
+  const firstTickOffset = blocksStart + bookMarkCount * BOOKMARK_BYTES;
   const tickBytes = tickCells * 4;
   // 官方 reader 的口径：帧区实有帧数与头部声明不一致时以实有为准（容忍 lead-in 帧）
   const framesOnDisk = Math.floor((dv.byteLength - firstTickOffset) / tickBytes);
@@ -130,13 +155,33 @@ export function parseGokzRec(
       `文件被截断：帧区需要 ${tickCountHead} tick × ${tickBytes} B（从字节 ${firstTickOffset} 起），文件只装得下 ${Math.max(framesOnDisk, 0)} tick`,
     );
   }
-  const count = framesOnDisk !== tickCountHead ? framesOnDisk : tickCountHead;
+  const framesAvailable = framesOnDisk !== tickCountHead ? framesOnDisk : tickCountHead;
   if (framesOnDisk !== tickCountHead) {
     warnings.push(`头部声明 ${tickCountHead} tick、帧区实有 ${framesOnDisk} tick，按实有帧数解析`);
   }
-  if (dv.byteLength > firstTickOffset + count * tickBytes) {
-    warnings.push(`文件末尾多出 ${dv.byteLength - (firstTickOffset + count * tickBytes)} 字节（已忽略）`);
+  if (dv.byteLength > firstTickOffset + framesAvailable * tickBytes) {
+    warnings.push(`文件末尾多出 ${dv.byteLength - (firstTickOffset + framesAvailable * tickBytes)} 字节（已忽略）`);
   }
+
+  // 书签即区域事件：起跑 = 离开起点区（优先 index 1），终点 = 进入终点区（优先 index 99）；
+  // 起跑前帧保留为 prerun，终点后的结束后帧与垃圾传送帧丢弃。
+  const events = parseZoneEvents(dv, blocksStart, bookMarkCount, framesAvailable);
+  const ends = events.filter((e) => e.type === GOKZ_ZONE_END && e.index !== 1);
+  const endEvent = ends.find((e) => e.index === GOKZ_END_INDEX) ?? ends[ends.length - 1] ?? null;
+  const endFrame = endEvent
+    ? endEvent.frame
+    : findEndWithoutEvent(dv, firstTickOffset, tickBytes, framesAvailable);
+  const starts = events.filter((e) => e.type === GOKZ_ZONE_START);
+  const startEvent = starts.find((e) => e.index === 1) ?? starts[0] ?? null;
+  const headerStart = bookMarkCount > 0 && blocksStart + 4 <= dv.byteLength ? dv.getInt32(blocksStart, true) : 0;
+  let startFrame = 0;
+  if (startEvent) startFrame = startEvent.frame;
+  else if (headerStart > 0 && headerStart < endFrame) startFrame = headerStart;
+  if (endFrame <= startFrame) {
+    throw new Error(`.rec 书签起止帧无效：起跑帧 ${startFrame}，终点帧 ${endFrame}`);
+  }
+  const count = endFrame + 1;
+  const runFrames = endFrame - startFrame + 1;
 
   const meta: ReplayHeaderMeta = {
     version: magic,
@@ -144,11 +189,11 @@ export function parseGokzRec(
     map: '',
     style: 0,
     track: 0,
-    preFrames: 0,
-    frameCount: count,
+    preFrames: startFrame,
+    frameCount: runFrames,
     postFrames: 0,
     totalFrames: count,
-    time: null,
+    time: (endFrame - startFrame) / tickrate,
     steamId: null,
     steamIdDisplay: null,
     tickrate,
@@ -165,9 +210,50 @@ export function parseGokzRec(
   const decoded = decodeFrames(dv, firstTickOffset, count, tickBytes, mapping, warnings);
 
   const t = new Float64Array(count);
-  for (let i = 0; i < count; i++) t[i] = i / tickrate;
+  for (let i = 0; i < count; i++) t[i] = (i - startFrame) / tickrate;
 
-  return { meta, count, t, ...decoded, warnings };
+  return { meta, count, t, ...decoded, events, warnings };
+}
+
+/** 读取书签区里的合法区域事件（帧号在帧数内、type ∈ {1,2,3}），按帧号稳定排序。 */
+function parseZoneEvents(dv: DataView, blocksStart: number, blockCount: number, frameCount: number): GokzZoneEvent[] {
+  const events: GokzZoneEvent[] = [];
+  const maxBlocks = Math.min(blockCount, Math.max(0, Math.floor((dv.byteLength - blocksStart) / BOOKMARK_BYTES)));
+  for (let i = 0; i < maxBlocks; i++) {
+    const o = blocksStart + i * BOOKMARK_BYTES;
+    const frame = dv.getInt32(o, true);
+    const type = dv.getInt32(o + 4, true);
+    const index = dv.getInt32(o + 8, true);
+    if (frame < 0 || frame >= frameCount) continue;
+    if (type !== GOKZ_ZONE_START && type !== GOKZ_ZONE_STAGE && type !== GOKZ_ZONE_END) continue;
+    events.push({ frame, type, index });
+  }
+  events.sort((a, b) => a.frame - b.frame);
+  return events;
+}
+
+/** 原文件帧 i 的位置 cell（x/y/z，未映射坐标）。 */
+function rawPosAt(dv: DataView, framesStart: number, tickBytes: number, i: number): [number, number, number] | null {
+  const o = framesStart + i * tickBytes;
+  if (o < 0 || o + 16 > dv.byteLength) return null;
+  const p: [number, number, number] = [dv.getFloat32(o + 4, true), dv.getFloat32(o + 8, true), dv.getFloat32(o + 12, true)];
+  return p.every(Number.isFinite) ? p : null;
+}
+
+/** 没有终点事件时：以末帧为终点，向前最多剔除 `END_FALLBACK_FRAMES` 帧传送垃圾（与前一帧距离超过阈值或数值无效）。 */
+function findEndWithoutEvent(dv: DataView, framesStart: number, tickBytes: number, frameCount: number): number {
+  let end = frameCount - 1;
+  let guard = END_FALLBACK_FRAMES;
+  while (end > 1 && guard-- > 0) {
+    const cur = rawPosAt(dv, framesStart, tickBytes, end);
+    const prev = rawPosAt(dv, framesStart, tickBytes, end - 1);
+    if (cur && prev) {
+      const d = Math.hypot(cur[0] - prev[0], cur[1] - prev[1], cur[2] - prev[2]);
+      if (d <= GOKZ_TELEPORT_DISTANCE) break;
+    }
+    end--;
+  }
+  return end;
 }
 
 /** 帧解码 + 坐标映射。帧内 pos / angles / vel 出现非有限值时沿用上一帧的值（首帧前值为 0）并计数，计数在返回前写入 warnings。只读前 10 cell（v3 的余量 cell 不读、不产出）。 */

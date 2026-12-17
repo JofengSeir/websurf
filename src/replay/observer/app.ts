@@ -195,6 +195,9 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   const compareVisuals = new CompareVisuals(scene);
   const comparePane = qs('pane-compare');
   const compareStrip = qs('compareStrip');
+  let activeTabName = 'replay';
+  /** 进入比对页时为展示 A/B 模型临时切到第三人称时记住的原视角；离开比对页恢复。 */
+  let compareRestoreMode: 'first' | 'third' | null = null;
   const comparePanel = comparePane && compareStrip
     ? new ComparePanel(comparePane, compareStrip, compareVisuals, {
         onSeek: (clockTimeSec) => {
@@ -203,8 +206,26 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
           sessions.replay.timeline.refresh();
           comparePanel?.updateCursor(clockTimeSec);
         },
+        onComparisonChanged: () => syncCompareStage(),
       })
     : null;
+  comparePanel?.setActive(false);
+
+  /** 比对页上场时才接管 3D 幽灵：同时显示 A/B 两个状态模型；从第一人称进入时切到第三人称，离开后恢复。 */
+  function syncCompareStage(): void {
+    const show = activeTabName === 'compare' && comparePanel?.currentComparison != null;
+    sessions.replay.visuals.setGhostsSuppressed(show);
+    const player = sessions.replay.player;
+    if (show) {
+      if (player.mode === 'first') {
+        compareRestoreMode = 'first';
+        sessions.replay.timeline.setMode('third');
+      }
+    } else if (compareRestoreMode !== null) {
+      if (player.mode === 'third') sessions.replay.timeline.setMode(compareRestoreMode);
+      compareRestoreMode = null;
+    }
+  }
 
   /** 会话状态变化后的统一收尾：同步本会话的 3D / 时间轴 / 信息条，并按需刷新全局遥测显隐。 */
   function syncSession(kind: SessionKind): void {
@@ -218,7 +239,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     if (activeKind !== kind) sessions[activeKind].deactivate();
     activeKind = kind;
     sessions[kind].activate();
-    comparePanel?.setActive(kind === 'replay');
+    comparePanel?.setActive(kind === 'replay' && activeTabName === 'compare');
     syncTelemetry();
     sessions[kind].timeline.refresh();
     // 对话浮层只在录像会话上场时露面（记录链路没有对话数据；数据留着，切回来立刻恢复）。
@@ -231,10 +252,12 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
 
   /** 唯一的 tab 切换点。 */
   function switchTab(name: string): void {
+    activeTabName = name;
     for (const t of tabButtons) t.classList.toggle('active', t.dataset.tab === name);
     for (const pane of tabPanes) pane.classList.toggle('active', pane.id === `pane-${name}`);
     if (name === 'replay' || name === 'compare') setActiveSession('replay');
     else if (name === 'demo') setActiveSession('demo');
+    syncCompareStage();
     // 回放页的面板在侧栏里：进回放页时把收起的侧栏放回来（dock 全宽与速度 HUD 居中随之还原，
     // 与 sidebarToggle 的 toggle 成对）。
     if (name !== 'map' && sidebarEl?.classList.contains('hidden')) {

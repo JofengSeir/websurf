@@ -3336,7 +3336,97 @@ test('viewer duck: 本地真实 .replay 与 .rec 夹具校验（自动标定 CS:
     assert.equal(clip.ducked[500], 1, '.rec 第 500 帧松键贴坡仍保持 ducked=1');
     assert.equal(clip.ducked[809], 0, '.rec 第 809 帧放脚后应恢复 ducked=0');
     assert.ok(Math.abs(clip.eyeHeight[809] - 64) < 1e-3);
+    // 书签起止：起点 tick 125（离开起点区）、终点 tick 2754（进入终点区），终点后的结束后帧不保留
+    assert.equal(parsed.meta.preFrames, 125, '.rec 起跑前帧数 = 起点事件 tick');
+    assert.equal(parsed.meta.frameCount, 2630, '.rec 正式跑帧数 = 终点 − 起点 + 1');
+    assert.equal(parsed.meta.postFrames, 0, '.rec 终点后的帧已丢弃');
+    assert.equal(parsed.count, 2755, '.rec 保留 0..终点帧');
+    assert.equal(parsed.meta.totalFrames, 2755);
+    assert.equal(parsed.events.length, 5, '.rec 五个合法书签事件');
+    assert.ok(Math.abs(parsed.meta.time - (2629 * 3) / 200) < 1e-9, '由书签起止推导成绩');
+    assert.ok(Math.abs(parsed.t[125]) < 1e-9, '起跑帧主时钟为 0');
+    assert.ok(Math.abs(parsed.t[0] + (125 * 3) / 200) < 1e-9, 'prerun 主时钟为负');
+    assert.ok(Math.abs(parsed.t[2754] - (2629 * 3) / 200) < 1e-9, '终点帧主时钟等于成绩');
+    assert.equal(clip.count, 2755);
+    assert.ok(Math.abs(clip.duration - (2629 * 3) / 200) < 1e-6);
+    assert.equal(clip.meta.frameCount, 2630);
   }
+});
+
+test('viewer gokz .rec: 起止事件优先规则、无事件传送垃圾剔除与非法区间报错', () => {
+  const makeRec = ({ totalFrames, bookmarks, frames }) => {
+    const headerBytes = 24;
+    const tickCells = 10;
+    const tickBytes = tickCells * 4;
+    const framesStart = headerBytes + bookmarks.length * 524;
+    const dv = new DataView(new ArrayBuffer(framesStart + totalFrames * tickBytes));
+    dv.setInt32(0, 3, true);
+    dv.setInt32(8, totalFrames, true);
+    dv.setInt32(12, bookmarks.length, true);
+    dv.setInt32(16, tickCells, true);
+    dv.setInt32(20, 0, true);
+    bookmarks.forEach(([frame, type, index], i) => {
+      const o = headerBytes + i * 524;
+      dv.setInt32(o, frame, true);
+      dv.setInt32(o + 4, type, true);
+      dv.setInt32(o + 8, index, true);
+    });
+    for (let i = 0; i < totalFrames; i++) {
+      const o = framesStart + i * tickBytes;
+      const x = frames[i] ?? i;
+      dv.setInt32(o, 0, true);
+      dv.setFloat32(o + 4, x, true);
+      dv.setFloat32(o + 8, 0, true);
+      dv.setFloat32(o + 12, 0, true);
+    }
+    return dv.buffer;
+  };
+
+  // 起点 = 离开起点区 index 1；终点 = 进入终点区 index 99（优先于其它 index），终点后帧丢弃
+  const timed = gokzMod.parseGokzRec(
+    makeRec({
+      totalFrames: 12,
+      bookmarks: [
+        [0, 2, 1],
+        [2, 3, 1],
+        [7, 2, 5],
+        [8, 2, 99],
+      ],
+      frames: Array.from({ length: 12 }, (_, i) => i * 10),
+    }),
+    { tickrate: 100 },
+  );
+  assert.equal(timed.meta.preFrames, 2);
+  assert.equal(timed.meta.frameCount, 7, '2..8 共 7 帧');
+  assert.equal(timed.meta.postFrames, 0);
+  assert.equal(timed.count, 9, '终点 8 之后帧丢弃');
+  assert.equal(timed.meta.time, 0.06);
+  assert.ok(Math.abs(timed.t[2]) < 1e-12);
+  assert.ok(Math.abs(timed.t[8] - 0.06) < 1e-12);
+
+  // 没有 type3 起点事件时用 bookmark0 帧号；没有终点事件时从末帧向前剔除传送垃圾帧
+  const fallback = gokzMod.parseGokzRec(
+    makeRec({
+      totalFrames: 7,
+      bookmarks: [[2, 2, 1]],
+      frames: [0, 10, 20, 30, 40, 50, 5050],
+    }),
+    { tickrate: 100 },
+  );
+  assert.equal(fallback.meta.preFrames, 2, '无起跑事件时以 bookmark0 帧号为起点');
+  assert.equal(fallback.count, 6, '末帧 5050 传送垃圾剔除');
+  assert.equal(fallback.meta.frameCount, 4, '2..5 共 4 帧');
+  assert.equal(fallback.meta.postFrames, 0);
+  assert.equal(fallback.meta.time, 0.03);
+
+  assert.throws(
+    () =>
+      gokzMod.parseGokzRec(
+        makeRec({ totalFrames: 8, bookmarks: [[0, 2, 1], [5, 3, 1], [3, 2, 99]], frames: Array.from({ length: 8 }, (_, i) => i * 10) }),
+        { tickrate: 100 },
+      ),
+    /起止帧无效/,
+  );
 });
 
 test('viewer duck: 合成 CS:GO 对称蹲 (+9 HU) 与纯收脚 (+18 HU) 标定分流', () => {
@@ -6262,6 +6352,114 @@ test('viewer compare: 朝向局部位置分解、动能/机械能损耗与三种
   const byProg = computeReplayComparison(trackA, trackB, 'progress');
   assert.ok(byTime && byTime.frames.length === spatial.frames.length);
   assert.ok(byProg && byProg.frames.length === spatial.frames.length);
+});
+
+test('viewer compare: 按 meta 正式跑段切片（不计 prerun/postrun）并附带 A/B 姿态', async () => {
+  const { computeReplayComparison } = await loadTsBundle('src/replay/compare/metrics.ts', 'replay-compare-metrics-slice');
+  const makeMetaTrack = (id, name, dt, color) => {
+    const n = 26;
+    const pre = 5;
+    const frameCount = 15;
+    const post = 6;
+    const t = new Float64Array(n);
+    const pos = new Float32Array(n * 3);
+    const ang = new Float32Array(n * 3);
+    const vel = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      t[i] = (i - pre) * dt;
+      pos[i * 3] = i * 10;
+      pos[i * 3 + 1] = 100;
+      pos[i * 3 + 2] = 0;
+      ang[i * 3] = i;
+      vel[i * 3] = 100;
+    }
+    return {
+      id,
+      name,
+      color,
+      visible: true,
+      offset: 0,
+      clip: {
+        id,
+        name,
+        count: n,
+        t,
+        pos,
+        ang,
+        vel,
+        duration: t[n - 1],
+        bbox: { min: [0, 100, 0], max: [260, 100, 0] },
+        maxSpeed: 100,
+        resolvedPath: '.replay',
+        rule: { version: 2, name: '默认', axesMode: 'shavit', yawMode: 'shavit' },
+        buttons: null,
+        ducked: null,
+        onGround: null,
+        eyeHeight: null,
+        duckProfile: null,
+        meta: {
+          version: 2,
+          format: 'v2',
+          map: '',
+          style: 0,
+          track: 0,
+          preFrames: pre,
+          frameCount,
+          postFrames: post,
+          totalFrames: n,
+          time: (frameCount - 1) * dt,
+          steamId: null,
+          steamIdDisplay: null,
+          tickrate: 1 / dt,
+          zoneOffset: [0, 0],
+          stage: 0,
+          timestamp: null,
+          offsetsLength: 0,
+        },
+      },
+    };
+  };
+
+  const trackA = makeMetaTrack('a', 'runA.replay', 0.1, 0xe6c35c);
+  const trackB = makeMetaTrack('b', 'runB.replay', 0.11, 0x5bc8db);
+  const cmp = computeReplayComparison(trackA, trackB, 'time');
+  assert.ok(cmp);
+  assert.equal(cmp.frames.length, 15, '只采样正式跑段 15 帧');
+  assert.equal(cmp.frames[0].indexA, 5, '首帧 = preFrames');
+  assert.equal(cmp.frames[14].indexA, 19, '末帧 = preFrames + frameCount - 1');
+  assert.equal(cmp.frames[0].indexB, 5);
+  assert.ok(cmp.frames[14].indexB >= 17 && cmp.frames[14].indexB <= 19, 'B 末帧匹配正式跑段末段而非 prerun');
+  assert.ok(Math.abs(cmp.summaryA.duration - 1.4) < 1e-9, 'A 成绩只算正式跑段');
+  assert.ok(Math.abs(cmp.summaryB.duration - 1.54) < 1e-9, 'B 成绩只算正式跑段');
+  assert.ok(Math.abs(cmp.totalTimeDelta - 0.14) < 1e-9);
+  assert.ok(Math.abs(cmp.clockStartA) < 1e-12, '起跑帧主时钟为 0');
+  assert.ok(Math.abs(cmp.clockEndA - 1.4) < 1e-5);
+  assert.ok(Math.abs(cmp.frames[0].poseA.yawDeg - 5) < 1e-3, 'poseA 取 A 原始帧朝向');
+  assert.ok(Math.abs(cmp.frames[0].poseB.yawDeg - 5) < 1e-3);
+  assert.ok(cmp.frames[0].poseA.hullHeight > 40, 'poseA 带碰撞体高度');
+  assert.ok(cmp.frames[0].poseB.eyeHeight > 0, 'poseB 带眼高');
+});
+
+test('viewer compare: 真实 .rec 与 .replay 夹具按书签/头部起止计成绩（缺夹具时跳过）', async () => {
+  const recPath = path.join(root, 'test', 'replay', 'replay_css_4060_0_712551_1791246599.rec');
+  const replayPath = path.join(root, 'test', 'replay', 'surf_boreas.replay');
+  if (!existsSync(recPath) || !existsSync(replayPath)) return;
+  const rule = { version: 2, name: 'default', axesMode: 'shavit', yawMode: 'shavit' };
+  const recParsed = gokzMod.parseGokzRec(readFileSync(recPath));
+  const recClip = gokzMod.clipFromGokzRec('rec', recParsed, rule).clip;
+  const boreasParsed = shavitMod.parseShavitReplay(readFileSync(replayPath));
+  const boreasClip = shavitMod.clipFromShavitReplay('boreas', boreasParsed, rule).clip;
+  const { computeReplayComparison } = await loadTsBundle('src/replay/compare/metrics.ts', 'replay-compare-metrics-real');
+  const trackA = { id: 'rec', name: 'rec.rec', color: 0x5bc8db, visible: true, offset: 0, clip: recClip };
+  const trackB = { id: 'boreas', name: 'surf_boreas.replay', color: 0xe6c35c, visible: true, offset: 0, clip: boreasClip };
+  const cmp = computeReplayComparison(trackA, trackB, 'progress');
+  assert.ok(cmp);
+  assert.ok(Math.abs(cmp.summaryA.duration - (2629 * 3) / 200) < 1e-6, '.rec 成绩 = (2629 帧间隔) / tickrate');
+  assert.ok(cmp.summaryA.duration < 40, '.rec 比对不含 prerun/结束后帧');
+  assert.equal(cmp.frames[0].indexA, 125, 'A 切片首帧为起跑 tick 125');
+  assert.ok(Math.abs(cmp.clockStartA) < 1e-9, 'A 起跑帧主时钟为 0');
+  assert.ok(Math.abs(cmp.summaryB.duration - cmp.totalTimeDelta - cmp.summaryA.duration) < 1e-9);
+  assert.ok(cmp.summaryB.duration > 39 && cmp.summaryB.duration < 40, 'B 也按头部起止切片');
 });
 
 // ── 属性测试（Property-Based Tests，确定性 PRNG 驱动）─────────────────────────────────

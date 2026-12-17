@@ -41,6 +41,7 @@ export class ReplayMetaPanel {
       items.push(item);
     };
 
+    const gokz = meta.format === 'gokz2' || meta.format === 'gokz3';
     if (meta.time !== null) {
       // zoneOffset（<v8 没有该字段 → [0,0]）是亚 tick 份额、不是秒：非零时并入 title，不上条面
       const [zo0, zo1] = meta.zoneOffset;
@@ -48,7 +49,14 @@ export class ReplayMetaPanel {
         zo0 !== 0 || zo1 !== 0
           ? `；zone 亚 tick 份额：起 ${zo0.toFixed(3)} / 终 ${zo1.toFixed(3)}（fTime ≈ (frameCount + 起 − (1 − 终)) × 帧间隔）`
           : '';
-      add('成绩', `${meta.time.toFixed(2)} s`, `头部 fTime：官方计时成绩（含 zone 口径）${zoneDetail}`, true);
+      add(
+        '成绩',
+        `${meta.time.toFixed(2)} s`,
+        gokz
+          ? `由 .rec 书签起止事件推导：（终点帧 − 起跑帧）÷ tickrate（文件不存秒表成绩）`
+          : `头部 fTime：官方计时成绩（含 zone 口径）${zoneDetail}`,
+        true,
+      );
     }
     if (meta.steamIdDisplay) {
       add('玩家', meta.steamIdDisplay, `文件只记录账号 ID（steamID3 = ${meta.steamId ?? '—'}），不含玩家名`);
@@ -63,16 +71,15 @@ export class ReplayMetaPanel {
           : '头部地图名（基础名，不含 _N 后缀）',
       );
     }
-    // gokz `.rec`（KSF）头部只有帧数与估算 tickrate：风格 / 玩家 / 成绩 / 地图都不适用
-    const gokz = meta.format === 'gokz2' || meta.format === 'gokz3';
+    // gokz `.rec`（KSF）头部只有帧数与估算 tickrate；成绩可由书签起止事件推导，风格 / 玩家 / 地图不适用
     if (!gokz) add('风格', String(meta.style), 'Shavit style id（0 = 默认风格）');
     add('tick', meta.tickrate.toFixed(2), 'tick/s——帧率基准，帧间隔 = 1/tick');
     add(
       '帧',
-      gokz ? `${meta.frameCount}` : `${meta.preFrames}+${meta.frameCount}+${meta.postFrames}`,
+      `${meta.preFrames}+${meta.frameCount}+${meta.postFrames}`,
       // stage>0 属跑段细节：只进悬停 title，不占条面
       gokz
-        ? `tick 数（主时钟 0 = 首帧，即起点区触碰）；文件不含 tickrate，按 ${meta.tickrate.toFixed(2)} 估算（见导入警告）`
+        ? `起跑前 + 正式跑 + 结束后（帧数，合计 ${meta.totalFrames}）；由 .rec 书签起止事件切分，终点后的帧已丢弃；主时钟 0 = 起跑帧，prerun 帧计入区间（读数可为负）；文件不含 tickrate，按 ${meta.tickrate.toFixed(2)} 估算（见导入警告）`
         : `起跑前 + 正式跑 + 结束后（帧数，合计 ${meta.totalFrames}）；主时钟 0 = 起跑帧，prerun 帧计入区间（读数可为负）` +
           (meta.stage > 0 ? `；stage 跑段 ${meta.stage}` : ''),
     );

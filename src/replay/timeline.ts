@@ -48,10 +48,18 @@ export class Timeline {
   private dragging = false;
   /** 录像会话的秒/tick（逐 tick 微调用）；记录会话用不到。 */
   private tickInterval = 1 / 66.6667;
+  /** 视角下拉（第一人称 / 第三人称）；保留引用以便外部按当前状态同步。 */
+  private readonly modeSel: HTMLSelectElement;
 
   /** 由录像面板在载入完成后写入真实 tick 率（tickInterval = playbackTime / playbackTicks）。 */
   setTickInterval(secPerTick: number): void {
     if (Number.isFinite(secPerTick) && secPerTick > 0) this.tickInterval = secPerTick;
+  }
+
+  /** 切换回放视角并同步下方下拉，供观察界面在进入/离开比对状态时接管或恢复。 */
+  setMode(mode: PlayMode): void {
+    this.player.mode = mode;
+    this.modeSel.value = mode;
   }
 
   /** 逐 tick 微调（夹在窗口内）。 */
@@ -75,7 +83,8 @@ export class Timeline {
     this.runZone = profile.runZone ? el('div', 'tl-zone tl-zone-run') : null;
     if (this.runZone) {
       this.runZone.style.display = 'none';
-      this.runZone.title = '正式跑段（头部 frameCount）；主时钟 0 = 起跑帧，prerun 不在播放区间';
+      this.runZone.title =
+        '正式跑段（Shavit 头部 frameCount / .rec 书签起止事件）；主时钟 0 = 起跑帧，prerun 帧计入区间（读数可为负）';
       wrap.appendChild(this.runZone);
     }
 
@@ -165,7 +174,7 @@ export class Timeline {
 
     this.frameEl = profile.frameStep ? el('span', 'tl-frame', '0/0 帧') : null;
     if (this.frameEl) {
-      this.frameEl.title = '帧序号（跟随轨道）；run = 正式跑段第 n 帧（头部 frameCount 为分母）';
+      this.frameEl.title = '帧序号（跟随轨道）；run = 正式跑段第 n 帧（Shavit 头部 frameCount / .rec 书签起止为分母）';
       controls.appendChild(this.frameEl);
     }
 
@@ -187,6 +196,7 @@ export class Timeline {
     const opts = el('div', 'tl-opts');
 
     const modeSel = el('select', 'tl-select');
+    this.modeSel = modeSel;
     modeSel.appendChild(el('option', undefined, '第一人称（跟随）', { value: 'first' }));
     modeSel.appendChild(el('option', undefined, '第三人称（自由观察）', { value: 'third' }));
     modeSel.value = this.player.mode;
@@ -495,7 +505,7 @@ export class Timeline {
         // 宽度公式的右端已用 max(offset, winStart) 钳过，两端口径在此对齐
         const left = Math.max(0, rel(track.offset));
         const width = ((track.offset + Math.min(runEndLocal, track.clip.duration) - Math.max(track.offset, winStart)) / winLen) * 100;
-        // 跑段覆盖整条也画：.rec 没有 prerun/postrun，跑段 = 全长；只挡没有宽度的退化情况。
+        // 跑段覆盖整条也画（没有 prerun/postrun 时），只挡没有宽度的退化情况。
         if (width > 0.05) {
           this.runZone.style.display = '';
           this.runZone.style.left = `${Math.max(0, Math.min(100, left))}%`;

@@ -5,6 +5,7 @@
  * 不假设或编造地图地形名称；位置偏差按基准轨 A 当前帧的水平朝向分解为前后 / 左右 / 高低分量。
  */
 import type { Clip, Track } from '../types.js';
+import { sampleClip } from '../sampling.js';
 
 /** 默认 Source / Surf 重力加速度（HU/s²），按单位质量 m = 1 计算比势能与比机械能。 */
 export const DEFAULT_COMPARE_GRAVITY = 800;
@@ -12,6 +13,17 @@ export const DEFAULT_COMPARE_GRAVITY = 800;
 export type CompareAlignMode = 'spatial' | 'time' | 'progress';
 
 export type PaceState = 'faster' | 'even' | 'slower';
+
+/** 某一比对帧上的玩家姿态（供比对页同时绘制 A/B 两个状态模型，与回放幽灵同一口径）。 */
+export interface ComparePose {
+  pos: [number, number, number];
+  yawDeg: number;
+  pitchDeg: number;
+  hullHeight: number;
+  eyeHeight: number;
+  standTopExt: number;
+  standBottomExt: number;
+}
 
 export interface CompareFrame {
   /** 基准轨 A 正式跑内的相对时间（秒）。 */
@@ -28,6 +40,10 @@ export interface CompareFrame {
   posA: [number, number, number];
   /** 对比轨 B 3D 位置。 */
   posB: [number, number, number];
+  /** 基准轨 A 在该帧的姿态与碰撞体尺寸（由 sampleClip 取得）。 */
+  poseA: ComparePose;
+  /** 对比轨 B 在该帧的姿态与碰撞体尺寸。 */
+  poseB: ComparePose;
   /** 时间差（秒）：B 相对时间 − A 相对时间；正值表示 B 更慢/落后，负值表示 B 更快/领先。 */
   deltaTime: number;
   /** B 相对 A 的局部前向差（HU，沿 A 当前帧水平朝向，正 = B 在前）。 */
@@ -484,6 +500,18 @@ export function computeReplayComparison(
 
     const pace: PaceState = deltaSpeed > 25 ? 'faster' : deltaSpeed < -25 ? 'slower' : 'even';
 
+    const sampleA = sampleClip(clipA, clipA.t[idxA]);
+    const sampleB = sampleClip(clipB, clipB.t[idxB]);
+    const poseFromSample = (s: NonNullable<ReturnType<typeof sampleClip>>): ComparePose => ({
+      pos: [s.pos[0], s.pos[1], s.pos[2]],
+      yawDeg: s.ang[0],
+      pitchDeg: s.ang[1],
+      hullHeight: s.hullHeight,
+      eyeHeight: s.eyeHeight,
+      standTopExt: s.standTopExt,
+      standBottomExt: s.standBottomExt,
+    });
+
     sumDist += dist3d;
     if (dist3d > maxDist) maxDist = dist3d;
     sumAng += angleDeltaDeg;
@@ -499,6 +527,8 @@ export function computeReplayComparison(
       indexB: idxB,
       posA: [ax, ay, az],
       posB: [bx, by, bz],
+      poseA: sampleA ? poseFromSample(sampleA) : { pos: [ax, ay, az], yawDeg: yawA, pitchDeg: pitchA, hullHeight: 0, eyeHeight: 0, standTopExt: 0, standBottomExt: 0 },
+      poseB: sampleB ? poseFromSample(sampleB) : { pos: [bx, by, bz], yawDeg: yawB, pitchDeg: pitchB, hullHeight: 0, eyeHeight: 0, standTopExt: 0, standBottomExt: 0 },
       deltaTime,
       deltaForward,
       deltaRight,

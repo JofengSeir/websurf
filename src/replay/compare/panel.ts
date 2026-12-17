@@ -110,7 +110,7 @@ export class ComparePanel {
     this.comparison = a && b && a.id !== b.id
       ? computeReplayComparison(a, b, this.alignMode)
       : null;
-    this.visuals.setComparison(this.comparison);
+    this.visuals.setComparison(this.comparison, a?.color ?? 0xe6c35c, b?.color ?? 0xe8e8e4);
     this.visuals.setEnabled(this.show3d);
     this.visuals.setActive(this.active);
     this.callbacks.onComparisonChanged?.(this.comparison);
@@ -168,12 +168,16 @@ export class ComparePanel {
 
     // 1. 轨道与对齐选择
     const pickSec = this.makeSec('轨道与对齐');
-    pickSec.body.appendChild(this.makeTrackSelect('基准 A', '#e6c35c', this.trackAId, (id) => {
+    const colorOf = (id: string): string => {
+      const track = this.tracks.find((t) => t.id === id);
+      return track ? `#${(track.color & 0xffffff).toString(16).padStart(6, '0')}` : '#e6c35c';
+    };
+    pickSec.body.appendChild(this.makeTrackSelect('基准 A', colorOf(this.trackAId), this.trackAId, (id) => {
       this.trackAId = id;
       if (this.trackBId === id) this.trackBId = this.tracks.find((t) => t.id !== id)?.id ?? '';
       this.recompute();
     }));
-    pickSec.body.appendChild(this.makeTrackSelect('对比 B', '#e8e8e4', this.trackBId, (id) => {
+    pickSec.body.appendChild(this.makeTrackSelect('对比 B', colorOf(this.trackBId), this.trackBId, (id) => {
       this.trackBId = id;
       if (this.trackAId === id) this.trackAId = this.tracks.find((t) => t.id !== id)?.id ?? '';
       this.recompute();

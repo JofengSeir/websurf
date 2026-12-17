@@ -39,6 +39,8 @@ export class ReplayVisuals {
   showGhost = true;
   /** tick 数据点总开关（时间轴的「tick 点」复选框写它）。 */
   showTickNodes = true;
+  /** 暂停本会话自带幽灵（比对页由 CompareVisuals 同时呈现 A/B 两个状态模型，避免重复叠加）。 */
+  private ghostsSuppressed = false;
 
   /** 按轨道的 tick 点开关（覆写全局 `showTickNodes`）。 */
   private readonly tickByTrack = new Map<string, boolean>();
@@ -97,7 +99,7 @@ export class ReplayVisuals {
       o.startMark.visible = visible;
       o.endMark.visible = visible;
 
-      const hideGhost = !this.showGhost || !visible || (mode === 'first' && o.trackId === followId);
+      const hideGhost = this.ghostsSuppressed || !this.showGhost || !visible || (mode === 'first' && o.trackId === followId);
       const sample = entry?.sample ?? null;
       if (!sample || hideGhost) {
         o.ghost.root.visible = false;
@@ -124,6 +126,11 @@ export class ReplayVisuals {
   /** 幽灵总开关（时间轴复选框的回调）。 */
   setGhostVisible(v: boolean): void {
     this.showGhost = v;
+  }
+
+  /** 比对页上场时接管幽灵显示：普通回放幽灵全部隐藏，由 CompareVisuals 绘制 A/B 模型。 */
+  setGhostsSuppressed(on: boolean): void {
+    this.ghostsSuppressed = on;
   }
 
   /** tick 数据点总开关（时间轴复选框的回调）。 */
