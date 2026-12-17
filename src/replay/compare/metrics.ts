@@ -6,11 +6,49 @@
  */
 import type { Clip, Track } from '../types.js';
 import { indexInClip, sampleClip } from '../sampling.js';
+import {
+  formatDeltaEnergyPct,
+  formatFixed,
+  formatValuePair,
+  roundTo,
+} from './format.js';
 
 /** 默认 Source / Surf 重力加速度（HU/s²），按单位质量 m = 1 计算比势能与比机械能。 */
 export const DEFAULT_COMPARE_GRAVITY = 800;
 
 export type CompareAlignMode = 'spatial' | 'time' | 'progress';
+
+/**
+ * 两条轨迹的地图可信度三态（按 trim + 小写后的头部地图名比较）。
+ * same 只表示记录头 map 字段相同，不保证同一风格/轨道/阶段（meta.style/track/stage 可能不同）。
+ */
+export type ReplayMapStatus = 'same' | 'different' | 'unknown';
+
+/** 两条轨道的地图判定结果：A/B 地图名（trim 后保留原始大小写，未记录为空串）与三态。 */
+export interface ReplayMapInfo {
+  mapA: string;
+  mapB: string;
+  mapStatus: ReplayMapStatus;
+}
+
+/** 读取记录头地图名：缺失记空串，仅去首尾空白，比较时再转小写。 */
+function readMapName(track: Track): string {
+  return (track.clip.meta?.map ?? '').trim();
+}
+
+/**
+ * 判定两条轨道的地图可信度：两侧非空且忽略大小写相等 → same；两侧非空不等 → different；
+ * 其余（含 .rec 与 V2 的空图）→ unknown。same 仅代表记录头地图字段一致，不代表同风格/轨道/阶段。
+ */
+export function resolveReplayMapInfo(trackA: Track, trackB: Track): ReplayMapInfo {
+  const mapA = readMapName(trackA);
+  const mapB = readMapName(trackB);
+  let mapStatus: ReplayMapStatus = 'unknown';
+  if (mapA !== '' && mapB !== '') {
+    mapStatus = mapA.toLowerCase() === mapB.toLowerCase() ? 'same' : 'different';
+  }
+  return { mapA, mapB, mapStatus };
+}
 
 export type PaceState = 'faster' | 'even' | 'slower';
 
@@ -23,6 +61,13 @@ export interface ComparePose {
   eyeHeight: number;
   standTopExt: number;
   standBottomExt: number;
+}
+
+/** 实时读数与关键点共用的视角差显示值：偏航/俯仰先各自取整到 0 位，再合成二维模并取整。 */
+export function displayAngleDeltaDeg(deltaYawDeg: number, deltaPitchDeg: number): number {
+  const yawShown = roundTo(deltaYawDeg, 0);
+  const pitchShown = roundTo(deltaPitchDeg, 0);
+  return roundTo(Math.hypot(yawShown, pitchShown), 0);
 }
 
 export interface CompareFrame {
@@ -44,7 +89,11 @@ export interface CompareFrame {
   poseA: ComparePose;
   /** 对比轨 B 在该帧的姿态与碰撞体尺寸。 */
   poseB: ComparePose;
-  /** 时间差（秒）：B 相对时间 − A 相对时间；正值表示 B 更慢/落后，负值表示 B 更快/领先。 */
+  /**
+   * 相对时间差（秒）= relTimeB − relTimeA。仅当对齐模式为 spatial（匹配到同一位置）
+   * 或 progress（匹配到同一进度）时，正/负可解读为 B 到达该处更慢/更快（落后/领先）；
+   * alignMode='time' 时两帧只是同一相对时刻的最近匹配，此值仅是时间戳采样残差，不表示先后。
+   */
   deltaTime: number;
   /** B 相对 A 的局部前向差（HU，沿 A 当前帧水平朝向，正 = B 在前）。 */
   deltaForward: number;
@@ -56,9 +105,13 @@ export interface CompareFrame {
   dist3d: number;
   /** 水平偏航角差（度，[-180, 180]，正 = 偏左/逆时针，负 = 偏右）。 */
   deltaYawDeg: number;
-  /** 俯仰角差（度，B − A）。 */
+  /** 俯仰角差（度，B − A；正 = B 更上仰，负 = B 更下俯）。 */
   deltaPitchDeg: number;
-  /** 综合视角角差（度）。 */
+  /**
+   * 视角朝向差的合成值（度）= Math.hypot(deltaYawDeg, deltaPitchDeg)，
+   * 是偏航/俯仰两分量差值的二维矢量模，不是三维球面夹角。显示值统一走 displayAngleDeltaDeg：
+   * 先把两分量各自取整到 0 位再合成并取整，实时读数和关键点共用同一口径。
+   */
   angleDeltaDeg: number;
   /** 3D 合速度（HU/s）。 */
   speedA: number;
@@ -66,7 +119,7 @@ export interface CompareFrame {
   /** 水平速度（HU/s）。 */
   horizSpeedA: number;
   horizSpeedB: number;
-  /** 速度差（speedB − speedA）。 */
+  /** 原始速度差（speedB − speedA），仅供阈值/评分；成对显示用 formatValuePair(speedA, speedB) 同舍入值推导。 */
   deltaSpeed: number;
   /** 比动能 0.5 * v²（HU²/s²）。 */
   keA: number;
@@ -77,7 +130,7 @@ export interface CompareFrame {
   /** 比机械能 E = Ek + Ep（HU²/s²）。 */
   meA: number;
   meB: number;
-  /** 相对机械能差比例（(meB − meA) / max(|meA|, 1)，百分比数值）。 */
+  /** 原始相对机械能差百分比 = (meB − meA) / max(|meA|, 1e4) × 100；显示用 formatDeltaEnergyPct 一次舍入。 */
   deltaMePct: number;
   /** 本采样步长内 B 的机械能净损耗（≥ 0）。 */
   energyLossStepB: number;
@@ -101,6 +154,7 @@ export interface EnergyLossBand {
 }
 
 export interface CompareMoment {
+  /** height 为空间位置偏离（主轴可为前/后、右/左或高/低）；文案方向均指 B 相对 A。 */
   kind: 'energy' | 'speed' | 'height' | 'angle';
   clockTimeA: number;
   relTimeA: number;
@@ -115,12 +169,33 @@ export interface TrackSummary {
   avgSpeed: number;
   peakSpeed: number;
   avgHorizSpeed: number;
+  /** 平均比动能 0.5 * v²（只由速度大小决定）。 */
   avgKe: number;
+  /** 相对共享最低点 yRef=min(minY_A, minY_B) 的平均比机械能；仅 spatialAllowed=true（同图可信）时有展示意义。 */
   avgMe: number;
+  /** 逐帧比机械能下降量累计（对 yRef 平移不变；掉能量级依赖共同最低点，非同图不得展示）。 */
   energyLoss: number;
+  /**
+   * 机械能保持率（%）：clamp(100 × (1 − energyLoss / Math.max(firstMe + energyGain, 1)), 0, 100)。
+   * energyLoss 为该正式跑段逐帧机械能下降量之和，energyGain 为上升量之和，firstMe 为起跑帧机械能；
+   * 三者都按两条轨共享的 yRef=min(minY_A, minY_B) 计算，因此 firstMe/分母与另一条轨的最低点相关。
+   * 仅在同图可信（spatialAllowed=true）时展示。
+   */
   energyRetentionPct: number;
 }
 
+/**
+ * 两条轨迹的完整比对结果。
+ *
+ * spatialAllowed=false（地图不同或未确认同图）时：spatial 对齐回退为 time；energyLossBands 为空、
+ * keyMoments 只保留 speed 类；以下空间/能量字段仍按原公式计算但调用方必须隐藏、不得展示：
+ * avgDist3d/maxDist3d、avgAngleDeltaDeg/maxAngleDeltaDeg、avgAbsUp/avgAbsRight、
+ * summaryA/B 的 avgKe/avgMe/energyLoss/energyRetentionPct，以及 frames 上的
+ * deltaUp/deltaRight/deltaYawDeg/deltaPitchDeg/angleDeltaDeg/dist3d、keA/keB/peA/peB/meA/meB/deltaMePct/energyLossStepB。
+ * 可信（spatialAllowed=true）时，两条轨迹共用 yRef = min(A.minY, B.minY)，能量读数是相对共同最低点的口径；
+ * summaryA/B 的 avgMe 与 energyRetentionPct 均依赖该共享零点，不能脱离另一条轨单独解读。
+ * 时间字段（duration、relTime、deltaTime）与速度大小（speed）不依赖 yRef，可在地图不可信时展示。
+ */
 export interface ReplayComparison {
   alignMode: CompareAlignMode;
   gravity: number;
@@ -128,20 +203,35 @@ export interface ReplayComparison {
   trackBId: string;
   trackAName: string;
   trackBName: string;
+  /** A 侧记录头地图名（trim 后保留原始大小写；未记录为空串）。 */
+  mapA: string;
+  /** B 侧记录头地图名（trim 后保留原始大小写；未记录为空串）。 */
+  mapB: string;
+  /**
+   * 地图三态；仅 same 或 unknown 且调用方确认同图时，空间/能量对比才可信。
+   * same 只代表两侧记录头 map 字段一致，不代表同一风格/轨道/阶段。
+   */
+  mapStatus: ReplayMapStatus;
+  /** A 正式跑段（meta.preFrames/frameCount 切出的有效帧）的未抽样帧数。 */
+  runFrameCountA: number;
+  /** B 正式跑段的未抽样帧数。 */
+  runFrameCountB: number;
   /** 基准轨 A 正式跑在主时钟中的起止秒数（用于游标映射与跳帧）。 */
   clockStartA: number;
   clockEndA: number;
   summaryA: TrackSummary;
   summaryB: TrackSummary;
-  /** 总耗时差（summaryB.duration − summaryA.duration；正 = B 慢，负 = B 快）。 */
+  /** 原始总耗时差（summaryB.duration − summaryA.duration；正 = B 慢，负 = B 快）；显示判词用 formatDurationPair 从显示用时推导。 */
   totalTimeDelta: number;
+  /** 位置偏差等空间/能量汇总仅在同图可信（spatialAllowed=true）时展示；每帧偏差为 B 相对 A。 */
   avgDist3d: number;
   maxDist3d: number;
+  /** 视角朝向差（hypot(yaw 差, pitch 差)，非球面夹角）的逐帧平均/峰值；仅同图可信时展示。 */
   avgAngleDeltaDeg: number;
   maxAngleDeltaDeg: number;
   avgAbsUp: number;
   avgAbsRight: number;
-  /** 统计、色带与关键点用的抽样帧（最多约 600 点）；游标实时读数用 compareFrameAtClockTime 逐帧求值。 */
+  /** 统计、色带与关键点用的抽样帧（由 A 正式跑段等间隔抽样并保留首末帧，约 600 点上限，不是全量帧）；游标实时读数用 compareFrameAtClockTime 逐帧求值。 */
   frames: readonly CompareFrame[];
   paceBands: readonly PaceBand[];
   energyLossBands: readonly EnergyLossBand[];
@@ -554,17 +644,25 @@ function buildCompareFrame(
   };
 }
 
-/** 计算两条轨道从起点到终点的全量比对结果。 */
+/**
+ * 计算两条轨道从起点到终点的全量比对结果。
+ * spatialAllowed=false 且 alignMode='spatial' 时有效对齐回退为 'time' 并记入结果；
+ * time / progress 不受影响。地图与空间/能量可信度见 ReplayMapInfo 与 ReplayComparison 注释。
+ */
 export function computeReplayComparison(
   trackA: Track,
   trackB: Track,
   alignMode: CompareAlignMode = 'spatial',
   gravity = DEFAULT_COMPARE_GRAVITY,
+  spatialAllowed = true,
 ): ReplayComparison | null {
   const clipA = trackA.clip;
   const clipB = trackB.clip;
   if (clipA.count < 2 || clipB.count < 2) return null;
 
+  const effectiveAlignMode: CompareAlignMode =
+    !spatialAllowed && alignMode === 'spatial' ? 'time' : alignMode;
+  const mapInfo = resolveReplayMapInfo(trackA, trackB);
   const runA = prepareRun(clipA);
   const runB = prepareRun(clipB);
   if (runA.count < 2 || runB.count < 2) return null;
@@ -582,7 +680,7 @@ export function computeReplayComparison(
     sampleIndicesA.push(runA.count - 1);
   }
 
-  const matchedB = matchTrackBIndices(clipA, runA, clipB, runB, sampleIndicesA, alignMode);
+  const matchedB = matchTrackBIndices(clipA, runA, clipB, runB, sampleIndicesA, effectiveAlignMode);
   const frames: CompareFrame[] = [];
   let sumDist = 0;
   let maxDist = 0;
@@ -621,16 +719,23 @@ export function computeReplayComparison(
   }
 
   const paceBands = buildPaceBands(frames);
-  const energyLossBands = buildEnergyLossBands(frames, Math.max(summaryA.avgMe, summaryB.avgMe, 1e5));
-  const keyMoments = extractKeyMoments(frames, energyLossBands);
+  const energyLossBands: EnergyLossBand[] = spatialAllowed
+    ? buildEnergyLossBands(frames, Math.max(summaryA.avgMe, summaryB.avgMe, 1e5))
+    : [];
+  const keyMoments = extractKeyMoments(frames, energyLossBands, spatialAllowed);
 
   const comparison: ReplayComparison = {
-    alignMode,
+    alignMode: effectiveAlignMode,
     gravity,
     trackAId: trackA.id,
     trackBId: trackB.id,
     trackAName: trackA.name,
     trackBName: trackB.name,
+    mapA: mapInfo.mapA,
+    mapB: mapInfo.mapB,
+    mapStatus: mapInfo.mapStatus,
+    runFrameCountA: runA.count,
+    runFrameCountB: runB.count,
     clockStartA: trackA.offset + clipA.t[runA.startIdx],
     clockEndA: trackA.offset + clipA.t[runA.endIdx],
     summaryA,
@@ -696,8 +801,12 @@ function buildEnergyLossBands(frames: readonly CompareFrame[], meScale: number):
     const end = Math.min(i, frames.length - 1);
     const lossPct = (totalLoss / meScale) * 100;
     if (lossPct >= 1.5) {
-      const startRatio = frames[start].ratio;
-      const endRatio = Math.max(frames[end].ratio, Math.min(1, startRatio + 0.015));
+      // 色带至少保留 0.015 的可见宽度：末帧 ratio=1 的单帧掉能向前展开，不能越过 1 或在末端裁成零宽。
+      const minBandWidth = 0.015;
+      const rawStart = clamp(frames[start].ratio, 0, 1);
+      const rawEnd = clamp(frames[end].ratio, 0, 1);
+      const endRatio = Math.min(1, Math.max(rawEnd, rawStart + minBandWidth));
+      const startRatio = Math.max(0, Math.min(rawStart, endRatio - minBandWidth));
       bands.push({
         startRatio,
         endRatio,
@@ -713,83 +822,106 @@ function buildEnergyLossBands(frames: readonly CompareFrame[], meScale: number):
 function extractKeyMoments(
   frames: readonly CompareFrame[],
   energyBands: readonly EnergyLossBand[],
+  spatialAllowed: boolean,
 ): CompareMoment[] {
   if (frames.length === 0) return [];
   const candidates: (CompareMoment & { score: number })[] = [];
 
-  // 1. 最大掉能区段
-  let worstEnergy: EnergyLossBand | null = null;
-  for (const b of energyBands) {
-    if (!worstEnergy || b.lossPct > worstEnergy.lossPct) worstEnergy = b;
-  }
-  if (worstEnergy) {
-    const f = frameAtClockTime(frames, worstEnergy.clockTimeA);
-    if (f) {
-      candidates.push({
-        kind: 'energy',
-        clockTimeA: f.clockTimeA,
-        relTimeA: f.relTimeA,
-        ratio: f.ratio,
-        label: `掉能 -${worstEnergy.lossPct.toFixed(1)}%`,
-        detail: `机械能骤降`,
-        severity: worstEnergy.severity,
-        score: worstEnergy.lossPct * 20,
-      });
+  // 1. 最大掉能区段（依赖共同最低点口径的机械能，仅同图可信时参与）
+  if (spatialAllowed) {
+    let worstEnergy: EnergyLossBand | null = null;
+    for (const b of energyBands) {
+      if (!worstEnergy || b.lossPct > worstEnergy.lossPct) worstEnergy = b;
+    }
+    if (worstEnergy) {
+      const f = frameAtClockTime(frames, worstEnergy.clockTimeA);
+      if (f) {
+        candidates.push({
+          kind: 'energy',
+          clockTimeA: f.clockTimeA,
+          relTimeA: f.relTimeA,
+          ratio: f.ratio,
+          label: 'B 机械能变化 ' + formatDeltaEnergyPct(-worstEnergy.lossPct, 1),
+          detail: `机械能骤降`,
+          severity: worstEnergy.severity,
+          score: worstEnergy.lossPct * 20,
+        });
+      }
     }
   }
 
-  // 2. 最大掉速点
+  // 2. 最大掉速点（只依赖地图无关的速度，untrusted 时唯一保留的关键点）
   let worstSpeed = frames[0];
   for (const f of frames) {
     if (f.deltaSpeed < worstSpeed.deltaSpeed) worstSpeed = f;
   }
   if (worstSpeed.deltaSpeed < -40) {
+    const speedPair = formatValuePair(worstSpeed.speedA, worstSpeed.speedB, 0);
     candidates.push({
       kind: 'speed',
       clockTimeA: worstSpeed.clockTimeA,
       relTimeA: worstSpeed.relTimeA,
       ratio: worstSpeed.ratio,
-      label: `速度 ${Math.round(worstSpeed.deltaSpeed)} u/s`,
-      detail: `${Math.round(worstSpeed.speedB)} vs ${Math.round(worstSpeed.speedA)}`,
+      label: 'B 速度差 ' + speedPair.deltaText + ' u/s',
+      detail: 'A ' + speedPair.aText + ' · B ' + speedPair.bText + ' u/s',
       severity: worstSpeed.deltaSpeed < -120 ? 'err' : 'warn',
       score: Math.abs(worstSpeed.deltaSpeed),
     });
   }
 
-  // 3. 最大空间偏离点（用高度 / 左右白话表达）
+  // 3. 最大空间偏离点（沿 A 朝向分解为前/后、右/左、高/低三轴，取绝对值最大者；依赖同图坐标系）
   let worstDist = frames[0];
   for (const f of frames) {
     if (f.dist3d > worstDist.dist3d) worstDist = f;
   }
-  if (worstDist.dist3d > 16) {
-    const dir = Math.abs(worstDist.deltaUp) >= Math.abs(worstDist.deltaRight)
-      ? `${worstDist.deltaUp >= 0 ? '偏高' : '偏低'} ${Math.round(Math.abs(worstDist.deltaUp))}u`
-      : `${worstDist.deltaRight >= 0 ? '偏右' : '偏左'} ${Math.round(Math.abs(worstDist.deltaRight))}u`;
-    candidates.push({
-      kind: 'height',
-      clockTimeA: worstDist.clockTimeA,
-      relTimeA: worstDist.relTimeA,
-      ratio: worstDist.ratio,
-      label: dir,
-      detail: `空间偏离 ${Math.round(worstDist.dist3d)}u`,
-      severity: worstDist.dist3d > 64 ? 'err' : 'warn',
-      score: worstDist.dist3d * 1.5,
-    });
+  if (spatialAllowed && worstDist.dist3d > 16) {
+    const axes = [
+      { value: worstDist.deltaUp, positive: '偏高', negative: '偏低' },
+      { value: worstDist.deltaRight, positive: '偏右', negative: '偏左' },
+      { value: worstDist.deltaForward, positive: '偏前', negative: '偏后' },
+    ];
+    let dominant = axes[0];
+    for (let i = 1; i < axes.length; i++) {
+      if (Math.abs(axes[i].value) > Math.abs(dominant.value)) dominant = axes[i];
+    }
+    const dominantRounded = roundTo(dominant.value, 0);
+    if (dominantRounded !== 0) {
+      const dir = dominantRounded > 0 ? dominant.positive : dominant.negative;
+      candidates.push({
+        kind: 'height',
+        clockTimeA: worstDist.clockTimeA,
+        relTimeA: worstDist.relTimeA,
+        ratio: worstDist.ratio,
+        label: 'B 相对 A ' + dir + ' ' + formatFixed(Math.abs(dominant.value), 0) + 'u',
+        detail: '3D 偏离 ' + formatFixed(worstDist.dist3d, 0) + 'u',
+        severity: worstDist.dist3d > 64 ? 'err' : 'warn',
+        score: worstDist.dist3d * 1.5,
+      });
+    }
   }
 
-  // 4. 最大视角朝向差
+  // 4. 最大视角朝向差（B 相对 A 的偏航与俯仰分量；显示值由各自舍入后的分量合成，依赖同图朝向定义）
   let worstAng = frames[0];
   for (const f of frames) {
     if (f.angleDeltaDeg > worstAng.angleDeltaDeg) worstAng = f;
   }
-  if (worstAng.angleDeltaDeg > 8) {
+  if (spatialAllowed && worstAng.angleDeltaDeg > 8) {
+    const yawShown = roundTo(worstAng.deltaYawDeg, 0);
+    const pitchShown = roundTo(worstAng.deltaPitchDeg, 0);
+    const shownAngleDeg = displayAngleDeltaDeg(worstAng.deltaYawDeg, worstAng.deltaPitchDeg);
+    const yawPart = yawShown === 0
+      ? '偏航 0°'
+      : '偏航' + (yawShown > 0 ? '左' : '右') + ' ' + formatFixed(Math.abs(yawShown), 0) + '°';
+    const pitchPart = pitchShown === 0
+      ? '俯仰 0°'
+      : '俯仰' + (pitchShown > 0 ? '上' : '下') + ' ' + formatFixed(Math.abs(pitchShown), 0) + '°';
     candidates.push({
       kind: 'angle',
       clockTimeA: worstAng.clockTimeA,
       relTimeA: worstAng.relTimeA,
       ratio: worstAng.ratio,
-      label: `视角差 ${worstAng.angleDeltaDeg.toFixed(0)}°`,
-      detail: `偏航 ${worstAng.deltaYawDeg >= 0 ? '左' : '右'}${Math.abs(worstAng.deltaYawDeg).toFixed(0)}°`,
+      label: '视角差 ' + formatFixed(shownAngleDeg, 0) + '°',
+      detail: 'B 相对 A ' + yawPart + ' · ' + pitchPart,
       severity: worstAng.angleDeltaDeg > 25 ? 'err' : 'warn',
       score: worstAng.angleDeltaDeg * 3,
     });

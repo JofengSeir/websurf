@@ -1,9 +1,10 @@
 /**
  * 录像比对的 3D 叠加呈现层。
  *
- * 包含两类对象：
+ * 包含三类对象：
  * 1. A / B 两条轨迹当前帧的人物碰撞体模型（同时显示两个状态，颜色沿用各自轨道配色）；
- * 2. 当前播放帧 A → B 的位置偏差参考连线（时间码黄）。
+ * 2. 每个模型正上方随轨道配色的 A / B 字母徽章，用来直接分辨两具模型；
+ * 3. 当前播放帧 A → B 的位置偏差虚线（颜色自动避开 A / B 轨道配色，仅在地图可信时显示）。
  * 两条轨迹线归回放原生 ReplayVisuals 绘制，这里不再叠加第二条轨迹。
  */
 import * as THREE from 'three';
@@ -20,16 +21,215 @@ import {
   type ReplayComparison,
 } from './metrics.js';
 
-const COLOR_CONNECTOR = 0xe6c35c;
+/** 连线候选色：洋红优先，轨道配色与其接近时换用橙、亮绿或亮青。 */
+const SPATIAL_CONNECTOR_CANDIDATES: readonly number[] = [0xff2ea6, 0xff7a1a, 0x9cff2e, 0x60e8ff];
+
+const LABEL_WORLD_SIZE = 36;
+const LABEL_GAP = 8;
+const LABEL_CANVAS_SIZE = 256;
+/** 压在连线（renderOrder 5）与幽灵线框之上。 */
+const LABEL_RENDER_ORDER = 6;
+
+function connectorColorDistanceSq(a: number, b: number): number {
+  const ar = (a >> 16) & 0xff;
+  const ag = (a >> 8) & 0xff;
+  const ab = a & 0xff;
+  const br = (b >> 16) & 0xff;
+  const bg = (b >> 8) & 0xff;
+  const bb = b & 0xff;
+  const rMean = (ar + br) / 2;
+  const dr = ar - br;
+  const dg = ag - bg;
+  const db = ab - bb;
+  return (2 + rMean / 256) * dr * dr + 4 * dg * dg + (2 + (255 - rMean) / 256) * db * db;
+}
+
+/**
+ * 为偏差连线挑选与 A、B 轨道色都可区分的颜色：在候选色中取「到两种轨道色的较小色差」最大者。
+ * 同分保留靠前候选；默认 A 黄 / B 灰白返回洋红 #ff2ea6。面板图例色块与测试复用此纯函数。
+ */
+export function chooseSpatialConnectorColor(colorA: number, colorB: number): number {
+  let chosen = SPATIAL_CONNECTOR_CANDIDATES[0];
+  let bestScore = -1;
+  for (const candidate of SPATIAL_CONNECTOR_CANDIDATES) {
+    const score = Math.min(connectorColorDistanceSq(candidate, colorA), connectorColorDistanceSq(candidate, colorB));
+    if (score > bestScore) {
+      bestScore = score;
+      chosen = candidate;
+    }
+  }
+  return chosen;
+}
+
+function toCssColor(color: number): string {
+  return `#${(color & 0xffffff).toString(16).padStart(6, '0')}`;
+}
+
+function relativeLuminance(color: number): number {
+  const linear = (v: number): number => {
+    const s = v / 255;
+    return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * linear((color >> 16) & 0xff)
+    + 0.7152 * linear((color >> 8) & 0xff)
+    + 0.0722 * linear(color & 0xff);
+}
+
+/** 亮底（黄、白等）用深色字，暗底（紫等）用白字，保证字母在各自轨道色圆底上可读。 */
+function labelInkColor(color: number): string {
+  return relativeLuminance(color) < 0.179 ? '#ffffff' : '#101418';
+}
+
+function drawBadgeCanvas(ctx: CanvasRenderingContext2D, label: 'A' | 'B', color: number): void {
+  const size = LABEL_CANVAS_SIZE;
+  const center = size / 2;
+  ctx.clearRect(0, 0, size, size);
+
+  ctx.beginPath();
+  ctx.arc(center, center, size * 0.47, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(8, 12, 16, 0.9)';
+  ctx.fill();
+
+  ctx.beginPath();
+  ctx.arc(center, center, size * 0.395, 0, Math.PI * 2);
+  ctx.fillStyle = toCssColor(color);
+  ctx.fill();
+  ctx.lineWidth = size * 0.02;
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.stroke();
+
+  ctx.fillStyle = labelInkColor(color);
+  ctx.font = `bold ${Math.round(size * 0.52)}px "Segoe UI", "Helvetica Neue", Arial, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'alphabetic';
+  const metrics = ctx.measureText(label);
+  const ascent = metrics.actualBoundingBoxAscent;
+  const descent = metrics.actualBoundingBoxDescent;
+  if (Number.isFinite(ascent) && Number.isFinite(descent)) {
+    ctx.fillText(label, center, center + (ascent - descent) / 2);
+  } else {
+    ctx.textBaseline = 'middle';
+    ctx.fillText(label, center, center + size * 0.02);
+  }
+}
+
+const FALLBACK_GLYPHS = {
+  A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+  B: ['11110', '10001', '10001', '11110', '10001', '10001', '11110'],
+} as const;
+
+/** 无 DOM 的测试环境用像素字体画同一枚徽章；浏览器走 Canvas 的字体渲染。 */
+function buildFallbackBadgeTexture(label: 'A' | 'B', color: number): THREE.DataTexture {
+  const size = 64;
+  const data = new Uint8Array(size * size * 4);
+  const center = (size - 1) / 2;
+  const radius = size * 0.47;
+  const innerRadius = size * 0.395;
+  const rows = FALLBACK_GLYPHS[label];
+  const cell = 4;
+  const glyphLeft = Math.round((size - rows[0].length * cell) / 2);
+  const glyphTop = Math.round((size - rows.length * cell) / 2);
+  const ink = relativeLuminance(color) < 0.179 ? [255, 255, 255] : [16, 20, 24];
+  const r = (color >> 16) & 0xff;
+  const g = (color >> 8) & 0xff;
+  const b = color & 0xff;
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const distance = Math.hypot(x - center, y - center);
+      if (distance > radius) continue;
+      const px = (y * size + x) * 4;
+      // DataTexture 的第 0 行在纹理底部，字模按图像顶部的行号取，避免上下颠倒。
+      const top = size - 1 - y;
+      const col = Math.floor((x - glyphLeft) / cell);
+      const row = Math.floor((top - glyphTop) / cell);
+      const glyphOn = col >= 0 && col < rows[0].length && row >= 0 && row < rows.length && rows[row][col] === '1';
+      if (distance <= innerRadius && glyphOn) {
+        data[px] = ink[0];
+        data[px + 1] = ink[1];
+        data[px + 2] = ink[2];
+        data[px + 3] = 255;
+      } else if (distance <= innerRadius) {
+        data[px] = r;
+        data[px + 1] = g;
+        data[px + 2] = b;
+        data[px + 3] = 255;
+      } else {
+        data[px] = 8;
+        data[px + 1] = 12;
+        data[px + 2] = 16;
+        data[px + 3] = 230;
+      }
+    }
+  }
+  const texture = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  texture.magFilter = THREE.LinearFilter;
+  texture.minFilter = THREE.LinearFilter;
+  texture.generateMipmaps = false;
+  texture.needsUpdate = true;
+  return texture;
+}
+
+function buildBadgeTexture(label: 'A' | 'B', color: number): THREE.Texture {
+  if (typeof document !== 'undefined') {
+    const canvas = document.createElement('canvas');
+    canvas.width = LABEL_CANVAS_SIZE;
+    canvas.height = LABEL_CANVAS_SIZE;
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      drawBadgeCanvas(ctx, label, color);
+      const texture = new THREE.CanvasTexture(canvas);
+      texture.colorSpace = THREE.SRGBColorSpace;
+      texture.needsUpdate = true;
+      return texture;
+    }
+  }
+  return buildFallbackBadgeTexture(label, color);
+}
+
+function buildCompareLabel(label: 'A' | 'B', color: number): THREE.Sprite {
+  const material = new THREE.SpriteMaterial({
+    map: buildBadgeTexture(label, color),
+    transparent: true,
+    depthTest: false,
+    depthWrite: false,
+    sizeAttenuation: true,
+    fog: false,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.name = `compare-label-${label}`;
+  sprite.renderOrder = LABEL_RENDER_ORDER;
+  sprite.scale.set(LABEL_WORLD_SIZE, LABEL_WORLD_SIZE, 1);
+  sprite.frustumCulled = false;
+  sprite.visible = false;
+  return sprite;
+}
+
+/** 徽章独立于幽灵 root（不改变其子节点结构），显隐与位姿由 CompareVisuals 同步。 */
+function placeCompareLabel(sprite: THREE.Sprite, pose: CompareFrame['poseA']): void {
+  sprite.position.set(
+    pose.pos[0],
+    pose.pos[1] + pose.hullHeight + LABEL_GAP + LABEL_WORLD_SIZE / 2,
+    pose.pos[2],
+  );
+}
+
+function disposeCompareLabel(sprite: THREE.Sprite): void {
+  sprite.material.map?.dispose();
+  sprite.material.dispose();
+}
 
 export class CompareVisuals {
   private comparison: ReplayComparison | null = null;
   private enabled = true;
   private active = true;
+  private spatialEnabled = true;
   private connectorLine: THREE.Line | null = null;
   private connectorPos: Float32Array | null = null;
   private ghostA: PlayerHullGhost | null = null;
   private ghostB: PlayerHullGhost | null = null;
+  private labelA: THREE.Sprite | null = null;
+  private labelB: THREE.Sprite | null = null;
   private lastClockTime = 0;
   private lastFrame: CompareFrame | null = null;
   /** 最近一次写入模型/连线几何的帧标识；时钟在帧内变化时跳过重复矩阵与顶点更新。 */
@@ -45,15 +245,19 @@ export class CompareVisuals {
     this.connectorPos = new Float32Array(6);
     const connGeo = new THREE.BufferGeometry();
     connGeo.setAttribute('position', new THREE.BufferAttribute(this.connectorPos, 3));
-    const connMat = new THREE.LineBasicMaterial({
-      color: COLOR_CONNECTOR,
+    const connMat = new THREE.LineDashedMaterial({
+      color: chooseSpatialConnectorColor(colorA, colorB),
+      dashSize: 10,
+      gapSize: 7,
       transparent: true,
-      opacity: 0.9,
+      opacity: 0.95,
       depthTest: false,
     });
     this.connectorLine = new THREE.Line(connGeo, connMat);
+    this.connectorLine.name = 'compare-connector';
     this.connectorLine.renderOrder = 5;
     this.connectorLine.visible = false;
+    this.connectorLine.computeLineDistances();
     this.scene.add(this.connectorLine);
 
     this.ghostA = buildPlayerHullGhost(colorA);
@@ -62,6 +266,11 @@ export class CompareVisuals {
     this.ghostB.root.visible = false;
     this.scene.add(this.ghostA.root);
     this.scene.add(this.ghostB.root);
+
+    this.labelA = buildCompareLabel('A', colorA);
+    this.labelB = buildCompareLabel('B', colorB);
+    this.scene.add(this.labelA);
+    this.scene.add(this.labelB);
 
     this.lastAppliedKey = '';
     this.updateCursor(this.lastClockTime);
@@ -77,6 +286,12 @@ export class CompareVisuals {
     this.applyFrame(this.lastFrame);
   }
 
+  /** 地图可信度门控：只控制偏差连线；A/B 模型与字母徽章始终随 active / 帧显示。 */
+  setSpatialEnabled(on: boolean): void {
+    this.spatialEnabled = on;
+    this.applyFrame(this.lastFrame);
+  }
+
   /** 更新当前帧；调用方可传入已算好的帧，避免与面板读数重复求值。 */
   updateCursor(clockTime: number, frame?: CompareFrame | null): void {
     this.lastClockTime = clockTime;
@@ -89,10 +304,13 @@ export class CompareVisuals {
     this.applyFrame(f);
   }
 
-  /** 按当前帧刷新两具模型与偏差连线；帧未变时只同步显隐。 */
+  /** 按当前帧刷新两具模型、字母徽章与偏差连线；帧未变时只同步显隐。 */
   private applyFrame(f: CompareFrame | null): void {
-    if (this.ghostA) this.ghostA.root.visible = this.active && f !== null;
-    if (this.ghostB) this.ghostB.root.visible = this.active && f !== null;
+    const showModels = this.active && f !== null;
+    if (this.ghostA) this.ghostA.root.visible = showModels;
+    if (this.ghostB) this.ghostB.root.visible = showModels;
+    if (this.labelA) this.labelA.visible = showModels;
+    if (this.labelB) this.labelB.visible = showModels;
 
     if (f && this.lastAppliedKey !== `${f.indexA}:${f.indexB}`) {
       if (this.ghostA) {
@@ -117,6 +335,8 @@ export class CompareVisuals {
           standBottomExt: f.poseB.standBottomExt,
         });
       }
+      if (this.labelA) placeCompareLabel(this.labelA, f.poseA);
+      if (this.labelB) placeCompareLabel(this.labelB, f.poseB);
       if (this.connectorLine && this.connectorPos) {
         this.connectorPos[0] = f.posA[0];
         this.connectorPos[1] = f.posA[1] + 2;
@@ -125,13 +345,15 @@ export class CompareVisuals {
         this.connectorPos[4] = f.posB[1] + 2;
         this.connectorPos[5] = f.posB[2];
         (this.connectorLine.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+        // 虚线按 lineDistance 切段，端点移动后必须与 position 一起刷新。
+        this.connectorLine.computeLineDistances();
         this.connectorLine.geometry.computeBoundingSphere();
       }
       this.lastAppliedKey = `${f.indexA}:${f.indexB}`;
     }
 
     if (this.connectorLine) {
-      this.connectorLine.visible = this.enabled && this.active && f !== null && f.dist3d >= 1;
+      this.connectorLine.visible = this.enabled && this.active && this.spatialEnabled && f !== null && f.dist3d >= 1;
     }
   }
 
@@ -152,6 +374,16 @@ export class CompareVisuals {
       this.scene.remove(this.ghostB.root);
       disposePlayerHullGhost(this.ghostB);
       this.ghostB = null;
+    }
+    if (this.labelA) {
+      this.scene.remove(this.labelA);
+      disposeCompareLabel(this.labelA);
+      this.labelA = null;
+    }
+    if (this.labelB) {
+      this.scene.remove(this.labelB);
+      disposeCompareLabel(this.labelB);
+      this.labelB = null;
     }
     this.comparison = null;
     this.lastFrame = null;

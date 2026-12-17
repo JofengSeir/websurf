@@ -6542,6 +6542,652 @@ test('viewer compare: 逐帧游标在长跑段不随抽样丢帧，模型位姿�
   assert.equal(compareFrameAtClockTime(cmp, trackA.offset + nA * dtA + 10)?.indexA, nA - 1, '结束后钳到末帧');
 });
 
+test('viewer compare: 格式化统一舍入、成对数值/时长恒等式与不可用占位', async () => {
+  const {
+    NOT_AVAILABLE_TEXT,
+    roundTo,
+    formatFixed,
+    formatSignedFixed,
+    formatRunSeconds,
+    formatMapName,
+    formatDurationPair,
+    formatDeltaTime,
+    formatDeltaSpeed,
+    formatDeltaEnergyPct,
+    formatValuePair,
+  } = await loadTsBundle('src/replay/compare/format.ts', 'replay-compare-format');
+
+  assert.equal(NOT_AVAILABLE_TEXT, '—');
+  assert.equal(roundTo(1.005, 2), 1.01, '十进制半值远离零');
+  assert.equal(roundTo(2.675, 2), 2.68);
+  assert.equal(roundTo(-1.005, 2), -1.01);
+  assert.equal(roundTo(2.5, 0), 3);
+  assert.equal(roundTo(-2.5, 0), -3);
+  assert.equal(roundTo(0.4996, 0), 0, '尾差清理不得提前舍入真实边界');
+  assert.equal(roundTo(39.434999999999995, 2), 39.44, '累计计时尾差按显示精度吸收');
+  assert.equal(roundTo(-39.434999999999995, 2), -39.44);
+  assert.equal(roundTo(1.2345, 12), 1.2345);
+  assert.equal(roundTo(1.23456, 2), 1.23);
+  assert.equal(roundTo(NaN, 2), 0);
+  assert.equal(roundTo(Infinity, 2), 0);
+  assert.equal(roundTo(-Infinity, 2), 0);
+  assert.ok(Object.is(roundTo(-0.004, 2), 0), '舍入得到的负零归一化');
+  assert.ok(Object.is(roundTo(-0, 2), 0));
+
+  assert.equal(formatFixed(1.005, 2), '1.01');
+  assert.equal(formatFixed(39.434999999999995, 2), '39.44');
+  assert.equal(formatFixed(-0.0001, 2), '0.00');
+  assert.equal(formatFixed(NaN, 2), '—');
+  assert.equal(formatFixed(Infinity, 2), '—');
+  assert.equal(formatSignedFixed(0.22, 2), '+0.22');
+  assert.equal(formatSignedFixed(-0.15, 2), '-0.15');
+  assert.equal(formatSignedFixed(0.004, 2), '0.00');
+  assert.equal(formatSignedFixed(-0.004, 2), '0.00');
+  assert.equal(formatSignedFixed(12.5, 0, ' u/s'), '+13 u/s');
+  assert.equal(formatSignedFixed(NaN, 2, ' s'), '—');
+
+  assert.equal(formatDeltaTime(0.22), '+0.22 s');
+  assert.equal(formatDeltaTime(-0.15), '-0.15 s');
+  assert.equal(formatDeltaTime(0.004), '0.00 s');
+  assert.equal(formatDeltaSpeed(-49.4), '-49 u/s');
+  assert.equal(formatDeltaSpeed(49.6), '+50 u/s');
+  assert.equal(formatDeltaEnergyPct(-0.94), '-0.9%');
+  assert.equal(formatDeltaEnergyPct(1.26), '+1.3%');
+
+  assert.deepEqual(formatValuePair(4142.4, 4058.6, 0), {
+    available: true,
+    aValue: 4142,
+    bValue: 4059,
+    deltaValue: -83,
+    aText: '4142',
+    bText: '4059',
+    deltaText: '-83',
+    deltaAbsText: '83',
+  });
+  const roundedPair = formatValuePair(2.675, 1.005, 2);
+  assert.equal(roundedPair.available, true);
+  assert.equal(roundedPair.aValue, 2.68);
+  assert.equal(roundedPair.bValue, 1.01);
+  assert.equal(roundedPair.deltaValue, -1.67);
+  assert.equal(roundedPair.aText, '2.68');
+  assert.equal(roundedPair.bText, '1.01');
+  assert.equal(roundedPair.deltaText, '-1.67');
+  assert.equal(roundedPair.deltaAbsText, '1.67');
+  for (const [a, b, decimals] of [
+    [1.005, 2.005, 2],
+    [39.434999999999995, 39.65999697418236, 2],
+    [4142.4, 4058.6, 0],
+    [2.675, 1.005, 2],
+  ]) {
+    const pair = formatValuePair(a, b, decimals);
+    const scale = 10 ** decimals;
+    assert.equal(pair.available, true);
+    assert.equal(pair.aValue, roundTo(a, decimals));
+    assert.equal(pair.bValue, roundTo(b, decimals));
+    assert.equal(Number(pair.deltaText), pair.deltaValue);
+    assert.equal(
+      Math.round(pair.deltaValue * scale),
+      Math.round(Number(pair.bText) * scale) - Math.round(Number(pair.aText) * scale),
+      '通用成对差值与显示的 A/B 固定小数文本在同一小数位下相减一致',
+    );
+  }
+  const zeroPair = formatValuePair(-0.004, 0.004, 2);
+  assert.equal(zeroPair.available, true);
+  assert.equal(zeroPair.deltaValue, 0);
+  assert.ok(Object.is(zeroPair.deltaValue, 0));
+  assert.equal(zeroPair.aText, '0.00');
+  assert.equal(zeroPair.bText, '0.00');
+  assert.equal(zeroPair.deltaText, '0.00');
+  assert.equal(zeroPair.deltaAbsText, '0.00');
+  assert.deepEqual(formatValuePair(NaN, 1, 2), {
+    available: false,
+    aValue: 0,
+    bValue: 0,
+    deltaValue: 0,
+    aText: '—',
+    bText: '—',
+    deltaText: '—',
+    deltaAbsText: '—',
+  });
+  assert.equal(formatValuePair(Infinity, 1, 0).available, false);
+  const hugePair = formatValuePair(1e20, 1e20, 0);
+  assert.equal(hugePair.available, false, '缩放整数超出安全范围时不伪造差值');
+  assert.equal(hugePair.aText, '100000000000000000000');
+  assert.equal(hugePair.deltaValue, 0);
+  assert.equal(hugePair.deltaText, '—');
+  assert.equal(hugePair.deltaAbsText, '—');
+
+  assert.equal(formatRunSeconds(0), '0.00s');
+  assert.equal(formatRunSeconds(39.434999999999995), '39.44s');
+  assert.equal(formatRunSeconds(39.434999999999995, 3), '39.435s');
+  assert.equal(formatRunSeconds(12.345, 1, false), '12.3');
+  assert.equal(formatRunSeconds(NaN), '—');
+  assert.equal(formatMapName('  Surf_Boreas  '), 'Surf_Boreas');
+  assert.equal(formatMapName(''), '未记录');
+  assert.equal(formatMapName('   '), '未记录');
+  assert.equal(formatMapName(null), '未记录');
+  assert.equal(formatMapName(undefined), '未记录');
+
+  const fixture = formatDurationPair(39.434999999999995, 39.65999697418236);
+  assert.equal(fixture.aSec, 39.44);
+  assert.equal(fixture.bSec, 39.66);
+  assert.equal(fixture.aText, '39.44');
+  assert.equal(fixture.bText, '39.66');
+  assert.equal(fixture.deltaSec, 0.22);
+  assert.equal(fixture.deltaText, '+0.22');
+  assert.equal(fixture.verdict, 'slower');
+  assert.equal(fixture.verdictText, 'B 比 A 慢 0.22 s');
+
+  const literal = formatDurationPair(39.435, 39.66);
+  assert.equal(literal.aText, '39.44');
+  assert.equal(literal.bText, '39.66');
+  assert.equal(literal.deltaSec, 0.22);
+  assert.equal(literal.verdictText, 'B 比 A 慢 0.22 s');
+
+  const faster = formatDurationPair(39.66, 39.434999999999995);
+  assert.equal(faster.aText, '39.66');
+  assert.equal(faster.bText, '39.44');
+  assert.equal(faster.deltaSec, -0.22);
+  assert.equal(faster.deltaText, '-0.22');
+  assert.equal(faster.verdict, 'faster');
+  assert.equal(faster.verdictText, 'B 比 A 快 0.22 s');
+
+  const even = formatDurationPair(1.004, 1.001);
+  assert.equal(even.aText, '1.00');
+  assert.equal(even.bText, '1.00');
+  assert.equal(even.deltaSec, 0);
+  assert.equal(even.deltaText, '0.00');
+  assert.equal(even.verdict, 'even');
+  assert.equal(even.verdictText, 'B 与 A 总耗时持平');
+
+  const three = formatDurationPair(39.434999999999995, 39.65999697418236, 3);
+  assert.equal(three.aText, '39.435');
+  assert.equal(three.bText, '39.660');
+  assert.equal(three.deltaSec, 0.225);
+  assert.equal(three.deltaText, '+0.225');
+  assert.equal(three.verdictText, 'B 比 A 慢 0.225 s');
+
+  const unknown = formatDurationPair(NaN, 39.66);
+  assert.equal(unknown.aText, '—');
+  assert.equal(unknown.bText, '—');
+  assert.equal(unknown.deltaText, '—');
+  assert.equal(unknown.verdict, 'unknown');
+  assert.equal(unknown.verdictText, '用时数据不可用');
+  assert.equal(formatDurationPair(Infinity, 39.66).verdict, 'unknown');
+
+  for (const pair of [fixture, literal, faster, even]) {
+    const aHundredths = Math.round(Number(pair.aText) * 100);
+    const bHundredths = Math.round(Number(pair.bText) * 100);
+    assert.equal(aHundredths, Math.round(pair.aSec * 100));
+    assert.equal(bHundredths, Math.round(pair.bSec * 100));
+    assert.equal(bHundredths - aHundredths, Math.round(pair.deltaSec * 100), '差值由显示的 A/B 秒数相减得到');
+    assert.equal(Number(pair.deltaText), pair.deltaSec);
+  }
+  const threeA = Math.round(Number(three.aText) * 1000);
+  const threeB = Math.round(Number(three.bText) * 1000);
+  assert.equal(threeB - threeA, Math.round(three.deltaSec * 1000));
+  for (let i = 0; i < 100; i++) {
+    const pair = formatDurationPair(10 + i * 0.137, 15 - i * 0.073, 2);
+    const diff = Math.round(Number(pair.bText) * 100) - Math.round(Number(pair.aText) * 100);
+    assert.equal(diff, Math.round(pair.deltaSec * 100), '成对时长恒等式在扫描样本中成立');
+    assert.equal(pair.verdict, pair.deltaSec > 0 ? 'slower' : pair.deltaSec < 0 ? 'faster' : 'even');
+  }
+});
+
+test('viewer compare: 地图三态判定忽略空白与大小写，缺失或空地图为 unknown', async () => {
+  const { resolveReplayMapInfo } = await loadTsBundle('src/replay/compare/metrics.ts', 'replay-compare-maps');
+  const mapTrack = (id, meta) => ({
+    id,
+    name: id + '.replay',
+    color: 0xffffff,
+    visible: true,
+    offset: 0,
+    clip: { meta },
+  });
+  const track = (id, map) => mapTrack(id, { map });
+
+  assert.deepEqual(
+    resolveReplayMapInfo(track('a', ' Surf_Boreas '), track('b', 'SURF_BOREAS')),
+    { mapA: 'Surf_Boreas', mapB: 'SURF_BOREAS', mapStatus: 'same' },
+  );
+  assert.deepEqual(
+    resolveReplayMapInfo(track('a', ' surf_boreas '), track('b', 'surf_null')),
+    { mapA: 'surf_boreas', mapB: 'surf_null', mapStatus: 'different' },
+  );
+  assert.deepEqual(
+    resolveReplayMapInfo(track('a', 'surf_boreas'), track('b', '')),
+    { mapA: 'surf_boreas', mapB: '', mapStatus: 'unknown' },
+  );
+  assert.deepEqual(
+    resolveReplayMapInfo(track('a', '   '), track('b', 'surf_boreas')),
+    { mapA: '', mapB: 'surf_boreas', mapStatus: 'unknown' },
+  );
+  assert.deepEqual(
+    resolveReplayMapInfo(track('a', 'surf_boreas'), mapTrack('b', null)),
+    { mapA: 'surf_boreas', mapB: '', mapStatus: 'unknown' },
+  );
+  assert.deepEqual(
+    resolveReplayMapInfo({ clip: {} }, track('b', 'surf_boreas')),
+    { mapA: '', mapB: 'surf_boreas', mapStatus: 'unknown' },
+  );
+  assert.deepEqual(
+    resolveReplayMapInfo(track('a', ''), track('b', '  ')),
+    { mapA: '', mapB: '', mapStatus: 'unknown' },
+    '两侧都没有地图名不能视为 same',
+  );
+});
+
+test('viewer compare: spatialAllowed=false 回退时间对齐且不产出能量与空间关键点', async () => {
+  const { computeReplayComparison, compareFrameAtClockTime } = await loadTsBundle(
+    'src/replay/compare/metrics.ts',
+    'replay-compare-gating',
+  );
+  const makeTrack = (id, name, frames, map) => {
+    const n = frames.length;
+    const t = new Float64Array(n);
+    const pos = new Float32Array(n * 3);
+    const ang = new Float32Array(n * 3);
+    const vel = new Float32Array(n * 3);
+    let maxSpeed = 0;
+    for (let i = 0; i < n; i++) {
+      const f = frames[i];
+      t[i] = f.t;
+      pos[i * 3] = f.x;
+      pos[i * 3 + 1] = f.y;
+      pos[i * 3 + 2] = f.z;
+      ang[i * 3] = f.yaw;
+      ang[i * 3 + 1] = f.pitch ?? 0;
+      ang[i * 3 + 2] = 0;
+      vel[i * 3] = f.vx;
+      vel[i * 3 + 1] = f.vy;
+      vel[i * 3 + 2] = f.vz;
+      maxSpeed = Math.max(maxSpeed, Math.hypot(f.vx, f.vy, f.vz));
+    }
+    return {
+      id,
+      name,
+      color: 0xe6c35c,
+      visible: true,
+      offset: 0,
+      clip: {
+        id,
+        name,
+        count: n,
+        t,
+        pos,
+        ang,
+        vel,
+        duration: t[n - 1],
+        bbox: { min: [0, 0, -1000], max: [100, 200, 0] },
+        maxSpeed,
+        resolvedPath: '.replay',
+        rule: { version: 2, name: '默认', axesMode: 'shavit', yawMode: 'shavit' },
+        buttons: null,
+        ducked: null,
+        onGround: null,
+        eyeHeight: null,
+        duckProfile: null,
+        meta: { map },
+      },
+    };
+  };
+
+  const framesA = [];
+  const framesB = [];
+  for (let i = 0; i <= 20; i++) {
+    const sec = i * 0.2;
+    framesA.push({ t: sec, x: 0, y: 100, z: -sec * 500, yaw: 0, vx: 0, vy: 0, vz: -500 });
+    const drop = i >= 10;
+    framesB.push({
+      t: i * 0.22,
+      x: 20,
+      y: 115,
+      z: -sec * 500,
+      yaw: 10,
+      vx: 0,
+      vy: 0,
+      vz: drop ? 300 : 500,
+    });
+  }
+  const trackA = makeTrack('a', 'runA.replay', framesA, ' Surf_Boreas ');
+  const trackB = makeTrack('b', 'runB.replay', framesB, 'surf_boreas');
+
+  const trusted = computeReplayComparison(trackA, trackB, 'spatial');
+  assert.ok(trusted);
+  assert.equal(trusted.alignMode, 'spatial');
+  assert.equal(trusted.mapA, 'Surf_Boreas');
+  assert.equal(trusted.mapB, 'surf_boreas');
+  assert.equal(trusted.mapStatus, 'same');
+  assert.equal(trusted.runFrameCountA, framesA.length, '正式跑段帧数不受抽样影响');
+  assert.equal(trusted.runFrameCountB, framesB.length);
+  assert.ok(trusted.energyLossBands.length >= 1, '同图可信时保留掉能色带');
+  const energyMoment = trusted.keyMoments.find((m) => m.kind === 'energy');
+  assert.ok(energyMoment, '同图可信时保留掉能关键点');
+  assert.equal(energyMoment.label, 'B 机械能变化 -64.0%');
+  assert.equal(energyMoment.detail, '机械能骤降');
+  const heightMoment = trusted.keyMoments.find((m) => m.kind === 'height');
+  assert.ok(heightMoment, '同图可信时保留空间偏离关键点');
+  assert.equal(heightMoment.label, 'B 相对 A 偏右 20u');
+  assert.equal(heightMoment.detail, '3D 偏离 25u');
+
+  const untrusted = computeReplayComparison(trackA, trackB, 'spatial', 800, false);
+  assert.ok(untrusted);
+  assert.equal(untrusted.alignMode, 'time', '不可信且请求 spatial 时回退到 time');
+  assert.equal(untrusted.mapStatus, 'same');
+  assert.equal(untrusted.energyLossBands.length, 0, '不可信时数据层不产出能量带');
+  assert.ok(untrusted.keyMoments.length >= 1);
+  assert.ok(untrusted.keyMoments.every((m) => m.kind === 'speed'), '不可信时关键点只保留速度类');
+  assert.equal(untrusted.keyMoments[0].label, 'B 速度差 -200 u/s');
+  assert.equal(untrusted.keyMoments[0].detail, 'A 500 · B 300 u/s');
+
+  const byTime = computeReplayComparison(trackA, trackB, 'time');
+  assert.ok(byTime);
+  assert.equal(byTime.alignMode, 'time');
+  assert.deepEqual(untrusted.summaryA, byTime.summaryA);
+  assert.deepEqual(untrusted.summaryB, byTime.summaryB);
+  assert.deepEqual(
+    untrusted.frames.map((f) => [f.indexA, f.indexB, f.deltaTime, f.speedA, f.speedB]),
+    byTime.frames.map((f) => [f.indexA, f.indexB, f.deltaTime, f.speedA, f.speedB]),
+    '回退必须实际按时间匹配而不只是改标签',
+  );
+
+  const byProgressOff = computeReplayComparison(trackA, trackB, 'progress', 800, false);
+  assert.ok(byProgressOff);
+  assert.equal(byProgressOff.alignMode, 'progress', 'progress 对齐不受 spatialAllowed 影响');
+  assert.equal(byProgressOff.energyLossBands.length, 0);
+  assert.ok(byProgressOff.keyMoments.every((m) => m.kind === 'speed'));
+  const byTimeOff = computeReplayComparison(trackA, trackB, 'time', 800, false);
+  assert.ok(byTimeOff);
+  assert.equal(byTimeOff.alignMode, 'time', 'time 对齐不受 spatialAllowed 影响');
+  assert.equal(byTimeOff.energyLossBands.length, 0);
+  assert.ok(byTimeOff.keyMoments.every((m) => m.kind === 'speed'));
+
+  const cursor = compareFrameAtClockTime(untrusted, trackA.offset + 1.0);
+  assert.ok(cursor, '地图不可信时逐帧游标仍可用');
+  assert.ok(Number.isFinite(cursor.speedA) && Number.isFinite(cursor.speedB));
+
+  const trackDifferent = {
+    ...trackB,
+    id: 'b-diff',
+    clip: { ...trackB.clip, meta: { map: 'surf_null' } },
+  };
+  const diffCmp = computeReplayComparison(trackA, trackDifferent, 'spatial', 800, false);
+  assert.ok(diffCmp);
+  assert.equal(diffCmp.mapStatus, 'different');
+  assert.equal(diffCmp.mapA, 'Surf_Boreas');
+  assert.equal(diffCmp.mapB, 'surf_null');
+  assert.equal(diffCmp.alignMode, 'time');
+  assert.equal(diffCmp.energyLossBands.length, 0);
+  assert.ok(diffCmp.keyMoments.every((m) => m.kind === 'speed'));
+
+  const lossFramesA = [];
+  const lossFramesB = [];
+  for (let i = 0; i <= 10; i++) {
+    const t = i * 0.1;
+    lossFramesA.push({ t, x: 0, y: 100, z: -500 * t, yaw: 0, vx: 0, vy: 0, vz: -500 });
+    lossFramesB.push({ t, x: 0, y: i === 10 ? 90 : 100, z: -500 * t, yaw: 0, vx: 0, vy: 0, vz: -500 });
+  }
+  const lossCmp = computeReplayComparison(
+    makeTrack('loss-a', 'lossA.replay', lossFramesA, 'surf_loss'),
+    makeTrack('loss-b', 'lossB.replay', lossFramesB, 'surf_loss'),
+    'time',
+  );
+  assert.ok(lossCmp);
+  assert.equal(lossCmp.alignMode, 'time');
+  assert.equal(lossCmp.energyLossBands.length, 1, '按时间保留同图可信的掉能带');
+  const finalBand = lossCmp.energyLossBands[0];
+  assert.equal(finalBand.endRatio, 1, '末帧掉能带必须落在可见范围内');
+  assert.ok(Math.abs(finalBand.startRatio - 0.985) < 1e-12, '单帧末段至少向前展开 0.015 的可见宽度');
+  assert.ok(finalBand.endRatio > finalBand.startRatio);
+  assert.equal(finalBand.clockTimeA, 1, '掉能带仍锚定末帧时刻');
+});
+
+test('viewer compare: 关键点方向词与主体（B 相对 A）覆盖偏航左右、俯仰上下与高低左右', async () => {
+  const { computeReplayComparison, displayAngleDeltaDeg } = await loadTsBundle('src/replay/compare/metrics.ts', 'replay-compare-moment-labels');
+  const makeTrack = (id, name, frames) => {
+    const n = frames.length;
+    const t = new Float64Array(n);
+    const pos = new Float32Array(n * 3);
+    const ang = new Float32Array(n * 3);
+    const vel = new Float32Array(n * 3);
+    let maxSpeed = 0;
+    for (let i = 0; i < n; i++) {
+      const f = frames[i];
+      t[i] = f.t;
+      pos[i * 3] = f.x;
+      pos[i * 3 + 1] = f.y;
+      pos[i * 3 + 2] = f.z;
+      ang[i * 3] = f.yaw;
+      ang[i * 3 + 1] = f.pitch ?? 0;
+      ang[i * 3 + 2] = 0;
+      vel[i * 3] = 0;
+      vel[i * 3 + 1] = 0;
+      vel[i * 3 + 2] = -500;
+      maxSpeed = Math.max(maxSpeed, 500);
+    }
+    return {
+      id,
+      name,
+      color: 0xe6c35c,
+      visible: true,
+      offset: 0,
+      clip: {
+        id,
+        name,
+        count: n,
+        t,
+        pos,
+        ang,
+        vel,
+        duration: t[n - 1],
+        bbox: { min: [-100, 0, -1000], max: [100, 200, 0] },
+        maxSpeed,
+        resolvedPath: '.replay',
+        rule: { version: 2, name: '默认', axesMode: 'shavit', yawMode: 'shavit' },
+        buttons: null,
+        ducked: null,
+        onGround: null,
+        eyeHeight: null,
+        duckProfile: null,
+        meta: { map: 'surf_test' },
+      },
+    };
+  };
+  const straight = (id, name, opts = {}) => {
+    const frames = [];
+    for (let i = 0; i <= 10; i++) {
+      const t = i * 0.1;
+      frames.push({
+        t,
+        x: opts.x ?? 0,
+        y: opts.y ?? 100,
+        z: -(opts.forward ?? 0) - 500 * t,
+        yaw: opts.yaw ?? 0,
+        pitch: opts.pitch ?? 0,
+      });
+    }
+    return makeTrack(id, name, frames);
+  };
+  const base = straight('a', 'a.replay');
+  const momentShape = (cmp) => cmp.keyMoments.map((m) => ({ kind: m.kind, label: m.label, detail: m.detail }));
+
+  const angleLeft = computeReplayComparison(base, straight('b', 'b.replay', { yaw: 18 }), 'spatial');
+  assert.ok(angleLeft);
+  assert.equal(angleLeft.energyLossBands.length, 0, '纯朝向差不产生能量带');
+  assert.deepEqual(momentShape(angleLeft), [
+    { kind: 'angle', label: '视角差 18°', detail: 'B 相对 A 偏航左 18° · 俯仰 0°' },
+  ]);
+
+  const angleRight = computeReplayComparison(base, straight('b', 'b.replay', { yaw: -18 }), 'spatial');
+  assert.ok(angleRight);
+  assert.deepEqual(momentShape(angleRight), [
+    { kind: 'angle', label: '视角差 18°', detail: 'B 相对 A 偏航右 18° · 俯仰 0°' },
+  ]);
+
+  const anglePitchUp = computeReplayComparison(base, straight('b', 'b.replay', { yaw: 18, pitch: 12 }), 'spatial');
+  assert.ok(anglePitchUp);
+  assert.deepEqual(momentShape(anglePitchUp), [
+    { kind: 'angle', label: '视角差 22°', detail: 'B 相对 A 偏航左 18° · 俯仰上 12°' },
+  ]);
+
+  const anglePitchDown = computeReplayComparison(base, straight('b', 'b.replay', { yaw: -18, pitch: -12 }), 'spatial');
+  assert.ok(anglePitchDown);
+  assert.deepEqual(momentShape(anglePitchDown), [
+    { kind: 'angle', label: '视角差 22°', detail: 'B 相对 A 偏航右 18° · 俯仰下 12°' },
+  ]);
+
+  const angleRoundedParts = computeReplayComparison(
+    base,
+    straight('b', 'b.replay', { yaw: 17.6, pitch: 11.6 }),
+    'spatial',
+  );
+  assert.ok(angleRoundedParts);
+  assert.deepEqual(momentShape(angleRoundedParts), [
+    { kind: 'angle', label: '视角差 22°', detail: 'B 相对 A 偏航左 18° · 俯仰上 12°' },
+  ], '合成角由已舍入的偏航/俯仰分量再合成，不是原始分量各自舍入');
+
+  assert.equal(displayAngleDeltaDeg(10.4, 10.4), 14, '显示用视角差先对偏航/俯仰各取整再合成（原始 hypot 舍入为 15）');
+  assert.equal(displayAngleDeltaDeg(17.6, 11.6), 22, '显示用视角差与已舍入分量的关键点口径一致');
+
+  const anglePitchOnly = computeReplayComparison(base, straight('b', 'b.replay', { pitch: 18 }), 'spatial');
+  assert.ok(anglePitchOnly);
+  assert.deepEqual(momentShape(anglePitchOnly), [
+    { kind: 'angle', label: '视角差 18°', detail: 'B 相对 A 偏航 0° · 俯仰上 18°' },
+  ]);
+
+  const heightCases = [
+    { dx: 20, dy: 15, dir: '偏右', mag: 20 },
+    { dx: -20, dy: -15, dir: '偏左', mag: 20 },
+    { dx: 5, dy: 20, dir: '偏高', mag: 20 },
+    { dx: -5, dy: -20, dir: '偏低', mag: 20 },
+    { dx: 0, dy: 0, forward: 20, dir: '偏前', mag: 20 },
+    { dx: 0, dy: 0, forward: -20, dir: '偏后', mag: 20 },
+  ];
+  for (const c of heightCases) {
+    const cmp = computeReplayComparison(
+      base,
+      straight('b', 'b.replay', { x: c.dx, y: 100 + c.dy, forward: c.forward }),
+      'spatial',
+    );
+    assert.ok(cmp);
+    assert.equal(cmp.energyLossBands.length, 0, '固定平移不产生能量带');
+    assert.deepEqual(momentShape(cmp), [
+      {
+        kind: 'height',
+        label: 'B 相对 A ' + c.dir + ' ' + c.mag + 'u',
+        detail: '3D 偏离 ' + Math.round(Math.hypot(c.dx, c.dy, c.forward ?? 0)) + 'u',
+      },
+    ]);
+  }
+});
+
+test('viewer compare: 真实夹具地图三态、不可信门控与成对时长显示恒等式（缺夹具时跳过）', async () => {
+  const recPath = path.join(root, 'test', 'replay', 'replay_css_4060_0_712551_1791246599.rec');
+  const boreasPath = path.join(root, 'test', 'replay', 'surf_boreas.replay');
+  const nullPath = path.join(root, 'test', 'replay', 'surf_null_4.replay');
+  if (!existsSync(recPath) || !existsSync(boreasPath) || !existsSync(nullPath)) return;
+
+  const rule = { version: 2, name: 'default', axesMode: 'shavit', yawMode: 'shavit' };
+  const recClip = gokzMod.clipFromGokzRec('rec', gokzMod.parseGokzRec(readFileSync(recPath)), rule).clip;
+  const boreasClip = shavitMod.clipFromShavitReplay(
+    'boreas',
+    shavitMod.parseShavitReplay(readFileSync(boreasPath)),
+    rule,
+  ).clip;
+  const nullClip = shavitMod.clipFromShavitReplay(
+    'surf_null',
+    shavitMod.parseShavitReplay(readFileSync(nullPath)),
+    rule,
+  ).clip;
+  const { computeReplayComparison, resolveReplayMapInfo } = await loadTsBundle(
+    'src/replay/compare/metrics.ts',
+    'replay-compare-metrics-fixtures',
+  );
+  const { formatDeltaEnergyPct, formatDurationPair } = await loadTsBundle(
+    'src/replay/compare/format.ts',
+    'replay-compare-format-fixtures',
+  );
+  const track = (id, name, clip) => ({ id, name, color: 0xffffff, visible: true, offset: 0, clip });
+  const rec = track('rec', 'rec.rec', recClip);
+  const boreas = track('boreas', 'surf_boreas.replay', boreasClip);
+  const surfNull = track('surf_null', 'surf_null_4.replay', nullClip);
+
+  assert.deepEqual(resolveReplayMapInfo(rec, boreas), { mapA: '', mapB: 'surf_boreas', mapStatus: 'unknown' });
+  assert.deepEqual(resolveReplayMapInfo(boreas, surfNull), {
+    mapA: 'surf_boreas',
+    mapB: 'surf_null',
+    mapStatus: 'different',
+  });
+  assert.deepEqual(resolveReplayMapInfo(boreas, { ...boreas, id: 'boreas2' }), {
+    mapA: 'surf_boreas',
+    mapB: 'surf_boreas',
+    mapStatus: 'same',
+  });
+
+  const cmp = computeReplayComparison(rec, boreas, 'spatial', 800, false);
+  assert.ok(cmp);
+  assert.equal(cmp.alignMode, 'time');
+  assert.equal(cmp.mapStatus, 'unknown');
+  assert.equal(cmp.mapA, '');
+  assert.equal(cmp.mapB, 'surf_boreas');
+  assert.equal(cmp.energyLossBands.length, 0);
+  assert.equal(cmp.runFrameCountA, recClip.meta.frameCount, 'A 暴露正式跑段未抽样帧数');
+  assert.equal(cmp.runFrameCountB, boreasClip.meta.frameCount);
+  assert.ok(cmp.frames.length <= 600, '抽样帧数量有上限');
+  assert.ok(cmp.runFrameCountA > cmp.frames.length, '长跑段的 frames 只是抽样');
+  assert.ok(cmp.keyMoments.length >= 1);
+  assert.ok(cmp.keyMoments.every((m) => m.kind === 'speed'));
+  assert.equal(cmp.keyMoments[0].label, 'B 速度差 -78 u/s');
+  assert.equal(cmp.keyMoments[0].detail, 'A 4303 · B 4225 u/s');
+  const pair = formatDurationPair(cmp.summaryA.duration, cmp.summaryB.duration);
+  assert.equal(pair.aText, '39.44');
+  assert.equal(pair.bText, '39.66');
+  assert.equal(pair.deltaSec, 0.22);
+  assert.equal(pair.deltaText, '+0.22');
+  assert.equal(pair.verdict, 'slower');
+  assert.equal(pair.verdictText, 'B 比 A 慢 0.22 s');
+  assert.equal(
+    Math.round(Number(pair.bText) * 100) - Math.round(Number(pair.aText) * 100),
+    Math.round(pair.deltaSec * 100),
+    '真实夹具显示的 A/B 用时与差值满足同一小数位减法恒等式',
+  );
+
+  const diffCmp = computeReplayComparison(boreas, surfNull, 'spatial', 800, false);
+  assert.ok(diffCmp);
+  assert.equal(diffCmp.alignMode, 'time');
+  assert.equal(diffCmp.mapStatus, 'different');
+  assert.equal(diffCmp.mapA, 'surf_boreas');
+  assert.equal(diffCmp.mapB, 'surf_null');
+  assert.equal(diffCmp.energyLossBands.length, 0);
+  assert.ok(diffCmp.keyMoments.length >= 1);
+  assert.ok(diffCmp.keyMoments.every((m) => m.kind === 'speed'));
+  assert.equal(diffCmp.keyMoments[0].label, 'B 速度差 -3147 u/s');
+  assert.equal(diffCmp.keyMoments[0].detail, 'A 4520 · B 1373 u/s');
+  const speedLabel = diffCmp.keyMoments[0].label.match(/^B 速度差 ([+-]?\d+(?:\.\d+)?) u\/s$/);
+  const speedShown = diffCmp.keyMoments[0].detail.match(/^A (\d+) · B (\d+) u\/s$/);
+  assert.ok(speedLabel && speedShown);
+  assert.equal(Number(speedLabel[1]), Number(speedShown[2]) - Number(speedShown[1]), '速度差必须等于显示的 B − A');
+
+  const sameCmp = computeReplayComparison(boreas, { ...boreas, id: 'boreas2' }, 'spatial');
+  assert.ok(sameCmp);
+  assert.equal(sameCmp.alignMode, 'spatial');
+  assert.equal(sameCmp.mapStatus, 'same');
+  assert.equal(sameCmp.mapA, 'surf_boreas');
+  assert.equal(sameCmp.mapB, 'surf_boreas');
+  assert.ok(sameCmp.energyLossBands.length >= 1, '同图可信时保留能量带计算');
+  for (const band of sameCmp.energyLossBands) {
+    assert.ok(band.startRatio >= 0 && band.endRatio <= 1);
+    assert.ok(band.endRatio > band.startRatio);
+    assert.ok(band.endRatio - band.startRatio >= 0.015 - 1e-12, '掉能带不得因末段夹取而成为零宽');
+  }
+  const energyMoment = sameCmp.keyMoments.find((m) => m.kind === 'energy');
+  assert.ok(energyMoment);
+  assert.equal(energyMoment.detail, '机械能骤降');
+  const worstEnergy = sameCmp.energyLossBands.reduce((worst, band) => (band.lossPct > worst.lossPct ? band : worst));
+  assert.equal(energyMoment.label, 'B 机械能变化 ' + formatDeltaEnergyPct(-worstEnergy.lossPct, 1));
+  assert.ok(energyMoment.label.startsWith('B 机械能变化 -') && energyMoment.label.endsWith('%'));
+});
+
 // ── 属性测试（Property-Based Tests，确定性 PRNG 驱动）─────────────────────────────────
 function makePrng(seed) {
   let s = seed >>> 0;
