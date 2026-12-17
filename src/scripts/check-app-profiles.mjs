@@ -1,5 +1,5 @@
 /** L1 仅扫描源码，CI 无需安装依赖。运行时控件和值域另由 L2 验证。 */
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -7,12 +7,61 @@ const root = process.argv[2] ?? fileURLToPath(new URL('../../', import.meta.url)
 const read = file => readFileSync(join(root, file), 'utf8');
 const errors = [];
 const spec = read('src/renderer-shared/config/render-panel-spec.ts');
+const manifest = read('src/ts-shared/app/feature-manifest.ts');
 const sections = name => spec.match(new RegExp(`export const ${name}[^=]*= \\{([\\s\\S]*?)\\n\\};`))?.[1] ?? '';
 const ids = new Set([...spec.matchAll(/^    id: '([^']+)'/gm)].map(m => m[1]));
 const debug = read('apps/debug/src/app.ts');
 const practice = read('src/ts-shared/gameplay/practice.ts');
 const editor = read('src/ts-shared/input/key-editor.ts');
 const observer = read('src/replay/observer/app.ts');
+
+// 解析 feature-manifest.ts：自动发现 apps/*，校验 slim ⊆ debug、真实挂载与删减端薄壳白名单。
+const parseManifestBlock = name => manifest.match(new RegExp(`export const ${name}[^=]*= \\{([\\s\\S]*?)\\n\\}(?:\\s+as const[^;]*)?;`))?.[1] ?? '';
+const featureRegistry = new Map();
+for (const [, id, body] of parseManifestBlock('FEATURE_REGISTRY').matchAll(/^  (\w+):\s*\{([\s\S]*?)^  \},/gm)) {
+  const entry = body.match(/entry:\s*'([^']+)'/)?.[1] ?? '';
+  const anchor = body.match(/anchor:\s*'([^']+)'/)?.[1] ?? '';
+  featureRegistry.set(id, { entry, anchor });
+  if (!entry.startsWith('src/') || !existsSync(join(root, entry))) {
+    errors.push(`feature-manifest 能力 ${id} 的入口缺失或不在 src/ 下：${entry}`);
+  }
+  if (!anchor) errors.push(`feature-manifest 能力 ${id} 缺少挂载锚点 anchor`);
+}
+const parseStringListMap = block => {
+  const out = new Map();
+  for (const [, app, items] of block.matchAll(/^  (\w+):\s*\[([\s\S]*?)\],/gm)) {
+    out.set(app, [...items.matchAll(/'([^']+)'/g)].map(m => m[1]));
+  }
+  return out;
+};
+const appFeatures = parseStringListMap(parseManifestBlock('APP_FEATURES'));
+const slimShellFiles = parseStringListMap(parseManifestBlock('SLIM_APP_SHELL_FILES'));
+const discoveredApps = readdirSync(join(root, 'apps'), { withFileTypes: true })
+  .filter(ent => ent.isDirectory() && existsSync(join(root, 'apps', ent.name, 'src')))
+  .map(ent => ent.name)
+  .sort();
+const debugFeatureSet = new Set(appFeatures.get('debug') ?? []);
+if (!debugFeatureSet.size) errors.push('feature-manifest 缺少 debug 能力清单');
+for (const app of discoveredApps) {
+  const declaredFeatures = appFeatures.get(app);
+  if (!declaredFeatures) {
+    errors.push(`apps/${app} 未在 src/ts-shared/app/feature-manifest.ts 的 APP_FEATURES 中登记`);
+    continue;
+  }
+  if (new Set(declaredFeatures).size !== declaredFeatures.length) {
+    errors.push(`feature-manifest 中 ${app} 存在重复能力声明`);
+  }
+  for (const fid of declaredFeatures) {
+    if (!featureRegistry.has(fid)) errors.push(`feature-manifest 中 ${app} 引用了未注册能力 ${fid}`);
+    if (app !== 'debug' && !debugFeatureSet.has(fid)) {
+      errors.push(`删减端 ${app} 声明的能力 ${fid} 未包含在 debug 清单中（违反 slim ⊆ debug 铁律）`);
+    }
+  }
+  if (app !== 'debug' && !slimShellFiles.has(app)) {
+    errors.push(`删减端 apps/${app} 未在 feature-manifest.ts 的 SLIM_APP_SHELL_FILES 中登记薄壳文件清单`);
+  }
+}
+
 const common = [
   'bspFile', 'spawnSelect', 'respawnBtn', 'yawBindSpeed', 'yawBindSpeedNum', 'showCrosshair',
   'chColor', 'chSize', 'chSizeNum', 'chThickness', 'chThicknessNum', 'chGap', 'chGapNum', 'chOutline', 'chDot',
@@ -38,9 +87,11 @@ for (const [, id, group] of spec.matchAll(/^    id: '([^']+)',[\s\S]*?^    group
   if (!groups.includes(`'${group}'`)) errors.push(`debug 未装配 ${id} 的分组 ${group}`);
 }
 if (!ids.size || !debug.includes('setupRenderPanel();')) errors.push('debug 渲染面板未装配');
-for (const app of ['debug', 'game', 'viewer']) {
+for (const app of discoveredApps) {
   const base = `apps/${app}/src`;
-  const files = readdirSync(join(root, base), { recursive: true }).filter(f => f.endsWith('.ts'));
+  const files = readdirSync(join(root, base), { recursive: true })
+    .map(f => String(f).replaceAll('\\', '/'))
+    .filter(f => f.endsWith('.ts') && !f.endsWith('.d.ts'));
   let source = '';
   for (const f of files) {
     const file = join(base, f);
@@ -51,15 +102,31 @@ for (const app of ['debug', 'game', 'viewer']) {
       if (target.startsWith('apps/') && !target.startsWith(`apps/${app}/`)) errors.push(`${file} 引用其他端 ${path}`);
     }
   }
+  // 校验 feature-manifest 声明的每项能力在端内真实挂载。
+  for (const fid of appFeatures.get(app) ?? []) {
+    const feat = featureRegistry.get(fid);
+    if (feat && feat.anchor && !source.includes(feat.anchor)) {
+      errors.push(`${app} 在 feature-manifest 中声明了能力 ${fid}，但源码未挂载锚点 ${feat.anchor}`);
+    }
+  }
+  // 校验删减端薄壳白名单：防绕过 src/ 直接在 apps/<slim>/src/ 下新建业务模块。
+  if (app !== 'debug' && slimShellFiles.has(app)) {
+    const allowed = new Set(slimShellFiles.get(app));
+    for (const f of files) {
+      if (!allowed.has(f)) {
+        errors.push(`删减端 apps/${app}/src/${f} 不在 SLIM_APP_SHELL_FILES 白名单中——新功能请落入 src/ 并在 feature-manifest.ts 中同时向 debug 与 ${app} 注册`);
+      }
+    }
+  }
   const html = read(`apps/${app}/web/index.html`).replace(/<!--[\s\S]*?-->/g, '');
   const bound = controls(html);
-  if (app !== 'viewer') {
+  if (app === 'debug' || app === 'game') {
     for (const id of [...common, ...training, ...presets]) {
       if (bound.filter(key => key === id).length !== 1) errors.push(`${app} 缺少入口或重复绑定 ${id}`);
     }
     if (!source.includes('bindPractice({') || !source.includes('speedReadout(')) errors.push(`${app} 未接入共享练习功能`);
   }
-  if (app !== 'game' && !source.includes('startObserver({')) errors.push(`${app} 缺少共享观察会话`);
+  if ((app === 'debug' || app === 'viewer') && !source.includes('startObserver({')) errors.push(`${app} 缺少共享观察会话`);
   if (app !== 'debug') {
     for (const key of bound) if (app === 'viewer' || !declared.has(key)) errors.push(`${app} 未登记控件 ${key}，请先提供共享实现和 debug 入口`);
     const local = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, '');
@@ -79,7 +146,7 @@ for (const app of ['debug', 'game', 'viewer']) {
       errors.push(`${app} 手写控件 ${id} → ${key} 未开放或缺少绑定`);
     }
   }
-  console.log(`[profiles] ${app} (${enabled.length}) ${enabled.join(', ')}`);
+  console.log(`[profiles] ${app} (render=${enabled.length}, features=${(appFeatures.get(app) ?? []).length}) ${enabled.join(', ')}`);
 }
 if (errors.length) {
   console.error(errors.join('\n'));

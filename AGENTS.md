@@ -53,6 +53,8 @@
 
 **防巨石膨胀纪律**：`src/` 与 `apps/` 内已存在的超重单文件（如 `render-session.ts`、`demopanel.ts`、`particles.ts`、`scene-optimizer.ts`、`entity-gameplay.ts`、`observer/app.ts`、`apps/debug/src/app.ts`、`apps/debug/src/renderer/renderer-main.ts`）禁止继续无节制追加新职责；新增独立子功能时先拆出高内聚子模块，再在原入口做薄装配。
 
+**删减端能力子集铁律（`slim ⊆ debug`）**：给 `game`、`viewer` 或未来任何新增删减端添加产品功能时，**第一落脚点必须在 `src/`**（采用“传入 host 容器 + 最小能力接口”的挂载范式，参考 `render-panel-ui.ts` 与 `observer/app.ts`），并在 [feature-manifest.ts](src/ts-shared/app/feature-manifest.ts) 的 `FEATURE_REGISTRY` 与 `APP_FEATURES` 中同时向目标删减端和 `debug` 注册且实际挂载。禁止在 `apps/<slim>/src/` 下绕过清单私自新增业务 `.ts` 文件（薄壳白名单由 `SLIM_APP_SHELL_FILES` 锁定）。
+
 ## 2. 构建与验证
 
 ### 2.1 在仓库根选验证命令
@@ -97,7 +99,7 @@
 
 #### 各层检查什么
 
-- L1 的 [check-app-profiles.mjs](src/scripts/check-app-profiles.mjs) 检查跨端导入、渲染分组、练习和观察入口、精简端手写及动态控件和快捷键。`check-architecture`、`check-render-parity`、`check-visual-loop` 检查共享内核、debug 控件引用、装配和视角更新位置。
+- L1 的 [check-app-profiles.mjs](src/scripts/check-app-profiles.mjs) 检查跨端导入、渲染分组、练习和观察入口、精简端手写及动态控件和快捷键，并基于 [feature-manifest.ts](src/ts-shared/app/feature-manifest.ts) 自动发现 `apps/*`、强制校验删减端能力子集（`slim ⊆ debug`）、各端真实挂载锚点以及删减端薄壳文件白名单（`SLIM_APP_SHELL_FILES`）。`check-architecture`、`check-render-parity`、`check-visual-loop` 检查共享内核、debug 控件引用、装配和视角更新位置。
 - L2 校验生成项与手写项合并后无重复、无遗漏，并测偏好和练习行为。
 - **检查打包边界用 `verify:ts`**。debug 和 viewer 都要包含观察会话与回放 Worker，game 不含回放，viewer 不含玩家物理，game 和 viewer 不含 `src/debug-tools/`。调整共享观察入口时，按实际产物维护 `check-shared-artifacts.mjs` 里的已知差异（`KNOWN_CONTENT_DIFF_ALLOW`）白名单。
 - `check-comment-hygiene` 检查源码注释里的机械历史污染，规则见 §4.1。
