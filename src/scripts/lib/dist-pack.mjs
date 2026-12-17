@@ -20,6 +20,7 @@
  */
 import { rm, mkdir, writeFile, readFile, copyFile, readdir, stat } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { computeBuildRev } from './build-rev.mjs';
 
@@ -413,4 +414,174 @@ export async function printTree(dir) {
     else out.push(`  ${name}  ${(st.size / 1024).toFixed(0)} KB`);
   }
   return out;
+}
+
+/** 注入 SW 预缓存清单与内容哈希缓存名，防占位符残留。 */
+async function writeInjectedSw({ repoRoot, distDir, precacheFiles }) {
+  const manifest = precacheFiles.filter((f) => existsSync(join(distDir, f.slice(2))));
+  const swTemplate = (await readFile(join(repoRoot, 'src', 'web', 'coi-serviceworker.js'), 'utf8')).replace(/\r\n/g, '\n');
+  const cacheHash = createHash('sha256');
+  cacheHash.update(JSON.stringify(manifest));
+  for (const entry of manifest) {
+    const abs = join(distDir, entry.slice(2));
+    if (existsSync(abs)) {
+      cacheHash.update(entry);
+      cacheHash.update(await readFile(abs));
+    }
+  }
+  const cacheName = 'websurf-coi-' + cacheHash.digest('hex').slice(0, 12);
+  const swWithManifest = swTemplate
+    .replace(
+      'const PRECACHE_MANIFEST =\n  typeof __PRECACHE_MANIFEST__ === "object" && __PRECACHE_MANIFEST__ ? __PRECACHE_MANIFEST__ : [];',
+      `const PRECACHE_MANIFEST = ${JSON.stringify(manifest)};`,
+    )
+    .replace(
+      'const CACHE_NAME = typeof __CACHE_NAME__ === "string" ? __CACHE_NAME__ : "websurf-coi-dev";',
+      `const CACHE_NAME = ${JSON.stringify(cacheName)};`,
+    );
+  if (
+    swWithManifest.includes('typeof __PRECACHE_MANIFEST__') ||
+    swWithManifest.includes('typeof __CACHE_NAME__')
+  ) {
+    throw new Error('[build-dist] SW 占位符未被替换：src/web/coi-serviceworker.js 的声明行与构建脚本不一致');
+  }
+  await writeFile(join(distDir, 'coi-serviceworker.js'), swWithManifest);
+  console.log(`[multi] 注入 SW 预缓存清单: ${manifest.length} 个资源`);
+}
+
+/** 统一三端 dist 构建入口：按声明配置输出 single（全内嵌）或 multi（ESM + 外置资源）。 */
+export async function runDistBuild(spec) {
+  const {
+    build,
+    appRoot,
+    repoRoot,
+    appName,
+    port,
+    demoReplay,
+    wasmFile,
+    wasmDir = 'pkg',
+    headerComment,
+    upstreamLicense = '',
+    stylesFile = null,
+    extraMultiEntries = [],
+    copyLicense = false,
+    copySingleSw = false,
+    hasNoJekyll = false,
+    demoReplays = [],
+    wasmEmbeddedFallback = false,
+    multiFromWeb = false,
+    logLevel = 'info',
+    precacheFiles,
+    keepSingle,
+    keepMulti,
+  } = spec;
+  const multi = process.argv.includes('--multi');
+  const distDir = join(appRoot, 'dist');
+  const indexHtml = join(appRoot, 'web', 'index.html');
+  const mtzPath = join(repoRoot, 'src', 'materials', 'textures.mtz');
+  const vmtsPath = join(repoRoot, 'src', 'materials', 'vmts-fallback.json');
+  const wasmPath = join(appRoot, wasmDir, wasmFile);
+
+  if (!existsSync(wasmPath)) throw new Error(`${wasmPath} 不存在（先运行 npm run build:wasm）`);
+  if (!existsSync(mtzPath)) throw new Error(`默认纹理包不存在（${mtzPath}）`);
+
+  await cleanDist(distDir);
+  if (hasNoJekyll) await writeFile(join(distDir, '.nojekyll'), '');
+
+  if (demoReplays.length > 0) {
+    await mkdir(join(distDir, 'assets', 'maps'), { recursive: true });
+    for (const name of demoReplays) {
+      const srcReplay = join(repoRoot, 'test', 'replay', name);
+      if (existsSync(srcReplay)) await copyFile(srcReplay, join(distDir, 'assets', 'maps', name));
+      else console.warn(`[WARN] 示例资产缺失，跳过: test/replay/${name}（dist 示例深链将不可用）`);
+    }
+  }
+
+  if (multi) {
+    if (multiFromWeb) {
+      console.log('[multi] 复制 web/ 产物（app.js/worker.js/index.html）…');
+      await copyFile(indexHtml, join(distDir, 'index.html'));
+      await copyFile(join(appRoot, 'web', 'app.js'), join(distDir, 'app.js'));
+      await copyFile(join(appRoot, 'web', 'worker.js'), join(distDir, 'worker.js'));
+      await copyFile(wasmPath, join(distDir, wasmFile));
+    } else {
+      console.log('[multi] 打包 app / worker (ESM)...');
+      await bundleEsm({ build, entry: join(appRoot, 'src', 'app.ts'), outfile: join(distDir, 'app.js'), options: { logLevel } });
+      await bundleEsm({ build, entry: join(appRoot, 'src', 'worker', 'main.ts'), outfile: join(distDir, 'worker.js'), options: { logLevel } });
+      for (const extra of extraMultiEntries) {
+        await bundleEsm({ build, entry: join(appRoot, extra.entry), outfile: join(distDir, extra.out), options: { logLevel } });
+      }
+      const appPath = join(distDir, 'app.js');
+      await writeFile(
+        appPath,
+        '/* WebSurf multi-file build — auto-generated, do not edit */\n' +
+          `globalThis.__VBSP_WASM_URL__=${JSON.stringify('./' + wasmFile)};\n` +
+          (await readFile(appPath, 'utf8')),
+      );
+      await copyFile(wasmPath, join(distDir, wasmFile));
+      await copyFile(indexHtml, join(distDir, 'index.html'));
+    }
+    await copyFile(mtzPath, join(distDir, 'textures.mtz'));
+    await copyFile(vmtsPath, join(distDir, 'vmts.json'));
+    if (stylesFile) await copyFile(join(appRoot, 'web', stylesFile), join(distDir, stylesFile));
+    if (wasmEmbeddedFallback) {
+      const wasmBytes = await readFile(wasmPath);
+      await writeFile(
+        join(distDir, 'wasm-embedded.js'),
+        `/* ${appName} WASM 内嵌回退副本 —— auto-generated */\n` +
+          `globalThis.__VBSP_WASM_B64__ = "${wasmBytes.toString('base64')}";\n`,
+      );
+    }
+    await writeInjectedSw({ repoRoot, distDir, precacheFiles });
+  } else {
+    console.log('[single] 编码 WASM / 默认纹理包 (base64)...');
+    const wasmB64 = (await readFile(wasmPath)).toString('base64');
+    const mtzB64 = (await readFile(mtzPath)).toString('base64');
+    console.log('[single] 打包 worker / app (IIFE)...');
+    const workerJs = await bundleIife({ build, entry: join(appRoot, 'src', 'worker', 'main.ts'), options: { logLevel } });
+    const appCode = await bundleIife({ build, entry: join(appRoot, 'src', 'app.ts'), options: { logLevel } });
+    const { bytes } = await writeEmbeddedPreamble({
+      distDir,
+      appCode,
+      headerComment,
+      upstreamLicense,
+      wasmB64,
+      workerJs,
+      mtzB64,
+    });
+    const rewritten = await rewriteIndexToClassicScript({ webIndex: indexHtml, distIndex: join(distDir, 'index.html') });
+    if (!rewritten) {
+      console.warn('[WARN] web/index.html 未命中 module script 特征串，dist/index.html 可能仍是 module script。');
+    }
+    if (stylesFile) await copyFile(join(appRoot, 'web', stylesFile), join(distDir, stylesFile));
+    if (copySingleSw) await copyFile(join(repoRoot, 'src', 'web', 'coi-serviceworker.js'), join(distDir, 'coi-serviceworker.js'));
+    console.log(`[single] dist/app.js: ${(bytes / 1024 / 1024).toFixed(2)} MB（single 全内嵌）`);
+  }
+
+  const { serveMjs, playCmd, playSh, consoleRun } = distLaunchers({ appName, port, demoReplay });
+  await writeFile(join(distDir, 'serve.mjs'), serveMjs);
+  await writeFile(join(distDir, 'play.cmd'), playCmd);
+  await writeFile(join(distDir, 'play.sh'), playSh);
+  await writeFile(join(distDir, 'console-run.mjs'), consoleRun);
+
+  if (copyLicense) {
+    await copyLicensePair({
+      repoRoot,
+      distDir,
+      srcDir: 'src/phys',
+      targets: ['LICENSE.cs-movement', 'NOTICE.cs-movement'],
+    });
+  }
+
+  await cleanStale(distDir, multi ? keepMulti : keepSingle);
+  console.log((await printTree(distDir)).join('\n'));
+}
+
+/** 顶层构建脚本标准错误收口。 */
+export function runDistBuildCli(spec) {
+  runDistBuild(spec).catch((err) => {
+    console.error(`[ERROR] dist build failed: ${err?.message ?? err}`);
+    console.error('[HINT] See the message above, fix the input or toolchain, then retry.');
+    process.exit(1);
+  });
 }

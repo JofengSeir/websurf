@@ -4,7 +4,7 @@ import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
 import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
 import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
-import { readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import { applyCrosshairDom, bindBuildRevCopy, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
 import { loadKeymap, codeLabel } from '../../../src/ts-shared/input/keymap.js';
 import { mode, observing, preferences, simulating } from '../../../src/ts-shared/app/profile.js';
@@ -31,7 +31,6 @@ import type { RuntimeConfig } from './config.js';
 import type {
 	SceneDataMessage,
 	PhysicsSnapshotMessage,
-	PlaneInfo,
 } from './worker/worker-types.js';
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { createAppRuntime, type AppHooks } from '../../../src/ts-shared/app/app-runtime.js';
@@ -49,16 +48,19 @@ import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js
 import { EnhanceHost } from '../../../src/enhance/enhance-host.js';
 import { formatTime, GameState } from './game-state.js';
 import type { MapZoneLayout, ZoneJumpTarget } from '../../../src/ts-shared/gameplay/map-zones.js';
-// 物理控制面板：参数定义表（主线程渲染用，不含物理实现依赖）
-import { PARAM_DEFS, PARAM_NAMES, type ParamSource } from './physics/param-defs.js';
-// 面板参数名 → Rust set_params snake_case（physics-params.ts 导出）
-// 物理参数持久化：主线程 localStorage 读写，故不在 physics-params.ts 内做
+import { PARAM_DEFS, PARAM_NAMES } from './physics/param-defs.js';
+import { createPhysicsPanelController } from '../../../src/debug-tools/physics-panel.js';
 import {
-	loadPhysicsParamPrefs,
-	savePhysicsParamPrefs,
-	clearPhysicsParamPrefs,
-	type PhysicsParamOverrides,
-} from '../../../src/ts-shared/phys/param-prefs.js';
+	escapeHtml,
+	fmtPos,
+	formatPlaneInfo,
+	renderCullStatsHtml,
+	renderCustomTeleportsHtml,
+	renderMetadataHtml,
+	renderPathCountsHtml,
+	syncFlightStatusUi,
+	syncPathGhostTimelineUi,
+} from '../../../src/debug-tools/status-panels.js';
 // 自定义传送点：localStorage 数据层
 import {
 	loadCustomTeleports,
@@ -659,189 +661,24 @@ function updateStatsUI(): void {
 	}
 }
 
-/** 准星信息格式化（按 PlaneInfo.type 分 mesh / solid / ladder / trigger 四支）。 */
-function formatPlaneInfo(info: PlaneInfo | null): string {
-	if (!info) return '—';
-	const [px, py, pz] = info.point;
-	const dist = info.distance.toFixed(0);
-	switch (info.type) {
-		case 'mesh': {
-			const m = info.meshMeta;
-			const flags = m
-				? [
-						m.isTools ? '工具' : null,
-						m.isNodraw ? 'nodraw' : null,
-						m.isWater ? '水面' : null,
-						m.isTrans ? '半透明' : null,
-						m.isLightEmissive ? '发光' : null,
-					]
-						.filter(Boolean)
-						.join(' ')
-				: '';
-			return (
-				`模型「${info.meshName ?? ''}」 ${dist}HU [${px.toFixed(0)},${py.toFixed(0)},${pz.toFixed(0)}]` +
-				(info.bspFace != null ? ` 面#${info.bspFace}` : '') +
-				(info.sourceTri != null && info.sourceTri >= 0 ? ` tri${info.sourceTri}` : '') +
-				(info.materialName ? ` 材质:${info.materialName}` : '') +
-				(info.textureName ? ` 纹理:${info.textureName}` : '') +
-				(flags ? ` (${flags})` : '')
-			);
-		}
-		case 'solid':
-		case 'ladder': {
-			const n = info.normal ? info.normal.map((v) => v.toFixed(2)).join(',') : '—';
-			return (
-				`${info.type === 'solid' ? '实体面' : '梯子面'}` +
-				`#${info.brushIndex} ${dist}HU 法线(${n}) [${px.toFixed(0)},${py.toFixed(0)},${pz.toFixed(0)}]`
-			);
-		}
-		case 'trigger': {
-			const t = info.triggerTarget ?? '—';
-			const dest = info.triggerDestIdx ?? -1;
-			return (
-				`触发面「${info.triggerClassname ?? 'trigger'}」→${t}(dest#${dest}) ${dist}HU` +
-				(info.triggerStartDisabled ? ' [禁用]' : '')
-			);
-		}
-		default:
-			return '—';
-	}
-}
-
-/** 剔除统计行（rendererMain.onCullStats 回调；可见数、PVS cluster、LOD 远近由渲染器本地给出）。 */
 function updateCullStatsUI(msg: CullStatsLike): void {
-	if (dom.cullStatsEl) {
-		const p = msg.pvs;
-		const distText = Number.isFinite(msg.cullDist) ? msg.cullDist.toFixed(0) : '全加载';
-		const clusterTag = p.cluster >= 0 ? `C#${p.cluster}` : 'C#—';
-		const pvsText = p.totalClusters > 0
-			? `${clusterTag} · ${p.visibleClusters}/${p.totalClusters} (-${p.pvsHidden})`
-			: `${clusterTag} · 未接线`;
-		dom.cullStatsEl.innerHTML =
-			`<div class="hud-row"><span class="hud-k">渲染</span><span class="hud-v hud-split"><span>可见 ${msg.visible}/${msg.total}</span><span class="hud-sub">视距 ${distText}</span></span></div>` +
-			`<div class="hud-row"><span class="hud-k">PVS</span><span class="hud-v">${pvsText}</span></div>` +
-			`<div class="hud-row"><span class="hud-k">LOD</span><span class="hud-v hud-split"><span>近 ${p.near} / 远 ${p.far}</span><span class="hud-sub">pvs ${msg.reasons?.pvs ?? 0} · 距 ${msg.reasons?.distance ?? 0}</span></span></div>`;
-	}
-	updatePathCountsUI(); // 顺带刷新路径记录点数（~10Hz，够用）
-	updateFlightStatusUI(); // 飞行轨迹状态行同频刷新（录/播状态与进度）
+	if (dom.cullStatsEl) dom.cullStatsEl.innerHTML = renderCullStatsHtml(msg);
+	updatePathCountsUI();
+	updateFlightStatusUI();
 }
 
-// 物理路径记录（面板接线）两条线共用一个 PathRecorder：渲染线 = 主线程渲染物理每个物理步一个节点， tick 线 = 主线程物理每个固定步一个节点。
-
-/** 刷新记录状态、点数、垂距/偏差梳与折线自检（面板与导出按钮都调它）。 */
 function updatePathCountsUI(): void {
 	if (!dom.pathCountsEl || !rendererMain) return;
-	const c = rendererMain.getPathCounts();
-	const rec = rendererMain.isPathRecording() ? '● 记录中' : '未开始';
-	const d = rendererMain.getPathDeviStats();
-	// 两个度量分开显示、分开标注（口径不同）
-	// 垂距 perp = tick 点到渲染折线的最短距离（不敏感于采样相位）；
-	// 偏差梳 = tick 点与渲染线同一时刻位置的差（时间对齐，含切向滞后）。
-	const perp = d.perp.n
-		? `　<b>垂距</b> p50 ${d.perp.p50.toFixed(1)} / <b>p95 ${d.perp.p95.toFixed(1)}</b> / max ${d.perp.max.toFixed(1)} HU` +
-			`（n=${d.perp.n}；HUD 近似 ±250ms 窗，<b>验收以 CI 脚本为准</b>）`
-		: '';
-	const devi = d.n
-		? `　<b>偏差梳</b>（时间对齐）均值 ${d.mean.toFixed(1)} / 最大 ${d.max.toFixed(1)} HU` +
-			`（<span style="color:#26d966">≤10:${d.green}</span> <span style="color:#ffd926">≤30:${d.yellow}</span> <span style="color:#ff2626">&gt;30:${d.red}</span>）`
-		: '';
-	const resid = d.residual.n ? `　残差 p95 ${d.residual.p95.toFixed(2)} HU` : '';
-	// 折线形状自检：长度比 = 绘制长度 / 节点直线长度；直连为 1.000，ratio > 1.15 即标红
-	const sh = rendererMain.getPathShapeStats();
-	let shape = '';
-	if (sh.total > 0) {
-		const ratio = sh.lenRatio;
-		const bad = ratio > 1.15;
-		shape =
-			`<br />折线自检：段 ${sh.total}　长度比 ${ratio.toFixed(3)}（直连=1.000）` +
-			`　轴对齐 ${((100 * sh.axis) / sh.total).toFixed(0)}%　折角&gt;45° ${((100 * sh.hard45) / sh.total).toFixed(0)}%` +
-			(bad
-				? ` <span style="color:#ff2626">← 长度比 >1.15：折线被展开成阶梯（异常）</span>`
-				: ` <span style="color:#26d966">← 节点直连（正常）</span>`);
-	}
-	dom.pathCountsEl.innerHTML =
-		`${rec} · 渲染 ${c.render} 点 / tick ${c.tick} 点${perp}${devi}${resid}${shape}`;
+	dom.pathCountsEl.innerHTML = renderPathCountsHtml(rendererMain);
 	updatePathGhostTimelineUI();
 }
+
 function updatePathGhostTimelineUI(): void {
-	if (!rendererMain) return;
-	const gs = rendererMain.getPathGhostStatus();
-	if (dom.pathGhostPlayBtn) {
-		dom.pathGhostPlayBtn.textContent = gs.playing ? '⏸' : '▶';
-		dom.pathGhostPlayBtn.title = gs.playing ? '暂停播放' : '播放模型';
-		dom.pathGhostPlayBtn.classList.toggle('playing', gs.playing);
-	}
-	const hasNodes = gs.durationMs > 0 || gs.renderCount > 0 || gs.tickCount > 0;
-	if (dom.pathGhostTimeEl) {
-		if (!hasNodes) {
-			dom.pathGhostTimeEl.textContent = '无记录';
-		} else {
-			const rIdx = gs.renderIndex >= 0 ? gs.renderIndex + 1 : 0;
-			const tIdx = gs.tickIndex >= 0 ? gs.tickIndex + 1 : 0;
-			dom.pathGhostTimeEl.innerHTML =
-				`<span>${(gs.elapsedMs / 1000).toFixed(3)}s / ${(gs.durationMs / 1000).toFixed(3)}s</span>` +
-				`<span>R ${rIdx}/${gs.renderCount} · T ${tIdx}/${gs.tickCount}</span>`;
-		}
-	}
-	if (dom.pathGhostDetailEl) {
-		if (!hasNodes) {
-			dom.pathGhostDetailEl.textContent = '渲染:无 / tick:无';
-		} else {
-			const gap = gs.gapHu !== null ? ` · 距 ${gs.gapHu.toFixed(1)} HU` : '';
-			const ab =
-				gs.rangeStartMs !== null || gs.rangeEndMs !== null
-					? ` · A:${((gs.rangeStartMs ?? 0) / 1000).toFixed(2)}s-B:${((gs.rangeEndMs ?? gs.durationMs) / 1000).toFixed(2)}s`
-					: '';
-			dom.pathGhostDetailEl.innerHTML =
-				`<span class="lg-render">渲染:${gs.renderPosture}</span> / ` +
-				`<span class="lg-tick">tick:${gs.tickPosture}</span>${gap}${ab}`;
-		}
-	}
-	if (dom.pathGhostScrub) {
-		dom.pathGhostScrub.max = String(Math.max(1, Math.round(gs.durationMs)));
-		if (document.activeElement !== dom.pathGhostScrub) {
-			dom.pathGhostScrub.value = String(Math.round(gs.elapsedMs));
-		}
-	}
-	if (dom.pathGhostFill) {
-		dom.pathGhostFill.style.width = `${(gs.ratio * 100).toFixed(2)}%`;
-	}
-	if (dom.pathGhostRangeBand) {
-		if (gs.durationMs > 0 && (gs.rangeStartMs !== null || gs.rangeEndMs !== null)) {
-			const aRatio = Math.max(0, Math.min(1, (gs.rangeStartMs ?? 0) / gs.durationMs));
-			const bRatio = Math.max(aRatio, Math.min(1, (gs.rangeEndMs ?? gs.durationMs) / gs.durationMs));
-			dom.pathGhostRangeBand.style.display = 'block';
-			dom.pathGhostRangeBand.style.left = `${(aRatio * 100).toFixed(2)}%`;
-			dom.pathGhostRangeBand.style.width = `${((bRatio - aRatio) * 100).toFixed(2)}%`;
-		} else {
-			dom.pathGhostRangeBand.style.display = 'none';
-		}
-	}
+	if (rendererMain) syncPathGhostTimelineUi(dom, rendererMain);
 }
 
-// 飞行轨迹（noclip 复播，面板接线）录的是相机位姿：先 noclip 飞一遍、导出 JSON；之后 `__vbspFlight.load(text)` + `seek(ms)` 就能把任一时刻的画面复现出来（「从头复播」走同一条路，只多了个时钟）。
-
-/** 刷新飞行轨迹状态行与录制/复播按钮文案（~10Hz，跟剔除统计一起刷；动作后也手动调）。 */
 function updateFlightStatusUI(): void {
-	if (!dom.flightStatusEl || !rendererMain) return;
-	const st = rendererMain.getFlightStatus();
-	const pb = rendererMain.getFlightPlayback();
-	const secs = (ms: number): string => `${(ms / 1000).toFixed(1)}s`;
-	const mode = st.recording ? '● 录制中' : pb ? (pb.paused ? '⏸ 复播（暂停）' : '▶ 复播中') : st.count > 0 ? '已有轨迹' : '未录';
-	const progress = pb
-		? `　进度 ${secs(pb.tMs)} / ${secs(pb.durationMs)}　${pb.speed}×${pb.loop ? ' 循环' : ''}`
-		: '';
-	dom.flightStatusEl.textContent = `${mode} · ${st.count} 点 · 时长 ${secs(st.durationMs)}${progress}`;
-	if (dom.flightRecBtn) dom.flightRecBtn.textContent = st.recording ? '停止录制' : '开始录制';
-	if (dom.flightPlayBtn) dom.flightPlayBtn.textContent = pb && !pb.paused ? '暂停复播' : pb ? '继续复播' : '从头复播';
-	const fp = rendererMain.getFlightPreviewStatus();
-	if (dom.flightPreviewTimeEl) {
-		dom.flightPreviewTimeEl.textContent =
-			st.count > 0 ? `预览：${(fp.tMs / 1000).toFixed(2)}s / ${(fp.durationMs / 1000).toFixed(2)}s` : '预览：无轨迹';
-	}
-	if (dom.flightPreviewScrub && document.activeElement !== dom.flightPreviewScrub) {
-		dom.flightPreviewScrub.value = String(Math.round(fp.ratio * 1000));
-	}
+	if (rendererMain) syncFlightStatusUi(dom, rendererMain);
 }
 
 dom.flightRecBtn?.addEventListener('click', () => {
@@ -1619,20 +1456,12 @@ function setupRenderPanel(): void {
 	};
 }
 
-/** 应用准星风格到 DOM（CSS 变量 + 可见性 + 描边/中心点）。 */
 function applyCrosshairStyle(): void {
 	const el = dom.crosshairEl;
 	if (!el) return;
 	const c = config.hud.crosshair;
-	const s = el.style;
-	s.setProperty('--ch-color', c.color);
-	s.setProperty('--ch-size', `${c.size}px`);
-	s.setProperty('--ch-thickness', `${c.thickness}px`);
-	s.setProperty('--ch-gap', `${c.gap}px`);
+	applyCrosshairDom(el, c);
 	el.classList.toggle('hidden', !config.hud.showCrosshair);
-	el.querySelectorAll('.ch-line').forEach((line) => {
-		line.classList.toggle('outline', c.outline);
-	});
 	const dot = el.querySelector('.ch-dot') as HTMLElement | null;
 	if (dot) dot.style.display = c.dot ? 'block' : 'none';
 }
@@ -2260,7 +2089,7 @@ function bindUI(): void {
 	const applyComputeCapControl = (raw: number): void => {
 		if (!Number.isFinite(raw)) return;
 		const v = Math.min(COMPUTE_CAP_MAX, Math.max(COMPUTE_CAP_MIN, Math.round(raw)));
-		computeCapUserTouched = true;
+		physicsPanel.markComputeCapUserTouched();
 		config.physics.computeRateCap = v;
 		if (dom.computeRateCapRange) dom.computeRateCapRange.value = String(v);
 		if (dom.computeRateCapNum && document.activeElement !== dom.computeRateCapNum) dom.computeRateCapNum.value = String(v);
@@ -2596,76 +2425,20 @@ function applyLoadedZones(layout: MapZoneLayout): void {
 	}
 }
 
-/** 场景元数据面板（文件名 + 统计行；公共化：数据来自 ts-shared WorldMetadata）。 */
 function renderMetadata(meta: WorldMetadata, filename: string): void {
-	if (!dom.metadataEl) return;
-	const rows: [string, string | number][] = [
-		['文件名', filename],
-		['魔术字', meta.magic ?? ''],
-		['模型数', meta.numModels],
-		['面数', meta.numFaces],
-		['顶点数', meta.numVertices],
-		['Brush 数', meta.numBrushes],
-		['Leaf 数', meta.numLeaves ?? 0],
-		['Node 数', meta.numNodes ?? 0],
-		['实体数', meta.numEntities ?? 0],
-		['静态道具数', meta.numStaticProps ?? 0],
-		['Pakfile 文件数', meta.packedFiles ?? 0],
-	];
-	dom.metadataEl.innerHTML = rows
-		.map(([k, v]) => `<div class="kv-row"><span class="k">${escapeHtml(k)}</span><span class="v">${escapeHtml(String(v))}</span></div>`)
-		.join('');
+	if (dom.metadataEl) dom.metadataEl.innerHTML = renderMetadataHtml(meta, filename);
 }
 
-// 自定义传送点面板
-
-/** 格式化坐标（HU，取整）。 */
-function fmtPos(pos: readonly number[]): string {
-	return pos.map((n) => n.toFixed(0)).join(', ');
-}
-
-/** 渲染自定义传送点列表（缺省从 localStorage 读取当前地图）。 */
 function renderCustomTeleports(list?: CustomTeleport[]): void {
 	if (!dom.customTeleportList) return;
 	const items = list ?? (teleportMapName ? loadCustomTeleports(teleportMapName) : []);
-	if (items.length === 0) {
-		dom.customTeleportList.innerHTML =
-			'尚未添加传送点。保存当前位置或手动输入坐标，一键传送。';
-		return;
-	}
-	dom.customTeleportList.innerHTML =
-		`<div class="tp-head">` +
-		`<span class="tp-count">${items.length} 个传送点</span>` +
-		`<button id="clearTeleportsBtn" class="tp-clear">清空全部</button>` +
-		`</div>` +
-		items
-			.map(
-				(tp) =>
-					`<div class="tp-row">` +
-					`<button data-tp-id="${tp.id}" data-action="go" class="tp-go" title="传送到 ${fmtPos(tp.pos)}">` +
-					`▶ ${escapeHtml(tp.name)}</button>` +
-					`<span class="tp-pos">${fmtPos(tp.pos)}</span>` +
-					`<button data-tp-id="${tp.id}" data-action="delete" class="tp-del" title="删除此传送点">✕</button>` +
-					`</div>`,
-			)
-			.join('');
-	// 清空全部
+	dom.customTeleportList.innerHTML = renderCustomTeleportsHtml(items);
 	document.getElementById('clearTeleportsBtn')?.addEventListener('click', () => {
 		if (!teleportMapName) return;
 		if (!confirm('清空当前地图的全部自定义传送点？')) return;
 		clearCustomTeleports(teleportMapName);
 		renderCustomTeleports([]);
 	});
-}
-
-/** 简单 HTML 转义（传送点名称来自用户输入）。 */
-function escapeHtml(s: string): string {
-	return s
-		.replace(/&/g, '&amp;')
-		.replace(/</g, '&lt;')
-		.replace(/>/g, '&gt;')
-		.replace(/"/g, '&quot;')
-		.replace(/'/g, '&#39;');
 }
 
 // 渲染物理事件（Rust take_event → 计时挑战状态机；主线程消费）
@@ -2694,338 +2467,23 @@ function onRenderPhysEvent(ev: RenderPhysEvent): void {
 	}
 }
 
-// 物理控制面板（参数快照回填面板）
-
-/** 参数来源标签（默认/手动/地图设置）。色值与页面内联样式的 .src-default / .src-manual 及 --warn 同源（index.html 的 <style> 块）。 */
-const SOURCE_LABEL: Record<ParamSource, { text: string; color: string }> = {
-	'mode-default': { text: '默认', color: 'var(--ok)' },
-	manual: { text: '手动', color: 'var(--accent)' },
-	map: { text: '地图设置', color: 'var(--warn)' },
-};
-
-/** 面板渲染抑制（snapshot 回填时防触发性写回，防循环）。 */
-let panelSuppress = false;
-
-/** 物理参数持久化的 app 键：debug/game 共用存储布局、按 app 隔离（game 侧将来接同一套）。 */
-const PHYSICS_PREFS_APP = 'debug';
-/** 保存 debounce：拖滑块时只写最后一次；localStorage 是同步 IO，不要每帧写。 */
-const PHYSICS_PREFS_SAVE_DEBOUNCE_MS = 300;
-
-/** 是否已执行过启动恢复：恢复前的快照不回写，避免把「默认值」误存成「手动值」。 */
-let physicsPrefsRestored = false;
-/** debounce 中的待保存手动参数（只含 source='manual' 的项）。 */
-let pendingPhysicsPrefs: PhysicsParamOverrides = {};
-/** debounce 计时器；`null` 表示当前没有待写（类型用 ReturnType 兼容 DOM/Node 两套 setTimeout）。 */
-let physicsPrefsSaveTimer: ReturnType<typeof setTimeout> | null = null;
-
-/** 计算帧率上限（独立参数 `computeRateCap`，与物理固定步长/难度的 `tickRate`（48–128）无关）。 */
-/** 用户是否在面板手动调过 computeRateCap：手动值优先于默认值，并走既有 param-prefs 持久化。 */
-let computeCapUserTouched = false;
-/** 启动时是否从持久化偏好恢复了 computeRateCap（有则沿用该值，不覆盖为默认）。 */
-let computeCapRestoredFromPrefs = false;
-
-/** 当前快照项是否就是「未改动过的默认 computeRateCap」（UI 显示「默认」且不写偏好）。 */
-function isDefaultComputeCap(p: { name: string; value: number | boolean }): boolean {
-	return (
-		p.name === 'computeRateCap' &&
-		!computeCapUserTouched &&
-		!computeCapRestoredFromPrefs &&
-		typeof p.value === 'number' &&
-		p.value === COMPUTE_CAP_DEFAULT
-	);
-}
-
-/** 下发或镜像计算帧率上限（主线程 config 与模拟时钟）：已有手动/存档值时同步当前 config 值，否则下发 COMPUTE_CAP_DEFAULT。物理固定步长 tickRate 不受影响。 */
-function applyDefaultComputeCap(): void {
-	if (computeCapUserTouched || computeCapRestoredFromPrefs) {
-		rendererMain?.setComputeRateCap(config.physics.computeRateCap);
-		return;
-	}
-	config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
-	inputBridge?.sendSetPhysicsParam('computeRateCap', COMPUTE_CAP_DEFAULT);
-	rendererMain?.setComputeRateCap(COMPUTE_CAP_DEFAULT);
-}
-
-/** 恢复默认后把 computeRateCap 拉回 `COMPUTE_CAP_DEFAULT`。 */
-function restoreDefaultComputeCap(): void {
-	computeCapUserTouched = false;
-	computeCapRestoredFromPrefs = false;
-	config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
-	rendererMain?.setComputeRateCap(COMPUTE_CAP_DEFAULT);
-	inputBridge?.sendSetPhysicsParam('computeRateCap', COMPUTE_CAP_DEFAULT);
-}
-
-/** 启动恢复：逐项发 set-physics-param，参数的 `setParam` 会记为 source='manual'。 */
-function restorePhysicsParamPrefs(): void {
-	const prefs = loadPhysicsParamPrefs(PHYSICS_PREFS_APP, PARAM_NAMES);
-	physicsPrefsRestored = true;
-	// 偏好存档里有 computeRateCap 时优先于启动默认值
-	if (Object.prototype.hasOwnProperty.call(prefs, 'computeRateCap')) computeCapRestoredFromPrefs = true;
-	for (const [name, value] of Object.entries(prefs)) {
-		inputBridge?.sendSetPhysicsParam(name, value);
-	}
-}
-
-/** 保存手动参数（300ms debounce）；空集合由共享层自动清 key（不留 `{"params":{}}` 脏键）。 */
-function schedulePhysicsPrefsSave(prefs: PhysicsParamOverrides): void {
-	if (!physicsPrefsRestored) return;
-	pendingPhysicsPrefs = prefs;
-	if (physicsPrefsSaveTimer !== null) clearTimeout(physicsPrefsSaveTimer);
-	physicsPrefsSaveTimer = setTimeout(() => {
-		physicsPrefsSaveTimer = null;
-		savePhysicsParamPrefs(PHYSICS_PREFS_APP, pendingPhysicsPrefs, PARAM_NAMES);
-	}, PHYSICS_PREFS_SAVE_DEBOUNCE_MS);
-}
-
-/** 立即写出待保存的手动参数（pagehide/beforeunload 时兜底）。 */
-function flushPhysicsPrefsSave(): void {
-	if (physicsPrefsSaveTimer === null) return;
-	clearTimeout(physicsPrefsSaveTimer);
-	physicsPrefsSaveTimer = null;
-	savePhysicsParamPrefs(PHYSICS_PREFS_APP, pendingPhysicsPrefs, PARAM_NAMES);
-}
-
-/** 清空持久化并取消待写（「恢复全部默认」时；随后空快照也会再清一次，幂等）。 */
-function clearPhysicsPrefs(): void {
-	if (physicsPrefsSaveTimer !== null) {
-		clearTimeout(physicsPrefsSaveTimer);
-		physicsPrefsSaveTimer = null;
-	}
-	pendingPhysicsPrefs = {};
-	clearPhysicsParamPrefs(PHYSICS_PREFS_APP);
-}
-
-/** 物理参数行初始化（静态定义渲染一次，值由 physics-snapshot 更新）。 */
-function initPhysicsPanel(): void {
-	if (!dom.physicsParamList) return;
-	dom.physicsParamList.innerHTML = PARAM_DEFS.map((def) => {
-		const unit = def.unit ? ` <span style="color:var(--muted); font-size:10px;">${def.unit}</span>` : '';
-		if (def.kind === 'boolean') {
-			return (
-				`<div class="ctrl-checkbox-row ctrl-full" data-param-row="${def.name}">` +
-				`<input type="checkbox" data-param="${def.name}" ${def.default ? 'checked' : ''} />` +
-				`<label data-param-label="${def.name}" title="${def.description}" style="cursor:pointer;">${def.label}</label>` +
-				`<span data-param-src="${def.name}" style="font-size:10px;"></span></div>`
-			);
-		}
-		return (
-			`<label data-param-label="${def.name}" title="${def.description}">${def.label}</label>` +
-			`<input type="range" data-param="${def.name}" min="${def.min ?? 0}" max="${def.max ?? 100}" step="${def.step ?? 1}" />` +
-			`<div class="val"><input type="number" data-param-input="${def.name}" class="param-num" ` +
-			`min="${def.min ?? 0}" max="${def.max ?? 100}" step="any" value="${def.default}" />${unit}` +
-			`<span data-param-src="${def.name}" style="font-size:10px; margin-left:2px;"></span></div>`
-		);
-	}).join('');
-
-	dom.physicsParamList.addEventListener('input', (e) => {
-		if (panelSuppress) return;
-		const el = e.target as HTMLInputElement;
-		const name = el.dataset.param ?? el.dataset.paramInput;
-		if (!name) return;
-		const value = el.type === 'checkbox' ? el.checked : Number(el.value);
-		// 手动改 computeRateCap（计算帧率上限）→ 标记手动优先，并立即镜像主线程模拟时钟
-		// （同时经 sendSetPhysicsParam 写参数表，setParam 按 def.min/max 钳制）。
-		// tickRate（模拟频率/难度）是普通物理参数，决定物理固定步长，不在这里处理。
-		if (name === 'computeRateCap' && typeof value === 'number' && Number.isFinite(value)) {
-			computeCapUserTouched = true;
-			config.physics.computeRateCap = value;
-			rendererMain?.setComputeRateCap(value);
-		}
-		// 横向限速（用户设置项）：0 = 关闭（只跟随地图 `sv_maxvelocity`）。生效值由共享
-		// `EntityGameplay` 取「地图值与用户值」的较小者后下发主线程物理；这里只镜像配置。
-		if (name === 'maxHorizontalSpeed' && typeof value === 'number' && Number.isFinite(value)) {
-			config.physics.maxHorizontalSpeed = value;
-			rendererMain?.setHorizontalSpeedCap(value);
-		}
-		// 联动（range ↔ number）
-		if (el.dataset.param && el.type === 'range') {
-			const numEl = document.querySelector(`[data-param-input="${name}"]`) as HTMLInputElement | null;
-			if (numEl) numEl.value = String(value);
-		} else if (el.dataset.paramInput) {
-			const rangeEl = document.querySelector(`[data-param="${name}"]`) as HTMLInputElement | null;
-			if (rangeEl && Number.isFinite(value)) rangeEl.value = String(value);
-		}
-		// 发参数表（set_params；快照回传后镜像主线程实例）。
-		// 布尔开关（自动连跳 / 连跳限速 / 推开仅在嵌入时）与数值参数都要下发；
-		// `Number.isFinite` 对布尔值为 false，故显式放行 boolean。
-		if (typeof value === 'boolean' || Number.isFinite(value)) {
-			inputBridge?.sendSetPhysicsParam(name, value);
-		}
-	});
-
-	// 碰撞箱体型（缩放/逐项）
-	const syncHullNum = (): void => {
-		if (dom.hullHalfWidthNum) dom.hullHalfWidthNum.value = dom.hullHalfWidth?.value ?? '16';
-		if (dom.hullStandHeightNum) dom.hullStandHeightNum.value = dom.hullStandHeight?.value ?? '72';
-		if (dom.hullDuckHeightNum) dom.hullDuckHeightNum.value = dom.hullDuckHeight?.value ?? '55';
-	};
-	dom.hullScale?.addEventListener('input', () => {
-		if (panelSuppress) return;
-		const s = Number(dom.hullScale!.value);
-		if (dom.hullScaleNum && Number.isFinite(s)) dom.hullScaleNum.value = String(Math.round(s * 100) / 100);
-		inputBridge?.sendSetHull({
-			halfWidth: Math.round(16 * s),
-			standHeight: Math.round(72 * s),
-			duckHeight: Math.round(55 * s),
-		});
-	});
-	dom.hullScaleNum?.addEventListener('input', () => softValidateNum(dom.hullScaleNum));
-	dom.hullScaleNum?.addEventListener('change', () => {
-		if (panelSuppress) return;
-		const raw = Number(dom.hullScaleNum!.value);
-		if (!Number.isFinite(raw)) return;
-		const s = Math.min(2, Math.max(0.5, raw)); // 夹取后的值同时用于滑块与三围换算
-		if (dom.hullScaleNum) dom.hullScaleNum.value = String(s);
-		if (dom.hullScale) dom.hullScale.value = String(s);
-		inputBridge?.sendSetHull({
-			halfWidth: Math.round(16 * s),
-			standHeight: Math.round(72 * s),
-			duckHeight: Math.round(55 * s),
-		});
-	});
-	dom.hullHalfWidth?.addEventListener('input', () => {
-		syncHullNum();
-		sendHullFromInputs();
-	});
-	dom.hullStandHeight?.addEventListener('input', () => {
-		syncHullNum();
-		sendHullFromInputs();
-	});
-	dom.hullDuckHeight?.addEventListener('input', () => {
-		syncHullNum();
-		sendHullFromInputs();
-	});
-	dom.hullHalfWidthNum?.addEventListener('input', () => softValidateNum(dom.hullHalfWidthNum));
-	dom.hullHalfWidthNum?.addEventListener('change', () => {
-		if (panelSuppress) return;
-		const v = Number(dom.hullHalfWidthNum!.value);
-		if (!Number.isFinite(v)) return;
-		// range 的 .value 读取即已按 min/max 夹取 ⇒ 把它的值回写给数字框，用户能立刻看到被夹到哪儿
-		if (dom.hullHalfWidth) { dom.hullHalfWidth.value = String(v); dom.hullHalfWidthNum!.value = dom.hullHalfWidth.value; }
-		sendHullFromInputs();
-	});
-	dom.hullStandHeightNum?.addEventListener('input', () => softValidateNum(dom.hullStandHeightNum));
-	dom.hullStandHeightNum?.addEventListener('change', () => {
-		if (panelSuppress) return;
-		const v = Number(dom.hullStandHeightNum!.value);
-		if (!Number.isFinite(v)) return;
-		// range 的 .value 读取即已按 min/max 夹取 ⇒ 把它的值回写给数字框，用户能立刻看到被夹到哪儿
-		if (dom.hullStandHeight) { dom.hullStandHeight.value = String(v); dom.hullStandHeightNum!.value = dom.hullStandHeight.value; }
-		sendHullFromInputs();
-	});
-	dom.hullDuckHeightNum?.addEventListener('input', () => softValidateNum(dom.hullDuckHeightNum));
-	dom.hullDuckHeightNum?.addEventListener('change', () => {
-		if (panelSuppress) return;
-		const v = Number(dom.hullDuckHeightNum!.value);
-		if (!Number.isFinite(v)) return;
-		// range 的 .value 读取即已按 min/max 夹取 ⇒ 把它的值回写给数字框，用户能立刻看到被夹到哪儿
-		if (dom.hullDuckHeight) { dom.hullDuckHeight.value = String(v); dom.hullDuckHeightNum!.value = dom.hullDuckHeight.value; }
-		sendHullFromInputs();
-	});
-	dom.resetHullBtn?.addEventListener('click', () => inputBridge?.sendResetHull());
-	dom.autoRestoreHullChk?.addEventListener('change', () => {
-		inputBridge?.sendSetAutoRestoreHull(dom.autoRestoreHullChk?.checked ?? true);
-	});
-	dom.resetAllPhysicsBtn?.addEventListener('click', () => {
-		if (confirm('恢复全部物理参数与碰撞箱到默认值？')) {
-			// 恢复默认 = 清持久化（无参 reset 会清掉全部手动覆盖；随后空快照再清一次，幂等）
-			clearPhysicsPrefs();
-			inputBridge?.sendResetPhysicsParam();
-			inputBridge?.sendResetHull();
-			// 默认计算频率上限 = COMPUTE_CAP_DEFAULT（1000Hz）；物理固定步长由 tickRate 管，与本项无关。reset 后重新下发。
-			restoreDefaultComputeCap();
-			// 横向限速恢复默认 5000（用户设置项，0=关闭）
-			config.physics.maxHorizontalSpeed = PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed;
-			rendererMain?.setHorizontalSpeedCap(PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed);
-		}
-	});
-}
-
-/** 从碰撞箱输入框发送 set-hull（面板手动调整）。 */
-function sendHullFromInputs(): void {
-	if (panelSuppress) return;
-	inputBridge?.sendSetHull({
-		halfWidth: Number(dom.hullHalfWidth?.value ?? 16),
-		standHeight: Number(dom.hullStandHeight?.value ?? 72),
-		duckHeight: Number(dom.hullDuckHeight?.value ?? 55),
-	});
-	if (dom.hullScaleNum) dom.hullScaleNum.value = '1';
-}
-
-/** 物理参数快照回填面板（InputBridge 回传的 physics-snapshot）。 */
-function renderPhysicsSnapshot(msg: PhysicsSnapshotMessage): void {
-	panelSuppress = true;
-	try {
-		for (const p of msg.params) {
-			// 未改动过的 computeRateCap 默认值在 UI 显示「默认」（参数表本身会记为 manual）
-			const isDefaultCap = isDefaultComputeCap(p);
-			const label = SOURCE_LABEL[isDefaultCap ? 'mode-default' : (p.source as ParamSource)] ?? SOURCE_LABEL['mode-default'];
-			const numEl = document.querySelector(`[data-param-input="${p.name}"]`) as HTMLInputElement | null;
-			const srcEl = document.querySelector(`[data-param-src="${p.name}"]`) as HTMLElement | null;
-			const inputEl = document.querySelector(`[data-param="${p.name}"]`) as HTMLInputElement | null;
-			if (numEl) numEl.value = String(p.value);
-			if (srcEl) {
-				srcEl.textContent = label.text;
-				srcEl.style.color = label.color;
-			}
-			if (inputEl) {
-				if (inputEl.type === 'checkbox') inputEl.checked = Boolean(p.value);
-				else inputEl.value = String(p.value);
-			}
-			// computeRateCap 是主线程计算帧率上限：回填时同步模拟时钟（恢复/手动两种来源）；
-			// 不影响物理固定步长 tickRate。
-			if (p.name === 'computeRateCap' && typeof p.value === 'number') {
-				config.physics.computeRateCap = p.value;
-				rendererMain?.setComputeRateCap(p.value);
-				if (dom.computeRateCapRange) dom.computeRateCapRange.value = String(p.value);
-				if (dom.computeRateCapNum && document.activeElement !== dom.computeRateCapNum) dom.computeRateCapNum.value = String(p.value);
-			}
-			// 横向限速同理：回填时镜像到共享宿主（生效值 = min(地图, 用户)，0 = 关闭）。
-			if (p.name === 'maxHorizontalSpeed' && typeof p.value === 'number') {
-				config.physics.maxHorizontalSpeed = p.value;
-				rendererMain?.setHorizontalSpeedCap(p.value);
-			}
-		}
-		// 持久化：只把 source='manual' 的项写回 localStorage。
-		// map 来源不持久化——换图/重载时地图 servercommand 会重新下发；mode-default 同理。
-		// 未改动过的 computeRateCap 默认值不算手动值，不写入偏好。
-		const manualPrefs: PhysicsParamOverrides = {};
-		for (const p of msg.params) {
-			if (p.source === 'manual' && !isDefaultComputeCap(p)) manualPrefs[p.name] = p.value;
-		}
-		schedulePhysicsPrefsSave(manualPrefs);
-		// 碰撞箱回填（含比例缩放联动）
-		const { halfWidth, standHeight, duckHeight, source, isDefault } = msg.hull;
-		if (dom.hullHalfWidth) dom.hullHalfWidth.value = String(halfWidth);
-		if (dom.hullHalfWidthNum) dom.hullHalfWidthNum.value = String(halfWidth);
-		if (dom.hullStandHeight) dom.hullStandHeight.value = String(standHeight);
-		if (dom.hullStandHeightNum) dom.hullStandHeightNum.value = String(standHeight);
-		if (dom.hullDuckHeight) dom.hullDuckHeight.value = String(duckHeight);
-		if (dom.hullDuckHeightNum) dom.hullDuckHeightNum.value = String(duckHeight);
-		if (dom.hullScale && dom.hullScaleNum) {
-			const k = standHeight / 72;
-			const uniform = Math.abs(halfWidth / 16 - k) < 0.02 && Math.abs(duckHeight / 55 - k) < 0.02;
-			if (uniform && !isDefault) {
-				dom.hullScale.value = String(Math.round(k * 20) / 20);
-				dom.hullScaleNum.value = String(Math.round(k * 100) / 100);
-			} else if (isDefault) {
-				dom.hullScale.value = '1';
-				dom.hullScaleNum.value = '1';
-			} else {
-				dom.hullScale.value = '1';
-				dom.hullScaleNum.value = '1';
-			}
-		}
-		if (dom.autoRestoreHullChk) dom.autoRestoreHullChk.checked = msg.autoRestoreHull;
-		if (dom.hullSourceBadge) {
-			const label = SOURCE_LABEL[source as ParamSource] ?? SOURCE_LABEL['mode-default'];
-			dom.hullSourceBadge.textContent = `来源：${label.text}`;
-			dom.hullSourceBadge.style.color = label.color;
-		}
-	} finally {
-		panelSuppress = false;
-	}
-}
+// 物理控制面板（实现在 src/debug-tools/physics-panel.ts）
+const physicsPanel = createPhysicsPanelController({
+	dom,
+	paramDefs: PARAM_DEFS,
+	paramNames: PARAM_NAMES,
+	configPhysics: config.physics,
+	getBridge: () => inputBridge,
+	getRenderer: () => rendererMain,
+	softValidateNum,
+});
+const applyDefaultComputeCap = (): void => physicsPanel.applyDefaultComputeCap();
+const restoreDefaultComputeCap = (): void => physicsPanel.restoreDefaultComputeCap();
+const restorePhysicsParamPrefs = (): void => physicsPanel.restorePrefs();
+const flushPhysicsPrefsSave = (): void => physicsPanel.flushPrefsSave();
+const clearPhysicsPrefs = (): void => physicsPanel.clearPrefs();
+const initPhysicsPanel = (): void => physicsPanel.init();
+const renderPhysicsSnapshot = (msg: PhysicsSnapshotMessage): void => physicsPanel.renderSnapshot(msg);
 
 // 输入循环（主线程 rAF：每帧把设备/回放/合成输入喂给主线程物理，并本地采样 HUD）
 
@@ -3173,21 +2631,7 @@ function syncFullConfig(): void {
 
 // UI 辅助
 
-const debugBuildRevBtn = document.getElementById('debugBuildRev') as HTMLButtonElement | null;
-const debugBuildRevTextEl = document.getElementById('debugBuildRevText');
-if (debugBuildRevTextEl) {
-	debugBuildRevTextEl.textContent = RENDER_REV;
-	debugBuildRevTextEl.title = RENDER_REV;
-}
-let debugRevCopiedTimer = 0;
-debugBuildRevBtn?.addEventListener('click', () => {
-	void navigator.clipboard?.writeText(RENDER_REV).catch(() => {});
-	debugBuildRevBtn.classList.add('copied');
-	window.clearTimeout(debugRevCopiedTimer);
-	debugRevCopiedTimer = window.setTimeout(() => {
-		debugBuildRevBtn.classList.remove('copied');
-	}, 1200);
-});
+bindBuildRevCopy(document.getElementById('debugBuildRev'), document.getElementById('debugBuildRevText'), RENDER_REV);
 
 function setStatus(msg: string, cls: 'success' | 'error' | ''): void {
   setStatusBadge(dom.statusEl, msg, cls);

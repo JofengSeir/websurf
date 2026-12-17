@@ -81,17 +81,21 @@ import { resetBumpTextures } from '../shader/bumpmap.js';
 import { resetDetailTextures } from '../shader/detail.js';
 import { advanceRefractAnimation, resetRefractTextures } from '../shader/refract.js';
 import { resetLocalCubemaps } from '../environment/local-cubemaps.js';
-import { collectLaserBeams, LaserBeams, raycastSolidFraction } from './lasers.js';
-import { collectParticleEntities, parseEntityIoBlocks, ParticleSystems, type EntityBlockRecords } from './particles.js';
+import { raycastSolidFraction } from './lasers.js';
+import { parseEntityIoBlocks, type EntityBlockRecords } from './particles.js';
 import {
-  emptyEntityExtrasStats,
-  EntityExtras,
   parseEntityVolumeBoxes,
   type DustVolumeBox,
-  type EntityExtrasStats,
   collectRopeMaterials,
   type RopeTextureSpec,
 } from './entity-extras/index.js';
+import { SceneExtrasManager } from './scene-extras.js';
+import { tonemapExposureScaleFromEntityIo } from '../environment/tonemap-exposure.js';
+import {
+  installSessionDiagnostics,
+  recordFrameDebugTimings,
+  SessionSpikeRecorder,
+} from '../render/session-diagnostics.js';
 import type { PoseScope } from '../camera/pose-entry.js';
 import {
   auditChunks,
@@ -207,68 +211,6 @@ const NOOP_MARK = (): void => {};
 const EMPTY_TIMES: Record<string, number> = {};
 
 /** 三端唯一的渲染会话。 */
-/** 从 `entityIoJson` 解析 `env_tonemap_controller` 的 `SetAutoExposureMin/Max` 并折算地图曝光倍率。 */
-function tonemapExposureScaleFromEntityIo(entityIoJson: string | null | undefined): {
-  scale: number;
-  min: number | null;
-  max: number | null;
-} {
-  if (!entityIoJson) return { scale: 1.0, min: null, max: null };
-  let entText = entityIoJson;
-  try {
-    const parsed = JSON.parse(entityIoJson) as { entities_text?: unknown };
-    if (typeof parsed?.entities_text === 'string') entText = parsed.entities_text;
-  } catch {
-    // 已经是纯实体文本
-  }
-  const blocks = entText.match(/\{[^{}]*\}/g);
-  if (!blocks) return { scale: 1.0, min: null, max: null };
-
-  const tonemapTargets = new Set<string>();
-  const autoMinVals: number[] = [];
-  const autoMaxVals: number[] = [];
-  const rawOutputs: Array<{ target: string; input: string; param: string }> = [];
-
-  for (const b of blocks) {
-    const clsMatch = /"classname"\s+"([^"]+)"/i.exec(b);
-    if (!clsMatch) continue;
-    const cls = clsMatch[1].toLowerCase();
-    if (cls === 'env_tonemap_controller') {
-      const nameMatch = /"targetname"\s+"([^"]+)"/i.exec(b);
-      if (nameMatch) tonemapTargets.add(nameMatch[1].toLowerCase());
-    } else if (cls === 'logic_auto') {
-      const re = /"OnMapSpawn"\s+"([^"]+)"/gi;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(b)) !== null) {
-        const sep = m[1].includes('\u001b') ? '\u001b' : ',';
-        const parts = m[1].split(sep);
-        if (parts.length >= 3) {
-          rawOutputs.push({
-            target: parts[0].trim().toLowerCase(),
-            input: parts[1].trim().toLowerCase(),
-            param: parts[2].trim(),
-          });
-        }
-      }
-    }
-  }
-
-  if (tonemapTargets.size === 0) return { scale: 1.0, min: null, max: null };
-  for (const out of rawOutputs) {
-    if (!tonemapTargets.has(out.target)) continue;
-    const v = Number.parseFloat(out.param);
-    if (!Number.isFinite(v) || v <= 0) continue;
-    if (out.input === 'setautoexposuremin') autoMinVals.push(v);
-    else if (out.input === 'setautoexposuremax') autoMaxVals.push(v);
-  }
-
-  const maxVal = autoMaxVals.length > 0 ? autoMaxVals[0] : null;
-  const minVal = autoMinVals.length > 0 ? autoMinVals[0] : null;
-  if (maxVal === null || maxVal >= 1.0) return { scale: 1.0, min: minVal, max: maxVal };
-  const rawScale = minVal !== null && minVal > 0 ? Math.sqrt(minVal * maxVal) : maxVal;
-  const scale = Math.min(1.0, Math.max(0.35, rawScale));
-  return { scale, min: minVal, max: maxVal };
-}
 
 export class RenderSession {
   readonly app: RenderSessionApp;
@@ -331,12 +273,8 @@ export class RenderSession {
   private readonly spots = new SpotLightSelector();
   /** 动态实体实时光照：节流重采 BSP leaf ambientCube + 平滑插值。 */
   private readonly dynamicAmbient = new DynamicAmbientTracker();
-  /** 场景扩展图元：`env_laser` 光束、PCF 粒子系统，以及「有数据、零消费者」的地图资产实体（`env_sprite` / `env_sprite_clientside`、`point_worldtext`、`move_rope`+`keyframe_rope`、 `env_beam`）。 */
-  private laserBeams: LaserBeams | null = null;
-  private particleSystems: ParticleSystems | null = null;
-  private entityExtras: EntityExtras | null = null;
-  /** 物理线扫掠（`debug_line_trace` 包装）：物理世界就绪后由宿主调 `setLaserPhysicsTrace` 重截断光束——只认实体 brush，触发体/nodraw/水面被忽略（渲染网格 Raycaster 会误截）。 */
-  private laserPhysTrace: ((start: THREE.Vector3, end: THREE.Vector3) => number) | null = null;
+  /** 场景扩展图元管理器（`env_laser` / PCF 粒子 / 资产实体）。 */
+  private readonly extras = new SceneExtrasManager();
   private skyParams: SkyCameraParams | null = null;
   private skyFog: THREE.Fog | null = null;
   /** 屏幕泛光（HDR 亮部软晕）。 */
@@ -367,23 +305,8 @@ export class RenderSession {
   private readonly spotHitNormal = new THREE.Vector3();
   private readonly fallbackSpotTrace = (s: THREE.Vector3, e: THREE.Vector3): number =>
     this.root ? raycastSolidFraction(this.root, s, e, this.spotRaycaster, this.spotRayDir, this.spotNormalMat, this.spotHitNormal) : 1;
-  /** 自动尖峰环形缓冲（32 槽预分配，热路径零分配）：专抓 4000 速等突发掉帧现场。 */
-  private readonly spikeRing = Array.from({ length: 32 }, () => ({
-    at: 0,
-    dt: 0,
-    cpu: 0,
-    mat: 0,
-    vis: 0,
-    near: 0,
-    sort: 0,
-    water: 0,
-    sky: 0,
-    calls: 0,
-    tris: 0,
-    lowRefresh: false,
-  }));
-  private spikeHead = 0;
-  private spikeCount = 0;
+  /** 自动尖峰环形缓冲（32 槽预分配，热路径零分配）。 */
+  private readonly spikes = new SessionSpikeRecorder();
   private inPrewarm = false;
   /** 低刷屏判定：渲染段帧间隔的平滑值（EMA 0.9/0.1）与有效样本数。 */
   private emaFrameDtMs = 0;
@@ -438,20 +361,7 @@ export class RenderSession {
     // 天空层只由第二相机渲染：主相机显式关掉 SKY_LAYER（三端同一个口径）
     this.camera.layers.disable(SKY_LAYER);
 
-    const gSpikes = globalThis as { __vbspSpikes?: () => unknown[]; __vbspSpikesReset?: () => void };
-    gSpikes.__vbspSpikes = () => {
-      const out = [];
-      const cap = this.spikeRing.length;
-      const start = (this.spikeHead - this.spikeCount + cap) % cap;
-      for (let i = 0; i < this.spikeCount; i++) {
-        out.push({ ...this.spikeRing[(start + i) % cap] });
-      }
-      return out;
-    };
-    gSpikes.__vbspSpikesReset = () => {
-      this.spikeHead = 0;
-      this.spikeCount = 0;
-    };
+    this.spikes.installGlobals();
 
     if (opts.probe !== false) {
       installRenderProbe({
@@ -604,137 +514,35 @@ export class RenderSession {
           (rotMergedBefore > 0 ? `（旋钮内合批：${rotMergedBefore} mesh → ${rotMergedAfter} 块）` : ''),
       );
     }
-    // 诊断口：主根之外的可见 mesh（道具/实体）统计——PVS 只覆盖主根，这些不受它约束。
-    (globalThis as { __vbspSceneStats?: unknown }).__vbspSceneStats = () => this.drawnChunkStats();
-    // 诊断：Source `TextureScroll` 的收集结果与当前 offset（验证烟幕真的在滚）。
-    (globalThis as { __vbspTextureScroll?: unknown }).__vbspTextureScroll = () =>
-      this.textureScrolls.map((entry) => ({
-        uuid: entry.map.uuid,
-        rate: entry.rate,
-        offset: [+entry.map.offset.x.toFixed(4), +entry.map.offset.y.toFixed(4)],
-        wrap: entry.map.wrapS,
-      }));
-    // 诊断：泛光参数读写/开关（实例懒建于第一次传参时；无参读当前参数）。
-    (globalThis as { __vbspBloom?: (p?: Partial<BloomParams> | null) => BloomParams | null }).__vbspBloom = (p) =>
-      p === undefined ? this.bloom : this.setBloom(p);
-    // 诊断：`momentary_rot_button` 的 pivot 清单与当前角度（验证符文盘真的在转）。
-    (globalThis as { __vbspRotButtons?: unknown }).__vbspRotButtons = () =>
-      this.rotButtons.map((entry) => ({
-        id: entry.meta.id,
-        speed: entry.meta.speed,
-        distance: entry.meta.distance,
-        angleDeg: +(entry.angle * (180 / Math.PI)).toFixed(2),
-        origin: entry.meta.origin.map((v) => +v.toFixed(1)),
-        pivot: entry.pivot.position.toArray().map((v) => +v.toFixed(1)),
-      }));
-    (globalThis as { __vbspChunkAudit?: unknown }).__vbspChunkAudit = (limit?: number) => this.chunkAudit(limit);
-    // 诊断：块级并集泄漏量（逐三角形质心查 cluster，统计「画了但不可见」的比例）。
-    (globalThis as { __vbspChunkLeak?: unknown }).__vbspChunkLeak = (limit?: number) => this.chunkLeak(limit);
-    (globalThis as { __vbspProbeChunk?: unknown }).__vbspProbeChunk = (name: string) => this.probeChunk(name);
-    (globalThis as { __vbspRayCheck?: unknown }).__vbspRayCheck = (idx: number) => this.rayCheck(idx);
-    (globalThis as { __vbspFrustumAudit?: unknown }).__vbspFrustumAudit = (sx?: number, sy?: number) => this.frustumAudit(sx, sy);
-    (globalThis as { __vbspPvsInfo?: unknown }).__vbspPvsInfo = (limit?: number) => this.pvsInfo(limit);
-    (globalThis as { __vbspPickAt?: unknown }).__vbspPickAt = (x?: number, y?: number) => this.pickAt(x, y);
-    (globalThis as { __vbspChunkDetail?: unknown }).__vbspChunkDetail = (idx: number, near?: number) => this.chunkClusterDetail(idx, near);
-    // 诊断：世界坐标 → BSP leaf 的 cluster（-1 = 固体），以及两个 cluster 的 PVS 互见性。
-    (globalThis as { __vbspClusterAt?: unknown }).__vbspClusterAt = (x: number, y: number, z: number) =>
-      this.pvs ? this.pvs.getClusterAt({ x, y, z }) : -1;
-    // 诊断：相机世界坐标与朝向（沿视线采样 leaf/cluster 用）
-    (globalThis as { __vbspCam?: unknown }).__vbspCam = () => {
-      const p = this.camera.position;
-      const d = this.camera.getWorldDirection(new THREE.Vector3());
-      return { pos: [p.x, p.y, p.z], dir: [d.x, d.y, d.z] };
-    };
-    // 诊断：cluster 的空间范围 / 任意 cluster 的 PVS 行（判断「块↔cluster 映射错」还是「PVS 行错」）
-    (globalThis as { __vbspClusterBounds?: unknown }).__vbspClusterBounds = (c: number) =>
-      this.pvs ? this.pvs.clusterBounds(c) : null;
-    (globalThis as { __vbspPvsRow?: unknown }).__vbspPvsRow = (c: number, target?: number) => {
-      if (!this.pvs) return null;
-      const ids = this.pvs.visibleClustersOf(c);
-      return { cluster: c, count: ids.length, sample: ids.slice(0, 20), hasTarget: target === undefined ? null : ids.includes(target) };
-    };
-    // 诊断：地图世界包围盒（min/max），网格采样找「室内」机位用。
-    (globalThis as { __vbspBounds?: unknown }).__vbspBounds = () => {
-      const box = this.worldBox();
-      return box ? { min: box.min.toArray(), max: box.max.toArray() } : null;
-    };
-    // 诊断：运行期切剔除档（0 = 自动 maxDim×0.5），用于 A/B「这面墙是被距离剔除吃掉的吗」。
-    // 注意：`pvs` 必须写 override，`updateVisibility` 每帧都会用 prefs 覆盖 `enablePvs`。
-    (globalThis as { __vbspCulling?: unknown }).__vbspCulling = {
-      distance: (v: number) => this.setCullDistance(v),
-      pvs: (on: boolean) => {
+    installSessionDiagnostics({
+      rev: RENDER_REV,
+      camera: this.camera,
+      visibility: this.visibility,
+      getPvs: () => this.pvs,
+      getSkyGroup: () => this.skyGroup,
+      getTextureScrolls: () => this.textureScrolls,
+      getRotButtons: () => this.rotButtons,
+      getBloom: () => this.bloom,
+      setBloom: (p) => this.setBloom(p),
+      getMaxDim: () => this.maxDim,
+      getClusterIndex: () => this.clusterIndex,
+      getLastVisibility: () => this.lastVisibility,
+      getPvsOverride: () => this.pvsOverride,
+      setPvsOverride: (on) => {
         this.pvsOverride = on;
-        this.visibility.enablePvs = on;
-        return this.visibility.enablePvs;
       },
-      /** 仅取证用：关掉距离场（无限远），得到「只按 PVS」或「全画」的对照图。 */
-      full: () => {
-        this.visibility.setCullDistance(Number.POSITIVE_INFINITY, 0);
-        return this.visibility.cullDistance;
-      },
-      state: () => ({
-        cull: this.visibility.cullDistance,
-        auto: this.visibility.autoCullDistance,
-        pvs: this.visibility.enablePvs,
-        pvsOverride: this.pvsOverride,
-        maxDim: this.maxDim,
-        rev: RENDER_REV,
-        index: this.clusterIndex,
-        /** 本帧用于可见性判定的相机 cluster（-1 = 定位不到房间，此时不做三角级裁剪）。 */
-        clusterAtCamera: this.lastVisibility?.clusterAtCamera ?? -1,
-        clusterValid: this.lastVisibility?.pvsClusterValid === true,
-        cameraInSolid: this.lastVisibility?.cameraInSolid === true,
-      }),
-    };
-    // 诊断：按 cluster 拆分后的分片体检（块数、每片记的 cluster 数、几何三角形数）。
-    (globalThis as { __vbspPieceAudit?: unknown }).__vbspPieceAudit = (limit = 12) => {
-      const rows = this.visibility.items
-        .filter((it) => Array.isArray((it.mesh.userData as { splitClusters?: number[] }).splitClusters))
-        .map((it) => {
-          const g = it.mesh.geometry as THREE.BufferGeometry;
-          const tris = (g.index ? g.index.count : (g.getAttribute('position') as THREE.BufferAttribute).count) / 3;
-          return {
-            name: it.mesh.name,
-            tris: Math.round(tris),
-            clusters: it.clusterIds.length,
-            declared: ((it.mesh.userData as { splitClusters?: number[] }).splitClusters ?? []).length,
-            visible: it.mesh.visible,
-          };
-        });
-      return { pieces: rows.length, rows: rows.slice(0, limit) };
-    };
-    // 诊断：天空层内容体检。`extractSkyArea` 的判据是「任一采样点落在 sky_camera 所在 cluster」，
-    // 一个跨区的合并 mesh 只要有一个采点命中就整块搬去天空层（主相机永远不画）。
-    // 这里报出天空层每块的世界包围盒大小，与主根包围盒对比即可看出是否「误摘」。
-    (globalThis as { __vbspSkyDiag?: unknown }).__vbspSkyDiag = () => {
-      const g = this.skyGroup;
-      if (!g) return { hasGroup: false };
-      const world = this.worldBox();
-      const mainSize = world ? world.getSize(new THREE.Vector3()) : null;
-      const items = g.children
-        .filter((c): c is THREE.Mesh => (c as THREE.Mesh).isMesh)
-        .map((m) => {
-          const b = new THREE.Box3().setFromObject(m);
-          const s = b.getSize(new THREE.Vector3());
-          const tris = m.geometry.index ? m.geometry.index.count / 3 : m.geometry.attributes.position.count / 3;
-          return {
-            name: m.name,
-            tris,
-            size: [+s.x.toFixed(1), +s.y.toFixed(1), +s.z.toFixed(1)],
-            diag: +Math.max(s.x, s.y, s.z).toFixed(1),
-            min: b.min.toArray().map((v) => +v.toFixed(0)),
-            max: b.max.toArray().map((v) => +v.toFixed(0)),
-          };
-        })
-        .sort((a, b) => b.diag - a.diag);
-      return {
-        hasGroup: true,
-        children: g.children.length,
-        mainSize: mainSize ? [+mainSize.x.toFixed(0), +mainSize.y.toFixed(0), +mainSize.z.toFixed(0)] : null,
-        largest: items.slice(0, 8),
-        totalTris: items.reduce((s, i) => s + i.tris, 0),
-      };
-    };
+      setCullDistance: (v) => this.setCullDistance(v),
+      worldBox: () => this.worldBox(),
+      drawnChunkStats: () => this.drawnChunkStats(),
+      chunkAudit: (limit) => this.chunkAudit(limit),
+      chunkLeak: (limit) => this.chunkLeak(limit),
+      probeChunk: (name) => this.probeChunk(name),
+      rayCheck: (idx) => this.rayCheck(idx),
+      frustumAudit: (sx, sy) => this.frustumAudit(sx, sy),
+      pvsInfo: (limit) => this.pvsInfo(limit),
+      pickAt: (x, y) => this.pickAt(x, y),
+      chunkClusterDetail: (idx, near) => this.chunkClusterDetail(idx, near),
+    });
     if (this.markBspModel) this.root.userData.isBspModel = true;
     this.bbox = asm.bbox;
     this.maxDim = asm.maxDim;
@@ -999,125 +807,34 @@ export class RenderSession {
     ropeMaterials?: Map<string, RopeTextureSpec>,
     volumeBoxes?: Map<number, DustVolumeBox>,
   ): void {
-    this.disposeSceneExtras();
-    if (!entityBlocks || entityBlocks.length === 0) return;
-    try {
-      const beams = collectLaserBeams(entityBlocks);
-      if (beams.length > 0) {
-        this.laserBeams = new LaserBeams(beams);
-        this.scene.add(this.laserBeams.root);
-        // 先用渲染网格 Raycaster 截断（无物理时的等价行为）；物理就绪后宿主会调
-        // `setLaserPhysicsTrace` 用 MASK_SOLID 扫掠重截断。
-        this.laserBeams.trace(this.root, this.laserPhysTrace ?? undefined);
-      }
-      const entities = collectParticleEntities(entityBlocks);
-      if (entities.length > 0) {
-        const systems = new ParticleSystems(entities);
-        // 有实体但没有可渲染效果（配置未覆盖的效果）时不建组、不挂场景（零开销）。
-        if (systems.root.children.length > 0) {
-          this.particleSystems = systems;
-          this.scene.add(systems.root);
-        } else {
-          systems.dispose();
-        }
-      }
-      const g = globalThis as {
-        __vbspParticles?: ParticleSystems | null;
-        __vbspLasers?: LaserBeams | null;
-        __vbspEntityExtras?: EntityExtras | null;
-        __vbspEntityExtrasStats?: EntityExtrasStats;
-      };
-      g.__vbspParticles = this.particleSystems;
-      g.__vbspLasers = this.laserBeams;
-      // 地图资产实体（env_sprite / point_worldtext / move_rope+keyframe_rope / env_beam）由实体 lump 装配。
-      // A/B 逃生：`globalThis.__vbspEntityExtrasOff = true`
-      // 时整类不装配；四类实体总数为 0 时 `fromBlocks` 返回 null，不建对象/贴图、零新增 draw。
-      const extrasOff =
-        (globalThis as { __vbspEntityExtrasOff?: boolean }).__vbspEntityExtrasOff === true;
-      this.entityExtras = extrasOff
-        ? null
-        : EntityExtras.fromBlocks(
-            entityBlocks,
-            (label, err) => {
-              console.warn(`[${this.app}][extras] ${label} 装配失败（跳过该类）：`, err);
-            },
-            ropeMaterials,
-            volumeBoxes,
-          );
-      if (this.entityExtras) {
-        this.scene.add(this.entityExtras.root);
-        // 与激光/粒子同口径：挂上场景后先推一拍，让预编译与整帧预热都能覆盖其材质。
-        // 相机矩阵可能还没刷新过（装载顺序不保证），这里先推一次再摆 quad。
-        this.camera.updateMatrixWorld();
-        this.entityExtras.update(this.camera);
-      }
-      g.__vbspEntityExtras = this.entityExtras;
-      g.__vbspEntityExtrasStats = this.entityExtras
-        ? this.entityExtras.stats
-        : emptyEntityExtrasStats();
-      if (!this.laserBeams && !this.particleSystems && !this.entityExtras) return;
-      // 粒子的网格/材质在第一次 update 才创建：预热与预编译前必须先建出来。
-      const t = 1 / 64;
-      this.laserBeams?.update(t, this.camera);
-      this.particleSystems?.update(t, this.camera);
-      const extrasStats = this.entityExtras?.stats;
-      console.info(
-        `[${this.app}][extras] env_laser ${beams.length} 条 / PCF 粒子 ${entities.length} 组 / ` +
-          `资产实体 sprite ${extrasStats?.sprite ?? 0} · worldtext ${extrasStats?.worldtext ?? 0} · ` +
-          `rope ${extrasStats?.rope ?? 0} · beam ${extrasStats?.beam ?? 0} · dustmotes ${extrasStats?.dustmotes ?? 0} ` +
-          `（新增 draws ${extrasStats?.draws ?? 0}）已挂入场景`,
-      );
-    } catch (err) {
-      console.warn(`[${this.app}][extras] 场景扩展装配失败（跳过）：`, err);
-      this.disposeSceneExtras();
-    } finally {
-      this.decorHiddenByOpt = false;
-      this.glowDirty = true;
-    }
+    this.extras.setup(this.app, this.scene, this.camera, this.root, entityBlocks, ropeMaterials, volumeBoxes);
+    this.decorHiddenByOpt = false;
+    this.glowDirty = true;
   }
-
-  // 实体图元的运行期显隐/启停三端都能用：源实体 I/O 的 ShowSprite/HideSprite/ToggleSprite（CSprite，Sprite.cpp:77-79）与 Start/Stop
 
   /** 运行期 `ShowSprite` / `HideSprite`；未知下标（不是 env_sprite）返回 false。 */
   setSpriteVisible(entityIndex: number, visible: boolean): boolean {
-    return this.entityExtras ? this.entityExtras.setSpriteVisible(entityIndex, visible) : false;
+    return this.extras.setSpriteVisible(entityIndex, visible);
   }
 
   /** 当前 sprite 可见性；null = 没有该实体的图元。 */
   spriteVisible(entityIndex: number): boolean | null {
-    return this.entityExtras ? this.entityExtras.spriteVisible(entityIndex) : null;
+    return this.extras.spriteVisible(entityIndex);
   }
 
   /** 运行期 `Start` / `Stop`；未知/未覆盖的 effect 返回 false。 */
   setParticleActive(entityIndex: number, active: boolean): boolean {
-    return this.particleSystems ? this.particleSystems.setEntityActive(entityIndex, active) : false;
+    return this.extras.setParticleActive(entityIndex, active);
   }
 
   /** 当前粒子门控状态；null = 该实体没有可门控的粒子对象。 */
   particleActive(entityIndex: number): boolean | null {
-    return this.particleSystems ? this.particleSystems.isEntityActive(entityIndex) : null;
+    return this.extras.particleActive(entityIndex);
   }
 
   /** 把一条源实体输入事件（`EntityEvent.kind === 'input'` 的 `detail` = `classname.InputName`）映射到图元显隐/启停。 */
   applyEntityInput(event: { classname: string; entityIndex: number; detail?: string }): boolean {
-    const detail = event.detail ?? '';
-    const dot = detail.lastIndexOf('.');
-    const input = dot >= 0 ? detail.slice(dot + 1) : detail;
-    if (event.classname === 'env_sprite' || event.classname === 'env_sprite_clientside') {
-      if (input === 'ShowSprite') return this.setSpriteVisible(event.entityIndex, true);
-      if (input === 'HideSprite') return this.setSpriteVisible(event.entityIndex, false);
-      if (input === 'ToggleSprite') {
-        const current = this.spriteVisible(event.entityIndex);
-        return current === null ? false : this.setSpriteVisible(event.entityIndex, !current);
-      }
-      return false;
-    }
-    if (event.classname === 'info_particle_system') {
-      if (input === 'Start') return this.setParticleActive(event.entityIndex, true);
-      if (input === 'Stop') return this.setParticleActive(event.entityIndex, false);
-      return false;
-    }
-    return false;
+    return this.extras.applyEntityInput(event);
   }
 
   /** 更新实体平移偏移：同步随 parentname 挂载的 point_spotlight 与动态实体实时光照采样。 */
@@ -1154,42 +871,17 @@ export class RenderSession {
 
   /** 释放场景扩展图元（激光束 / PCF 粒子 / 地图资产实体）及其根节点；幂等。 */
   private disposeSceneExtras(): void {
-    if (this.laserBeams) {
-      this.scene.remove(this.laserBeams.root);
-      this.laserBeams.dispose();
-      this.laserBeams = null;
-    }
-    if (this.particleSystems) {
-      this.scene.remove(this.particleSystems.root);
-      this.particleSystems.dispose();
-      this.particleSystems = null;
-    }
-    if (this.entityExtras) {
-      this.scene.remove(this.entityExtras.root);
-      this.entityExtras.dispose();
-      this.entityExtras = null;
-    }
-    const g = globalThis as {
-      __vbspParticles?: ParticleSystems | null;
-      __vbspLasers?: LaserBeams | null;
-      __vbspEntityExtras?: EntityExtras | null;
-      __vbspEntityExtrasStats?: EntityExtrasStats;
-    };
-    g.__vbspParticles = null;
-    g.__vbspLasers = null;
-    g.__vbspEntityExtras = null;
-    g.__vbspEntityExtrasStats = emptyEntityExtrasStats();
+    this.extras.dispose(this.scene);
     this.glowDirty = true;
   }
 
   /** 物理世界就绪后重截断 `env_laser`（三端在 buildPredictionWorld / 物理注入之后调一次）。 */
   setLaserPhysicsTrace(trace: ((start: THREE.Vector3, end: THREE.Vector3) => number) | null): void {
-    this.laserPhysTrace = trace;
-    this.laserBeams?.trace(null, trace ?? undefined);
+    this.extras.setLaserPhysicsTrace(trace);
   }
 
   setLaserClipFractions(fractions: readonly number[]): void {
-    this.laserBeams?.applyClipFractions(fractions);
+    this.extras.setLaserClipFractions(fractions);
   }
 
   /** 只做可见性判定（debug 的按需渲染需要在决定是否出帧前先知道有无变化）。 */
@@ -1435,13 +1127,10 @@ export class RenderSession {
     const skipDecor = optimizeFlag('skipDecorEffects');
     if (skipDecor !== this.decorHiddenByOpt) {
       this.decorHiddenByOpt = skipDecor;
-      if (this.particleSystems) this.particleSystems.root.visible = !skipDecor;
-      if (this.laserBeams) this.laserBeams.root.visible = !skipDecor;
-      if (this.entityExtras) this.entityExtras.root.visible = !skipDecor;
+      this.extras.setHidden(skipDecor);
       if (this.spotBeams) this.spotBeams.visible = !skipDecor;
     }
-    const extrasAnimating =
-      !skipDecor && (this.laserBeams !== null || this.particleSystems !== null || this.entityExtras !== null);
+    const extrasAnimating = !skipDecor && this.extras.hasAny;
     if (this.textureScrolls.length > 0 || this.rotButtons.length > 0 || extrasAnimating) {
       const dt = this.lastFrameAt > 0 ? Math.min(0.1, (frameNow - this.lastFrameAt) / 1000) : 0;
       this.lastFrameAt = frameNow;
@@ -1449,21 +1138,14 @@ export class RenderSession {
       const animDt = dt > 0 ? dt : 1 / 64;
       if (this.textureScrolls.length > 0) updateTextureScrolls(this.textureScrolls, dt);
       if (this.rotButtons.length > 0) updateRotButtons(this.rotButtons, dt);
-      if (!skipDecor) {
-        if (this.laserBeams) {
-          const viewH = this.renderer.domElement.height / Math.max(1, this.renderer.getPixelRatio());
-          this.laserBeams.update(animDt, this.camera, viewH);
-        }
-        if (this.particleSystems) this.particleSystems.update(animDt, this.camera);
-        // 资产实体图元（sprite/文字/beam）是屏幕朝向的：相机一动就要重写四边形顶点。
-        if (this.entityExtras) {
-          this.entityExtras.update(this.camera, activePvs, animDt);
-        }
+      if (!skipDecor && this.extras.hasAny) {
+        const viewH = this.renderer.domElement.height / Math.max(1, this.renderer.getPixelRatio());
+        this.extras.update(animDt, this.camera, activePvs, viewH);
       }
     }
     this.dynamicAmbient.update(this.pvs, frameNow);
     if (!skipDecor) {
-      const spotTrace = this.laserPhysTrace ?? (this.root ? this.fallbackSpotTrace : null);
+      const spotTrace = this.extras.physicsTrace ?? (this.root ? this.fallbackSpotTrace : null);
       (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.updateOcclusion(this.camera, spotTrace, frameNow, activePvs);
     }
     // 仅刷新真正变化的动态子树（旋钮/移动 brush/未隐藏的装饰物），避免每帧遍历整棵静态 BSP 树。
@@ -1483,9 +1165,7 @@ export class RenderSession {
         this.dirtyDynamicEntities.clear();
       }
       if (!skipDecor) {
-        if (this.laserBeams) this.laserBeams.root.updateMatrixWorld(true);
-        if (this.particleSystems) this.particleSystems.root.updateMatrixWorld(true);
-        if (this.entityExtras) this.entityExtras.root.updateMatrixWorld(true);
+        this.extras.updateMatrixWorld();
         if (this.spotBeams) this.spotBeams.updateMatrixWorld(true);
       }
       // 宿主挂载的叠加层（路径记录器、回放幽灵/起终点标记等）同样需要刷新世界矩阵。
@@ -1497,9 +1177,7 @@ export class RenderSession {
           child === this.root ||
           child === this.skyGroup ||
           child === this.spotBeams ||
-          child === this.laserBeams?.root ||
-          child === this.particleSystems?.root ||
-          child === this.entityExtras?.root
+          this.extras.isOwnRoot(child)
         ) {
           continue;
         }
@@ -1613,22 +1291,7 @@ export class RenderSession {
     }
     mark('sky');
     if (dbgOn) {
-      times.frame = +(performance.now() - tFrame).toFixed(2);
-      (globalThis as { __vbspDraws?: unknown }).__vbspDraws = {
-        total: this.renderer.info.render.calls,
-        tris: this.renderer.info.render.triangles,
-        programs: this.renderer.info.programs?.length ?? 0,
-        textures: this.renderer.info.memory.textures,
-        geometries: this.renderer.info.memory.geometries,
-        times,
-      };
-      // 逐帧环形日志（最多保留最近 1200 帧）：抓「偶发长帧」用——轮询只会看到中位数，看不到尖峰。
-      // 用法：`__vbspDrawDebug={on:true}` 跑一段，之后在控制台读 `__vbspFrameLog`。
-      // 每次淘汰 600 条而非每帧 1 条：长测时避免每帧 `splice` 搬移整个数组。
-      const g = globalThis as { __vbspFrameLog?: Array<Record<string, number>> };
-      const log = g.__vbspFrameLog ?? (g.__vbspFrameLog = []);
-      log.push(times);
-      if (log.length >= 1200) log.splice(0, 600);
+      recordFrameDebugTimings(this.renderer, tFrame, times);
     }
     const frameCpuMs = performance.now() - tBudget;
     // 供水面 RT 的「按预算跳过」判断用：上一帧的整帧 CPU 成本与 rAF 帧间隔（都来自更早的帧）。
@@ -1640,21 +1303,20 @@ export class RenderSession {
     this.budget.update(frameCpuMs, budgetDt, this.frameCtx, lowRefresh);
     mirrorFrameContext(this.frameCtx);
     if (!this.inPrewarm && budgetDt > 0 && budgetDt < 500 && (budgetDt > (lowRefresh ? 22 : 5.5) || frameCpuMs > 8)) {
-      const s = this.spikeRing[this.spikeHead];
-      s.at = Math.round(tBudget);
-      s.dt = +budgetDt.toFixed(2);
-      s.cpu = +frameCpuMs.toFixed(2);
-      s.mat = +(tMatEnd - tBudget).toFixed(2);
-      s.vis = +(tVisEnd - tMatEnd).toFixed(2);
-      s.near = +(tNearEnd - tVisEnd).toFixed(2);
-      s.sort = +(tSortEnd - tNearEnd).toFixed(2);
-      s.water = +(tWaterEnd - tSortEnd).toFixed(2);
-      s.sky = +(performance.now() - tWaterEnd).toFixed(2);
-      s.calls = this.renderer.info.render.calls;
-      s.tris = this.renderer.info.render.triangles;
-      s.lowRefresh = lowRefresh;
-      this.spikeHead = (this.spikeHead + 1) % this.spikeRing.length;
-      if (this.spikeCount < this.spikeRing.length) this.spikeCount++;
+      this.spikes.record(
+        tBudget,
+        budgetDt,
+        frameCpuMs,
+        tMatEnd,
+        tVisEnd,
+        tNearEnd,
+        tSortEnd,
+        tWaterEnd,
+        performance.now(),
+        this.renderer.info.render.calls,
+        this.renderer.info.render.triangles,
+        lowRefresh,
+      );
     }
     return this.lastVisibility;
   }

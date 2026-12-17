@@ -7,6 +7,7 @@ import {
   COMPUTE_CAP_MIN,
   formatComputeHudText,
 } from '../../../../src/ts-shared/app/compute-cap.js';
+import { applyCrosshairDom } from '../../../../src/ts-shared/app/dom-helpers.js';
 import { SPEED_MODES } from '../../../../src/ts-shared/gameplay/practice.js';
 import { readRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { bindTwoStepReset } from '../../../../src/renderer-shared/config/render-panel-ui.js';
@@ -323,9 +324,7 @@ export class PanelController {
       const ch = document.getElementById(id);
       if (!ch) continue;
       ch.classList.toggle('no-dot', !style.dot);
-      ch.querySelectorAll('.ch-line').forEach(el => el.classList.toggle('outline', style.outline));
-      for (const key of ['size', 'thickness', 'gap'] as const) ch.style.setProperty(`--ch-${key}`, `${style[key]}px`);
-      ch.style.setProperty('--ch-color', style.color);
+      applyCrosshairDom(ch, style);
     }
   }
 

@@ -39,6 +39,20 @@
 | `src/scripts` | 验证、构建、静态服务与提交检查。`src/scripts/tools/` 放手工辅助脚本 |
 | `test/` | `entity-io/` 随仓库分发，`maps/` 和 `replay/` 的地图与回放夹具由本机提供 |
 
+### 1.1 `src/` 分层准入与模块路由
+
+改动代码前先按职责定归属，禁止把单端胶水倾倒进 `src/`，也禁止把跨端逻辑复制回 `apps/`：
+
+| 层次 / 目录 | 准入条件 | 禁止事项 |
+|---|---|---|
+| `src/ts-shared/` | 至少 2 个端复用的玩法、输入、物理接线、实体、配置基类与基础 DOM 辅助 | 禁止塞入 `if (isDebug)` 分支或单端专属逻辑（唯一例外须在 `check-shared-artifacts.mjs` 白名单登记） |
+| `src/renderer-shared/` | 至少 2 个端复用的渲染能力。内部明确两层：**渲染管线核心**（`scene/`、`camera/`、`environment/`、`render/`、`shader/`、`worker/`）与**渲染配置/诊断探针**（`config/` 及 `*-probe.ts`、`*-diagnostics.ts`、`inject-stats.ts`） | 禁止把面板 UI 或一次性诊断逻辑继续塞进 `scene/render-session.ts` 等核心渲染管线文件 |
+| `src/replay/` | 观察者与录像回放域（`demo/` 协议解析、`observer/` 观察界面、`support/` 辅助），供 `debug` 与 `viewer` 共用 | 禁止被 `apps/game` 引入 |
+| `src/debug-tools/` | 仅 `debug` 使用、但高内聚且能脱离页面全局状态独立运行的工具内核或完整子面板（如录制器、碰撞体调试、物理/状态面板） | 禁止被 `game`/`viewer` 引入；禁止为了“压缩 `apps/debug` 行数”把零碎 DOM 初始化胶水硬拆进来制造巨型回调透传 |
+| `apps/<app>/src/` | 本端入口装配、三端差异配置、`web/index.html` 专属 DOM 绑定与轻量 UI 控制 | 禁止端间互导、禁止纯转发壳；单端文件过大时优先在本端 `apps/<app>/src/` 内部拆子模块，而不是往 `src/` 甩 |
+
+**防巨石膨胀纪律**：`src/` 与 `apps/` 内已存在的超重单文件（如 `render-session.ts`、`demopanel.ts`、`particles.ts`、`scene-optimizer.ts`、`entity-gameplay.ts`、`observer/app.ts`、`apps/debug/src/app.ts`、`apps/debug/src/renderer/renderer-main.ts`）禁止继续无节制追加新职责；新增独立子功能时先拆出高内聚子模块，再在原入口做薄装配。
+
 ## 2. 构建与验证
 
 ### 2.1 在仓库根选验证命令

@@ -1,123 +1,56 @@
-/** 本工程的运行时配置：结构定义（`RuntimeConfig` 顶层字段）、默认值（`DEFAULT_CONFIG`）与三个工具函数。 */
+/** game 端运行时配置：扩展共享配置基座，补齐 game 专属物理参数与地图参数映射。 */
 
 import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../src/renderer-shared/shader/lightmap-shader.js';
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../src/ts-shared/phys/params.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
-import { COMPUTE_CAP_DEFAULT } from '../../../src/ts-shared/app/compute-cap.js';
-import { productOptimize, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { productOptimize } from '../../../src/renderer-shared/config/optimize-flags.js';
 import { HUD_DEFAULTS } from '../../../src/ts-shared/gameplay/practice.js';
+import {
+  applyConfigPatch as sharedApplyConfigPatch,
+  DEFAULT_BASE_INPUT,
+  DEFAULT_BASE_PHYSICS,
+  DEFAULT_CROSSHAIR,
+  type BaseInputConfig,
+  type BasePhysicsConfig,
+  type CrosshairConfig,
+  type OptimizeConfig,
+  type TextureConfig,
+} from '../../../src/ts-shared/app/runtime-config.js';
 
-export interface PhysicsConfig {
-  /** 物理模式：physics（玩家物理模拟）/ noclip（自由视角，禁物理/传送）。 */
-  mode: 'physics' | 'noclip';
-  /** 物理模拟频率（Hz）。 */
-  tickRate: number;
-  /** 计算频率上限（Hz）：主线程固定步长模拟时钟的泵频率（HUD「计算」读数）；默认 1000Hz、最高 2000Hz（见 `src/ts-shared/app/compute-cap.ts`）。 */
-  computeRateCap: number;
-  /** 横向（水平）速度模长上限（HU/s，0 = 关闭）：用户设置项，与地图 `sv_maxvelocity` 取更小者生效（只钳 `hypot(vx,vz)`，竖直不受限）。 */
-  maxHorizontalSpeed: number;
-  /** 重力加速度（HU/s²）→ Rust `gravity`。 */
-  gravity: number;
-  /** 起跳速度（HU/s）→ Rust 侧按 `jump_height = v² / (2·gravity)` 反算成跳高（见 `src/ts-shared/phys/params.ts`）。读点同 `gravity`。 */
-  jumpSpeed: number;
-  /** 地面最大速度（HU/s）→ Rust `run_speed`。读点同 `gravity`。 */
-  maxSpeed: number;
-  /** 地面摩擦系数 → Rust `friction`。读点同 `gravity`。 */
-  friction: number;
-  /** 地面加速度 → Rust `accelerate`。读点同 `gravity`。 */
-  accelerate: number;
-  /** 空中加速上限 → Rust `air_accelerate`。读点同 `gravity`。 */
-  airAccel: number;
-  /** 停速阈值（HU/s）：低于它时摩擦按停速处理 → Rust `stop_speed`。读点同 `gravity`。 */
-  stopSpeed: number;
-  /** 自动连跳（按住跳跃键持续起跳）→ Rust `autobhop`。读点同 `gravity`。 */
-  autobhop: boolean;
-  /** 走路速度（HU/s，Shift 慢走）→ Rust `walk_speed`。读点同 `gravity`。 */
-  walkSpeed: number;
-  /** 蹲走速度（HU/s）→ Rust `crouch_speed`。读点同 `gravity`。 */
-  crouchSpeed: number;
-  /** 连跳速度钳制（true = 连跳不超过 maxSpeed）→ Rust `bhop_speed_clamp`。读点同 `gravity`。 */
-  bhopSpeedClamp: boolean;
-  /** 贴面推开量（HU）→ Rust `push_out`：玩家被卡进实体时沿接触法线推开的距离。 */
+export type { CrosshairConfig, OptimizeConfig, TextureConfig };
+
+export interface PhysicsConfig extends BasePhysicsConfig {
   pushOut: number;
-  /** 推开仅在嵌入时（true = 只在起点已嵌入实体时推开）→ Rust `push_out_only_when_solid`。读点同 `pushOut`（面板「推开仅在嵌入时」复选框）。 */
   pushOutOnlyWhenSolid: boolean;
 }
 
-export interface InputConfig {
-  /** 鼠标灵敏度。读点：`apps/game/src/app.ts` 的 `layerMouseDelta(r.dx, r.dy, ...)` （在主线程输入层乘入角度增量）、面板灵敏度控件（量程 0.1..5.0）与偏好持久化。 */
-  sensitivity: number;
-  /** Q/E 键 yaw 旋转速度（度/秒，turn bind）→ Rust `yaw_bind_speed`。 */
-  yawBindSpeed: number;
-  /** noclip 自由视角移动速度（HU/s）→ Rust `noclip_speed`。 */
-  noclipSpeed: number;
-}
+export interface InputConfig extends BaseInputConfig {}
 
-/** 碰撞箱尺寸（HU）。 */
 export interface PlayerConfig {
   halfWidth: number;
   standHeight: number;
   duckHeight: number;
 }
 
-/** 准星风格化配置（面板可调，localStorage 持久化）。 */
-export interface CrosshairConfig {
-  /** 准星颜色（CSS hex）。 */
-  color: string;
-  /** 线条长度（px）。 */
-  size: number;
-  /** 线条粗细（px）。 */
-  thickness: number;
-  /** 中心间隙（px）。 */
-  gap: number;
-  /** 黑色描边（深色背景下更清晰）。 */
-  outline: boolean;
-  /** 中心点。 */
-  dot: boolean;
-}
-
 export interface HudConfig {
-  /** 是否显示准星。读点：面板 `applyCrosshair` / `pushHud`。 */
   showCrosshair: boolean;
-  /** 是否显示屏幕中央速度读数（`#hud`）。 */
   showSpeed: boolean;
-  /** 是否显示左下角按键簇（`#keys`）。 */
   showKeys: boolean;
-  /** 是否显示左上角帧率（`#fps`）。 */
   showFps: boolean;
-  /** 速度面板模式：'lateral' 横向 / 'lateral-vertical' 横+竖 / 'total' 综合。读点：`apps/game/src/app.ts` 的 HUD 速度文本、面板控件。 */
   speedMode: 'lateral' | 'lateral-vertical' | 'total';
-  /** 准星风格（见 CrosshairConfig）。 */
   crosshair: CrosshairConfig;
-  /** 视野角 FOV（度）。读点：`renderer-main.ts` 的透视相机与 `setFov`、面板控件（量程 60..110）。 */
   fov: number;
-  /** 渲染距离（世界单位，≈1 英寸）：超过该距离的空间块在 LOD 遍历里隐藏（不产生 draw call）。 */
   renderDistance: number;
 }
 
-/** 纹理画质配置（mosaic 共享模块，运行时切换贴图，无需重载地图）。读点：`renderer-main.ts` 的场景装载尾部（`applyTextureQuality`）、面板控件。 */
-export interface TextureConfig {
-  /** original = 原始纹理（VTF 解码）；mini = mosaic 压缩低清纹理（×8 最近邻）。 */
-  quality: 'original' | 'mini';
-}
-
-/** 光照显示配置（只作用于显示侧，不改 pakfile 里的烘焙数据）。 */
 export interface LightingConfig {
-  /** 全局曝光（显示侧亮度倍率，world lightmap 与 prop ambient 共用同一旋钮）。 */
   exposure: number;
-  /** 光照项 gamma（shadow-lift）：对解码后的线性辐射度做 `pow(d, γ)`，只抬暗部。 */
   lightGamma: number;
-  /** 模型（prop）烘焙光照亮度倍率：只作用于 ambient cube 路径（static prop 的静态照明），与 world lightmap 的曝光 / γ 相互独立。 */
   ambientScale: number;
-  /** 光照模式（面板「预烘焙 / 纯纹理」）： */
   mode: 'baked' | 'texture';
 }
 
-/** 「优化处理」配置：默认全关的性能兜底/竞速精简开关（都有画面代价，用户显式打开后才生效）。 */
-export interface OptimizeConfig extends OptimizeFlags {}
-
 export interface RuntimeConfig {
-  /** 锁定 tick 频率：true = `physics.tickRate` 固定为 `LOCKED_TICK_RATE` 且面板控件禁用； false = 面板 48..128 可调。 */
   lockTickRate: boolean;
   physics: PhysicsConfig;
   input: InputConfig;
@@ -125,68 +58,33 @@ export interface RuntimeConfig {
   hud: HudConfig;
   texture: TextureConfig;
   lighting: LightingConfig;
-  /** 优化处理：三个默认全关的帧预算兜底开关（有画面代价；面板「优化处理」分栏可勾选）。 */
   optimize: OptimizeConfig;
 }
-export const LOCKED_TICK_RATE = PHYSICS_PARAM_DEFAULTS.tickRate; // 锁定 tick 频率时的固定值（默认值 / 下发 / 面板控件三处共用；改这里即全生效，）
+
+export const LOCKED_TICK_RATE = PHYSICS_PARAM_DEFAULTS.tickRate;
+
 export const DEFAULT_CONFIG: RuntimeConfig = {
-  // 默认不锁频（面板可调）；置为 true 后需重载页面生效
   lockTickRate: false,
   physics: {
-    mode: 'physics',
+    ...DEFAULT_BASE_PHYSICS,
     tickRate: LOCKED_TICK_RATE,
-    gravity: PHYSICS_PARAM_DEFAULTS.gravity,
-    jumpSpeed: 290,
-    maxSpeed: PHYSICS_PARAM_DEFAULTS.maxSpeed,
-    friction: PHYSICS_PARAM_DEFAULTS.friction,
-    accelerate: PHYSICS_PARAM_DEFAULTS.accelerate,
-    airAccel: PHYSICS_PARAM_DEFAULTS.airAccelerate,
-    stopSpeed: PHYSICS_PARAM_DEFAULTS.stopSpeed,
-    autobhop: PHYSICS_PARAM_DEFAULTS.autobhop,
-    walkSpeed: PHYSICS_PARAM_DEFAULTS.walkSpeed,
-    crouchSpeed: PHYSICS_PARAM_DEFAULTS.crouchSpeed,
-    bhopSpeedClamp: PHYSICS_PARAM_DEFAULTS.bhopSpeedClamp,
-    // 默认值取共享层常量（0.1 / true），面板可调并持久化
     pushOut: PHYSICS_PARAM_DEFAULTS.pushOut,
     pushOutOnlyWhenSolid: PHYSICS_PARAM_DEFAULTS.pushOutOnlyWhenSolid,
-    // 计算频率上限（主线程固定步长模拟时钟的泵频率；物理按 tickRate 子步进）：默认 1000Hz
-    computeRateCap: COMPUTE_CAP_DEFAULT,
-    // 横向限速（用户设置项）：默认 5000，0 = 关闭（只跟随地图 sv_maxvelocity）
-    maxHorizontalSpeed: PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed,
   },
-  input: {
-    sensitivity: 1.5,
-    yawBindSpeed: 210,
-    noclipSpeed: 800,
-  },
-  player: {
-    halfWidth: 16,
-    standHeight: 72,
-    duckHeight: 55,
-  },
+  input: { ...DEFAULT_BASE_INPUT },
+  player: { halfWidth: 16, standHeight: 72, duckHeight: 55 },
   hud: {
     showCrosshair: true,
     ...HUD_DEFAULTS,
     fov: 73.74,
     renderDistance: 0,
-    crosshair: {
-      color: '#4ade80',
-      size: 6,
-      thickness: 2,
-      gap: 4,
-      outline: true,
-      dot: false,
-    },
+    crosshair: { ...DEFAULT_CROSSHAIR },
   },
-  texture: {
-    quality: 'original',
-  },
+  texture: { quality: 'original' },
   lighting: {
-    // 默认取 SDK 呈现口径：引擎 `(albedo_lin × light_lin) × OverBright2` 之后只做一次屏幕 gamma （`MathLib_Init(gamma 2.2, overbright 2.0)`）。
     exposure: LIGHTING_PRESENTATION_DEFAULTS.exposure,
     lightGamma: LIGHTING_PRESENTATION_DEFAULTS.lightGamma,
     ambientScale: 1,
-    // 预烘焙；纯纹理由面板切换
     mode: 'baked',
   },
   optimize: productOptimize('game'),
@@ -196,47 +94,25 @@ export function createConfig(): RuntimeConfig {
   return structuredClone(DEFAULT_CONFIG);
 }
 
-/** 部分更新：按 `section` 取顶层段并 `Object.assign` 合入 patch。段不存在或不是对象时静默返回（不抛错）；patch 里出现段中不存在的键时照写。 */
 export function applyConfigPatch(
   config: RuntimeConfig,
   section: keyof RuntimeConfig,
   patch: Record<string, unknown>,
 ): void {
-  const target = config[section];
-  if (!target || typeof target !== 'object') return;
-  Object.assign(target, patch);
+  sharedApplyConfigPatch(config, section, patch);
 }
 
 /** 构造 Rust `set_params` 兼容的全量参数对象（主线程单权威物理实例使用）。 */
 export function buildPhysicsParams(config: RuntimeConfig): Record<string, unknown> {
   const p = config.physics;
-  const base = sharedBuildPhysicsParams(
-    {
-      gravity: p.gravity,
-      accelerate: p.accelerate,
-      friction: p.friction,
-      stopSpeed: p.stopSpeed,
-      jumpSpeed: p.jumpSpeed,
-      airAccel: p.airAccel,
-      maxSpeed: p.maxSpeed,
-      walkSpeed: p.walkSpeed,
-      crouchSpeed: p.crouchSpeed,
-      autobhop: p.autobhop,
-      bhopSpeedClamp: p.bhopSpeedClamp,
-    },
-    {
-      yawBindSpeed: config.input.yawBindSpeed,
-      noclipSpeed: config.input.noclipSpeed,
-    },
-  );
   return {
-    ...base,
+    ...sharedBuildPhysicsParams(p, config.input),
     push_out: p.pushOut,
     push_out_only_when_solid: p.pushOutOnlyWhenSolid,
   };
 }
 
-/** 地图 `servercommand` 的物理参数名（物理面板名）→ config 字段名。 */
+/** 地图 `servercommand` 的物理参数名 → config 字段名。 */
 export const MAP_PARAM_TO_CONFIG: Readonly<Record<string, keyof PhysicsConfig>> = {
   maxSpeed: 'maxSpeed',
   accelerate: 'accelerate',
@@ -247,7 +123,7 @@ export const MAP_PARAM_TO_CONFIG: Readonly<Record<string, keyof PhysicsConfig>> 
   bhopSpeedClamp: 'bhopSpeedClamp',
 };
 
-/** 把一条地图 `servercommand` 物理参数写进 `config.physics`；返回是否认得该参数名。面板与桥接共用同一张映射表。 */
+/** 把一条地图 `servercommand` 物理参数写进 `config.physics`；返回是否认得该参数名。 */
 export function applyMapPhysicsParam(config: RuntimeConfig, name: string, value: number | boolean): boolean {
   const field = MAP_PARAM_TO_CONFIG[name];
   if (!field) return false;

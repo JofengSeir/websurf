@@ -9,7 +9,7 @@ import { ACTION_LABELS, codeLabel, loadKeymap, type BindableAction } from '../..
 import type { KeyState } from '../../../src/ts-shared/input/key-mask.js';
 import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
 import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
-import { readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import { bindBuildRevCopy, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
@@ -813,23 +813,8 @@ function setupRenderPanel(): void {
   };
 }
 
-let revCopyTimer: number | null = null;
 function initPanelMeta(): void {
-  if (dom.panelBuildRevText) {
-    dom.panelBuildRevText.textContent = RENDER_REV;
-    dom.panelBuildRevText.title = RENDER_REV;
-  }
-  dom.panelBuildRev?.addEventListener('click', () => {
-    void navigator.clipboard?.writeText(RENDER_REV).catch(() => {});
-    const btn = dom.panelBuildRev;
-    if (!btn) return;
-    btn.classList.add('copied');
-    if (revCopyTimer !== null) clearTimeout(revCopyTimer);
-    revCopyTimer = window.setTimeout(() => {
-      btn.classList.remove('copied');
-      revCopyTimer = null;
-    }, 1200);
-  });
+  bindBuildRevCopy(dom.panelBuildRev, dom.panelBuildRevText, RENDER_REV);
 }
 
 setupRenderPanel();

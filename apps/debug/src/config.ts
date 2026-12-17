@@ -1,54 +1,36 @@
-/** 运行时配置树（debug 侧唯一配置来源）：主线程持有的 `createConfig` 深拷贝，面板、渲染与主线程物理共用。 */
+/** debug 端运行时配置：扩展共享配置基座，补齐调试可视化与完整参数段。 */
 
-import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
-import { COMPUTE_CAP_DEFAULT } from '../../../src/ts-shared/app/compute-cap.js';
-import { OPTIMIZE_DEFAULTS, productOptimize, type OptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { OPTIMIZE_DEFAULTS, productOptimize } from '../../../src/renderer-shared/config/optimize-flags.js';
 import { mode } from '../../../src/ts-shared/app/profile.js';
 import { HUD_DEFAULTS, type SpeedMode } from '../../../src/ts-shared/gameplay/practice.js';
+import {
+  applyConfigPatch as sharedApplyConfigPatch,
+  DEFAULT_BASE_INPUT,
+  DEFAULT_BASE_PHYSICS,
+  DEFAULT_CROSSHAIR,
+  type BaseInputConfig,
+  type BasePhysicsConfig,
+  type CrosshairConfig,
+  type OptimizeConfig,
+  type TextureConfig,
+} from '../../../src/ts-shared/app/runtime-config.js';
 
-export interface PhysicsConfig {
-  mode: 'noclip' | 'physics';
-  /** 模型碰撞网格来源：由 `buildWorldBundle` 在加载地图时读一次，改档位须重新加载地图。 */
+export type { CrosshairConfig, OptimizeConfig, TextureConfig };
+
+export interface PhysicsConfig extends BasePhysicsConfig {
   colliderSource: 'auto' | 'visual' | 'phy';
-  gravity: number;
-  jumpSpeed: number;
-  maxSpeed: number;
-  /** 走路速度（HU/s，Shift 慢走）→ Rust `walk_speed`；面板「走路速度」行同参。 */
-  walkSpeed: number;
-  /** 蹲走速度（HU/s）→ Rust `crouch_speed`；默认值同 `PHYSICS_PARAM_DEFAULTS.crouchSpeed`。 */
-  crouchSpeed: number;
-  /** 自动连跳（按住跳跃键持续起跳）→ Rust `autobhop`；面板「自动连跳」行同参。 */
-  autobhop: boolean;
-  /** 连跳限速（true = 起跳水平速度钳制到 1.1×地速）→ Rust `bhop_speed_clamp`；面板「连跳限速」行同参。 */
-  bhopSpeedClamp: boolean;
-  friction: number;
-  accelerate: number;
-  airAccel: number;
-  stopSpeed: number;
-  groundAngle: number; // 弧度；可站立地面判据取 `Math.cos(groundAngle)`（collider-debug 的 groundAngleCos）
-  slideAngle: number; // 弧度；斜坡滑行判据取 `Math.cos(slideAngle)`（collider-debug 的 slideAngleCos）
-  /** 物理模拟频率（Hz）。JS 驱动层参数，不进 Rust：由 InputBridge 接到主线程渲染器的固定步长，交错渲染循环按同一值步进。 */
-  tickRate: number;
-  /** 计算帧率上限（Hz，默认 1000、最高 2000）：主线程固定步长模拟时钟的目标频率，与呈现（rAF）解耦，只影响主线程每秒算多少步预测/呈现，不影响物理步长与难度（那是 `tickRate`）。 */
-  computeRateCap: number;
-  /** 横向（水平）速度模长上限（HU/s，0 = 关闭）：用户设置项，与地图 `sv_maxvelocity` 取更小者生效（只钳 `hypot(vx,vz)`，竖直不受限）。 */
-  maxHorizontalSpeed: number;
+  groundAngle: number;
+  slideAngle: number;
 }
 
 export interface PlayerConfig {
-  /** 玩家箱半宽（HU）：`set_hull` 的第一个实参；主线程装配时写入物理箱体并同步渲染器。 */
   radius: number;
-  /** 站立箱高（HU）：`set_hull` 的第二个实参；collider-debug 也用它由相机 Y 反推脚底 Y。 */
   standHeight: number;
-  /** 蹲伏箱高（HU）：`set_hull` 的第三个实参。 */
   duckHeight: number;
-  /** 由相机 Y 反推脚底 Y 时的补偿量（HU）；唯一读取点是 `src/debug-tools/collider-debug.ts`。 */
   eyeOffset: number;
 }
 
-/** 视距剔除（LOD）参数。 */
 export interface LodConfig {
-  /** 视距剔除距离（HU）：构造期默认值；共享会话 `loadScene` 用校准结果就地覆盖（`renderer-main.ts` 写回 `result.defaultCull`），面板滑块经 `setCullDistance` 写入夹取后的值并同步进共享档 `culling.distance`。 */
   cullDistance: number;
 }
 
@@ -63,35 +45,11 @@ export interface LightingConfig {
   dirAzimuth: number;
   dirElevation: number;
   bgColor: number;
-  /** 光照模式（面板「预烘焙 / 纯纹理」）： */
   mode: 'baked' | 'texture';
 }
 
-/** 输入层参数。 */
-export interface InputConfig {
-  /** 鼠标灵敏度倍率：主线程经 `layerMouseDelta` 乘进每帧鼠标增量；写进 Rust 参数时为恒 1（见 `src/ts-shared/phys/params.ts` 的 `buildPhysicsParams`）。 */
-  sensitivity: number;
-  pitchLimit: number; // 度；CameraController 构造与 applyInputConfig 把它换算成弧度限位
-  /** Q/E 键 yaw 旋转速度（度/秒）：由 `buildPhysicsParams` 写成 `set_params` 的 `yaw_bind_speed`； Rust 侧只有 noclip_step 用它加 yaw，主线程另按它折算成等效鼠标像素量。 */
-  yawBindSpeed: number;
-  /** noclip 自由视角移动速度（HU/s）：由 `buildPhysicsParams` 写成 `set_params` 的 `noclip_speed`， Rust 的 noclip_step 取它作单步位移基准，按住 sprint 位再 ×4。 */
-  noclipSpeed: number;
-}
-
-/** 准星风格化配置（面板可调；随 `UI_PREFS_KEY` 一起写入 localStorage）。 */
-export interface CrosshairConfig {
-  /** 准星颜色（CSS 颜色串，写进样式变量 `--ch-color`）。 */
-  color: string;
-  /** 准星线条长度（px，样式变量 `--ch-size`）。 */
-  size: number;
-  /** 准星线条粗细（px，样式变量 `--ch-thickness`）。 */
-  thickness: number;
-  /** 准星中心间隙（px，样式变量 `--ch-gap`）。 */
-  gap: number;
-  /** 是否为 `.ch-line` 加 outline 类（黑色描边）。 */
-  outline: boolean;
-  /** 是否显示中心点 `.ch-dot`。 */
-  dot: boolean;
+export interface InputConfig extends BaseInputConfig {
+  pitchLimit: number;
 }
 
 export interface HudConfig {
@@ -99,107 +57,48 @@ export interface HudConfig {
   showSpeed: boolean;
   showKeys: boolean;
   showFps: boolean;
-  /** 显示右上角 HUD（控制 `hudEl` 的 display）。 */
   visible: boolean;
-  /** 是否显示中心准星（切换 `crosshairEl` 的 hidden 类）。 */
   showCrosshair: boolean;
-  /** 准星风格，字段见 `CrosshairConfig`。 */
   crosshair: CrosshairConfig;
 }
 
 export interface DebugConfig {
-  /** 显示 brush 碰撞箱线框（`colliderDebug.setDebugFlags` 的第一个实参；改动经 `applyConfigPatch` 的 debug 分支重设）。 */
   showSolids: boolean;
-  /** 显示 BSP 原生 bevel 辅助碰撞面线框（白，`colliderDebug.setBevelVisible`；可视距离复用 brushViewDistance）。 */
   showBevel: boolean;
-  /** 显示 `.phy` 凸体的生成补面线框（品红，`colliderDebug.setPhyBevelVisible`；可视距离复用 `phyViewDistance`）。 */
   showPhyBevel: boolean;
-  /** brush 线框可视距离（HU，0 = 全量）：`setDebugFlags` 的第四个实参。 */
   brushViewDistance: number;
-  /** 显示传送触发区线框（`setDebugFlags` 的第二个实参）。 */
   showTriggers: boolean;
-  /** 触发区线框可视距离（HU，0 = 全量）：`setDebugFlags` 的第三个实参。 */
   triggerViewDistance: number;
-  /** 显示模型自带 .phy 碰撞网格线框（`colliderDebug.setTriDebugFlags` 的第一个实参）。 */
   showPhy: boolean;
-  /** .phy 线框可视距离（HU，0 = 全量）：`setTriDebugFlags` 的第三个实参。 */
   phyViewDistance: number;
-  /** 显示模型可视网格线框（`setTriDebugFlags` 的第二个实参）。 */
   showVis: boolean;
-  /** 可视网格线框可视距离（HU，0 = 全量）：`setTriDebugFlags` 的第四个实参。 */
   visViewDistance: number;
-  // 不画「过棱切平面」线框：那路黄线框画的是过棱的切平面，零面积、不构成任何影响运动的表面，
-  // 属于「debug 画出不存在的物理面」，因此不提供该显示项及可视距离控件。
-  /** 准星射线检测开关（写进 `RendererMain.planeInfoEnabled`）。 */
   showPlaneInfo: boolean;
 }
 
-/** 纹理画质配置（mosaic 共享模块；切换只换贴图对象，不重载地图）。 */
-export interface TextureConfig {
-  /** `original` = 用 VTF 解出的原图；`mini` = 用 mosaic 字节码还原的低清图。两者由 `rendererMain.applyTextureQuality` 切换。 */
-  quality: 'original' | 'mini';
-}
-
-/** 「优化处理」帧预算兜底开关（默认全关，见 `src/renderer-shared/config/optimize-flags.ts`）。 */
-export interface OptimizeConfig extends OptimizeFlags {}
-
-/** 全量运行时配置。子段按消费方分组：`physics` / `input` / `player` 进 Rust 参数与箱体，`lod` / `debug` / `lighting` / `texture` 只走渲染侧。 */
 export interface RuntimeConfig {
-  /** 物理参数（进 Rust `set_params` / `set_noclip` 与 `set_hull`）。 */
   physics: PhysicsConfig;
-  /** 玩家箱体三围与相机抬高量。 */
   player: PlayerConfig;
-  /** 视距剔除参数（渲染侧）。 */
   lod: LodConfig;
-  /** 灯光参数，由 `LightManager.syncFromConfig` 整体读取。 */
   lighting: LightingConfig;
-  /** 输入层参数（主线程鼠标增量 + Q/E 折算 + Rust 两键）。 */
   input: InputConfig;
-  /** HUD 与准星（只作用于主线程 DOM）。 */
   hud: HudConfig;
-  /** 调试可视化开关（只作用于渲染侧）。 */
   debug: DebugConfig;
-  /** 「优化处理」帧预算兜底开关（渲染侧；`app.ts` 启动/勾选时整段写共享运行时开关）。 */
   optimize: OptimizeConfig;
-  /** 纹理画质（渲染侧）。 */
   texture: TextureConfig;
 }
 
-/** 全量默认值；物理段取值统一引用 `src/ts-shared/phys/param-defaults.ts`（与 `PARAM_DEFS`、预测参数同源）。 */
 export const DEFAULT_CONFIG: RuntimeConfig = {
   physics: {
-    mode: 'physics',
+    ...DEFAULT_BASE_PHYSICS,
     colliderSource: 'auto',
-    gravity: PHYSICS_PARAM_DEFAULTS.gravity,
-    jumpSpeed: 290,
-    maxSpeed: PHYSICS_PARAM_DEFAULTS.maxSpeed,
-    walkSpeed: PHYSICS_PARAM_DEFAULTS.walkSpeed,
-    crouchSpeed: PHYSICS_PARAM_DEFAULTS.crouchSpeed,
-    autobhop: PHYSICS_PARAM_DEFAULTS.autobhop,
-    bhopSpeedClamp: PHYSICS_PARAM_DEFAULTS.bhopSpeedClamp,
-    friction: PHYSICS_PARAM_DEFAULTS.friction,
-    accelerate: PHYSICS_PARAM_DEFAULTS.accelerate,
-    airAccel: PHYSICS_PARAM_DEFAULTS.airAccelerate,
-    stopSpeed: PHYSICS_PARAM_DEFAULTS.stopSpeed,
     groundAngle: (30 * Math.PI) / 180,
     slideAngle: (70 * Math.PI) / 180,
-    tickRate: PHYSICS_PARAM_DEFAULTS.tickRate,
-    computeRateCap: COMPUTE_CAP_DEFAULT,
-    maxHorizontalSpeed: PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed,
   },
-  player: {
-    radius: 16,
-    standHeight: 72,
-    duckHeight: 55,
-    eyeOffset: 8,
-  },
-  lod: {
-    // 0 = 全加载（不按距离藏块；只靠相机视锥）。`loadScene` 之后由共享会话按同一档值校准。
-    cullDistance: 0,
-  },
+  player: { radius: 16, standHeight: 72, duckHeight: 55, eyeOffset: 8 },
+  lod: { cullDistance: 0 },
   lighting: {
     ambientColor: 0xffffff,
-    // 三盏基础灯默认归零：烘焙 lightmap 已含灯实体贡献，运行时再打是重复计光（三应用渲染对齐 game 纪律）。
     ambientIntensity: 0,
     hemiSkyColor: 0xb0c4de,
     hemiGroundColor: 0x404030,
@@ -209,29 +108,15 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     dirAzimuth: 45,
     dirElevation: 45,
     bgColor: 0x222222,
-    // 默认预烘焙；纯纹理由面板经 `rendererMain.setLightingMode` 切换
     mode: 'baked',
   },
-  input: {
-    // 乘数模型：Rust 侧每像素转 `sensitivity × M_YAW` 度（`src/phys/player.rs` 的 M_YAW = 0.022）
-    sensitivity: 1.5,
-    pitchLimit: 89,
-    yawBindSpeed: 210,
-    noclipSpeed: 800,
-  },
+  input: { ...DEFAULT_BASE_INPUT, pitchLimit: 89 },
   hud: {
     ...HUD_DEFAULTS,
     showKeys: mode === 'game',
     visible: true,
     showCrosshair: true,
-    crosshair: {
-      color: '#4ade80',
-      size: 6,
-      thickness: 2,
-      gap: 4,
-      outline: true,
-      dot: false,
-    },
+    crosshair: { ...DEFAULT_CROSSHAIR },
   },
   debug: {
     showSolids: false,
@@ -246,25 +131,18 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     visViewDistance: 1024,
     showPlaneInfo: false,
   },
-  // 「优化处理」默认全关（唯一来源：共享模块 `OPTIMIZE_DEFAULTS`），面板勾选后才生效。
   optimize: mode === 'game' ? productOptimize('game') : { ...OPTIMIZE_DEFAULTS },
-  texture: {
-    quality: 'original',
-  },
+  texture: { quality: 'original' },
 };
 
-/** 深拷贝默认配置：调用方改自己的副本不会污染 `DEFAULT_CONFIG`。 */
 export function createConfig(): RuntimeConfig {
   return structuredClone(DEFAULT_CONFIG);
 }
 
-/** 按段浅合并 patch：`Object.assign` 就地改写 `config[section]`；`section` 不存在或非对象时直接返回。 */
 export function applyConfigPatch(
   config: RuntimeConfig,
   section: keyof RuntimeConfig,
   patch: Record<string, unknown>,
 ): void {
-  const target = config[section];
-  if (!target || typeof target !== 'object') return;
-  Object.assign(target, patch);
+  sharedApplyConfigPatch(config, section, patch);
 }
