@@ -14,12 +14,9 @@ import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
-import {
-	InputPlayer,
-	InputRecorder,
-	INPUT_REPLAY_SCHEMA,
-} from '../../../src/debug-tools/input-recorder.js';
-import type { InputReplayMeta } from '../../../src/debug-tools/input-recorder.js';
+import { createInputReplayHarness } from '../../../src/debug-tools/input-replay-harness.js';
+import { bindFlightAndPathPanel } from '../../../src/debug-tools/flight-path-panel.js';
+import { bindCustomTeleportPanel } from '../../../src/debug-tools/custom-teleport-panel.js';
 import { createConfig, applyConfigPatch } from './config.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { loadDefaultTexturePack } from './default-pack.js';
@@ -52,7 +49,6 @@ import { PARAM_DEFS, PARAM_NAMES } from './physics/param-defs.js';
 import { createPhysicsPanelController } from '../../../src/debug-tools/physics-panel.js';
 import {
 	escapeHtml,
-	fmtPos,
 	formatPlaneInfo,
 	renderCullStatsHtml,
 	renderCustomTeleportsHtml,
@@ -310,32 +306,19 @@ let lastBspFile: File | null = null;
 /** 滚轮连跳脉冲：滚轮事件置位，下一次输入循环并进按键掩码后清零。 */
 let wheelJumpPending = false;
 
-// 确定性回放（载入录制 JSON，开发者无头复现）播放器实现见 src/debug-tools/input-recorder.ts。
-/** 回放期「实际喂出去的帧」捕获器（确定性自检用）。 */
-const replayCapture = new InputRecorder();
-replayCapture.setAlwaysOn(true); // 常开落样本，不受录制状态门控
-/** 回放器（载入 JSON 后由输入循环或 __wsInput.tickReplay 驱动）。 */
-const inputPlayer = new InputPlayer();
-/** 回放中：输入改由回放样本决定，设备键鼠与合成队列不参与本帧。 */
-let inputReplaying = false;
-/** 回放捕获闸门：只在回放期把喂出去的值写进 replayCapture。 */
-let replayCaptureArmed = false;
-/** 回放期走过回放分支的帧数（__wsInput.counts 报出，用于确认覆盖真的发生）。 */
-let replayLoopFrames = 0;
-/** 上一次真正喂出去的回放样本下标（初值 -2 = 尚未喂过）。 */
-let lastFedReplayIndex = -2;
-/** 回放元数据（载入 JSON 时保存、可被 __wsInput.setPlaybackMeta 覆盖；armReplay 依它还原起点并核对地图名）。 */
-let playbackMeta: Partial<InputReplayMeta> = {};
-/** 确定性回放的等待计数（__wsInput.tickReplay → replayAdvanceAndWait）。 0 = 可推进；1 = 已推进一帧、等输入循环消费后自减回 0；推进中再调返回 busy。 */
-let replayTickWait = 0;
-/** 回放游标推进权归属：`false` = 输入循环自己推进（面板路径，由 rAF 驱动）； `true` = 由 __wsInput.tickReplay → replayAdvanceAndWait 推进（无头协议）。 */
-let externalReplayClock = false;
-/** 合成输入队列（只由 __wsInput.pushSynthetic 填充，用户操作不写入）。 */
-const syntheticQueue: Array<{ dx: number; dy: number; keys: number }> = [];
-/** 出队一帧合成输入；null = 本帧没有合成输入（改用设备输入）。 */
-function takeSynthetic(): { dx: number; dy: number; keys: number } | null {
-	return syntheticQueue.length > 0 ? syntheticQueue.shift() ?? null : null;
-}
+// 确定性回放控制器与全局 __wsInput 调试 API（实现见 src/debug-tools/input-replay-harness.ts）。
+const inputReplay = createInputReplayHarness({
+	getRenderer: () => rendererMain,
+	getInputBridge: () => inputBridge,
+	getMapName: () => teleportMapName,
+	isPointerLocked: () => pointerLock.isLocked(),
+	resetKeyboard: () => keyboard.reset(),
+	reloadForTest: () => {
+		const file = lastBspFile;
+		if (!file) return Promise.resolve({ ok: false, reason: 'no-bsp-loaded' });
+		return handleBspFile(file).then(() => ({ ok: true }));
+	},
+});
 
 // HUD 本地采样：FPS 由主线程 rAF 计数，累计满 1 秒刷新一次 localFps
 let localFps = 0;
@@ -435,7 +418,7 @@ async function main(): Promise<void> {
 	loadUiPrefs();
 	practice = bindPractice({
 		config, keyboard, host: rendererMain, status: setStatus,
-		canPlay: () => sceneReady && pointerLock.isLocked() && !inputReplaying,
+		canPlay: () => sceneReady && pointerLock.isLocked() && !inputReplay.isReplaying(),
 		onSpeed: noclipSpeed => inputBridge?.sendConfig('input', { noclipSpeed }),
 		onChange: () => { saveUiPrefs(); syncKeyHints(); },
 	});
@@ -681,435 +664,15 @@ function updateFlightStatusUI(): void {
 	if (rendererMain) syncFlightStatusUi(dom, rendererMain);
 }
 
-dom.flightRecBtn?.addEventListener('click', () => {
-	if (!rendererMain) return;
-	if (rendererMain.isFlightRecording()) rendererMain.stopFlightRecording();
-	else rendererMain.startFlightRecording();
-	updateFlightStatusUI();
+bindFlightAndPathPanel(dom, {
+	getRenderer: () => rendererMain,
+	getMapName: () => teleportMapName,
+	setError,
+	updateFlightStatus: updateFlightStatusUI,
+	updatePathCounts: updatePathCountsUI,
+	updatePathGhostTimeline: updatePathGhostTimelineUI,
 });
-
-dom.flightPlayBtn?.addEventListener('click', () => {
-	if (!rendererMain) return;
-	const pb = rendererMain.getFlightPlayback();
-	if (pb && !pb.paused) rendererMain.pauseFlight();
-	else if (pb) rendererMain.resumeFlight();
-	else {
-		rendererMain.playFlight({
-			speed: Number(dom.flightSpeedSel?.value ?? '1'),
-			loop: dom.flightLoopChk?.checked ?? false,
-		});
-	}
-	updateFlightStatusUI();
-});
-
-dom.flightStopBtn?.addEventListener('click', () => {
-	rendererMain?.stopFlightPlayback();
-	updateFlightStatusUI();
-});
-
-dom.flightClearBtn?.addEventListener('click', () => {
-	rendererMain?.clearFlightPath();
-	updateFlightStatusUI();
-});
-
-dom.flightExportBtn?.addEventListener('click', () => {
-	if (!rendererMain) return;
-	if (rendererMain.getFlightStatus().count === 0) return;
-	// map 用当前载入的地图名：轨迹换图后没有意义，导出文件里留个认领线索
-	downloadText(`flight-path-${pathStamp()}.json`, rendererMain.exportFlightJson({ map: teleportMapName }), 'application/json');
-});
-
-dom.flightImportBtn?.addEventListener('click', () => dom.flightImportInput?.click());
-
-dom.flightImportInput?.addEventListener('change', async () => {
-	const file = dom.flightImportInput?.files?.[0];
-	if (!file || !rendererMain) return;
-	try {
-		const res = rendererMain.loadFlightJson(await file.text());
-		console.info('[flight] 已载入轨迹', res);
-		setError('');
-	} catch (err) {
-		setError(`飞行轨迹载入失败：${err instanceof Error ? err.message : String(err)}`);
-	}
-	if (dom.flightImportInput) dom.flightImportInput.value = '';
-	updateFlightStatusUI();
-});
-
-dom.flightSpeedSel?.addEventListener('change', () => {
-	rendererMain?.setFlightSpeed(Number(dom.flightSpeedSel?.value ?? '1'));
-	updateFlightStatusUI();
-});
-
-dom.flightLoopChk?.addEventListener('change', () => {
-	rendererMain?.setFlightLoop(dom.flightLoopChk?.checked ?? false);
-	updateFlightStatusUI();
-});
-
-dom.flightVisualVisibleChk?.addEventListener('change', () => {
-	rendererMain?.setFlightVisualVisible(dom.flightVisualVisibleChk?.checked ?? true);
-});
-
-dom.flightPreviewScrub?.addEventListener('input', () => {
-	const v = Number(dom.flightPreviewScrub?.value ?? '1000');
-	rendererMain?.setFlightPreviewRatio(v / 1000);
-	updateFlightStatusUI();
-});
-
-/** 以隐藏 anchor + Blob URL 触发浏览器下载。 */
-function downloadText(filename: string, text: string, mime: string): void {
-	const url = URL.createObjectURL(new Blob([text], { type: mime }));
-	const a = document.createElement('a');
-	a.href = url;
-	a.download = filename;
-	a.style.display = 'none';
-	document.body.appendChild(a);
-	a.click();
-	a.remove();
-	setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-/** 文件名时间戳：YYYYMMDD-HHMMSS。 */
-function pathStamp(): string {
-	const d = new Date();
-	const p = (n: number): string => String(n).padStart(2, '0');
-	return (
-		`${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}` +
-		`-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`
-	);
-}
-
-dom.pathToggleBtn?.addEventListener('click', () => {
-	if (!rendererMain) return;
-	if (rendererMain.isPathRecording()) {
-		rendererMain.stopPathRecording();
-		if (dom.pathToggleBtn) dom.pathToggleBtn.textContent = '开始记录';
-	} else {
-		rendererMain.startPathRecording();
-		if (dom.pathToggleBtn) dom.pathToggleBtn.textContent = '停止记录';
-	}
-	updatePathCountsUI();
-});
-
-dom.pathClearBtn?.addEventListener('click', () => {
-	rendererMain?.clearPath();
-	updatePathCountsUI();
-});
-
-dom.pathRenderVisibleChk?.addEventListener('change', () => {
-	rendererMain?.setPathRenderVisible(dom.pathRenderVisibleChk?.checked ?? true);
-});
-
-dom.pathTickVisibleChk?.addEventListener('change', () => {
-	rendererMain?.setPathTickVisible(dom.pathTickVisibleChk?.checked ?? true);
-});
-
-dom.pathDeviVisibleChk?.addEventListener('change', () => {
-	rendererMain?.setPathDeviVisible(dom.pathDeviVisibleChk?.checked ?? false);
-});
-
-dom.pathDotsVisibleChk?.addEventListener('change', () => {
-	rendererMain?.setPathDotsVisible(dom.pathDotsVisibleChk?.checked ?? true);
-});
-
-dom.pathGhostVisibleChk?.addEventListener('change', () => {
-	rendererMain?.setPathGhostVisible(dom.pathGhostVisibleChk?.checked ?? true);
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostStartBtn?.addEventListener('click', () => {
-	rendererMain?.seekPathGhostEdge('start');
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostEndBtn?.addEventListener('click', () => {
-	rendererMain?.seekPathGhostEdge('end');
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostPrevTickBtn?.addEventListener('click', () => {
-	rendererMain?.stepPathGhost('tick', -1);
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostNextTickBtn?.addEventListener('click', () => {
-	rendererMain?.stepPathGhost('tick', 1);
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostPrevFrameBtn?.addEventListener('click', () => {
-	rendererMain?.stepPathGhost('render', -1);
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostNextFrameBtn?.addEventListener('click', () => {
-	rendererMain?.stepPathGhost('render', 1);
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostPlayBtn?.addEventListener('click', () => {
-	rendererMain?.togglePathGhostPlay();
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostScrub?.addEventListener('input', () => {
-	const v = Number(dom.pathGhostScrub?.value ?? '0');
-	rendererMain?.setPathGhostElapsedMs(v);
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostScrub?.addEventListener(
-	'wheel',
-	(e) => {
-		e.preventDefault();
-		rendererMain?.stepPathGhost(e.shiftKey ? 'render' : 'tick', e.deltaY > 0 ? 1 : -1);
-		updatePathGhostTimelineUI();
-	},
-	{ passive: false },
-);
-
-dom.pathGhostSpeedSel?.addEventListener('change', () => {
-	rendererMain?.setPathGhostSpeed(Number(dom.pathGhostSpeedSel?.value ?? '1'));
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostLoopChk?.addEventListener('change', () => {
-	rendererMain?.setPathGhostLoop(dom.pathGhostLoopChk?.checked ?? true);
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostSetABtn?.addEventListener('click', () => {
-	rendererMain?.setPathGhostRangeA();
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostSetBBtn?.addEventListener('click', () => {
-	rendererMain?.setPathGhostRangeB();
-	updatePathGhostTimelineUI();
-});
-
-dom.pathGhostClearRangeBtn?.addEventListener('click', () => {
-	rendererMain?.clearPathGhostRange();
-	updatePathGhostTimelineUI();
-});
-
-// 确定性回放（调试 API）用法：把录制 JSON 交给 `__wsInput.load`，再 `__wsInput.play` 逐帧复现；无头脚本用 `__wsInput.tickReplay` 接管推进。
-
-/** 合成输入入队（见 syntheticQueue 说明）。 */
-function enqueueSynthetic(dx: number, dy: number, keys: number): void {
-	syntheticQueue.push({ dx, dy, keys });
-}
-
-/** 对齐回放起点：把 meta 里的物理参数、碰撞箱与起点状态写回主线程渲染物理。 */
-function armReplay(meta: Partial<InputReplayMeta>): boolean {
-	if (!rendererMain) return false;
-	const init = meta.initialState;
-	if (!init) return false;
-	// 1) 物理参数 + 碰撞箱：直接写渲染物理持有的 PhysWorld（面板操作另经 inputBridge 转发）
-	if (meta.physics && Object.keys(meta.physics).length > 0) {
-		rendererMain.setPredictionParams(meta.physics);
-		inputBridge?.sendConfig('physics', meta.physics);
-	}
-	if (meta.hull) {
-		rendererMain.setPredictionHull(meta.hull.halfWidth, meta.hull.standHeight, meta.hull.duckHeight);
-		inputBridge?.sendSetHull(meta.hull);
-	}
-	// 2) 起点状态：优先用全量种子（apps/debug/src/renderer/renderer-main.ts 的 captureFullPhysState /
-	// restoreFullPhysState，位级一致）；无种子时退化为 9 参部分对齐（initialState）
-	rendererMain.resetTo([init.pos.x, init.pos.y, init.pos.z], init.yaw, init.pitch);
-	const seedRestored = typeof meta.physSeed === 'string' && meta.physSeed.length > 0
-		? rendererMain.restoreFullPhysState(meta.physSeed)
-		: false;
-	if (!seedRestored) {
-		rendererMain.setPredictionState(
-			init.pos.x, init.pos.y, init.pos.z,
-			init.yaw, init.pitch,
-			init.vel.x, init.vel.y, init.vel.z,
-			init.onGround,
-		);
-	}
-	// 相机与渲染状态立即跟上，避免首帧位置读数带上残留
-	rendererMain.syncCameraToCurrentState();
-	lastSeedRestored = seedRestored;
-	// 3) 回放模式：物理 dt 改用录制步长（apps/debug/src/renderer/renderer-main.ts 的 setReplayMode）
-	rendererMain.setReplayMode(true);
-	rendererMain.clearPendingInput();
-	return true;
-}
-
-/** 上一次 armReplay 是否用全量种子写回起点（false = 退化为 9 参部分对齐，起点状态不保证一致）。仅诊断用，由 __wsInput.counts 报出。 */
-let lastSeedRestored = false;
-
-/** 结束回放：交还设备输入并退出回放模式（可重复调用）。 */
-function endPlayback(): void {
-	inputReplaying = false;
-	replayCaptureArmed = false;
-	inputPlayer.stop();
-	rendererMain?.setReplayMode(false);
-	rendererMain?.clearPendingInput();
-}
-
-/** 开始回放（`__wsInput.play` 走这里）。 */
-function startPlayback(deterministic = true): boolean {
-	if (!inputPlayer.counts().total) return false;
-	if (inputReplaying) endPlayback();
-	const init = playbackMeta.initialState;
-	if (!init) {
-		console.warn('[input-recorder] 该录制缺少 meta.initialState（起点状态）→ 无法对齐起点，拒绝回放。');
-		return false;
-	}
-	// 地图名不符只告警不阻断：换图后仍可回放，结果由调用方自行判断
-	if (playbackMeta.mapFile && teleportMapName && playbackMeta.mapFile !== teleportMapName) {
-		console.warn(
-			`[input-recorder] 录制地图 ${playbackMeta.mapFile} ≠ 当前地图 ${teleportMapName}——回放结果不可信。`,
-		);
-	}
-	// 回放期不请求 Pointer Lock：键鼠输入已被回放覆盖，锁定反而会被鼠标拖动窗口
-	if (pointerLock.isLocked()) document.exitPointerLock();
-	keyboard.reset();
-	if (!armReplay(playbackMeta)) return false;
-	if (deterministic) inputPlayer.playDeterministic();
-	else inputPlayer.playRealtime();
-	// 回放默认由输入循环推进；调用 __wsInput.tickReplay 时，
-	// replayAdvanceAndWait 会把推进权收归无头协议。
-	externalReplayClock = false;
-	inputReplaying = true;
-	replayCaptureArmed = true;
-	replayCapture.clear();
-	replayTickWait = 0;
-	lastFedReplayIndex = -2;
-	return true;
-}
-
-/** 载入录制 JSON 到回放器（不自动开始；由 `__wsInput.play` 开始）。 */
-function loadPlaybackFromJson(text: string, override?: Partial<InputReplayMeta>): number {
-	// 接受 JSON 文本（__wsInput.load 的契约）或已解析对象；其余非对象输入一律拒绝。
-	const parsed = (typeof text === 'string' ? JSON.parse(text) : text) as {
-		meta?: Partial<InputReplayMeta>;
-		schema?: unknown;
-	} | null;
-	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('不是合法 JSON 对象');
-	if (parsed.schema !== INPUT_REPLAY_SCHEMA) {
-		throw new Error(`schema 不符：期望 ${INPUT_REPLAY_SCHEMA}，实际 ${String(parsed.schema)}`);
-	}
-	inputPlayer.load(parsed);
-	playbackMeta = { ...(parsed.meta ?? {}), ...(override ?? {}) };
-	return inputPlayer.counts().total;
-}
-
-// 永久调试 API：globalThis.__wsInput 是产品功能（无头浏览器里复现确定性回放与采集状态），非临时插桩；提供载入/逐帧回放/真值采集等动作。
-
-/** 逐帧确定性回放：推进一帧 → 等渲染主循环消费完该帧再结算。 */
-function replayAdvanceAndWait(): Promise<Record<string, unknown>> {
-	externalReplayClock = true; // 无头协议接管推进权（输入循环不再自行 step）
-	if (!inputReplaying) return Promise.resolve({ frame: null, done: true, reason: 'not-playing' });
-	if (replayTickWait > 0) return Promise.resolve({ frame: null, done: false, reason: 'busy' });
-	const r = inputPlayer.stepReplay(1 / 64);
-	if (!r.frame) return Promise.resolve({ frame: null, done: true, reason: 'exhausted' });
-	// 必须把录制步长交给渲染主循环：不设的话物理回落到墙钟 dt，回放与录制会分叉。
-	if (rendererMain) rendererMain.replayDtS = r.dtS;
-	const frame = { t: r.frame.t, dx: r.frame.dx, dy: r.frame.dy, keys: r.frame.keys };
-	replayTickWait = 1;
-	return new Promise((resolve) => {
-		requestAnimationFrame(() => {
-			requestAnimationFrame(() => {
-				const st = rendererMain?.getCurrentState() ?? null;
-				resolve({
-					frame,
-					dtS: r.dtS,
-					index: r.index,
-					total: r.total,
-					done: r.done,
-					state: st
-						? { pos: st.pos, yaw: st.yaw, pitch: st.pitch, vel: st.vel, onGround: st.onGround }
-						: null,
-				});
-			});
-		});
-	});
-}
-
-/** 永久调试 API（无头验证用）。 */
-(globalThis as unknown as { __wsInput?: Record<string, unknown> }).__wsInput = {
-	isPlaying: (): boolean => inputReplaying,
-	/** 载入录制 JSON（字符串）→ 返回帧数。 */
-	load: (text: string, meta?: Partial<InputReplayMeta>): number => loadPlaybackFromJson(text, meta),
-	/** 开始回放；deterministic=false 走墙钟实时（默认逐帧确定性）。 */
-	play: (deterministic = true): boolean => startPlayback(deterministic),
-	/** 停止回放。 */
-	stopPlay: (): void => endPlayback(),
-	/** 确定性推进一帧（无头验证用；见 replayAdvanceAndWait）。 */
-	tickReplay: replayAdvanceAndWait,
-	/** 回放期诊断计数：播放/游标/跳过帧、捕获帧数、循环帧数、种子恢复、回放模式与合成队列余量。 */
-	counts: (): Record<string, unknown> => ({
-		playing: inputReplaying,
-		playerIndex: inputPlayer.state().index,
-		playerTotal: inputPlayer.state().total,
-		skipped: inputPlayer.state().skipped,
-		captureFrames: replayCapture.counts().frames,
-		replayLoopFrames,
-		seedRestored: lastSeedRestored,
-		replayMode: rendererMain?.isReplayMode() ?? false,
-		syntheticPending: syntheticQueue.length,
-	}),
-	/** 回放期实际喂出的帧（逐帧自检口径；空 = 尚未回放过）。 */
-	captureText: (): string => replayCapture.toJson({ capturedAt: new Date().toISOString() }),
-	/** 覆盖回放 meta（无头补 mapFile / 跳过地图名核对用）。 */
-	setPlaybackMeta: (patch: Partial<InputReplayMeta>): void => {
-		playbackMeta = { ...playbackMeta, ...patch };
-	},
-	/** 注入一帧合成输入（走真实输入路径：Q/E 合并 + 录制点）。 */
-	pushSynthetic: (v: { dx?: number; dy?: number; keys?: number }): void =>
-		enqueueSynthetic(v.dx ?? 0, v.dy ?? 0, v.keys ?? 0),
-	/** 注入一次设备级输入——等价于一次 `mousemove` 事件：直连 `feedInput`，不经过输入循环（无头驱动鼠标路径用）。 */
-	feedDeviceInput: (v: { dx?: number; dy?: number; keys?: number }): void => {
-		rendererMain?.feedInput(v.dx ?? 0, v.dy ?? 0, v.keys ?? 0);
-	},
-	/** 清空未消费的合成输入 → 返回清掉的条数。 */
-	clearSynthetic: (): number => {
-		const n = syntheticQueue.length;
-		syntheticQueue.length = 0;
-		return n;
-	},
-	/** 渲染器与碰撞可视化句柄（无头验证用，只读探查）：取 RendererMain 实例引用，供 CDP 脚本数各线框 Group 的子对象、读开关状态；调用方不得借它改动渲染状态。 */
-	renderer: (): unknown => rendererMain,
-	/** 回放进度（与 `__wsInput.counts` 同源，供无头脚本断言）。 */
-	progress: (): { index: number; total: number; skipped: number; deterministic: boolean } => {
-		const s = inputPlayer.state();
-		return {
-			index: s.index,
-			total: s.total,
-			skipped: s.skipped,
-			deterministic: inputPlayer.isSampleClock(),
-		};
-	},
-	/** 回放起点快照（诊断：确认 meta 会记下什么）。 */
-	replayState: (): unknown => rendererMain?.captureReplayState() ?? null,
-	/** 渲染物理当前全量种子 JSON（诊断：直接搬运/播种用的位级状态）。 */
-	physSeed: (): string | null => rendererMain?.captureFullPhysState() ?? null,
-	/** 用全量种子 JSON 写回渲染物理（诊断/确定性验证用；返回是否成功）。 */
-	seedPhys: (json: string): boolean => rendererMain?.restoreFullPhysState(json) ?? false,
-	/** 单步闸门（诊断/确定性验证用）：n>0 → 渲染主循环最多再推进 n 个物理步； n=0 → 恢复逐帧连续推进。见 renderer-main.setManualSteps。 */
-	setManualSteps: (n: number): void => rendererMain?.setManualSteps(n),
-	/** 直接开关渲染器的"回放模式"（dt 覆盖为录制步长；见 renderer-main）。 */
-	setReplayMode: (on: boolean): void => rendererMain?.setReplayMode(on),
-	/** 重建物理世界（重新解析并加载已缓存的 BSP）——只给无头验证的干净复位用。用途：排除"物理世界内部残留状态"对两次回放的影响（诊断非确定性用）。 */
-	reloadForTest: (): Promise<unknown> => {
-		const file = lastBspFile;
-		if (!file) return Promise.resolve({ ok: false, reason: 'no-bsp-loaded' });
-		return handleBspFile(file).then(() => ({ ok: true }));
-	},
-};
-
-dom.pathExportJsonBtn?.addEventListener('click', () => {
-	if (!rendererMain) return;
-	const meta = { source: 'websurf-debug', href: location.href, recordedAt: new Date().toISOString() };
-	downloadText(`phys-path-${pathStamp()}.json`, rendererMain.exportPathJson(meta), 'application/json');
-});
-
-dom.pathExportCsvBtn?.addEventListener('click', () => {
-	if (!rendererMain) return;
-	downloadText(`phys-path-${pathStamp()}.csv`, rendererMain.exportPathCsv(), 'text/csv');
-});
+inputReplay.installGlobalApi();
 
 /** 计时挑战 HUD（主线程本地快照 + justDied 闪烁）。 */
 function updateGameStatsUI(): void {
@@ -1224,11 +787,11 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	};
 	// 鼠标增量：pointerrawupdate 优先 / mousemove 自动回退 + 锁变化复位，共享输入层统一实现。
 	const mouseDelta = bindAdaptiveMouseDelta({
-		isActive: () => pointerLock.isLocked() && !inputReplaying,
+		isActive: () => pointerLock.isLocked() && !inputReplay.isReplaying(),
 		onDelta: (mx, my) => handleMouseDelta(mx, my),
 	});
 	keyboard.onStateChange((mask) => {
-		if (pointerLock.isLocked() && !inputReplaying && sceneReady) {
+		if (pointerLock.isLocked() && !inputReplay.isReplaying() && sceneReady) {
 			rendererMain?.feedInput(0, 0, mask);
 		}
 	});
@@ -1274,7 +837,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 
 	// 滚轮连跳（chasemod 风格 bhop）：Pointer Lock 锁定时滚轮触发 +jump 脉冲
 	window.addEventListener('wheel', () => {
-		if (!pointerLock.isLocked() || inputReplaying || !sceneReady) return;
+		if (!pointerLock.isLocked() || inputReplay.isReplaying() || !sceneReady) return;
 		wheelJumpPending = true;
 		rendererMain?.feedInput(0, 0, keyboard.getMask() | KEY_MASK.wheelJump);
 	}, { passive: true });
@@ -1685,113 +1248,21 @@ function bindUI(): void {
 	dom.zoneTeleportBtn?.addEventListener('click', teleportSelectedZone);
 	dom.zoneSelect?.addEventListener('change', teleportSelectedZone);
 
-	// 捕获当前位置为自定义传送点（主线程本地 state）
-	dom.capturePosBtn?.addEventListener('click', () => {
-		if (!sceneReady) {
-			setStatus('场景尚未就绪，请先加载地图。', 'error');
-			return;
-		}
-		if (!teleportMapName) {
-			setStatus('未识别当前地图名称，无法保存传送点。', 'error');
-			return;
-		}
-		const st = rendererMain?.getCurrentState();
-		if (!st) {
-			setStatus('物理未就绪，无法获取位置。', 'error');
-			return;
-		}
-		const list = addCustomTeleport(teleportMapName, {
-			name: `位置 ${st.pos.x.toFixed(0)},${st.pos.y.toFixed(0)},${st.pos.z.toFixed(0)}`,
-			pos: [st.pos.x, st.pos.y, st.pos.z],
-			yaw: st.yaw,
-		});
-		renderCustomTeleports(list);
-		setStatus(
-			`已保存当前位置 (${st.pos.x.toFixed(0)},${st.pos.y.toFixed(0)},${st.pos.z.toFixed(0)}) 为传送点。`,
-			'success',
-		);
-	});
-
-	// 手动添加传送点表单
-	dom.addTeleportBtn?.addEventListener('click', () => {
-		if (!sceneReady || !inputBridge) {
-			setStatus('场景尚未就绪，请先加载地图。', 'error');
-			return;
-		}
-		if (!teleportMapName) {
-			setStatus('未识别当前地图名称，无法添加传送点。', 'error');
-			return;
-		}
-		const form = dom.addTeleportForm;
-		if (!form) return;
-		const showing = form.style.display !== 'none';
-		form.style.display = showing ? 'none' : 'flex';
-		if (!showing) dom.tpX?.focus();
-	});
-	dom.addTeleportForm?.addEventListener('submit', (e) => {
-		e.preventDefault();
-		if (!teleportMapName) return;
-		if (!sceneReady) {
-			setStatus('场景尚未就绪，请先加载地图。', 'error');
-			return;
-		}
-		const x = dom.tpX ? Number(dom.tpX.value) : NaN;
-		const y = dom.tpY ? Number(dom.tpY.value) : NaN;
-		const z = dom.tpZ ? Number(dom.tpZ.value) : NaN;
-		if (![x, y, z].every((n) => Number.isFinite(n))) {
-			setStatus('X / Y / Z 三个框都必须填有效数字。', 'error');
-			return;
-		}
-		const rawYaw = dom.tpYaw?.value?.trim() ?? '';
-		let yaw: number | null = null;
-		if (rawYaw !== '') {
-			const yv = Number(rawYaw);
-			if (!Number.isFinite(yv)) {
-				setStatus('yaw 必须是数字。', 'error');
-				return;
-			}
-			yaw = ((yv % 360) + 360) % 360;
-		}
-		const name = (dom.tpName?.value ?? '').trim() || fmtPos([x, y, z]);
-		const list = addCustomTeleport(teleportMapName, { name, pos: [x, y, z], yaw });
-		renderCustomTeleports(list);
-		if (dom.tpX) dom.tpX.value = '';
-		if (dom.tpY) dom.tpY.value = '';
-		if (dom.tpZ) dom.tpZ.value = '';
-		if (dom.tpName) dom.tpName.value = '';
-		if (dom.tpYaw) dom.tpYaw.value = '';
-		if (dom.addTeleportForm) dom.addTeleportForm.style.display = 'none';
-		setStatus(`已添加传送点 (${x.toFixed(0)},${y.toFixed(0)},${z.toFixed(0)})。`, 'success');
-	});
-	dom.tpCancel?.addEventListener('click', () => {
-		if (dom.tpX) dom.tpX.value = '';
-		if (dom.tpY) dom.tpY.value = '';
-		if (dom.tpZ) dom.tpZ.value = '';
-		if (dom.tpName) dom.tpName.value = '';
-		if (dom.tpYaw) dom.tpYaw.value = '';
-		if (dom.addTeleportForm) dom.addTeleportForm.style.display = 'none';
-	});
-
-	// 自定义传送点列表操作（go = 传送 + resetTo；delete = 移除）
-	dom.customTeleportList?.addEventListener('click', (e) => {
-		const target = (e.target as HTMLElement).closest('button');
-		if (!target) return;
-		const id = target.dataset.tpId;
-		if (!id || !teleportMapName) return;
-		const action = target.dataset.action;
-		if (action === 'go') {
-			const list = loadCustomTeleports(teleportMapName);
-			const tp = list.find((t) => t.id === id);
-			if (tp) {
-				inputBridge?.sendTeleportToPos(tp.pos, tp.yaw ?? undefined);
-				const st = rendererMain?.getCurrentState();
-				if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
-				setStatus(`传送到「${tp.name}」(${fmtPos(tp.pos)})。`, 'success');
-			}
-		} else if (action === 'delete') {
-			const list = removeCustomTeleport(teleportMapName, id);
-			renderCustomTeleports(list);
-		}
+	bindCustomTeleportPanel(dom, {
+		isSceneReady: () => sceneReady,
+		hasInputBridge: () => inputBridge !== null,
+		getMapName: () => teleportMapName,
+		getPlayerState: () => rendererMain?.getCurrentState() ?? null,
+		teleportTo: (pos, yaw) => {
+			inputBridge?.sendTeleportToPos(pos, yaw);
+			const st = rendererMain?.getCurrentState();
+			if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
+		},
+		loadList: loadCustomTeleports,
+		addItem: addCustomTeleport,
+		removeItem: removeCustomTeleport,
+		renderList: renderCustomTeleports,
+		setStatus,
 	});
 
 	// HUD 可见性
@@ -2516,40 +1987,14 @@ function startInputLoop(): void {
 		let finalKeys: number;
 		/** 本帧是否真的要把输入交给 feedInput（回放期同一帧只喂一次，见 lastFedReplayIndex）。 */
 		let feed = true;
-		if (inputReplaying) {
-			// 游标由回放自己推进：样本时钟且非外部接管时每帧恰推进一步（stepReplay）；
-			// next 只取当前帧不推进，外部 `__wsInput.tickReplay` 接管时由它推进。
-			const canAdvance = !rendererMain || rendererMain.replayDtS === null;
-			const stepped =
-				inputPlayer.isSampleClock() && !externalReplayClock && canAdvance
-					? inputPlayer.stepReplay(1 / 64)
-					: null;
-			const f = stepped ? stepped.frame : inputPlayer.next(inputPlayer.sampleNow());
-			if (f) {
-				finalDx = f.dx;
-				finalDy = f.dy;
-				finalKeys = f.keys;
-				rendererMain.replayDtS = stepped ? stepped.dtS : inputPlayer.frameDt(1 / 64);
-			} else {
-				// 尚未到首帧时间：本帧零输入（保持 pendingKeys 原值不动会沿用设备残留）
-				finalDx = 0;
-				finalDy = 0;
-				finalKeys = 0;
-			}
-			const idx = inputPlayer.state().index;
-			if (idx === lastFedReplayIndex) {
-				// 同一回放样本的第二个 rAF 窗口：不重复喂（dx/dy 是累加语义）
-				feed = false;
-			} else if (replayCaptureArmed) {
-				// 回放捕获：每个样本只记一条（与录制逐帧一一对应，才能逐帧比对）
-				replayCapture.record(now, finalDx, finalDy, finalKeys, stepped ? stepped.dtS : inputPlayer.frameDt(1 / 64));
-				replayLoopFrames++;
-			}
-			if (idx !== lastFedReplayIndex) lastFedReplayIndex = idx;
-			// 确定性回放：渲染主循环已消费上一拍推进的那一帧 → 等待计数递减
-			if (replayTickWait > 0) replayTickWait--;
+		if (inputReplay.isReplaying()) {
+			const out = inputReplay.stepReplayFrame(now);
+			finalDx = out.dx;
+			finalDy = out.dy;
+			finalKeys = out.keys;
+			feed = out.feed;
 		} else {
-			const syn = takeSynthetic();
+			const syn = inputReplay.takeSynthetic();
 			if (syn) {
 				// 合成鼠标量也要吃 Q/E 合并（与真实路径同一处代码），按键位直接给
 				const qe = qeEquivalentDx(config.input.yawBindSpeed, 1 / 64);
@@ -2586,7 +2031,7 @@ function startInputLoop(): void {
 		if (feed) rendererMain.feedInput(finalDx, finalDy, finalKeys);
 
 		// 回放跑完：自动收尾（把输入交还键盘鼠标，避免"卡在最后一帧"）
-		if (inputReplaying && inputPlayer.isExhausted()) endPlayback();
+		inputReplay.finishIfExhausted();
 
 		// 计时挑战：玩家移动（physics 模式）→ idle → running
 		if (config.physics.mode === 'physics') {
