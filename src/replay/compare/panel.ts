@@ -198,8 +198,9 @@ export class ComparePanel {
   }
 
   /**
-   * 每帧渲染后刷新徽章悬停卡：鼠标按距离取最近的 A / B 徽章（命中范围内），
-   * 在该徽章上方显示其相对另一轨的逐帧差值。卡片跟随模型、游标与镜头实时更新。
+   * 每帧渲染后刷新徽章悬停卡：鼠标靠近时按距离取最近的 A / B 徽章（命中范围内）。
+   * 指针锁定自由飞行时浏览器隐藏光标且只提供相对位移，改以画布中心为命中点，
+   * 仍需命中徽章附近才显示，避免卡片常驻遮挡。卡片跟随模型、游标与镜头实时更新。
    */
   refreshHover(): void {
     const card = this.hoverCard;
@@ -207,9 +208,10 @@ export class ComparePanel {
     if (!card || !canvas) return;
     const cmp = this.comparison;
     const f = this.lastFrame;
+    const locked = document.pointerLockElement === canvas;
     if (
-      !this.active || !cmp || !f || !this.hoverPointerOn
-      || !canvas.isConnected || document.pointerLockElement === canvas
+      !this.active || !cmp || !f || (!locked && !this.hoverPointerOn)
+      || !canvas.isConnected
     ) {
       card.hide();
       return;
@@ -219,11 +221,13 @@ export class ComparePanel {
       card.hide();
       return;
     }
+    const px = locked ? rect.left + rect.width / 2 : this.hoverX;
+    const py = locked ? rect.top + rect.height / 2 : this.hoverY;
     const anchors = this.visuals.badgeAnchors(canvas, rect);
     let picked: CompareBadgeAnchor | null = null;
     let bestDist = Number.POSITIVE_INFINITY;
     for (const anchor of anchors) {
-      const dist = Math.hypot(this.hoverX - anchor.x, this.hoverY - anchor.y);
+      const dist = Math.hypot(px - anchor.x, py - anchor.y);
       if (dist > Math.max(22, anchor.radius + 12)) continue;
       if (dist < bestDist) {
         bestDist = dist;
