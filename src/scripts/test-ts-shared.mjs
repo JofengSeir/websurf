@@ -6749,6 +6749,7 @@ test('viewer compare: 徽章悬停差值按 A/B 取反、三种对齐口径与�
   assert.equal(bSpatial.side, 'B');
   assert.equal(bSpatial.other, 'A');
   assert.equal(bSpatial.alignLabel, '最近点对齐');
+  assert.equal(bSpatial.currentSpeed, '130 u/s', '悬停 B 显示 B 自己的当前速度');
   assert.deepEqual(row(bSpatial, 'speed'), { key: 'speed', label: '速度', value: '快 30 u/s', tone: 'ok' });
   assert.deepEqual(row(bSpatial, 'time'), { key: 'time', label: '用时', value: '慢 0.50 s', tone: 'err' });
   assert.deepEqual(row(bSpatial, 'energy'), { key: 'energy', label: '机械能', value: '多 4.3%', tone: 'neutral' });
@@ -6757,6 +6758,7 @@ test('viewer compare: 徽章悬停差值按 A/B 取反、三种对齐口径与�
 
   const aSpatial = formatCompareHover('A', frame, 'spatial', true);
   assert.equal(aSpatial.other, 'B');
+  assert.equal(aSpatial.currentSpeed, '100 u/s', '悬停 A 显示 A 自己的当前速度');
   assert.deepEqual(row(aSpatial, 'speed'), { key: 'speed', label: '速度', value: '慢 30 u/s', tone: 'err' });
   assert.deepEqual(row(aSpatial, 'time'), { key: 'time', label: '用时', value: '快 0.50 s', tone: 'ok' });
   assert.deepEqual(row(aSpatial, 'energy'), { key: 'energy', label: '机械能', value: '少 4.3%', tone: 'neutral' });
@@ -6780,9 +6782,12 @@ test('viewer compare: 徽章悬停差值按 A/B 取反、三种对齐口径与�
   assert.deepEqual(row(even, 'energy'), { key: 'energy', label: '机械能', value: '相同', tone: 'neutral' });
 
   const missing = formatCompareHover('B', { speedA: NaN, speedB: 1, relTimeA: NaN, deltaTime: 0, deltaMePct: Infinity }, 'spatial', true);
+  assert.equal(missing.currentSpeed, '1 u/s', '另一轨速度缺失不影响当前轨速度读数');
   assert.deepEqual(row(missing, 'speed'), { key: 'speed', label: '速度', value: '—', tone: 'muted' });
   assert.deepEqual(row(missing, 'time'), { key: 'time', label: '用时', value: '—', tone: 'muted' });
   assert.deepEqual(row(missing, 'energy'), { key: 'energy', label: '机械能', value: '—', tone: 'muted' });
+  const noSpeed = formatCompareHover('A', { speedA: NaN, speedB: 1 }, 'spatial', false);
+  assert.equal(noSpeed.currentSpeed, '—', '当前轨速度也为空时显示占位');
 
   assert.equal(inkFor('#ffffff'), '#101012', '浅色轨道用深色字母');
   assert.equal(inkFor('#000000'), '#ffffff', '深色轨道用浅色字母');

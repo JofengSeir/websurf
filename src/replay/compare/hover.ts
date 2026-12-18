@@ -1,11 +1,12 @@
 /**
- * 录像比对的 3D 徽章悬停卡：鼠标（指针锁定时为画面中心）靠近 A / B 模型头顶徽章时，按最近徽章显示该轨相对另一轨的逐帧差值。
+ * 录像比对的 3D 徽章悬停卡：鼠标（指针锁定时为画面中心）靠近 A / B 模型头顶徽章时，
+ * 按最近徽章显示该轨当前速度与相对另一轨的逐帧差值。
  *
  * 格式化逻辑保持纯函数，便于单测；DOM 部分只负责把同样的读数摆在徽章上方，
  * 卡片 pointer-events: none 不拦截 3D 画布的指针事件。
  */
 import type { CompareAlignMode, CompareFrame } from './metrics.js';
-import { formatFixed, formatValuePair, roundTo } from './format.js';
+import { formatFixed, formatValuePair, NOT_AVAILABLE_TEXT, roundTo } from './format.js';
 
 export type CompareHoverSide = 'A' | 'B';
 export type CompareHoverTone = 'ok' | 'err' | 'muted' | 'neutral';
@@ -21,6 +22,8 @@ export interface CompareHoverModel {
   side: CompareHoverSide;
   other: CompareHoverSide;
   alignLabel: string;
+  /** 当前悬停轨自己的 3D 速度读数，作为相对差值之外的情境。 */
+  currentSpeed: string;
   rows: CompareHoverRow[];
   note: string | null;
 }
@@ -53,6 +56,8 @@ export function formatCompareHover(
 ): CompareHoverModel {
   const sign = side === 'B' ? 1 : -1;
   const rows: CompareHoverRow[] = [];
+  const current = side === 'A' ? frame.speedA : frame.speedB;
+  const currentSpeed = Number.isFinite(current) ? formatFixed(current, 0) + ' u/s' : NOT_AVAILABLE_TEXT;
 
   const speed = formatValuePair(frame.speedA, frame.speedB, 0);
   if (!speed.available) {
@@ -98,6 +103,7 @@ export function formatCompareHover(
     side,
     other: side === 'A' ? 'B' : 'A',
     alignLabel: ALIGN_LABELS[alignMode],
+    currentSpeed,
     rows,
     note: notes.length > 0 ? notes.join(' · ') : null,
   };
@@ -126,6 +132,7 @@ export class CompareHoverCard {
   private badgeEl: HTMLElement | null = null;
   private relativeEl: HTMLElement | null = null;
   private alignEl: HTMLElement | null = null;
+  private currentSpeedEl: HTMLElement | null = null;
   private readonly rowEls = new Map<string, { label: HTMLElement; value: HTMLElement }>();
   private noteEl: HTMLElement | null = null;
   private key = '';
@@ -151,6 +158,17 @@ export class CompareHoverCard {
     this.alignEl.className = 'cmp-hover-align';
     head.append(this.badgeEl, this.relativeEl, this.alignEl);
     root.appendChild(head);
+
+    const primary = this.doc.createElement('div');
+    primary.className = 'cmp-hover-primary';
+    const primaryLabel = this.doc.createElement('span');
+    primaryLabel.className = 'cmp-hover-k';
+    primaryLabel.textContent = '当前速度';
+    this.currentSpeedEl = this.doc.createElement('span');
+    this.currentSpeedEl.className = 'cmp-hover-primary-v';
+    this.currentSpeedEl.textContent = NOT_AVAILABLE_TEXT;
+    primary.append(primaryLabel, this.currentSpeedEl);
+    root.appendChild(primary);
 
     for (const label of ['速度', '用时', '机械能']) {
       const row = this.doc.createElement('div');
@@ -194,6 +212,7 @@ export class CompareHoverCard {
     }
     this.setText(this.relativeEl, model.side + ' 相对 ' + model.other);
     this.setText(this.alignEl, model.alignLabel);
+    this.setText(this.currentSpeedEl, model.currentSpeed);
     root.style.borderLeftColor = color;
 
     for (const [label, nodes] of this.rowEls) {
