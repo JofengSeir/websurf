@@ -138,6 +138,9 @@ export class DemoPanel {
   private readonly note: HTMLElement;
   /** 对话区容器（录像内的文本消息）。 */
   private readonly chat: HTMLElement;
+  /** 花名册与对话分区容器（未载入录像时隐藏，避免空壳占位）。 */
+  private readonly rosterSec: HTMLElement;
+  private readonly chatSec: HTMLElement;
   /** 消息过滤的四个勾选框（`renderChat` 里顺带刷新每类的实时条数）。 */
   private readonly chatFilter: HTMLElement;
   /** 「档案里连不到账号的名字」提示行；元素缺失时静默跳过。 */
@@ -192,14 +195,14 @@ export class DemoPanel {
           <div class="dmp-note" id="demoNote"></div>
         </div>
       </div>
-      <div class="sec sec-roster">
+      <div class="sec sec-roster" hidden>
         <div class="sec-title">详情与花名册</div>
         <div class="sec-body">
           <div class="dmp-detail" id="demoDetail"></div>
           <div class="dmp-roster-list" id="demoRoster" hidden></div>
         </div>
       </div>
-      <div class="sec sec-chat">
+      <div class="sec sec-chat" hidden>
         <div class="sec-title">对话</div>
         <div class="sec-body">
           <div class="dmp-chat-filter" id="demoChatFilter"></div>
@@ -213,6 +216,8 @@ export class DemoPanel {
     this.detail = root.querySelector<HTMLElement>('#demoDetail')!;
     this.note = root.querySelector<HTMLElement>('#demoNote')!;
     this.chat = root.querySelector<HTMLElement>('#demoChat')!;
+    this.rosterSec = root.querySelector<HTMLElement>('.sec-roster')!;
+    this.chatSec = root.querySelector<HTMLElement>('.sec-chat')!;
     this.chatFilter = root.querySelector<HTMLElement>('#demoChatFilter')!;
     this.aliasHint = root.querySelector<HTMLElement>('#demoAliasHint');
     this.buildChatFilter();
@@ -243,7 +248,9 @@ export class DemoPanel {
     this.chatLit = 0;
     this.detailSubject = null;
     this.aliases = { namesByGuid: new Map(), guidByName: new Map(), unlinkedNames: new Set() };
-    this.meta.textContent = '';
+    this.meta.innerHTML = '<div class="dmp-empty">尚未载入录像</div>';
+    this.rosterSec.hidden = true;
+    this.chatSec.hidden = true;
     this.detail.innerHTML = '';
     this.note.textContent = '';
     this.track.innerHTML = '';
@@ -293,6 +300,8 @@ export class DemoPanel {
       return;
     }
     this.result = result;
+    this.rosterSec.hidden = false;
+    this.chatSec.hidden = false;
     // 名称时间线预解码一次（`nameAtSlot` 在帧循环里按玩家逐个调用，见 `SlotNameIndex` 注释）。
     this.nameIndex = this.buildNameIndex();
     console.info('[demo] loaded', file.name, result.header.mapName, result.header.playbackTicks, 'ticks');

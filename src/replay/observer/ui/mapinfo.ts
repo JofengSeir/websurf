@@ -36,12 +36,11 @@ export class MapPanel {
     root: HTMLElement,
     private readonly onJump: (pose: Pose) => void,
   ) {
-    // 更换地图行：地图加载后才显示（首次加载由引导层按钮负责）
+    // 选图 / 换图入口：无图时显示「选择地图（.bsp）…」，载入后切换为「更换地图…」
     this.reloadWrap = el('label', 'filebtn map-reload');
     this.reloadWrap.setAttribute('for', 'bspFile');
-    this.reloadWrap.textContent = '更换地图…';
-    this.reloadWrap.title = '选择新的 .bsp 地图文件（载入新地图会重建场景）';
-    this.reloadWrap.style.display = 'none';
+    this.reloadWrap.textContent = '选择地图（.bsp）…';
+    this.reloadWrap.title = '选择 .bsp 地图文件（载入新地图会重建场景）';
     // 与引导按钮同链路：显式转发到 #bspFile.click（label 对隐藏 input 的默认激活不可靠）
     this.reloadWrap.addEventListener('click', (e) => {
       e.preventDefault();
@@ -63,7 +62,8 @@ export class MapPanel {
 
   /** 渲染入口：`result`（null = 清空面板）+ 几何包围盒 + 推荐出生点下标。 */
   setMap(result: BspLoadResult | null, box: WorldBox | null, primaryIndex?: number): void {
-    this.reloadWrap.style.display = result ? '' : 'none';
+    this.reloadWrap.textContent = result ? '更换地图…' : '选择地图（.bsp）…';
+    this.reloadWrap.title = result ? '选择新的 .bsp 地图文件（载入新地图会重建场景）' : '选择 .bsp 地图文件';
     this.renderInfo(result, box);
     this.renderSpawns(result, primaryIndex ?? result?.primary ?? -1);
   }

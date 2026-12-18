@@ -10,6 +10,7 @@
  */
 import * as THREE from 'three';
 import type { ReplaySceneHost } from '../visuals.js';
+import { HULL_HALF_WIDTH } from '../support/constants.js';
 import {
   buildPlayerHullGhost,
   disposePlayerHullGhost,
@@ -18,7 +19,9 @@ import {
 } from '../../renderer-shared/scene/player-hull-ghost.js';
 import {
   compareFrameAtClockTime,
+  comparePosesAtClockTime,
   type CompareFrame,
+  type CompareRenderPoses,
   type ReplayComparison,
 } from './metrics.js';
 
@@ -37,6 +40,47 @@ export interface CompareBadgeAnchor {
   x: number;
   y: number;
   radius: number;
+}
+
+export interface CompareTargetAnchor extends CompareBadgeAnchor {
+  hullRect: { left: number; top: number; right: number; bottom: number } | null;
+  depth: number;
+}
+
+/**
+ * 命中优先级：徽章圆优先于模型碰撞体矩形；同级按相机深度（近者优先）与光标距离决胜。
+ */
+export function pickCompareTarget(
+  anchors: readonly CompareTargetAnchor[],
+  px: number,
+  py: number,
+): CompareTargetAnchor | null {
+  let best: CompareTargetAnchor | null = null;
+  let bestBadgeHit = false;
+  let bestDepth = Infinity;
+  let bestDist = Infinity;
+
+  for (const a of anchors) {
+    const dist = Math.hypot(px - a.x, py - a.y);
+    const badgeHit = dist <= Math.max(22, a.radius + 12);
+    const hullHit = a.hullRect !== null
+      && px >= a.hullRect.left - 6
+      && px <= a.hullRect.right + 6
+      && py >= a.hullRect.top - 6
+      && py <= a.hullRect.bottom + 6;
+    if (!badgeHit && !hullHit) continue;
+    if (
+      !best
+      || (badgeHit && !bestBadgeHit)
+      || (badgeHit === bestBadgeHit && (a.depth < bestDepth - 1e-3 || (Math.abs(a.depth - bestDepth) <= 1e-3 && dist < bestDist)))
+    ) {
+      best = a;
+      bestBadgeHit = badgeHit;
+      bestDepth = a.depth;
+      bestDist = dist;
+    }
+  }
+  return best;
 }
 
 function connectorColorDistanceSq(a: number, b: number): number {
@@ -231,6 +275,9 @@ export class CompareVisuals {
   private comparison: ReplayComparison | null = null;
   private enabled = true;
   private active = true;
+  private modelsVisible = true;
+  private visibleA = true;
+  private visibleB = true;
   private spatialEnabled = true;
   private connectorLine: THREE.Line | null = null;
   private connectorPos: Float32Array | null = null;
@@ -242,8 +289,8 @@ export class CompareVisuals {
   private readonly overlayScene = new THREE.Scene();
   private lastClockTime = 0;
   private lastFrame: CompareFrame | null = null;
-  /** 最近一次写入模型/连线几何的帧标识；时钟在帧内变化时跳过重复矩阵与顶点更新。 */
-  private lastAppliedKey = '';
+  private lastPoses: CompareRenderPoses | null = null;
+  private lastAppliedPoses: CompareRenderPoses | null = null;
 
   constructor(private readonly scene: ReplaySceneHost) {}
 
@@ -282,88 +329,112 @@ export class CompareVisuals {
     this.overlayScene.add(this.labelA);
     this.overlayScene.add(this.labelB);
 
-    this.lastAppliedKey = '';
+    this.lastPoses = null;
+    this.lastAppliedPoses = null;
     this.updateCursor(this.lastClockTime);
   }
 
   setEnabled(on: boolean): void {
     this.enabled = on;
-    this.applyFrame(this.lastFrame);
+    this.applyFrame(this.lastFrame, this.lastPoses);
   }
 
   setActive(on: boolean): void {
     this.active = on;
-    this.applyFrame(this.lastFrame);
+    this.applyFrame(this.lastFrame, this.lastPoses);
+  }
+
+  setModelsVisible(on: boolean): void {
+    this.modelsVisible = on;
+    this.applyFrame(this.lastFrame, this.lastPoses);
+  }
+
+  setSideVisible(side: 'A' | 'B', on: boolean): void {
+    if (side === 'A') this.visibleA = on;
+    else this.visibleB = on;
+    this.applyFrame(this.lastFrame, this.lastPoses);
   }
 
   /** 地图可信度门控：只控制偏差连线；A/B 模型与字母徽章始终随 active / 帧显示。 */
   setSpatialEnabled(on: boolean): void {
     this.spatialEnabled = on;
-    this.applyFrame(this.lastFrame);
+    this.applyFrame(this.lastFrame, this.lastPoses);
   }
 
-  /** 更新当前帧；调用方可传入已算好的帧，避免与面板读数重复求值。 */
-  updateCursor(clockTime: number, frame?: CompareFrame | null): void {
+  /** 更新当前帧；调用方可传入已算好的帧与连续渲染位姿，避免重复求值。 */
+  updateCursor(
+    clockTime: number,
+    frame?: CompareFrame | null,
+    poses?: CompareRenderPoses | null,
+  ): void {
     this.lastClockTime = clockTime;
     if (!this.comparison) {
       this.lastFrame = null;
+      this.lastPoses = null;
       return;
     }
     const f = frame !== undefined ? frame : compareFrameAtClockTime(this.comparison, clockTime);
+    const p = poses !== undefined ? poses : comparePosesAtClockTime(this.comparison, clockTime);
     this.lastFrame = f;
-    this.applyFrame(f);
+    this.lastPoses = p;
+    this.applyFrame(f, p);
   }
 
-  /** 按当前帧刷新两具模型、字母徽章与偏差连线；帧未变时只同步显隐。 */
-  private applyFrame(f: CompareFrame | null): void {
-    const showModels = this.active && f !== null;
-    if (this.ghostA) this.ghostA.root.visible = showModels;
-    if (this.ghostB) this.ghostB.root.visible = showModels;
-    if (this.labelA) this.labelA.visible = showModels;
-    if (this.labelB) this.labelB.visible = showModels;
+  /** 按当前连续位姿刷新两具模型、字母徽章与偏差连线。 */
+  private applyFrame(f: CompareFrame | null, p: CompareRenderPoses | null = this.lastPoses): void {
+    const poseA = p?.poseA ?? f?.poseA ?? null;
+    const poseB = p?.poseB ?? f?.poseB ?? null;
+    const dist3d = p?.dist3d ?? f?.dist3d ?? 0;
+    const showA = this.active && this.modelsVisible && this.visibleA && poseA !== null;
+    const showB = this.active && this.modelsVisible && this.visibleB && poseB !== null;
+    if (this.ghostA) this.ghostA.root.visible = showA;
+    if (this.ghostB) this.ghostB.root.visible = showB;
+    if (this.labelA) this.labelA.visible = showA;
+    if (this.labelB) this.labelB.visible = showB;
 
-    if (f && this.lastAppliedKey !== `${f.indexA}:${f.indexB}`) {
+    if (poseA && poseB && (p === null || this.lastAppliedPoses !== p)) {
       if (this.ghostA) {
         updatePlayerHullGhost(this.ghostA, {
-          pos: f.poseA.pos,
-          yawDeg: f.poseA.yawDeg,
-          pitchDeg: f.poseA.pitchDeg,
-          hullHeight: f.poseA.hullHeight,
-          eyeHeight: f.poseA.eyeHeight,
-          standTopExt: f.poseA.standTopExt,
-          standBottomExt: f.poseA.standBottomExt,
+          pos: poseA.pos,
+          yawDeg: poseA.yawDeg,
+          pitchDeg: poseA.pitchDeg,
+          hullHeight: poseA.hullHeight,
+          eyeHeight: poseA.eyeHeight,
+          standTopExt: poseA.standTopExt,
+          standBottomExt: poseA.standBottomExt,
         });
       }
       if (this.ghostB) {
         updatePlayerHullGhost(this.ghostB, {
-          pos: f.poseB.pos,
-          yawDeg: f.poseB.yawDeg,
-          pitchDeg: f.poseB.pitchDeg,
-          hullHeight: f.poseB.hullHeight,
-          eyeHeight: f.poseB.eyeHeight,
-          standTopExt: f.poseB.standTopExt,
-          standBottomExt: f.poseB.standBottomExt,
+          pos: poseB.pos,
+          yawDeg: poseB.yawDeg,
+          pitchDeg: poseB.pitchDeg,
+          hullHeight: poseB.hullHeight,
+          eyeHeight: poseB.eyeHeight,
+          standTopExt: poseB.standTopExt,
+          standBottomExt: poseB.standBottomExt,
         });
       }
-      if (this.labelA) placeCompareLabel(this.labelA, f.poseA);
-      if (this.labelB) placeCompareLabel(this.labelB, f.poseB);
+      if (this.labelA) placeCompareLabel(this.labelA, poseA);
+      if (this.labelB) placeCompareLabel(this.labelB, poseB);
       if (this.connectorLine && this.connectorPos) {
-        this.connectorPos[0] = f.posA[0];
-        this.connectorPos[1] = f.posA[1] + 2;
-        this.connectorPos[2] = f.posA[2];
-        this.connectorPos[3] = f.posB[0];
-        this.connectorPos[4] = f.posB[1] + 2;
-        this.connectorPos[5] = f.posB[2];
+        this.connectorPos[0] = poseA.pos[0];
+        this.connectorPos[1] = poseA.pos[1] + 2;
+        this.connectorPos[2] = poseA.pos[2];
+        this.connectorPos[3] = poseB.pos[0];
+        this.connectorPos[4] = poseB.pos[1] + 2;
+        this.connectorPos[5] = poseB.pos[2];
         (this.connectorLine.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
         // 虚线按 lineDistance 切段，端点移动后必须与 position 一起刷新。
         this.connectorLine.computeLineDistances();
         this.connectorLine.geometry.computeBoundingSphere();
       }
-      this.lastAppliedKey = `${f.indexA}:${f.indexB}`;
+      this.lastAppliedPoses = p;
     }
 
     if (this.connectorLine) {
-      this.connectorLine.visible = this.enabled && this.active && this.spatialEnabled && f !== null && f.dist3d >= 1;
+      this.connectorLine.visible =
+        this.enabled && this.active && this.spatialEnabled && this.visibleA && this.visibleB && poseA !== null && dist3d >= 1;
     }
   }
 
@@ -442,6 +513,84 @@ export class CompareVisuals {
     return anchors;
   }
 
+  /** 同时投影 A/B 状态模型碰撞体矩形与头顶徽章，供鼠标悬停、点击固定与锁定准星瞄准共用。 */
+  targetAnchors(canvas: HTMLCanvasElement, rect: DOMRect = canvas.getBoundingClientRect()): CompareTargetAnchor[] {
+    const anchors: CompareTargetAnchor[] = [];
+    const poseA = this.lastPoses?.poseA ?? this.lastFrame?.poseA;
+    const poseB = this.lastPoses?.poseB ?? this.lastFrame?.poseB;
+    if (!poseA || !poseB || rect.width <= 0 || rect.height <= 0) return anchors;
+    const camera = this.scene.camera;
+    camera.updateMatrixWorld();
+    const perspective = camera.projectionMatrix.elements[5];
+    const v = new THREE.Vector3();
+
+    const entries = [
+      ['A', this.labelA, this.ghostA, poseA],
+      ['B', this.labelB, this.ghostB, poseB],
+    ] as const;
+
+    for (const [label, sprite, ghost, pose] of entries) {
+      if (!ghost || !ghost.root.visible) continue;
+      const h = Math.max(pose.hullHeight, 16);
+      const minX = pose.pos[0] - HULL_HALF_WIDTH;
+      const maxX = pose.pos[0] + HULL_HALF_WIDTH;
+      const minY = pose.pos[1];
+      const maxY = pose.pos[1] + h;
+      const minZ = pose.pos[2] - HULL_HALF_WIDTH;
+      const maxZ = pose.pos[2] + HULL_HALF_WIDTH;
+
+      let left = Infinity;
+      let top = Infinity;
+      let right = -Infinity;
+      let bottom = -Infinity;
+      let cornerHits = 0;
+      for (const cx of [minX, maxX]) {
+        for (const cy of [minY, maxY]) {
+          for (const cz of [minZ, maxZ]) {
+            v.set(cx, cy, cz).applyMatrix4(camera.matrixWorldInverse);
+            if (v.z >= -1e-4) continue;
+            v.applyMatrix4(camera.projectionMatrix);
+            if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+            const sx = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+            const sy = rect.top + (0.5 - v.y * 0.5) * rect.height;
+            if (sx < left) left = sx;
+            if (sx > right) right = sx;
+            if (sy < top) top = sy;
+            if (sy > bottom) bottom = sy;
+            cornerHits++;
+          }
+        }
+      }
+      const hullRect = cornerHits >= 2 ? { left, top, right, bottom } : null;
+
+      v.set(pose.pos[0], pose.pos[1] + h * 0.5, pose.pos[2]).applyMatrix4(camera.matrixWorldInverse);
+      const depth = v.z < -1e-4 ? -v.z : Infinity;
+
+      let bx = hullRect ? (hullRect.left + hullRect.right) * 0.5 : NaN;
+      let by = hullRect ? hullRect.top : NaN;
+      let radius = 12;
+      if (sprite && sprite.visible) {
+        v.copy(sprite.position).applyMatrix4(camera.matrixWorldInverse);
+        if (v.z < -1e-4) {
+          const z = v.z;
+          v.applyMatrix4(camera.projectionMatrix);
+          if (Number.isFinite(v.x) && Number.isFinite(v.y)) {
+            const worldSize = sprite.scale.x > 0 ? sprite.scale.x : LABEL_WORLD_SIZE;
+            const r = (worldSize * 0.47 * perspective * (rect.height / 2)) / -z;
+            if (r > 0) {
+              bx = rect.left + (v.x * 0.5 + 0.5) * rect.width;
+              by = rect.top + (0.5 - v.y * 0.5) * rect.height;
+              radius = r;
+            }
+          }
+        }
+      }
+      if (!Number.isFinite(bx) || !Number.isFinite(by)) continue;
+      anchors.push({ label, x: bx, y: by, radius, hullRect, depth });
+    }
+    return anchors;
+  }
+
   clear(): void {
     if (this.connectorLine) {
       this.scene.remove(this.connectorLine);
@@ -472,7 +621,8 @@ export class CompareVisuals {
     }
     this.comparison = null;
     this.lastFrame = null;
-    this.lastAppliedKey = '';
+    this.lastPoses = null;
+    this.lastAppliedPoses = null;
   }
 
   dispose(): void {

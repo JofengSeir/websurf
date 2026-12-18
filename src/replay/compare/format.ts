@@ -30,7 +30,7 @@ export interface DurationPairFormat {
 
 /**
  * formatValuePair 的返回值：成对数值、由已舍入值相减得到的差值及对应文本。
- * 供逐帧速度、摘要均值、能量细项等所有 A/B 成对读数共用，避免 raw delta 与显示值各舍入各的。
+ * 供逐帧速度、摘要均值等所有 A/B 成对读数共用，避免 raw delta 与显示值各舍入各的。
  */
 export interface ValuePairFormat {
   /** 两侧都能完成舍入且差值可由安全整数相减时 true；非有限输入或缩放溢出为 false。 */
@@ -190,11 +190,6 @@ export function formatDeltaTime(seconds: number, decimals = 2): string {
 /** 带符号速度差（u/s），如 `-49 u/s` / `+12 u/s` / `0 u/s`。 */
 export function formatDeltaSpeed(speed: number, decimals = 0): string {
   return formatSignedFixed(speed, decimals, ' u/s');
-}
-
-/** 带符号机械能差（相对百分比），如 `-0.9%` / `+1.2%` / `0.0%`。 */
-export function formatDeltaEnergyPct(pct: number, decimals = 1): string {
-  return formatSignedFixed(pct, decimals, '%');
 }
 
 /**

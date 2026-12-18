@@ -52,12 +52,16 @@ export class FlyCam {
   onLockChange: ((locked: boolean) => void) | null = null;
   /** 指针锁定失败回调（`pointerlockerror` 处理里调用）。 */
   onLockError: (() => void) | null = null;
+  /** 画布点击拦截钩子：返回 true 时不请求指针锁定（比对页点击 3D 徽章用）。 */
+  shouldInterceptCanvasClick: ((e: MouseEvent) => boolean) | null = null;
 
   attach(canvas: HTMLCanvasElement): void {
     this.canvas = canvas;
 
-    canvas.addEventListener('click', () => {
-      if (!this.locked && this.allowPointerLock) this.requestLock();
+    canvas.addEventListener('click', (e) => {
+      if (this.locked) return;
+      if (this.shouldInterceptCanvasClick?.(e)) return;
+      if (this.allowPointerLock) this.requestLock();
     });
 
     document.addEventListener('pointerlockerror', () => {
@@ -148,6 +152,15 @@ export class FlyCam {
         /* 忽略 */
       }
     }
+  }
+
+  /** 消费并清零本帧累计鼠标增量（供比对导播跟随相机环绕视角使用）。 */
+  consumeMouseDelta(): [number, number] {
+    const dx = this.mouseDx * this.mouseSensScale;
+    const dy = this.mouseDy * this.mouseSensScale;
+    this.mouseDx = 0;
+    this.mouseDy = 0;
+    return [dx, dy];
   }
 
   /** 每帧推进：锁定时先消化鼠标增量（改 yaw / pitch），再做按键位移；未锁定则两段都跳过。 */

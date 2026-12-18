@@ -157,7 +157,7 @@ export class TrackPanel {
     // 行 2：显隐 / 时间偏移 / 跟随 / 移除（控件顺序 = [显隐, 跟随, 移除]）
     const line2 = el('div', 'track-line track-line-ops');
 
-    const visBtn = el('button', 'track-btn', track.visible ? '◉' : '◌', {
+    const visBtn = el('button', 'track-btn', track.visible ? '显' : '隐', {
       type: 'button',
       title: track.visible ? '点击隐藏这条轨迹' : '点击显示这条轨迹',
     });
@@ -177,10 +177,18 @@ export class TrackPanel {
     offInput.title = '时间偏移（秒，0 ~ 3600）：本条的第 0 帧对应主时钟的这一刻，用来对齐起跑时刻不同的跑法';
     offInput.addEventListener('input', () => {
       const n = Number(offInput.value);
-      const valid = Number.isFinite(n);
+      const valid = offInput.value.trim() !== '' && Number.isFinite(n) && n >= 0 && n <= 3600;
       offInput.classList.toggle('invalid', !valid);
       if (!valid) return;
-      track.offset = Math.min(3600, Math.max(0, n)); // 上限 1 h：防止误输入把主时钟总长拉到荒谬长度
+      track.offset = n;
+      this.opts.onChange();
+    });
+    offInput.addEventListener('change', () => {
+      const n = Number(offInput.value);
+      const clamped = Number.isFinite(n) ? Math.min(3600, Math.max(0, n)) : track.offset;
+      track.offset = clamped;
+      offInput.value = String(clamped);
+      offInput.classList.remove('invalid');
       this.opts.onChange();
     });
     line2.appendChild(offInput);
@@ -188,7 +196,7 @@ export class TrackPanel {
 
     // 跟随（第一人称相机 / 速度读数取哪条）
     const following = tracks.followId === track.id;
-    const followBtn = el('button', 'track-btn', '◎', {
+    const followBtn = el('button', 'track-btn', '跟', {
       type: 'button',
       title: following
         ? '当前跟随目标（第一人称与速度读数取自这条）'

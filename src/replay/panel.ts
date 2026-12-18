@@ -90,10 +90,11 @@ export class ReplayPanel {
       onCleared: () => this.opts.onClearAll(),
     });
 
-    // 坐标映射（两个映射开关的界面侧；默认直读帧自身坐标、不叠加平移）
-    const mapBody = section(root, '坐标映射');
+    // 坐标映射（默认折叠，仅针对最近导入的一条轨道重导）
+    const mapFold = foldBox(root, '坐标映射（默认无需调整）');
+    const mapBody = mapFold.body;
     noteLine(mapBody)(
-      '默认直读 .replay 帧自身坐标（标准轴序 + 实测朝向映射）。轨迹与地图对不上时切换对照项，不用改任何平移。',
+      '默认直读 .replay 帧自身坐标（标准轴序 + 实测朝向映射）。仅在轨迹与地图对不上时切换，作用目标为最近导入的轨道。',
       'info',
     );
     checkField(

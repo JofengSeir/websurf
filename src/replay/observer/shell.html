@@ -1,5 +1,6 @@
 <div id="app">
   <canvas id="game"></canvas>
+  <div id="compareCrosshair" class="cmp-crosshair" aria-hidden="true"></div>
 
   <!-- 启动失败兜底面板：`#fatal`，初始化出错时由 `src/replay/observer/ui/hud.ts` 加上 `show` 类显示 -->
   <div id="fatal">
@@ -75,7 +76,7 @@
   </div>
 
 <!-- 拖拽高亮反馈条：`#dropzone`，拖拽期间由 `src/replay/observer/ui/hud.ts` 切换 `active` 类 -->
-  <div id="dropzone">松开鼠标：.bsp 加载地图、.replay 导入记录、.dem 导入录像</div>
+  <div id="dropzone">松开鼠标：.bsp 加载地图、.replay / .rec 导入记录、.dem 导入录像</div>
 
   <!-- 地图加载进度条（导演工作台风格：纯白主体 + 刻度尺，不遮挡侧栏与顶栏） -->
   <div id="loadingOverlay">
@@ -118,6 +119,7 @@
 
   <div id="topbar">
     <button class="iconbtn" id="helpBtn" type="button" title="操作帮助：键位 / 载入 / 播放基准">?</button>
+    <button class="iconbtn" id="cinemaToggle" type="button" title="纯净画面（快捷键 H）：隐藏面板与叠层">纯净</button>
     <button class="iconbtn active" id="sidebarToggle" type="button" title="显示 / 隐藏右侧面板">面板</button>
     <input id="bspFile" type="file" accept=".bsp" />
     <!-- 引导层「导入记录 / 录像」用的隐藏输入：类型由内容判定，不由 accept 决定去向
@@ -137,7 +139,7 @@
     </div>
     <div class="help-sec">
       <div class="help-h">载入地图与记录 / 录像</div>
-      <p>地图：引导层按钮；加载后地图页顶部「更换地图」；或把 <code>.bsp</code> 拖进窗口（换图会重建场景）。记录 / 录像：引导层「导入记录 / 录像」、记录页「选择记录文件…」（只收 <code>.replay</code>）、录像页「载入录像（.dem）」、或直接把文件拖进窗口 —— 四种入口都按**文件内容**分派，误选也会自动切到对应页面；URL 深链 <code>?bsp=&amp;replay=</code> 可直接打开配套资源。导入后底部显示「记录信息条」——<code>.replay</code> 头部元信息：成绩 / 玩家 / 地图 / 轨道 / tick / 帧段 / 日期；载入录像则显示「录像信息条」——<code>.dem</code> 独有事实：服务器 / 天空盒 / 协议 / 时长 / 事件 / 实体流规模 / 字符串表 / 包走读（逐项的诊断细节在悬停提示里）。</p>
+      <p>地图：引导层按钮或地图页「选择地图 / 更换地图」，也可把 <code>.bsp</code> 拖进窗口。记录 / 录像：引导层按钮、记录页（<code>.replay</code> / <code>.rec</code>）、录像页（<code>.dem</code>）、或直接拖入窗口——按文件内容自动分派。比对页拥有独立 A/B 槽位，可直接选文件或从「记录」页拷贝轨道；在 3D 视口中点击 A/B 徽章固定数据卡，点击空白处锁定鼠标自由飞行；切去「地图」或「显示」不会中断当前工作模式。</p>
     </div>
     <div class="help-sec">
       <div class="help-h">播放基准与坐标映射</div>
@@ -147,22 +149,22 @@
 
   <aside id="sidebar">
     <div id="tabs">
-      <button class="tab active" data-tab="map" type="button">地图</button>
-      <button class="tab" data-tab="replay" type="button">记录</button>
-      <button class="tab" data-tab="demo" type="button">录像</button>
-      <button class="tab" data-tab="compare" type="button">比对</button>
-      <button class="tab" data-tab="display" type="button">显示</button>
+      <div class="tab-group tab-group-modes" role="group" aria-label="工作模式">
+        <button class="tab session-live" data-tab="replay" type="button">记录</button>
+        <button class="tab" data-tab="demo" type="button">录像</button>
+        <button class="tab" data-tab="compare" type="button">比对</button>
+      </div>
+      <div class="tab-group tab-group-tools" role="group" aria-label="场景与显示">
+        <button class="tab active" data-tab="map" type="button">地图</button>
+        <button class="tab" data-tab="display" type="button">显示</button>
+      </div>
     </div>
-    <div class="tabpane active" id="pane-map"></div>
     <div class="tabpane" id="pane-replay"></div>
-    <!-- 录像页 `#pane-demo`：Source `.dem` 专用。内容由 `DemoPanel` 生成（时间线 + 玩家标注 + 详情），
-         与「记录」页的轨迹列表 / 播放控制**不共用**布局 —— `.dem` 给不出定长位姿，面板语义不同。
-         `src/replay/observer/app.ts` 的 `activeTab` / `demoPane` 与 `src/replay/demopanel.ts` 依赖此容器存在。 -->
     <div class="tabpane" id="pane-demo"></div>
     <div class="tabpane" id="pane-compare"></div>
+    <div class="tabpane active" id="pane-map"></div>
     <div class="tabpane" id="pane-display"></div>
     <div id="sidebarFoot">
-      <button type="button" class="sb-reset" id="viewerResetAll" title="将全部显示、性能与自由相机设置恢复为默认值">全部重置</button>
       <button type="button" class="sb-rev" id="viewerBuildRev" title="构建版本（点击复制）">
         <span class="sb-rev-k">REV</span><code class="sb-rev-v" id="viewerBuildRevText">dev</code>
       </button>
@@ -177,13 +179,15 @@
        注：`#timeline` 这个 id 是记录会话时间轴的稳定锚点（外部脚本与冒烟脚本按它断言）。 -->
   <div id="dock">
     <div id="session-replay" class="session-pane active">
-      <div id="compareStrip" class="compare-strip hidden"></div>
       <div id="replayMeta" class="hidden info-strip"></div>
       <div id="timeline" class="timeline hidden"></div>
     </div>
     <div id="session-demo" class="session-pane">
       <div id="demoInfo" class="hidden info-strip"></div>
       <div id="timelineDemo" class="timeline hidden"></div>
+    </div>
+    <div id="session-compare" class="session-pane">
+      <div id="compareDock" class="compare-dock hidden"></div>
     </div>
   </div>
 </div>

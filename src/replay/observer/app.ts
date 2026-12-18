@@ -30,7 +30,9 @@ import { DemoPanel } from '../demopanel.js';
 import { ReplaySession } from '../session.js';
 import type { SessionKind } from '../session.js';
 import { ComparePanel } from '../compare/panel.js';
-import { CompareVisuals } from '../compare/visuals.js';
+import { CompareSession, type CompareSide } from '../compare/session.js';
+import { CompareDock } from '../compare/dock.js';
+import { DirectorFollowCam } from '../compare/follow-cam.js';
 import { looksLikeShavitReplay, SHAVIT_SNIFF_BYTES } from '../shavit-replay.js';
 import { defaultRule, unionBbox } from '../types.js';
 import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../renderer-shared/config/render-panel-ui.js';
@@ -165,9 +167,10 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   };
 
   /** 当前上场的回放会话：帧循环、相机与 HUD 读数都只读它。 */
-  let activeKind: SessionKind = 'replay';
-  function activeSession(): ReplaySession {
-    return sessions[activeKind];
+  type ActiveSessionKind = SessionKind | 'compare';
+  let activeKind: ActiveSessionKind = 'replay';
+  function activeSession(): ReplaySession | null {
+    return activeKind === 'compare' ? null : sessions[activeKind];
   }
 
   // 遥测 HUD（速度读数 + 按键簇）速度读数挂顶层 `#telemetry`（定位由 CSS 决定），按键簇挂记录会话那条时间轴的右列 —— `.dem` 的 `Clip.buttons` 恒 `null`
@@ -194,75 +197,96 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   // 时间由帧循环推进（见 `frame`）；`bottom` 由它按 `#dock` 高度动态让位。
   const chatOverlay = new ChatOverlay(qs('chatOverlay') ?? dockFallback('chatOverlay'), qs('dock'));
 
-  /** 速度读数的显隐跟随当前上场会话有没有内容（录像载入完但还没点人时也该显示）。 */
+  /** 速度读数的显隐跟随当前上场会话有没有内容（比对会话使用底部比对栏与当前帧表，不显示单轨速度）。 */
   function syncTelemetry(): void {
-    telemetry.setTracks(activeSession().ready);
+    const s = activeSession();
+    telemetry.setTracks(s !== null && s.ready);
   }
 
-  // 双轨录像比对（VW-05 侧栏 + 底部可收起比对带 + 3D 双模型/偏差连线）
-  const compareVisuals = new CompareVisuals(scene);
-  const comparePane = qs('pane-compare');
-  const compareStrip = qs('compareStrip');
-  let activeTabName = 'replay';
-  /** 进入比对页时为展示 A/B 模型临时切到第三人称时记住的原视角；离开比对页恢复。 */
-  let compareRestoreMode: 'first' | 'third' | null = null;
-  const comparePanel = comparePane && compareStrip
-    ? new ComparePanel(comparePane, compareStrip, compareVisuals, {
-        onSeek: (clockTimeSec) => {
-          setActiveSession('replay');
-          const player = sessions.replay.player;
-          // 比对跳转不被循环区间夹住：目标落在区间外时清掉区间再跳。
-          if (clockTimeSec < player.rangeStart - 1e-6 || clockTimeSec > player.rangeStop + 1e-6) player.clearRange();
-          player.seek(clockTimeSec);
-          sessions.replay.timeline.refresh();
-          comparePanel?.updateCursor(clockTimeSec);
-        },
-        onComparisonChanged: () => syncCompareStage(),
-        onOpenReplay: () => switchTab('replay'),
-        onToggleLock: () => {
-          if (document.pointerLockElement === gameCanvas) document.exitPointerLock();
-          else fly.requestLock();
-        },
-      }, gameCanvas)
-    : null;
-  comparePanel?.setActive(false);
-  fly.onLockChange = (locked) => comparePanel?.setPointerLocked(locked);
-
-  /** 比对页上场时才接管 3D 幽灵：同时显示 A/B 两个状态模型；从第一人称进入时切到第三人称，离开后恢复。 */
-  function syncCompareStage(): void {
-    const onCompare = activeTabName === 'compare';
-    const show = onCompare && comparePanel?.currentComparison != null;
-    // 比对页点击空白不锁鼠标（留给徽章点击固定卡片）；循环区间控件隐藏，避免与比对轨 A / B 混淆。
-    fly.allowPointerLock = !onCompare;
-    sessions.replay.timeline.setRangeControlsHidden(onCompare);
-    sessions.replay.visuals.setGhostsSuppressed(show);
-    const player = sessions.replay.player;
-    if (show) {
-      if (player.mode === 'first') {
-        compareRestoreMode = 'first';
-        sessions.replay.timeline.setMode('third');
+  // 独立双轨比对会话（VW-03 侧栏 + 单层比对底栏 + 3D 双模型/偏差连线）
+  const compareSession = new CompareSession(scene, qs('session-compare') ?? dockFallback('session-compare'));
+  const compareDock = new CompareDock(qs('compareDock') ?? dockFallback('compareDock'), compareSession);
+  const directorCam = new DirectorFollowCam();
+  directorCam.attach(gameCanvas, () => activeKind === 'compare' && compareSession.followSide !== null);
+  let lastFollowSide: CompareSide | null = null;
+  compareSession.subscribe(() => {
+    const next = compareSession.followSide;
+    if (next !== lastFollowSide) {
+      if (next !== null) {
+        const pose = compareSession.getFollowPose();
+        if (pose) directorCam.beginFollow(pose, scene.camera, lastFollowSide !== null);
+      } else {
+        directorCam.reset();
       }
-    } else if (compareRestoreMode !== null) {
-      if (player.mode === 'third') sessions.replay.timeline.setMode(compareRestoreMode);
-      compareRestoreMode = null;
+      lastFollowSide = next;
+    }
+  });
+  const comparePane = qs('pane-compare');
+  let activeTabName = 'map';
+
+  async function importCompareSlotFile(side: CompareSide, file: File): Promise<void> {
+    const kind = await sniffFileKind(file);
+    if (kind !== 'replay' && kind !== 'rec') {
+      await routeFile(file);
+      return;
+    }
+    hud.hideGuide();
+    hud.flashReplayStatus(`正在导入比对槽位 ${side}：${file.name}…`, 8000);
+    try {
+      const result = await importer.import(file, defaultRule(), file.name, (phase, done, total) => {
+        if (phase === 'parse' && total > 1) {
+          hud.flashReplayStatus(`解析 ${file.name}… ${Math.round((done / total) * 100)}%`, 8000);
+        }
+      });
+      compareSession.setSlotClip(side, result.clip, file.name);
+      hud.flashReplayStatus('');
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      hud.flashReplayStatus(`槽位 ${side} 导入失败：${msg}`, 6000);
     }
   }
+
+  const comparePanel = comparePane
+    ? new ComparePanel(comparePane, compareSession, {
+        onImportSlotFile: importCompareSlotFile,
+        getReplayTracks: () => sessions.replay.tracks,
+        onFocusCamera: (pose) => applyPose(pose),
+      }, gameCanvas)
+    : null;
+  fly.onLockChange = (locked) => comparePanel?.setPointerLocked(locked);
+  fly.shouldInterceptCanvasClick = (e) => (
+    directorCam.consumeJustDragged()
+    || (activeKind === 'compare' && (comparePanel?.tryHandleCanvasClick(e.clientX, e.clientY) ?? false))
+  );
 
   /** 会话状态变化后的统一收尾：同步本会话的 3D / 时间轴 / 信息条，并按需刷新全局遥测显隐。 */
   function syncSession(kind: SessionKind): void {
     sessions[kind].sync();
-    if (kind === 'replay') comparePanel?.setTracks(sessions.replay.tracks);
+    if (kind === 'replay') comparePanel?.refreshReplaySources();
     if (activeKind === kind) syncTelemetry();
   }
 
   /** 会话上场（唯一的状态切换原语；`deactivate` 对已下场的会话是空操作）。 */
-  function setActiveSession(kind: SessionKind): void {
-    if (activeKind !== kind) sessions[activeKind].deactivate();
+  function setActiveSession(kind: ActiveSessionKind): void {
+    if (activeKind !== kind) {
+      if (activeKind === 'compare') compareSession.deactivate();
+      else sessions[activeKind].deactivate();
+    }
     activeKind = kind;
-    sessions[kind].activate();
-    comparePanel?.setActive(kind === 'replay' && activeTabName === 'compare');
+    if (kind === 'compare') {
+      compareSession.activate();
+      compareDock.refresh();
+    } else {
+      sessions[kind].activate();
+      sessions[kind].timeline.refresh();
+    }
+    for (const t of tabButtons) {
+      const dt = t.dataset.tab;
+      if (dt === 'replay' || dt === 'demo' || dt === 'compare') {
+        t.classList.toggle('session-live', dt === kind);
+      }
+    }
     syncTelemetry();
-    sessions[kind].timeline.refresh();
     // 对话浮层只在录像会话上场时露面（记录链路没有对话数据；数据留着，切回来立刻恢复）。
     chatOverlay.setShown(kind === 'demo');
   }
@@ -271,16 +295,12 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   const tabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.tab'));
   const tabPanes = Array.from(document.querySelectorAll<HTMLElement>('.tabpane'));
 
-  /** 唯一的 tab 切换点。 */
+  /** 唯一的 tab 切换点：切到工作模式会切换会话，切到「地图 / 显示」保持当前会话不变。 */
   function switchTab(name: string): void {
     activeTabName = name;
     for (const t of tabButtons) t.classList.toggle('active', t.dataset.tab === name);
     for (const pane of tabPanes) pane.classList.toggle('active', pane.id === `pane-${name}`);
-    if (name === 'replay' || name === 'compare') setActiveSession('replay');
-    else if (name === 'demo') setActiveSession('demo');
-    syncCompareStage();
-    // 回放页的面板在侧栏里：进回放页时把收起的侧栏放回来（dock 全宽与速度 HUD 居中随之还原，
-    // 与 sidebarToggle 的 toggle 成对）。
+    if (name === 'replay' || name === 'demo' || name === 'compare') setActiveSession(name);
     if (name !== 'map' && sidebarEl?.classList.contains('hidden')) {
       sidebarEl.classList.remove('hidden');
       sidebarToggle?.classList.add('active');
@@ -317,7 +337,11 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       mapPane,
       (pose) => {
         // 回放中相机由活动会话驱动，出生点跳转不抢镜头（想自由观察请切第三人称）
-        if (activeSession().cameraSample()) return;
+        const s = activeSession();
+        if (s?.cameraSample()) {
+          hud.flashStatus('当前处于第一人称回放，请先切到第三人称（自由观察）再跳转出生点', 4000);
+          return;
+        }
         applyPose(pose);
       },
     );
@@ -752,6 +776,10 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       return;
     }
     if (kind === 'replay' || kind === 'rec') {
+      if (activeTabName === 'compare') {
+        await importCompareSlotFile(compareSession.nextEmptySlot(), file);
+        return;
+      }
       activateTab('replay');
       await replayPanel?.loadFile(file);
       return;
@@ -886,12 +914,41 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     get demo() {
       return sessionApi('demo');
     },
+    /** 独立双轨比对会话内省 + 播放控制。 */
+    get compare() {
+      const p = compareSession.player;
+      return {
+        active: compareSession.isActive,
+        ready: compareSession.ready,
+        hasA: compareSession.getSlot('A') !== null,
+        hasB: compareSession.getSlot('B') !== null,
+        time: p.time,
+        duration: p.duration,
+        playing: p.playing,
+        alignMode: compareSession.currentAlignMode,
+        spatialTrusted: compareSession.isSpatialTrusted,
+        followSide: compareSession.followSide,
+        setFollow: (side: CompareSide | null) => compareSession.setFollowSide(side),
+        play: () => p.play(),
+        pause: () => p.pause(),
+        seek: (sec: number) => compareSession.seek(sec),
+        setSpeed: (x: number) => { p.speed = Math.max(0.1, Math.min(16, Number(x) || 1)); },
+        swap: () => compareSession.swapSlots(),
+        clear: () => compareSession.clearAll(),
+      };
+    },
     /** 当前上场的会话与两侧的就绪情况（切换正确性的只读内省）。 */
     get session() {
       return {
         active: activeKind,
         replay: { active: sessions.replay.isActive, ready: sessions.replay.ready, trackCount: sessions.replay.tracks.length },
         demo: { active: sessions.demo.isActive, ready: sessions.demo.ready, trackCount: sessions.demo.tracks.length },
+        compare: {
+          active: compareSession.isActive,
+          ready: compareSession.ready,
+          hasA: compareSession.getSlot('A') !== null,
+          hasB: compareSession.getSlot('B') !== null,
+        },
       };
     },
   };
@@ -965,7 +1022,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     // 录像会话的逐帧面板刷新（只有它上场时才做）
     // 记录会话上场时这里整段不执行：花名册的在线态与名称轮换是录像页自己的事，
     // 不该在记录页白白遍历几十万条采样（本仓夹具曾因此在帧循环里做上千万次浮点运算）。
-    if (s.kind === 'demo' && demoPanel) {
+    if (s?.kind === 'demo' && demoPanel) {
       // 名称轮换：记录机器人沿用同一人物改名显示当前关卡 ⇒ 每帧按当前 tick 刷新玩家行名字。
       demoPanel.refreshNames();
       demoPanel.refreshRoster();
@@ -1003,7 +1060,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       }
 
       // 自动跟随视角的优先级：① 第一位真人的优先级最高：播放头走到他在场的时刻就切到他，并且不再被后进来的机器人抢走；② 他不在场时（还没进服，或中途退出去了）跟着「此刻真的在动」的那位，至少让观看者有点东西看。
-      if (autoFollow && s.player.playing) {
+      if (autoFollow && s?.player.playing) {
         const roster = demoPanel.roster(0);
         // 第一位真人 = 进场时刻最早、且本工程采到了位姿的那位真人（没有人选时为 null）。
         let firstHuman: { entity: number; from: number } | null = null;
@@ -1061,11 +1118,15 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     const dt = Math.min((now - lastNow) / 1000, 0.05); // 帧间隔（秒），上限 50 ms
     lastNow = now;
 
-    // 只有活动会话推进主时钟并刷新 3D 呈现：另一个会话停表（时间与轨道全部保留）。
-    s.tick(dt);
-    if (s.kind === 'replay') comparePanel?.updateCursor(s.player.time);
+    // 只有活动会话推进主时钟并刷新 3D 呈现：其余会话停表（时间与轨道全部保留）。
+    if (activeKind === 'compare') {
+      compareSession.tick(dt);
+    } else if (s) {
+      s.tick(dt);
+    }
 
-    const sample = s.cameraSample();
+    const sample = s ? s.cameraSample() : null;
+    const followPose = activeKind === 'compare' ? compareSession.getFollowPose() : null;
     if (sample) {
       // 第一人称：相机完全由该会话驱动（鼠标视角不介入，想自由观察请切第三人称）
       fly.drivesCamera = false;
@@ -1078,6 +1139,14 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         sample.ang[2] * DEG2RAD,
       );
       fly.applyToWithRoll(scene.camera, sample.eyeHeight);
+    } else if (followPose) {
+      // 第三人称导播惯性跟随：由 DirectorFollowCam 驱动相机并回写 fly 位姿以保持 HUD 与退出无缝衔接
+      fly.drivesCamera = false;
+      fly.allowMove = false;
+      fly.roll = 0;
+      const delta = fly.locked ? fly.consumeMouseDelta() : ([0, 0] as const);
+      const res = directorCam.update(dt, followPose, delta, fly.mouseSensScale, scene.camera);
+      fly.setWorld(res.feetPos, res.yawRad, res.pitchRad, 0);
     } else {
       fly.roll = 0; // 退出回放：清掉 roll 残留，避免自由飞行相机倾斜
       fly.drivesCamera = true;
@@ -1087,8 +1156,10 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     }
 
     scene.render(now);
-    compareVisuals.renderOverlay(scene.renderer, scene.camera);
-    comparePanel?.refreshHover();
+    if (activeKind === 'compare') {
+      compareSession.visuals.renderOverlay(scene.renderer, scene.camera);
+      comparePanel?.refreshHover();
+    }
 
     // Source 实体运行期：与渲染同帧推进（相机位姿即玩家状态，0 延迟输出当帧消费）。
     entitySystem?.frame(dt);
@@ -1096,12 +1167,17 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     if (now - hudAt >= 80) {
       hudAt = now;
       hud.setPose(poseText(fly.getPose()));
-      s.timeline.refresh();
-      // 遥测 HUD：速度双读数（横向/竖向）+ 按键可视化（跟随轨道当前帧）。
-      const follow = s.player.tracks.follow;
-      const frameButtons = follow?.clip.buttons ?? null;
-      const fi = s.player.indexAt(s.player.time);
-      telemetry.update(s.player.sample(), frameButtons ? frameButtons[fi] ?? null : null);
+      if (activeKind === 'compare') {
+        compareDock.refresh();
+        comparePanel?.updateCurrentReadout();
+      } else if (s) {
+        s.timeline.refresh();
+        // 遥测 HUD：速度双读数（横向/竖向）+ 按键可视化（跟随轨道当前帧）。
+        const follow = s.player.tracks.follow;
+        const frameButtons = follow?.clip.buttons ?? null;
+        const fi = s.player.indexAt(s.player.time);
+        telemetry.update(s.player.sample(), frameButtons ? frameButtons[fi] ?? null : null);
+      }
     }
   }
 
@@ -1204,11 +1280,14 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       type: 'button',
       title: '隐藏左上状态、速度遥测与左下聊天浮层，便于截图或录屏（快捷键 H）',
     });
+    const cinemaTopBtn = document.getElementById('cinemaToggle') as HTMLButtonElement | null;
     const toggleCinema = (): void => {
       const on = document.body.classList.toggle('cinema-mode');
       cinemaBtn.classList.toggle('active', on);
+      cinemaTopBtn?.classList.toggle('active', on);
     };
     cinemaBtn.addEventListener('click', toggleCinema);
+    cinemaTopBtn?.addEventListener('click', toggleCinema);
     window.addEventListener('keydown', (e) => {
       if (e.code !== 'KeyH' || e.repeat || e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target as Element | null;
@@ -1375,6 +1454,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       prefs.mouseSensScale = 1;
       document.body.classList.remove('cinema-mode');
       cinemaBtn.classList.remove('active');
+      document.getElementById('cinemaToggle')?.classList.remove('active');
       setOptimizeFlags(prefs.optimize);
       fly.flySpeed = FLY_SPEED;
       fly.mouseSensScale = 1;
@@ -1403,9 +1483,15 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       onScheduleRebuild: () => scheduleMapReload(),
       onResetAll: () => resetViewerDisplayPrefs(),
     });
-    displayPanelHandle = buildRenderPanel(rpHost, { ...api, inspectViewer: inspect, simulate: simulate ? 'viewer' : undefined });
-    bindTwoStepReset(document.getElementById('viewerResetAll') as HTMLButtonElement | null, {
-      idleText: '全部重置',
+    displayPanelHandle = buildRenderPanel(rpHost, { ...api, hideResetAll: true, inspectViewer: inspect, simulate: simulate ? 'viewer' : undefined });
+    const resetAllBtn = el('button', 'rp-reset-all', '重置显示与相机设置', {
+      id: 'viewerResetAll',
+      type: 'button',
+      title: '将全部显示、性能与自由相机设置恢复为默认值',
+    });
+    host.appendChild(resetAllBtn);
+    bindTwoStepReset(resetAllBtn, {
+      idleText: '重置显示与相机设置',
       confirmText: '确认重置?',
       doneText: '已重置 ✓',
       onConfirm: () => {
@@ -1418,5 +1504,8 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   setupDisplayPanel();
 
   // 关闭确认兜底（Ctrl+W 防误关）浏览器不允许页面用 keydown preventDefault 拦截 Ctrl+W 这类浏览器快捷键，但 beforeunload 可以：标签页关闭 / 刷新 / 离开前弹原生确认框
-  installCloseGuard(() => ({ hasMap: loadedMapName !== '', hasSession: sessions.replay.ready || sessions.demo.ready }));
+  installCloseGuard(() => ({
+    hasMap: loadedMapName !== '',
+    hasSession: sessions.replay.ready || sessions.demo.ready || compareSession.ready,
+  }));
 }

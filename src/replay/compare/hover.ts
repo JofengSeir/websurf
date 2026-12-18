@@ -11,8 +11,35 @@ import { formatFixed, formatValuePair, NOT_AVAILABLE_TEXT, roundTo } from './for
 export type CompareHoverSide = 'A' | 'B';
 export type CompareHoverTone = 'ok' | 'err' | 'muted' | 'neutral';
 
+export interface CompareKeyDef {
+  readonly mask: number;
+  readonly label: string;
+  readonly wide?: boolean;
+}
+
+/** 8 键位定义（与回放遥测 `.tm-keys` 同一 Source `IN_*` 位掩码）。 */
+export const COMPARE_KEY_DEFS: readonly CompareKeyDef[] = [
+  { mask: 1 << 25, label: 'Q' },
+  { mask: 1 << 3, label: 'W' },
+  { mask: 1 << 26, label: 'E' },
+  { mask: 1 << 9, label: 'A' },
+  { mask: 1 << 4, label: 'S' },
+  { mask: 1 << 10, label: 'D' },
+  { mask: 1 << 2, label: '蹲' },
+  { mask: 1 << 1, label: '跳', wide: true },
+];
+
+export function formatButtonsText(buttons: number | null): string {
+  if (buttons === null) return NOT_AVAILABLE_TEXT;
+  const pressed: string[] = [];
+  for (const k of COMPARE_KEY_DEFS) {
+    if ((buttons & k.mask) !== 0) pressed.push(k.label);
+  }
+  return pressed.length > 0 ? pressed.join(' · ') : '无按键';
+}
+
 export interface CompareHoverRow {
-  key: 'speed' | 'time' | 'energy';
+  key: 'speed' | 'time' | 'height' | 'keys';
   label: string;
   value: string;
   tone: CompareHoverTone;
@@ -22,16 +49,18 @@ export interface CompareHoverModel {
   side: CompareHoverSide;
   other: CompareHoverSide;
   alignLabel: string;
-  /** 当前悬停轨自己的 3D 速度读数，作为相对差值之外的情境。 */
+  /** 当前悬停轨自己的水平速度（XY）读数，作为主读数。 */
+  currentHorizSpeed: string;
+  /** 当前悬停轨自己的 3D 综合速度读数。 */
   currentSpeed: string;
+  buttons: number | null;
   rows: CompareHoverRow[];
   note: string | null;
 }
 
 const ALIGN_LABELS: Record<CompareAlignMode, string> = {
-  spatial: '同一位置',
-  time: '同一时刻',
-  progress: '同一进度',
+  spatial: '同处对照',
+  time: '同时起跑',
 };
 
 /** 按轨道色亮度挑深/浅墨色，和 3D 徽章的高对比字母保持一致。 */
@@ -56,10 +85,12 @@ export function formatCompareHover(
 ): CompareHoverModel {
   const sign = side === 'B' ? 1 : -1;
   const rows: CompareHoverRow[] = [];
+  const horiz = side === 'A' ? frame.horizSpeedA : frame.horizSpeedB;
+  const currentHorizSpeed = Number.isFinite(horiz) ? formatFixed(horiz, 0) + ' u/s' : NOT_AVAILABLE_TEXT;
   const current = side === 'A' ? frame.speedA : frame.speedB;
   const currentSpeed = Number.isFinite(current) ? formatFixed(current, 0) + ' u/s' : NOT_AVAILABLE_TEXT;
 
-  const speed = formatValuePair(frame.speedA, frame.speedB, 0);
+  const speed = formatValuePair(frame.horizSpeedA, frame.horizSpeedB, 0);
   if (!speed.available) {
     rows.push({ key: 'speed', label: '速度差', value: '—', tone: 'muted' });
   } else {
@@ -71,7 +102,7 @@ export function formatCompareHover(
 
   if (alignMode === 'time') {
     // 时间对齐取的是同一相对时刻，两侧时间差只是采样残差，不能写成谁快谁慢。
-    rows.push({ key: 'time', label: '用时差', value: '同一时刻', tone: 'neutral' });
+    rows.push({ key: 'time', label: '用时差', value: '同时起跑', tone: 'neutral' });
   } else {
     const time = formatValuePair(frame.relTimeA, frame.relTimeA + frame.deltaTime, 2);
     if (!time.available) {
@@ -85,25 +116,37 @@ export function formatCompareHover(
   }
 
   if (spatialTrusted) {
-    if (Number.isFinite(frame.deltaMePct)) {
-      const delta = roundTo(sign * frame.deltaMePct, 1);
-      if (delta > 0) rows.push({ key: 'energy', label: '机械能差', value: '多 ' + formatFixed(delta, 1) + '%', tone: 'neutral' });
-      else if (delta < 0) rows.push({ key: 'energy', label: '机械能差', value: '少 ' + formatFixed(-delta, 1) + '%', tone: 'neutral' });
-      else rows.push({ key: 'energy', label: '机械能差', value: '相同', tone: 'neutral' });
+    if (Number.isFinite(frame.deltaUp)) {
+      const delta = roundTo(sign * frame.deltaUp, 0);
+      if (delta > 0) rows.push({ key: 'height', label: '高度差', value: '高 ' + formatFixed(delta, 0) + ' u', tone: 'neutral' });
+      else if (delta < 0) rows.push({ key: 'height', label: '高度差', value: '低 ' + formatFixed(-delta, 0) + ' u', tone: 'neutral' });
+      else rows.push({ key: 'height', label: '高度差', value: '同高', tone: 'neutral' });
     } else {
-      rows.push({ key: 'energy', label: '机械能差', value: '—', tone: 'muted' });
+      rows.push({ key: 'height', label: '高度差', value: NOT_AVAILABLE_TEXT, tone: 'muted' });
     }
   }
 
+  const buttons = side === 'A' ? frame.buttonsA : frame.buttonsB;
+  if (frame.buttonsA !== null || frame.buttonsB !== null) {
+    rows.push({
+      key: 'keys',
+      label: '按键',
+      value: formatButtonsText(buttons),
+      tone: buttons !== null && buttons !== 0 ? 'neutral' : 'muted',
+    });
+  }
+
   const notes: string[] = [];
-  if (alignMode === 'time') notes.push('按同一时刻对齐 · 不比较先后');
+  if (alignMode === 'time') notes.push('按同时起跑对齐 · 不比较同点先后');
   if (!spatialTrusted) notes.push('地图不可信 · 仅显示速度与用时差');
 
   return {
     side,
     other: side === 'A' ? 'B' : 'A',
     alignLabel: ALIGN_LABELS[alignMode],
+    currentHorizSpeed,
     currentSpeed,
+    buttons,
     rows,
     note: notes.length > 0 ? notes.join(' · ') : null,
   };
@@ -133,6 +176,7 @@ export class CompareHoverCard {
   private relativeEl: HTMLElement | null = null;
   private alignEl: HTMLElement | null = null;
   private currentSpeedEl: HTMLElement | null = null;
+  private totalSpeedEl: HTMLElement | null = null;
   private readonly rowEls = new Map<CompareHoverRow['key'], { label: HTMLElement; value: HTMLElement }>();
   private noteEl: HTMLElement | null = null;
   private key = '';
@@ -163,14 +207,27 @@ export class CompareHoverCard {
     primary.className = 'cmp-hover-primary';
     const primaryLabel = this.doc.createElement('span');
     primaryLabel.className = 'cmp-hover-k';
-    primaryLabel.textContent = '当前速度';
+    primaryLabel.textContent = '水平速度';
     this.currentSpeedEl = this.doc.createElement('span');
     this.currentSpeedEl.className = 'cmp-hover-primary-v';
     this.currentSpeedEl.textContent = NOT_AVAILABLE_TEXT;
     primary.append(primaryLabel, this.currentSpeedEl);
     root.appendChild(primary);
 
-    for (const key of ['speed', 'time', 'energy'] as const) {
+    const totalRow = this.doc.createElement('div');
+    totalRow.className = 'cmp-hover-row';
+    totalRow.dataset.row = 'total-speed';
+    const totalK = this.doc.createElement('span');
+    totalK.className = 'cmp-hover-k';
+    totalK.textContent = '综合速度';
+    const totalV = this.doc.createElement('span');
+    totalV.className = 'cmp-hover-v';
+    totalV.textContent = NOT_AVAILABLE_TEXT;
+    totalRow.append(totalK, totalV);
+    root.appendChild(totalRow);
+    this.totalSpeedEl = totalV;
+
+    for (const key of ['speed', 'time', 'height', 'keys'] as const) {
       const row = this.doc.createElement('div');
       row.className = 'cmp-hover-row';
       row.dataset.row = key;
@@ -211,7 +268,8 @@ export class CompareHoverCard {
     }
     this.setText(this.relativeEl, model.side + ' 相对 ' + model.other);
     this.setText(this.alignEl, model.alignLabel);
-    this.setText(this.currentSpeedEl, model.currentSpeed);
+    this.setText(this.currentSpeedEl, model.currentHorizSpeed);
+    this.setText(this.totalSpeedEl, model.currentSpeed);
     root.style.borderLeftColor = color;
 
     for (const [key, nodes] of this.rowEls) {

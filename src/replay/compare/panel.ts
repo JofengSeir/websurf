@@ -1,31 +1,26 @@
 /**
- * 录像比对面板（右侧 `VW-05` 比对页签 + 底部可收起双轨比对带）。
+ * 双轨记录比对面板（右侧 `VW-03` 比对页签）：顶部固定 A/B 槽位与对齐方式，下方滚动展示分析读数。
  *
- * 地图可信度门控：仅地图相同（same）或用户手动确认同图的未知图（unknown）才显示位置、朝向、机械能/掉能与
- * 3D 偏差连线；地图不同（different）或未确认时降级为地图无关指标（总耗时、平均速度、速度差、快慢色带）。
- * 所有读数经 format.ts 统一舍入并标明主体（A 基准 / B 对比，差值 B − A）与单位；比对带、关键差异与
- * 底部时间轴统一使用主时钟秒（0 = 起跑帧，prerun 为负）。
+ * 槽位完全独立于「记录」页：支持直接导入 `.replay` / `.rec`、从「记录」页已载入轨道拷贝、
+ * 互换 A↔B、单独显隐/改色/清空，以及一键将相机飞到当前帧附近。
  */
+import type { Pose } from '../support/pose.js';
 import type { Track } from '../types.js';
 import {
-  compareFrameAtClockTime,
-  computeReplayComparison,
-  resolveReplayMapInfo,
   type CompareAlignMode,
-  type CompareFrame,
-  type CompareMoment,
-  type ReplayComparison,
   type ReplayMapInfo,
-  type ReplayMapStatus,
 } from './metrics.js';
 import {
   formatDurationPair,
   formatFixed,
   formatMapName,
+  formatSignedFixed,
   formatValuePair,
   NOT_AVAILABLE_TEXT,
+  roundTo,
 } from './format.js';
 import {
+  COMPARE_KEY_DEFS,
   CompareHoverCard,
   formatCompareHover,
   inkFor,
@@ -34,26 +29,27 @@ import {
 } from './hover.js';
 import {
   chooseSpatialConnectorColor,
-  type CompareBadgeAnchor,
-  type CompareVisuals,
+  pickCompareTarget,
 } from './visuals.js';
+import {
+  DEFAULT_COMPARE_COLOR_A,
+  DEFAULT_COMPARE_COLOR_B,
+  type CompareSession,
+  type CompareSide,
+} from './session.js';
 
 export interface ComparePanelCallbacks {
-  onSeek: (clockTimeSec: number) => void;
-  onComparisonChanged?: (cmp: ReplayComparison | null) => void;
-  /** 无记录或不足两条时跳到「记录」页导入；未提供时不显示跳转按钮。 */
-  onOpenReplay?: () => void;
-  /** 显示选项里的「锁定鼠标视角 / 解除鼠标锁定」；未提供时按钮无效。 */
-  onToggleLock?: () => void;
+  onImportSlotFile: (side: CompareSide, file: File) => Promise<void>;
+  getReplayTracks: () => readonly Track[];
+  onFocusCamera: (pose: Pose) => void;
 }
 
 const ALIGN_MODES: readonly { mode: CompareAlignMode; label: string; title: string }[] = [
-  { mode: 'spatial', label: '同一位置', title: '同一位置：在 B 的路线窗口内找离 A 当前帧最近的一帧（需要地图可信）。' },
-  { mode: 'time', label: '同一时刻', title: '同一时刻：按各自起跑后的相对时刻对照（只对齐时间，不比较谁先到）。' },
-  { mode: 'progress', label: '同一进度', title: '同一进度：按各自已跑路程的百分比对照。' },
+  { mode: 'time', label: '同时起跑', title: '按各自起跑后的相同秒数配对（Ghost 竞速视角，不比较同点先后）。' },
+  { mode: 'spatial', label: '同处对照', title: '以 A 当前位置为基准，在 B 的路线里按顺序找 3D 距离最近的一帧配对（需同图）。' },
 ];
 
-const TIME_BASIS_NOTE = '比对时间统一用主时钟秒（0 = 起跑帧，prerun 为负）；比对带、关键差异与底部时间轴同一口径。';
+const TIME_BASIS_NOTE = '比对时间统一用主时钟秒（0 = 起跑帧，prerun 为负）。';
 
 function toHexColor(color: number): string {
   return '#' + (color & 0xffffff).toString(16).padStart(6, '0');
@@ -67,62 +63,42 @@ interface PairItem {
 }
 
 interface NowReadoutRefs {
-  speed: Record<CompareHoverSide, HTMLElement>;
-  rows: Record<'speed' | 'time' | 'energy', {
+  horizSpeed: Record<CompareHoverSide, HTMLElement>;
+  totalSpeed: Record<CompareHoverSide, HTMLElement>;
+  rows: Record<'speed' | 'time' | 'height', {
     row: HTMLElement;
     values: Record<CompareHoverSide, HTMLElement>;
   }>;
+  keysRow: HTMLElement;
+  keysGrid: Record<CompareHoverSide, HTMLElement>;
+  keys: Record<CompareHoverSide, Array<{ mask: number; el: HTMLElement }>>;
 }
 
 export class ComparePanel {
-  private tracks: readonly Track[] = [];
-  private trackAId = '';
-  private trackBId = '';
-  private alignMode: CompareAlignMode = 'spatial';
-  private show3d = true;
-  private showStrip = true;
-  private stripCollapsed = true;
-  private active = true;
-  private comparison: ReplayComparison | null = null;
-  /** unknown 地图由用户手动确认同图；只对当前 A/B 组合有效，切轨或轨道列表变化即重置。 */
-  private mapConfirmSame = false;
-  /** 当前 A/B 是否视为同一地图可信（same 或 unknown + 手动确认）；different 永远为 false。 */
-  private spatialTrusted = false;
-  /** 上一次 setTracks 观察到的轨道结构快照：replaceClip 会原地改写 Track.clip，必须比 clip 引用才能发现同 id 换片。 */
-  private seenTrackKey = '';
-  private seenTrackAId = '';
-  private seenTrackBId = '';
-  private seenClipA: Track['clip'] | null = null;
-  private seenClipB: Track['clip'] | null = null;
-  private lastClockTime = 0;
-  /** 时钟未跨越下一帧且比对结果/激活状态未变时跳过重复求值与 DOM 写入。 */
-  private lastAppliedTime = Number.NaN;
-  private cursorDirty = true;
-
-  /** 当前游标帧，供徽章悬停卡按同一帧数据格式化。 */
-  private lastFrame: CompareFrame | null = null;
-  private stripHeadEl: HTMLElement | null = null;
   private hoverCanvas: HTMLCanvasElement | null = null;
   private hoverCard: CompareHoverCard | null = null;
   private hoverX = 0;
   private hoverY = 0;
   private hoverPointerOn = false;
-  /** 指针锁定期间忽略鼠标悬停，以画布中心为命中点。 */
   private pointerLocked = false;
-  /** 点击徽章后固定的读数卡；再点同一徽章或点空白取消。 */
   private pinnedLabel: CompareHoverSide | null = null;
-  /** renderPane 重建的「当前帧」常驻读数节点；updateCursor 只改文本不重建。 */
   private nowReadoutEl: NowReadoutRefs | null = null;
-  private lockBtnEl: HTMLButtonElement | null = null;
-  private lockHintEl: HTMLElement | null = null;
+  private copySelects: HTMLSelectElement[] = [];
+  private alignFoldOpen = false;
 
   constructor(
     private readonly pane: HTMLElement,
-    private readonly stripHost: HTMLElement,
-    private readonly visuals: CompareVisuals,
+    private readonly session: CompareSession,
     private readonly callbacks: ComparePanelCallbacks,
     hoverCanvas?: HTMLCanvasElement,
   ) {
+    this.session.subscribe(() => {
+      if (!this.session.isActive) {
+        this.pinnedLabel = null;
+        this.hideHover();
+      }
+      this.render();
+    });
     this.render();
     if (hoverCanvas) this.attachHover(hoverCanvas);
   }
@@ -141,50 +117,45 @@ export class ComparePanel {
     });
     canvas.addEventListener('pointerleave', () => {
       this.hoverPointerOn = false;
+      canvas.style.cursor = '';
       if (!this.pinnedLabel) this.hideHover();
-    });
-    canvas.addEventListener('click', (e) => {
-      if (document.pointerLockElement === canvas || this.pointerLocked) return;
-      this.handleCanvasClick(canvas, e.clientX, e.clientY);
     });
   }
 
-  /** 点击徽章切换固定/取消固定；点击空白取消固定。比对页画布空白不再触发指针锁定。 */
-  private handleCanvasClick(canvas: HTMLCanvasElement, clientX: number, clientY: number): void {
+  /**
+   * 尝试处理画布点击：命中 A/B 徽章时固定或取消固定数据卡并返回 true（拦截锁定）；
+   * 点空白处时清除已固定卡片并返回 false（交还 FlyCam 锁定鼠标）。
+   */
+  tryHandleCanvasClick(clientX: number, clientY: number): boolean {
+    const canvas = this.hoverCanvas;
+    if (!canvas) return false;
     this.hoverX = clientX;
     this.hoverY = clientY;
     this.hoverPointerOn = true;
-    const cmp = this.comparison;
-    const f = this.lastFrame;
-    if (!this.active || !cmp || !f) return;
+    const cmp = this.session.currentComparison;
+    const f = this.session.currentFrame;
+    if (!this.session.isActive || !cmp || !f) return false;
+
     const rect = canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
+    if (rect.width <= 0 || rect.height <= 0) return false;
     const bounds = this.safeHoverBounds(rect);
-    const anchors = this.visuals.badgeAnchors(canvas, rect).filter((a) => (
+    const anchors = this.session.visuals.targetAnchors(canvas, rect).filter((a) => (
       a.x >= bounds.left && a.x <= bounds.right && a.y >= bounds.top && a.y <= bounds.bottom
     ));
-    let hit: CompareBadgeAnchor | null = null;
-    let best = Number.POSITIVE_INFINITY;
-    for (const anchor of anchors) {
-      const dist = Math.hypot(clientX - anchor.x, clientY - anchor.y);
-      if (dist > Math.max(22, anchor.radius + 12)) continue;
-      if (dist < best) {
-        best = dist;
-        hit = anchor;
-      }
+    const hit = pickCompareTarget(anchors, clientX, clientY);
+    if (hit) {
+      this.pinnedLabel = this.pinnedLabel === hit.label ? null : hit.label;
+      if (this.pinnedLabel === null) this.hideHover();
+      else this.refreshHover();
+      return true;
     }
-    if (hit) this.pinnedLabel = this.pinnedLabel === hit.label ? null : hit.label;
-    else if (this.pinnedLabel !== null) this.pinnedLabel = null;
-    else return;
-    if (this.pinnedLabel === null) {
-      this.hoverPointerOn = false;
+    if (this.pinnedLabel !== null) {
+      this.pinnedLabel = null;
       this.hideHover();
-    } else {
-      this.refreshHover();
     }
+    return false;
   }
 
-  /** 徽章悬停 / 固定卡片的可用安全区：避开右侧栏、底部 dock 与右上角按钮。 */
   private safeHoverBounds(rect: DOMRect): CompareHoverBounds {
     let left = rect.left;
     let top = rect.top;
@@ -225,300 +196,155 @@ export class ComparePanel {
     this.hoverCard?.hide();
   }
 
-  /** 指针锁定状态由 observer app 在 pointerlockchange 时同步；锁定期间显示中心瞄准提示。 */
   setPointerLocked(on: boolean): void {
     this.pointerLocked = on;
-    this.syncLockUi();
+    if (this.hoverCanvas && on) this.hoverCanvas.style.cursor = '';
     if (!on && this.pinnedLabel === null) this.hideHover();
   }
 
-  private syncLockUi(): void {
-    if (this.lockBtnEl) {
-      this.lockBtnEl.textContent = this.pointerLocked ? '解除鼠标锁定' : '锁定鼠标视角';
-      this.lockBtnEl.title = this.pointerLocked
-        ? '移动鼠标转动视角，把画面中心对准 A / B 徽章显示数据；按 Esc 或按钮解除。'
-        : '比对页点击 3D 徽章只会固定数据卡；需要自由飞行时用这里锁定鼠标。';
-      this.lockBtnEl.setAttribute('aria-pressed', this.pointerLocked ? 'true' : 'false');
-    }
-    if (this.lockHintEl) {
-      this.lockHintEl.hidden = !this.pointerLocked;
-      this.lockHintEl.textContent = this.pointerLocked
-        ? '已锁定鼠标：移动鼠标转动视角，把画面中心对准 A / B 徽章显示数据；按 Esc 或按钮解除。'
-        : '';
+  /** 记录页轨道列表变化时刷新「从记录选」下拉项，不改动当前比对槽位。 */
+  refreshReplaySources(): void {
+    const tracks = this.callbacks.getReplayTracks();
+    for (const sel of this.copySelects) {
+      const side = sel.dataset.side as CompareSide | undefined;
+      if (!side) continue;
+      this.populateCopySelect(sel, tracks);
     }
   }
 
-  get currentComparison(): ReplayComparison | null {
-    return this.comparison;
-  }
-
-  setActive(on: boolean): void {
-    this.active = on;
-    this.visuals.setActive(on);
-    this.syncStripVisibility();
-    if (!on) {
-      this.pinnedLabel = null;
-      this.hideHover();
-    }
-    if (on) {
-      this.cursorDirty = true;
-      this.updateCursor(this.lastClockTime);
-    }
-  }
-
-  setTracks(tracks: readonly Track[]): void {
-    this.tracks = tracks;
-    const ids = new Set(tracks.map((t) => t.id));
-    if (!ids.has(this.trackAId)) this.trackAId = tracks[0]?.id ?? '';
-    if (!ids.has(this.trackBId) || this.trackBId === this.trackAId) {
-      this.trackBId = tracks.find((t) => t.id !== this.trackAId)?.id ?? '';
-    }
-    const nextA = tracks.find((t) => t.id === this.trackAId);
-    const nextB = tracks.find((t) => t.id === this.trackBId);
-    const changed = this.trackListKey(tracks) !== this.seenTrackKey
-      || this.trackAId !== this.seenTrackAId
-      || this.trackBId !== this.seenTrackBId
-      || (nextA?.clip ?? null) !== this.seenClipA
-      || (nextB?.clip ?? null) !== this.seenClipB;
-    if (changed) this.mapConfirmSame = false;
-    this.rememberTrackState();
-    this.recompute();
-  }
-
-  /** 记录当前轨道列表 / A-B 选择 / clip 引用，供下一次 setTracks 判断是否需要撤销同图确认。 */
-  private rememberTrackState(): void {
-    this.seenTrackKey = this.trackListKey(this.tracks);
-    this.seenTrackAId = this.trackAId;
-    this.seenTrackBId = this.trackBId;
-    this.seenClipA = this.tracks.find((t) => t.id === this.trackAId)?.clip ?? null;
-    this.seenClipB = this.tracks.find((t) => t.id === this.trackBId)?.clip ?? null;
-  }
-
-  updateCursor(clockTime: number): void {
-    this.lastClockTime = clockTime;
-    const cmp = this.comparison;
-    if (!cmp) {
-      this.lastFrame = null;
-      this.hideHover();
-      this.updateCurrentReadout();
-      return;
-    }
-    if (!this.active) {
-      this.cursorDirty = true;
-      return;
-    }
-    if (!this.cursorDirty && clockTime === this.lastAppliedTime) return;
-
-    const f = compareFrameAtClockTime(cmp, clockTime);
-    this.visuals.updateCursor(clockTime, f);
-    this.lastFrame = f;
-    this.updateCurrentReadout();
-    if (f && this.stripHeadEl) {
-      const span = cmp.clockEndA - cmp.clockStartA;
-      const ratio = span > 1e-6 ? Math.max(0, Math.min(1, (clockTime - cmp.clockStartA) / span)) : f.ratio;
-      this.stripHeadEl.style.setProperty('--cmp-ratio', ratio.toFixed(4));
-    }
-    if (!f) this.hideHover();
-    this.lastAppliedTime = clockTime;
-    this.cursorDirty = false;
-  }
-
-  /**
-   * 每帧渲染后刷新徽章悬停卡：鼠标靠近时按距离取最近的 A / B 徽章（命中范围内）。
-   * 指针锁定自由飞行时浏览器隐藏光标且只提供相对位移，改以画布中心为命中点，
-   * 仍需命中徽章附近才显示，避免卡片常驻遮挡。卡片跟随模型、游标与镜头实时更新。
-   */
   refreshHover(): void {
     const card = this.hoverCard;
     const canvas = this.hoverCanvas;
     if (!card || !canvas) return;
-    const cmp = this.comparison;
-    const f = this.lastFrame;
+    const cmp = this.session.currentComparison;
+    const f = this.session.currentFrame;
     const locked = this.pointerLocked || document.pointerLockElement === canvas;
-    if (!this.active || !cmp || !f || !canvas.isConnected) {
+    const crosshair = document.getElementById('compareCrosshair');
+    if (!this.session.isActive || !cmp || !f || !canvas.isConnected) {
+      canvas.style.cursor = '';
+      crosshair?.classList.remove('show', 'hit');
       card.hide();
       return;
     }
     const rect = canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
+      canvas.style.cursor = '';
+      crosshair?.classList.remove('show', 'hit');
       card.hide();
       return;
     }
     const bounds = this.safeHoverBounds(rect);
-    const anchors = this.visuals.badgeAnchors(canvas, rect).filter((a) => (
+    const anchors = this.session.visuals.targetAnchors(canvas, rect).filter((a) => (
       a.x >= bounds.left && a.x <= bounds.right && a.y >= bounds.top && a.y <= bounds.bottom
     ));
-    let picked: CompareBadgeAnchor | null = null;
-    if (!locked && this.pinnedLabel) {
-      picked = anchors.find((a) => a.label === this.pinnedLabel) ?? null;
-    }
-    if (!picked) {
-      const usePointer = locked || this.hoverPointerOn;
-      if (!usePointer) {
-        card.hide();
-        return;
-      }
+
+    let hoveredAnchor = null;
+    if (locked || this.hoverPointerOn) {
       const px = locked ? rect.left + rect.width / 2 : this.hoverX;
       const py = locked ? rect.top + rect.height / 2 : this.hoverY;
-      let bestDist = Number.POSITIVE_INFINITY;
-      for (const anchor of anchors) {
-        const dist = Math.hypot(px - anchor.x, py - anchor.y);
-        if (dist > Math.max(22, anchor.radius + 12)) continue;
-        if (dist < bestDist) {
-          bestDist = dist;
-          picked = anchor;
-        }
-      }
+      hoveredAnchor = pickCompareTarget(anchors, px, py);
     }
+    canvas.style.cursor = !locked && hoveredAnchor ? 'pointer' : '';
+
+    const picked = !locked && this.pinnedLabel
+      ? (anchors.find((a) => a.label === this.pinnedLabel) ?? null)
+      : hoveredAnchor;
+
+    if (crosshair) {
+      crosshair.classList.toggle('show', locked);
+      crosshair.classList.toggle('hit', locked && picked !== null);
+    }
+
     if (!picked) {
       card.hide();
       return;
     }
-    const model = formatCompareHover(picked.label, f, cmp.alignMode, this.spatialTrusted);
-    card.show(
-      model,
-      picked,
-      bounds,
-      this.colorOf(picked.label === 'A' ? this.trackAId : this.trackBId),
-    );
-  }
-
-  private recompute(): void {
-    const a = this.tracks.find((t) => t.id === this.trackAId) ?? null;
-    const b = this.tracks.find((t) => t.id === this.trackBId) ?? null;
-    const paired = a !== null && b !== null && a.id !== b.id;
-    const info = paired ? resolveReplayMapInfo(a, b) : null;
-    this.spatialTrusted = info !== null && this.isMapTrusted(info.mapStatus);
-    this.comparison = paired
-      ? computeReplayComparison(a, b, this.alignMode, undefined, this.spatialTrusted)
-      : null;
-    // 先关门再喂数据：不可信地图的连线必须在同一帧就被隐藏，两具模型与 A/B 徽章不受影响。
-    this.visuals.setSpatialEnabled(this.spatialTrusted);
-    this.visuals.setComparison(this.comparison, a?.color ?? 0xe6c35c, b?.color ?? 0xe8e8e4);
-    this.visuals.setEnabled(this.show3d);
-    this.visuals.setActive(this.active);
-    this.lastFrame = null;
-    this.pinnedLabel = null;
-    this.hideHover();
-    this.callbacks.onComparisonChanged?.(this.comparison);
-    this.render();
-    this.cursorDirty = true;
-    this.lastAppliedTime = Number.NaN;
-    if (this.comparison) this.updateCursor(this.lastClockTime);
-  }
-
-  private isMapTrusted(status: ReplayMapStatus): boolean {
-    return status === 'same' || (status === 'unknown' && this.mapConfirmSame);
-  }
-
-  private trackListKey(tracks: readonly Track[]): string {
-    return tracks.map((t) => JSON.stringify([t.id, t.clip.meta?.map ?? ''])).join('|');
-  }
-
-  private syncStripVisibility(): void {
-    const visible = this.active && this.showStrip && this.comparison !== null;
-    this.stripHost.classList.toggle('hidden', !visible);
-  }
-
-  private colorOf(id: string): string {
-    const track = this.tracks.find((t) => t.id === id);
-    return track ? toHexColor(track.color) : '#e6c35c';
+    const slot = this.session.getSlot(picked.label);
+    const color = toHexColor(slot?.color ?? (picked.label === 'A' ? DEFAULT_COMPARE_COLOR_A : DEFAULT_COMPARE_COLOR_B));
+    const model = formatCompareHover(picked.label, f, cmp.alignMode, this.session.isSpatialTrusted);
+    card.show(model, picked, bounds, color);
   }
 
   private render(): void {
-    this.renderPane();
-    this.renderStrip();
-    this.syncStripVisibility();
-  }
-
-  private renderPane(): void {
     this.pane.replaceChildren();
     this.nowReadoutEl = null;
-    this.lockBtnEl = null;
-    this.lockHintEl = null;
-    if (this.tracks.length < 2) {
-      const sec = this.makeSec('双轨比对');
-      sec.body.appendChild(this.makeNote('note-info', '导入至少 2 条 .replay / .rec 记录后即可比对。'));
-      if (this.callbacks.onOpenReplay) {
-        const goto = document.createElement('button');
-        goto.type = 'button';
-        goto.className = 'btn small';
-        goto.textContent = '去「记录」页导入';
-        goto.onclick = () => this.callbacks.onOpenReplay?.();
-        sec.body.appendChild(goto);
-      }
-      this.pane.appendChild(sec.root);
-      return;
-    }
+    this.copySelects = [];
 
-    const trackA = this.tracks.find((t) => t.id === this.trackAId) ?? null;
-    const trackB = this.tracks.find((t) => t.id === this.trackBId) ?? null;
-    const mapInfo = trackA !== null && trackB !== null && trackA.id !== trackB.id
-      ? resolveReplayMapInfo(trackA, trackB)
-      : null;
-    const trusted = mapInfo !== null && this.isMapTrusted(mapInfo.mapStatus);
-    const colorA = this.colorOf(this.trackAId);
-    const colorB = this.colorOf(this.trackBId);
+    const sticky = document.createElement('div');
+    sticky.className = 'cmp-sticky-head';
+    const scroll = document.createElement('div');
+    scroll.className = 'cmp-scroll-body';
 
-    // 1. 比较设置：A/B 选择与对齐方式收在一节；地图状态压缩到节标题右侧，只有不可信确认或地图不同才展开附加行
+    const slotA = this.session.getSlot('A');
+    const slotB = this.session.getSlot('B');
+    const colorA = toHexColor(slotA?.color ?? DEFAULT_COMPARE_COLOR_A);
+    const colorB = toHexColor(slotB?.color ?? DEFAULT_COMPARE_COLOR_B);
+    const mapInfo = this.session.mapInfo;
+    const trusted = this.session.isSpatialTrusted;
+
+    // 1. 顶部固定区：A/B 独立槽位 + 互换/飞往按钮 + 对齐方式 + 地图可信度门控
     const mapBanner = mapInfo ? this.buildMapBanner(mapInfo, trusted) : null;
     const pickSec = this.makeSec('比较设置', mapBanner?.chip);
-    const pickRow = document.createElement('div');
-    pickRow.className = 'cmp-pick-row';
-    pickRow.appendChild(this.makeTrackSelect('基准 A', colorA, this.trackAId, (id) => {
-      this.trackAId = id;
-      if (this.trackBId === id) this.trackBId = this.tracks.find((t) => t.id !== id)?.id ?? '';
-      this.mapConfirmSame = false;
-      this.rememberTrackState();
-      this.recompute();
-    }));
-    pickRow.appendChild(this.makeTrackSelect('对比 B', colorB, this.trackBId, (id) => {
-      this.trackBId = id;
-      if (this.trackAId === id) this.trackAId = this.tracks.find((t) => t.id !== id)?.id ?? '';
-      this.mapConfirmSame = false;
-      this.rememberTrackState();
-      this.recompute();
-    }));
-    pickSec.body.appendChild(pickRow);
 
-    const effectiveMode: CompareAlignMode = this.comparison?.alignMode
-      ?? (this.alignMode === 'spatial' && !trusted ? 'time' : this.alignMode);
-    const alignRow = document.createElement('div');
-    alignRow.className = 'cmp-seg-row';
-    for (const item of ALIGN_MODES) {
-      const wrap = document.createElement('span');
-      wrap.className = 'cmp-seg-wrap';
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn small cmp-seg-btn' + (effectiveMode === item.mode ? ' active' : '');
-      btn.textContent = item.label;
-      const disabled = item.mode === 'spatial' && !trusted;
-      btn.disabled = disabled;
-      wrap.title = disabled
-        ? '「同一位置」不可用：' + this.mapGateText(mapInfo) + '。已改用「同一时刻」。'
-        : item.title;
-      if (disabled) btn.setAttribute('aria-label', item.label + '（不可用）');
-      btn.onclick = () => {
-        if (this.alignMode === item.mode) return;
-        this.alignMode = item.mode;
-        this.recompute();
-      };
-      wrap.appendChild(btn);
-      alignRow.appendChild(wrap);
-    }
-    pickSec.body.appendChild(alignRow);
-    pickSec.body.appendChild(this.makeHint(this.alignModeHint(effectiveMode)));
+    const slotsWrap = document.createElement('div');
+    slotsWrap.className = 'cmp-slots';
+    slotsWrap.append(
+      this.buildSlotRow('A', slotA, colorA),
+      this.buildSlotRow('B', slotB, colorB),
+    );
+    pickSec.body.appendChild(slotsWrap);
+
+    const actionRow = document.createElement('div');
+    actionRow.className = 'cmp-action-row';
+    const swapBtn = document.createElement('button');
+    swapBtn.type = 'button';
+    swapBtn.className = 'btn small';
+    swapBtn.textContent = '互换 A↔B';
+    swapBtn.disabled = !slotA && !slotB;
+    swapBtn.title = '对调基准轨 A 与对比轨 B';
+    swapBtn.onclick = () => this.session.swapSlots();
+
+    const focusBtn = document.createElement('button');
+    focusBtn.type = 'button';
+    focusBtn.className = 'btn small';
+    focusBtn.textContent = '飞到当前帧';
+    focusBtn.disabled = !this.session.currentFrame;
+    focusBtn.title = '将自由观察相机定位到当前帧 A/B 模型附近';
+    focusBtn.onclick = () => {
+      const pose = this.session.focusPose();
+      if (pose) this.callbacks.onFocusCamera(pose);
+    };
+    actionRow.append(swapBtn, focusBtn);
+    pickSec.body.appendChild(actionRow);
+
+    const cmp = this.session.currentComparison;
+    const effectiveMode: CompareAlignMode = cmp?.alignMode
+      ?? (this.session.currentAlignMode === 'spatial' && !trusted ? 'time' : this.session.currentAlignMode);
     if (mapBanner?.extra) pickSec.body.appendChild(mapBanner.extra);
-    this.pane.appendChild(pickSec.root);
-    const cmp = this.comparison;
-    if (!cmp) {
-      const sec = this.makeSec('逐帧比对');
-      sec.body.appendChild(this.makeNote('note-warn', '至少一条轨迹的有效帧不足，无法计算逐帧比对。'));
-      this.pane.appendChild(sec.root);
+
+    sticky.appendChild(pickSec.root);
+
+    // 2. 下方滚动区：空态引导或比对指标
+    if (!slotA || !slotB) {
+      const sec = this.makeSec('双轨比对');
+      sec.body.appendChild(this.makeNote(
+        'note-info',
+        '请为上方 A / B 槽位导入 .replay / .rec 记录（点击「选文件」、从「记录」页已有轨道拷贝，或直接把文件拖进窗口）。',
+      ));
+      scroll.appendChild(sec.root);
+      this.pane.append(sticky, scroll);
       return;
     }
 
-    // 2. 结论与核心指标：判词最大，最多两张指标卡（其余诊断量收进细项折叠）
+    if (!cmp) {
+      const sec = this.makeSec('逐帧比对');
+      sec.body.appendChild(this.makeNote('note-warn', '至少一条记录的有效帧不足，无法计算逐帧比对。'));
+      scroll.appendChild(sec.root);
+      this.pane.append(sticky, scroll);
+      return;
+    }
+
+    // 2.1 全程对比
     const sumSec = this.makeSec('全程对比');
     const pair = formatDurationPair(cmp.summaryA.duration, cmp.summaryB.duration, 2);
     const verdict = document.createElement('div');
@@ -536,8 +362,7 @@ export class ComparePanel {
     verdict.append(vMain, vSub);
     sumSec.body.appendChild(verdict);
 
-    const avgSpd = formatValuePair(cmp.summaryA.avgSpeed, cmp.summaryB.avgSpeed, 0);
-    const maxAvgSpd = Math.max(cmp.summaryA.avgSpeed, cmp.summaryB.avgSpeed, 1);
+    const avgSpd = formatValuePair(cmp.summaryA.avgHorizSpeed, cmp.summaryB.avgHorizSpeed, 0);
     const avgSpdPair = this.makePair([
       { key: 'A', color: colorA, value: avgSpd.aText, unit: 'u/s' },
       { key: 'B', color: colorB, value: avgSpd.bText, unit: 'u/s' },
@@ -555,52 +380,81 @@ export class ComparePanel {
         speedDelta = '持平';
       }
     }
-    const retPair = trusted
-      ? formatValuePair(cmp.summaryA.energyRetentionPct, cmp.summaryB.energyRetentionPct, 1)
-      : null;
     const metrics = document.createElement('div');
     metrics.className = 'cmp-metrics';
     metrics.appendChild(this.makeMetric(
-      '平均速度',
+      '平均水平速度',
       avgSpdPair,
       speedDelta,
       speedTone,
-      '摘要均值；脚注差值为 B − A。',
+      '正式跑段水平速度（XY）均值；脚注差值为 B − A。',
     ));
-    if (trusted && retPair) {
-      let retDelta = NOT_AVAILABLE_TEXT;
-      if (retPair.available) {
-        if (retPair.deltaValue > 0) retDelta = 'B 高 ' + retPair.deltaAbsText + ' 个百分点';
-        else if (retPair.deltaValue < 0) retDelta = 'B 低 ' + retPair.deltaAbsText + ' 个百分点';
-        else retDelta = '相同';
+    if (trusted) {
+      metrics.appendChild(this.makeMetric(
+        '路线偏差',
+        '平均 ' + formatFixed(cmp.avgDist3d, 0) + ' u',
+        '峰值 ' + formatFixed(cmp.maxDist3d, 0) + ' u',
+        '',
+        '按当前对齐方式测得的 A/B 3D 间距均值与峰值。',
+      ));
+
+      const biasRounded = roundTo(cmp.avgSignedUp, 0);
+      const biasMain = biasRounded > 8
+        ? '偏高 +' + formatFixed(biasRounded, 0) + ' u'
+        : biasRounded < -8
+          ? '偏低 ' + formatFixed(Math.abs(biasRounded), 0) + ' u'
+          : '基本同高';
+      const biasFoot = biasRounded > 8 ? 'B 偏高线' : biasRounded < -8 ? 'B 偏压低' : '高低接近';
+      metrics.appendChild(this.makeMetric(
+        '平均高度偏置',
+        biasMain,
+        biasFoot,
+        '',
+        '带符号平均高度差（B − A），衡量整体走高线还是压低紧线。',
+      ));
+
+      const climbPair = formatValuePair(cmp.summaryA.climbPct, cmp.summaryB.climbPct, 0);
+      const divePair = formatValuePair(cmp.summaryA.divePct, cmp.summaryB.divePct, 0);
+      const climbVal = document.createElement('span');
+      const climbPrefix = document.createElement('span');
+      climbPrefix.className = 'cmp-unit';
+      climbPrefix.textContent = '拉 ';
+      climbVal.append(climbPrefix, this.makePair([
+        { key: 'A', color: colorA, value: climbPair.aText, unit: '%' },
+        { key: 'B', color: colorB, value: climbPair.bText, unit: '%' },
+      ], '/', true));
+      metrics.appendChild(this.makeMetric(
+        '拉升 / 俯冲占比',
+        climbVal,
+        `俯 A ${divePair.aText}% / B ${divePair.bText}%`,
+        '',
+        '垂直速度 vy > +30 u/s 计为拉升，vy < −30 u/s 计为俯冲，其余为平飞/顶点。',
+      ));
+    } else {
+      const peakPair = formatValuePair(cmp.summaryA.peakHorizSpeed, cmp.summaryB.peakHorizSpeed, 0);
+      let peakDelta = NOT_AVAILABLE_TEXT;
+      let peakTone = '';
+      if (peakPair.available) {
+        if (peakPair.deltaValue > 0) { peakDelta = 'B 高 ' + peakPair.deltaAbsText + ' u/s'; peakTone = 'is-ok'; }
+        else if (peakPair.deltaValue < 0) { peakDelta = 'B 低 ' + peakPair.deltaAbsText + ' u/s'; peakTone = 'is-err'; }
+        else peakDelta = '持平';
       }
       metrics.appendChild(this.makeMetric(
-        '机械能保持率',
+        '峰值水平速度',
         this.makePair([
-          { key: 'A', color: colorA, value: retPair.aText, unit: '%' },
-          { key: 'B', color: colorB, value: retPair.bText, unit: '%' },
+          { key: 'A', color: colorA, value: peakPair.aText, unit: 'u/s' },
+          { key: 'B', color: colorB, value: peakPair.bText, unit: 'u/s' },
         ], '/', true),
-        retDelta,
-        '',
-        '机械能保持率 = 1 − 总掉能 /（起始 ME + 总升能），clamp 0..100；依赖两轨共享的 yRef；脚注差值为 B − A。',
+        peakDelta,
+        peakTone,
+        '正式跑段内的最高水平速度（XY）。',
       ));
     }
     sumSec.body.appendChild(metrics);
-    const hoverTip = this.makeHint('悬停或点击 3D 徽章看该轨当前速度与逐帧差值。');
-    hoverTip.classList.add('cmp-hover-tip');
-    sumSec.body.appendChild(hoverTip);
-    this.pane.appendChild(sumSec.root);
+    scroll.appendChild(sumSec.root);
 
-    // 3. 当前帧：不依赖悬停的常驻 A/B 紧凑读数表；锁定按钮放在节标题，锁定说明仅锁定期间显示
-    let lockBtn: HTMLButtonElement | null = null;
-    if (this.callbacks.onToggleLock) {
-      lockBtn = document.createElement('button');
-      lockBtn.type = 'button';
-      lockBtn.className = 'btn small cmp-lock-btn';
-      lockBtn.onclick = () => this.callbacks.onToggleLock?.();
-      this.lockBtnEl = lockBtn;
-    }
-    const nowSec = this.makeSec('当前帧', lockBtn ?? undefined);
+    // 2.2 当前帧
+    const nowSec = this.makeSec('当前帧');
     const alignLabel = ALIGN_MODES.find((item) => item.mode === cmp.alignMode)?.label ?? '对齐';
     const nowTable = document.createElement('div');
     nowTable.className = 'cmp-now-table';
@@ -614,7 +468,6 @@ export class ComparePanel {
     corner.className = 'cmp-now-label cmp-now-corner';
     corner.setAttribute('role', 'columnheader');
     corner.textContent = alignLabel;
-    corner.title = this.alignModeHint(cmp.alignMode);
     headRow.appendChild(corner);
     for (const side of ['A', 'B'] as const) {
       const col = document.createElement('span');
@@ -659,31 +512,48 @@ export class ComparePanel {
       return { row, values };
     };
 
-    const speedValues = makeNowRow('当前速度', 'current-speed', 'is-speed').values;
+    const horizSpeedValues = makeNowRow('水平速度', 'horiz-speed', 'is-speed').values;
+    const totalSpeedValues = makeNowRow('综合速度', 'total-speed', '').values;
     const rows = {} as NowReadoutRefs['rows'];
-    const rowLabels: Record<'speed' | 'time' | 'energy', string> = {
+    const rowLabels: Record<'speed' | 'time' | 'height', string> = {
       speed: '速度差',
       time: '用时差',
-      energy: '机械能差',
+      height: '高度差',
     };
-    for (const key of ['speed', 'time', 'energy'] as const) {
+    for (const key of ['speed', 'time', 'height'] as const) {
       rows[key] = makeNowRow(rowLabels[key], key, '');
     }
+    const keysRowRef = makeNowRow('按键', 'keys', 'is-keys');
+    const keysGrid = {} as Record<CompareHoverSide, HTMLElement>;
+    const keys = {} as Record<CompareHoverSide, Array<{ mask: number; el: HTMLElement }>>;
+    for (const side of ['A', 'B'] as const) {
+      const cell = keysRowRef.values[side];
+      cell.textContent = '';
+      const grid = document.createElement('div');
+      grid.className = 'cmp-keys-grid';
+      const list: Array<{ mask: number; el: HTMLElement }> = [];
+      for (const def of COMPARE_KEY_DEFS) {
+        const cap = document.createElement('span');
+        cap.className = 'cmp-key' + (def.wide ? ' is-jump' : '');
+        cap.textContent = def.label;
+        grid.appendChild(cap);
+        list.push({ mask: def.mask, el: cap });
+      }
+      cell.appendChild(grid);
+      keysGrid[side] = grid;
+      keys[side] = list;
+    }
     nowSec.body.appendChild(nowTable);
-    this.nowReadoutEl = { speed: speedValues, rows };
+    this.nowReadoutEl = { horizSpeed: horizSpeedValues, totalSpeed: totalSpeedValues, rows, keysRow: keysRowRef.row, keysGrid, keys };
+    scroll.appendChild(nowSec.root);
 
-    const lockHint = this.makeHint('');
-    lockHint.hidden = true;
-    this.lockHintEl = lockHint;
-    nowSec.body.appendChild(lockHint);
-    this.pane.appendChild(nowSec.root);
-    // 4. 关键差异时刻：首屏最多两条，其余折叠；点击直接跳到主时钟对应帧
+    // 2.3 关键差异时刻
     const momSec = this.makeSec('关键差异时刻');
     const moments = trusted ? cmp.keyMoments : cmp.keyMoments.filter((m) => m.kind === 'speed');
     momSec.body.appendChild(this.makeHint(
       trusted
-        ? '点击跳转 · 时间为主时钟秒（0 = 起跑帧，prerun 为负）。'
-        : '点击跳转 · 时间为主时钟秒；地图不可信，仅显示速度类关键点。',
+        ? '点击跳转对应帧（按主时钟秒）。'
+        : '点击跳转对应帧；地图不可信，仅显示速度类关键点。',
     ));
     if (moments.length === 0) {
       momSec.body.appendChild(this.makeNote(
@@ -710,9 +580,59 @@ export class ComparePanel {
         momSec.body.appendChild(moreFold);
       }
     }
-    this.pane.appendChild(momSec.root);
+    scroll.appendChild(momSec.root);
 
-    // 5. 细项与口径默认收起：原始物理读数仅同图可信时渲染
+    // 2.4 对齐方式抽屉（默认折叠，标题右侧显示当前生效模式）
+    const alignFold = document.createElement('details');
+    alignFold.className = 'fold cmp-align-fold';
+    alignFold.open = this.alignFoldOpen;
+    alignFold.ontoggle = () => { this.alignFoldOpen = alignFold.open; };
+    const alignSum = document.createElement('summary');
+    alignSum.className = 'fold-title';
+    const alignName = document.createElement('span');
+    alignName.className = 'fold-name';
+    alignName.textContent = '对齐方式';
+    const alignBadge = document.createElement('span');
+    alignBadge.className = 'cmp-fold-badge';
+    alignBadge.textContent = alignLabel;
+    alignSum.append(alignName, alignBadge);
+    const alignBody = document.createElement('div');
+    alignBody.className = 'fold-body';
+
+    const alignRow = document.createElement('div');
+    alignRow.className = 'cmp-seg-row';
+    for (const item of ALIGN_MODES) {
+      const wrap = document.createElement('span');
+      wrap.className = 'cmp-seg-wrap';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'btn small cmp-seg-btn' + (effectiveMode === item.mode ? ' active' : '');
+      btn.textContent = item.label;
+      const disabled = item.mode === 'spatial' && mapInfo !== null && !trusted;
+      btn.disabled = disabled;
+      wrap.title = disabled
+        ? '「同处对照」不可用：' + this.mapGateText(mapInfo) + '。已改用「同时起跑」。'
+        : item.title;
+      btn.onclick = () => this.session.setAlignMode(item.mode);
+      wrap.appendChild(btn);
+      alignRow.appendChild(wrap);
+    }
+    const explain = document.createElement('div');
+    explain.className = 'cmp-align-explain';
+    const p1 = document.createElement('div');
+    const b1 = document.createElement('strong');
+    b1.textContent = '同时起跑（默认）';
+    p1.append(b1, document.createTextNode('：按起跑后相同秒数配对（A 第 10s 对 B 第 10s）。类似 Ghost 竞速，看同时发枪后谁领跑、何时被拉开身位（不比较同点先后）。'));
+    const p2 = document.createElement('div');
+    const b2 = document.createElement('strong');
+    b2.textContent = '同处对照（同图可用）';
+    p2.append(b2, document.createTextNode('：以 A 当前位置为基准，在 B 路线里按顺序找 3D 最近帧配对。用来对比经过同一个坡道/弯道时谁更早到达、进出坡速度与走线偏差（最近点近似匹配）。'));
+    explain.append(p1, p2);
+    alignBody.append(alignRow, explain);
+    alignFold.append(alignSum, alignBody);
+    scroll.appendChild(alignFold);
+
+    // 2.5 细项与口径（默认折叠，去掉与「全程对比」重复的平均速度条）
     const detailFold = document.createElement('details');
     detailFold.className = 'fold cmp-detail-fold';
     const detailSum = document.createElement('summary');
@@ -724,122 +644,183 @@ export class ComparePanel {
     const detailBody = document.createElement('div');
     detailBody.className = 'fold-body';
     detailBody.appendChild(this.makeHint(
-      '摘要基于 ' + cmp.frames.length + ' 个抽样帧（峰值 / 平均为抽样估算）；逐帧差值见当前帧与悬停卡。',
+      '摘要基于 ' + cmp.frames.length + ' 个抽样帧；A = 基准轨，B = 对比轨，差值为 B − A。',
     ));
-    detailBody.appendChild(this.makeDualBar(
-      '平均速度',
-      avgSpdPair.cloneNode(true) as HTMLElement,
-      cmp.summaryA.avgSpeed / maxAvgSpd,
-      cmp.summaryB.avgSpeed / maxAvgSpd,
-      colorA,
-      colorB,
-    ));
-    if (trusted && retPair) {
-      const retentionBar = this.makeDualBar(
-        '机械能保持率',
-        this.makePair([
-          { key: 'A', color: colorA, value: retPair.aText, unit: '%' },
-          { key: 'B', color: colorB, value: retPair.bText, unit: '%' },
-        ], '/'),
-        cmp.summaryA.energyRetentionPct / 100,
-        cmp.summaryB.energyRetentionPct / 100,
-        colorA,
-        colorB,
-      );
-      retentionBar.title = '机械能保持率 = 1 − 总掉能 /（起始 ME + 总升能），clamp 0..100；依赖两轨共享的 yRef。';
-      detailBody.appendChild(retentionBar);
-      const peakPair = formatValuePair(cmp.summaryA.peakSpeed, cmp.summaryB.peakSpeed, 0);
-      const horizPair = formatValuePair(cmp.summaryA.avgHorizSpeed, cmp.summaryB.avgHorizSpeed, 0);
-      const kePair = formatValuePair(cmp.summaryA.avgKe / 1000, cmp.summaryB.avgKe / 1000, 1);
-      const mePair = formatValuePair(cmp.summaryA.avgMe / 1000, cmp.summaryB.avgMe / 1000, 1);
-      const lossPair = formatValuePair(cmp.summaryA.energyLoss / 1000, cmp.summaryB.energyLoss / 1000, 1);
+    const peakHorizPair = formatValuePair(cmp.summaryA.peakHorizSpeed, cmp.summaryB.peakHorizSpeed, 0);
+    const avg3dPair = formatValuePair(cmp.summaryA.avgSpeed, cmp.summaryB.avgSpeed, 0);
+    const peak3dPair = formatValuePair(cmp.summaryA.peakSpeed, cmp.summaryB.peakSpeed, 0);
+    const climbPair = formatValuePair(cmp.summaryA.climbPct, cmp.summaryB.climbPct, 0);
+    const divePair = formatValuePair(cmp.summaryA.divePct, cmp.summaryB.divePct, 0);
+    detailBody.append(
+      this.makeKv('峰值水平速度', this.makePair([
+        { key: 'A', color: colorA, value: peakHorizPair.aText, unit: 'u/s' },
+        { key: 'B', color: colorB, value: peakHorizPair.bText, unit: 'u/s' },
+      ], '/')),
+      this.makeKv('平均综合速度', this.makePair([
+        { key: 'A', color: colorA, value: avg3dPair.aText, unit: 'u/s' },
+        { key: 'B', color: colorB, value: avg3dPair.bText, unit: 'u/s' },
+      ], '/')),
+      this.makeKv('峰值综合速度', this.makePair([
+        { key: 'A', color: colorA, value: peak3dPair.aText, unit: 'u/s' },
+        { key: 'B', color: colorB, value: peak3dPair.bText, unit: 'u/s' },
+      ], '/')),
+      this.makeKv(
+        '拉升 / 俯冲占比',
+        `A 拉 ${climbPair.aText}%·俯 ${divePair.aText}% / B 拉 ${climbPair.bText}%·俯 ${divePair.bText}%`,
+      ),
+    );
+    if (trusted) {
+      const biasRounded = roundTo(cmp.avgSignedUp, 0);
+      const biasTag = biasRounded > 8 ? '（偏高线）' : biasRounded < -8 ? '（压低线）' : '（基本同高）';
       detailBody.append(
-        this.makeKv('峰值速度', this.makePair([
-          { key: 'A', color: colorA, value: peakPair.aText, unit: 'u/s' },
-          { key: 'B', color: colorB, value: peakPair.bText, unit: 'u/s' },
-        ], '/')),
-        this.makeKv('平均水平速度', this.makePair([
-          { key: 'A', color: colorA, value: horizPair.aText, unit: 'u/s' },
-          { key: 'B', color: colorB, value: horizPair.bText, unit: 'u/s' },
-        ], '/')),
-        this.makeKv('平均比动能 KE', this.makePair([
-          { key: 'A', color: colorA, value: kePair.aText, unit: 'k u²/s²' },
-          { key: 'B', color: colorB, value: kePair.bText, unit: 'k u²/s²' },
-        ], '/')),
-        this.makeKv('平均比机械能 ME', this.makePair([
-          { key: 'A', color: colorA, value: mePair.aText, unit: 'k u²/s²' },
-          { key: 'B', color: colorB, value: mePair.bText, unit: 'k u²/s²' },
-        ], '/')),
-        this.makeKv('累计掉能', this.makePair([
-          { key: 'A', color: colorA, value: lossPair.aText, unit: 'k u²/s²' },
-          { key: 'B', color: colorB, value: lossPair.bText, unit: 'k u²/s²' },
-        ], '/')),
         this.makeKv(
           '位置偏差（B 相对 A）',
           '平均 ' + formatFixed(cmp.avgDist3d, 0) + ' u · 峰值 ' + formatFixed(cmp.maxDist3d, 0) + ' u',
         ),
+        this.makeKv('平均高度偏置（B 相对 A）', formatSignedFixed(cmp.avgSignedUp, 0, ' u') + biasTag),
         this.makeKv(
           '视角差（B 相对 A）',
           '平均 ' + formatFixed(cmp.avgAngleDeltaDeg, 1) + '° · 峰值 ' + formatFixed(cmp.maxAngleDeltaDeg, 0) + '°',
         ),
         this.makeKv('平均 |高度差|（B 相对 A）', formatFixed(cmp.avgAbsUp, 0) + ' u'),
         this.makeKv('平均 |左右差|（B 相对 A）', formatFixed(cmp.avgAbsRight, 0) + ' u'),
-        this.makeHint(
-          '位置偏差为 3D 距离均值/峰值；视角差 = hypot(偏航差, 俯仰差)，是合成的综合角而非 3D 球面夹角（均为抽样估算）。'
-            + ' 比动能 KE = ½v²；比机械能 ME = KE + PE，PE = g(y − yRef)（每单位质量）；g = '
-            + formatFixed(cmp.gravity, 0) + ' u/s²；yRef 取两轨最低点共享零点；单位 k u²/s² = k·u²/s²（1k = 1000 u²/s²）。',
-        ),
       );
     }
     detailBody.appendChild(this.makeHint(
-      TIME_BASIS_NOTE + ' 明细中的 A/B 时长与能量差均为 B − A；A = 基准轨，B = 对比轨。u = Hammer / 起源地图单位。',
+      '主速度与快慢色带采用水平速度（XY），综合速度为 3D 合速度；全部指标直接取自记录帧，不做重力或地形物理假设，差值均为 B − A。',
     ));
     detailFold.append(detailSum, detailBody);
-    this.pane.appendChild(detailFold);
+    scroll.appendChild(detailFold);
 
-    // 6. 显示选项：默认折叠，避免设置项抢占首屏（鼠标锁定入口位于「当前帧」节标题）
-    const optFold = document.createElement('details');
-    optFold.className = 'fold cmp-options-fold';
-    const optSum = document.createElement('summary');
-    optSum.className = 'fold-title';
-    const optName = document.createElement('span');
-    optName.className = 'fold-name';
-    optName.textContent = '显示选项';
-    optSum.appendChild(optName);
-    const optBody = document.createElement('div');
-    optBody.className = 'fold-body';
-    if (trusted) {
-      optBody.appendChild(this.makeCheck('3D 当前帧偏差连线（A↔B 虚线）', this.show3d, (on) => {
-        this.show3d = on;
-        this.visuals.setEnabled(on);
-      }));
-    } else {
-      const row = this.makeCheck('3D 偏差连线（地图不可信，已隐藏）', false, () => {});
-      const inp = row.querySelector('input');
-      if (inp) {
-        inp.disabled = true;
-        inp.checked = false;
-      }
-      row.classList.add('is-disabled');
-      row.title = mapInfo?.mapStatus === 'different'
-        ? '两条录像地图不同：3D 偏差连线已隐藏；A/B 两具状态模型仍会显示。'
-        : '地图无法确认：3D 偏差连线已隐藏；勾选「两条录像来自同一地图」后可用。A/B 两具状态模型仍会显示。';
-      optBody.appendChild(row);
-    }
-    optBody.appendChild(this.makeCheck('底部逐帧比对带', this.showStrip, (on) => {
-      this.showStrip = on;
-      this.syncStripVisibility();
-    }));
-    optFold.append(optSum, optBody);
-    this.pane.appendChild(optFold);
+    // 2.5 图例与读法
+    scroll.appendChild(this.buildLegend(trusted, colorA, colorB));
 
-    this.syncLockUi();
+    this.pane.append(sticky, scroll);
     this.updateCurrentReadout();
-    // 7. 图例与读法
-    this.pane.appendChild(this.buildLegend(trusted));
   }
 
-  private makeMomentButton(m: CompareMoment): HTMLButtonElement {
+  private buildSlotRow(side: CompareSide, slot: Track | null, color: string): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'cmp-slot';
+
+    const top = document.createElement('div');
+    top.className = 'cmp-slot-top';
+
+    const colorInp = document.createElement('input');
+    colorInp.type = 'color';
+    colorInp.className = 'track-color';
+    colorInp.value = color;
+    colorInp.title = `${side} 轨配色`;
+    colorInp.disabled = !slot;
+    colorInp.onchange = () => {
+      const n = Number.parseInt(colorInp.value.replace('#', ''), 16);
+      if (Number.isFinite(n)) this.session.setSlotColor(side, n);
+    };
+
+    const badge = document.createElement('span');
+    badge.className = 'cmp-slot-badge';
+    badge.textContent = side;
+    badge.style.background = color;
+    badge.style.color = inkFor(color);
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'cmp-slot-name' + (slot ? '' : ' is-empty');
+    nameEl.textContent = slot ? slot.name : '未载入记录';
+    if (slot) nameEl.title = slot.name;
+
+    const metaEl = document.createElement('span');
+    metaEl.className = 'cmp-slot-meta';
+    if (slot) {
+      const mapName = formatMapName(slot.clip.meta?.map ?? '');
+      metaEl.textContent = `${slot.clip.duration.toFixed(2)}s` + (mapName ? ` · ${mapName}` : '');
+    }
+
+    top.append(colorInp, badge, nameEl, metaEl);
+
+    const ops = document.createElement('div');
+    ops.className = 'cmp-slot-ops';
+
+    const fileInput = document.createElement('input');
+    fileInput.type = 'file';
+    fileInput.accept = '.replay,.rec';
+    fileInput.className = 'hidden';
+    fileInput.onchange = () => {
+      const f = fileInput.files?.[0];
+      fileInput.value = '';
+      if (f) void this.callbacks.onImportSlotFile(side, f);
+    };
+
+    const pickBtn = document.createElement('button');
+    pickBtn.type = 'button';
+    pickBtn.className = 'btn small';
+    pickBtn.textContent = '选文件';
+    pickBtn.title = `为 ${side} 槽位导入 .replay / .rec 文件`;
+    pickBtn.onclick = () => fileInput.click();
+
+    const copySel = document.createElement('select');
+    copySel.className = 'field-select cmp-copy-select';
+    copySel.dataset.side = side;
+    copySel.title = '从「记录」页已载入轨道拷贝一份到本槽位（独立副本，互不影响）';
+    this.populateCopySelect(copySel, this.callbacks.getReplayTracks());
+    copySel.onchange = () => {
+      const id = copySel.value;
+      copySel.value = '';
+      if (!id) return;
+      const track = this.callbacks.getReplayTracks().find((t) => t.id === id);
+      if (track) this.session.copyFromTrack(side, track);
+    };
+    this.copySelects.push(copySel);
+
+    const visBtn = document.createElement('button');
+    visBtn.type = 'button';
+    visBtn.className = 'track-btn' + (slot && !slot.visible ? ' off' : '');
+    visBtn.textContent = slot && !slot.visible ? '隐' : '显';
+    visBtn.disabled = !slot;
+    visBtn.title = slot?.visible ? `隐藏 ${side} 轨` : `显示 ${side} 轨`;
+    visBtn.onclick = () => {
+      if (slot) this.session.setSlotVisible(side, !slot.visible);
+    };
+
+    const followBtn = document.createElement('button');
+    followBtn.type = 'button';
+    const following = this.session.followSide === side;
+    followBtn.className = 'track-btn' + (following ? ' active' : '');
+    followBtn.textContent = '跟';
+    followBtn.disabled = !this.session.ready;
+    followBtn.title = following
+      ? `取消第三人称导播跟随 ${side}`
+      : `第三人称导播跟随 ${side}（滚轮缩放，拖拽/锁鼠标环绕）`;
+    followBtn.onclick = () => this.session.toggleFollowSide(side);
+
+    const clrBtn = document.createElement('button');
+    clrBtn.type = 'button';
+    clrBtn.className = 'track-btn danger';
+    clrBtn.textContent = '×';
+    clrBtn.disabled = !slot;
+    clrBtn.title = `清空 ${side} 槽位`;
+    clrBtn.onclick = () => this.session.clearSlot(side);
+
+    ops.append(fileInput, pickBtn, copySel, visBtn, followBtn, clrBtn);
+    row.append(top, ops);
+    return row;
+  }
+
+  private populateCopySelect(sel: HTMLSelectElement, tracks: readonly Track[]): void {
+    sel.replaceChildren();
+    const ph = document.createElement('option');
+    ph.value = '';
+    ph.textContent = tracks.length > 0 ? '从记录选 ▾' : '记录页无轨';
+    sel.appendChild(ph);
+    sel.disabled = tracks.length === 0;
+    for (const t of tracks) {
+      const opt = document.createElement('option');
+      opt.value = t.id;
+      opt.textContent = t.name;
+      sel.appendChild(opt);
+    }
+  }
+
+  private makeMomentButton(m: { kind: string; severity: string; clockTimeA: number; label: string; detail: string }): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'cmp-moment-btn is-' + m.severity;
@@ -853,45 +834,54 @@ export class ComparePanel {
     const dSpan = document.createElement('span');
     dSpan.className = 'cmp-moment-detail';
     dSpan.textContent = m.detail;
-    btn.title = '主时钟 ' + timeText + '（0 = 起跑帧，prerun 为负）· ' + m.label + '（' + m.detail + '）；点击跳到此帧';
+    btn.title = `主时钟 ${timeText} · ${m.label}（${m.detail}）；点击跳到此帧`;
     btn.append(tSpan, lSpan, dSpan);
-    btn.onclick = () => this.callbacks.onSeek(m.clockTimeA);
+    btn.onclick = () => this.session.seek(m.clockTimeA);
     return btn;
   }
 
-  private updateCurrentReadout(): void {
+  updateCurrentReadout(): void {
     const ref = this.nowReadoutEl;
     if (!ref) return;
-    const cmp = this.comparison;
-    const f = this.lastFrame;
-    const keys = ['speed', 'time', 'energy'] as const;
-    if (!this.active || !cmp || !f) {
+    const cmp = this.session.currentComparison;
+    const f = this.session.currentFrame;
+    const keys = ['speed', 'time', 'height'] as const;
+    if (!this.session.isActive || !cmp || !f) {
       for (const side of ['A', 'B'] as const) {
-        ref.speed[side].textContent = NOT_AVAILABLE_TEXT;
-        ref.speed[side].className = 'cmp-now-cell is-speed';
+        ref.horizSpeed[side].textContent = NOT_AVAILABLE_TEXT;
+        ref.horizSpeed[side].className = 'cmp-now-cell is-speed';
+        ref.totalSpeed[side].textContent = NOT_AVAILABLE_TEXT;
+        ref.totalSpeed[side].className = 'cmp-now-cell';
       }
       for (const key of keys) {
         const rowRef = ref.rows[key];
-        rowRef.row.hidden = key === 'energy';
+        rowRef.row.hidden = key === 'height' || (key === 'time' && cmp?.alignMode === 'time');
         for (const side of ['A', 'B'] as const) {
           rowRef.values[side].textContent = NOT_AVAILABLE_TEXT;
           rowRef.values[side].className = 'cmp-now-cell';
         }
       }
+      ref.keysRow.hidden = true;
       return;
     }
-    const modelA = formatCompareHover('A', f, cmp.alignMode, this.spatialTrusted);
-    const modelB = formatCompareHover('B', f, cmp.alignMode, this.spatialTrusted);
-    ref.speed.A.textContent = modelA.currentSpeed;
-    ref.speed.B.textContent = modelB.currentSpeed;
+    const modelA = formatCompareHover('A', f, cmp.alignMode, this.session.isSpatialTrusted);
+    const modelB = formatCompareHover('B', f, cmp.alignMode, this.session.isSpatialTrusted);
+    ref.horizSpeed.A.textContent = modelA.currentHorizSpeed;
+    ref.horizSpeed.B.textContent = modelB.currentHorizSpeed;
+    ref.totalSpeed.A.textContent = modelA.currentSpeed;
+    ref.totalSpeed.B.textContent = modelB.currentSpeed;
     const rowsBySide = {
       A: new Map(modelA.rows.map((row) => [row.key, row])),
       B: new Map(modelB.rows.map((row) => [row.key, row])),
     };
     for (const key of keys) {
+      const rowRef = ref.rows[key];
+      if (key === 'time' && cmp.alignMode === 'time') {
+        rowRef.row.hidden = true;
+        continue;
+      }
       const rowA = rowsBySide.A.get(key);
       const rowB = rowsBySide.B.get(key);
-      const rowRef = ref.rows[key];
       if (!rowA || !rowB) {
         rowRef.row.hidden = true;
         continue;
@@ -903,16 +893,21 @@ export class ComparePanel {
         cell.className = 'cmp-now-cell' + (row.tone === 'ok' ? ' is-ok' : row.tone === 'err' ? ' is-err' : '');
       }
     }
-  }
-  private mapGateText(info: ReplayMapInfo | null): string {
-    if (info?.mapStatus === 'different') return '两条录像地图不同';
-    return '无法确认两条录像来自同一地图（.rec / V2 不记录地图名）';
+    const hasButtons = f.buttonsA !== null || f.buttonsB !== null;
+    ref.keysRow.hidden = !hasButtons;
+    if (hasButtons) {
+      for (const [side, btn] of [['A', f.buttonsA], ['B', f.buttonsB]] as const) {
+        ref.keysGrid[side].classList.toggle('is-missing', btn === null);
+        for (const item of ref.keys[side]) {
+          item.el.classList.toggle('on', btn !== null && (btn & item.mask) !== 0);
+        }
+      }
+    }
   }
 
-  private alignModeHint(mode: CompareAlignMode): string {
-    if (mode === 'spatial') return '同一位置 · 在 B 的路线中找离 A 当前帧最近的一帧（需同图）。';
-    if (mode === 'time') return '同一时刻 · 按各自起跑后的相对时间对照，不比较谁先到。';
-    return '同一进度 · 按各自已跑路程的百分比对照。';
+  private mapGateText(info: ReplayMapInfo | null): string {
+    if (info?.mapStatus === 'different') return '两条记录地图不同';
+    return '无法确认两条记录来自同一地图（.rec / V2 不记录地图名）';
   }
 
   private buildMapBanner(
@@ -924,36 +919,28 @@ export class ComparePanel {
     if (info.mapStatus === 'same') {
       chip.classList.add('is-ok');
       chip.textContent = '同图 · ' + formatMapName(info.mapA);
-      chip.title = '同图判定只比较录像头部的 map 字段，未校验风格、轨道或阶段是否一致；位置、视角、机械能可比。';
+      chip.title = '同图判定只比较记录头部的 map 字段；位置偏差、视角差与路线偏差可比。';
       return { chip, extra: null };
     }
     if (info.mapStatus === 'different') {
       chip.classList.add('is-warn');
-      chip.textContent = '地图不同 · 仅比时间/速度/进度';
-      chip.title = 'A 地图：' + formatMapName(info.mapA) + ' · B 地图：' + formatMapName(info.mapB)
-        + '；位置偏差、视角差、机械能与 3D 连线已隐藏，「同一位置」不可用。';
+      chip.textContent = '地图不同 · 仅比时间/速度';
+      chip.title = `A 地图：${formatMapName(info.mapA)} · B 地图：${formatMapName(info.mapB)}；位置偏差、视角差、路线偏差与 3D 连线已隐藏。`;
       const sub = document.createElement('div');
       sub.className = 'cmp-map-sub';
       sub.textContent = 'A ' + formatMapName(info.mapA) + ' · B ' + formatMapName(info.mapB);
       return { chip, extra: sub };
     }
-    if (trusted) {
-      chip.classList.add('is-ok');
-      chip.textContent = '地图未知 · 已确认同图';
-      chip.title = '已手动确认两条录像来自同一地图：启用位置、朝向与机械能对比（非自动识别）。';
-      return { chip, extra: null };
-    }
-    chip.classList.add('is-warn');
-    chip.textContent = '地图未知 · 未确认同图';
-    chip.title = 'A 地图：' + formatMapName(info.mapA) + ' · B 地图：' + formatMapName(info.mapB)
-      + '；未确认同图时位置偏差、视角差、机械能/掉能与 3D 连线已隐藏，「同一位置」不可用。勾选下方确认同图后启用。';
-    const check = this.makeCheck('两条录像来自同一地图（手动确认）', this.mapConfirmSame, (on) => {
-      this.mapConfirmSame = on;
-      this.recompute();
+    chip.classList.add(trusted ? 'is-ok' : 'is-warn');
+    chip.textContent = trusted ? '地图未知 · 已确认同图' : '地图未知 · 未确认同图';
+    chip.title = `A 地图：${formatMapName(info.mapA)} · B 地图：${formatMapName(info.mapB)}；勾选下方确认同图后启用空间与路线偏差对比。`;
+    const check = this.makeCheck('两条记录来自同一地图（手动确认）', this.session.isMapConfirmSame, (on) => {
+      this.session.setMapConfirmSame(on);
     });
     return { chip, extra: check };
   }
-  private buildLegend(trusted: boolean): HTMLElement {
+
+  private buildLegend(trusted: boolean, colorA: string, colorB: string): HTMLElement {
     const fold = document.createElement('details');
     fold.className = 'fold cmp-legend-fold';
     const sum = document.createElement('summary');
@@ -964,10 +951,6 @@ export class ComparePanel {
     sum.appendChild(name);
     const body = document.createElement('div');
     body.className = 'fold-body';
-    const trackA = this.tracks.find((t) => t.id === this.trackAId);
-    const trackB = this.tracks.find((t) => t.id === this.trackBId);
-    const colorA = trackA ? toHexColor(trackA.color) : '#e6c35c';
-    const colorB = trackB ? toHexColor(trackB.color) : '#e8e8e4';
 
     const letters = document.createElement('span');
     letters.className = 'cmp-legend-marks';
@@ -981,20 +964,21 @@ export class ComparePanel {
     }
     body.appendChild(this.makeLegend(
       letters,
-      'A = 基准，B = 对比；徽章始终在 3D 最上层，悬停或点击可看该轨当前速度与相对另一轨的逐帧差值。',
+      'A = 基准，B = 对比；悬停/准星瞄准或点击 3D 状态模型与徽章可显示/固定数据卡；底栏「跟 A / 跟 B」开启第三人称导播跟随（滚轮缩放）。',
     ));
 
+    const slotA = this.session.getSlot('A');
+    const slotB = this.session.getSlot('B');
     const connectorColor = toHexColor(chooseSpatialConnectorColor(
-      trackA?.color ?? 0xe6c35c,
-      trackB?.color ?? 0xe8e8e4,
+      slotA?.color ?? DEFAULT_COMPARE_COLOR_A,
+      slotB?.color ?? DEFAULT_COMPARE_COLOR_B,
     ));
     const dash = document.createElement('span');
     dash.className = 'cmp-legend-dash' + (trusted ? '' : ' is-muted');
     dash.style.borderTopColor = connectorColor;
     body.appendChild(this.makeLegend(
       dash,
-      '虚线 = 当前帧 B 相对 A 的位置偏差（自动避开 A/B 配色；仅同图可信时显示）。'
-        + (trusted ? '' : '当前已隐藏。'),
+      '虚线 = 当前帧 B 相对 A 的位置偏差（仅同图可信时显示）。',
     ));
 
     const paceMarks = document.createElement('span');
@@ -1006,194 +990,30 @@ export class ComparePanel {
     }
     body.appendChild(this.makeLegend(
       paceMarks,
-      '快慢色带：绿 = B 更快（速度差 B − A > +25 u/s）；红 = B 更慢（< −25）；灰 = 持平（±25 u/s 内）。',
+      '快慢色带：绿 = B 水平速度更快（> +25 u/s）；红 = B 更慢（< −25）；灰 = 持平。',
     ));
 
     if (trusted) {
-      const lossMarks = document.createElement('span');
-      lossMarks.className = 'cmp-legend-bands';
-      for (const state of ['loss-warn', 'loss-err'] as const) {
+      const devMarks = document.createElement('span');
+      devMarks.className = 'cmp-legend-bands';
+      for (const state of ['dev-warn', 'dev-err'] as const) {
         const sw = document.createElement('span');
         sw.className = 'cmp-swatch-band is-' + state;
-        lossMarks.appendChild(sw);
+        devMarks.appendChild(sw);
       }
       body.appendChild(this.makeLegend(
-        lossMarks,
-        'B 掉能：橙 ≥1.5%，红 ≥5%（占共享机械能尺度 max(平均 ME_A, 平均 ME_B, 1e5)，抽样估算，仅同图可信时显示）。',
+        devMarks,
+        '偏差色带：橙/红 = A 与 B 的 3D 间距分段（同处对照 ≥48/128 u；同时起跑 ≥128/320 u；仅同图可信时显示）。',
       ));
     }
 
     const pin = document.createElement('span');
     pin.className = 'cmp-legend-pin';
-    body.appendChild(this.makeLegend(
-      pin,
-      '黄色标记 = 关键差异时刻（主时钟秒，0 = 起跑帧）；点击列表或色带标记跳帧。',
-    ));
+    body.appendChild(this.makeLegend(pin, '黄色标记 = 关键差异时刻；白线 = 当前播放头。'));
 
-    const head = document.createElement('span');
-    head.className = 'cmp-legend-playhead';
-    body.appendChild(this.makeLegend(
-      head,
-      '白线 = 当前主时钟帧；点击色带跳到对应主时钟位置。',
-    ));
-
-    body.appendChild(this.makeHint(
-      TIME_BASIS_NOTE + ' 单位：u = Hammer / 起源地图单位；速度 u/s；比动能与比机械能 k u²/s²（每单位质量）。'
-        + 'A = 基准轨，B = 对比轨，带符号差值均为 B − A。',
-    ));
+    body.appendChild(this.makeHint(TIME_BASIS_NOTE + ' u = Hammer 单位；差值均为 B − A。'));
     fold.append(sum, body);
     return fold;
-  }
-
-  private renderStrip(): void {
-    this.stripHost.replaceChildren();
-    this.stripHeadEl = null;
-
-    const cmp = this.comparison;
-    if (!cmp) return;
-
-    this.stripHost.classList.toggle('collapsed', this.stripCollapsed);
-    if (this.stripCollapsed) {
-      const bar = document.createElement('div');
-      bar.className = 'cmp-strip-mini';
-      const title = document.createElement('span');
-      title.className = 'cmp-mini-text';
-      const pair = formatDurationPair(cmp.summaryA.duration, cmp.summaryB.duration, 2);
-      const deltaPart = pair.verdict === 'unknown'
-        ? '用时数据不可用'
-        : '总差：' + pair.verdictText;
-      title.textContent = '比对：A ' + cmp.trackAName + ' vs B ' + cmp.trackBName + '（' + deltaPart + '）'
-        + (this.spatialTrusted ? '' : ' · 地图不可信，仅时间/速度');
-      title.title = title.textContent;
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'btn small cmp-strip-toggle';
-      btn.textContent = '展开比对带';
-      btn.onclick = () => {
-        this.stripCollapsed = false;
-        this.cursorDirty = true;
-        this.renderStrip();
-        this.updateCursor(this.lastClockTime);
-      };
-      bar.append(title, btn);
-      this.stripHost.appendChild(bar);
-      return;
-    }
-
-    const right = document.createElement('div');
-    right.className = 'cmp-lanes';
-
-    const basis = document.createElement('div');
-    basis.className = 'cmp-basis';
-    basis.textContent = '横轴：主时钟秒（0 = 起跑帧，prerun 为负）';
-    basis.title = TIME_BASIS_NOTE;
-
-    const topRow = document.createElement('div');
-    topRow.className = 'cmp-lanes-head';
-    const ruler = document.createElement('div');
-    ruler.className = 'cmp-ruler';
-    const clockStart = cmp.clockStartA;
-    const clockSpan = cmp.clockEndA - cmp.clockStartA;
-    const ticks = 4;
-    for (let i = 0; i <= ticks; i++) {
-      const sp = document.createElement('span');
-      const clockSec = clockStart + (clockSpan * i) / ticks;
-      sp.textContent = formatClockSeconds(clockSec);
-      sp.title = '主时钟 ' + formatClockSeconds(clockSec) + '（0 = 起跑帧，prerun 为负）';
-      ruler.appendChild(sp);
-    }
-    const collapseBtn = document.createElement('button');
-    collapseBtn.type = 'button';
-    collapseBtn.className = 'btn small cmp-strip-toggle';
-    collapseBtn.textContent = '收起';
-    collapseBtn.onclick = () => {
-      this.stripCollapsed = true;
-      this.renderStrip();
-    };
-    topRow.append(ruler);
-
-    const trackArea = document.createElement('div');
-    trackArea.className = 'cmp-track-area';
-
-    // 轨 1：快慢色带（地图无关，始终显示）
-    const paceRow = document.createElement('div');
-    paceRow.className = 'cmp-lane-row';
-    const paceLabel = document.createElement('span');
-    paceLabel.className = 'cmp-lane-label';
-    paceLabel.textContent = '快慢';
-    paceLabel.title = '快慢色带：绿 = B 相对 A 更快（速度差 B − A > +25 u/s）；红 = B 相对 A 更慢（速度差 B − A < −25 u/s）；灰 = 差值 ≤25 u/s 持平（±25 u/s 内）。';
-    const paceTrack = document.createElement('div');
-    paceTrack.className = 'cmp-lane-track';
-    for (const band of cmp.paceBands) {
-      const seg = document.createElement('span');
-      seg.className = 'cmp-seg is-' + band.state;
-      seg.style.left = (band.startRatio * 100).toFixed(3) + '%';
-      seg.style.width = Math.max(0.3, (band.endRatio - band.startRatio) * 100).toFixed(3) + '%';
-      seg.title = band.state === 'faster'
-        ? 'B 相对 A 更快：速度差（B − A） > +25 u/s'
-        : band.state === 'slower'
-          ? 'B 相对 A 更慢：速度差（B − A） < −25 u/s'
-          : '持平：差值 ≤25 u/s（速度差 B − A 在 ±25 u/s 内）';
-      paceTrack.appendChild(seg);
-    }
-    const pinMoments = this.spatialTrusted ? cmp.keyMoments : cmp.keyMoments.filter((m) => m.kind === 'speed');
-    for (const m of pinMoments) {
-      const pin = document.createElement('span');
-      pin.className = 'cmp-pin';
-      // 黄钉宽 8px、margin-left:-4px，中心对齐 ratio 位置；末端夹在 4px 内避免被色带 overflow:hidden 裁掉半颗。
-      pin.style.left = 'clamp(4px, ' + (m.ratio * 100).toFixed(3) + '%, calc(100% - 4px))';
-      pin.title = '主时钟 ' + formatClockSeconds(m.clockTimeA) + ' · '
-        + m.label + '（' + m.detail + '）· 点击跳到该帧';
-      pin.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.callbacks.onSeek(m.clockTimeA);
-      });
-      paceTrack.appendChild(pin);
-    }
-    paceRow.append(paceLabel, paceTrack);
-
-    const lanesWrap = document.createElement('div');
-    lanesWrap.className = 'cmp-lanes-stack';
-    lanesWrap.append(paceRow);
-
-    // 轨 2：B 掉能色带，仅地图可信时显示
-    if (this.spatialTrusted) {
-      const engRow = document.createElement('div');
-      engRow.className = 'cmp-lane-row';
-      const engLabel = document.createElement('span');
-      engLabel.className = 'cmp-lane-label';
-      engLabel.textContent = 'B 掉能';
-      engLabel.title = 'B 掉能色带：B 在窗口内的掉能占共享机械能尺度 max(平均 ME_A, 平均 ME_B, 1e5) 的抽样估算；橙 ≥1.5%，红 ≥5%；仅同图可信时显示。';
-      const engTrack = document.createElement('div');
-      engTrack.className = 'cmp-lane-track';
-      for (const band of cmp.energyLossBands) {
-        const seg = document.createElement('span');
-        seg.className = 'cmp-seg is-loss-' + band.severity;
-        seg.style.left = (band.startRatio * 100).toFixed(3) + '%';
-        seg.style.width = Math.max(0.8, (band.endRatio - band.startRatio) * 100).toFixed(3) + '%';
-        seg.title = 'B 窗口内掉能 ' + formatFixed(band.lossPct, 1) + '%（占共享机械能尺度 max(平均 ME_A, 平均 ME_B, 1e5)，抽样估算）';
-        engTrack.appendChild(seg);
-      }
-      engRow.append(engLabel, engTrack);
-      lanesWrap.appendChild(engRow);
-    }
-
-    const head = document.createElement('div');
-    head.className = 'cmp-playhead';
-    this.stripHeadEl = head;
-    lanesWrap.appendChild(head);
-
-    lanesWrap.addEventListener('click', (e) => {
-      const rect = paceTrack.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const targetTime = cmp.clockStartA + ratio * (cmp.clockEndA - cmp.clockStartA);
-      this.callbacks.onSeek(targetTime);
-    });
-
-    trackArea.appendChild(lanesWrap);
-    right.append(basis, topRow, trackArea);
-    this.stripHost.append(right, collapseBtn);
   }
 
   private makeSec(title: string, aside?: HTMLElement): { root: HTMLElement; body: HTMLElement } {
@@ -1210,33 +1030,6 @@ export class ComparePanel {
     body.className = 'sec-body';
     root.append(h, body);
     return { root, body };
-  }
-  private makeTrackSelect(
-    labelText: string,
-    dotColor: string,
-    selectedId: string,
-    onChange: (id: string) => void,
-  ): HTMLElement {
-    const row = document.createElement('div');
-    row.className = 'field';
-    const label = document.createElement('span');
-    label.className = 'field-label cmp-pick-label';
-    const dot = document.createElement('i');
-    dot.className = 'cmp-swatch';
-    dot.style.background = dotColor;
-    label.append(dot, document.createTextNode(labelText));
-    const sel = document.createElement('select');
-    sel.className = 'field-select cmp-pick-select';
-    for (const t of this.tracks) {
-      const opt = document.createElement('option');
-      opt.value = t.id;
-      opt.textContent = t.name;
-      if (t.id === selectedId) opt.selected = true;
-      sel.appendChild(opt);
-    }
-    sel.onchange = () => onChange(sel.value);
-    row.append(label, sel);
-    return row;
   }
 
   private makePair(items: readonly PairItem[], separator: string, compact = false): HTMLElement {
@@ -1282,46 +1075,6 @@ export class ComparePanel {
         wrap.appendChild(unit);
       }
     }
-    return wrap;
-  }
-
-  private makeDualBar(
-    label: string,
-    valNode: HTMLElement,
-    ratioA: number,
-    ratioB: number,
-    colorA: string,
-    colorB: string,
-  ): HTMLElement {
-    const wrap = document.createElement('div');
-    wrap.className = 'cmp-bar-item';
-    const head = document.createElement('div');
-    head.className = 'kv';
-    const k = document.createElement('span');
-    k.className = 'k';
-    k.textContent = label;
-    const v = document.createElement('span');
-    v.className = 'v mono';
-    v.appendChild(valNode);
-    head.append(k, v);
-
-    const trackA = document.createElement('div');
-    trackA.className = 'cmp-bar-track';
-    const fillA = document.createElement('div');
-    fillA.className = 'cmp-bar-fill is-a';
-    fillA.style.width = Math.max(2, Math.min(100, ratioA * 100)).toFixed(1) + '%';
-    fillA.style.background = colorA;
-    trackA.appendChild(fillA);
-
-    const trackB = document.createElement('div');
-    trackB.className = 'cmp-bar-track';
-    const fillB = document.createElement('div');
-    fillB.className = 'cmp-bar-fill is-b';
-    fillB.style.width = Math.max(2, Math.min(100, ratioB * 100)).toFixed(1) + '%';
-    fillB.style.background = colorB;
-    trackB.appendChild(fillB);
-
-    wrap.append(head, trackA, trackB);
     return wrap;
   }
 
