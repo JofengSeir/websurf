@@ -503,8 +503,11 @@ select.field-select:focus { border-color: var(--text); }
    `align-content: space-between` 让三行在这个固定高度里**均匀分布**，余量摊到行与行之间，
    而不是全堆在底部；两条时间轴共用 `.timeline` 一个类，同时作用于它们。
    若窗口窄到控件折行更多、内容高过定值，把 106 调大。 */
-/* 三行高度也定死，两条时间轴同一套行高（22/29/27），避免同高同结构却看起来有偏差。 */
-.timeline { height: 106px; align-content: space-between; grid-template-rows: 22px 29px 27px; }
+/* 三行保留 22/29/27 的基线行高；窗口变窄控件折行时时间轴随之增高，不再把换行内容裁出卡片。 */
+.timeline { min-height: 106px; height: auto; row-gap: 6px; align-content: space-between; grid-template-rows: auto auto auto; }
+.tl-slider-row { min-height: 22px; }
+.tl-controls { min-height: 29px; }
+.tl-opts { min-height: 27px; }
 
 /* 滑杆外观与两条人物叠加带（活跃区间 / 悬停高亮）共用同一个坐标系，见下滑杆块。 */
 .tl-sliderwrap {
@@ -658,11 +661,11 @@ select.tl-select:focus { border-color: var(--text); }
 .tm-key-duck { grid-area: 3 / 1; }
 .tm-key-jump { grid-area: 3 / 2 / 4 / 4; }
 
-/* ── 回放遥测 HUD .telemetry：单行裸数字，距底 24%；水平锚点按「可视区域」居中——
+/* ── 回放遥测 HUD .telemetry：单行裸数字，底部让出 dock 高度（--dock-h 由观察者按实际 dock 高度写入）；水平锚点按「可视区域」居中——
    左边界扣除 --sidebar-w + 24px（与 #dock 的右边界同参），面板收起（.full）后改 left: 50% 全屏居中；
    单层 1px 暗影只为在亮色场景下可读（与 game #stats 同构） ── */
 .telemetry {
-  position: absolute; bottom: 24%;
+  position: absolute; bottom: calc(var(--dock-h, 0px) + 28px);
   left: calc((100% - (var(--sidebar-w) + 24px)) / 2);
   transform: translateX(-50%);
   z-index: 5; pointer-events: none; user-select: none;
@@ -1331,36 +1334,38 @@ body.cinema-mode #chatOverlay { display: none !important; }
 
 .cmp-verdict {
   display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px;
-  padding: 6px 8px; margin-bottom: 2px;
+  padding: 8px 10px; margin-bottom: 2px;
   background: var(--bg); border: 1px solid var(--border); border-left: 2px solid var(--border-strong);
 }
 .cmp-verdict.is-err { border-left-color: var(--err); }
 .cmp-verdict.is-ok { border-left-color: var(--ok); }
-.cmp-verdict-main { font-size: 13px; font-weight: 600; font-family: var(--mono); color: var(--text); }
+.cmp-verdict-main { font-size: 16px; line-height: 1.35; font-weight: 600; font-family: var(--mono); color: var(--text); }
 .cmp-verdict.is-err .cmp-verdict-main { color: var(--err); }
 .cmp-verdict.is-ok .cmp-verdict-main { color: var(--ok); }
-.cmp-verdict-sub { font-size: 10.5px; font-family: var(--mono); color: var(--muted); white-space: nowrap; }
+.cmp-verdict-sub { font-size: 11px; font-family: var(--mono); color: var(--muted); white-space: nowrap; }
 
 /* 全程对比的核心指标网格：2 列默认展示，只有平均速度时独占整行 */
 .cmp-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .cmp-metric {
   display: flex; flex-direction: column; gap: 2px; min-width: 0;
-  padding: 6px 7px 7px;
+  padding: 8px 8px 9px;
   background: var(--bg); border: 1px solid var(--border);
 }
 .cmp-metrics > .cmp-metric:only-child { grid-column: 1 / -1; }
-.cmp-metric-k { font-size: 10px; line-height: 1.35; color: var(--muted); }
+.cmp-metric-k { font-size: 11px; line-height: 1.35; color: var(--muted); }
 .cmp-metric-v {
-  font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--text);
+  font-family: var(--mono); font-size: 12px; line-height: 1.5; color: var(--text);
   font-variant-numeric: tabular-nums;
 }
 .cmp-metric-v .cmp-pair { column-gap: 3px; }
-.cmp-metric-d { font-family: var(--mono); font-size: 10px; line-height: 1.4; color: var(--muted); }
+.cmp-metric-d { font-family: var(--mono); font-size: 11px; line-height: 1.4; color: var(--muted); }
 .cmp-metric-d.is-ok { color: var(--ok); }
 .cmp-metric-d.is-err { color: var(--err); }
 
 .cmp-detail-fold .fold-body,
-.cmp-legend-fold .fold-body { display: flex; flex-direction: column; gap: 6px; }
+.cmp-legend-fold .fold-body,
+.cmp-options-fold .fold-body,
+.cmp-more-moments .fold-body { display: flex; flex-direction: column; gap: 6px; }
 .cmp-legend-fold .fold-body { gap: 5px; }
 .cmp-bar-item { display: flex; flex-direction: column; gap: 3px; }
 .cmp-bar-track { height: 4px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
@@ -1420,7 +1425,7 @@ body.cinema-mode #chatOverlay { display: none !important; }
 
 /* 3D 徽章悬停卡：由面板写入 left/top（视口客户区像素），总在 3D 画布与侧栏之上且不拦截指针 */
 .cmp-hover-card {
-  position: fixed; z-index: 30; width: 236px;
+  position: fixed; z-index: 30; width: 236px; max-width: calc(100vw - 12px);
   padding: 8px 10px 9px;
   pointer-events: none;
   background: var(--panel-trans);
@@ -1560,3 +1565,69 @@ body.cinema-mode #chatOverlay { display: none !important; }
   box-shadow: 0 0 0 1px rgba(16, 16, 18, 0.55), 0 0 6px rgba(232, 232, 228, 0.35);
 }
 body.cinema-mode #compareStrip { display: none !important; }
+
+/* ── 比对面板重构：比较对象 / 当前帧读数 / 地图条 / 锁定按钮 / 折叠组 ── */
+.cmp-pick-row { display: flex; flex-direction: column; gap: 5px; }
+.cmp-pick-row .field { justify-content: flex-start; }
+.cmp-map-banner { display: flex; flex-direction: column; gap: 5px; margin-top: 1px; }
+.cmp-map-chip {
+  font-size: 11px; line-height: 1.45; padding: 3px 7px;
+  background: var(--bg); border: 1px solid var(--border); border-left: 2px solid var(--border-strong);
+  color: var(--muted); overflow-wrap: anywhere;
+}
+.cmp-map-chip.is-ok { border-left-color: var(--ok); color: var(--text); }
+.cmp-map-chip.is-warn { border-left-color: var(--warn); color: var(--warn); }
+.cmp-map-sub { display: block; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
+
+/* 常驻当前帧：与悬停卡同口径的 A / B 两张读卡，键盘可聚焦、屏幕阅读器可读 */
+.cmp-now-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.cmp-now {
+  display: flex; flex-direction: column; gap: 4px; min-width: 0;
+  padding: 7px 8px 8px; background: var(--bg); border: 1px solid var(--border);
+  border-top: 2px solid var(--side-color, var(--border-strong)); outline-offset: 2px;
+}
+.cmp-now:focus { outline: 1px solid var(--border-strong); }
+.cmp-now-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cmp-now-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; flex: 0 0 auto; border-radius: 50%;
+  font-family: var(--mono); font-size: 11px; font-weight: 700; line-height: 1;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+}
+.cmp-now-name { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmp-now-primary {
+  display: flex; flex-direction: column; gap: 1px; padding: 3px 0 5px;
+  border-bottom: 1px solid var(--border);
+}
+.cmp-now-k { font-size: 10px; line-height: 1.35; color: var(--muted); }
+.cmp-now-speed {
+  font-family: var(--mono); font-size: 15px; font-weight: 600; line-height: 1.25;
+  color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.cmp-now-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding-top: 3px; }
+.cmp-now-row[hidden] { display: none; }
+.cmp-now-row .cmp-now-k { flex: 0 0 auto; }
+.cmp-now-v {
+  font-family: var(--mono); font-size: 11px; color: var(--text); text-align: right;
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+.cmp-now-v.is-ok { color: var(--ok); }
+.cmp-now-v.is-err { color: var(--err); }
+
+/* 显示与交互折叠组：锁定按钮占满整行，说明随按钮状态更新 */
+.cmp-lock-row { display: flex; }
+.cmp-lock-btn { flex: 1; width: 100%; }
+.cmp-more-moments { margin-top: 4px; border-color: var(--border); }
+.cmp-more-moments .fold-title { padding: 5px 8px; }
+.cmp-more-moments .fold-name { font-size: 11.5px; }
+.cmp-more-moments .fold-body { padding: 2px 8px 8px; }
+
+@media (max-width: 760px) {
+  :root { --sidebar-w: 280px; }
+  .timeline { padding: 12px 8px; }
+  .cmp-metrics { grid-template-columns: 1fr; }
+  .cmp-now-grid { grid-template-columns: 1fr; }
+  .compare-strip { gap: 6px; padding: 9px 8px; }
+  .cmp-lanes-head { flex-wrap: wrap; gap: 6px; }
+  .cmp-ruler { padding-left: 42px; font-size: 9.5px; }
+}

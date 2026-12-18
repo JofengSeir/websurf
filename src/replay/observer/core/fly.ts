@@ -35,7 +35,7 @@ export class FlyCam {
   drivesCamera = true;
   /** 是否响应位移键（`update` 读它）。回放第一人称时置 false：否则按键会在看不见的地方把飞行位置挪走。 */
   allowMove = true;
-  /** 是否允许点击画布请求指针锁定。本仓当前未接线：`attach` 的 click 处理只判 `locked`，不读本字段；全仓也没有写入点。 */
+  /** 是否允许点击画布请求指针锁定；进入比对页时关闭，避免空白点击抢走徽章点击，改由面板按钮显式锁定。 */
   allowPointerLock = true;
 
   private canvas: HTMLCanvasElement | null = null;
@@ -57,7 +57,7 @@ export class FlyCam {
     this.canvas = canvas;
 
     canvas.addEventListener('click', () => {
-      if (!this.locked) this.requestLock();
+      if (!this.locked && this.allowPointerLock) this.requestLock();
     });
 
     document.addEventListener('pointerlockerror', () => {
@@ -124,7 +124,8 @@ export class FlyCam {
     return Math.max(-MOUSE_MAX_DELTA, Math.min(MOUSE_MAX_DELTA, v));
   }
 
-  private requestLock(): void {
+  /** 请求画布指针锁定（面板的显式锁定按钮也会调用）。 */
+  requestLock(): void {
     const target = this.canvas;
     if (!target) return;
     const fn = target.requestPointerLock as unknown as RequestPointerLockFn;

@@ -29,9 +29,9 @@ export interface CompareHoverModel {
 }
 
 const ALIGN_LABELS: Record<CompareAlignMode, string> = {
-  spatial: '最近点对齐',
-  time: '时间对齐',
-  progress: '进度对齐',
+  spatial: '同一位置',
+  time: '同一时刻',
+  progress: '同一进度',
 };
 
 /** 按轨道色亮度挑深/浅墨色，和 3D 徽章的高对比字母保持一致。 */
@@ -61,43 +61,43 @@ export function formatCompareHover(
 
   const speed = formatValuePair(frame.speedA, frame.speedB, 0);
   if (!speed.available) {
-    rows.push({ key: 'speed', label: '速度', value: '—', tone: 'muted' });
+    rows.push({ key: 'speed', label: '速度差', value: '—', tone: 'muted' });
   } else {
     const delta = sign * speed.deltaValue;
-    if (delta > 0) rows.push({ key: 'speed', label: '速度', value: '快 ' + formatFixed(delta, 0) + ' u/s', tone: 'ok' });
-    else if (delta < 0) rows.push({ key: 'speed', label: '速度', value: '慢 ' + formatFixed(-delta, 0) + ' u/s', tone: 'err' });
-    else rows.push({ key: 'speed', label: '速度', value: '持平', tone: 'neutral' });
+    if (delta > 0) rows.push({ key: 'speed', label: '速度差', value: '快 ' + formatFixed(delta, 0) + ' u/s', tone: 'ok' });
+    else if (delta < 0) rows.push({ key: 'speed', label: '速度差', value: '慢 ' + formatFixed(-delta, 0) + ' u/s', tone: 'err' });
+    else rows.push({ key: 'speed', label: '速度差', value: '持平', tone: 'neutral' });
   }
 
   if (alignMode === 'time') {
     // 时间对齐取的是同一相对时刻，两侧时间差只是采样残差，不能写成谁快谁慢。
-    rows.push({ key: 'time', label: '用时', value: '同一时刻', tone: 'neutral' });
+    rows.push({ key: 'time', label: '用时差', value: '同一时刻', tone: 'neutral' });
   } else {
     const time = formatValuePair(frame.relTimeA, frame.relTimeA + frame.deltaTime, 2);
     if (!time.available) {
-      rows.push({ key: 'time', label: '用时', value: '—', tone: 'muted' });
+      rows.push({ key: 'time', label: '用时差', value: '—', tone: 'muted' });
     } else {
       const delta = sign * time.deltaValue;
-      if (delta > 0) rows.push({ key: 'time', label: '用时', value: '慢 ' + formatFixed(delta, 2) + ' s', tone: 'err' });
-      else if (delta < 0) rows.push({ key: 'time', label: '用时', value: '快 ' + formatFixed(-delta, 2) + ' s', tone: 'ok' });
-      else rows.push({ key: 'time', label: '用时', value: '同时', tone: 'neutral' });
+      if (delta > 0) rows.push({ key: 'time', label: '用时差', value: '慢 ' + formatFixed(delta, 2) + ' s', tone: 'err' });
+      else if (delta < 0) rows.push({ key: 'time', label: '用时差', value: '快 ' + formatFixed(-delta, 2) + ' s', tone: 'ok' });
+      else rows.push({ key: 'time', label: '用时差', value: '同时', tone: 'neutral' });
     }
   }
 
   if (spatialTrusted) {
     if (Number.isFinite(frame.deltaMePct)) {
       const delta = roundTo(sign * frame.deltaMePct, 1);
-      if (delta > 0) rows.push({ key: 'energy', label: '机械能', value: '多 ' + formatFixed(delta, 1) + '%', tone: 'neutral' });
-      else if (delta < 0) rows.push({ key: 'energy', label: '机械能', value: '少 ' + formatFixed(-delta, 1) + '%', tone: 'neutral' });
-      else rows.push({ key: 'energy', label: '机械能', value: '相同', tone: 'neutral' });
+      if (delta > 0) rows.push({ key: 'energy', label: '机械能差', value: '多 ' + formatFixed(delta, 1) + '%', tone: 'neutral' });
+      else if (delta < 0) rows.push({ key: 'energy', label: '机械能差', value: '少 ' + formatFixed(-delta, 1) + '%', tone: 'neutral' });
+      else rows.push({ key: 'energy', label: '机械能差', value: '相同', tone: 'neutral' });
     } else {
-      rows.push({ key: 'energy', label: '机械能', value: '—', tone: 'muted' });
+      rows.push({ key: 'energy', label: '机械能差', value: '—', tone: 'muted' });
     }
   }
 
   const notes: string[] = [];
-  if (alignMode === 'time') notes.push('同一时刻对齐 · 不比较先后');
-  if (!spatialTrusted) notes.push('地图不可信 · 仅显示速度与用时');
+  if (alignMode === 'time') notes.push('按同一时刻对齐 · 不比较先后');
+  if (!spatialTrusted) notes.push('地图不可信 · 仅显示速度与用时差');
 
   return {
     side,
@@ -133,7 +133,7 @@ export class CompareHoverCard {
   private relativeEl: HTMLElement | null = null;
   private alignEl: HTMLElement | null = null;
   private currentSpeedEl: HTMLElement | null = null;
-  private readonly rowEls = new Map<string, { label: HTMLElement; value: HTMLElement }>();
+  private readonly rowEls = new Map<CompareHoverRow['key'], { label: HTMLElement; value: HTMLElement }>();
   private noteEl: HTMLElement | null = null;
   private key = '';
   private width = 0;
@@ -170,19 +170,18 @@ export class CompareHoverCard {
     primary.append(primaryLabel, this.currentSpeedEl);
     root.appendChild(primary);
 
-    for (const label of ['速度', '用时', '机械能']) {
+    for (const key of ['speed', 'time', 'energy'] as const) {
       const row = this.doc.createElement('div');
       row.className = 'cmp-hover-row';
-      row.dataset.row = label;
+      row.dataset.row = key;
       const k = this.doc.createElement('span');
       k.className = 'cmp-hover-k';
-      k.textContent = label;
       const v = this.doc.createElement('span');
       v.className = 'cmp-hover-v';
       v.textContent = '—';
       row.append(k, v);
       root.appendChild(row);
-      this.rowEls.set(label, { label: k, value: v });
+      this.rowEls.set(key, { label: k, value: v });
     }
 
     this.noteEl = this.doc.createElement('div');
@@ -215,8 +214,8 @@ export class CompareHoverCard {
     this.setText(this.currentSpeedEl, model.currentSpeed);
     root.style.borderLeftColor = color;
 
-    for (const [label, nodes] of this.rowEls) {
-      const row = model.rows.find((r) => r.label === label);
+    for (const [key, nodes] of this.rowEls) {
+      const row = model.rows.find((r) => r.key === key);
       if (!row) {
         nodes.label.parentElement?.classList.add('hidden');
         continue;

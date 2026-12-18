@@ -31,6 +31,11 @@ export class Timeline {
   private readonly runZone: HTMLElement | null;
   private readonly abBand: HTMLElement | null;
   private readonly rangeEl: HTMLElement | null;
+  private readonly rangeStartBtn: HTMLButtonElement | null = null;
+  private readonly rangeEndBtn: HTMLButtonElement | null = null;
+  private readonly clearRangeBtn: HTMLButtonElement | null = null;
+  /** 比对页接管时间轴时隐藏循环区间按钮并禁用 I / O，避免与比对轨 A / B 混淆。 */
+  private rangeControlsHidden = false;
   /** 当前视角人物的活跃区间（秒，可多段）；null = 不画。 */
   private activeSpans: Array<[number, number]> | null = null;
   /** 悬停高亮区间（秒，可多段）；null = 不画。 */
@@ -91,7 +96,7 @@ export class Timeline {
     this.abBand = profile.abRange ? el('div', 'tl-zone tl-zone-ab') : null;
     if (this.abBand) {
       this.abBand.style.display = 'none';
-      this.abBand.title = 'A-B 播放区间（I / O 设置，整段按钮清除）';
+      this.abBand.title = '循环播放区间（I / O 设置，「整段」清除）';
       wrap.appendChild(this.abBand);
     }
 
@@ -241,31 +246,34 @@ export class Timeline {
     tickLabel.append(tickInput, el('span', undefined, 'tick 点'));
     opts.appendChild(tickLabel);
 
-    // A-B 区间：设置按钮在本行，区间带画在上行滑杆上
+    // 循环区间：设置按钮在本行，区间带画在上行滑杆上
     if (profile.abRange) {
-      const aBtn = el('button', 'btn small', 'A 起点', {
+      const aBtn = el('button', 'btn small', '区间起点', {
         type: 'button',
-        title: '以当前时间作为区间起点（快捷键 I）',
+        title: '以当前时间作为循环区间起点（快捷键 I）',
       });
       aBtn.addEventListener('click', () => this.setRangeStart());
       opts.appendChild(aBtn);
+      this.rangeStartBtn = aBtn;
 
-      const bBtn = el('button', 'btn small', 'B 终点', {
+      const bBtn = el('button', 'btn small', '区间终点', {
         type: 'button',
-        title: '以当前时间作为区间终点（快捷键 O）',
+        title: '以当前时间作为循环区间终点（快捷键 O）',
       });
       bBtn.addEventListener('click', () => this.setRangeEnd());
       opts.appendChild(bBtn);
+      this.rangeEndBtn = bBtn;
 
       const clearRangeBtn = el('button', 'btn small', '整段', {
         type: 'button',
-        title: '清除区间，恢复整段播放',
+        title: '清除循环区间，恢复整段播放',
       });
       clearRangeBtn.addEventListener('click', () => {
         this.player.clearRange();
         this.refresh();
       });
       opts.appendChild(clearRangeBtn);
+      this.clearRangeBtn = clearRangeBtn;
 
       this.rangeEl = el('span', 'tl-range', '整段');
       opts.appendChild(this.rangeEl);
@@ -290,17 +298,25 @@ export class Timeline {
       } else if (e.code === 'Period' && profile.frameStep) {
         e.preventDefault();
         this.player.stepFrames(1);
-      } else if (e.code === 'KeyI' && profile.abRange) {
+      } else if (e.code === 'KeyI' && profile.abRange && !this.rangeControlsHidden) {
         e.preventDefault();
         this.setRangeStart();
-      } else if (e.code === 'KeyO' && profile.abRange) {
+      } else if (e.code === 'KeyO' && profile.abRange && !this.rangeControlsHidden) {
         e.preventDefault();
         this.setRangeEnd();
       }
     });
   }
 
-  /** 设 A 点 = 当前主时钟时间：终点不晚于新起点（未设或已失效）时把终点顶到主时钟总长，保证区间立刻可用；随后 seek 到当前时间并刷新读数。 */
+  /** 比对页隐藏循环区间控件并停用 I / O；回放页恢复。 */
+  setRangeControlsHidden(hidden: boolean): void {
+    this.rangeControlsHidden = hidden;
+    for (const control of [this.rangeStartBtn, this.rangeEndBtn, this.clearRangeBtn, this.rangeEl]) {
+      control?.classList.toggle('hidden', hidden);
+    }
+  }
+
+  /** 设区间起点 = 当前主时钟时间：终点不晚于新起点（未设或已失效）时把终点顶到主时钟总长，保证区间立刻可用；随后 seek 到当前时间并刷新读数。 */
   private setRangeStart(): void {
     const p = this.player;
     p.clearFocus();
@@ -310,7 +326,7 @@ export class Timeline {
     this.refresh();
   }
 
-  /** 设 B 点 = 当前主时钟时间：终点不晚于起点时把起点退回 0；随后 seek 到当前时间并刷新读数。 */
+  /** 设区间终点 = 当前主时钟时间：终点不晚于起点时把起点退回 0；随后 seek 到当前时间并刷新读数。 */
   private setRangeEnd(): void {
     const p = this.player;
     p.clearFocus();
@@ -395,7 +411,7 @@ export class Timeline {
     this.timeEl.textContent =
       this.profile.clock === 'wall'
         ? clock(vt) + ' / ' + clock(vd)
-        : `${fmtTime(vt)} / ${fmtTime(vd)} s`;
+        : `${fmtTime(p.time)} / ${fmtTime(p.duration)} s`;
     // 播放中时间码前缀亮 REC 红点（暂停/停止熄灭）——录制指示语彙
     this.timeEl.classList.toggle('rec', p.playing);
     if (this.frameEl) this.frameEl.textContent = frameText(p);

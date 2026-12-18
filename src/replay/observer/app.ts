@@ -175,6 +175,14 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     telemetryEl ?? dockFallback('telemetry'),
     sessions.replay.timelineRoot,
   );
+  // 速度 HUD 给底部 dock 让位：把 dock 实际高度写进 CSS 变量，dock 折叠 / 展开时自动更新。
+  if (dockEl && telemetryEl && typeof ResizeObserver !== 'undefined') {
+    const syncDockHeight = (): void => {
+      telemetryEl.style.setProperty('--dock-h', Math.ceil(dockEl.getBoundingClientRect().height) + 'px');
+    };
+    syncDockHeight();
+    new ResizeObserver(syncDockHeight).observe(dockEl);
+  }
 
   // 录像信息条（`#demoInfo`，录像会话 dock 上层）：录像侧独有的展示位，内容来自 `.dem` 解析产物
   // （由 `demoPanel` 的 `onParsed` 推入）。与记录会话的 `#replayMeta` 是两个元素、两个写者 ——
@@ -202,18 +210,31 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     ? new ComparePanel(comparePane, compareStrip, compareVisuals, {
         onSeek: (clockTimeSec) => {
           setActiveSession('replay');
-          sessions.replay.player.seek(clockTimeSec);
+          const player = sessions.replay.player;
+          // 比对跳转不被循环区间夹住：目标落在区间外时清掉区间再跳。
+          if (clockTimeSec < player.rangeStart - 1e-6 || clockTimeSec > player.rangeStop + 1e-6) player.clearRange();
+          player.seek(clockTimeSec);
           sessions.replay.timeline.refresh();
           comparePanel?.updateCursor(clockTimeSec);
         },
         onComparisonChanged: () => syncCompareStage(),
+        onOpenReplay: () => switchTab('replay'),
+        onToggleLock: () => {
+          if (document.pointerLockElement === gameCanvas) document.exitPointerLock();
+          else fly.requestLock();
+        },
       }, gameCanvas)
     : null;
   comparePanel?.setActive(false);
+  fly.onLockChange = (locked) => comparePanel?.setPointerLocked(locked);
 
   /** 比对页上场时才接管 3D 幽灵：同时显示 A/B 两个状态模型；从第一人称进入时切到第三人称，离开后恢复。 */
   function syncCompareStage(): void {
-    const show = activeTabName === 'compare' && comparePanel?.currentComparison != null;
+    const onCompare = activeTabName === 'compare';
+    const show = onCompare && comparePanel?.currentComparison != null;
+    // 比对页点击空白不锁鼠标（留给徽章点击固定卡片）；循环区间控件隐藏，避免与比对轨 A / B 混淆。
+    fly.allowPointerLock = !onCompare;
+    sessions.replay.timeline.setRangeControlsHidden(onCompare);
     sessions.replay.visuals.setGhostsSuppressed(show);
     const player = sessions.replay.player;
     if (show) {

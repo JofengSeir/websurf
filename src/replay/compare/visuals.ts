@@ -28,6 +28,9 @@ const SPATIAL_CONNECTOR_CANDIDATES: readonly number[] = [0xff2ea6, 0xff7a1a, 0x9
 const LABEL_WORLD_SIZE = 36;
 const LABEL_GAP = 8;
 const LABEL_CANVAS_SIZE = 256;
+/** 徽章在屏幕上的直径限幅（CSS 像素）：太远仍可点击、太近不至于遮住模型。 */
+const BADGE_MIN_PX = 28;
+const BADGE_MAX_PX = 40;
 
 export interface CompareBadgeAnchor {
   label: 'A' | 'B';
@@ -212,11 +215,11 @@ function buildCompareLabel(label: 'A' | 'B', color: number): THREE.Sprite {
 
 /** 徽章独立于幽灵 root（不改变其子节点结构），显隐与位姿由 CompareVisuals 同步。 */
 function placeCompareLabel(sprite: THREE.Sprite, pose: CompareFrame['poseA']): void {
-  sprite.position.set(
-    pose.pos[0],
-    pose.pos[1] + pose.hullHeight + LABEL_GAP + LABEL_WORLD_SIZE / 2,
-    pose.pos[2],
-  );
+  const baseY = pose.pos[1] + pose.hullHeight + LABEL_GAP;
+  const size = sprite.scale.x > 0 ? sprite.scale.x : LABEL_WORLD_SIZE;
+  sprite.userData.badgeBaseY = baseY;
+  sprite.scale.set(size, size, 1);
+  sprite.position.set(pose.pos[0], baseY + size / 2, pose.pos[2]);
 }
 
 function disposeCompareLabel(sprite: THREE.Sprite): void {
@@ -372,6 +375,7 @@ export class CompareVisuals {
     const visibleA = this.labelA?.visible === true;
     const visibleB = this.labelB?.visible === true;
     if (!visibleA && !visibleB) return;
+    this.frameBadges(camera, renderer.domElement.clientHeight || 0);
     const prevAutoClear = renderer.autoClear;
     const prevTarget = renderer.getRenderTarget();
     renderer.setRenderTarget(null);
@@ -379,6 +383,35 @@ export class CompareVisuals {
     renderer.render(this.overlayScene, camera);
     renderer.autoClear = prevAutoClear;
     renderer.setRenderTarget(prevTarget);
+  }
+
+  /** 按镜头距离把徽章屏幕直径限制在 28–40px；徽章底部仍贴着模型头顶，位置不随缩放漂移。 */
+  private frameBadges(camera: THREE.PerspectiveCamera, viewportHeight: number): void {
+    if (!(viewportHeight > 0)) return;
+    camera.updateMatrixWorld();
+    const perspective = camera.projectionMatrix.elements[5];
+    if (!(perspective > 0)) return;
+    const v = new THREE.Vector3();
+    for (const sprite of [this.labelA, this.labelB]) {
+      if (!sprite || !sprite.visible) continue;
+      const baseY = typeof sprite.userData.badgeBaseY === 'number'
+        ? sprite.userData.badgeBaseY
+        : sprite.position.y - sprite.scale.y / 2;
+      v.set(sprite.position.x, baseY, sprite.position.z).applyMatrix4(camera.matrixWorldInverse);
+      const z = -v.z;
+      let worldSize = sprite.scale.x > 0 ? sprite.scale.x : LABEL_WORLD_SIZE;
+      if (z > 1e-4) {
+        const pxPerWorldAtUnit = perspective * (viewportHeight / 2) / z;
+        if (pxPerWorldAtUnit > 0 && Number.isFinite(pxPerWorldAtUnit)) {
+          const basePx = LABEL_WORLD_SIZE * pxPerWorldAtUnit;
+          const desiredPx = Math.max(BADGE_MIN_PX, Math.min(BADGE_MAX_PX, basePx));
+          if (Number.isFinite(desiredPx)) worldSize = desiredPx / pxPerWorldAtUnit;
+        }
+      }
+      if (!Number.isFinite(worldSize) || worldSize <= 0) worldSize = LABEL_WORLD_SIZE;
+      sprite.scale.set(worldSize, worldSize, 1);
+      sprite.position.y = baseY + worldSize / 2;
+    }
   }
 
   /** 把可见徽章的世界坐标投到画布客户区（CSS 像素），供悬停命中与卡片定位复用。 */
@@ -396,7 +429,8 @@ export class CompareVisuals {
       if (z >= -1e-4) continue;
       v.applyMatrix4(camera.projectionMatrix);
       if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
-      const radius = (LABEL_WORLD_SIZE * 0.47 * perspective * (rect.height / 2)) / -z;
+      const worldSize = sprite.scale.x > 0 ? sprite.scale.x : LABEL_WORLD_SIZE;
+      const radius = (worldSize * 0.47 * perspective * (rect.height / 2)) / -z;
       if (!(radius > 0)) continue;
       anchors.push({
         label,
