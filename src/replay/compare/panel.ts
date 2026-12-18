@@ -67,10 +67,11 @@ interface PairItem {
 }
 
 interface NowReadoutRefs {
-  side: CompareHoverSide;
-  speed: HTMLElement;
-  rowEls: Record<'speed' | 'time' | 'energy', HTMLElement>;
-  values: Record<'speed' | 'time' | 'energy', HTMLElement>;
+  speed: Record<CompareHoverSide, HTMLElement>;
+  rows: Record<'speed' | 'time' | 'energy', {
+    row: HTMLElement;
+    values: Record<CompareHoverSide, HTMLElement>;
+  }>;
 }
 
 export class ComparePanel {
@@ -111,7 +112,7 @@ export class ComparePanel {
   /** 点击徽章后固定的读数卡；再点同一徽章或点空白取消。 */
   private pinnedLabel: CompareHoverSide | null = null;
   /** renderPane 重建的「当前帧」常驻读数节点；updateCursor 只改文本不重建。 */
-  private nowReadoutEls: NowReadoutRefs[] = [];
+  private nowReadoutEl: NowReadoutRefs | null = null;
   private lockBtnEl: HTMLButtonElement | null = null;
   private lockHintEl: HTMLElement | null = null;
 
@@ -232,11 +233,18 @@ export class ComparePanel {
   }
 
   private syncLockUi(): void {
-    if (this.lockBtnEl) this.lockBtnEl.textContent = this.pointerLocked ? '解除鼠标锁定' : '锁定鼠标视角';
+    if (this.lockBtnEl) {
+      this.lockBtnEl.textContent = this.pointerLocked ? '解除鼠标锁定' : '锁定鼠标视角';
+      this.lockBtnEl.title = this.pointerLocked
+        ? '移动鼠标转动视角，把画面中心对准 A / B 徽章显示数据；按 Esc 或按钮解除。'
+        : '比对页点击 3D 徽章只会固定数据卡；需要自由飞行时用这里锁定鼠标。';
+      this.lockBtnEl.setAttribute('aria-pressed', this.pointerLocked ? 'true' : 'false');
+    }
     if (this.lockHintEl) {
+      this.lockHintEl.hidden = !this.pointerLocked;
       this.lockHintEl.textContent = this.pointerLocked
         ? '已锁定鼠标：移动鼠标转动视角，把画面中心对准 A / B 徽章显示数据；按 Esc 或按钮解除。'
-        : '点击 3D 徽章可固定数据卡；点击空白取消。需要自由飞行时用按钮锁定鼠标（比对页空白点击不会锁定）。';
+        : '';
     }
   }
 
@@ -425,7 +433,7 @@ export class ComparePanel {
 
   private renderPane(): void {
     this.pane.replaceChildren();
-    this.nowReadoutEls = [];
+    this.nowReadoutEl = null;
     this.lockBtnEl = null;
     this.lockHintEl = null;
     if (this.tracks.length < 2) {
@@ -452,8 +460,9 @@ export class ComparePanel {
     const colorA = this.colorOf(this.trackAId);
     const colorB = this.colorOf(this.trackBId);
 
-    // 1. 比较对象：A/B 选择、对齐方式与地图同图状态收在一节
-    const pickSec = this.makeSec('比较对象');
+    // 1. 比较设置：A/B 选择与对齐方式收在一节；地图状态压缩到节标题右侧，只有不可信确认或地图不同才展开附加行
+    const mapBanner = mapInfo ? this.buildMapBanner(mapInfo, trusted) : null;
+    const pickSec = this.makeSec('比较设置', mapBanner?.chip);
     const pickRow = document.createElement('div');
     pickRow.className = 'cmp-pick-row';
     pickRow.appendChild(this.makeTrackSelect('基准 A', colorA, this.trackAId, (id) => {
@@ -498,10 +507,9 @@ export class ComparePanel {
       alignRow.appendChild(wrap);
     }
     pickSec.body.appendChild(alignRow);
-    pickSec.body.appendChild(this.makeHint(this.alignModeHint(effectiveMode, trusted, mapInfo)));
-    if (mapInfo) pickSec.body.appendChild(this.buildMapBanner(mapInfo, trusted));
+    pickSec.body.appendChild(this.makeHint(this.alignModeHint(effectiveMode)));
+    if (mapBanner?.extra) pickSec.body.appendChild(mapBanner.extra);
     this.pane.appendChild(pickSec.root);
-
     const cmp = this.comparison;
     if (!cmp) {
       const sec = this.makeSec('逐帧比对');
@@ -533,7 +541,7 @@ export class ComparePanel {
     const avgSpdPair = this.makePair([
       { key: 'A', color: colorA, value: avgSpd.aText, unit: 'u/s' },
       { key: 'B', color: colorB, value: avgSpd.bText, unit: 'u/s' },
-    ], '/');
+    ], '/', true);
     let speedDelta = NOT_AVAILABLE_TEXT;
     let speedTone = '';
     if (avgSpd.available) {
@@ -571,89 +579,104 @@ export class ComparePanel {
         this.makePair([
           { key: 'A', color: colorA, value: retPair.aText, unit: '%' },
           { key: 'B', color: colorB, value: retPair.bText, unit: '%' },
-        ], '/'),
+        ], '/', true),
         retDelta,
         '',
         '机械能保持率 = 1 − 总掉能 /（起始 ME + 总升能），clamp 0..100；依赖两轨共享的 yRef；脚注差值为 B − A。',
       ));
     }
     sumSec.body.appendChild(metrics);
-    const hoverTip = this.makeHint('悬停 3D 中的 A / B 徽章可看该轨当前速度与相对另一轨的逐帧差值；点击徽章可固定，指针锁定时用画面中心对准。');
+    const hoverTip = this.makeHint('悬停或点击 3D 徽章看该轨当前速度与逐帧差值。');
     hoverTip.classList.add('cmp-hover-tip');
     sumSec.body.appendChild(hoverTip);
     this.pane.appendChild(sumSec.root);
 
-    // 3. 当前帧：不依赖悬停的常驻 A/B 读数，随游标/播放更新
-    const nowSec = this.makeSec('当前帧');
+    // 3. 当前帧：不依赖悬停的常驻 A/B 紧凑读数表；锁定按钮放在节标题，锁定说明仅锁定期间显示
+    let lockBtn: HTMLButtonElement | null = null;
+    if (this.callbacks.onToggleLock) {
+      lockBtn = document.createElement('button');
+      lockBtn.type = 'button';
+      lockBtn.className = 'btn small cmp-lock-btn';
+      lockBtn.onclick = () => this.callbacks.onToggleLock?.();
+      this.lockBtnEl = lockBtn;
+    }
+    const nowSec = this.makeSec('当前帧', lockBtn ?? undefined);
     const alignLabel = ALIGN_MODES.find((item) => item.mode === cmp.alignMode)?.label ?? '对齐';
-    nowSec.body.appendChild(this.makeHint(
-      '对齐：' + alignLabel + ' · 数值为该轨相对另一轨的逐帧差值'
-        + (trusted ? '，随播放或拖动实时更新。' : '；地图不可信，仅显示速度与用时差。'),
-    ));
-    const nowGrid = document.createElement('div');
-    nowGrid.className = 'cmp-now-grid';
+    const nowTable = document.createElement('div');
+    nowTable.className = 'cmp-now-table';
+    nowTable.tabIndex = 0;
+    nowTable.setAttribute('role', 'table');
+    nowTable.setAttribute('aria-label', '当前帧 A/B 对比读数');
+    const headRow = document.createElement('div');
+    headRow.className = 'cmp-now-table-row cmp-now-table-head';
+    headRow.setAttribute('role', 'row');
+    const corner = document.createElement('span');
+    corner.className = 'cmp-now-label cmp-now-corner';
+    corner.setAttribute('role', 'columnheader');
+    corner.textContent = alignLabel;
+    corner.title = this.alignModeHint(cmp.alignMode);
+    headRow.appendChild(corner);
     for (const side of ['A', 'B'] as const) {
-      const sideColor = side === 'A' ? colorA : colorB;
-      const card = document.createElement('div');
-      card.className = 'cmp-now';
-      card.dataset.side = side;
-      card.tabIndex = 0;
-      card.style.setProperty('--side-color', sideColor);
-      card.setAttribute('role', 'group');
-      card.setAttribute('aria-label', side + (side === 'A' ? ' 基准轨当前帧' : ' 对比轨当前帧'));
-
-      const head = document.createElement('div');
-      head.className = 'cmp-now-head';
+      const col = document.createElement('span');
+      col.className = 'cmp-now-col';
+      col.setAttribute('role', 'columnheader');
       const badge = document.createElement('span');
       badge.className = 'cmp-now-badge';
       badge.textContent = side;
+      badge.setAttribute('aria-hidden', 'true');
+      const sideColor = side === 'A' ? colorA : colorB;
       badge.style.background = sideColor;
       badge.style.color = inkFor(sideColor);
-      const name = document.createElement('span');
-      name.className = 'cmp-now-name';
-      name.textContent = side + (side === 'A' ? ' 基准' : ' 对比');
-      head.append(badge, name);
-      card.appendChild(head);
-
-      const speedLine = document.createElement('div');
-      speedLine.className = 'cmp-now-primary';
-      const speedK = document.createElement('span');
-      speedK.className = 'cmp-now-k';
-      speedK.textContent = '当前速度';
-      const speedV = document.createElement('span');
-      speedV.className = 'cmp-now-speed';
-      speedV.textContent = NOT_AVAILABLE_TEXT;
-      speedLine.append(speedK, speedV);
-      card.appendChild(speedLine);
-
-      const rowEls = {} as Record<'speed' | 'time' | 'energy', HTMLElement>;
-      const values = {} as Record<'speed' | 'time' | 'energy', HTMLElement>;
-      const rowLabels: Record<'speed' | 'time' | 'energy', string> = {
-        speed: '速度差',
-        time: '用时差',
-        energy: '机械能差',
-      };
-      for (const key of ['speed', 'time', 'energy'] as const) {
-        const row = document.createElement('div');
-        row.className = 'cmp-now-row';
-        row.dataset.row = key;
-        const k = document.createElement('span');
-        k.className = 'cmp-now-k';
-        k.textContent = rowLabels[key];
-        const v = document.createElement('span');
-        v.className = 'cmp-now-v';
-        v.textContent = NOT_AVAILABLE_TEXT;
-        row.append(k, v);
-        card.appendChild(row);
-        rowEls[key] = row;
-        values[key] = v;
-      }
-      nowGrid.appendChild(card);
-      this.nowReadoutEls.push({ side, speed: speedV, rowEls, values });
+      col.append(badge, document.createTextNode(side + (side === 'A' ? ' 基准' : ' 对比')));
+      headRow.appendChild(col);
     }
-    nowSec.body.appendChild(nowGrid);
-    this.pane.appendChild(nowSec.root);
+    nowTable.appendChild(headRow);
 
+    const makeNowRow = (
+      labelText: string,
+      rowKey: string,
+      cellClass: string,
+    ): { row: HTMLElement; values: Record<CompareHoverSide, HTMLElement> } => {
+      const row = document.createElement('div');
+      row.className = 'cmp-now-table-row';
+      row.dataset.row = rowKey;
+      row.setAttribute('role', 'row');
+      const label = document.createElement('span');
+      label.className = 'cmp-now-label';
+      label.setAttribute('role', 'rowheader');
+      label.textContent = labelText;
+      row.appendChild(label);
+      const values = {} as Record<CompareHoverSide, HTMLElement>;
+      for (const side of ['A', 'B'] as const) {
+        const cell = document.createElement('span');
+        cell.className = 'cmp-now-cell' + (cellClass ? ' ' + cellClass : '');
+        cell.setAttribute('role', 'cell');
+        cell.textContent = NOT_AVAILABLE_TEXT;
+        row.appendChild(cell);
+        values[side] = cell;
+      }
+      nowTable.appendChild(row);
+      return { row, values };
+    };
+
+    const speedValues = makeNowRow('当前速度', 'current-speed', 'is-speed').values;
+    const rows = {} as NowReadoutRefs['rows'];
+    const rowLabels: Record<'speed' | 'time' | 'energy', string> = {
+      speed: '速度差',
+      time: '用时差',
+      energy: '机械能差',
+    };
+    for (const key of ['speed', 'time', 'energy'] as const) {
+      rows[key] = makeNowRow(rowLabels[key], key, '');
+    }
+    nowSec.body.appendChild(nowTable);
+    this.nowReadoutEl = { speed: speedValues, rows };
+
+    const lockHint = this.makeHint('');
+    lockHint.hidden = true;
+    this.lockHintEl = lockHint;
+    nowSec.body.appendChild(lockHint);
+    this.pane.appendChild(nowSec.root);
     // 4. 关键差异时刻：首屏最多两条，其余折叠；点击直接跳到主时钟对应帧
     const momSec = this.makeSec('关键差异时刻');
     const moments = trusted ? cmp.keyMoments : cmp.keyMoments.filter((m) => m.kind === 'speed');
@@ -705,7 +728,7 @@ export class ComparePanel {
     ));
     detailBody.appendChild(this.makeDualBar(
       '平均速度',
-      avgSpdPair,
+      avgSpdPair.cloneNode(true) as HTMLElement,
       cmp.summaryA.avgSpeed / maxAvgSpd,
       cmp.summaryB.avgSpeed / maxAvgSpd,
       colorA,
@@ -774,32 +797,17 @@ export class ComparePanel {
     detailFold.append(detailSum, detailBody);
     this.pane.appendChild(detailFold);
 
-    // 6. 显示与交互：默认折叠，避免设置项抢占首屏
+    // 6. 显示选项：默认折叠，避免设置项抢占首屏（鼠标锁定入口位于「当前帧」节标题）
     const optFold = document.createElement('details');
     optFold.className = 'fold cmp-options-fold';
     const optSum = document.createElement('summary');
     optSum.className = 'fold-title';
     const optName = document.createElement('span');
     optName.className = 'fold-name';
-    optName.textContent = '显示与交互';
+    optName.textContent = '显示选项';
     optSum.appendChild(optName);
     const optBody = document.createElement('div');
     optBody.className = 'fold-body';
-    if (this.callbacks.onToggleLock) {
-      const lockRow = document.createElement('div');
-      lockRow.className = 'cmp-lock-row';
-      const lockBtn = document.createElement('button');
-      lockBtn.type = 'button';
-      lockBtn.className = 'btn small cmp-lock-btn';
-      lockBtn.textContent = this.pointerLocked ? '解除鼠标锁定' : '锁定鼠标视角';
-      lockBtn.onclick = () => this.callbacks.onToggleLock?.();
-      this.lockBtnEl = lockBtn;
-      lockRow.appendChild(lockBtn);
-      optBody.appendChild(lockRow);
-    }
-    const lockHint = this.makeHint('');
-    this.lockHintEl = lockHint;
-    optBody.appendChild(lockHint);
     if (trusted) {
       optBody.appendChild(this.makeCheck('3D 当前帧偏差连线（A↔B 虚线）', this.show3d, (on) => {
         this.show3d = on;
@@ -852,102 +860,99 @@ export class ComparePanel {
   }
 
   private updateCurrentReadout(): void {
+    const ref = this.nowReadoutEl;
+    if (!ref) return;
     const cmp = this.comparison;
     const f = this.lastFrame;
     const keys = ['speed', 'time', 'energy'] as const;
-    for (const ref of this.nowReadoutEls) {
-      if (!this.active || !cmp || !f) {
-        ref.speed.textContent = NOT_AVAILABLE_TEXT;
-        for (const key of keys) {
-          ref.values[key].textContent = NOT_AVAILABLE_TEXT;
-          ref.values[key].className = 'cmp-now-v';
-          ref.rowEls[key].hidden = key === 'energy';
+    if (!this.active || !cmp || !f) {
+      for (const side of ['A', 'B'] as const) {
+        ref.speed[side].textContent = NOT_AVAILABLE_TEXT;
+        ref.speed[side].className = 'cmp-now-cell is-speed';
+      }
+      for (const key of keys) {
+        const rowRef = ref.rows[key];
+        rowRef.row.hidden = key === 'energy';
+        for (const side of ['A', 'B'] as const) {
+          rowRef.values[side].textContent = NOT_AVAILABLE_TEXT;
+          rowRef.values[side].className = 'cmp-now-cell';
         }
+      }
+      return;
+    }
+    const modelA = formatCompareHover('A', f, cmp.alignMode, this.spatialTrusted);
+    const modelB = formatCompareHover('B', f, cmp.alignMode, this.spatialTrusted);
+    ref.speed.A.textContent = modelA.currentSpeed;
+    ref.speed.B.textContent = modelB.currentSpeed;
+    const rowsBySide = {
+      A: new Map(modelA.rows.map((row) => [row.key, row])),
+      B: new Map(modelB.rows.map((row) => [row.key, row])),
+    };
+    for (const key of keys) {
+      const rowA = rowsBySide.A.get(key);
+      const rowB = rowsBySide.B.get(key);
+      const rowRef = ref.rows[key];
+      if (!rowA || !rowB) {
+        rowRef.row.hidden = true;
         continue;
       }
-      const model = formatCompareHover(ref.side, f, cmp.alignMode, this.spatialTrusted);
-      ref.speed.textContent = model.currentSpeed;
-      const rows = new Map(model.rows.map((row) => [row.key, row]));
-      for (const key of keys) {
-        const row = rows.get(key);
-        const valueEl = ref.values[key];
-        if (!row) {
-          ref.rowEls[key].hidden = true;
-          continue;
-        }
-        ref.rowEls[key].hidden = false;
-        valueEl.textContent = row.value;
-        valueEl.className = 'cmp-now-v' + (row.tone === 'ok' ? ' is-ok' : row.tone === 'err' ? ' is-err' : '');
+      rowRef.row.hidden = false;
+      for (const [side, row] of [['A', rowA], ['B', rowB]] as const) {
+        const cell = rowRef.values[side];
+        cell.textContent = row.value;
+        cell.className = 'cmp-now-cell' + (row.tone === 'ok' ? ' is-ok' : row.tone === 'err' ? ' is-err' : '');
       }
     }
   }
-
   private mapGateText(info: ReplayMapInfo | null): string {
     if (info?.mapStatus === 'different') return '两条录像地图不同';
     return '无法确认两条录像来自同一地图（.rec / V2 不记录地图名）';
   }
 
-  private alignModeHint(mode: CompareAlignMode, trusted: boolean, info: ReplayMapInfo | null): string {
-    if (mode === 'spatial') {
-      return '同一位置 · 在 B 的路线中找离 A 当前帧最近的一帧（仅同图可用）。';
-    }
-    const why = info?.mapStatus === 'different' ? '地图不同' : '地图未知';
-    if (mode === 'time') {
-      const base = '同一时刻 · 按各自起跑后的相对时间对照（不比较谁先到）';
-      if (!trusted) {
-        const fellBack = this.alignMode === 'spatial' ? '；已从「同一位置」偏好回退' : '';
-        return base + '；' + why + '，「同一位置」不可用' + fellBack + '。';
-      }
-      return base + '。';
-    }
-    return trusted
-      ? '同一进度 · 按各自已跑路程的百分比对照。'
-      : '同一进度 · 按各自已跑路程的百分比对照；' + why + '，「同一位置」不可用。';
+  private alignModeHint(mode: CompareAlignMode): string {
+    if (mode === 'spatial') return '同一位置 · 在 B 的路线中找离 A 当前帧最近的一帧（需同图）。';
+    if (mode === 'time') return '同一时刻 · 按各自起跑后的相对时间对照，不比较谁先到。';
+    return '同一进度 · 按各自已跑路程的百分比对照。';
   }
 
-  private buildMapBanner(info: ReplayMapInfo, trusted: boolean): HTMLElement {
-    const wrap = document.createElement('div');
-    wrap.className = 'cmp-map-banner';
-    const chip = document.createElement('div');
+  private buildMapBanner(
+    info: ReplayMapInfo,
+    trusted: boolean,
+  ): { chip: HTMLElement; extra: HTMLElement | null } {
+    const chip = document.createElement('span');
     chip.className = 'cmp-map-chip';
     if (info.mapStatus === 'same') {
       chip.classList.add('is-ok');
       chip.textContent = '同图 · ' + formatMapName(info.mapA);
       chip.title = '同图判定只比较录像头部的 map 字段，未校验风格、轨道或阶段是否一致；位置、视角、机械能可比。';
-      wrap.appendChild(chip);
-      return wrap;
+      return { chip, extra: null };
     }
     if (info.mapStatus === 'different') {
       chip.classList.add('is-warn');
-      chip.textContent = '地图不同 · 仅比较时间、速度与进度';
+      chip.textContent = '地图不同 · 仅比时间/速度/进度';
       chip.title = 'A 地图：' + formatMapName(info.mapA) + ' · B 地图：' + formatMapName(info.mapB)
         + '；位置偏差、视角差、机械能与 3D 连线已隐藏，「同一位置」不可用。';
-      wrap.appendChild(chip);
       const sub = document.createElement('div');
       sub.className = 'cmp-map-sub';
       sub.textContent = 'A ' + formatMapName(info.mapA) + ' · B ' + formatMapName(info.mapB);
-      wrap.appendChild(sub);
-      return wrap;
+      return { chip, extra: sub };
     }
     if (trusted) {
       chip.classList.add('is-ok');
-      chip.textContent = '地图未知 · 已手动确认同图';
+      chip.textContent = '地图未知 · 已确认同图';
       chip.title = '已手动确认两条录像来自同一地图：启用位置、朝向与机械能对比（非自动识别）。';
-      wrap.appendChild(chip);
-      return wrap;
+      return { chip, extra: null };
     }
     chip.classList.add('is-warn');
-    chip.textContent = '地图未知 · 仅比较时间、速度与进度';
+    chip.textContent = '地图未知 · 未确认同图';
     chip.title = 'A 地图：' + formatMapName(info.mapA) + ' · B 地图：' + formatMapName(info.mapB)
       + '；未确认同图时位置偏差、视角差、机械能/掉能与 3D 连线已隐藏，「同一位置」不可用。勾选下方确认同图后启用。';
-    wrap.appendChild(chip);
-    wrap.appendChild(this.makeCheck('两条录像来自同一地图（手动确认）', this.mapConfirmSame, (on) => {
+    const check = this.makeCheck('两条录像来自同一地图（手动确认）', this.mapConfirmSame, (on) => {
       this.mapConfirmSame = on;
       this.recompute();
-    }));
-    return wrap;
+    });
+    return { chip, extra: check };
   }
-
   private buildLegend(trusted: boolean): HTMLElement {
     const fold = document.createElement('details');
     fold.className = 'fold cmp-legend-fold';
@@ -1191,18 +1196,21 @@ export class ComparePanel {
     this.stripHost.append(right, collapseBtn);
   }
 
-  private makeSec(title: string): { root: HTMLElement; body: HTMLElement } {
+  private makeSec(title: string, aside?: HTMLElement): { root: HTMLElement; body: HTMLElement } {
     const root = document.createElement('div');
     root.className = 'sec';
     const h = document.createElement('div');
     h.className = 'sec-title';
     h.textContent = title;
+    if (aside) {
+      h.classList.add('has-aside');
+      h.appendChild(aside);
+    }
     const body = document.createElement('div');
     body.className = 'sec-body';
     root.append(h, body);
     return { root, body };
   }
-
   private makeTrackSelect(
     labelText: string,
     dotColor: string,
@@ -1231,9 +1239,9 @@ export class ComparePanel {
     return row;
   }
 
-  private makePair(items: readonly PairItem[], separator: string): HTMLElement {
+  private makePair(items: readonly PairItem[], separator: string, compact = false): HTMLElement {
     const wrap = document.createElement('span');
-    wrap.className = 'cmp-pair';
+    wrap.className = 'cmp-pair' + (compact ? ' cmp-pair-compact' : '');
     items.forEach((item, index) => {
       if (index > 0) {
         const sep = document.createElement('span');
@@ -1243,9 +1251,12 @@ export class ComparePanel {
       }
       const row = document.createElement('span');
       row.className = 'cmp-pair-item';
-      const dot = document.createElement('i');
-      dot.className = 'cmp-dot';
-      dot.style.background = item.color;
+      if (!compact) {
+        const dot = document.createElement('i');
+        dot.className = 'cmp-dot';
+        dot.style.background = item.color;
+        row.appendChild(dot);
+      }
       const key = document.createElement('span');
       key.className = 'cmp-pair-k';
       key.style.color = item.color;
@@ -1253,8 +1264,8 @@ export class ComparePanel {
       const value = document.createElement('span');
       value.className = 'cmp-pair-v';
       value.textContent = item.value;
-      row.append(dot, key, value);
-      if (item.unit) {
+      row.append(key, value);
+      if (item.unit && !compact) {
         const unit = document.createElement('span');
         unit.className = 'cmp-unit';
         unit.textContent = item.unit;
@@ -1262,6 +1273,15 @@ export class ComparePanel {
       }
       wrap.appendChild(row);
     });
+    if (compact) {
+      const unitText = items.find((item) => item.unit)?.unit;
+      if (unitText) {
+        const unit = document.createElement('span');
+        unit.className = 'cmp-unit';
+        unit.textContent = unitText;
+        wrap.appendChild(unit);
+      }
+    }
     return wrap;
   }
 

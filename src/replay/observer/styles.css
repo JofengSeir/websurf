@@ -289,6 +289,13 @@ code { font-family: var(--mono); font-size: 11.5px; color: var(--muted); }
   content: ""; position: absolute; right: 0; bottom: -3px;
   width: 1px; height: 3px; background: var(--border-strong);
 }
+/* 右侧附带状态条或按钮的节标题（比对页的比较设置 / 当前帧） */
+.sec-title.has-aside {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  min-width: 0; white-space: nowrap;
+}
+.sec-title.has-aside > * { flex: 0 0 auto; min-width: 0; }
+.sec-title.has-aside > .cmp-map-chip { flex: 0 1 auto; }
 .sec-body { display: flex; flex-direction: column; gap: 6px; }
 .field { display: flex; align-items: center; gap: 8px; font-size: 12px; }
 .field-label { color: var(--muted); min-width: 76px; flex: 0 0 auto; }
@@ -1313,6 +1320,7 @@ body.cinema-mode #chatOverlay { display: none !important; }
   border-color: var(--strip-light); box-shadow: none; font-weight: 600;
 }
 .cmp-seg-btn:disabled { opacity: 0.38; cursor: not-allowed; }
+#pane-compare .sec { margin-bottom: 8px; }
 .cmp-hint { font-size: 10.5px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
 .cmp-hint.is-warn { color: var(--warn); }
 .cmp-hint.cmp-hover-tip {
@@ -1358,6 +1366,8 @@ body.cinema-mode #chatOverlay { display: none !important; }
   font-variant-numeric: tabular-nums;
 }
 .cmp-metric-v .cmp-pair { column-gap: 3px; }
+.cmp-pair-compact .cmp-pair-item { gap: 2px; }
+.cmp-pair-compact > .cmp-unit { margin-left: 1px; }
 .cmp-metric-d { font-family: var(--mono); font-size: 11px; line-height: 1.4; color: var(--muted); }
 .cmp-metric-d.is-ok { color: var(--ok); }
 .cmp-metric-d.is-err { color: var(--err); }
@@ -1566,57 +1576,59 @@ body.cinema-mode #chatOverlay { display: none !important; }
 }
 body.cinema-mode #compareStrip { display: none !important; }
 
-/* ── 比对面板重构：比较对象 / 当前帧读数 / 地图条 / 锁定按钮 / 折叠组 ── */
-.cmp-pick-row { display: flex; flex-direction: column; gap: 5px; }
+/* ── 比对面板打磨：比较设置 / 当前帧读数表 / 地图状态条 / 锁定按钮 / 折叠组 ── */
+.cmp-pick-row { display: flex; flex-direction: column; gap: 4px; }
 .cmp-pick-row .field { justify-content: flex-start; }
-.cmp-map-banner { display: flex; flex-direction: column; gap: 5px; margin-top: 1px; }
 .cmp-map-chip {
-  font-size: 11px; line-height: 1.45; padding: 3px 7px;
+  display: inline-block; min-width: 0; max-width: 190px;
+  font-size: 10.5px; font-weight: 400; letter-spacing: 0; line-height: 1.35;
+  padding: 1px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   background: var(--bg); border: 1px solid var(--border); border-left: 2px solid var(--border-strong);
-  color: var(--muted); overflow-wrap: anywhere;
+  color: var(--muted); vertical-align: middle;
 }
 .cmp-map-chip.is-ok { border-left-color: var(--ok); color: var(--text); }
 .cmp-map-chip.is-warn { border-left-color: var(--warn); color: var(--warn); }
-.cmp-map-sub { display: block; font-family: var(--mono); font-size: 10.5px; color: var(--muted); }
-
-/* 常驻当前帧：与悬停卡同口径的 A / B 两张读卡，键盘可聚焦、屏幕阅读器可读 */
-.cmp-now-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
-.cmp-now {
-  display: flex; flex-direction: column; gap: 4px; min-width: 0;
-  padding: 7px 8px 8px; background: var(--bg); border: 1px solid var(--border);
-  border-top: 2px solid var(--side-color, var(--border-strong)); outline-offset: 2px;
+.cmp-map-sub { display: block; font-family: var(--mono); font-size: 10.5px; color: var(--muted); overflow-wrap: anywhere; }
+/* 常驻当前帧：与悬停卡同口径的紧凑三列表（标签 / A / B），键盘可聚焦、屏幕阅读器可读 */
+.cmp-now-table {
+  display: flex; flex-direction: column; min-width: 0;
+  background: var(--bg); border: 1px solid var(--border); outline-offset: 2px;
 }
-.cmp-now:focus { outline: 1px solid var(--border-strong); }
-.cmp-now-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.cmp-now-table:focus { outline: 1px solid var(--border-strong); }
+.cmp-now-table-row {
+  display: grid; grid-template-columns: 62px minmax(0, 1fr) minmax(0, 1fr);
+  align-items: baseline; gap: 8px; padding: 4px 8px;
+}
+.cmp-now-table-row + .cmp-now-table-row { border-top: 1px solid var(--border); }
+.cmp-now-table-row[hidden] { display: none; }
+.cmp-now-table-head { align-items: center; padding: 5px 8px; border-bottom: 1px solid var(--border); }
+.cmp-now-label { font-size: 10.5px; line-height: 1.4; color: var(--muted); white-space: nowrap; }
+.cmp-now-col {
+  display: flex; align-items: center; justify-content: flex-end; gap: 5px; min-width: 0;
+  font-size: 10.5px; line-height: 1.4; color: var(--muted); white-space: nowrap;
+}
 .cmp-now-badge {
   display: inline-flex; align-items: center; justify-content: center;
-  width: 18px; height: 18px; flex: 0 0 auto; border-radius: 50%;
-  font-family: var(--mono); font-size: 11px; font-weight: 700; line-height: 1;
+  width: 16px; height: 16px; flex: 0 0 auto; border-radius: 50%;
+  font-family: var(--mono); font-size: 10px; font-weight: 700; line-height: 1;
   border: 1px solid rgba(255, 255, 255, 0.45);
 }
-.cmp-now-name { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.cmp-now-primary {
-  display: flex; flex-direction: column; gap: 1px; padding: 3px 0 5px;
-  border-bottom: 1px solid var(--border);
+.cmp-now-cell {
+  min-width: 0; font-family: var(--mono); font-size: 11px; line-height: 1.45; color: var(--text);
+  text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
 }
-.cmp-now-k { font-size: 10px; line-height: 1.35; color: var(--muted); }
-.cmp-now-speed {
-  font-family: var(--mono); font-size: 15px; font-weight: 600; line-height: 1.25;
-  color: var(--text); white-space: nowrap; font-variant-numeric: tabular-nums;
-}
-.cmp-now-row { display: flex; align-items: baseline; justify-content: space-between; gap: 6px; padding-top: 3px; }
-.cmp-now-row[hidden] { display: none; }
-.cmp-now-row .cmp-now-k { flex: 0 0 auto; }
-.cmp-now-v {
-  font-family: var(--mono); font-size: 11px; color: var(--text); text-align: right;
-  white-space: nowrap; font-variant-numeric: tabular-nums;
-}
-.cmp-now-v.is-ok { color: var(--ok); }
-.cmp-now-v.is-err { color: var(--err); }
+.cmp-now-cell.is-speed { font-size: 14px; font-weight: 600; line-height: 1.25; }
+.cmp-now-cell.is-ok { color: var(--ok); }
+.cmp-now-cell.is-err { color: var(--err); }
+.cmp-hint[hidden] { display: none; }
 
-/* 显示与交互折叠组：锁定按钮占满整行，说明随按钮状态更新 */
-.cmp-lock-row { display: flex; }
-.cmp-lock-btn { flex: 1; width: 100%; }
+/* 当前帧节标题里的鼠标锁定按钮；锁定说明只在锁定期间显示在读数表下方 */
+.cmp-lock-btn { flex: 0 0 auto; padding: 2px 8px; font-size: 11px; line-height: 1.35; }
+.cmp-lock-btn[aria-pressed="true"] {
+  color: var(--strip-dark); background: var(--strip-light);
+  border-color: var(--strip-light); box-shadow: none; font-weight: 600;
+}
 .cmp-more-moments { margin-top: 4px; border-color: var(--border); }
 .cmp-more-moments .fold-title { padding: 5px 8px; }
 .cmp-more-moments .fold-name { font-size: 11.5px; }
@@ -1626,7 +1638,7 @@ body.cinema-mode #compareStrip { display: none !important; }
   :root { --sidebar-w: 280px; }
   .timeline { padding: 12px 8px; }
   .cmp-metrics { grid-template-columns: 1fr; }
-  .cmp-now-grid { grid-template-columns: 1fr; }
+  .cmp-now-table-row { grid-template-columns: 54px minmax(0, 1fr) minmax(0, 1fr); gap: 5px; padding: 4px 7px; }
   .compare-strip { gap: 6px; padding: 9px 8px; }
   .cmp-lanes-head { flex-wrap: wrap; gap: 6px; }
   .cmp-ruler { padding-left: 42px; font-size: 9.5px; }
