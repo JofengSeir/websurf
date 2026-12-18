@@ -453,7 +453,7 @@ export class ComparePanel {
       ));
     }
     sumSec.body.appendChild(metrics);
-    const hoverTip = this.makeHint('悬停 3D 中的 A / B 徽章：查看该轨相对另一轨的逐帧速度、用时与机械能差。');
+    const hoverTip = this.makeHint('悬停 3D 中的 A / B 徽章：查看该轨当前速度与相对另一轨的逐帧差值；指针锁定时将画面中心对准徽章。');
     hoverTip.classList.add('cmp-hover-tip');
     sumSec.body.appendChild(hoverTip);
     this.pane.appendChild(sumSec.root);
