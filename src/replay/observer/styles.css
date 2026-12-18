@@ -1312,6 +1312,11 @@ body.cinema-mode #chatOverlay { display: none !important; }
 .cmp-seg-btn:disabled { opacity: 0.38; cursor: not-allowed; }
 .cmp-hint { font-size: 10.5px; line-height: 1.55; color: var(--muted); overflow-wrap: anywhere; }
 .cmp-hint.is-warn { color: var(--warn); }
+.cmp-hint.cmp-hover-tip {
+  color: var(--text);
+  padding: 3px 0 3px 7px;
+  border-left: 2px solid var(--accent);
+}
 #pane-compare .kv { flex-wrap: wrap; }
 #pane-compare .kv .v { min-width: 0; }
 
@@ -1335,6 +1340,28 @@ body.cinema-mode #chatOverlay { display: none !important; }
 .cmp-verdict.is-err .cmp-verdict-main { color: var(--err); }
 .cmp-verdict.is-ok .cmp-verdict-main { color: var(--ok); }
 .cmp-verdict-sub { font-size: 10.5px; font-family: var(--mono); color: var(--muted); white-space: nowrap; }
+
+/* 全程对比的核心指标网格：2 列默认展示，只有平均速度时独占整行 */
+.cmp-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.cmp-metric {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0;
+  padding: 6px 7px 7px;
+  background: var(--bg); border: 1px solid var(--border);
+}
+.cmp-metrics > .cmp-metric:only-child { grid-column: 1 / -1; }
+.cmp-metric-k { font-size: 10px; line-height: 1.35; color: var(--muted); }
+.cmp-metric-v {
+  font-family: var(--mono); font-size: 11px; line-height: 1.5; color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+.cmp-metric-v .cmp-pair { column-gap: 3px; }
+.cmp-metric-d { font-family: var(--mono); font-size: 10px; line-height: 1.4; color: var(--muted); }
+.cmp-metric-d.is-ok { color: var(--ok); }
+.cmp-metric-d.is-err { color: var(--err); }
+
+.cmp-detail-fold .fold-body,
+.cmp-legend-fold .fold-body { display: flex; flex-direction: column; gap: 6px; }
+.cmp-legend-fold .fold-body { gap: 5px; }
 .cmp-bar-item { display: flex; flex-direction: column; gap: 3px; }
 .cmp-bar-track { height: 4px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
 .cmp-bar-fill { height: 100%; }
@@ -1391,6 +1418,43 @@ body.cinema-mode #chatOverlay { display: none !important; }
   background: var(--strip-light); box-shadow: 0 0 0 1px rgba(16, 16, 18, 0.55);
 }
 
+/* 3D 徽章悬停卡：由面板写入 left/top（视口客户区像素），总在 3D 画布与侧栏之上且不拦截指针 */
+.cmp-hover-card {
+  position: fixed; z-index: 30; width: 236px;
+  padding: 8px 10px 9px;
+  pointer-events: none;
+  background: var(--panel-trans);
+  border: 1px solid var(--border-strong);
+  border-left: 2px solid var(--text);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.42);
+  color: var(--text);
+}
+.cmp-hover-head { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; white-space: nowrap; }
+.cmp-hover-badge {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 18px; height: 18px; flex: 0 0 auto; border-radius: 50%;
+  font-family: var(--mono); font-size: 11px; font-weight: 700; line-height: 1;
+  border: 1px solid rgba(255, 255, 255, 0.45);
+}
+.cmp-hover-rel { font-size: 11.5px; font-weight: 600; letter-spacing: 0.02em; }
+.cmp-hover-align { margin-left: auto; font-size: 9.5px; color: var(--muted); }
+.cmp-hover-row {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+  padding: 3px 0; border-top: 1px solid var(--border);
+}
+.cmp-hover-k { flex: 0 0 auto; font-family: var(--mono); font-size: 10px; color: var(--muted); }
+.cmp-hover-v {
+  font-family: var(--mono); font-size: 11.5px; color: var(--text);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.cmp-hover-v.is-ok { color: var(--ok); }
+.cmp-hover-v.is-err { color: var(--err); }
+.cmp-hover-v.is-muted { color: var(--muted); }
+.cmp-hover-note {
+  margin-top: 5px; padding-top: 5px; border-top: 1px dashed var(--border);
+  font-family: var(--mono); font-size: 9.5px; line-height: 1.45; color: var(--muted);
+}
+
 .field-check input:disabled { opacity: 0.45; }
 .field-check.is-disabled { cursor: default; color: var(--muted); }
 .field-check.is-disabled input { cursor: default; }
@@ -1399,7 +1463,7 @@ body.cinema-mode #chatOverlay { display: none !important; }
    色带用与 .tl-zone-run 同族的斜纹硬停带，保持「导演工作台」零圆角。 */
 .compare-strip {
   position: relative;
-  display: grid; grid-template-columns: 220px minmax(0, 1fr) auto; gap: 10px; align-items: stretch;
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: stretch;
   padding: 10px 12px;
   background: var(--panel-trans); border: 1px solid var(--border);
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.3);
@@ -1417,15 +1481,6 @@ body.cinema-mode #chatOverlay { display: none !important; }
 .cmp-strip-mini { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .cmp-mini-text { font-size: 11.5px; font-family: var(--mono); color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cmp-strip-toggle { padding: 1px 7px; font-size: 10.5px; }
-.cmp-live {
-  display: flex; flex-direction: column; justify-content: center; gap: 2px; min-width: 0;
-  padding-left: 8px; border-left: 2px solid var(--text);
-  font-variant-numeric: tabular-nums;
-}
-.cmp-live-main { font-family: var(--mono); font-size: 12.5px; font-weight: 600; color: var(--text); line-height: 1.35; overflow-wrap: anywhere; }
-.cmp-live-main.is-err { color: var(--err); }
-.cmp-live-main.is-ok { color: var(--ok); }
-.cmp-live-sub { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: normal; overflow-wrap: anywhere; line-height: 1.4; }
 .cmp-lanes { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .cmp-basis { font-size: 10.5px; color: var(--muted); line-height: 1.35; overflow-wrap: anywhere; }
 .cmp-lanes-head { display: flex; align-items: center; gap: 8px; min-height: 14px; }

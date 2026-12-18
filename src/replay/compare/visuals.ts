@@ -3,7 +3,8 @@
  *
  * 包含三类对象：
  * 1. A / B 两条轨迹当前帧的人物碰撞体模型（同时显示两个状态，颜色沿用各自轨道配色）；
- * 2. 每个模型正上方随轨道配色的 A / B 字母徽章，用来直接分辨两具模型；
+ * 2. 每个模型正上方随轨道配色的 A / B 字母徽章，用来直接分辨两具模型；徽章放在独立的叠加场景里，
+ *    在整帧（天空、水面、透明排序、泛光合成）画完后直接叠到最终画布，始终压在所有场景物体与轨迹线上；
  * 3. 当前播放帧 A → B 的位置偏差虚线（颜色自动避开 A / B 轨道配色，仅在地图可信时显示）。
  * 两条轨迹线归回放原生 ReplayVisuals 绘制，这里不再叠加第二条轨迹。
  */
@@ -27,8 +28,13 @@ const SPATIAL_CONNECTOR_CANDIDATES: readonly number[] = [0xff2ea6, 0xff7a1a, 0x9
 const LABEL_WORLD_SIZE = 36;
 const LABEL_GAP = 8;
 const LABEL_CANVAS_SIZE = 256;
-/** 压在连线（renderOrder 5）与幽灵线框之上。 */
-const LABEL_RENDER_ORDER = 6;
+
+export interface CompareBadgeAnchor {
+  label: 'A' | 'B';
+  x: number;
+  y: number;
+  radius: number;
+}
 
 function connectorColorDistanceSq(a: number, b: number): number {
   const ar = (a >> 16) & 0xff;
@@ -198,7 +204,6 @@ function buildCompareLabel(label: 'A' | 'B', color: number): THREE.Sprite {
   });
   const sprite = new THREE.Sprite(material);
   sprite.name = `compare-label-${label}`;
-  sprite.renderOrder = LABEL_RENDER_ORDER;
   sprite.scale.set(LABEL_WORLD_SIZE, LABEL_WORLD_SIZE, 1);
   sprite.frustumCulled = false;
   sprite.visible = false;
@@ -230,6 +235,8 @@ export class CompareVisuals {
   private ghostB: PlayerHullGhost | null = null;
   private labelA: THREE.Sprite | null = null;
   private labelB: THREE.Sprite | null = null;
+  /** 徽章专用叠加场景：不进主场景，避免被透明排序、天空/水面通道或场景深度覆盖。 */
+  private readonly overlayScene = new THREE.Scene();
   private lastClockTime = 0;
   private lastFrame: CompareFrame | null = null;
   /** 最近一次写入模型/连线几何的帧标识；时钟在帧内变化时跳过重复矩阵与顶点更新。 */
@@ -269,8 +276,8 @@ export class CompareVisuals {
 
     this.labelA = buildCompareLabel('A', colorA);
     this.labelB = buildCompareLabel('B', colorB);
-    this.scene.add(this.labelA);
-    this.scene.add(this.labelB);
+    this.overlayScene.add(this.labelA);
+    this.overlayScene.add(this.labelB);
 
     this.lastAppliedKey = '';
     this.updateCursor(this.lastClockTime);
@@ -357,6 +364,50 @@ export class CompareVisuals {
     }
   }
 
+  /**
+   * 在 RenderSession 完成整帧后把 A / B 徽章直接叠到最终画布。
+   * 不改主场景的透明排序、不经过天空/反射/泛光通道；无可见徽章时不发出额外的渲染提交。
+   */
+  renderOverlay(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera): void {
+    const visibleA = this.labelA?.visible === true;
+    const visibleB = this.labelB?.visible === true;
+    if (!visibleA && !visibleB) return;
+    const prevAutoClear = renderer.autoClear;
+    const prevTarget = renderer.getRenderTarget();
+    renderer.setRenderTarget(null);
+    renderer.autoClear = false;
+    renderer.render(this.overlayScene, camera);
+    renderer.autoClear = prevAutoClear;
+    renderer.setRenderTarget(prevTarget);
+  }
+
+  /** 把可见徽章的世界坐标投到画布客户区（CSS 像素），供悬停命中与卡片定位复用。 */
+  badgeAnchors(canvas: HTMLCanvasElement, rect: DOMRect = canvas.getBoundingClientRect()): CompareBadgeAnchor[] {
+    const anchors: CompareBadgeAnchor[] = [];
+    if (rect.width <= 0 || rect.height <= 0) return anchors;
+    const camera = this.scene.camera;
+    camera.updateMatrixWorld();
+    const perspective = camera.projectionMatrix.elements[5];
+    const v = new THREE.Vector3();
+    for (const [label, sprite] of [['A', this.labelA], ['B', this.labelB]] as const) {
+      if (!sprite || !sprite.visible) continue;
+      v.copy(sprite.position).applyMatrix4(camera.matrixWorldInverse);
+      const z = v.z;
+      if (z >= -1e-4) continue;
+      v.applyMatrix4(camera.projectionMatrix);
+      if (!Number.isFinite(v.x) || !Number.isFinite(v.y)) continue;
+      const radius = (LABEL_WORLD_SIZE * 0.47 * perspective * (rect.height / 2)) / -z;
+      if (!(radius > 0)) continue;
+      anchors.push({
+        label,
+        x: rect.left + (v.x * 0.5 + 0.5) * rect.width,
+        y: rect.top + (0.5 - v.y * 0.5) * rect.height,
+        radius,
+      });
+    }
+    return anchors;
+  }
+
   clear(): void {
     if (this.connectorLine) {
       this.scene.remove(this.connectorLine);
@@ -376,12 +427,12 @@ export class CompareVisuals {
       this.ghostB = null;
     }
     if (this.labelA) {
-      this.scene.remove(this.labelA);
+      this.overlayScene.remove(this.labelA);
       disposeCompareLabel(this.labelA);
       this.labelA = null;
     }
     if (this.labelB) {
-      this.scene.remove(this.labelB);
+      this.overlayScene.remove(this.labelB);
       disposeCompareLabel(this.labelB);
       this.labelB = null;
     }

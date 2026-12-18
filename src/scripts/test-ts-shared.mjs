@@ -6734,6 +6734,60 @@ test('viewer compare: 格式化统一舍入、成对数值/时长恒等式与不
   }
 });
 
+test('viewer compare: 徽章悬停差值按 A/B 取反、三种对齐口径与未知地图注释', async () => {
+  const { formatCompareHover, inkFor } = await loadTsBundle('src/replay/compare/hover.ts', 'replay-compare-hover');
+  const frame = {
+    speedA: 100,
+    speedB: 130,
+    relTimeA: 1.25,
+    deltaTime: 0.5,
+    deltaMePct: 4.26,
+  };
+  const row = (model, key) => model.rows.find((r) => r.key === key);
+
+  const bSpatial = formatCompareHover('B', frame, 'spatial', true);
+  assert.equal(bSpatial.side, 'B');
+  assert.equal(bSpatial.other, 'A');
+  assert.equal(bSpatial.alignLabel, '最近点对齐');
+  assert.deepEqual(row(bSpatial, 'speed'), { key: 'speed', label: '速度', value: '快 30 u/s', tone: 'ok' });
+  assert.deepEqual(row(bSpatial, 'time'), { key: 'time', label: '用时', value: '慢 0.50 s', tone: 'err' });
+  assert.deepEqual(row(bSpatial, 'energy'), { key: 'energy', label: '机械能', value: '多 4.3%', tone: 'neutral' });
+  assert.equal(bSpatial.rows.length, 3);
+  assert.equal(bSpatial.note, null);
+
+  const aSpatial = formatCompareHover('A', frame, 'spatial', true);
+  assert.equal(aSpatial.other, 'B');
+  assert.deepEqual(row(aSpatial, 'speed'), { key: 'speed', label: '速度', value: '慢 30 u/s', tone: 'err' });
+  assert.deepEqual(row(aSpatial, 'time'), { key: 'time', label: '用时', value: '快 0.50 s', tone: 'ok' });
+  assert.deepEqual(row(aSpatial, 'energy'), { key: 'energy', label: '机械能', value: '少 4.3%', tone: 'neutral' });
+
+  const bTime = formatCompareHover('B', { ...frame, deltaTime: 50 }, 'time', true);
+  assert.deepEqual(row(bTime, 'time'), { key: 'time', label: '用时', value: '同一时刻', tone: 'neutral' });
+  assert.equal(bTime.alignLabel, '时间对齐');
+  assert.equal(bTime.note, '同一时刻对齐 · 不比较先后');
+
+  const aUntrusted = formatCompareHover('A', frame, 'progress', false);
+  assert.equal(aUntrusted.alignLabel, '进度对齐');
+  assert.equal(row(aUntrusted, 'speed').value, '慢 30 u/s');
+  assert.equal(row(aUntrusted, 'time').value, '快 0.50 s');
+  assert.equal(row(aUntrusted, 'energy'), undefined);
+  assert.equal(aUntrusted.rows.length, 2);
+  assert.equal(aUntrusted.note, '地图不可信 · 仅显示速度与用时');
+
+  const even = formatCompareHover('B', { speedA: 100, speedB: 100, relTimeA: 1, deltaTime: 0, deltaMePct: 0.04 }, 'spatial', true);
+  assert.deepEqual(row(even, 'speed'), { key: 'speed', label: '速度', value: '持平', tone: 'neutral' });
+  assert.deepEqual(row(even, 'time'), { key: 'time', label: '用时', value: '同时', tone: 'neutral' });
+  assert.deepEqual(row(even, 'energy'), { key: 'energy', label: '机械能', value: '相同', tone: 'neutral' });
+
+  const missing = formatCompareHover('B', { speedA: NaN, speedB: 1, relTimeA: NaN, deltaTime: 0, deltaMePct: Infinity }, 'spatial', true);
+  assert.deepEqual(row(missing, 'speed'), { key: 'speed', label: '速度', value: '—', tone: 'muted' });
+  assert.deepEqual(row(missing, 'time'), { key: 'time', label: '用时', value: '—', tone: 'muted' });
+  assert.deepEqual(row(missing, 'energy'), { key: 'energy', label: '机械能', value: '—', tone: 'muted' });
+
+  assert.equal(inkFor('#ffffff'), '#101012', '浅色轨道用深色字母');
+  assert.equal(inkFor('#000000'), '#ffffff', '深色轨道用浅色字母');
+});
+
 test('viewer compare: 地图三态判定忽略空白与大小写，缺失或空地图为 unknown', async () => {
   const { resolveReplayMapInfo } = await loadTsBundle('src/replay/compare/metrics.ts', 'replay-compare-maps');
   const mapTrack = (id, meta) => ({

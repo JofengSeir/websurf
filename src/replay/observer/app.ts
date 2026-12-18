@@ -207,7 +207,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
           comparePanel?.updateCursor(clockTimeSec);
         },
         onComparisonChanged: () => syncCompareStage(),
-      })
+      }, gameCanvas)
     : null;
   comparePanel?.setActive(false);
 
@@ -1066,6 +1066,8 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     }
 
     scene.render(now);
+    compareVisuals.renderOverlay(scene.renderer, scene.camera);
+    comparePanel?.refreshHover();
 
     // Source 实体运行期：与渲染同帧推进（相机位姿即玩家状态，0 延迟输出当帧消费）。
     entitySystem?.frame(dt);
