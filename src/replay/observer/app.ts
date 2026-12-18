@@ -33,6 +33,7 @@ import { ComparePanel } from '../compare/panel.js';
 import { CompareSession, type CompareSide } from '../compare/session.js';
 import { CompareDock } from '../compare/dock.js';
 import { DirectorFollowCam } from '../compare/follow-cam.js';
+import { TopbarContrast } from './ui/topbar-contrast.js';
 import { looksLikeShavitReplay, SHAVIT_SNIFF_BYTES } from '../shavit-replay.js';
 import { defaultRule, unionBbox } from '../types.js';
 import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../renderer-shared/config/render-panel-ui.js';
@@ -115,6 +116,10 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   const telemetryEl = qs('telemetry');
   const loadingOverlayEl = qs('loadingOverlay');
   const sidebarToggle = qs<HTMLButtonElement>('sidebarToggle');
+  const topbarButtons = ['helpBtn', 'sidebarToggle', 'cinemaToggle']
+    .map((id) => qs(id))
+    .filter((node): node is HTMLElement => node !== null);
+  const topbarContrast = new TopbarContrast(scene.renderer, gameCanvas, topbarButtons);
 
   const guideBuildRevEl = qs('guideBuildRev');
   const viewerBuildRevBtn = qs<HTMLButtonElement>('viewerBuildRev');
@@ -1160,6 +1165,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       compareSession.visuals.renderOverlay(scene.renderer, scene.camera);
       comparePanel?.refreshHover();
     }
+    topbarContrast.tick(now);
 
     // Source 实体运行期：与渲染同帧推进（相机位姿即玩家状态，0 延迟输出当帧消费）。
     entitySystem?.frame(dt);

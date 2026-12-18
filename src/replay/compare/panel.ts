@@ -298,8 +298,13 @@ export class ComparePanel {
     actionRow.className = 'cmp-action-row';
     const swapBtn = document.createElement('button');
     swapBtn.type = 'button';
-    swapBtn.className = 'btn small';
-    swapBtn.textContent = '互换 A↔B';
+    swapBtn.className = 'btn small cmp-swap-btn';
+    swapBtn.append(
+      document.createTextNode('互换 '),
+      this.makeMiniBadge('A', colorA),
+      document.createTextNode('↔'),
+      this.makeMiniBadge('B', colorB),
+    );
     swapBtn.disabled = !slotA && !slotB;
     swapBtn.title = '对调基准轨 A 与对比轨 B';
     swapBtn.onclick = () => this.session.swapSlots();
@@ -352,7 +357,18 @@ export class ComparePanel {
     verdict.className = 'cmp-verdict' + verdictTone;
     const vMain = document.createElement('span');
     vMain.className = 'cmp-verdict-main';
-    vMain.textContent = pair.verdictText;
+    const shortVerdict = pair.verdict === 'slower'
+      ? `慢 ${formatFixed(pair.deltaSec, 2)} s`
+      : pair.verdict === 'faster'
+        ? `快 ${formatFixed(-pair.deltaSec, 2)} s`
+        : pair.verdict === 'even'
+          ? '总耗时持平'
+          : pair.verdictText;
+    if (pair.verdict === 'slower' || pair.verdict === 'faster') {
+      vMain.append(this.makeMiniBadge('B', colorB), document.createTextNode(shortVerdict));
+    } else {
+      vMain.textContent = shortVerdict;
+    }
     const vSub = document.createElement('span');
     vSub.className = 'cmp-verdict-sub';
     vSub.appendChild(this.makePair([
@@ -367,14 +383,14 @@ export class ComparePanel {
       { key: 'A', color: colorA, value: avgSpd.aText, unit: 'u/s' },
       { key: 'B', color: colorB, value: avgSpd.bText, unit: 'u/s' },
     ], '/', true);
-    let speedDelta = NOT_AVAILABLE_TEXT;
+    let speedDelta: string | HTMLElement = NOT_AVAILABLE_TEXT;
     let speedTone = '';
     if (avgSpd.available) {
       if (avgSpd.deltaValue > 0) {
-        speedDelta = 'B 快 ' + avgSpd.deltaAbsText + ' u/s';
+        speedDelta = this.makeBadgeText('B', colorB, '快 ' + avgSpd.deltaAbsText + ' u/s');
         speedTone = 'is-ok';
       } else if (avgSpd.deltaValue < 0) {
-        speedDelta = 'B 慢 ' + avgSpd.deltaAbsText + ' u/s';
+        speedDelta = this.makeBadgeText('B', colorB, '慢 ' + avgSpd.deltaAbsText + ' u/s');
         speedTone = 'is-err';
       } else {
         speedDelta = '持平';
@@ -400,11 +416,11 @@ export class ComparePanel {
 
       const biasRounded = roundTo(cmp.avgSignedUp, 0);
       const biasMain = biasRounded > 8
-        ? '偏高 +' + formatFixed(biasRounded, 0) + ' u'
+        ? this.makeBadgeText('B', colorB, '偏高 +' + formatFixed(biasRounded, 0) + ' u')
         : biasRounded < -8
-          ? '偏低 ' + formatFixed(Math.abs(biasRounded), 0) + ' u'
-          : '基本同高';
-      const biasFoot = biasRounded > 8 ? 'B 偏高线' : biasRounded < -8 ? 'B 偏压低' : '高低接近';
+          ? this.makeBadgeText('B', colorB, '偏低 ' + formatFixed(Math.abs(biasRounded), 0) + ' u')
+          : '同高';
+      const biasFoot = biasRounded > 8 ? '高线倾向' : biasRounded < -8 ? '压低倾向' : '高低接近';
       metrics.appendChild(this.makeMetric(
         '平均高度偏置',
         biasMain,
@@ -423,20 +439,28 @@ export class ComparePanel {
         { key: 'A', color: colorA, value: climbPair.aText, unit: '%' },
         { key: 'B', color: colorB, value: climbPair.bText, unit: '%' },
       ], '/', true));
+      const diveFoot = document.createElement('span');
+      const divePrefix = document.createElement('span');
+      divePrefix.className = 'cmp-unit';
+      divePrefix.textContent = '俯 ';
+      diveFoot.append(divePrefix, this.makePair([
+        { key: 'A', color: colorA, value: divePair.aText, unit: '%' },
+        { key: 'B', color: colorB, value: divePair.bText, unit: '%' },
+      ], '/', true));
       metrics.appendChild(this.makeMetric(
         '拉升 / 俯冲占比',
         climbVal,
-        `俯 A ${divePair.aText}% / B ${divePair.bText}%`,
+        diveFoot,
         '',
         '垂直速度 vy > +30 u/s 计为拉升，vy < −30 u/s 计为俯冲，其余为平飞/顶点。',
       ));
     } else {
       const peakPair = formatValuePair(cmp.summaryA.peakHorizSpeed, cmp.summaryB.peakHorizSpeed, 0);
-      let peakDelta = NOT_AVAILABLE_TEXT;
+      let peakDelta: string | HTMLElement = NOT_AVAILABLE_TEXT;
       let peakTone = '';
       if (peakPair.available) {
-        if (peakPair.deltaValue > 0) { peakDelta = 'B 高 ' + peakPair.deltaAbsText + ' u/s'; peakTone = 'is-ok'; }
-        else if (peakPair.deltaValue < 0) { peakDelta = 'B 低 ' + peakPair.deltaAbsText + ' u/s'; peakTone = 'is-err'; }
+        if (peakPair.deltaValue > 0) { peakDelta = this.makeBadgeText('B', colorB, '高 ' + peakPair.deltaAbsText + ' u/s'); peakTone = 'is-ok'; }
+        else if (peakPair.deltaValue < 0) { peakDelta = this.makeBadgeText('B', colorB, '低 ' + peakPair.deltaAbsText + ' u/s'); peakTone = 'is-err'; }
         else peakDelta = '持平';
       }
       metrics.appendChild(this.makeMetric(
@@ -480,7 +504,7 @@ export class ComparePanel {
       const sideColor = side === 'A' ? colorA : colorB;
       badge.style.background = sideColor;
       badge.style.color = inkFor(sideColor);
-      col.append(badge, document.createTextNode(side + (side === 'A' ? ' 基准' : ' 对比')));
+      col.append(badge, document.createTextNode(side === 'A' ? ' 基准' : ' 对比'));
       headRow.appendChild(col);
     }
     nowTable.appendChild(headRow);
@@ -563,7 +587,7 @@ export class ComparePanel {
           : '未检测到显著速度差异点（地图不可信时只显示速度类关键点）。',
       ));
     } else {
-      for (const m of moments.slice(0, 2)) momSec.body.appendChild(this.makeMomentButton(m));
+      for (const m of moments.slice(0, 2)) momSec.body.appendChild(this.makeMomentButton(m, colorA, colorB));
       if (moments.length > 2) {
         const moreFold = document.createElement('details');
         moreFold.className = 'fold cmp-more-moments';
@@ -575,7 +599,7 @@ export class ComparePanel {
         moreSum.appendChild(moreName);
         const moreBody = document.createElement('div');
         moreBody.className = 'fold-body';
-        for (const m of moments.slice(2)) moreBody.appendChild(this.makeMomentButton(m));
+        for (const m of moments.slice(2)) moreBody.appendChild(this.makeMomentButton(m, colorA, colorB));
         moreFold.append(moreSum, moreBody);
         momSec.body.appendChild(moreFold);
       }
@@ -643,14 +667,25 @@ export class ComparePanel {
     detailSum.appendChild(detailName);
     const detailBody = document.createElement('div');
     detailBody.className = 'fold-body';
-    detailBody.appendChild(this.makeHint(
-      '摘要基于 ' + cmp.frames.length + ' 个抽样帧；A = 基准轨，B = 对比轨，差值为 B − A。',
-    ));
+    const basisHint = document.createElement('div');
+    basisHint.className = 'cmp-hint';
+    basisHint.append(
+      document.createTextNode('基于 ' + cmp.frames.length + ' 抽样帧 · 差值 = '),
+      this.makeMiniBadge('B', colorB),
+      document.createTextNode(' − '),
+      this.makeMiniBadge('A', colorA),
+    );
+    detailBody.appendChild(basisHint);
     const peakHorizPair = formatValuePair(cmp.summaryA.peakHorizSpeed, cmp.summaryB.peakHorizSpeed, 0);
     const avg3dPair = formatValuePair(cmp.summaryA.avgSpeed, cmp.summaryB.avgSpeed, 0);
     const peak3dPair = formatValuePair(cmp.summaryA.peakSpeed, cmp.summaryB.peakSpeed, 0);
     const climbPair = formatValuePair(cmp.summaryA.climbPct, cmp.summaryB.climbPct, 0);
     const divePair = formatValuePair(cmp.summaryA.divePct, cmp.summaryB.divePct, 0);
+    const cdVal = this.makeColoredTokens(
+      `A 拉${climbPair.aText}%·俯${divePair.aText}% / B 拉${climbPair.bText}%·俯${divePair.bText}%`,
+      colorA,
+      colorB,
+    );
     detailBody.append(
       this.makeKv('峰值水平速度', this.makePair([
         { key: 'A', color: colorA, value: peakHorizPair.aText, unit: 'u/s' },
@@ -664,26 +699,23 @@ export class ComparePanel {
         { key: 'A', color: colorA, value: peak3dPair.aText, unit: 'u/s' },
         { key: 'B', color: colorB, value: peak3dPair.bText, unit: 'u/s' },
       ], '/')),
-      this.makeKv(
-        '拉升 / 俯冲占比',
-        `A 拉 ${climbPair.aText}%·俯 ${divePair.aText}% / B 拉 ${climbPair.bText}%·俯 ${divePair.bText}%`,
-      ),
+      this.makeKv('拉升 / 俯冲占比', cdVal),
     );
     if (trusted) {
       const biasRounded = roundTo(cmp.avgSignedUp, 0);
-      const biasTag = biasRounded > 8 ? '（偏高线）' : biasRounded < -8 ? '（压低线）' : '（基本同高）';
+      const biasTag = biasRounded > 8 ? '（高线）' : biasRounded < -8 ? '（压低）' : '（同高）';
       detailBody.append(
         this.makeKv(
-          '位置偏差（B 相对 A）',
+          '位置偏差',
           '平均 ' + formatFixed(cmp.avgDist3d, 0) + ' u · 峰值 ' + formatFixed(cmp.maxDist3d, 0) + ' u',
         ),
-        this.makeKv('平均高度偏置（B 相对 A）', formatSignedFixed(cmp.avgSignedUp, 0, ' u') + biasTag),
+        this.makeKv('平均高度偏置', formatSignedFixed(cmp.avgSignedUp, 0, ' u') + biasTag),
         this.makeKv(
-          '视角差（B 相对 A）',
+          '视角差',
           '平均 ' + formatFixed(cmp.avgAngleDeltaDeg, 1) + '° · 峰值 ' + formatFixed(cmp.maxAngleDeltaDeg, 0) + '°',
         ),
-        this.makeKv('平均 |高度差|（B 相对 A）', formatFixed(cmp.avgAbsUp, 0) + ' u'),
-        this.makeKv('平均 |左右差|（B 相对 A）', formatFixed(cmp.avgAbsRight, 0) + ' u'),
+        this.makeKv('平均 |高度差|', formatFixed(cmp.avgAbsUp, 0) + ' u'),
+        this.makeKv('平均 |左右差|', formatFixed(cmp.avgAbsRight, 0) + ' u'),
       );
     }
     detailBody.appendChild(this.makeHint(
@@ -693,7 +725,7 @@ export class ComparePanel {
     scroll.appendChild(detailFold);
 
     // 2.5 图例与读法
-    scroll.appendChild(this.buildLegend(trusted, colorA, colorB));
+    scroll.appendChild(this.buildLegend(trusted, colorA, colorB, cmp.alignMode));
 
     this.pane.append(sticky, scroll);
     this.updateCurrentReadout();
@@ -820,7 +852,11 @@ export class ComparePanel {
     }
   }
 
-  private makeMomentButton(m: { kind: string; severity: string; clockTimeA: number; label: string; detail: string }): HTMLButtonElement {
+  private makeMomentButton(
+    m: { kind: string; severity: string; clockTimeA: number; label: string; detail: string },
+    colorA: string,
+    colorB: string,
+  ): HTMLButtonElement {
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = 'cmp-moment-btn is-' + m.severity;
@@ -830,14 +866,54 @@ export class ComparePanel {
     tSpan.textContent = timeText;
     const lSpan = document.createElement('span');
     lSpan.className = 'cmp-moment-label';
-    lSpan.textContent = m.label;
+    if (m.label.startsWith('B 相对 A ')) {
+      lSpan.append(this.makeMiniBadge('B', colorB), document.createTextNode(m.label.slice('B 相对 A '.length)));
+    } else if (m.label.startsWith('B ')) {
+      lSpan.append(this.makeMiniBadge('B', colorB), document.createTextNode(m.label.slice(2)));
+    } else {
+      lSpan.textContent = m.label;
+    }
     const dSpan = document.createElement('span');
     dSpan.className = 'cmp-moment-detail';
-    dSpan.textContent = m.detail;
+    const cleanDetail = m.detail.startsWith('B 相对 A ') ? m.detail.slice('B 相对 A '.length) : m.detail;
+    dSpan.appendChild(this.makeColoredTokens(cleanDetail, colorA, colorB));
     btn.title = `主时钟 ${timeText} · ${m.label}（${m.detail}）；点击跳到此帧`;
     btn.append(tSpan, lSpan, dSpan);
     btn.onclick = () => this.session.seek(m.clockTimeA);
     return btn;
+  }
+
+  private makeMiniBadge(side: 'A' | 'B', color: string): HTMLElement {
+    const badge = document.createElement('span');
+    badge.className = 'cmp-side-badge';
+    badge.textContent = side;
+    badge.style.background = color;
+    badge.style.color = inkFor(color);
+    return badge;
+  }
+
+  private makeBadgeText(side: 'A' | 'B', color: string, text: string): HTMLElement {
+    const wrap = document.createElement('span');
+    wrap.className = 'cmp-badge-text';
+    wrap.append(this.makeMiniBadge(side, color), document.createTextNode(text));
+    return wrap;
+  }
+
+  private makeColoredTokens(text: string, colorA: string, colorB: string): DocumentFragment {
+    const frag = document.createDocumentFragment();
+    const parts = text.split(/\b([AB])\b/);
+    for (const part of parts) {
+      if (part === 'A' || part === 'B') {
+        const k = document.createElement('span');
+        k.className = 'cmp-pair-k';
+        k.style.color = part === 'A' ? colorA : colorB;
+        k.textContent = part;
+        frag.appendChild(k);
+      } else if (part) {
+        frag.appendChild(document.createTextNode(part));
+      }
+    }
+    return frag;
   }
 
   updateCurrentReadout(): void {
@@ -940,7 +1016,7 @@ export class ComparePanel {
     return { chip, extra: check };
   }
 
-  private buildLegend(trusted: boolean, colorA: string, colorB: string): HTMLElement {
+  private buildLegend(trusted: boolean, colorA: string, colorB: string, alignMode: CompareAlignMode): HTMLElement {
     const fold = document.createElement('details');
     fold.className = 'fold cmp-legend-fold';
     const sum = document.createElement('summary');
@@ -990,21 +1066,25 @@ export class ComparePanel {
     }
     body.appendChild(this.makeLegend(
       paceMarks,
-      '快慢色带：绿 = B 水平速度更快（> +25 u/s）；红 = B 更慢（< −25）；灰 = 持平。',
+      'B 速度色带：绿 = B 水平速度更快（> +25 u/s）；红 = B 更慢（< −25）；灰 = 持平。',
     ));
 
     if (trusted) {
-      const devMarks = document.createElement('span');
-      devMarks.className = 'cmp-legend-bands';
-      for (const state of ['dev-warn', 'dev-err'] as const) {
-        const sw = document.createElement('span');
-        sw.className = 'cmp-swatch-band is-' + state;
-        devMarks.appendChild(sw);
+      if (alignMode === 'spatial') {
+        const biMark = document.createElement('span');
+        biMark.className = 'cmp-swatch-bipolar';
+        body.appendChild(this.makeLegend(
+          biMark,
+          'B 时差曲线（同处对照）：白线为 B 相对 A 累计时差（虚线 = 0s）；红底 = B 丢时间，绿底 = B 追时间。',
+        ));
+      } else {
+        const waveMark = document.createElement('span');
+        waveMark.className = 'cmp-swatch-bipolar';
+        body.appendChild(this.makeLegend(
+          waveMark,
+          'B 身位曲线（同时起跑）：白线为 B 相对 A 前后身位（虚线 = 并排，上前下后）；绿底 = B 甩开或追近，红底 = B 被甩开或被追近。',
+        ));
       }
-      body.appendChild(this.makeLegend(
-        devMarks,
-        '偏差色带：橙/红 = A 与 B 的 3D 间距分段（同处对照 ≥48/128 u；同时起跑 ≥128/320 u；仅同图可信时显示）。',
-      ));
     }
 
     const pin = document.createElement('span');
@@ -1078,7 +1158,7 @@ export class ComparePanel {
     return wrap;
   }
 
-  private makeKv(key: string, val: string | HTMLElement): HTMLElement {
+  private makeKv(key: string, val: string | HTMLElement | DocumentFragment): HTMLElement {
     const row = document.createElement('div');
     row.className = 'kv';
     const k = document.createElement('span');
@@ -1095,7 +1175,7 @@ export class ComparePanel {
   private makeMetric(
     key: string,
     value: string | HTMLElement,
-    detail: string,
+    detail: string | HTMLElement,
     detailTone: string,
     title: string,
   ): HTMLElement {
@@ -1111,7 +1191,8 @@ export class ComparePanel {
     else v.appendChild(value);
     const d = document.createElement('span');
     d.className = 'cmp-metric-d' + (detailTone ? ' ' + detailTone : '');
-    d.textContent = detail;
+    if (typeof detail === 'string') d.textContent = detail;
+    else d.appendChild(detail);
     wrap.append(k, v, d);
     return wrap;
   }

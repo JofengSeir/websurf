@@ -6,6 +6,13 @@
  */
 
 import { formatDurationPair, formatFixed, NOT_AVAILABLE_TEXT } from './format.js';
+import { inkFor } from './hover.js';
+import {
+  buildLeadDistProfile,
+  buildTimeDeltaProfile,
+  leadDistTrendAtRatio,
+  timeDeltaTrendAtRatio,
+} from './metrics.js';
 import type { CompareSession } from './session.js';
 
 const SPEEDS = [0.1, 0.25, 0.5, 1, 2, 4, 8, 16];
@@ -102,7 +109,18 @@ export class CompareDock {
 
     const verdict = document.createElement('span');
     verdict.className = 'cmp-dock-verdict' + (pair.verdict === 'slower' ? ' is-err' : pair.verdict === 'faster' ? ' is-ok' : '');
-    verdict.textContent = pair.verdictText;
+    const shortVerdict = pair.verdict === 'slower'
+      ? `慢 ${formatFixed(pair.deltaSec, 2)} s`
+      : pair.verdict === 'faster'
+        ? `快 ${formatFixed(-pair.deltaSec, 2)} s`
+        : pair.verdict === 'even'
+          ? '总耗时持平'
+          : pair.verdictText;
+    if (pair.verdict === 'slower' || pair.verdict === 'faster') {
+      verdict.append(this.makeBadge('B', colorB), document.createTextNode(shortVerdict));
+    } else {
+      verdict.textContent = shortVerdict;
+    }
     headRight.appendChild(verdict);
 
     if (!trusted) {
@@ -148,6 +166,48 @@ export class CompareDock {
       const lanes = document.createElement('div');
       lanes.className = 'cmp-dock-lanes';
 
+      const legendRow = document.createElement('div');
+      legendRow.className = 'cmp-dock-legend';
+      const subj = document.createElement('span');
+      subj.className = 'cmp-dock-legend-grp';
+      subj.append(this.makeBadge('B', colorB), document.createTextNode(' 相对 '), this.makeBadge('A', colorA));
+
+      const paceKey = document.createElement('span');
+      paceKey.className = 'cmp-dock-legend-grp';
+      paceKey.append(
+        this.makeKeyDot('is-ok'),
+        document.createTextNode('更快 '),
+        this.makeKeyDot('is-err'),
+        document.createTextNode('更慢'),
+      );
+      legendRow.append(subj, paceKey);
+
+      if (trusted) {
+        const waveKey = document.createElement('span');
+        waveKey.className = 'cmp-dock-legend-grp';
+        if (cmp.alignMode === 'spatial') {
+          waveKey.append(
+            this.makeKeyDot('is-ok'),
+            document.createTextNode('追时间 '),
+            this.makeKeyDot('is-err'),
+            document.createTextNode('丢时间 '),
+            this.makeKeyLine(),
+            document.createTextNode('累计时差(上快下慢)'),
+          );
+        } else {
+          waveKey.append(
+            this.makeKeyDot('is-ok'),
+            document.createTextNode('甩开/追近 '),
+            this.makeKeyDot('is-err'),
+            document.createTextNode('落后/被追 '),
+            this.makeKeyLine(),
+            document.createTextNode('身位(上前下后)'),
+          );
+        }
+        legendRow.appendChild(waveKey);
+      }
+      lanes.appendChild(legendRow);
+
       const ruler = document.createElement('div');
       ruler.className = 'cmp-ruler';
       const span = cmp.clockEndA - cmp.clockStartA;
@@ -166,7 +226,7 @@ export class CompareDock {
       paceRow.className = 'cmp-lane-row';
       const paceLabel = document.createElement('span');
       paceLabel.className = 'cmp-lane-label';
-      paceLabel.textContent = '快慢';
+      paceLabel.append(this.makeBadge('B', colorB), document.createTextNode('速度'));
       const paceTrack = document.createElement('div');
       paceTrack.className = 'cmp-lane-track';
       for (const band of cmp.paceBands) {
@@ -202,17 +262,176 @@ export class CompareDock {
         devRow.className = 'cmp-lane-row';
         const devLabel = document.createElement('span');
         devLabel.className = 'cmp-lane-label';
-        devLabel.textContent = '偏差';
+        const isSpatial = cmp.alignMode === 'spatial';
+        devLabel.append(this.makeBadge('B', colorB), document.createTextNode(isSpatial ? '时差' : '身位'));
         const devTrack = document.createElement('div');
-        devTrack.className = 'cmp-lane-track';
-        for (const band of cmp.lineBands) {
-          const seg = document.createElement('span');
-          seg.className = 'cmp-seg is-dev-' + band.severity;
-          seg.style.left = (band.startRatio * 100).toFixed(3) + '%';
-          seg.style.width = Math.max(0.6, (band.endRatio - band.startRatio) * 100).toFixed(3) + '%';
-          const prefix = cmp.alignMode === 'spatial' ? '走线偏离' : 'A/B 间距';
-          seg.title = `${prefix}最大 ${formatFixed(band.maxDist3d, 0)} u（均 ${formatFixed(band.avgDist3d, 0)} u）`;
-          devTrack.appendChild(seg);
+        devTrack.className = 'cmp-lane-track is-wave is-bipolar';
+        const svgNs = 'http://www.w3.org/2000/svg';
+
+        const renderHeatAndLine = (
+          heatCells: ReadonlyArray<{ startRatio: number; endRatio: number; dir: 'worse' | 'better'; intensity: number }>,
+          pts: string[],
+          baseY: number,
+          drawZeroLine: boolean,
+        ): void => {
+          const svg = document.createElementNS(svgNs, 'svg');
+          svg.setAttribute('class', 'cmp-wave-svg');
+          svg.setAttribute('viewBox', '0 0 1000 100');
+          svg.setAttribute('preserveAspectRatio', 'none');
+
+          for (const cell of heatCells) {
+            const rect = document.createElementNS(svgNs, 'rect');
+            const x = cell.startRatio * 1000;
+            const w = Math.max(2, (cell.endRatio - cell.startRatio) * 1000);
+            rect.setAttribute('x', x.toFixed(2));
+            rect.setAttribute('y', '0');
+            rect.setAttribute('width', w.toFixed(2));
+            rect.setAttribute('height', '100');
+            const alpha = cell.dir === 'worse'
+              ? 0.14 + cell.intensity * 0.54
+              : 0.14 + cell.intensity * 0.50;
+            rect.setAttribute(
+              'fill',
+              cell.dir === 'worse'
+                ? `rgba(224, 85, 72, ${alpha.toFixed(3)})`
+                : `rgba(140, 201, 143, ${alpha.toFixed(3)})`,
+            );
+            svg.appendChild(rect);
+          }
+
+          if (drawZeroLine) {
+            const zero = document.createElementNS(svgNs, 'line');
+            zero.setAttribute('x1', '0');
+            zero.setAttribute('y1', baseY.toFixed(2));
+            zero.setAttribute('x2', '1000');
+            zero.setAttribute('y2', baseY.toFixed(2));
+            zero.setAttribute('stroke', 'rgba(232, 232, 228, 0.38)');
+            zero.setAttribute('stroke-width', '1');
+            zero.setAttribute('stroke-dasharray', '3 3');
+            zero.setAttribute('vector-effect', 'non-scaling-stroke');
+            svg.appendChild(zero);
+          }
+
+          const firstX = pts[0].split(',')[0];
+          const lastX = pts[pts.length - 1].split(',')[0];
+          const baseStr = baseY.toFixed(2);
+          const area = document.createElementNS(svgNs, 'polygon');
+          area.setAttribute('fill', 'rgba(242, 239, 230, 0.11)');
+          area.setAttribute('points', `${firstX},${baseStr} ${pts.join(' ')} ${lastX},${baseStr}`);
+
+          const line = document.createElementNS(svgNs, 'polyline');
+          line.setAttribute('fill', 'none');
+          line.setAttribute('stroke', '#f2efe6');
+          line.setAttribute('stroke-width', '1.75');
+          line.setAttribute('vector-effect', 'non-scaling-stroke');
+          line.setAttribute('points', pts.join(' '));
+
+          svg.append(area, line);
+          devTrack.appendChild(svg);
+        };
+
+        if (isSpatial) {
+          const td = buildTimeDeltaProfile(cmp.frames);
+          if (td && td.points.length >= 2) {
+            const pts = td.points.map((pt) => `${(pt.ratio * 1000).toFixed(2)},${pt.y.toFixed(2)}`);
+            renderHeatAndLine(td.heatCells, pts, td.zeroY, true);
+
+            if (td.zeroY > 22) {
+              const upAxis = document.createElement('span');
+              upAxis.className = 'cmp-wave-axis is-lead';
+              upAxis.textContent = '快 ↑';
+              devTrack.appendChild(upAxis);
+            }
+            if (td.zeroY < 78) {
+              const downAxis = document.createElement('span');
+              downAxis.className = 'cmp-wave-axis is-lag';
+              downAxis.textContent = '慢 ↓';
+              devTrack.appendChild(downAxis);
+            }
+
+            if (td.maxAbsDeltaSec >= 0.02) {
+              const isLead = td.peakDeltaSec < 0;
+              const peakLine = document.createElement('span');
+              peakLine.className = 'cmp-wave-peak' + (isLead ? ' is-lead' : '');
+              peakLine.style.left = `clamp(1px, ${(td.peakRatio * 100).toFixed(3)}%, calc(100% - 1px))`;
+              devTrack.appendChild(peakLine);
+
+              const scaleTag = document.createElement('span');
+              scaleTag.className = 'cmp-wave-scale';
+              scaleTag.textContent = `峰 ${isLead ? '快' : '慢'}${formatFixed(td.maxAbsDeltaSec, 2)}s`;
+              devTrack.appendChild(scaleTag);
+            }
+
+            const peakVerb = td.peakDeltaSec < 0 ? '领先' : '落后';
+            devTrack.title = `同处最大时差：B ${peakVerb} ${formatFixed(td.maxAbsDeltaSec, 2)} s（${formatClockSeconds(td.peakClockTimeA)}）`;
+            devTrack.addEventListener('pointermove', (e) => {
+              const rect = devTrack.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const r = (e.clientX - rect.left) / rect.width;
+              const hit = timeDeltaTrendAtRatio(cmp.frames, r);
+              if (!hit) return;
+              const dt = hit.frame.deltaTime;
+              const absText = formatFixed(Math.abs(dt), 2);
+              const stateText = dt < -0.005 ? `快 ${absText} s` : dt > 0.005 ? `慢 ${absText} s` : '同时';
+              const trendText = hit.trend === 'gaining'
+                ? (dt > 0 ? '↗ 正在追近' : '↗ 领先扩大')
+                : hit.trend === 'losing'
+                  ? (dt >= 0 ? '↘ 落后扩大' : '↘ 优势收窄')
+                  : '→ 持平';
+              devTrack.title = `${formatClockSeconds(hit.frame.clockTimeA)} · 同处用时 ${stateText}（${trendText}）· 走线偏离 ${formatFixed(hit.frame.dist3d, 0)} u`;
+            });
+          }
+        } else {
+          const ld = buildLeadDistProfile(cmp.frames);
+          if (ld && ld.points.length >= 2) {
+            const pts = ld.points.map((pt) => `${(pt.ratio * 1000).toFixed(2)},${pt.y.toFixed(2)}`);
+            renderHeatAndLine(ld.heatCells, pts, ld.zeroY, true);
+
+            if (ld.zeroY > 22) {
+              const upAxis = document.createElement('span');
+              upAxis.className = 'cmp-wave-axis is-lead';
+              upAxis.textContent = '在前 ↑';
+              devTrack.appendChild(upAxis);
+            }
+            if (ld.zeroY < 78) {
+              const downAxis = document.createElement('span');
+              downAxis.className = 'cmp-wave-axis is-lag';
+              downAxis.textContent = '在后 ↓';
+              devTrack.appendChild(downAxis);
+            }
+
+            if (ld.maxAbsLead >= 16) {
+              const isLead = ld.peakLeadDist > 0;
+              const peakLine = document.createElement('span');
+              peakLine.className = 'cmp-wave-peak' + (isLead ? ' is-lead' : '');
+              peakLine.style.left = `clamp(1px, ${(ld.peakRatio * 100).toFixed(3)}%, calc(100% - 1px))`;
+              devTrack.appendChild(peakLine);
+
+              const scaleTag = document.createElement('span');
+              scaleTag.className = 'cmp-wave-scale';
+              scaleTag.textContent = `峰 ${isLead ? '前' : '后'}${formatFixed(ld.maxAbsLead, 0)}u`;
+              devTrack.appendChild(scaleTag);
+            }
+
+            const peakVerb = ld.peakLeadDist > 0 ? '在前' : '在后';
+            devTrack.title = `最大身位差：B ${peakVerb} ${formatFixed(ld.maxAbsLead, 0)} u（${formatClockSeconds(ld.peakClockTimeA)}）`;
+            devTrack.addEventListener('pointermove', (e) => {
+              const rect = devTrack.getBoundingClientRect();
+              if (rect.width <= 0) return;
+              const r = (e.clientX - rect.left) / rect.width;
+              const hit = leadDistTrendAtRatio(cmp.frames, r);
+              if (!hit) return;
+              const v = hit.frame.leadDist;
+              const absText = formatFixed(Math.abs(v), 0);
+              const posText = v > 6 ? `在前 ${absText} u` : v < -6 ? `在后 ${absText} u` : '并排';
+              const trendText = hit.trend === 'gaining'
+                ? (v >= 0 ? '↗ 甩开' : '↗ 追近')
+                : hit.trend === 'losing'
+                  ? (v > 0 ? '↘ 被追近' : '↘ 被甩开')
+                  : '→ 持平';
+              devTrack.title = `${formatClockSeconds(hit.frame.clockTimeA)} · B 相对 A ${posText}（${trendText}）· 3D 间距 ${formatFixed(hit.frame.dist3d, 0)} u`;
+            });
+          }
         }
         devRow.append(devLabel, devTrack);
         stack.appendChild(devRow);
@@ -382,14 +601,21 @@ export class CompareDock {
     }
   }
 
+  private makeBadge(side: 'A' | 'B', color: string): HTMLElement {
+    const badge = document.createElement('span');
+    badge.className = 'cmp-side-badge';
+    badge.textContent = side;
+    badge.style.background = color;
+    badge.style.color = inkFor(color);
+    return badge;
+  }
+
   private makeTag(side: 'A' | 'B', color: string, name: string, dur: string): HTMLElement {
     const wrap = document.createElement('span');
     wrap.className = 'cmp-dock-tag';
-    const sw = document.createElement('i');
-    sw.className = 'cmp-swatch';
-    sw.style.background = color;
-    const k = document.createElement('strong');
-    k.textContent = side;
+    const role = document.createElement('span');
+    role.className = 'cmp-dock-role';
+    role.textContent = side === 'A' ? '基准' : '对比';
     const n = document.createElement('span');
     n.className = 'cmp-dock-name';
     n.textContent = name;
@@ -397,8 +623,20 @@ export class CompareDock {
     const d = document.createElement('span');
     d.className = 'cmp-dock-dur';
     d.textContent = dur;
-    wrap.append(sw, k, n, d);
+    wrap.append(this.makeBadge(side, color), role, n, d);
     return wrap;
+  }
+
+  private makeKeyDot(cls: 'is-ok' | 'is-err'): HTMLElement {
+    const dot = document.createElement('i');
+    dot.className = 'cmp-key-dot ' + cls;
+    return dot;
+  }
+
+  private makeKeyLine(): HTMLElement {
+    const line = document.createElement('i');
+    line.className = 'cmp-key-line';
+    return line;
   }
 
   private makeSep(text: string): HTMLElement {

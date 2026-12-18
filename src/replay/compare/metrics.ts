@@ -99,6 +99,8 @@ export interface CompareFrame {
   deltaUp: number;
   /** 3D 欧氏距离偏差（HU）。 */
   dist3d: number;
+  /** 沿行进方向的带符号身位差（HU，正 = B 领先在 A 前方，负 = B 落后在 A 后方；互换 A↔B 严格反号）。 */
+  leadDist: number;
   /** 水平偏航角差（度，[-180, 180]，正 = 偏左/逆时针，负 = 偏右）。 */
   deltaYawDeg: number;
   /** 俯仰角差（度，B − A；正 = B 更上仰，负 = B 更下俯）。 */
@@ -567,6 +569,18 @@ function buildCompareFrame(
   const horizSpeedA = runA.speedHoriz[kA];
   const horizSpeedB = runB.speedHoriz[kB];
   const deltaSpeed = horizSpeedB - horizSpeedA;
+  let ux = speedA > 1e-3 ? runA.vx[kA] / speedA : 0;
+  let uy = speedA > 1e-3 ? runA.vy[kA] / speedA : 0;
+  let uz = speedA > 1e-3 ? runA.vz[kA] / speedA : 0;
+  if (speedB > 1e-3) {
+    ux += runB.vx[kB] / speedB;
+    uy += runB.vy[kB] / speedB;
+    uz += runB.vz[kB] / speedB;
+  }
+  const uLen = Math.hypot(ux, uy, uz);
+  const leadDist = uLen > 0.2
+    ? (dx * ux + dy * uy + dz * uz) / uLen
+    : deltaForward;
   const buttonsA = clipA.buttons ? (clipA.buttons[idxA] ?? null) : null;
   const buttonsB = clipB.buttons ? (clipB.buttons[idxB] ?? null) : null;
 
@@ -597,6 +611,7 @@ function buildCompareFrame(
     deltaRight,
     deltaUp,
     dist3d,
+    leadDist,
     deltaYawDeg,
     deltaPitchDeg,
     angleDeltaDeg,
@@ -1109,4 +1124,510 @@ export function comparePosesAtClockTime(
     poseB.pos[2] - poseA.pos[2],
   );
   return { poseA, poseB, dist3d };
+}
+
+export interface TrendHeatCell {
+  startRatio: number;
+  endRatio: number;
+  /** 'worse' = 丢时间/间距拉开（红）；'better' = 追时间/间距收窄（绿）。 */
+  dir: 'worse' | 'better';
+  /** 归一化强度 (0, 1]，变化越陡越亮。 */
+  intensity: number;
+}
+
+export interface DeviationProfilePoint {
+  ratio: number;
+  dist3d: number;
+  /** 相对 scaleMax 的归一化高度 [0, 1]。 */
+  norm: number;
+  clockTimeA: number;
+}
+
+export interface DeviationProfile {
+  scaleMax: number;
+  maxDist3d: number;
+  peakRatio: number;
+  peakClockTimeA: number;
+  points: readonly DeviationProfilePoint[];
+  heatCells: readonly TrendHeatCell[];
+}
+
+function frameIndexAtRatio(frames: readonly CompareFrame[], ratio: number): number {
+  const n = frames.length;
+  const r = clamp(ratio, 0, 1);
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (frames[mid].ratio < r) lo = mid + 1;
+    else hi = mid;
+  }
+  if (lo > 0 && Math.abs(frames[lo - 1].ratio - r) <= Math.abs(frames[lo].ratio - r)) {
+    return lo - 1;
+  }
+  return lo;
+}
+
+function smoothedValueAt(frames: readonly CompareFrame[], idx: number, getValue: (f: CompareFrame) => number): number {
+  const n = frames.length;
+  const lo = Math.max(0, idx - 1);
+  const hi = Math.min(n - 1, idx + 1);
+  let sum = 0;
+  let cnt = 0;
+  for (let i = lo; i <= hi; i++) {
+    sum += getValue(frames[i]);
+    cnt++;
+  }
+  return cnt > 0 ? sum / cnt : getValue(frames[idx]);
+}
+
+function buildTrendHeatCells(
+  frames: readonly CompareFrame[],
+  getValue: (f: CompareFrame) => number,
+  deadzoneRate: number,
+  minScaleRate: number,
+  bins = 84,
+): TrendHeatCell[] {
+  const n = frames.length;
+  if (n < 2) return [];
+  const totalDur = Math.max(frames[n - 1].relTimeA - frames[0].relTimeA, 0.2);
+  const halfWin = clamp(0.4 / totalDur, 0.008, 0.03);
+  const rawRates = new Float64Array(bins);
+  const absRates = new Float64Array(bins);
+
+  for (let b = 0; b < bins; b++) {
+    const rMid = (b + 0.5) / bins;
+    const i0 = frameIndexAtRatio(frames, Math.max(0, rMid - halfWin));
+    const i1 = frameIndexAtRatio(frames, Math.min(1, rMid + halfWin));
+    const dt = Math.max(frames[i1].relTimeA - frames[i0].relTimeA, 0.05);
+    const v0 = smoothedValueAt(frames, i0, getValue);
+    const v1 = smoothedValueAt(frames, i1, getValue);
+    const rate = (v1 - v0) / dt;
+    rawRates[b] = rate;
+    absRates[b] = Math.abs(rate);
+  }
+
+  const sortedAbs = Float64Array.from(absRates).sort();
+  const p90 = sortedAbs[Math.min(bins - 1, Math.floor(bins * 0.9))];
+  const rateScale = Math.max(p90, minScaleRate);
+
+  const cells: TrendHeatCell[] = [];
+  for (let b = 0; b < bins; b++) {
+    const abs = absRates[b];
+    if (abs < deadzoneRate) continue;
+    cells.push({
+      startRatio: b / bins,
+      endRatio: (b + 1) / bins,
+      dir: rawRates[b] > 0 ? 'worse' : 'better',
+      intensity: clamp((abs - deadzoneRate) / Math.max(rateScale - deadzoneRate, deadzoneRate), 0.18, 1),
+    });
+  }
+  return cells;
+}
+
+/**
+ * 为底部偏差泳道生成连续高度波形：小偏差保持低矮平静，大偏差自适应展开，
+ * 长跑段按桶做最大值池化以保留窄峰，便于一眼看出何处扩大、何处收窄。
+ */
+export function buildDeviationProfile(
+  frames: readonly CompareFrame[],
+  alignMode: CompareAlignMode,
+  maxPoints = 220,
+): DeviationProfile | null {
+  const n = frames.length;
+  if (n < 2) return null;
+
+  const sortedDist = new Float64Array(n);
+  let maxDist3d = 0;
+  let peakRatio = frames[0].ratio;
+  let peakClockTimeA = frames[0].clockTimeA;
+  for (let i = 0; i < n; i++) {
+    const d = frames[i].dist3d;
+    sortedDist[i] = d;
+    if (d > maxDist3d) {
+      maxDist3d = d;
+      peakRatio = frames[i].ratio;
+      peakClockTimeA = frames[i].clockTimeA;
+    }
+  }
+  sortedDist.sort();
+  const p95 = sortedDist[Math.min(n - 1, Math.floor(n * 0.95))];
+
+  const floorScale = alignMode === 'spatial' ? 96 : 256;
+  const scaleMax = Math.max(Math.min(maxDist3d * 1.08, Math.max(p95 * 1.35, floorScale)), floorScale);
+
+  const points: DeviationProfilePoint[] = [];
+  if (n <= maxPoints) {
+    for (let i = 0; i < n; i++) {
+      const f = frames[i];
+      points.push({
+        ratio: clamp(f.ratio, 0, 1),
+        dist3d: f.dist3d,
+        norm: clamp(f.dist3d / scaleMax, 0, 1),
+        clockTimeA: f.clockTimeA,
+      });
+    }
+  } else {
+    const bucketCount = Math.max(2, maxPoints);
+    for (let b = 0; b < bucketCount; b++) {
+      if (b === 0) {
+        const f = frames[0];
+        points.push({
+          ratio: clamp(f.ratio, 0, 1),
+          dist3d: f.dist3d,
+          norm: clamp(f.dist3d / scaleMax, 0, 1),
+          clockTimeA: f.clockTimeA,
+        });
+        continue;
+      }
+      if (b === bucketCount - 1) {
+        const f = frames[n - 1];
+        points.push({
+          ratio: clamp(f.ratio, 0, 1),
+          dist3d: f.dist3d,
+          norm: clamp(f.dist3d / scaleMax, 0, 1),
+          clockTimeA: f.clockTimeA,
+        });
+        continue;
+      }
+      const lo = Math.floor((b * n) / bucketCount);
+      const hi = Math.max(lo + 1, Math.floor(((b + 1) * n) / bucketCount));
+      let best = frames[lo];
+      for (let i = lo + 1; i < hi && i < n; i++) {
+        if (frames[i].dist3d > best.dist3d) best = frames[i];
+      }
+      points.push({
+        ratio: clamp(best.ratio, 0, 1),
+        dist3d: best.dist3d,
+        norm: clamp(best.dist3d / scaleMax, 0, 1),
+        clockTimeA: best.clockTimeA,
+      });
+    }
+  }
+
+  const heatCells = buildTrendHeatCells(frames, (f) => f.dist3d, 18, 90);
+
+  return {
+    scaleMax,
+    maxDist3d,
+    peakRatio: clamp(peakRatio, 0, 1),
+    peakClockTimeA,
+    points,
+    heatCells,
+  };
+}
+
+/** 按归一化进度 ratio 定位最近比对帧，并给出局部偏差变化趋势。 */
+export function deviationTrendAtRatio(
+  frames: readonly CompareFrame[],
+  ratio: number,
+): { frame: CompareFrame; trend: 'rising' | 'falling' | 'flat' } | null {
+  const n = frames.length;
+  if (n === 0 || !Number.isFinite(ratio)) return null;
+  const r = clamp(ratio, 0, 1);
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (frames[mid].ratio < r) lo = mid + 1;
+    else hi = mid;
+  }
+  const idx = lo > 0 && Math.abs(frames[lo - 1].ratio - r) <= Math.abs(frames[lo].ratio - r)
+    ? lo - 1
+    : lo;
+  const win = Math.max(1, Math.round(n * 0.015));
+  const i0 = Math.max(0, idx - win);
+  const i1 = Math.min(n - 1, idx + win);
+  const delta = frames[i1].dist3d - frames[i0].dist3d;
+  const trend: 'rising' | 'falling' | 'flat' = delta > 6 ? 'rising' : delta < -6 ? 'falling' : 'flat';
+  return { frame: frames[idx], trend };
+}
+
+export interface TimeDeltaProfilePoint {
+  ratio: number;
+  /** B − A（秒）：负 = B 领先，正 = B 落后。 */
+  deltaTime: number;
+  /** 归一化有符号高度 [-1, 1]：正 = 向上（B 领先），负 = 向下（B 落后）。 */
+  signedNorm: number;
+  /** 自适应满高映射后的 SVG 纵坐标（4..96）。 */
+  y: number;
+  dist3d: number;
+  clockTimeA: number;
+}
+
+export interface TimeDeltaProfile {
+  scaleMaxSec: number;
+  maxAbsDeltaSec: number;
+  peakRatio: number;
+  peakClockTimeA: number;
+  peakDeltaSec: number;
+  /** SVG 0..100 坐标中的 0s 基准线纵坐标。 */
+  zeroY: number;
+  points: readonly TimeDeltaProfilePoint[];
+  heatCells: readonly TrendHeatCell[];
+}
+
+/**
+ * 同处对照模式下的双极时差曲线：中线 0.00 s，向上（+）= B 更早到达该处，向下（−）= B 更晚到达。
+ * 使用 P95 抗单帧尖峰缩放，防止终点异常值压扁全程累计时差波动。
+ */
+export function buildTimeDeltaProfile(
+  frames: readonly CompareFrame[],
+  maxPoints = 220,
+): TimeDeltaProfile | null {
+  const n = frames.length;
+  if (n < 2) return null;
+
+  const sortedAbs = new Float64Array(n);
+  let maxAbsDeltaSec = 0;
+  let peakRatio = frames[0].ratio;
+  let peakClockTimeA = frames[0].clockTimeA;
+  let peakDeltaSec = frames[0].deltaTime;
+  let minSigned = 0;
+  let maxSigned = 0;
+  for (let i = 0; i < n; i++) {
+    const dt = frames[i].deltaTime;
+    const abs = Math.abs(dt);
+    sortedAbs[i] = abs;
+    const signed = -dt;
+    if (signed < minSigned) minSigned = signed;
+    if (signed > maxSigned) maxSigned = signed;
+    if (abs > maxAbsDeltaSec) {
+      maxAbsDeltaSec = abs;
+      peakRatio = frames[i].ratio;
+      peakClockTimeA = frames[i].clockTimeA;
+      peakDeltaSec = dt;
+    }
+  }
+  sortedAbs.sort();
+  const p95 = sortedAbs[Math.min(n - 1, Math.floor(n * 0.95))];
+  const scaleMaxSec = Math.max(Math.min(maxAbsDeltaSec * 1.08, Math.max(p95 * 1.35, 0.12)), 0.12);
+
+  // 自适应满高纵轴：按实际 [botBound, topBound] 摆放 0s 线，避免单侧全程落后时浪费半条高度
+  const topBound = Math.max(0.02, Math.min(maxSigned * 1.08, scaleMaxSec));
+  const botBound = Math.min(-0.02, Math.max(minSigned * 1.08, -scaleMaxSec));
+  const spanSigned = Math.max(topBound - botBound, 0.08);
+  const toY = (signedVal: number): number => {
+    const norm = clamp((topBound - signedVal) / spanSigned, 0, 1);
+    return 6 + norm * 88;
+  };
+  const zeroY = toY(0);
+
+  const pushPoint = (out: TimeDeltaProfilePoint[], f: CompareFrame): void => {
+    const signed = -f.deltaTime;
+    out.push({
+      ratio: clamp(f.ratio, 0, 1),
+      deltaTime: f.deltaTime,
+      signedNorm: clamp(signed / scaleMaxSec, -1, 1),
+      y: toY(signed),
+      dist3d: f.dist3d,
+      clockTimeA: f.clockTimeA,
+    });
+  };
+
+  const points: TimeDeltaProfilePoint[] = [];
+  if (n <= maxPoints) {
+    for (let i = 0; i < n; i++) pushPoint(points, frames[i]);
+  } else {
+    const bucketCount = Math.max(2, maxPoints);
+    for (let b = 0; b < bucketCount; b++) {
+      if (b === 0) {
+        pushPoint(points, frames[0]);
+        continue;
+      }
+      if (b === bucketCount - 1) {
+        pushPoint(points, frames[n - 1]);
+        continue;
+      }
+      const lo = Math.floor((b * n) / bucketCount);
+      const hi = Math.max(lo + 1, Math.floor(((b + 1) * n) / bucketCount));
+      let best = frames[lo];
+      let bestAbs = Math.abs(best.deltaTime);
+      for (let i = lo + 1; i < hi && i < n; i++) {
+        const a = Math.abs(frames[i].deltaTime);
+        if (a > bestAbs) {
+          bestAbs = a;
+          best = frames[i];
+        }
+      }
+      pushPoint(points, best);
+    }
+  }
+
+  const heatCells = buildTrendHeatCells(frames, (f) => f.deltaTime, 0.012, 0.06);
+
+  return {
+    scaleMaxSec,
+    maxAbsDeltaSec,
+    peakRatio: clamp(peakRatio, 0, 1),
+    peakClockTimeA,
+    peakDeltaSec,
+    zeroY,
+    points,
+    heatCells,
+  };
+}
+
+/** 同处对照模式下按 ratio 判定局部时差趋势（B 正在追近 / 落后扩大 / 持平）。 */
+export function timeDeltaTrendAtRatio(
+  frames: readonly CompareFrame[],
+  ratio: number,
+): { frame: CompareFrame; trend: 'gaining' | 'losing' | 'even' } | null {
+  const n = frames.length;
+  if (n === 0 || !Number.isFinite(ratio)) return null;
+  const r = clamp(ratio, 0, 1);
+  let lo = 0;
+  let hi = n - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (frames[mid].ratio < r) lo = mid + 1;
+    else hi = mid;
+  }
+  const idx = lo > 0 && Math.abs(frames[lo - 1].ratio - r) <= Math.abs(frames[lo].ratio - r)
+    ? lo - 1
+    : lo;
+  const win = Math.max(1, Math.round(n * 0.015));
+  const i0 = Math.max(0, idx - win);
+  const i1 = Math.min(n - 1, idx + win);
+  const delta = frames[i1].deltaTime - frames[i0].deltaTime;
+  const trend: 'gaining' | 'losing' | 'even' = delta > 0.008 ? 'losing' : delta < -0.008 ? 'gaining' : 'even';
+  return { frame: frames[idx], trend };
+}
+
+export interface LeadDistProfilePoint {
+  ratio: number;
+  /** B 相对 A 的前后身位差（HU，正 = B 在前，负 = B 在后）。 */
+  leadDist: number;
+  /** 归一化有符号高度 [-1, 1]。 */
+  signedNorm: number;
+  /** 自适应满高映射后的 SVG 纵坐标（6..94）。 */
+  y: number;
+  dist3d: number;
+  clockTimeA: number;
+}
+
+export interface LeadDistProfile {
+  scaleMax: number;
+  maxAbsLead: number;
+  peakRatio: number;
+  peakClockTimeA: number;
+  peakLeadDist: number;
+  /** SVG 0..100 坐标中的 0u 并排基准线纵坐标。 */
+  zeroY: number;
+  points: readonly LeadDistProfilePoint[];
+  heatCells: readonly TrendHeatCell[];
+}
+
+/**
+ * 同时起跑模式下的带符号身位差曲线：向上（+）= B 在 A 前方，向下（−）= B 在 A 后方；
+ * 互换 A↔B 后曲线与红/绿热力严格镜像翻转。
+ */
+export function buildLeadDistProfile(
+  frames: readonly CompareFrame[],
+  maxPoints = 220,
+): LeadDistProfile | null {
+  const n = frames.length;
+  if (n < 2) return null;
+
+  const sortedAbs = new Float64Array(n);
+  let maxAbsLead = 0;
+  let peakRatio = frames[0].ratio;
+  let peakClockTimeA = frames[0].clockTimeA;
+  let peakLeadDist = frames[0].leadDist;
+  let minLead = 0;
+  let maxLead = 0;
+  for (let i = 0; i < n; i++) {
+    const ld = frames[i].leadDist;
+    const abs = Math.abs(ld);
+    sortedAbs[i] = abs;
+    if (ld < minLead) minLead = ld;
+    if (ld > maxLead) maxLead = ld;
+    if (abs > maxAbsLead) {
+      maxAbsLead = abs;
+      peakRatio = frames[i].ratio;
+      peakClockTimeA = frames[i].clockTimeA;
+      peakLeadDist = ld;
+    }
+  }
+  sortedAbs.sort();
+  const p95 = sortedAbs[Math.min(n - 1, Math.floor(n * 0.95))];
+  const scaleMax = Math.max(Math.min(maxAbsLead * 1.08, Math.max(p95 * 1.35, 128)), 128);
+
+  const topBound = Math.max(16, Math.min(maxLead * 1.08, scaleMax));
+  const botBound = Math.min(-16, Math.max(minLead * 1.08, -scaleMax));
+  const span = Math.max(topBound - botBound, 64);
+  const toY = (val: number): number => {
+    const norm = clamp((topBound - val) / span, 0, 1);
+    return 6 + norm * 88;
+  };
+  const zeroY = toY(0);
+
+  const pushPoint = (out: LeadDistProfilePoint[], f: CompareFrame): void => {
+    out.push({
+      ratio: clamp(f.ratio, 0, 1),
+      leadDist: f.leadDist,
+      signedNorm: clamp(f.leadDist / scaleMax, -1, 1),
+      y: toY(f.leadDist),
+      dist3d: f.dist3d,
+      clockTimeA: f.clockTimeA,
+    });
+  };
+
+  const points: LeadDistProfilePoint[] = [];
+  if (n <= maxPoints) {
+    for (let i = 0; i < n; i++) pushPoint(points, frames[i]);
+  } else {
+    const bucketCount = Math.max(2, maxPoints);
+    for (let b = 0; b < bucketCount; b++) {
+      if (b === 0) {
+        pushPoint(points, frames[0]);
+        continue;
+      }
+      if (b === bucketCount - 1) {
+        pushPoint(points, frames[n - 1]);
+        continue;
+      }
+      const lo = Math.floor((b * n) / bucketCount);
+      const hi = Math.max(lo + 1, Math.floor(((b + 1) * n) / bucketCount));
+      let best = frames[lo];
+      let bestAbs = Math.abs(best.leadDist);
+      for (let i = lo + 1; i < hi && i < n; i++) {
+        const a = Math.abs(frames[i].leadDist);
+        if (a > bestAbs) {
+          bestAbs = a;
+          best = frames[i];
+        }
+      }
+      pushPoint(points, best);
+    }
+  }
+
+  const heatCells = buildTrendHeatCells(frames, (f) => -f.leadDist, 18, 90);
+
+  return {
+    scaleMax,
+    maxAbsLead,
+    peakRatio: clamp(peakRatio, 0, 1),
+    peakClockTimeA,
+    peakLeadDist,
+    zeroY,
+    points,
+    heatCells,
+  };
+}
+
+/** 同时起跑模式下按 ratio 判定 B 相对 A 的身位变化趋势（甩开/追近 vs 被甩开/被追）。 */
+export function leadDistTrendAtRatio(
+  frames: readonly CompareFrame[],
+  ratio: number,
+): { frame: CompareFrame; trend: 'gaining' | 'losing' | 'even' } | null {
+  const n = frames.length;
+  if (n === 0 || !Number.isFinite(ratio)) return null;
+  const idx = frameIndexAtRatio(frames, ratio);
+  const win = Math.max(1, Math.round(n * 0.015));
+  const i0 = Math.max(0, idx - win);
+  const i1 = Math.min(n - 1, idx + win);
+  const delta = frames[i1].leadDist - frames[i0].leadDist;
+  const trend: 'gaining' | 'losing' | 'even' = delta > 8 ? 'gaining' : delta < -8 ? 'losing' : 'even';
+  return { frame: frames[idx], trend };
 }

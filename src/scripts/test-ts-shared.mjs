@@ -9067,5 +9067,167 @@ test('viewer compare: 亚 tick 连续插值位姿、传送保护与跟随平滑'
   assert.ok(Math.abs(followPose.pos[2] - -250) < 1e-4, '跟随相机应拿到连续插值后的平滑位姿');
 });
 
+test('viewer compare: buildDeviationProfile 波形采样与 deviationTrendAtRatio 趋势判定', async () => {
+  const {
+    buildDeviationProfile,
+    buildTimeDeltaProfile,
+    deviationTrendAtRatio,
+    timeDeltaTrendAtRatio,
+  } = await loadTsBundle(
+    'src/replay/compare/metrics.ts',
+    'replay-compare-deviation-wave',
+  );
+
+  const mkFrame = (i, n, dist3d, deltaTime = 0) => ({
+    ratio: i / (n - 1),
+    relTimeA: i * 0.1,
+    clockTimeA: i * 0.1,
+    dist3d,
+    deltaTime,
+  });
+
+  // 1) 小偏差下限保护：maxDist3d = 20u 时，spatial scaleMax >= 96u，norm 不会虚高满格
+  const smallFrames = Array.from({ length: 10 }, (_, i) => mkFrame(i, 10, i === 5 ? 20 : 10));
+  const smallProf = buildDeviationProfile(smallFrames, 'spatial');
+  assert.ok(smallProf);
+  assert.equal(smallProf.scaleMax, 96);
+  assert.equal(smallProf.maxDist3d, 20);
+  assert.ok(smallProf.points.every((p) => p.norm >= 0 && p.norm < 0.25));
+
+  // 2) 长跑段最大值池化：500 帧中的窄峰 400u 必须在 100 点抽稀后仍被保留
+  const n = 500;
+  const waveFrames = Array.from({ length: n }, (_, i) => {
+    const r = i / (n - 1);
+    const d = i < 200 ? r * 400 : i < 350 ? Math.max(0, 400 - (i - 200) * 2.5) : 10;
+    return mkFrame(i, n, d);
+  });
+  const prof = buildDeviationProfile(waveFrames, 'time', 100);
+  assert.ok(prof);
+  assert.equal(prof.points.length, 100);
+  assert.ok(prof.maxDist3d >= 395);
+  assert.ok(prof.points.some((p) => p.dist3d >= 395), '最大值池化不得抹平窄峰');
+
+  // 3) P95 抗单帧尖峰缩放：终点单帧 927u 尖峰不得把全程 60u 正常波动压扁
+  const spikeFrames = Array.from({ length: 100 }, (_, i) => mkFrame(i, 100, i === 99 ? 927 : 60));
+  const spikeProf = buildDeviationProfile(spikeFrames, 'spatial');
+  assert.ok(spikeProf);
+  assert.ok(spikeProf.scaleMax < 350, 'P95 缩放应防止末帧极值压扁主体波形');
+
+  // 4) 趋势判定：上升段 rising、下降段 falling、平段 flat
+  assert.equal(deviationTrendAtRatio(waveFrames, 0.2)?.trend, 'rising');
+  assert.equal(deviationTrendAtRatio(waveFrames, 0.55)?.trend, 'falling');
+  assert.equal(deviationTrendAtRatio(waveFrames, 0.9)?.trend, 'flat');
+
+  // 5) 同处对照双极时差曲线：B 领先 (deltaTime < 0) 向上为正，B 落后 (deltaTime > 0) 向下为负
+  const tdFrames = Array.from({ length: 100 }, (_, i) => {
+    const dt = i < 35 ? -0.15 * (i / 34) : i < 70 ? -0.15 + 0.4 * ((i - 35) / 34) : 0.25;
+    return mkFrame(i, 100, 30, dt);
+  });
+  const tdProf = buildTimeDeltaProfile(tdFrames);
+  assert.ok(tdProf);
+  assert.ok(tdProf.points[20].signedNorm > 0, 'B 领先段应向上');
+  assert.ok(tdProf.points[85].signedNorm < 0, 'B 落后段应向下');
+  assert.ok(Math.abs(tdProf.maxAbsDeltaSec - 0.25) < 1e-6);
+  assert.equal(timeDeltaTrendAtRatio(tdFrames, 0.15)?.trend, 'gaining');
+  assert.equal(timeDeltaTrendAtRatio(tdFrames, 0.5)?.trend, 'losing');
+  assert.equal(timeDeltaTrendAtRatio(tdFrames, 0.85)?.trend, 'even');
+
+  // 6) 自适应满高纵轴与变化率热力块
+  assert.ok(tdProf.zeroY > 35 && tdProf.zeroY < 65, '对称领先/落后时 0s 线居中');
+  assert.ok(tdProf.heatCells.some((c) => c.dir === 'better'), '追时间段应产出绿底热力');
+  assert.ok(tdProf.heatCells.some((c) => c.dir === 'worse'), '丢时间段应产出红底热力');
+
+  const allLagFrames = Array.from({ length: 100 }, (_, i) => mkFrame(i, 100, 20, 0.22 * (i / 99)));
+  const allLagProf = buildTimeDeltaProfile(allLagFrames);
+  assert.ok(allLagProf && allLagProf.zeroY < 25, '全程落后时 0s 线应贴顶以吃满高度');
+  assert.ok(prof.heatCells.some((c) => c.dir === 'worse') && prof.heatCells.some((c) => c.dir === 'better'));
+});
+
+test('viewer compare: leadDist 互换 A↔B 严格反号与 buildLeadDistProfile 红绿对称翻转', async () => {
+  const {
+    computeReplayComparison,
+    buildLeadDistProfile,
+    leadDistTrendAtRatio,
+  } = await loadTsBundle(
+    'src/replay/compare/metrics.ts',
+    'replay-compare-lead-dist',
+  );
+
+  const mkRun = (id, speedZ) => {
+    const n = 40;
+    const t = new Float64Array(n);
+    const pos = new Float32Array(n * 3);
+    const ang = new Float32Array(n * 3);
+    const vel = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const sec = i * 0.1;
+      t[i] = sec;
+      pos[i * 3 + 1] = 100;
+      pos[i * 3 + 2] = -sec * speedZ;
+      vel[i * 3 + 2] = -speedZ;
+    }
+    return {
+      id,
+      name: id + '.replay',
+      color: 0xe6c35c,
+      visible: true,
+      offset: 0,
+      clip: {
+        id, name: id + '.replay', count: n, t, pos, ang, vel,
+        duration: t[n - 1], bbox: { min: [0, 100, -5000], max: [0, 100, 0] },
+        maxSpeed: speedZ, resolvedPath: '.replay',
+        rule: { version: 2, name: '内置默认', axesMode: 'shavit', yawMode: 'shavit' },
+        buttons: null, ducked: null, onGround: null, eyeHeight: null, duckProfile: null, meta: null,
+      },
+    };
+  };
+
+  const slow = mkRun('slow', 500);
+  const fast = mkRun('fast', 600);
+
+  // B = fast 领先且不断甩开 A = slow → 绿底 ('better')、zeroY 贴底 (>75)
+  const cmpLead = computeReplayComparison(slow, fast, 'time');
+  assert.ok(cmpLead);
+  const profLead = buildLeadDistProfile(cmpLead.frames);
+  assert.ok(profLead);
+  assert.ok(cmpLead.frames[30].leadDist > 250, 'B 速度更快应在前 (+leadDist)');
+  assert.ok(profLead.zeroY > 75, 'B 全程领先时 0u 线应贴底');
+  assert.ok(profLead.heatCells.some((c) => c.dir === 'better'), 'B 甩开 A 应产出绿底');
+  assert.equal(leadDistTrendAtRatio(cmpLead.frames, 0.5)?.trend, 'gaining');
+
+  // 互换 A↔B：B = slow 落后且被甩开 → 严格反号、红底 ('worse')、zeroY 贴顶 (<25)
+  const cmpLag = computeReplayComparison(fast, slow, 'time');
+  assert.ok(cmpLag);
+  const profLag = buildLeadDistProfile(cmpLag.frames);
+  assert.ok(profLag);
+  assert.ok(Math.abs(cmpLag.frames[30].leadDist + cmpLead.frames[30].leadDist) < 1e-3, '互换 A↔B 时 leadDist 必须严格反号');
+  assert.ok(profLag.zeroY < 25, 'B 全程落后时 0u 线应贴顶');
+  assert.ok(profLag.heatCells.some((c) => c.dir === 'worse'), 'B 被甩开应产出红底');
+  assert.equal(leadDistTrendAtRatio(cmpLag.frames, 0.5)?.trend, 'losing');
+});
+
+test('viewer topbar-contrast: sRGB 切片亮度计算与滞回防抖判定', async () => {
+  const { sampleSliceLuminance, resolveButtonLightState } = await loadTsBundle(
+    'src/replay/observer/ui/topbar-contrast.ts',
+    'viewer-topbar-contrast',
+  );
+  // 左侧 2 像素全黑、右侧 2 像素全白
+  const rgba = new Uint8Array([
+    0, 0, 0, 255,
+    0, 0, 0, 255,
+    255, 255, 255, 255,
+    255, 255, 255, 255,
+  ]);
+  assert.equal(sampleSliceLuminance(rgba, 0, 2), 0);
+  assert.ok(Math.abs(sampleSliceLuminance(rgba, 2, 4) - 1) < 1e-6);
+  assert.ok(Math.abs(sampleSliceLuminance(rgba, 1, 3) - 0.5) < 1e-6);
+
+  // 滞回：暗→亮门槛 0.56，亮→暗门槛 0.44
+  assert.equal(resolveButtonLightState(false, 0.5), false);
+  assert.equal(resolveButtonLightState(false, 0.6), true);
+  assert.equal(resolveButtonLightState(true, 0.5), true);
+  assert.equal(resolveButtonLightState(true, 0.4), false);
+});
+
 
 

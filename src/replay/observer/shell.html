@@ -118,9 +118,9 @@
   <div id="chatOverlay" class="chat-overlay" aria-live="polite"></div>
 
   <div id="topbar">
-    <button class="iconbtn" id="helpBtn" type="button" title="操作帮助：键位 / 载入 / 播放基准">?</button>
-    <button class="iconbtn" id="cinemaToggle" type="button" title="纯净画面（快捷键 H）：隐藏面板与叠层">纯净</button>
+    <button class="iconbtn" id="helpBtn" type="button" title="操作帮助">?</button>
     <button class="iconbtn active" id="sidebarToggle" type="button" title="显示 / 隐藏右侧面板">面板</button>
+    <button class="iconbtn" id="cinemaToggle" type="button" title="纯净画面（快捷键 H）">纯净</button>
     <input id="bspFile" type="file" accept=".bsp" />
     <!-- 引导层「导入记录 / 录像」用的隐藏输入：类型由内容判定，不由 accept 决定去向
          （`accept` 只影响系统对话框的默认过滤项）；`routeFile` 见 `src/replay/observer/app.ts`。
@@ -131,20 +131,34 @@
 
   <!-- 操作帮助浮层 `#help`（非模态）：`src/replay/observer/ui/hud.ts` 给 `#helpClose` 挂点击监听，并挂全局 `keydown`，任意 Escape 关闭 -->
   <div id="help" class="hidden" aria-label="操作帮助">
-    <div class="help-title">操作帮助 <span class="help-close" id="helpClose" title="关闭（Esc）">×</span></div>
+    <div class="help-title">操作速查 <span class="help-close" id="helpClose" title="关闭（Esc）">×</span></div>
     <div class="help-sec">
-      <div class="help-h">鼠标与键盘</div>
-      <p>点击画面锁定鼠标后自由飞行：<kbd>W</kbd>/<kbd>S</kbd> 沿视线前进后退（朝上看就往上飞）、<kbd>A</kbd>/<kbd>D</kbd> 水平平移、<kbd>Q</kbd>/<kbd>E</kbd> 原地转向、<kbd>Shift</kbd> 加速（×4）、<kbd>H</kbd> 切换纯净画面、<kbd>Esc</kbd> 解锁。</p>
-      <p>记录回放：<kbd>K</kbd> 播放 / 暂停，<kbd>,</kbd> / <kbd>.</kbd> 逐帧，<kbd>I</kbd> / <kbd>O</kbd> 设区间 A / B。输入框内这些键不生效。</p>
+      <div class="help-h">视角与飞行</div>
+      <div class="help-list">
+        <div class="help-row"><span class="help-keys"><kbd>点击</kbd> / <kbd>Esc</kbd></span><span class="help-desc">锁 / 解锁鼠标视角</span></div>
+        <div class="help-row"><span class="help-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd></span><span class="help-desc">飞行（<kbd>Shift</kbd> ×4 加速）</span></div>
+        <div class="help-row"><span class="help-keys"><kbd>Q</kbd> / <kbd>E</kbd></span><span class="help-desc">原地左右转向</span></div>
+        <div class="help-row"><span class="help-keys"><kbd>H</kbd></span><span class="help-desc">切换纯净画面</span></div>
+      </div>
     </div>
     <div class="help-sec">
-      <div class="help-h">载入地图与记录 / 录像</div>
-      <p>地图：引导层按钮或地图页「选择地图 / 更换地图」，也可把 <code>.bsp</code> 拖进窗口。记录 / 录像：引导层按钮、记录页（<code>.replay</code> / <code>.rec</code>）、录像页（<code>.dem</code>）、或直接拖入窗口——按文件内容自动分派。比对页拥有独立 A/B 槽位，可直接选文件或从「记录」页拷贝轨道；在 3D 视口中点击 A/B 徽章固定数据卡，点击空白处锁定鼠标自由飞行；切去「地图」或「显示」不会中断当前工作模式。</p>
+      <div class="help-h">回放与比对</div>
+      <div class="help-list">
+        <div class="help-row"><span class="help-keys"><kbd>K</kbd> · <kbd>,</kbd>/<kbd>.</kbd></span><span class="help-desc">播放 / 暂停 · 逐帧</span></div>
+        <div class="help-row"><span class="help-keys"><kbd>I</kbd> / <kbd>O</kbd></span><span class="help-desc">区间 A / B 循环（记录）</span></div>
+        <div class="help-row"><span class="help-keys"><kbd>1</kbd> / <kbd>2</kbd> / <kbd>0</kbd></span><span class="help-desc">比对导播跟 A / B / 自由</span></div>
+        <div class="help-row"><span class="help-keys">滚轮 · 点徽章</span><span class="help-desc">缩放跟随 · 固定数据卡</span></div>
+      </div>
     </div>
     <div class="help-sec">
-      <div class="help-h">播放基准与坐标映射</div>
-      <p>记录以 <code>.replay</code> 帧自身坐标播放（默认直读，无起点锚定）。轨迹与地图对不上时用记录页「坐标映射」切换对照（轴序 / 朝向轴），仍差一点用「调整工具」显式平移 / 旋转 yaw。时间轴以起跑帧为 0（prerun 帧计入区间，读数可为负）；进度条淡金带 = 正式跑段、金框 = A-B 区间。外部脚本可经 <code>window.viewer.replay</code> 控制播放：play / pause / seek(秒) / setSpeed / setMode / follow / tracks() / meta()。</p>
+      <div class="help-h">文件导入</div>
+      <div class="help-list">
+        <div class="help-row"><span class="help-keys"><code>.bsp</code></span><span class="help-desc">地图（拖入或地图页）</span></div>
+        <div class="help-row"><span class="help-keys"><code>.replay</code> <code>.rec</code></span><span class="help-desc">记录（比对页独立选/拷贝）</span></div>
+        <div class="help-row"><span class="help-keys"><code>.dem</code></span><span class="help-desc">录像（拖入或录像页）</span></div>
+      </div>
     </div>
+    <div class="help-foot">切至「地图 / 显示」不中断播放 · 偏移校正见「记录 → 坐标映射」</div>
   </div>
 
   <aside id="sidebar">
