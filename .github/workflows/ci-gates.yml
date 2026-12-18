@@ -214,6 +214,7 @@ jobs:
             export function decode_vtf_to_png(...args: any[]): any;
             export function decompress_mtz(...args: any[]): any;
             export function mosaic_decode(...args: any[]): any;
+            export function parse_mtz_index(...args: any[]): any;
             export function initSync(...args: any[]): any;
           }
           declare module '*/pkg/websurf_viewer_wasm.js' {
@@ -222,6 +223,7 @@ jobs:
             export function decode_vtf_to_png(...args: any[]): any;
             export function decompress_mtz(...args: any[]): any;
             export function mosaic_decode(...args: any[]): any;
+            export function parse_mtz_index(...args: any[]): any;
             export function initSync(...args: any[]): any;
           }
           EOF
