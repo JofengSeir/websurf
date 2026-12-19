@@ -45,6 +45,13 @@ export const ENHANCE_FLAGS: readonly EnhanceFlagDef[] = [
       '维护 HP/护甲并把受伤结果写到面板状态行；HP 归零时按 Source 语义传回本图出生点并重置。' +
       '默认关：不装载插件时不消费任何事件，也不影响现有物理/渲染链路。',
   },
+  {
+    id: 'weapons',
+    label: '枪械玩法',
+    summary:
+      '仅 debug 可选的枪械插件：拾取本图的 weapon_elite 后接管左键，按住连续射击并显示剩余弹匣。' +
+      '默认关：不装载、不读输入；game 与 viewer 不接入此插件宿主。',
+  },
 ];
 
 /** localStorage 键：值为 JSON 字符串数组（已启用的 id）。 */

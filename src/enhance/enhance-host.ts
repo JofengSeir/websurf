@@ -32,6 +32,10 @@ const PLUGIN_FACTORIES: Readonly<Record<string, EnhancePluginFactory>> = {
     const mod = await import('./plugins/fade-screen.js');
     return mod.createFadeScreenPlugin(runtime);
   },
+  weapons: async (runtime) => {
+    const mod = await import('./plugins/weapons.js');
+    return mod.createWeaponsPlugin(runtime);
+  },
 };
 
 /** 宿主从 app 层拿到的能力（传送必须双端同步，因此由 app 注入而不是宿主自己找 renderer）。 */
@@ -42,6 +46,8 @@ export interface EnhanceHostDeps {
   getPlayerState(): { posX: number; posY: number; posZ: number; yaw?: number } | null;
   /** 统一日志出口（宿主内部已加 `[enhance]` 前缀）。 */
   log(message: string): void;
+  /** 沿 debug 第一人称相机的视线造成一次伤害；未就绪返回 0。 */
+  attackFromView(damage: number, reach?: number): number;
 }
 
 /** 宿主对 app 的挂接需求。 */
@@ -116,6 +122,7 @@ export class EnhanceHost {
       teleport: (pos, yawDeg) => this.deps.teleport(pos, yawDeg),
       getPlayerState: () => this.deps.getPlayerState(),
       log: (message) => this.deps.log(message),
+      attackFromView: (damage, reach) => this.deps.attackFromView(damage, reach),
     };
   }
 

@@ -10275,7 +10275,12 @@ test('EntitySystem: 可拾取武器共享 50ms 扫描，禁用或死亡时不拾
     ['classname', 'logic_relay', 'targetname', 'picked_relay'],
   ];
   let raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
-  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  const events = [];
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => null,
+    onEntityEvent: (event) => events.push(event),
+  });
   try {
     gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
     const weapon = gp.system.getEntity(0);
@@ -10286,6 +10291,10 @@ test('EntitySystem: 可拾取武器共享 50ms 扫描，禁用或死亡时不拾
     gp.update(0.05, raw);
     assert.equal(weapon.getBool('picked', false), true, '进入半径后由玩家锚点的共享扫描拾取');
     assert.equal(relay.getBool('disabled', false), true, 'OnPlayerPickup 输出触发');
+    const picked = events.filter((event) => event.kind === 'weapon:picked');
+    assert.equal(picked.length, 1, '拾取只上报一次事件');
+    assert.equal(picked[0].classname, 'weapon_elite');
+    assert.equal(picked[0].entityIndex, weapon.index);
 
     weapon.set('picked', false);
     relay.set('disabled', false);
@@ -10305,71 +10314,71 @@ test('EntitySystem: 可拾取武器共享 50ms 扫描，禁用或死亡时不拾
   }
 });
 
-test('EntityGameplay: 拾取枪械后按弹匣/射速/换弹开火，徒手仍保留原伤害', () => {
-  const entities = [
-    ['classname', 'weapon_elite', 'targetname', 'gun', 'origin', '0 0 0'],
-    ['classname', 'func_breakable', 'targetname', 'wall', 'model', '*1', 'origin', '0 0 -100', 'health', '100000'],
-  ];
-  const volumes = [{ index: 1, origin: [0, 0, -100], brushes: [{ mins: [-10, -10, -10], maxs: [10, 10, 10], planes: [] }] }];
-  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
-  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
-  try {
-    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes }));
-    const wall = gp.system.getEntity(1);
-    const eye = [0, 0, 60];
-    const dir = [0, 0, -1];
-    assert.equal(gp.getWeaponHud(), null, '未拾取枪械不显示武器 HUD');
-    assert.deepEqual(gp.attackFromView(eye, dir), { fired: true, hit: 1 }, '无枪时左键仍可命中实体');
-    assert.equal(wall.getNumber('health', -1), 99975, '无枪时保留原 25 点伤害');
+test('枪械增强插件: 只装备 weapon_elite，受射速限制，打空后自动补弹', async () => {
+  const { createWeaponsPlugin, WeaponAmmoState, WEAPON_ELITE } = await loadTsBundle(
+    'src/enhance/plugins/weapons.ts',
+    'enhance-weapons-plugin',
+  );
+  const state = new WeaponAmmoState();
+  assert.equal(state.equip('weapon_deagle'), false, '未臆造本图不存在枪械的数值');
+  assert.equal(state.isEquipped, false);
+  assert.equal(state.consumeShot(), false);
 
-    gp.update(0.05, raw);
-    let hud = gp.getWeaponHud();
-    assert.equal(hud?.className, 'weapon_elite');
-    assert.equal(hud.magazine, 30);
-    assert.equal(hud.reserve, 120);
-    assert.equal(gp.reloadWeapon(), false, '满弹匣时换弹没有作用');
+  assert.equal(state.equip(WEAPON_ELITE.classname), true);
+  assert.equal(state.magazine, WEAPON_ELITE.magazineSize);
+  assert.equal(state.consumeShot(), true);
+  assert.equal(state.magazine, WEAPON_ELITE.magazineSize - 1);
+  assert.equal(state.consumeShot(), false, '射速冷却内不能再开火');
+  state.update(WEAPON_ELITE.fireInterval);
+  assert.equal(state.consumeShot(), true);
 
-    wall.set('health', 10000);
-    assert.deepEqual(gp.attackFromView(eye, dir), { fired: true, hit: 1 });
-    assert.equal(wall.getNumber('health', -1), 9976, '装备后按武器伤害结算');
-    assert.deepEqual(gp.attackFromView(eye, dir), { fired: false, hit: 0 }, '射速冷却中的点击不重复开火');
-    assert.equal(wall.getNumber('health', -1), 9976);
-    gp.update(0.13, raw);
-    assert.equal(gp.attackFromView(eye, dir).fired, true, '冷却结束恢复开火');
-    assert.equal(gp.getWeaponHud().magazine, 28);
-
-    assert.equal(gp.reloadWeapon(), true);
-    assert.equal(gp.getWeaponHud().reloading, true);
-    assert.equal(gp.attackFromView(eye, dir).fired, false, '换弹期间不能开火');
-    gp.update(1, raw);
-    assert.equal(gp.getWeaponHud().reloading, true, '换弹未完成仍是 reloading');
-    gp.update(1.3, raw);
-    hud = gp.getWeaponHud();
-    assert.equal(hud.reloading, false);
-    assert.equal(hud.magazine, 30, '换弹只补足已消耗的 2 发');
-    assert.equal(hud.reserve, 118);
-
-    for (let i = 0; i < 30; i++) {
-      gp.update(0.13, raw);
-      assert.equal(gp.attackFromView(eye, dir).fired, true, `第 ${i + 1} 发应成功`);
-    }
-    assert.equal(gp.getWeaponHud().magazine, 0);
-    assert.equal(gp.getWeaponHud().reloading, true, '弹匣打空且仍有备弹时自动换弹');
-    assert.equal(gp.attackFromView(eye, dir).fired, false);
-    gp.update(2.3, raw);
-    assert.equal(gp.getWeaponHud().magazine, 30);
-    assert.equal(gp.getWeaponHud().reserve, 88);
-
-    const player = gp.system.getPlayer();
-    player.set('health', 0);
-    gp.update(0.01, raw);
-    assert.deepEqual(gp.attackFromView(eye, dir), { fired: false, hit: 0 }, '死亡玩家不能开火');
-    player.set('health', 100);
-    gp.update(0.01, raw);
-    assert.equal(gp.attackFromView(eye, dir).fired, true);
-  } finally {
-    gp.dispose();
+  for (let i = 0; i < WEAPON_ELITE.magazineSize - 2; i += 1) {
+    state.update(1);
+    assert.equal(state.consumeShot(), true);
   }
+  assert.equal(state.magazine, 0);
+  assert.equal(state.reloading, true);
+  assert.equal(state.consumeShot(), false, '自动换弹期间不能开火');
+  state.update(WEAPON_ELITE.reloadTime - 0.01);
+  assert.equal(state.reloading, true);
+  state.update(0.02);
+  assert.equal(state.reloading, false);
+  assert.equal(state.magazine, WEAPON_ELITE.magazineSize);
+
+  state.update(1);
+  assert.equal(state.consumeShot(), true);
+  state.update(Number.NaN);
+  state.update(Number.POSITIVE_INFINITY);
+  state.update(-1);
+  assert.equal(state.magazine, WEAPON_ELITE.magazineSize - 1, '非正或非有限 dt 不改状态');
+
+  const runtime = {
+    teleport() {},
+    getPlayerState: () => null,
+    log() {},
+    attackFromView: () => 0,
+  };
+  const plugin = createWeaponsPlugin(runtime);
+  assert.equal(plugin.statusText(), '', '未载入地图不报告状态');
+  plugin.onMapLoad();
+  assert.match(plugin.statusText(), /未拾取枪械/);
+  plugin.onEvent({
+    kind: 'weapon:picked',
+    entityIndex: 0,
+    classname: 'weapon_elite',
+    targetname: 'item_dual01',
+    time: 0,
+  });
+  assert.match(plugin.statusText(), /双持贝瑞塔/);
+  plugin.onEvent({
+    kind: 'weapon:picked',
+    entityIndex: 1,
+    classname: 'weapon_deagle',
+    targetname: 'other',
+    time: 0,
+  });
+  assert.match(plugin.statusText(), /双持贝瑞塔/, '只装备本图实际存在的武器');
+  plugin.dispose();
 });
 
 test('VScript 实体适配层: 拒绝 NaN/Infinity 写回实体坐标、角度与速度', () => {

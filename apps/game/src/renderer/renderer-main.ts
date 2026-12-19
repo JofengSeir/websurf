@@ -46,7 +46,6 @@ import {
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import { Variant } from '../../../../src/ts-shared/entity/variant.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
-import type { AttackOutcome, WeaponHudState } from '../../../../src/ts-shared/gameplay/weapon-controller.js';
 
 /** 视觉俯仰钳制（度）：与 Rust `player::PITCH_CLAMP`（89）一致。 */
 const VIEW_PITCH_CLAMP = 89;
@@ -417,23 +416,13 @@ export class RendererMain extends RendererMainBase {
     return this.gameplay.useFromView(eye, dir, reach);
   }
 
-  /** 玩家开火（左键）：有枪走枪械弹匣/冷却，徒手沿用旧 25 伤；返回是否真正发射与命中。 */
-  attackPressed(damage = 25, reach = 4096): AttackOutcome {
-    if (!this.camera || !this.gameplay) return { fired: false, hit: 0 };
+  /** 玩家开火（左键）：从相机视线对最近的可受击实体造成伤害（Boss / 破坏物 / 射击按钮）。 */
+  attackPressed(damage = 25, reach = 4096): number {
+    if (!this.camera || !this.gameplay) return 0;
     this._useDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const eye: [number, number, number] = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
     const dir: [number, number, number] = [this._useDir.x, this._useDir.y, this._useDir.z];
-    return this.gameplay.attackFromView(eye, dir, damage, reach);
-  }
-
-  /** 主动换弹（右键）；当前枪械不可换弹时返回 false。 */
-  reloadWeapon(): boolean {
-    return this.gameplay?.reloadWeapon() ?? false;
-  }
-
-  /** 当前武器 HUD 的只读快照；未装备枪械时为 null。 */
-  getWeaponHud(): WeaponHudState | null {
-    return this.gameplay?.getWeaponHud() ?? null;
+    return this.gameplay.damageFromView(eye, dir, damage, reach);
   }
 
   /** 贴图画质切换：算法与状态在共享会话，本端只转发。 */

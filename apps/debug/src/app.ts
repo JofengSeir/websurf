@@ -228,10 +228,12 @@ const dom = {
 	enhPropAppearanceChk: document.getElementById('enhPropAppearance') as HTMLInputElement | null,
 	enhDamageHealthChk: document.getElementById('enhDamageHealth') as HTMLInputElement | null,
 	enhFadeScreenChk: document.getElementById('enhFadeScreen') as HTMLInputElement | null,
+	enhWeaponsChk: document.getElementById('enhWeapons') as HTMLInputElement | null,
 	enhanceStatusLine: document.getElementById('enhanceStatusLine') as HTMLElement | null,
 	enhPropAppearanceStatus: document.getElementById('enhPropAppearanceStatus') as HTMLElement | null,
 	enhDamageHealthStatus: document.getElementById('enhDamageHealthStatus') as HTMLElement | null,
 	enhFadeScreenStatus: document.getElementById('enhFadeScreenStatus') as HTMLElement | null,
+	enhWeaponsStatus: document.getElementById('enhWeaponsStatus') as HTMLElement | null,
 	// 物理控制面板（碰撞箱体型控件 + 参数表容器 + 全部复位按钮）
 	hullScale: document.getElementById('hullScale') as HTMLInputElement | null,
 	hullScaleNum: document.getElementById('hullScaleNum') as HTMLInputElement | null,
@@ -292,6 +294,7 @@ function refreshEnhanceStatusLines(): void {
 	setPluginLine(dom.enhPropAppearanceStatus, 'prop-appearance', 'prop 外观');
 	setPluginLine(dom.enhDamageHealthStatus, 'damage-health', '伤害 / 生命');
 	setPluginLine(dom.enhFadeScreenStatus, 'fade-screen', '屏幕渐变');
+	setPluginLine(dom.enhWeaponsStatus, 'weapons', '枪械玩法');
 }
 /** config 段同步实例：AppRuntime 就绪后构造；下发经 sendConfig，渲染器副作用经 applyConfigPatch。 */
 let configSync: ConfigSync<RuntimeConfig> | null = null;
@@ -394,6 +397,7 @@ async function main(): Promise<void> {
 			},
 			getPlayerState: () => rendererMain?.predictionState() ?? null,
 			log: (message) => console.info(`[enhance] ${message}`),
+			attackFromView: (damage, reach) => rendererMain?.attackPressed(damage, reach) ?? 0,
 		},
 		{
 			setEventSink: (handler) => {
@@ -815,8 +819,9 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	// +attack：鼠标左键（仅在 Pointer Lock 锁定时生效，用于打 Boss / 破坏物 / 射击按钮）。
 	window.addEventListener('mousedown', (event) => {
 		if (event.button !== 0 || !pointerLock.isLocked()) return;
-		const outcome = rendererMain?.attackPressed();
-		if (outcome?.fired) showAttackFeedback(outcome.hit);
+		// 枪械插件启用时由插件接管主攻击（自管射速、弹匣与命中反馈），默认 +attack 不再额外造成 25 伤害。
+		if (enhanceHost?.isEnabled('weapons')) return;
+		showAttackFeedback(rendererMain?.attackPressed() ?? 0);
 	});
 
 	// G 键：打开/关闭准星所指可交互实体的关联浮层（连锁信息不随 F 弹出）。
@@ -1628,6 +1633,13 @@ function bindUI(): void {
 		dom.enhFadeScreenChk.checked = enhanceHost?.isEnabled('fade-screen') ?? false;
 		dom.enhFadeScreenChk.addEventListener('change', (e) => {
 			enhanceHost?.setEnabled('fade-screen', (e.target as HTMLInputElement).checked);
+			refreshEnhanceStatusLines();
+		});
+	}
+	if (dom.enhWeaponsChk) {
+		dom.enhWeaponsChk.checked = enhanceHost?.isEnabled('weapons') ?? false;
+		dom.enhWeaponsChk.addEventListener('change', (e) => {
+			enhanceHost?.setEnabled('weapons', (e.target as HTMLInputElement).checked);
 			refreshEnhanceStatusLines();
 		});
 	}

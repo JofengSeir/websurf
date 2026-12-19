@@ -24,6 +24,8 @@ export interface EnhanceRuntime {
   getPlayerState(): { posX: number; posY: number; posZ: number; yaw?: number } | null;
   /** 统一日志前缀（`[enhance]`）；插件不应绕过它直接打 console。 */
   log(message: string): void;
+  /** 沿当前第一人称相机视线对最近可受击实体造成一次伤害；未就绪或未命中返回 0。由 debug 宿主注入。 */
+  attackFromView(damage: number, reach?: number): number;
 }
 
 /** 一个增强插件：由工厂函数创建，生命周期由 `EnhanceHost` 管理。 */

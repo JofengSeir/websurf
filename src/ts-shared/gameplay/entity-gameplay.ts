@@ -43,7 +43,6 @@ import {
   toggleFromEvent,
   velocityFromEvent,
 } from './entity-event-parsers.js';
-import { WeaponController, type AttackOutcome, type WeaponHudState } from './weapon-controller.js';
 
 export { parseSayCommand } from './entity-event-parsers.js';
 
@@ -238,7 +237,6 @@ const DUCK_HULL_HEIGHT = 55;
 export class EntityGameplay {
   /** 玩家与实体接触判定需要 tick 前状态；player-presentation 据此传入第三参。 */
   readonly requiresPreTickState = true;
-  private readonly weaponState = new WeaponController();
   private entitySystem: EntitySystem | null = null;
   private readonly options: EntityGameplayOptions;
   private vscriptRuntime: VScriptRuntimeLike | null;
@@ -528,30 +526,6 @@ export class EntityGameplay {
     return this.entitySystem?.damageFromView(eye, dir, amount, reach) ?? 0;
   }
 
-  /**
-   * 玩家左键开火：已有枪械时按当前武器规格扣弹并计算伤害，空仓/换弹/冷却中不吞后续点击。
-   * 尚未拾取枪械时保留原来的 25 点徒手射击。`fired=false` 时调用方不应播放命中/开火反馈。
-   */
-  attackFromView(eye: [number, number, number], dir: [number, number, number], fallbackDamage = 25, reach = 4096): AttackOutcome {
-    if (!this.playerLifecycleState.alive) return { fired: false, hit: 0 };
-    if (this.weaponState.equipped) {
-      const spec = this.weaponState.consumeShot();
-      if (!spec) return { fired: false, hit: 0 };
-      return { fired: true, hit: this.entitySystem?.damageFromView(eye, dir, spec.damage, reach) ?? 0 };
-    }
-    return { fired: true, hit: this.entitySystem?.damageFromView(eye, dir, fallbackDamage, reach) ?? 0 };
-  }
-
-  /** 当前武器 HUD 数据；未装备枪械时为 null。 */
-  getWeaponHud(): WeaponHudState | null {
-    return this.weaponState.hud;
-  }
-
-  /** 主动换弹（右键）；不可换弹时返回 false。 */
-  reloadWeapon(): boolean {
-    return this.weaponState.reload();
-  }
-
   /** 换图装载：装配实体系统、收集 trigger 体积与地图区域；换图时自动释放旧实例。 */
   load(entityIoJson?: string | null, teleportJson?: string | null, mapName?: string): void {
     const roundReload = this.pendingRoundRestart;
@@ -599,7 +573,6 @@ export class EntityGameplay {
     this.speedModScale = 1;
     this.speedModSuppressJump = false;
     this.gravityScale = 1;
-    this.weaponState.reset();
     if (this.scriptOverlay !== null) {
       this.scriptOverlay = null;
       this.options.onScriptOverlayChange?.(null);
@@ -786,7 +759,6 @@ export class EntityGameplay {
         }
       }
       this.reportPlayerLifecycle();
-      this.weaponState.update(dt);
       this.stepThrusterDrivenBrushes(dt);
       const st = postRaw;
       this.syncDynamicParents(st);
@@ -1066,7 +1038,6 @@ export class EntityGameplay {
   dispose(): void {
     this.entitySystem?.dispose();
     this.entitySystem = null;
-    this.weaponState.reset();
     this.scriptDispatchSystem = null;
     this.conveyors = [];
     if (this.scriptOverlay !== null) {
@@ -1129,8 +1100,6 @@ export class EntityGameplay {
         this.syncPlayerLifecycle();
         this.reportPlayerLifecycle();
       }
-    } else if (event.kind === 'weapon:picked') {
-      this.weaponState.equip(event.classname);
     } else if (event.kind === 'entity:removePlayer') {
       this.syncPlayerLifecycle();
       this.playerLifecycleState.removePlayer();

@@ -90,12 +90,14 @@ function runWeaponPickupSweep(anchor: Entity): void {
     // 先落标记再发输出：输出链里的同步输入或查询不会再触发第二次拾取。
     entity.set('picked', true);
     fire(entity, 'OnPlayerPickup', playerEntity);
-    // 地图输出仍是拾取道具的权威触发器；共享玩法据此把普通 weapon_* 装备为可用枪械。
+    // 只上报拾取事实；是否装备、弹匣与 HUD 等玩法由具体端/插件自行决定。
     entity.runtime.emit({
       kind: 'weapon:picked',
+      detail: entity.classname,
       entityIndex: entity.index,
       classname: entity.classname,
       targetname: entity.targetname,
+      activatorName: playerEntity.targetname,
     });
   }
   if (hasPending) anchor.setThink(runWeaponPickupSweep, WEAPON_PICKUP_POLL_INTERVAL);
