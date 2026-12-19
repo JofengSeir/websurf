@@ -17,6 +17,10 @@ interface AttributeLike {
   readonly array: NumericArray;
   readonly count: number;
   needsUpdate?: boolean;
+  readonly getX?: (index: number) => number;
+  readonly getY?: (index: number) => number;
+  readonly getZ?: (index: number) => number;
+  readonly setXYZ?: (index: number, x: number, y: number, z: number) => void;
 }
 
 interface GeometryLike {
@@ -107,7 +111,6 @@ interface Slot {
   readonly vertices?: readonly number[];
   /** 顶点位置属性/缓冲（位移写回用；index 模式下它和 `attribute` 不是同一个）。 */
   readonly positionAttribute?: AttributeLike;
-  readonly positionArray?: NumericArray;
   /** 顶点基准位置（与 `vertices` 同序，每顶点 3 个元素；位移 = base + offset）。 */
   readonly basePositions?: number[];
   /** 隐藏前的原始 index 元素备份（仅 index 模式；null = 当前未隐藏）。 */
@@ -231,45 +234,70 @@ function degenerateIndexes(slot: Slot): void {
   for (let i = 0; i < count; i += 1) array[start + i] = 0;
 }
 
+/**
+ * 读取一个顶点的位置。合并几何的 position 可能是 InterleavedBufferAttribute：
+ * 此时 `.array` 是含其它属性的 stride 缓冲，不能按 `vertex * 3` 直接索引。
+ */
+function readPosition(attribute: AttributeLike, vertex: number): [number, number, number] {
+  if (
+    typeof attribute.getX === 'function'
+    && typeof attribute.getY === 'function'
+    && typeof attribute.getZ === 'function'
+  ) {
+    return [attribute.getX(vertex), attribute.getY(vertex), attribute.getZ(vertex)];
+  }
+  const offset = vertex * 3;
+  return [attribute.array[offset], attribute.array[offset + 1], attribute.array[offset + 2]];
+}
+
+/** 写一个顶点的位置；优先走属性自带的 setter，以兼容交错缓冲的 stride/offset。 */
+function writePosition(attribute: AttributeLike, vertex: number, x: number, y: number, z: number): void {
+  if (typeof attribute.setXYZ === 'function') {
+    attribute.setXYZ(vertex, x, y, z);
+    return;
+  }
+  const offset = vertex * 3;
+  attribute.array[offset] = x;
+  attribute.array[offset + 1] = y;
+  attribute.array[offset + 2] = z;
+}
+
 /** 非索引几何：区间内每个顶点位置塌到区间首顶点（退化三角形），不改 buffer 结构。 */
 function collapsePositions(slot: Slot): void {
-  const { array, start, count } = slot;
-  const anchorOffset = start * 3;
-  const anchorX = array[anchorOffset];
-  const anchorY = array[anchorOffset + 1];
-  const anchorZ = array[anchorOffset + 2];
-  for (let vertex = 0; vertex < count; vertex += 1) {
-    const offset = (start + vertex) * 3;
-    array[offset] = anchorX;
-    array[offset + 1] = anchorY;
-    array[offset + 2] = anchorZ;
+  const attribute = slot.positionAttribute ?? slot.attribute;
+  const [anchorX, anchorY, anchorZ] = readPosition(attribute, slot.start);
+  for (let vertex = 0; vertex < slot.count; vertex += 1) {
+    writePosition(attribute, slot.start + vertex, anchorX, anchorY, anchorZ);
   }
 }
 
 /** 备份一组顶点的 position 三元组。 */
-function copyVertices(array: NumericArray, vertices: readonly number[]): number[] {
+function copyVertices(attribute: AttributeLike, vertices: readonly number[]): number[] {
   const backup = new Array<number>(vertices.length * 3);
   for (let i = 0; i < vertices.length; i += 1) {
-    const offset = vertices[i] * 3;
-    backup[i * 3] = array[offset];
-    backup[i * 3 + 1] = array[offset + 1];
-    backup[i * 3 + 2] = array[offset + 2];
+    const [x, y, z] = readPosition(attribute, vertices[i]);
+    backup[i * 3] = x;
+    backup[i * 3 + 1] = y;
+    backup[i * 3 + 2] = z;
   }
   return backup;
 }
 
 /** 把一组顶点位置写成 `base + offset`（移动 brush 的逐帧位移）。 */
 function writeVertexPositions(
-  array: NumericArray,
+  attribute: AttributeLike,
   vertices: readonly number[],
   base: readonly number[],
   offset: readonly [number, number, number],
 ): void {
   for (let i = 0; i < vertices.length; i += 1) {
-    const target = vertices[i] * 3;
-    array[target] = base[i * 3] + offset[0];
-    array[target + 1] = base[i * 3 + 1] + offset[1];
-    array[target + 2] = base[i * 3 + 2] + offset[2];
+    writePosition(
+      attribute,
+      vertices[i],
+      base[i * 3] + offset[0],
+      base[i * 3 + 1] + offset[1],
+      base[i * 3 + 2] + offset[2],
+    );
   }
 }
 
@@ -281,16 +309,11 @@ function continuousVertices(start: number, count: number): number[] {
 }
 
 /** 把一组顶点位置塌到首顶点（退化三角形）；PVS 只重排 index，position 稳定。 */
-function collapseVertices(array: NumericArray, vertices: readonly number[]): void {
-  const anchorOffset = vertices[0] * 3;
-  const anchorX = array[anchorOffset];
-  const anchorY = array[anchorOffset + 1];
-  const anchorZ = array[anchorOffset + 2];
+function collapseVertices(attribute: AttributeLike, vertices: readonly number[]): void {
+  if (vertices.length === 0) return;
+  const [anchorX, anchorY, anchorZ] = readPosition(attribute, vertices[0]);
   for (const vertex of vertices) {
-    const offset = vertex * 3;
-    array[offset] = anchorX;
-    array[offset + 1] = anchorY;
-    array[offset + 2] = anchorZ;
+    writePosition(attribute, vertex, anchorX, anchorY, anchorZ);
   }
 }
 
@@ -753,7 +776,6 @@ export class BrushEntityVisibility {
       this.limitations.push(`来源表几何缓冲长度不足（${array.length} < ${bufferLength * width}）`);
       return;
     }
-    const positionArray = positionAttribute.array;
     const cluster = mesh.userData?.['clusterIndex'] as ClusterIndexLike | undefined;
     const origIndex = indexAttribute && cluster?.origIndex && cluster.origIndex.length >= bufferLength
       ? cluster.origIndex
@@ -804,16 +826,15 @@ export class BrushEntityVisibility {
         const vertices = collectRangeVertices(origIndex, range.start, range.count);
         binding.slots.push({
           attribute: positionAttribute,
-          array: positionArray,
+          array: positionAttribute.array,
           kind: 'vertex',
           start: 0,
           count: 0,
           width: 3,
           vertices,
           positionAttribute,
-          positionArray,
           // 登记时 position 处于基准位置（build/refresh 前都先 restoreAll 归零位移）。
-          basePositions: copyVertices(positionArray, vertices),
+          basePositions: copyVertices(positionAttribute, vertices),
           backup: null,
         });
         binding.vertexSlots += 1;
@@ -833,8 +854,7 @@ export class BrushEntityVisibility {
           width,
           vertices,
           positionAttribute,
-          positionArray,
-          basePositions: copyVertices(positionArray, vertices),
+          basePositions: copyVertices(positionAttribute, vertices),
           backup: null,
         });
         if (mode === 'index') {
@@ -861,7 +881,7 @@ export class BrushEntityVisibility {
           slot.backup = copyRange(slot.array, slot.start * slot.width, slot.count * slot.width);
           degenerateIndexes(slot);
         } else if (slot.kind === 'vertex') {
-          collapseVertices(slot.positionArray ?? slot.array, slot.vertices ?? []);
+          collapseVertices(slot.positionAttribute ?? slot.attribute, slot.vertices ?? []);
         } else {
           collapsePositions(slot);
         }
@@ -932,9 +952,9 @@ export class BrushEntityVisibility {
   private writeSlotOffset(slot: Slot, offset: [number, number, number]): void {
     const vertices = slot.vertices;
     const base = slot.basePositions;
-    const positionArray = slot.positionArray;
-    if (!vertices || !base || !positionArray) return;
-    writeVertexPositions(positionArray, vertices, base, offset);
+    const positionAttribute = slot.positionAttribute;
+    if (!vertices || !base || !positionAttribute) return;
+    writeVertexPositions(positionAttribute, vertices, base, offset);
     if (slot.positionAttribute) slot.positionAttribute.needsUpdate = true;
   }
 

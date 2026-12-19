@@ -41,6 +41,10 @@ interface AttributeLike {
   readonly array: NumericArray;
   readonly count: number;
   needsUpdate?: boolean;
+  readonly getX?: (index: number) => number;
+  readonly getY?: (index: number) => number;
+  readonly getZ?: (index: number) => number;
+  readonly setXYZ?: (index: number, x: number, y: number, z: number) => void;
 }
 
 interface GeometryGroupLike {
@@ -105,6 +109,7 @@ interface RangeSlot {
   readonly count: number;
   readonly width: 1 | 3;
   readonly vertices?: readonly number[];
+  readonly positionAttribute?: AttributeLike;
   backup: number[] | null;
 }
 
@@ -349,45 +354,74 @@ function degenerateIndexes(slot: RangeSlot): void {
   for (let i = 0; i < count; i += 1) array[start + i] = 0;
 }
 
+/**
+ * 读取一个顶点的位置。合并几何的 position 可能是 InterleavedBufferAttribute：
+ * 此时 `.array` 是含其它属性的 stride 缓冲，不能按 `vertex * 3` 直接索引。
+ */
+function readPosition(attribute: AttributeLike, vertex: number): [number, number, number] {
+  if (
+    typeof attribute.getX === 'function'
+    && typeof attribute.getY === 'function'
+    && typeof attribute.getZ === 'function'
+  ) {
+    return [attribute.getX(vertex), attribute.getY(vertex), attribute.getZ(vertex)];
+  }
+  const offset = vertex * 3;
+  return [attribute.array[offset], attribute.array[offset + 1], attribute.array[offset + 2]];
+}
+
+/** 写一个顶点的位置；优先走属性自带的 setter，以兼容交错缓冲的 stride/offset。 */
+function writePosition(attribute: AttributeLike, vertex: number, x: number, y: number, z: number): void {
+  if (typeof attribute.setXYZ === 'function') {
+    attribute.setXYZ(vertex, x, y, z);
+    return;
+  }
+  const offset = vertex * 3;
+  attribute.array[offset] = x;
+  attribute.array[offset + 1] = y;
+  attribute.array[offset + 2] = z;
+}
+
 /** 非索引几何：区间内每个顶点位置塌到区间首顶点（退化三角形），不改 buffer 结构。 */
 function collapsePositions(slot: RangeSlot): void {
-  const { array, start, count } = slot;
-  const anchorOffset = start * 3;
-  const anchorX = array[anchorOffset];
-  const anchorY = array[anchorOffset + 1];
-  const anchorZ = array[anchorOffset + 2];
-  for (let vertex = 0; vertex < count; vertex += 1) {
-    const offset = (start + vertex) * 3;
-    array[offset] = anchorX;
-    array[offset + 1] = anchorY;
-    array[offset + 2] = anchorZ;
+  const attribute = slot.positionAttribute ?? slot.attribute;
+  const [anchorX, anchorY, anchorZ] = readPosition(attribute, slot.start);
+  for (let vertex = 0; vertex < slot.count; vertex += 1) {
+    writePosition(attribute, slot.start + vertex, anchorX, anchorY, anchorZ);
   }
 }
 
 /** 备份一组顶点的 position 三元组。 */
-function copyVertices(array: NumericArray, vertices: readonly number[]): number[] {
+function copyVertices(attribute: AttributeLike, vertices: readonly number[]): number[] {
   const backup = new Array<number>(vertices.length * 3);
   for (let i = 0; i < vertices.length; i += 1) {
-    const offset = vertices[i] * 3;
-    backup[i * 3] = array[offset];
-    backup[i * 3 + 1] = array[offset + 1];
-    backup[i * 3 + 2] = array[offset + 2];
+    const [x, y, z] = readPosition(attribute, vertices[i]);
+    backup[i * 3] = x;
+    backup[i * 3 + 1] = y;
+    backup[i * 3 + 2] = z;
   }
   return backup;
 }
 
 /** 把一组顶点位置塌到首顶点（退化三角形）。 */
-function collapseVertices(array: NumericArray, vertices: readonly number[]): void {
-  const anchorOffset = vertices[0] * 3;
-  const anchorX = array[anchorOffset];
-  const anchorY = array[anchorOffset + 1];
-  const anchorZ = array[anchorOffset + 2];
+function collapseVertices(attribute: AttributeLike, vertices: readonly number[]): void {
+  if (vertices.length === 0) return;
+  const [anchorX, anchorY, anchorZ] = readPosition(attribute, vertices[0]);
   for (const vertex of vertices) {
-    const offset = vertex * 3;
-    array[offset] = anchorX;
-    array[offset + 1] = anchorY;
-    array[offset + 2] = anchorZ;
+    writePosition(attribute, vertex, anchorX, anchorY, anchorZ);
   }
+}
+
+/** 复制连续区间的顶点位置，供非索引几何恢复。 */
+function copyPositionRange(attribute: AttributeLike, start: number, count: number): number[] {
+  const backup = new Array<number>(count * 3);
+  for (let i = 0; i < count; i += 1) {
+    const [x, y, z] = readPosition(attribute, start + i);
+    backup[i * 3] = x;
+    backup[i * 3 + 1] = y;
+    backup[i * 3 + 2] = z;
+  }
+  return backup;
 }
 
 /** 从 origin 数组收集区间内三角形用到的顶点（去重，保持出现顺序）。 */
@@ -534,29 +568,46 @@ export function createPropAppearancePlugin(runtime: EnhanceRuntime): EnhancePlug
       for (const slot of entry.slots) {
         if (hide) {
           if (slot.backup) continue;
+          const positionAttribute = slot.positionAttribute ?? slot.attribute;
           if (slot.kind === 'vertex') {
             const vertices = slot.vertices ?? [];
-            slot.backup = copyVertices(slot.array, vertices);
-            collapseVertices(slot.array, vertices);
-          } else {
+            slot.backup = copyVertices(positionAttribute, vertices);
+            collapseVertices(positionAttribute, vertices);
+          } else if (slot.kind === 'index') {
             slot.backup = copyRange(slot.array, slot.start * slot.width, slot.count * slot.width);
-            if (slot.kind === 'index') degenerateIndexes(slot);
-            else collapsePositions(slot);
+            degenerateIndexes(slot);
+          } else {
+            slot.backup = copyPositionRange(positionAttribute, slot.start, slot.count);
+            collapsePositions(slot);
           }
         } else {
           const backup = slot.backup;
           if (!backup) continue;
+          const positionAttribute = slot.positionAttribute ?? slot.attribute;
           if (slot.kind === 'vertex') {
             const vertices = slot.vertices ?? [];
             for (let i = 0; i < vertices.length; i += 1) {
-              const offset = vertices[i] * 3;
-              slot.array[offset] = backup[i * 3];
-              slot.array[offset + 1] = backup[i * 3 + 1];
-              slot.array[offset + 2] = backup[i * 3 + 2];
+              writePosition(
+                positionAttribute,
+                vertices[i],
+                backup[i * 3],
+                backup[i * 3 + 1],
+                backup[i * 3 + 2],
+              );
             }
-          } else {
+          } else if (slot.kind === 'index') {
             const rawStart = slot.start * slot.width;
             for (let i = 0; i < backup.length; i += 1) slot.array[rawStart + i] = backup[i];
+          } else {
+            for (let i = 0; i < slot.count; i += 1) {
+              writePosition(
+                positionAttribute,
+                slot.start + i,
+                backup[i * 3],
+                backup[i * 3 + 1],
+                backup[i * 3 + 2],
+              );
+            }
           }
           slot.backup = null;
         }
@@ -804,6 +855,7 @@ export function createPropAppearancePlugin(runtime: EnhanceRuntime): EnhancePlug
           count: 0,
           width: 3,
           vertices: collectRangeVertices(origIndex, range.start, range.count),
+          positionAttribute,
           backup: null,
         };
       } else {
@@ -814,6 +866,7 @@ export function createPropAppearancePlugin(runtime: EnhanceRuntime): EnhancePlug
           start: range.start,
           count: range.count,
           width,
+          positionAttribute,
           backup: null,
         };
       }

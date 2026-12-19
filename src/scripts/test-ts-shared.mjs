@@ -5675,6 +5675,49 @@ function s7BrushScene() {
   return { root, geometry, mesh };
 }
 
+/** 交错顶点缓冲（stride=5：xyz + uv）：用于验证隐藏/位移不能把 `.array` 当平铺 xyz。 */
+function s7InterleavedBrushScene(indexed = false) {
+  const values = [];
+  for (let i = 0; i < 12; i += 1) {
+    values.push(i * 10, i * 10 + 1, i * 10 + 2, i / 100, i / 50);
+  }
+  const buffer = new THREE.InterleavedBuffer(new Float32Array(values), 5);
+  const geometry = new THREE.BufferGeometry();
+  const position = new THREE.InterleavedBufferAttribute(buffer, 3, 0);
+  const uv = new THREE.InterleavedBufferAttribute(buffer, 2, 3);
+  geometry.setAttribute('position', position);
+  geometry.setAttribute('uv', uv);
+  geometry.userData.websurfMergeSourceTable = {
+    ranges: [
+      { start: 0, count: 6, meshName: 'brush_10' },
+      { start: 6, count: 6, meshName: 'brush_20' },
+    ],
+  };
+  if (indexed) {
+    geometry.setIndex([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+  }
+  const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+  const root = new THREE.Group();
+  root.add(mesh);
+  return { root, geometry, mesh, buffer, position, uv };
+}
+
+/** 读取交错 position 的 [x,y,z] 元组，绕过 `.array` 平铺布局。 */
+function s7ReadPositions(attribute, count) {
+  const positions = [];
+  for (let i = 0; i < count; i += 1) {
+    positions.push([attribute.getX(i), attribute.getY(i), attribute.getZ(i)]);
+  }
+  return positions;
+}
+
+function s7AssertUvUntouched(uv, originalValues) {
+  for (let i = 0; i < 12; i += 1) {
+    assert.equal(uv.getX(i), originalValues[i * 5 + 3]);
+    assert.equal(uv.getY(i), originalValues[i * 5 + 4]);
+  }
+}
+
 /** 由 [键, 值] 对数组拼 VMF 实体文本（每行一对 "k" "v"）。 */
 function s7EntityText(blocks) {
   const nl = String.fromCharCode(10);
@@ -5807,6 +5850,87 @@ test('brush-entity-visibility: 缺 sceneRoot 只记录限制不抛错', () => {
     assert.equal(stats.limitations.length, 1);
     assert.match(stats.limitations[0], /sceneRoot/);
     assert.deepEqual(mod.setEntityHidden(1, true), { status: "unresolved", rebuilt: false });
+  } finally {
+    mod.dispose();
+  }
+});
+
+test('brush-entity-visibility: 非索引交错 position 按 stride 隐藏/恢复/位移，uv 不被破坏', () => {
+  const { root, buffer, position, uv } = s7InterleavedBrushScene();
+  const originalValues = Array.from(buffer.array);
+  const originalPositions = s7ReadPositions(position, 12);
+  const mod = new BrushEntityVisibility();
+  try {
+    mod.build(root);
+    assert.equal(mod.stats().vertexSlots, 2);
+    assert.equal(mod.stats().indexSlots, 0);
+
+    assert.equal(mod.setEntityHidden(10, true).status, 'changed');
+    const hidden = s7ReadPositions(position, 12);
+    for (let i = 0; i < 6; i += 1) assert.deepEqual(hidden[i], originalPositions[0]);
+    for (let i = 6; i < 12; i += 1) assert.deepEqual(hidden[i], originalPositions[i]);
+    s7AssertUvUntouched(uv, originalValues);
+
+    mod.setEntityOffset(10, [10, 20, 30]);
+    assert.deepEqual(position.getX(0), originalPositions[0][0], '隐藏时位移不写缓冲区');
+    mod.setEntityHidden(10, false);
+    const restoredWithOffset = s7ReadPositions(position, 12);
+    for (let i = 0; i < 6; i += 1) {
+      assert.deepEqual(restoredWithOffset[i], [
+        originalPositions[i][0] + 10,
+        originalPositions[i][1] + 20,
+        originalPositions[i][2] + 30,
+      ]);
+    }
+    for (let i = 6; i < 12; i += 1) assert.deepEqual(restoredWithOffset[i], originalPositions[i]);
+    s7AssertUvUntouched(uv, originalValues);
+
+    mod.setEntityOffset(10, [0, 0, 0]);
+    assert.deepEqual(s7ReadPositions(position, 12), originalPositions);
+
+    assert.equal(mod.setEntityHidden(20, true).status, 'changed');
+    mod.setEntityOffset(20, [1, 2, 3]);
+    mod.dispose();
+    assert.deepEqual(Array.from(buffer.array), originalValues, 'dispose 后交错缓冲整体回到原样');
+  } finally {
+    mod.dispose();
+  }
+});
+
+test('brush-entity-visibility: PVS vertex 模式交错 position 按原索引顶点隐藏/位移', () => {
+  const { root, geometry, mesh, buffer, position, uv } = s7InterleavedBrushScene(true);
+  mesh.userData.clusterIndex = { origIndex: new Uint32Array([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]) };
+  const originalValues = Array.from(buffer.array);
+  const originalPositions = s7ReadPositions(position, 12);
+  const mod = new BrushEntityVisibility();
+  try {
+    mod.build(root);
+    assert.equal(mod.stats().vertexSlots, 2);
+    assert.equal(mod.stats().indexSlots, 0);
+    assert.deepEqual(Array.from(geometry.index.array), [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], '隐藏只写 position，不动 index');
+
+    assert.equal(mod.setEntityHidden(10, true).status, 'changed');
+    const hidden = s7ReadPositions(position, 12);
+    for (let i = 0; i < 6; i += 1) assert.deepEqual(hidden[i], originalPositions[0]);
+    for (let i = 6; i < 12; i += 1) assert.deepEqual(hidden[i], originalPositions[i]);
+    s7AssertUvUntouched(uv, originalValues);
+
+    mod.setEntityHidden(10, false);
+    assert.deepEqual(s7ReadPositions(position, 12), originalPositions);
+    mod.setEntityOffset(20, [5, 6, 7]);
+    const moved = s7ReadPositions(position, 12);
+    for (let i = 0; i < 6; i += 1) assert.deepEqual(moved[i], originalPositions[i]);
+    for (let i = 6; i < 12; i += 1) {
+      assert.deepEqual(moved[i], [
+        originalPositions[i][0] + 5,
+        originalPositions[i][1] + 6,
+        originalPositions[i][2] + 7,
+      ]);
+    }
+    s7AssertUvUntouched(uv, originalValues);
+    mod.setEntityOffset(20, [0, 0, 0]);
+    assert.deepEqual(s7ReadPositions(position, 12), originalPositions);
+    assert.deepEqual(Array.from(buffer.array), originalValues);
   } finally {
     mod.dispose();
   }
