@@ -1,4 +1,5 @@
 /** apps/debug 的主线程装配入口。 */
+import { ENHANCE_THREE } from '../../../src/enhance/enhance-three.js';
 
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
@@ -399,6 +400,10 @@ async function main(): Promise<void> {
 			log: (message) => console.info(`[enhance] ${message}`),
 			attackFromView: (damage, reach) =>
 				rendererMain?.attackAttempt(damage, reach) ?? { fired: false, hit: 0 },
+			setFrameOverlay: (callback) => rendererMain?.setFrameOverlay(callback),
+			getThree: () => ENHANCE_THREE,
+			getViewRay: () => rendererMain?.getViewRay() ?? null,
+			raycastView: (maxDistance) => rendererMain?.raycastView(maxDistance) ?? null,
 		},
 		{
 			setEventSink: (handler) => {

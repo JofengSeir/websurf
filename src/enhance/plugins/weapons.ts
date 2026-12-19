@@ -1,6 +1,7 @@
 /** 增强插件：debug 专用枪械玩法（拾取 weapon_elite 后按住左键连续射击）。 */
 import type { EnhanceAttackResult, EnhancePlugin, EnhanceRuntime } from '../../ts-shared/enhance/plugin.js';
 import type { EntityEvent } from '../../ts-shared/entity/types.js';
+import { WeaponVisuals, type ThreeNamespace } from './weapons-visuals.js';
 
 /** 只登记本图实际出现的武器；不照搬其它枪械的数值。 */
 export const WEAPON_ELITE = {
@@ -14,25 +15,6 @@ export const WEAPON_ELITE = {
 
 const FIRE_REACH = 4096;
 const HUD_ID = 'enhance-weapons-hud';
-const FX_ROOT_ID = 'enhance-weapons-fx';
-const FX_STYLE_ID = 'enhance-weapons-fx-style';
-const FX_CSS =
-  '#enhance-weapons-fx{position:fixed;inset:0;z-index:2147481900;pointer-events:none;overflow:hidden}' +
-  '.enh-weapon-flash{position:absolute;left:0;top:0;width:96px;height:60px;margin:-30px 0 0 -8px;opacity:0;' +
-  'background:radial-gradient(ellipse at 20% 50%,#fff 0 12%,#fff2b8 24%,rgba(255,190,80,.85) 42%,rgba(255,120,30,0) 70%);' +
-  'clip-path:polygon(0 50%,18% 38%,10% 0,33% 30%,45% 5%,52% 34%,94% 24%,72% 47%,100% 50%,70% 54%,88% 78%,55% 66%,42% 96%,34% 66%,10% 100%,22% 61%);' +
-  'transform-origin:8px 50%;filter:drop-shadow(0 0 6px rgba(255,220,130,.85))}' +
-  '.enh-weapon-tracer{position:absolute;left:0;top:0;height:2px;margin-top:-1px;border-radius:2px;opacity:0;transform-origin:0 50%;' +
-  'background:linear-gradient(90deg,rgba(255,237,179,.2),rgba(255,246,207,.95) 55%,rgba(255,196,99,.6));' +
-  'box-shadow:0 0 6px rgba(255,206,114,.65)}' +
-  '.enh-weapon-hit{position:absolute;left:0;top:0;width:12px;height:12px;margin:-6px 0 0 -6px;border-radius:50%;opacity:0;' +
-  'background:radial-gradient(circle,#fff 0 24%,rgba(255,230,140,.9) 45%,rgba(255,190,70,0) 70%);box-shadow:0 0 10px rgba(255,220,130,.8)}' +
-  '@keyframes enh-weapon-flash-on{0%{opacity:0}18%{opacity:1}100%{opacity:0}}' +
-  '@keyframes enh-weapon-tracer-on{0%{opacity:0}12%{opacity:.95}60%{opacity:.6}100%{opacity:0}}' +
-  '@keyframes enh-weapon-hit-on{0%{opacity:0;transform:scale(.4)}18%{opacity:1}100%{opacity:0;transform:scale(1.8)}}' +
-  '.enh-weapon-flash.on{animation:enh-weapon-flash-on .09s ease-out both}' +
-  '.enh-weapon-tracer.on{animation:enh-weapon-tracer-on .095s linear both}' +
-  '.enh-weapon-hit.on{animation:enh-weapon-hit-on .16s ease-out both}';
 
 /** 弹匣与射速状态：满弹拾取，打空后自动换弹。 */
 export class WeaponAmmoState {
@@ -101,11 +83,9 @@ export function createWeaponsPlugin(runtime: EnhanceRuntime): EnhancePlugin {
   let lastHudText = '';
   let shotTimer: ReturnType<typeof setTimeout> | null = null;
   let hitTimer: ReturnType<typeof setTimeout> | null = null;
-  let fxRoot: HTMLDivElement | null = null;
-  let fxFlash: HTMLDivElement | null = null;
-  let fxTracer: HTMLDivElement | null = null;
-  let fxHit: HTMLDivElement | null = null;
-  let fxStyle: HTMLStyleElement | null = null;
+  let visuals: WeaponVisuals | null = null;
+  let overlayRegistered = false;
+  let nextSide = 0;
 
   const isLocked = (): boolean => typeof document !== 'undefined' && document.pointerLockElement !== null;
 
@@ -140,70 +120,23 @@ export function createWeaponsPlugin(runtime: EnhanceRuntime): EnhancePlugin {
     if (text) root.textContent = text;
   };
 
-  /** 纯 DOM 的枪口闪光/曳光/命中闪光；只有宿主确认已经开火后才显示。 */
-  const ensureFx = (): void => {
-    if (fxRoot) return;
-    if (typeof document === 'undefined' || !document.body) return;
-    if (!fxStyle) {
-      const style = document.createElement('style');
-      style.id = FX_STYLE_ID;
-      style.textContent = FX_CSS;
-      (document.head ?? document.body).appendChild(style);
-      fxStyle = style;
+  /** 枪械模型的叠加层只在装备后注册；换图/卸载必须注销，避免把上一张图的回调留在主渲染器上。 */
+  const armOverlay = (): void => {
+    if (!runtime.setFrameOverlay || !runtime.getThree) return;
+    if (!visuals) {
+      const three: ThreeNamespace | undefined = runtime.getThree();
+      if (!three) return;
+      visuals = new WeaponVisuals(three);
     }
-    const root = document.createElement('div');
-    root.id = FX_ROOT_ID;
-    root.setAttribute('aria-hidden', 'true');
-    const flash = document.createElement('div');
-    flash.className = 'enh-weapon-flash';
-    const tracer = document.createElement('div');
-    tracer.className = 'enh-weapon-tracer';
-    const hit = document.createElement('div');
-    hit.className = 'enh-weapon-hit';
-    root.appendChild(flash);
-    root.appendChild(tracer);
-    root.appendChild(hit);
-    document.body.appendChild(root);
-    fxRoot = root;
-    fxFlash = flash;
-    fxTracer = tracer;
-    fxHit = hit;
+    visuals.setActive(true);
+    runtime.setFrameOverlay((renderer) => visuals?.render(renderer));
+    overlayRegistered = true;
   };
 
-  const restartFx = (el: HTMLDivElement): void => {
-    el.classList.remove('on');
-    void el.offsetWidth;
-    el.classList.add('on');
-  };
-
-  const showShotFx = (hit: boolean): void => {
-    if (typeof window === 'undefined') return;
-    ensureFx();
-    if (!fxFlash || !fxTracer || !fxHit) return;
-    const vw = window.innerWidth || 1280;
-    const vh = window.innerHeight || 800;
-    const cx = vw / 2;
-    const cy = vh / 2;
-    const mx = cx + Math.min(135, vw * 0.08);
-    const my = vh - Math.min(160, vh * 0.16);
-    const dx = cx - mx;
-    const dy = cy - my;
-    const angle = Math.atan2(dy, dx);
-    fxFlash.style.left = `${mx}px`;
-    fxFlash.style.top = `${my}px`;
-    fxFlash.style.transform = `rotate(${angle}rad)`;
-    fxTracer.style.left = `${mx}px`;
-    fxTracer.style.top = `${my}px`;
-    fxTracer.style.width = `${Math.hypot(dx, dy)}px`;
-    fxTracer.style.transform = `rotate(${angle}rad)`;
-    restartFx(fxFlash);
-    restartFx(fxTracer);
-    fxHit.classList.remove('on');
-    if (hit) {
-      fxHit.style.left = `${cx}px`;
-      fxHit.style.top = `${cy}px`;
-      restartFx(fxHit);
-    }
+  const clearOverlay = (): void => {
+    if (overlayRegistered) runtime.setFrameOverlay?.(null);
+    overlayRegistered = false;
+    visuals?.reset();
   };
 
   const flashCrosshair = (hit: boolean): void => {
@@ -235,8 +168,18 @@ export function createWeaponsPlugin(runtime: EnhanceRuntime): EnhancePlugin {
       return;
     }
     if (!result?.fired || !state.consumeShot()) return;
-    flashCrosshair(result.hit > 0);
-    showShotFx(result.hit > 0);
+    try {
+      flashCrosshair(result.hit > 0);
+      if (visuals) {
+        const surface = runtime.raycastView?.(FIRE_REACH) ?? null;
+        const view = runtime.getViewRay?.() ?? null;
+        const side = nextSide;
+        nextSide = 1 - nextSide;
+        visuals.fire(side, result.hit > 0, view, surface);
+      }
+    } catch (err) {
+      runtime.log(`枪械视觉反馈异常：${String(err)}`);
+    }
     syncHud();
   };
 
@@ -255,9 +198,11 @@ export function createWeaponsPlugin(runtime: EnhanceRuntime): EnhancePlugin {
   /** 仅 debug 的便捷入口：地图本图正常路线拿不到武器时可按 B 直接领取测试枪。 */
   const onDebugGrantKey = (event: KeyboardEvent): void => {
     if (event.code !== 'KeyB' || event.repeat || !loaded || state.isEquipped) return;
+    if (event.ctrlKey || event.altKey || event.metaKey) return;
     const target = event.target as Element | null;
     if (target && typeof target.closest === 'function' && target.closest('input, textarea, select, [contenteditable]')) return;
     if (!state.equip(WEAPON_ELITE.classname)) return;
+    armOverlay();
     runtime.log(`调试领取 ${WEAPON_ELITE.displayName}（按 B）`);
     runtime.refreshStatus?.();
     syncHud();
@@ -285,6 +230,7 @@ export function createWeaponsPlugin(runtime: EnhanceRuntime): EnhancePlugin {
   return {
     id: 'weapons',
     onMapLoad(): void {
+      clearOverlay();
       loaded = true;
       firing = false;
       lastFrame = 0;
@@ -295,6 +241,7 @@ export function createWeaponsPlugin(runtime: EnhanceRuntime): EnhancePlugin {
     onEvent(event: EntityEvent): void {
       if (event.kind !== 'weapon:picked' || !loaded) return;
       if (!state.equip(event.classname)) return;
+      armOverlay();
       runtime.log(`已装备 ${WEAPON_ELITE.displayName}（${event.targetname || '未命名'}）`);
       runtime.refreshStatus?.();
       syncHud();
@@ -325,13 +272,10 @@ export function createWeaponsPlugin(runtime: EnhanceRuntime): EnhancePlugin {
       }
       hud?.remove();
       hud = null;
-      fxRoot?.remove();
-      fxRoot = null;
-      fxFlash = null;
-      fxTracer = null;
-      fxHit = null;
-      fxStyle?.remove();
-      fxStyle = null;
+      if (overlayRegistered) runtime.setFrameOverlay?.(null);
+      overlayRegistered = false;
+      visuals?.dispose();
+      visuals = null;
       lastHudText = '';
       firing = false;
       loaded = false;

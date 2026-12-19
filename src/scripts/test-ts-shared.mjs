@@ -10515,11 +10515,40 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
   let nextResult = { fired: true, hit: 0 };
   let throwNext = false;
   let refreshed = 0;
+  let overlay = null;
+  let overlayClears = 0;
+  let renderedScene = null;
+  let renderCalls = 0;
+  const renderer = {
+    getSize(target) {
+      target.x = 1280;
+      target.y = 720;
+      return target;
+    },
+    render(scene) {
+      renderCalls += 1;
+      renderedScene = scene;
+    },
+  };
+  const countMeshes = (scene) => {
+    let count = 0;
+    scene?.traverse((object) => {
+      if (object.isMesh) count += 1;
+    });
+    return count;
+  };
   const runtime = {
     teleport() {},
     getPlayerState: () => null,
     log() {},
     refreshStatus() { refreshed += 1; },
+    getViewRay: () => null,
+    raycastView: () => null,
+    getThree: () => THREE,
+    setFrameOverlay(callback) {
+      overlay = callback;
+      if (!callback) overlayClears += 1;
+    },
     attackFromView(damage, reach) {
       calls.push([damage, reach]);
       if (throwNext) {
@@ -10551,6 +10580,11 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
     assert.equal(plugin.canUsePrimaryAttack(), true);
     assert.equal(refreshed, 1);
     assert.equal(hud.textContent, '双持贝瑞塔 · 30 / 30');
+    assert.equal(typeof overlay, 'function', '装备后注册 debug 第一人称 3D 叠加层');
+    overlay(renderer);
+    assert.equal(renderCalls, 1, '叠加层通过自省接口绘制');
+    assert.ok(countMeshes(renderedScene) >= 20, '3D 叠加层包含双枪几何');
+    const idleMeshes = countMeshes(renderedScene);
 
     const lockedDown = mouseDown();
     assert.equal(lockedDown.prevented, false, '未锁定时不拦截鼠标');
@@ -10571,11 +10605,10 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
     assert.equal(hud.textContent, '双持贝瑞塔 · 29 / 30');
     assert.equal(dom.crosshair.classList.contains('firing'), true);
     assert.equal(dom.crosshair.classList.contains('hit'), false);
-    const fx = dom.document.getElementById('enhance-weapons-fx');
-    assert.ok(fx, '有效开火生成枪口/曳光/命中层');
-    assert.equal(fx.children[0].classList.contains('on'), true, '枪口闪光');
-    assert.equal(fx.children[1].classList.contains('on'), true, '曳光');
-    assert.equal(fx.children[2].classList.contains('on'), false, '未命中不加命中火花');
+    assert.equal(dom.document.getElementById('enhance-weapons-fx'), null, '不再创建 DOM 假枪口层');
+    overlay(renderer);
+    assert.equal(renderCalls, 2);
+    assert.ok(countMeshes(renderedScene) > idleMeshes, '有效开火生成三维曳光效果');
     dom.dispatchWindow('mouseup', { button: 0 });
 
     await new Promise((resolve) => setTimeout(resolve, 120));
@@ -10585,7 +10618,8 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
     mouseDown();
     assert.equal(hud.textContent, '双持贝瑞塔 · 28 / 30');
     assert.equal(dom.crosshair.classList.contains('hit'), true, '命中叠加 hit 反馈');
-    assert.equal(fx.children[2].classList.contains('on'), true, '命中叠加命中火花');
+    overlay(renderer);
+    assert.ok(countMeshes(renderedScene) > idleMeshes + 1, '命中额外生成三维火花');
     dom.dispatchWindow('mouseup', { button: 0 });
 
     await new Promise((resolve) => setTimeout(resolve, 200));
@@ -10615,13 +10649,52 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
     plugin.onMapLoad();
     assert.equal(plugin.canUsePrimaryAttack(), false, '换图后收起测试枪');
     assert.equal(hud.textContent, '双持贝瑞塔 · 未装备 · 按 B 领取测试枪');
+    assert.equal(overlay, null, '换图卸载上一场景的 3D 叠加');
+    assert.equal(overlayClears, 1);
+    dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
+    assert.equal(typeof overlay, 'function', '换图后重新领枪再次注册 3D 叠加');
     plugin.dispose();
+    assert.equal(overlay, null, '插件卸载注销 3D 叠加');
     assert.equal(dom.document.getElementById('enhance-weapons-hud'), null, '卸载后移除 HUD');
-    assert.equal(dom.document.getElementById('enhance-weapons-fx'), null, '卸载后移除可见反馈层');
     assert.equal(dom.listenerCount(), 0, '卸载后清空全部输入监听');
     assert.equal(dom.pendingFrames(), 0, '卸载后取消 rAF');
   } finally {
     plugin.dispose();
+    dom.restore();
+  }
+});
+
+test('枪械增强插件: 视觉射线异常不打断扣弹', async () => {
+  const { createWeaponsPlugin } = await loadTsBundle(
+    'src/enhance/plugins/weapons.ts',
+    'enhance-weapons-plugin-visual-error',
+  );
+  const dom = createWeaponPluginDom();
+  const logs = [];
+  try {
+    const plugin = createWeaponsPlugin({
+      teleport() {},
+      getPlayerState: () => null,
+      log(message) { logs.push(String(message)); },
+      getThree: () => THREE,
+      getViewRay() { throw new Error('view offline'); },
+      raycastView: () => null,
+      setFrameOverlay() {},
+      attackFromView: () => ({ fired: true, hit: 0 }),
+    });
+    plugin.onMapLoad();
+    dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
+    dom.document.pointerLockElement = {};
+    dom.dispatchWindow('mousedown', {
+      button: 0,
+      prevented: false,
+      preventDefault() { this.prevented = true; },
+    });
+    assert.equal(dom.document.getElementById('enhance-weapons-hud').textContent, '双持贝瑞塔 · 29 / 30');
+    assert.ok(logs.some((message) => message.includes('枪械视觉反馈异常')));
+    dom.dispatchWindow('mouseup', { button: 0 });
+    plugin.dispose();
+  } finally {
     dom.restore();
   }
 });

@@ -1,5 +1,29 @@
 /** 增强插件的最小契约（宿主与插件之间的唯一接口）。 */
 import type { EntityEvent } from '../entity/types.js';
+import type * as THREE from 'three';
+
+/** debug 第一人称叠加层使用的 Three 值集；只公开宿主已复用的类，避免整包命名空间进入入口。 */
+export type EnhanceThree = Pick<
+  typeof THREE,
+  | 'AdditiveBlending'
+  | 'BoxGeometry'
+  | 'ConeGeometry'
+  | 'CylinderGeometry'
+  | 'DirectionalLight'
+  | 'DoubleSide'
+  | 'Group'
+  | 'HemisphereLight'
+  | 'Mesh'
+  | 'MeshBasicMaterial'
+  | 'MeshStandardMaterial'
+  | 'Object3D'
+  | 'OctahedronGeometry'
+  | 'PerspectiveCamera'
+  | 'Scene'
+  | 'SphereGeometry'
+  | 'Vector2'
+  | 'Vector3'
+>;
 
 /** 换图完成时可拿到的地图级上下文（不包含大体积 GLB，避免插件误持有）。 */
 export interface EnhanceSceneContext {
@@ -26,6 +50,14 @@ export interface EnhanceRuntime {
   log(message: string): void;
   /** 沿当前第一人称相机视线对最近可受击实体造成一次伤害。未就绪或玩家已死亡时 fired=false。由 debug 宿主注入。 */
   attackFromView(damage: number, reach?: number): EnhanceAttackResult;
+  /** debug 专属：注册场景主渲染之后、同一 WebGLRenderer 上的第一人称叠加绘制；传 null 注销。 */
+  setFrameOverlay?(callback: EnhanceFrameOverlay | null): void;
+  /** debug 宿主复用的 Three 值集；插件用它构建叠加层，避免动态插件把 Three 拖入惰性初始化组。 */
+  getThree?(): EnhanceThree;
+  /** 当前第一人称视图基（世界坐标 Y-up）。未就绪返回 null。 */
+  getViewRay?(): EnhanceViewRay | null;
+  /** 从相机中心沿视线对静态世界做一次射线查询。未就绪或未命中返回 null。 */
+  raycastView?(maxDistance?: number): EnhanceViewHit | null;
   /** 插件内部状态变化时通知宿主刷新面板状态行（可选）。 */
   refreshStatus?(): void;
 }
@@ -35,6 +67,24 @@ export interface EnhanceAttackResult {
   fired: boolean;
   hit: number;
 }
+
+/** 相机视线基：世界坐标 Y-up，向量均为单位长度。供插件在真实 3D 空间摆放弹道与枪口。 */
+export interface EnhanceViewRay {
+  origin: readonly [number, number, number];
+  forward: readonly [number, number, number];
+  right: readonly [number, number, number];
+  up: readonly [number, number, number];
+}
+
+/** 静态世界表面命中点（不包含动态实体，避免弹道依赖物理命中判定）。 */
+export interface EnhanceViewHit {
+  distance: number;
+  point: readonly [number, number, number];
+  normal: readonly [number, number, number] | null;
+}
+
+/** 只允许使用主线程 WebGLRenderer 的公开绘图接口；调用返回前必须恢复自改的 renderer 状态。 */
+export type EnhanceFrameOverlay = (renderer: unknown) => void;
 
 /** 一个增强插件：由工厂函数创建，生命周期由 `EnhanceHost` 管理。 */
 export interface EnhancePlugin {

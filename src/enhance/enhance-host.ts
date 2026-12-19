@@ -9,10 +9,14 @@ import {
 import type { EntityEvent } from '../ts-shared/entity/types.js';
 import type {
   EnhanceAttackResult,
+  EnhanceFrameOverlay,
   EnhancePlugin,
   EnhancePluginFactory,
   EnhanceRuntime,
   EnhanceSceneContext,
+  EnhanceThree,
+  EnhanceViewHit,
+  EnhanceViewRay,
 } from '../ts-shared/enhance/plugin.js';
 
 /** 插件装载表：键 = `ENHANCE_FLAGS` 的 id，值 = 动态 import 工厂。关闭状态下这里的函数体一次都不会执行（不产生模块加载）。 */
@@ -49,6 +53,14 @@ export interface EnhanceHostDeps {
   log(message: string): void;
   /** 沿 debug 第一人称相机的视线造成一次伤害；未就绪或玩家死亡时 fired=false。 */
   attackFromView(damage: number, reach?: number): EnhanceAttackResult;
+  /** 在 debug 主场景渲染之后追加第一人称叠加层（例如枪模）；传 null 注销。 */
+  setFrameOverlay?(callback: EnhanceFrameOverlay | null): void;
+  /** debug 宿主复用的 Three 值集；避免动态加载的插件再静态引入 Three。 */
+  getThree?(): EnhanceThree;
+  /** 当前第一人称视图基（Y-up 世界坐标）。 */
+  getViewRay?(): EnhanceViewRay | null;
+  /** 沿相机视线查询静态世界表面，用于 3D 弹道/命中反馈。 */
+  raycastView?(maxDistance?: number): EnhanceViewHit | null;
 }
 
 /** 宿主对 app 的挂接需求。 */
@@ -124,6 +136,14 @@ export class EnhanceHost {
       getPlayerState: () => this.deps.getPlayerState(),
       log: (message) => this.deps.log(message),
       attackFromView: (damage, reach) => this.deps.attackFromView(damage, reach),
+      setFrameOverlay: this.deps.setFrameOverlay
+        ? (callback) => this.deps.setFrameOverlay?.(callback)
+        : undefined,
+      getThree: this.deps.getThree ? () => this.deps.getThree!() : undefined,
+      getViewRay: this.deps.getViewRay ? () => this.deps.getViewRay?.() ?? null : undefined,
+      raycastView: this.deps.raycastView
+        ? (maxDistance) => this.deps.raycastView?.(maxDistance) ?? null
+        : undefined,
       refreshStatus: () => this.notifyStatusChanged(),
     };
   }
@@ -220,6 +240,8 @@ export class EnhanceHost {
     } catch (err) {
       this.deps.log(`插件 ${id} 载图回调异常：${String(err)}`);
     }
+    // 只有地图已交给插件后才接事件，避免 onMapLoad 之前的瞬间事件被插件当作“本图事件”丢弃。
+    if (this.plugins.size > 0) this.hooks.setEventSink(this.onEntityEvent);
     this.notifyStatusChanged();
   }
 
@@ -315,7 +337,6 @@ export class EnhanceHost {
           return null;
         }
         this.plugins.set(id, plugin);
-        if (this.plugins.size === 1) this.hooks.setEventSink(this.onEntityEvent);
         this.deps.log(`插件已启用：${id}`);
         this.notifyStatusChanged();
         return plugin;

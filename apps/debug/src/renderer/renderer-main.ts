@@ -18,6 +18,11 @@ import type { TeleportTrigger } from '../world/teleport-manager.js';
 import { TeleportManager } from '../world/teleport-manager.js';
 import { adaptBrushes } from '../world/collider-adapter.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
+import type {
+  EnhanceFrameOverlay,
+  EnhanceViewHit,
+  EnhanceViewRay,
+} from '../../../../src/ts-shared/enhance/plugin.js';
 import {
   createPlayerPresentation,
   type PlayerPresentation,
@@ -115,6 +120,8 @@ export class RendererMain extends RendererMainBase {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
+  /** 增强插件在场景主渲染之后追加的第一人称叠加层（例如枪模）；null 表示零成本。 */
+  private frameOverlay: EnhanceFrameOverlay | null = null;
   private cameraController: CameraController | null = null; /** 位姿冻结（共享位姿入口写入；每帧相机同步消费，见 `tick`）。 */ poseHold: { x: number; y: number; z: number; yawRad: number; pitchRad: number } | null = null;
   private teleportManager: { getTriggers(): readonly TeleportTrigger[] } | null = null;
   /** 实体碰撞体列表 = `solids` + `ladders`（`ColliderDebug` 的碰撞箱可视化数据源）。 */
@@ -692,6 +699,7 @@ export class RendererMain extends RendererMainBase {
     this.interactVisualizer = null;
     this.interactUi?.reset();
     this.bspModelScene = null;
+    this.frameOverlay = null;
 
     // 子管理器与本地引用清零
     this.teleportManager = null;
@@ -1016,7 +1024,7 @@ export class RendererMain extends RendererMainBase {
 
     // ⑤ 渲染：物理就绪后每帧都渲染；needsRender 只用于物理未就绪时的强制刷新。
     // 近平面在 noclip 下跳过（位置不受碰撞约束）。
-    const shouldRender = this.predReady || this.needsRender;
+    const shouldRender = this.predReady || this.needsRender || this.frameOverlay !== null;
     if (shouldRender) {
       this.needsRender = false;
       this.session?.frame({
@@ -1024,6 +1032,7 @@ export class RendererMain extends RendererMainBase {
         updateNearPlane: !this.noclipActive && !!this.bspModelScene,
         lowRefresh: pacing.isLowRefresh,
       });
+      if (this.frameOverlay) this.renderFrameOverlay();
     }
 
     // ⑥ 剔除统计：至少间隔 100ms 才下发一次
@@ -1035,6 +1044,66 @@ export class RendererMain extends RendererMainBase {
 
   /** 上次下发剔除统计的墙钟毫秒。 */
   private lastStatsAt = 0;
+
+  /** 在共享会话完成主场景渲染后，用同一个 WebGLRenderer 绘制插件叠加层。 */
+  private renderFrameOverlay(): void {
+    const renderer = this.renderer;
+    const callback = this.frameOverlay;
+    if (!renderer || !callback) return;
+    const previousTarget = renderer.getRenderTarget();
+    const previousAutoClear = renderer.autoClear;
+    try {
+      renderer.setRenderTarget(null);
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      callback(renderer);
+    } catch (err) {
+      // 插件画面失败不能拖垮主渲染；撤销回调等插件下次场景重载再注册。
+      this.frameOverlay = null;
+      console.error('[render] 增强插件叠加渲染失败，已停用回调：', err);
+    } finally {
+      renderer.autoClear = previousAutoClear;
+      renderer.setRenderTarget(previousTarget);
+    }
+  }
+
+  /** debug 增强插件专用：注册/注销主场景渲染之后的第一人称叠加层。 */
+  setFrameOverlay(callback: EnhanceFrameOverlay | null): void {
+    this.frameOverlay = callback;
+    this.needsRender = true;
+  }
+
+  /** debug 增强插件专用：当前第一人称相机的世界空间视图基。 */
+  getViewRay(): EnhanceViewRay | null {
+    if (!this.camera) return null;
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const origin = this.camera.position;
+    return {
+      origin: [origin.x, origin.y, origin.z],
+      forward: [forward.x, forward.y, forward.z],
+      right: [right.x, right.y, right.z],
+      up: [up.x, up.y, up.z],
+    };
+  }
+
+  /** debug 增强插件专用：从当前相机中心沿视线查询静态世界表面（不含触发器）。 */
+  raycastView(maxDistance = 4096): EnhanceViewHit | null {
+    if (!this.camera || !this.bspModelScene) return null;
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const hit = this.planeInspector.cast(
+      this.camera.position,
+      forward,
+      this.bspModelScene,
+      this.solids,
+      this.ladders,
+      [],
+      maxDistance,
+    );
+    if (!hit) return null;
+    return { distance: hit.distance, point: hit.point, normal: hit.normal };
+  }
 
   /** 准星射线检测：从相机位置沿相机前方发射，与 BSP mesh、碰撞体与触发器求交，结果存 `lastPlaneInfo` 供 HUD 读取。 */
   private inspectPlane(): void {
