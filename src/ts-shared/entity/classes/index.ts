@@ -8,6 +8,8 @@ import { registerLogicClasses } from './logic.js';
 import { registerBrushClasses } from './brush.js';
 import { registerFilterClasses } from './filters.js';
 import { registerMiscClasses } from './misc.js';
+import { registerThrusterClasses } from './thrusters.js';
+import { registerWeaponClasses } from './weapons.js';
 import { registerExtrasClasses } from './extras.js';
 
 let installed = false;
@@ -24,6 +26,9 @@ export function installEntityClasses(force = false): void {
   registerLogicClasses();
   registerBrushClasses();
   registerMiscClasses();
+  // 枪械拾取与物理推进器使用独立类名；在装饰层之前安装，避免通用覆盖专用回调。
+  registerWeaponClasses();
+  registerThrusterClasses();
   // 装饰/特效实体（env_sprite / prop_dynamic / info_particle_system / point_worldtext）
   // 必须在 Misc 之后：Misc 不注册 info_particle_system，这里给出带 I/O 的完整类。
   registerExtrasClasses();

@@ -1,15 +1,41 @@
 /** 三端共用的「实体运行期装配器」。 */
 import { EntitySystem } from './entity-system.js';
+import type { Entity } from './base-entity.js';
 import { createObservingHost } from './host.js';
-import type { EntityEvent, EntityEventData, PlayerState } from './types.js';
+import type { MapLoadType } from './classes/logic.js';
+import type { EntityEvent, EntityEventData, PlayerState, ThrusterState, WorldTextUpdate } from './types.js';
+
+/** `entity:damage` 的结构化载荷；数值与 detail 的 `amount/type` 镜像一致。 */
+export interface EntityDamageEventData extends EntityEventData {
+  amount: number;
+  damageType: number;
+}
+
+export interface WorldTextEventData extends EntityEventData {
+  entity: number;
+  update: WorldTextUpdate;
+}
+
+export interface ThrusterEventData extends EntityEventData {
+  entity: number;
+  state: ThrusterState;
+}
 
 export interface AttachEntityOptions {
   /** `buildWorldBundle.entityIoJson`；缺省 / 空串 ⇒ 不装配。 */
   entityIoJson?: string;
   /** 每帧由宿主读取的真实玩家状态（Y-up）。 */
   getPlayerState(): PlayerState;
+  /** 尚未加载时的地图加载语义；重载同一地图时由调用方更新 roundRestart。 */
+  loadType?: MapLoadType;
+  multiplayer?: boolean;
+  roundRestart?: boolean;
   /** I/O 输入、宿主副作用请求的统一观测回调。 */
   onEvent?: (event: EntityEvent) => void;
+  /** 每个新实体（含模板克隆）在 `spawn()` 前接到其所属 `EntitySystem`；供脚本宿主在出生输出前装载作用域。 */
+  onEntitySpawned?: (entity: Entity, system: EntitySystem) => void;
+  /** 每个新实体在 `spawn()` 后、`activate()` 前的同步回调。 */
+  onEntitySpawnedPost?: (entity: Entity, system: EntitySystem) => void;
   /** 实体层诊断日志（未建模类 / 未处理输入），默认丢弃。 */
   log?: (message: string) => void;
   /** 装配失败时的告警出口；默认 `console.warn`。 */
@@ -55,7 +81,10 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     baseVelocity: (v) => effect('entity:baseVelocity', JSON.stringify(v), v ? { x: v[0], y: v[1], z: v[2] } : undefined),
     gravity: (v) => effect('entity:gravity', String(v)),
     speedMod: (speed, suppressJump) => effect('entity:speedmod', `${speed}:${suppressJump}`),
-    damage: (amount, type) => effect('entity:damage', `${amount}/${type}`),
+    damage: (amount, type) => effect('entity:damage', `${amount}/${type}`, {
+      amount,
+      damageType: type,
+    } as EntityDamageEventData),
     removePlayer: () => effect('entity:removePlayer', ''),
     gameText: (message) => effect('game_text', message),
     // 载荷带上颜色：增强插件（`env_fade` 消费方）要用 rendercolor/renderamt 才能按参数
@@ -75,16 +104,35 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     brushRemove: (i) => effect('brush:remove', String(i), { entity: i }),
     // sprite / 粒子的可见性与发射开关，沿用同一「`<实体下标>:<bool>`」载荷约定。
     spriteVisible: (i, on) => effect('sprite', `${i}:${on}`, { entity: i, on }),
+    beamVisible: (i, on) => effect('beam', `${i}:${on}`, { entity: i, on }),
     particleActive: (i, on) => effect('particle', `${i}:${on}`, { entity: i, on }),
     propVisible: (i, on) => effect('prop', `${i}:${on}`, { entity: i, on }),
     script: (code, ctx) => effect('vscript', `${ctx.kind}:${code}`, {
       isPlayer: ctx.entity.classname === 'player',
       code,
+      scriptKind: ctx.kind,
+      entityRef: ctx.entity,
+      activator: ctx.activator,
+      caller: ctx.caller,
     }),
     terminateScriptScope: (i) => effect('vscript:terminate', String(i)),
+    setWorldText: (i, update: WorldTextUpdate) =>
+      effect('entity:worldText', JSON.stringify(update), { entity: i, update } as WorldTextEventData),
+    setThruster: (i, state: ThrusterState) =>
+      effect('entity:thruster', JSON.stringify(state), { entity: i, state } as ThrusterEventData),
+    endRound: (delay) => effect('entity:endRound', delay !== undefined ? String(delay) : ''),
   });
   try {
-    system = new EntitySystem({ host, onEvent: emit, log: options.log });
+    system = new EntitySystem({
+      host,
+      onEvent: emit,
+      log: options.log,
+      loadType: options.loadType,
+      multiplayer: options.multiplayer,
+      roundRestart: options.roundRestart,
+      onEntitySpawned: options.onEntitySpawned,
+      onEntitySpawnedPost: options.onEntitySpawnedPost,
+    });
     system.load(options.entityIoJson);
     const stats = system.stats();
     console.info(

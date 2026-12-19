@@ -29,7 +29,7 @@
 //! - 候选路径顺序、同名材质只解析一次、`PakIndex::find` 取首个命中等语义不得改动。
 //! - 二进制产物一律以 `Vec<u8>` 返回，由调用方在 WASM 边界复制成 JS 侧 `Uint8Array`。
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::model_integrator::{self, InMemoryModel, StaticProp};
 use crate::{bsp_to_gltf_core, pakfile_models, texture_utils, vbsp};
@@ -1181,6 +1181,9 @@ pub struct EntityIoData {
     pub entities_text: String,
     /// 有 `model="*N"` 的实体（trigger_* / func_* 等 brush 实体）。
     pub volumes: Vec<EntityVolume>,
+    /// PAKFILE 内的 `.nut` 脚本：保留原始条目路径，值为 UTF-8 lossy 文本。
+    /// 文件后缀按 ASCII 大小写不敏感匹配，目录与其他文件不收录。
+    pub scripts: BTreeMap<String, String>,
 }
 
 /// 一个 brush 实体的全部凸包（Hammer 允许把多个分散 brush 绑到同一实体）。
@@ -1463,12 +1466,84 @@ pub fn export_entity_io_data(bsp: &vbsp::Bsp) -> EntityIoData {
     EntityIoData {
         entities_text: bsp.entities.raw().to_string(),
         volumes,
+        scripts: collect_pak_scripts(bsp),
     }
+}
+
+fn collect_pak_scripts(bsp: &vbsp::Bsp) -> BTreeMap<String, String> {
+    let zip = bsp.pack.clone().into_zip();
+    let mut archive = zip.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    collect_nut_scripts(&mut archive)
+}
+
+/// 单个 `.nut` 脚本解压后的字节上限。正常 VScript 远小于此值；越界条目视为损坏或恶意载荷，
+/// 跳过而不是让整次导出失败。
+const MAX_NUT_SCRIPT_BYTES: u64 = 4 * 1024 * 1024;
+/// 一次导出所有 `.nut` 脚本解压后的总字节上限；剩余额度不足的条目同样跳过。
+const MAX_TOTAL_NUT_SCRIPT_BYTES: u64 = 32 * 1024 * 1024;
+
+fn collect_nut_scripts<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+) -> BTreeMap<String, String> {
+    collect_nut_scripts_with_limits(archive, MAX_NUT_SCRIPT_BYTES, MAX_TOTAL_NUT_SCRIPT_BYTES)
+}
+
+fn collect_nut_scripts_with_limits<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    max_entry_bytes: u64,
+    max_total_bytes: u64,
+) -> BTreeMap<String, String> {
+    let mut scripts = BTreeMap::new();
+    let mut used_bytes: u64 = 0;
+    for index in 0..archive.len() {
+        let Ok(mut entry) = archive.by_index(index) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().to_string();
+        let file_name = name.rsplit('/').next().unwrap_or(&name);
+        let bytes = file_name.as_bytes();
+        if bytes.len() < 4 || !bytes[bytes.len() - 4..].eq_ignore_ascii_case(b".nut") {
+            continue;
+        }
+        let declared = entry.size();
+        if declared > max_entry_bytes {
+            eprintln!(
+                "[render_bundle] skip oversized .nut entry {name}: {declared} bytes exceeds single-entry limit {max_entry_bytes}"
+            );
+            continue;
+        }
+        if used_bytes.saturating_add(declared) > max_total_bytes {
+            eprintln!(
+                "[render_bundle] skip .nut entry {name}: {declared} bytes would exceed total script limit {max_total_bytes}"
+            );
+            continue;
+        }
+        // 头里声明的大小不可信时也要有界：最多读到额度 + 1 字节来判断是否越界。
+        let read_limit = max_entry_bytes.min(max_total_bytes - used_bytes);
+        let mut limited = std::io::Read::take(&mut entry, read_limit.saturating_add(1));
+        let mut buf = Vec::new();
+        if std::io::Read::read_to_end(&mut limited, &mut buf).is_err() {
+            continue;
+        }
+        let actual = buf.len() as u64;
+        if actual > read_limit {
+            eprintln!(
+                "[render_bundle] skip oversized .nut entry {name}: exceeds current read limit {read_limit}"
+            );
+            continue;
+        }
+        used_bytes += actual;
+        scripts.insert(name, String::from_utf8_lossy(&buf).into_owned());
+    }
+    scripts
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{entity_is_non_solid, eval_entity_start_solid};
+    use super::{collect_nut_scripts, entity_is_non_solid, eval_entity_start_solid, export_entity_io_data};
 
     /// 跨端契约夹具（Rust `eval_entity_start_solid` ↔ TS `entityStartSolidRaw`）：
     /// 同一份 JSON 也被 `src/scripts/check-entity-start-solid.mjs` 读取，两侧必须逐条一致；
@@ -1553,5 +1628,99 @@ mod tests {
         }
         assert!(saw_colored, "point_spotlight 应回退读取 rendercolor（非全白）");
         assert!(saw_parented, "point_spotlight 应保留 parentname 层级");
+    }
+
+    #[test]
+    fn entity_io_scripts_collects_only_nut_entries_from_pak_archive() {
+        use std::io::{Cursor, Write};
+        use zip::write::FileOptions;
+
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let mut add = |name: &str, bytes: &[u8]| {
+            writer.start_file(name, options).expect("start entry");
+            writer.write_all(bytes).expect("write entry");
+        };
+        add("scripts/vscripts/boss_hp.nut", b"function boss() {}\n");
+        add("Scripts/VScripts/UPPER.NUT", b"print(\"x\");");
+        add("scripts/vscripts/bad.nut", &[0xff, 0xfe, b'a']);
+        add("scripts/vscripts/empty.nut", b"");
+        add("root.nut", b"root");
+        add("readme.nut.txt", b"not a nut");
+        add("scripts/empty.nut/", b"directory named like a script");
+        add("scripts/vscripts/notnut", b"ignored");
+        add("scripts/vscripts/notnut.nut.bak", b"ignored");
+        add("materials/example.vmt", b"ignored");
+        let bytes = writer.finish().expect("finish zip").into_inner();
+
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open zip");
+        let scripts = collect_nut_scripts(&mut archive);
+        let keys: Vec<&str> = scripts.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "Scripts/VScripts/UPPER.NUT",
+                "root.nut",
+                "scripts/vscripts/bad.nut",
+                "scripts/vscripts/boss_hp.nut",
+                "scripts/vscripts/empty.nut",
+            ]
+        );
+        assert_eq!(scripts["scripts/vscripts/boss_hp.nut"], "function boss() {}\n");
+        assert_eq!(scripts["Scripts/VScripts/UPPER.NUT"], "print(\"x\");");
+        assert_eq!(scripts["scripts/vscripts/bad.nut"], "\u{fffd}\u{fffd}a");
+        assert_eq!(scripts["scripts/vscripts/empty.nut"], "");
+        assert_eq!(scripts["root.nut"], "root");
+    }
+
+    #[test]
+    fn entity_io_scripts_skip_entries_over_per_entry_and_total_byte_caps() {
+        use std::io::{Cursor, Write};
+        use zip::write::FileOptions;
+
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = FileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        let mut add = |name: &str, bytes: &[u8]| {
+            writer.start_file(name, options).expect("start entry");
+            writer.write_all(bytes).expect("write entry");
+        };
+        add("scripts/vscripts/a_kept.nut", b"12345");
+        add("scripts/vscripts/b_over_entry_cap.nut", b"123456789");
+        add("scripts/vscripts/c_fills_total.nut", b"abcde");
+        add("scripts/vscripts/d_over_total_cap.nut", b"z");
+        add("scripts/vscripts/e_non_nut_large.txt", b"ignored even if huge");
+        let bytes = writer.finish().expect("finish zip").into_inner();
+
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).expect("open zip");
+        let scripts = super::collect_nut_scripts_with_limits(&mut archive, 8, 10);
+        let keys: Vec<&str> = scripts.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["scripts/vscripts/a_kept.nut", "scripts/vscripts/c_fills_total.nut"]
+        );
+        assert_eq!(scripts["scripts/vscripts/a_kept.nut"], "12345");
+        assert_eq!(scripts["scripts/vscripts/c_fills_total.nut"], "abcde");
+    }
+
+    #[test]
+    fn entity_io_scripts_export_reads_real_map_pak() {
+        let path = std::path::Path::new("../../test/maps/ze_cursed_bear_tales_v1_2.bsp");
+        let Ok(bytes) = std::fs::read(path) else {
+            return;
+        };
+        let bsp = crate::vbsp::Bsp::read(&bytes).expect("parse ze_cursed");
+        let io = export_entity_io_data(&bsp);
+        assert_eq!(
+            io.scripts.keys().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "scripts/vscripts/boss_hp.nut",
+                "scripts/vscripts/moving_npc.nut",
+                "scripts/vscripts/precache.nut",
+            ]
+        );
+        for (name, text) in &io.scripts {
+            assert!(!text.is_empty(), "脚本 {name} 应有内容");
+            assert!(!text.contains('\u{fffd}'), "脚本 {name} 应为有效 UTF-8");
+        }
     }
 }

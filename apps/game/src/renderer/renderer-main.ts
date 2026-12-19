@@ -416,6 +416,15 @@ export class RendererMain extends RendererMainBase {
     return this.gameplay.useFromView(eye, dir, reach);
   }
 
+  /** 玩家开火（左键）：从相机视线对最近的可受击实体造成伤害（Boss / 破坏物 / 射击按钮）。 */
+  attackPressed(damage = 25, reach = 4096): number {
+    if (!this.camera || !this.gameplay) return 0;
+    this._useDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const eye: [number, number, number] = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
+    const dir: [number, number, number] = [this._useDir.x, this._useDir.y, this._useDir.z];
+    return this.gameplay.damageFromView(eye, dir, damage, reach);
+  }
+
   /** 贴图画质切换：算法与状态在共享会话，本端只转发。 */
   async applyTextureQuality(quality: 'original' | 'mini'): Promise<void> {
     if (this.renderMode === 'worker') {

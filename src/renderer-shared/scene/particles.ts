@@ -4,10 +4,12 @@ import * as THREE from 'three';
 
 import { parseEntityBlocks as parseEntityBlocksShared, type KeyValuePair } from '../../ts-shared/entity/map-data.js';
 import { particleStartsActive } from './entity-extras/entity-state.js';
+import { PcfEffectField } from './entity-extras/pcf-field.js';
 import {
   ALCH_PROFILES,
   GLOW_PROFILES,
   ROPE_PROFILES,
+  resolvePcfProfile,
   type AlchProfile,
   type GlowProfile,
   type ParticleEntity,
@@ -954,6 +956,17 @@ function cullBoundOf(
       any = true;
       return;
     }
+    // PCF 效果场用一个 InstancedMesh 存全部实例；几何是单位平面，粗剔除必须按实际实例矩阵取包围盒。
+    const instanced = node as THREE.InstancedMesh;
+    if (instanced.isInstancedMesh) {
+      if (instanced.count <= 0) return;
+      instanced.computeBoundingBox();
+      if (!instanced.boundingBox || instanced.boundingBox.isEmpty()) return;
+      tmp.copy(instanced.boundingBox).applyMatrix4(node.matrixWorld);
+      box.union(tmp);
+      any = true;
+      return;
+    }
     // Mesh（rope 尾迹）与 Points（BeamMotes 点云）都要能参与剔除：两者顶点都在局部空间，
     // 世界变换在 node.matrixWorld 上，统一按 geometry.boundingBox 变换即可。
     const mesh = node as THREE.Mesh;
@@ -997,6 +1010,8 @@ export class ParticleSystems {
   private readonly motes: BeamMotes[] = [];
   /** 符文祭坛（alch）的两层 PCF 粒子（环几何由 brush 实体负责，不在这里）。 */
   private readonly alchFields: AlchParticleField[] = [];
+  /** 地图 PCF 顶层效果的近似场；每个实体独占一个 InstancedMesh，未知 effect 走显式兜底。 */
+  private readonly pcfFields: PcfEffectField[] = [];
   /** 被 I/O `Stop`（或初态 `start_active=0`）关掉的 `info_particle_system` 实体：不推进模拟、槽位全塌、顶层对象强制不可见；`Start` 从集合里移除即可恢复（模拟状态未销毁）。 */
   private readonly suppressed = new Set<number>();
   /** rope 底部光球/底光斑的静态参数（合批后每帧按相机基向量摆 quad）。 */
@@ -1171,6 +1186,15 @@ export class ParticleSystems {
         if (!startActive) this.suppressed.add(entityIndex);
         spriteSlot += alch.sprite.maxParticles;
         trailSlot += alch.trail.maxParticles;
+        continue;
+      }
+      const resolved = resolvePcfProfile(entity.effect);
+      const pcf = new PcfEffectField(entity, resolved.profile, this.glowTexture, resolved.fallback);
+      this.pcfFields.push(pcf);
+      this.root.add(pcf.mesh);
+      if (!startActive) {
+        this.suppressed.add(entityIndex);
+        pcf.deactivate();
       }
     }
     // 所有光效对象都是「实体挂件」，不进合并块 ⇒ 块级 PVS/距离剔除管不到它们，
@@ -1183,10 +1207,20 @@ export class ParticleSystems {
     const owned =
       this.ropes.some((r) => r.entityIndex === entityIndex) ||
       this.glowClusters.some((c) => c.ownerIndex === entityIndex) ||
-      this.alchFields.some((f) => f.entityIndex === entityIndex);
+      this.alchFields.some((f) => f.entityIndex === entityIndex) ||
+      this.pcfFields.some((f) => f.entityIndex === entityIndex);
     if (!owned) return false;
+    const wasSuppressed = this.suppressed.has(entityIndex);
     if (active) this.suppressed.delete(entityIndex);
     else this.suppressed.add(entityIndex);
+    for (const f of this.pcfFields) {
+      if (f.entityIndex !== entityIndex) continue;
+      if (active) {
+        if (wasSuppressed) f.activate();
+      } else {
+        f.deactivate();
+      }
+    }
     return true;
   }
 
@@ -1196,6 +1230,7 @@ export class ParticleSystems {
     for (const r of this.ropes) if (r.entityIndex === entityIndex) owned = true;
     for (const c of this.glowClusters) if (c.ownerIndex === entityIndex) owned = true;
     for (const f of this.alchFields) if (f.entityIndex === entityIndex) owned = true;
+    for (const f of this.pcfFields) if (f.entityIndex === entityIndex) owned = true;
     return owned ? !this.suppressed.has(entityIndex) : null;
   }
 
@@ -1383,6 +1418,10 @@ export class ParticleSystems {
       if (this.suppressed.has(field.entityIndex)) field.collapse();
       else field.update(dt, camera, this.basis);
     }
+    for (const field of this.pcfFields) {
+      if (this.suppressed.has(field.entityIndex)) field.collapse();
+      else field.update(dt, camera);
+    }
     this.ballBatch.end();
     this.spriteBatch.end();
     this.trailBatch.end();
@@ -1400,6 +1439,9 @@ export class ParticleSystems {
     }
     for (const haze of this.hazes) {
       if (this.suppressed.has(haze.userData.vbspParticleEntity as number)) haze.visible = false;
+    }
+    for (const field of this.pcfFields) {
+      if (this.suppressed.has(field.entityIndex)) field.collapse();
     }
   }
 
@@ -1436,6 +1478,9 @@ export class ParticleSystems {
     for (const field of this.alchFields) {
       if (!this.suppressed.has(field.entityIndex)) return true;
     }
+    for (const field of this.pcfFields) {
+      if (!this.suppressed.has(field.entityIndex)) return true;
+    }
     return false;
   }
 
@@ -1456,6 +1501,8 @@ export class ParticleSystems {
     this.ropes.length = 0;
     for (const field of this.alchFields) field.dispose();
     this.alchFields.length = 0;
+    for (const field of this.pcfFields) field.dispose();
+    this.pcfFields.length = 0;
     this.ballBatch.dispose();
     this.spriteBatch.dispose();
     this.trailBatch.dispose();
@@ -1482,7 +1529,15 @@ export class ParticleSystems {
   }
 
   /** 诊断：当前挂了多少光柱 / 辉光 / 祭坛粒子（面板或 CDP 用）。 */
-  stats(): { ropes: number; glowClusters: number; sprites: number; points: number; alchFields: number } {
+  stats(): {
+    ropes: number;
+    glowClusters: number;
+    sprites: number;
+    points: number;
+    alchFields: number;
+    pcfFields: number;
+    pcfFallbacks: number;
+  } {
     return {
       ropes: this.ropes.length,
       glowClusters: this.glowClusters.length,
@@ -1494,6 +1549,8 @@ export class ParticleSystems {
         this.alchFields.reduce((sum, f) => sum + f.spriteCount, 0),
       points: this.motes.reduce((sum, m) => sum + (m.points.geometry.getAttribute('position') as THREE.BufferAttribute).count, 0),
       alchFields: this.alchFields.length,
+      pcfFields: this.pcfFields.length,
+      pcfFallbacks: this.pcfFields.reduce((sum, f) => sum + (f.fallback ? 1 : 0), 0),
     };
   }
 }

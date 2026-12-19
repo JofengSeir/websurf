@@ -13,4 +13,6 @@ export interface Color32 {
 export interface EntityRef {
   readonly targetname: string;
   readonly classname: string;
+  /** 运行期实体下标；仅脚本上下文等需要按实例定位的引用携带。 */
+  readonly index?: number;
 }

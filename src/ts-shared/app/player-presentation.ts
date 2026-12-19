@@ -56,7 +56,10 @@ export interface PredictionHooks {
 
 /** 实体运行期宿主的最小接口（`EntityGameplay` 满足）。 */
 export interface PredictionGameplayLike {
-  update(dt: number, state?: PredictionPhysState): void;
+  /** 需要物理 tick 前的位置/速度快照时置 true（`EntityGameplay` 的触碰检测使用）。 */
+  readonly requiresPreTickState?: boolean;
+  /** `preState` 仅在本帧 tick 前抓取，实现须视为只读快照。 */
+  update(dt: number, state?: PredictionPhysState, preState?: PredictionPhysState): void;
 }
 
 export interface CreatePlayerPresentationOptions {
@@ -130,6 +133,16 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     const input = options.input();
     hooks.beforeTick?.(now, dt);
 
+    // 实体触碰按物理推进前的位置判定；没有声明需要该快照的 gameplay 保持省掉这次读取。
+    let preState: PredictionPhysState | undefined;
+    if (options.gameplay()?.requiresPreTickState === true) {
+      if (typeof phys.state_into === 'function' && phys.state_into(stateBuf) >= STATE_BUF_LEN) {
+        preState = unpackStateBuf(stateBuf);
+      } else {
+        preState = { ...phys.state() };
+      }
+    }
+
     // 推进主线程单权威物理：碰撞/传送/死亡判定都在物理内部。
     // 优先走 `tick_into(Float64Array)` 避免每次 tick 跨 WASM 构造 JS 对象与 13 次 Reflect::set；
     // 未实现 `tick_into` 的 wasm 绑定或测试桩自动回退到 `tick()`。
@@ -177,7 +190,7 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     hooks.applyCamera?.(state);
 
     // 实体运行期与物理同帧推进（复用本拍已取出的 state，避免再跨 WASM 边界重读）。
-    options.gameplay()?.update(dt, state);
+    options.gameplay()?.update(dt, state, preState);
     return true;
   };
 

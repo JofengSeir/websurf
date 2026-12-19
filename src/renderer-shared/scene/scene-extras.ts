@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 import { collectLaserBeams, LaserBeams } from './lasers.js';
 import { collectParticleEntities, ParticleSystems, type EntityBlockRecords } from './particles.js';
+import type { WorldTextUpdate } from '../../ts-shared/entity/types.js';
 import {
   emptyEntityExtrasStats,
   EntityExtras,
@@ -35,6 +36,11 @@ export class SceneExtrasManager {
     );
   }
 
+  setBeamVisible(entityIndex: number, visible: boolean): boolean {
+    if (this.entityExtras?.setBeamVisible(entityIndex, visible)) return true;
+    return this.laserBeams?.setEntityVisible(entityIndex, visible) ?? false;
+  }
+
   setHidden(hidden: boolean): void {
     if (this.particleSystems) this.particleSystems.root.visible = !hidden;
     if (this.laserBeams) this.laserBeams.root.visible = !hidden;
@@ -54,7 +60,7 @@ export class SceneExtrasManager {
     this.dispose(scene);
     if (!entityBlocks || entityBlocks.length === 0) return;
     try {
-      const beams = collectLaserBeams(entityBlocks);
+      const beams = collectLaserBeams(entityBlocks, true);
       if (beams.length > 0) {
         this.laserBeams = new LaserBeams(beams);
         scene.add(this.laserBeams.root);
@@ -176,6 +182,11 @@ export class SceneExtrasManager {
 
   setParticleActive(entityIndex: number, active: boolean): boolean {
     return this.particleSystems ? this.particleSystems.setEntityActive(entityIndex, active) : false;
+  }
+
+  /** 运行期 point_worldtext 文本/样式更新；无对应文字图元时不创建资源。 */
+  setWorldText(entityIndex: number, update: Partial<WorldTextUpdate>): boolean {
+    return this.entityExtras ? this.entityExtras.setWorldText(entityIndex, update) : false;
   }
 
   particleActive(entityIndex: number): boolean | null {

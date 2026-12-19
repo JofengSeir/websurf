@@ -16,9 +16,12 @@
 //! - `parse_shader_name` / `parse_dollar_color`：`vmt_parser` 不认的 VMT 文本的兜底取值
 //!
 //! 关键不变量：
-//! - VMT 与 VTF 各按 **4** 条候选路径依次查 pakfile：原名、全小写、全大写、`/` 换成 `_`
-//!   （前缀 `materials/`，后缀 `.vmt` / `.vtf`）。`resolve` 跟 include 时**先剥掉 include 自带的
-//!   `materials/` 前缀**（VBSP 生成的 patch 就这么写），再按原文与全小写两条候选查 pakfile。
+//! - VMT 按 **4** 条候选路径查 pakfile（原名、全小写、全大写、`/` 换成 `_`，前缀 `materials/`）；
+//!   VTF 另同时试正斜杠与反斜杠两种分隔符（地图 pakfile 可能保留 `materials/x\\y.vtf` 条目名）。
+//!   VTF 引用先归一 `\`→`/`、去 `materials/` 前缀与 `.vtf` 后缀。`resolve` 跟 include 时折叠连续
+//!   `/`、剥一层或重复的 `materials/` 前缀（VBSP patch 可能写成 `materials//x.vmt` 或
+//!   `materials/materials/x.vmt`），再按原文与全小写候选查 pakfile。
+//! - VMT 文本按 lossy UTF-8 解码；`patch` 母材质类型化解析失败时回落到扁平原文扫描。
 //! - pakfile 查找**先精确、再按 ASCII 小写不敏感**（`vbsp::data::Packfile::ci_name`）；
 //!   下面 4 条候选里的大小写变体在该查找下已冗余，保留只为不改变查找顺序。
 //! - 基名回退（`options.vmt_stem_index`）只在 4 条精确候选全部落空后启用；
@@ -34,8 +37,9 @@
 //! 边界：只读 pakfile 内字节，不写盘、不联网、不接触 DOM。
 //! `load_material`（非 BSP 通路）是占位实现，恒返回 `Err(Error::Other(..))`。
 //!
-//! 测试归属：本文件内联 4 个 `#[test]`，覆盖水材质补丁剥离 dx80、纹理 scroll 解析、
-//! WVT 无缝缩放与 ssbump 忽略注释，以及回退贴图名只匹配唯一 stem。
+//! 测试归属：本文件内联单测覆盖水材质补丁剥离 dx80、纹理 scroll / Water / Refract 文本参数、
+//! WVT 无缝缩放与 ssbump、着色器名解析、emissive 混合、显式 alpha、回退贴图名只匹配唯一 stem，
+//! 以及 include 路径归一与 VTF 正反斜杠候选。
 
 use crate::bsp_to_gltf_core::{ConvertOptions, Error, MissingResource, ResourceSource, ResourceType};
 use image::imageops::FilterType;
@@ -762,7 +766,7 @@ impl FallbackStemIndex {
 /// 取 VMT 的着色器名：跳过前导空白与 `//` 注释后读取首个 token（兼容带引号与无引号写法）。
 ///
 /// 返回 `None` 的情形：空串，或以 `$` / `%` 开头（键名/编译标记而非着色器名）。
-fn parse_shader_name(vdf: &str) -> Option<String> {
+pub(crate) fn parse_shader_name(vdf: &str) -> Option<String> {
     let mut rest = vdf.trim_start();
     loop {
         if rest.starts_with("//") {
@@ -787,6 +791,21 @@ fn parse_shader_name(vdf: &str) -> Option<String> {
         return None;
     }
     Some(token.to_string())
+}
+
+/// 着色器名是否属于折射族（`Refract` / `Refract_DX90` 等）。
+fn shader_is_refract(shader: Option<&str>) -> bool {
+    shader
+        .map(|s| s.to_ascii_lowercase().starts_with("refract"))
+        .unwrap_or(false)
+}
+
+/// 着色器名或 `%compilewater` 标记是否表明这是水面材质。
+fn shader_is_water(shader: Option<&str>, vdf_lower: &str) -> bool {
+    shader
+        .map(|s| s.to_ascii_lowercase().starts_with("water"))
+        .unwrap_or(false)
+        || vdf_lower.contains("%compilewater")
 }
 
 /// 解析显式 `$alpha`：优先读原文 `"$alpha"`（保留 `0.0`），其次读 `vmt_parser` 解析值（`< 1.0`）。
@@ -1492,12 +1511,90 @@ fn load_bsp_bumpmap(bsp: &Bsp, options: &ConvertOptions, vdf: &str) -> Option<Te
 
 fn normalize_vtf_ref(raw: &str) -> String {
     let s = raw.replace('\\', "/");
-    let s = s.trim_matches('/');
+    let s = s.trim().trim_matches('/');
+    let s = if s.len() >= 10 && s.as_bytes()[..10].eq_ignore_ascii_case(b"materials/") {
+        s[10..].trim_start_matches('/')
+    } else {
+        s
+    };
     if s.to_ascii_lowercase().ends_with(".vtf") {
         s[..s.len() - 4].to_string()
     } else {
         s.to_string()
     }
+}
+
+/// 去掉一层 `materials/` 前缀（大小写不敏感，VMT 里常见 `Materials/Foo.vmt`）。
+fn strip_materials_prefix(path: &str) -> &str {
+    if path.len() >= 10 && path.as_bytes()[..10].eq_ignore_ascii_case(b"materials/") {
+        &path[10..]
+    } else {
+        path
+    }
+}
+
+/// 折叠连续 `/`（先统一反斜杠）并返回「剥一层 `materials/` 前缀」与「继续剥多层前缀」
+/// 两种相对形式；用于 pakfile 内 include 路径与回退键的归一。前缀剥离不区分大小写，
+/// 这样后续拼 `materials/` 候选与生成小写回退键时不会残留大小写不同的 `materials/`。
+fn include_path_forms(path: &str) -> (String, String) {
+    let slash = path.replace('\\', "/");
+    let mut collapsed = String::with_capacity(slash.len());
+    let mut prev_slash = false;
+    for c in slash.chars() {
+        if c == '/' {
+            if !prev_slash {
+                collapsed.push(c);
+            }
+            prev_slash = true;
+        } else {
+            collapsed.push(c);
+            prev_slash = false;
+        }
+    }
+    let trimmed = collapsed.trim_matches('/');
+    let stripped = strip_materials_prefix(trimmed).trim_matches('/');
+    let single = stripped.to_string();
+    let deep = {
+        let mut deep = stripped;
+        loop {
+            let rest = strip_materials_prefix(deep).trim_matches('/');
+            if rest.len() == deep.len() {
+                break;
+            }
+            deep = rest;
+        }
+        deep.to_string()
+    };
+    (single, deep)
+}
+
+/// include 路径在 pakfile 内查找用的候选名：既试剥一层 `materials/` 后的常规路径，也试
+/// 包内真实出现重复 `materials/materials/...` 前缀的路径。
+fn include_candidate_paths(path: &str) -> Vec<String> {
+    let (single, deep) = include_path_forms(path);
+    let mut out: Vec<String> = Vec::new();
+    for form in [single.as_str(), deep.as_str()] {
+        if form.is_empty() {
+            continue;
+        }
+        for candidate in [
+            format!("materials/{form}"),
+            format!("materials/{}", form.to_lowercase()),
+        ] {
+            if !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+/// 回退 VMT 表的键：统一斜杠/小写，剥掉 `materials/` 前缀与 `.vmt` 后缀。
+fn include_fallback_key(path: &str) -> String {
+    let (single, deep) = include_path_forms(path);
+    let base = if deep.is_empty() { single.as_str() } else { deep.as_str() };
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".vmt").unwrap_or(&lower).to_string()
 }
 
 fn load_bsp_blend_modulate(
@@ -1649,6 +1746,133 @@ fn parse_bumptransform_rotate(vdf: &str, lower: &str) -> Option<f32> {
 }
 
 
+/// 解析失败或 patch 母材质类型化失败后的扁平文本兜底。
+///
+/// 只从原文（含已拼上的母材质文本）提取 `$basetexture`、透明度、混合与自发光标记；
+/// `shader_override` 用于 patch：patch 自身着色器名是 `Patch`，母材质才是实际着色器。
+fn load_unparsed_material(
+    name: &str,
+    vmt_path: String,
+    vdf: &str,
+    shader_override: Option<&str>,
+    bsp: &Bsp,
+    options: &ConvertOptions,
+) -> MaterialData {
+    let shader = match shader_override {
+        Some(s) => Some(s.to_string()),
+        None => parse_shader_name(vdf),
+    };
+    let lower = vdf.to_ascii_lowercase();
+    if shader_is_refract(shader.as_deref()) {
+        return load_refract_material(name, vmt_path, vdf, bsp, options);
+    }
+    if shader
+        .as_deref()
+        .map(|s| s.eq_ignore_ascii_case("windowimposter"))
+        .unwrap_or(false)
+    {
+        return load_window_imposter_material(name, vmt_path, vdf, bsp);
+    }
+    let emissive = parse_emissive_blend(vdf);
+    let base_tex_path = parse_dollar_value(vdf, &lower, "\"$basetexture\"")
+        .map(|s| normalize_vtf_ref(&s))
+        .filter(|s| !s.is_empty())
+        .or_else(|| emissive.as_ref().map(|(t, _)| t.clone()));
+    // 水面参数只作无色贴图兜底：能解析出 `$basetexture`（含自发光混合兜底）的水体
+    // 继续走常规贴图分支，避免丢失显式基础贴图。
+    if shader_is_water(shader.as_deref(), &lower) && base_tex_path.is_none() {
+        let mut w = parse_water_params(vdf);
+        if w.water_depth.is_none() {
+            w.water_depth = depth_from_name(name);
+        }
+        return MaterialData {
+            name: name.to_string(),
+            path: vmt_path,
+            color: WATER_COLOR,
+            translucent: true,
+            no_cull: true,
+            envmap_tint: parse_dollar_envmap(vdf, WATER_DEFAULT_ENVMAP_TINT),
+            water: Some(w),
+            texture_scroll: parse_texture_scroll(vdf),
+            ..MaterialData::default()
+        };
+    }
+    let texture_data = base_tex_path.as_deref().and_then(|tex_path| {
+        match load_texture_payload_bsp_ex(tex_path, bsp, options, parse_animated_texture_fps(vdf)) {
+            Ok((payload, vtf_flags, anim_info)) => {
+                let tex_name = match anim_info {
+                    Some((frames, _)) => format!("{}#anim{}", tex_path, frames),
+                    None => tex_path.to_string(),
+                };
+                Some(TextureData {
+                    name: tex_name,
+                    payload,
+                    vtf_flags,
+                })
+            }
+            Err(_) => options.fallback_texture_data(&[tex_path, name], tex_path.to_string(), 8),
+        }
+    });
+    let explicit_alpha = parse_explicit_alpha(vdf, &lower, None);
+    let alpha01 = explicit_alpha.unwrap_or(1.0);
+    let alpha_u8 = if explicit_alpha.is_some() {
+        (alpha01 * 255.0).round() as u8
+    } else {
+        255
+    };
+    let color_rgb = if let Some((_, rgb)) = emissive {
+        rgb
+    } else {
+        parse_vmt_color_tint(vdf).unwrap_or([255, 255, 255])
+    };
+    let additive = parse_dollar_flag(vdf, "$additive");
+    let translucent = parse_dollar_flag(vdf, "$translucent") || alpha01 < 1.0;
+    let no_cull = parse_dollar_flag(vdf, "$nocull");
+    let alpha_test = if parse_dollar_flag(vdf, "$alphatest") {
+        Some(
+            parse_dollar_f32(vdf, &lower, "\"$alphatestreference\"")
+                .filter(|&r| r > 0.0 && r < 1.0)
+                .unwrap_or(0.5),
+        )
+    } else {
+        None
+    };
+    let is_unlit = emissive.is_some()
+        || shader
+            .as_deref()
+            .map(|s| {
+                s.eq_ignore_ascii_case("unlitgeneric")
+                    || s.eq_ignore_ascii_case("unlittwotexture")
+                    || (s.eq_ignore_ascii_case("modulate") && additive)
+            })
+            .unwrap_or(false);
+    MaterialData {
+        name: name.to_string(),
+        path: vmt_path,
+        color: [color_rgb[0], color_rgb[1], color_rgb[2], alpha_u8],
+        texture_absent: base_tex_path.is_some() && texture_data.is_none(),
+        missing_texture_key: if texture_data.is_none() {
+            base_tex_path.clone()
+        } else {
+            None
+        },
+        texture: texture_data,
+        alpha_test,
+        translucent,
+        no_cull,
+        wireframe: shader
+            .as_deref()
+            .map(|s| s.eq_ignore_ascii_case("wireframe"))
+            .unwrap_or(false),
+        unlit: is_unlit,
+        envmap_tint: parse_dollar_envmap(vdf, [1.0, 1.0, 1.0]),
+        additive,
+        vertexalpha: parse_dollar_flag(vdf, "$vertexalpha"),
+        texture_scroll: parse_texture_scroll(vdf),
+        ..MaterialData::default()
+    }
+}
+
 /// 从 BSP 文件加载材质（带失败回退），是 `gltf_builder::push_or_get_material_bsp` 的加载入口。
 ///
 /// 返回：成功返回解析结果；失败返回 `MaterialData`，先按**材质名**查
@@ -1742,8 +1966,9 @@ pub fn load_material_fallback_bsp(
 /// - `vmt_parser::from_str` 不认该着色器时**不报错**：打一行 `println!`，返回只带
 ///   `path` / `color`（来自 `parse_dollar_color`）/ `wireframe` 的材质。
 /// - VMT 没有 `$basetexture` 时也不报错：返回同上但不设 `wireframe` 的材质。
-/// - 找不到 VMT（含基名回退也没命中）、跟 include 时找不到被引文件、字节不是合法 UTF-8：
-///   返回 `Err`（`Error::Other` 文本会列出试过的全部路径，UTF-8 失败走 `Error::Utf8Error`）。
+/// - 找不到 VMT（含基名回退也没命中）、跟 include 时找不到被引文件：返回 `Err`
+///   （`Error::Other` 文本会列出试过的全部路径）。`patch` 母材质已找到但类型化解析失败时
+///   走扁平原文兜底；VMT 字节不是合法 UTF-8 时按 lossy 解码继续解析。
 ///
 /// 参数：`name` 是材质名，先去掉结尾的 `.vmt`；`_paths` **不使用**（查找路径全由本函数自造）；
 /// `options` 只用于 `vmt_stem_index` 的基名回退。
@@ -1821,106 +2046,15 @@ pub(crate) fn load_material_bsp(
         }
     };
 
-    let vdf = String::from_utf8(vmt_data.to_vec())?;
+    let vdf = String::from_utf8_lossy(&vmt_data).into_owned();
 
     let material = match vmt_parser::from_str(&vdf) {
         Ok(material) => material,
         Err(e) => {
-            if parse_shader_name(&vdf)
-                .map(|s| s.eq_ignore_ascii_case("refract"))
-                .unwrap_or(false)
-            {
-                return Ok(load_refract_material(name, vmt_path, &vdf, bsp, options));
-            }
-            if parse_shader_name(&vdf)
-                .map(|s| s.eq_ignore_ascii_case("windowimposter"))
-                .unwrap_or(false)
-            {
-                return Ok(load_window_imposter_material(name, vmt_path, &vdf, bsp));
-            }
-            // 处理不支持的材质类型（如 Modulate 等）：从原文兜底提取贴图与混合参数
+            // 处理不支持的材质类型（如 Modulate / Water / Refract_DX90 等）：
+            // 先按着色器名分流，其余从原文兜底提取贴图与混合参数。
             println!("Unsupported material type: {:?}", e);
-            let shader = parse_shader_name(&vdf);
-            let lower = vdf.to_ascii_lowercase();
-            let emissive = parse_emissive_blend(&vdf);
-            let base_tex_path = parse_dollar_value(&vdf, &lower, "\"$basetexture\"")
-                .map(|s| s.replace('\\', "/").trim_matches('/').to_string())
-                .filter(|s| !s.is_empty())
-                .or_else(|| emissive.as_ref().map(|(t, _)| t.clone()));
-            let texture_data = base_tex_path.as_deref().and_then(|tex_path| {
-                match load_texture_payload_bsp_ex(tex_path, bsp, options, parse_animated_texture_fps(&vdf)) {
-                    Ok((payload, vtf_flags, anim_info)) => {
-                        let tex_name = match anim_info {
-                            Some((frames, _)) => format!("{}#anim{}", tex_path, frames),
-                            None => tex_path.to_string(),
-                        };
-                        Some(TextureData {
-                            name: tex_name,
-                            payload,
-                            vtf_flags,
-                        })
-                    }
-                    Err(_) => options.fallback_texture_data(&[tex_path, name], tex_path.to_string(), 8),
-                }
-            });
-            let explicit_alpha = parse_explicit_alpha(&vdf, &lower, None);
-            let alpha01 = explicit_alpha.unwrap_or(1.0);
-            let alpha_u8 = if explicit_alpha.is_some() {
-                (alpha01 * 255.0).round() as u8
-            } else {
-                255
-            };
-            let color_rgb = if let Some((_, rgb)) = emissive {
-                rgb
-            } else {
-                parse_vmt_color_tint(&vdf).unwrap_or([255, 255, 255])
-            };
-            let additive = parse_dollar_flag(&vdf, "$additive");
-            let translucent = parse_dollar_flag(&vdf, "$translucent") || alpha01 < 1.0;
-            let no_cull = parse_dollar_flag(&vdf, "$nocull");
-            let alpha_test = if parse_dollar_flag(&vdf, "$alphatest") {
-                Some(
-                    parse_dollar_f32(&vdf, &lower, "\"$alphatestreference\"")
-                        .filter(|&r| r > 0.0 && r < 1.0)
-                        .unwrap_or(0.5),
-                )
-            } else {
-                None
-            };
-            let is_unlit = emissive.is_some()
-                || shader
-                    .as_deref()
-                    .map(|s| {
-                        s.eq_ignore_ascii_case("unlitgeneric")
-                            || s.eq_ignore_ascii_case("unlittwotexture")
-                            || (s.eq_ignore_ascii_case("modulate") && additive)
-                    })
-                    .unwrap_or(false);
-            return Ok(MaterialData {
-                name: name.to_string(),
-                path: vmt_path,
-                color: [color_rgb[0], color_rgb[1], color_rgb[2], alpha_u8],
-                texture_absent: base_tex_path.is_some() && texture_data.is_none(),
-                missing_texture_key: if texture_data.is_none() {
-                    base_tex_path.clone()
-                } else {
-                    None
-                },
-                texture: texture_data,
-                alpha_test,
-                translucent,
-                no_cull,
-                wireframe: shader
-                    .as_deref()
-                    .map(|s| s.eq_ignore_ascii_case("wireframe"))
-                    .unwrap_or(false),
-                unlit: is_unlit,
-                envmap_tint: parse_dollar_envmap(&vdf, [1.0, 1.0, 1.0]),
-                additive,
-                vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
-                texture_scroll: parse_texture_scroll(&vdf),
-                ..MaterialData::default()
-            });
+            return Ok(load_unparsed_material(name, vmt_path, &vdf, None, bsp, options));
         }
     };
 
@@ -1934,13 +2068,13 @@ pub(crate) fn load_material_bsp(
     // `$envmap` patch 全部如此，作者意图是 0.02~0.66）。这里把原文拼在 patch 之后给扫描用：
     // 同名键 patch 在前 ⇒ patch 自己的声明仍然优先。
     let mut included_vdf: Option<String> = None;
-    let material = material.resolve(|path| {
-        // 生成若干候选的路径格式
-        let path = path.trim_start_matches('/').trim_start_matches("materials/"); // 剥掉 VBSP patch include 自带的 materials/ 前缀
-        let possible_paths = vec![
-            format!("materials/{}", path),
-            format!("materials/{}", path.to_lowercase())
-        ];
+    let mut include_failed = false;
+    let material = match material.resolve(|path| {
+        // include 路径归一：反斜杠转 `/`，折叠重复 `/` 并去掉首尾 `/`，再剥**一层**
+        // `materials/` 前缀；若剥完仍以 `materials/` 开头（如 `materials/materials/metal/x`
+        // 这类包内真实路径），保留原形并追加继续剥离后的候选。
+        let clean = include_candidate_paths(path);
+        let possible_paths = clean;
 
         // 逐个尝试上面的候选路径
         let hit = possible_paths.iter().find_map(|full_path| {
@@ -1950,7 +2084,7 @@ pub(crate) fn load_material_bsp(
             }
         });
         if let Some(data) = hit {
-            let vdf = String::from_utf8(data.to_vec())?;
+            let vdf = String::from_utf8_lossy(&data.to_vec()).into_owned();
             if included_vdf.is_none() {
                 included_vdf = Some(vdf.clone());
             }
@@ -1958,19 +2092,38 @@ pub(crate) fn load_material_bsp(
         }
         // 回退 VMT 文本：地图 patch 材质 `$include` 的基 VMT 往往不在 pakfile（游戏本体自带），
         // 与顶层查找共用同一张表；键归一（去 .vmt 后缀/反斜杠/小写）后再查，查不到才报错。
-        let lower_path = path.replace('\\', "/").to_ascii_lowercase();
-        let trimmed = lower_path.trim_matches('/');
-        let no_prefix = trimmed.strip_prefix("materials/").unwrap_or(trimmed);
-        let fallback_key = no_prefix.strip_suffix(".vmt").unwrap_or(no_prefix);
-        if let Some(text) = options.vmt_fallback.get(fallback_key) {
+        let fallback_key = include_fallback_key(path);
+        if let Some(text) = options.vmt_fallback.get(&fallback_key) {
             if included_vdf.is_none() {
                 included_vdf = Some(text.clone());
             }
             return Ok::<_, Error>(text.clone());
         }
+        include_failed = true;
         let paths_str = possible_paths.join(", ");
         Err(Error::Other(format!("Can't find file in BSP. Tried: {}", paths_str)))
-    })?;
+    }) {
+        Ok(material) => material,
+        Err(e) => {
+            if include_failed {
+                return Err(e);
+            }
+            // patch 母材质已读到，但类型化解析（如非标准数组字段）失败：按扁平文本兜底。
+            let combined = match &included_vdf {
+                Some(included) => format!("{}\n{}", vdf, included),
+                None => vdf,
+            };
+            let included_shader = included_vdf.as_deref().and_then(parse_shader_name);
+            return Ok(load_unparsed_material(
+                name,
+                vmt_path,
+                &combined,
+                included_shader.as_deref(),
+                bsp,
+                options,
+            ));
+        }
+    };
 
     // 扁平扫描用文本：patch 原文 + 母材质原文（见 `included_vdf` 的说明）。
     let vdf = match included_vdf {
@@ -1986,21 +2139,25 @@ pub(crate) fn load_material_bsp(
         vmt_parser::material::Material::Water(_) | vmt_parser::material::Material::Refract(_)
     );
     let vdf_lower_base = vdf.to_ascii_lowercase();
-    let raw_base_fallback = if !is_water_or_refract && material.base_texture().is_none() {
+    let typed_base = material
+        .base_texture()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_base_fallback = if !is_water_or_refract && typed_base.is_none() {
         parse_dollar_value(&vdf, &vdf_lower_base, "\"$basetexture\"")
-            .map(|s| s.replace('\\', "/").trim_matches('/').to_string())
+            .map(|s| normalize_vtf_ref(&s))
             .filter(|s| !s.is_empty())
     } else {
         None
     };
-    let base_texture = match material.base_texture().or(raw_base_fallback.as_deref()) {
+    let base_texture = match typed_base.or(raw_base_fallback.as_deref()) {
         Some(texture) => texture,
         None => {
-            let water = matches!(material, vmt_parser::material::Material::Water(_)); // Water 无 $basetexture ⇒ 上游口径的半透明水色
+            let shader = parse_shader_name(&vdf);
+            let water = matches!(material, vmt_parser::material::Material::Water(_))
+                || shader_is_water(shader.as_deref(), &vdf_lower_base); // Water 无 $basetexture ⇒ 上游口径的半透明水色
             let refract = matches!(material, vmt_parser::material::Material::Refract(_))
-                || parse_shader_name(&vdf)
-                    .map(|s| s.eq_ignore_ascii_case("refract"))
-                    .unwrap_or(false);
+                || shader_is_refract(shader.as_deref());
             if refract {
                 let mut mat = load_refract_material(name, vmt_path, &vdf, bsp, options);
                 mat.no_cull = mat.no_cull || material.no_cull();
@@ -2386,24 +2543,38 @@ fn load_texture_bsp(
     }
 }
 
-/// 在 pakfile 里按 4 条候选路径找这张贴图的 VTF 字节（原态 / 全小写 / 全大写 / 斜杠换下划线）。
+/// VTF 查找候选：正斜杠与反斜杠两种分隔符各试原态 / 小写 / 大写 / 分隔符换下划线。
+/// 部分地图 pakfile 的 VTF 条目名本身保留 Windows 反斜杠，而 VMT 引用解析后已转 `/`，
+/// 或反过来；`Packfile::get` 只做 exact 与小写索引查找，不归一分隔符，所以两种都要试。
+fn vtf_candidate_paths(name: &str) -> Vec<String> {
+    let slash = normalize_vtf_ref(name);
+    let backslash = slash.replace('/', "\\");
+    let mut out: Vec<String> = Vec::new();
+    for form in [slash.as_str(), backslash.as_str()] {
+        if form.is_empty() {
+            continue;
+        }
+        for candidate in [
+            format!("materials/{}.vtf", form),
+            format!("materials/{}.vtf", form.to_lowercase()),
+            format!("materials/{}.vtf", form.to_uppercase()),
+            format!("materials/{}.vtf", form.replace(['/', '\\'], "_")),
+        ] {
+            if !out.contains(&candidate) {
+                out.push(candidate);
+            }
+        }
+    }
+    out
+}
+
+/// 在 pakfile 里按正反斜杠各 4 条候选路径找这张贴图的 VTF 字节。
 ///
 /// 与解码分开，是为了让探针路径（只判可解、不解像素）与真解码共用同一套路径口径 ——
 /// 两份实现一定会漂移。
 fn find_vtf_bytes(name: &str, bsp: &Bsp) -> Result<Vec<u8>, Error> {
-    let name = name.trim_end_matches(".vtf").trim_start_matches('/');
-
-    // 生成若干候选的 VTF 文件路径格式
-    let possible_paths = vec![
-        // 原始格式
-        format!("materials/{}.vtf", name),
-        // 小写格式
-        format!("materials/{}.vtf", name.to_lowercase()),
-        // 大写格式
-        format!("materials/{}.vtf", name.to_uppercase()),
-        // 替换斜杠为下划线
-        format!("materials/{}.vtf", name.replace('/', "_"))
-    ];
+    let name = normalize_vtf_ref(name);
+    let possible_paths = vtf_candidate_paths(&name);
 
     // 逐个尝试上面的候选路径
     possible_paths
@@ -2442,7 +2613,7 @@ fn vtf_loadable(vtf_data: &[u8]) -> bool {
         .is_ok()
 }
 
-/// `texture_utils::image` 的 `decode` 有分支的格式（14 个）。
+/// `texture_utils::image` 的 `decode` 有分支的格式（17 个）。
 ///
 /// **保守方向**：将来给 `decode` 新增解码臂而这里没跟上时，那个格式会走慢路（真解一次）——
 /// 结论仍然正确，只是慢一些；**不会**把「能解」误判成「不能解」。
@@ -2458,6 +2629,7 @@ fn has_decode_arm(f: crate::texture_utils::image::ImageFormat) -> bool {
             | F::Rgb888
             | F::Bgr888
             | F::Bgra8888
+            | F::Bgrx8888
             | F::Abgr8888
             | F::Argb8888
             | F::Ia88
@@ -2545,8 +2717,8 @@ fn load_window_imposter_material(
 }
 
 /// 统一 VTF 解码入口：外部 `vtf` crate 存在通道序缺陷或缺失的格式
-/// （`Bgr888` 不交换 B↔R 会导致红橙反蓝；`Bgra8888` / `Abgr8888` / `Argb8888` / `Rgb565` /
-/// `Rgba16161616f` 走本仓实现）优先走本仓 `texture_utils`，其余格式 crate 优先、失败回落本仓。
+/// （`Bgr888` 不交换 B↔R 会导致红橙反蓝；`Bgrx8888` / `Bgra8888` / `Abgr8888` / `Argb8888` /
+/// `Rgb565` / `Rgba16161616f` 走本仓实现）优先走本仓 `texture_utils`，其余格式 crate 优先、失败回落本仓。
 ///
 /// crate 的 `Ok` 分支经 `into_rgba8()` 重建精确容器：crate 的未压缩格式会返回
 /// 「Rgb8 变体 + 多 25% 容量」的容器，PNG 编码按 `color()` 算期望长度会触发断言 panic。
@@ -2555,7 +2727,13 @@ fn decode_vtf_image(vtf_data: &[u8]) -> Result<DynamicImage, Error> {
     if let Ok(vtf) = crate::texture_utils::from_bytes(vtf_data) {
         if matches!(
             vtf.highres_image.format,
-            F::Bgr888 | F::Bgra8888 | F::Abgr8888 | F::Argb8888 | F::Rgb565 | F::Rgba16161616f
+            F::Bgr888
+                | F::Bgrx8888
+                | F::Bgra8888
+                | F::Abgr8888
+                | F::Argb8888
+                | F::Rgb565
+                | F::Rgba16161616f
         ) {
             if let Ok(img) = vtf.highres_image.decode(0) {
                 return Ok(DynamicImage::ImageRgba8(img.into_rgba8()));
@@ -2744,5 +2922,311 @@ VertexLitGeneric
             super::parse_explicit_alpha(vmt_none, &vmt_none.to_ascii_lowercase(), Some(1.0)),
             None
         );
+    }
+
+    #[test]
+    fn include_paths_collapse_slashes_and_keep_package_materials_prefix() {
+        let dual = super::include_candidate_paths("materials//GLASS2.vmt");
+        assert!(dual.contains(&"materials/glass2.vmt".to_string()));
+        assert_eq!(super::include_fallback_key("materials//GLASS2.vmt"), "glass2");
+
+        let nested = super::include_candidate_paths("materials/materials/metal/METALGRATE_001C_T.vmt");
+        assert_eq!(nested[0], "materials/materials/metal/METALGRATE_001C_T.vmt");
+        assert!(nested.iter().any(|p| p == "materials/metal/metalgrate_001c_t.vmt"));
+        assert_eq!(
+            super::include_fallback_key("materials/materials/metal/METALGRATE_001C_T.vmt"),
+            "metal/metalgrate_001c_t"
+        );
+
+        let backslash = super::include_candidate_paths("materials\\surf_movisum\\GridBase_Diffuse.vmt");
+        assert!(backslash.iter().any(|p| p == "materials/surf_movisum/gridbase_diffuse.vmt"));
+    }
+
+    #[test]
+    fn vtf_paths_cover_backslash_package_entries() {
+        let candidates = super::vtf_candidate_paths("RealWorldTextures2\\Roof\\roof_07");
+        assert!(candidates.contains(&"materials/realworldtextures2\\roof\\roof_07.vtf".to_string()));
+        assert!(candidates.contains(&"materials/realworldtextures2/roof/roof_07.vtf".to_string()));
+        assert!(candidates.contains(&"materials/REALWORLDTEXTURES2\\ROOF\\ROOF_07.vtf".to_string()));
+        assert!(candidates.contains(&"materials/RealWorldTextures2_Roof_roof_07.vtf".to_string()));
+    }
+
+    #[test]
+    fn include_paths_strip_materials_prefix_case_insensitively() {
+        let upper = super::include_candidate_paths("Materials/Foo.vmt");
+        assert!(upper.contains(&"materials/Foo.vmt".to_string()));
+        assert!(upper.contains(&"materials/foo.vmt".to_string()));
+        assert!(!upper.iter().any(|p| p == "materials/materials/foo.vmt"));
+        assert_eq!(super::include_fallback_key("Materials/Foo.vmt"), "foo");
+        assert_eq!(super::include_fallback_key("MATERIALS\\Metal\\Bar.VMT"), "metal/bar");
+        assert_eq!(super::include_fallback_key("materials/Materials/Metal/Baz.vmt"), "metal/baz");
+
+        let nested = super::include_candidate_paths("Materials/Materials/Metal/Bar.vmt");
+        assert_eq!(nested[0], "materials/Materials/Metal/Bar.vmt");
+        assert!(nested.contains(&"materials/materials/metal/bar.vmt".to_string()));
+        assert!(nested.contains(&"materials/metal/bar.vmt".to_string()));
+    }
+
+    /// 造一份只含根节点/单叶与指定 pakfile 条目的最小 BSP，让材质加载测试走真实 `Bsp::read`。
+    fn synthetic_bsp(files: &[(&str, &[u8])]) -> crate::vbsp::Bsp {
+        use std::io::{Cursor, Write};
+
+        const HEADER_SIZE: usize = 8 + 64 * 16;
+        const L_ENTITIES: usize = 0;
+        const L_PLANES: usize = 1;
+        const L_NODES: usize = 5;
+        const L_LEAVES: usize = 10;
+        const L_GAMELUMP: usize = 35;
+        const L_PAKFILE: usize = 40;
+
+        fn push_lump(
+            directory: &mut [(u32, u32, u32, u32); 64],
+            body: &mut Vec<u8>,
+            index: usize,
+            bytes: &[u8],
+            version: u32,
+        ) {
+            const HEADER_SIZE: usize = 8 + 64 * 16;
+            assert_eq!(directory[index].1, 0, "lump {index} already filled");
+            let offset = HEADER_SIZE + body.len();
+            directory[index] = (offset as u32, bytes.len() as u32, version, 0);
+            body.extend_from_slice(bytes);
+        }
+
+        // 材质加载只用到 pakfile；Bsp::read 仍要求实体、平面、节点、叶与 sprp game lump 齐全。
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::FileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for (name, bytes) in files {
+            zip.start_file(*name, options).expect("start zip entry");
+            zip.write_all(bytes).expect("write zip entry");
+        }
+        let zip_bytes = zip.finish().expect("finish zip").into_inner();
+
+        let mut directory = [(0u32, 0u32, 0u32, 0u32); 64];
+        let mut body: Vec<u8> = Vec::new();
+        push_lump(
+            &mut directory,
+            &mut body,
+            L_ENTITIES,
+            b"{\n\"classname\" \"worldspawn\"\n}\n",
+            0,
+        );
+
+        let mut plane = Vec::new();
+        for value in [0.0f32, 0.0, 1.0, 0.0] {
+            plane.extend_from_slice(&value.to_le_bytes());
+        }
+        plane.extend_from_slice(&0i32.to_le_bytes());
+        push_lump(&mut directory, &mut body, L_PLANES, &plane, 0);
+
+        let mut node = Vec::new();
+        node.extend_from_slice(&0i32.to_le_bytes());
+        node.extend_from_slice(&(-1i32).to_le_bytes());
+        node.extend_from_slice(&(-1i32).to_le_bytes());
+        node.resize(32, 0);
+        push_lump(&mut directory, &mut body, L_NODES, &node, 0);
+
+        push_lump(&mut directory, &mut body, L_LEAVES, &[0u8; 32], 0);
+
+        // sprp 静态道具 game lump：一个空目录条目，载荷是 dict/leaf/props 三个零计数。
+        let sprp_offset = HEADER_SIZE + body.len() + 20;
+        let mut game_lump = Vec::new();
+        game_lump.extend_from_slice(&1i32.to_le_bytes());
+        game_lump.extend_from_slice(&i32::from_be_bytes(*b"sprp").to_le_bytes());
+        game_lump.extend_from_slice(&0u16.to_le_bytes());
+        game_lump.extend_from_slice(&10u16.to_le_bytes());
+        game_lump.extend_from_slice(&(sprp_offset as i32).to_le_bytes());
+        game_lump.extend_from_slice(&12i32.to_le_bytes());
+        push_lump(&mut directory, &mut body, L_GAMELUMP, &game_lump, 10);
+        body.extend_from_slice(&[0u8; 12]);
+
+        push_lump(&mut directory, &mut body, L_PAKFILE, &zip_bytes, 0);
+
+        let mut out = Vec::with_capacity(HEADER_SIZE + body.len());
+        out.extend_from_slice(b"VBSP");
+        out.extend_from_slice(&20u32.to_le_bytes());
+        for (offset, length, version, ident) in directory {
+            out.extend_from_slice(&offset.to_le_bytes());
+            out.extend_from_slice(&length.to_le_bytes());
+            out.extend_from_slice(&version.to_le_bytes());
+            out.extend_from_slice(&ident.to_le_bytes());
+        }
+        out.extend_from_slice(&body);
+        crate::vbsp::Bsp::read(&out).expect("synthetic BSP should parse")
+    }
+
+    /// 1×1 的 7.1 Bgr888 VTF：头字段实写 63 字节，偏移按头声明的 64 取高清图起点。
+    fn tiny_bgr888_vtf() -> Vec<u8> {
+        use crate::texture_utils::image::ImageFormat;
+        use crate::texture_utils::vtf::{ResourceList, VTFHeader};
+
+        let header = VTFHeader {
+            signature: VTFHeader::SIGNATURE,
+            version: [7, 1],
+            header_size: 64,
+            width: 1,
+            height: 1,
+            flags: 0,
+            frames: 1,
+            first_frame: 0,
+            reflectivity: [0.0; 3],
+            bumpmap_scale: 1.0,
+            highres_image_format: ImageFormat::Bgr888,
+            mipmap_count: 1,
+            lowres_image_format: ImageFormat::Dxt1,
+            lowres_image_width: 0,
+            lowres_image_height: 0,
+            depth: 1,
+            resources: ResourceList::empty(),
+        };
+        let mut bytes = Vec::new();
+        header.write(&mut bytes).expect("write VTF header");
+        bytes.resize(64, 0);
+        bytes.extend_from_slice(&[0x10, 0x20, 0x30]);
+        bytes
+    }
+
+    const PATCH_UPPER_INCLUDE: &str = r#"
+"patch"
+{
+    "include" "Materials/Foo.vmt"
+    "replace"
+    {
+        "$envmaptint" "[0.5 0.5 0.5]"
+    }
+}
+"#;
+
+    const FOO_PARENT_VMT: &str = r#"
+"LightmappedGeneric"
+{
+    "$basetexture" "textures/foo"
+}
+"#;
+
+    #[test]
+    fn uppercase_materials_include_loads_parent_from_pak_candidate() {
+        let vtf = tiny_bgr888_vtf();
+        let bsp = synthetic_bsp(&[
+            ("materials/maps/test/patch.vmt", PATCH_UPPER_INCLUDE.as_bytes()),
+            ("materials/foo.vmt", FOO_PARENT_VMT.as_bytes()),
+            ("materials/textures/foo.vtf", &vtf),
+        ]);
+        let options = crate::bsp_to_gltf_core::ConvertOptions::default();
+        let material = super::load_material_bsp("maps/test/patch", &[], &bsp, &options)
+            .expect("uppercase Materials/ include should hit the lowercase pak entry");
+        assert_eq!(material.name, "maps/test/patch");
+        assert_eq!(material.path, "materials/maps/test/patch.vmt");
+        assert!(material.texture.is_some(), "parent $basetexture should load");
+        assert!(material.water.is_none());
+    }
+
+    #[test]
+    fn uppercase_materials_include_resolves_fallback_key_without_prefix() {
+        let vtf = tiny_bgr888_vtf();
+        let bsp = synthetic_bsp(&[
+            ("materials/maps/test/patch.vmt", PATCH_UPPER_INCLUDE.as_bytes()),
+            ("materials/textures/foo.vtf", &vtf),
+        ]);
+        let mut options = crate::bsp_to_gltf_core::ConvertOptions::default();
+        options
+            .vmt_fallback
+            .insert("foo".to_string(), FOO_PARENT_VMT.to_string());
+        let material = super::load_material_bsp("maps/test/patch", &[], &bsp, &options)
+            .expect("fallback entry 'foo' should satisfy the uppercase Materials/ include");
+        assert!(material.texture.is_some(), "parent $basetexture should load");
+        assert!(material.water.is_none());
+    }
+
+    #[test]
+    fn missing_include_fails_instead_of_loading_patch_as_unparsed_material() {
+        let vtf = tiny_bgr888_vtf();
+        let patch = r#"
+"patch"
+{
+    "include" "Materials/Missing.vmt"
+    "replace"
+    {
+        "$basetexture" "textures/foo"
+    }
+}
+"#;
+        let bsp = synthetic_bsp(&[
+            ("materials/maps/test/patch.vmt", patch.as_bytes()),
+            ("materials/textures/foo.vtf", &vtf),
+        ]);
+        let mut options = crate::bsp_to_gltf_core::ConvertOptions::default();
+        // 带包前缀的旧键不该被拼出来；拼错会让缺失的 include 悄悄命中这份母材质。
+        options.vmt_fallback.insert(
+            "materials/missing".to_string(),
+            FOO_PARENT_VMT.to_string(),
+        );
+        let err = super::load_material_bsp("maps/test/patch", &[], &bsp, &options)
+            .err()
+            .expect("missing include must fail the material load");
+        assert!(
+            err.to_string().contains("Can't find file in BSP"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn unparsed_water_fallback_keeps_basetexture_and_colors_plain_water() {
+        let vtf = tiny_bgr888_vtf();
+        let water_with_base = r#"
+"Water2"
+{
+    "$basetexture" "textures/water"
+}
+"#;
+        let plain_water = r#"
+"Water2"
+{
+    "$abovewater" "1"
+}
+"#;
+        let bsp = synthetic_bsp(&[
+            ("materials/maps/test/water2_base.vmt", water_with_base.as_bytes()),
+            ("materials/maps/test/water2_plain.vmt", plain_water.as_bytes()),
+            ("materials/textures/water.vtf", &vtf),
+        ]);
+        let options = crate::bsp_to_gltf_core::ConvertOptions::default();
+
+        let textured = super::load_material_bsp("maps/test/water2_base", &[], &bsp, &options)
+            .expect("unparsed water with $basetexture should load");
+        assert!(textured.texture.is_some(), "unparsed fallback must keep $basetexture");
+        assert!(textured.water.is_none());
+        assert_eq!(textured.color, [255, 255, 255, 255]);
+        assert!(!textured.translucent);
+
+        let plain = super::load_material_bsp("maps/test/water2_plain", &[], &bsp, &options)
+            .expect("unparsed water without $basetexture should load");
+        assert!(plain.texture.is_none());
+        assert!(plain.water.is_some());
+        assert_eq!(plain.color, super::WATER_COLOR);
+        assert!(plain.translucent);
+    }
+
+    #[test]
+    fn typed_water_material_path_is_unaffected_by_unparsed_fallback() {
+        let vtf = tiny_bgr888_vtf();
+        let typed_water = r#"
+"Water"
+{
+    "$basetexture" "textures/water"
+}
+"#;
+        let bsp = synthetic_bsp(&[
+            ("materials/maps/test/typed_water.vmt", typed_water.as_bytes()),
+            ("materials/textures/water.vtf", &vtf),
+        ]);
+        let options = crate::bsp_to_gltf_core::ConvertOptions::default();
+        let material = super::load_material_bsp("maps/test/typed_water", &[], &bsp, &options)
+            .expect("typed water should still take the parser path");
+        assert!(material.texture.is_some(), "typed water keeps its $basetexture");
+        assert!(material.water.is_none());
+        assert!(material.translucent);
+        assert!(material.no_cull);
     }
 }

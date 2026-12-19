@@ -83,6 +83,7 @@ import { advanceRefractAnimation, resetRefractTextures } from '../shader/refract
 import { resetLocalCubemaps } from '../environment/local-cubemaps.js';
 import { raycastSolidFraction } from './lasers.js';
 import { parseEntityIoBlocks, type EntityBlockRecords } from './particles.js';
+import type { WorldTextUpdate } from '../../ts-shared/entity/types.js';
 import {
   parseEntityVolumeBoxes,
   type DustVolumeBox,
@@ -822,6 +823,11 @@ export class RenderSession {
     return this.extras.spriteVisible(entityIndex);
   }
 
+  /** 运行期 `TurnOn` / `TurnOff`；未知下标（不是 env_beam）返回 false。 */
+  setBeamVisible(entityIndex: number, visible: boolean): boolean {
+    return this.extras.setBeamVisible(entityIndex, visible);
+  }
+
   /** 运行期 `Start` / `Stop`；未知/未覆盖的 effect 返回 false。 */
   setParticleActive(entityIndex: number, active: boolean): boolean {
     return this.extras.setParticleActive(entityIndex, active);
@@ -830,6 +836,11 @@ export class RenderSession {
   /** 当前粒子门控状态；null = 该实体没有可门控的粒子对象。 */
   particleActive(entityIndex: number): boolean | null {
     return this.extras.particleActive(entityIndex);
+  }
+
+  /** 运行期 point_worldtext 文本/样式更新；实体不存在或不是文字实体时返回 false 且不抛错。 */
+  setWorldText(entityIndex: number, update: Partial<WorldTextUpdate>): boolean {
+    return this.extras.setWorldText(entityIndex, update);
   }
 
   /** 把一条源实体输入事件（`EntityEvent.kind === 'input'` 的 `detail` = `classname.InputName`）映射到图元显隐/启停。 */

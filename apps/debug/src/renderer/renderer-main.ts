@@ -1063,6 +1063,17 @@ export class RendererMain extends RendererMainBase {
     return 1;
   }
 
+  /** 玩家开火（左键）：从相机视线对最近的可受击实体造成伤害（Boss / 破坏物 / 射击按钮）。 */
+  attackPressed(damage = 25, reach = 4096): number {
+    if (!this.camera || !this.gameplay) return 0;
+    this._fwdDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const eye: [number, number, number] = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
+    const dir: [number, number, number] = [this._fwdDir.x, this._fwdDir.y, this._fwdDir.z];
+    const hit = this.gameplay.damageFromView(eye, dir, damage, reach);
+    if (hit > 0) this.needsRender = true;
+    return hit;
+  }
+
   /** 玩家按 G（关联）：对视线命中的可交互实体展开右侧关联浮层（常驻、可折叠/删除条目），连锁连线同时常驻；对同一实体再按 G 关闭（连线一起收起）；视线内没有可交互物时，若浮层开着也按 G 收起（根实体失效后的冻结态也能关掉）。 */
   chainPressed(reach = 80): number {
     if (!this.camera || !this.gameplay) return 0;

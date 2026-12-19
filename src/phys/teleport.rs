@@ -88,6 +88,50 @@ pub struct TeleportDestination {
     pub preserve_vel_and_angles: bool,
 }
 
+/// 门控节点（与 wasm 导出 `ResolvedFilterNode` 对齐，由 JSON 的 `filter_multi` 字段承载）。
+///
+/// 节点的 `negated` 是所在 filter 实体的 `Negated`，作用于该节点的基础结果，嵌套时逐层生效。
+#[derive(Clone, Debug, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TeleportFilterNode {
+    Name {
+        pattern: String,
+        #[serde(default)]
+        negated: bool,
+    },
+    Class {
+        pattern: String,
+        #[serde(default)]
+        negated: bool,
+    },
+    Team {
+        team: i32,
+        #[serde(default)]
+        negated: bool,
+    },
+    /// `filter_enemy`：`pattern` 空串=通过；否则按 [`name_matches`] 匹配玩家名（无 `!player` 特判）。
+    Enemy {
+        pattern: String,
+        #[serde(default)]
+        negated: bool,
+    },
+    /// 与玩家状态无关的常量 filter：`pass` 是 `negated` 作用前的基础结果。
+    Constant {
+        #[serde(default)]
+        pass: bool,
+        #[serde(default)]
+        negated: bool,
+    },
+    Multi {
+        #[serde(default)]
+        or_mode: bool,
+        #[serde(default)]
+        negated: bool,
+        #[serde(default)]
+        children: Vec<TeleportFilterNode>,
+    },
+}
+
 /// 传送触发器（`triggers[]` 的一项）：一条 = 模型的一个 brush 区域。
 /// `planes` 非空时用凸包判定，为空时回退 `mins` / `maxs` 的 AABB。
 #[derive(Clone, Debug)]
@@ -123,14 +167,26 @@ pub struct TeleportTrigger {
     /// 地图 `trigger_teleport` 的 `Enable` / `Disable` 输入经
     /// `PhysWorld::set_teleport_enabled` 切换。
     pub enabled: bool,
+    /// trigger 原始 `filtername`（未解析；无法展开的 filter 告警时用于指出引用名）。
+    pub filtername: Option<String>,
     /// 名门控（`filter_activator_name`）：`from_json` 的 `filter_name` 字段，值为
-    /// filter 实体 `filtername` 解析出的允许名模式。`None` = 无过滤；模式语义见
-    /// [`name_matches`]（大小写不敏感、只支持末尾 `*`）。
+    /// filter 实体 `filtername` 解析出的允许名模式（`!player` 匹配玩家自身）。
+    /// `None` = 无此类门控；模式语义见 [`name_matches`]。
     pub filter_name: Option<String>,
-    /// 名门控是否取反（`filter_negated`，来自 filter 实体的 `Negated` 键）。false =
-    /// 名字匹配才放行；true = **名字不匹配才放行**。surf_666 起点 3 条门控全是
+    /// 扁平条件（名称 / 类 / 队伍）是否取反（`filter_negated`，来自 filter 实体的 `Negated` 键）。
+    /// false = 条件成立才放行；true = **条件不成立才放行**。surf_666 起点 3 条门控全是
     /// Negated=1：默认无名反而放行回卷，拿到 krazy1/krazy3 才禁用对应回卷。
     pub filter_negated: bool,
+    /// 类门控（`filter_activator_class`）：`filterclass` 模式，与玩家类名 `"player"` 比较。
+    pub filter_class: Option<String>,
+    /// 队伍门控（`filter_activator_team`）：`filterteam` 整数，与 `TeleportManager::player_team` 比较。
+    pub filter_team: Option<i32>,
+    /// filter 图无法静态展开（循环引用，`filtername` 指向的 `filter_multi` 图成环）；开启 filter
+    /// 判定时保守拒绝触发。未知 / 非 filter / 未注册 filter 类的引用不置位，按通过处理。
+    pub filter_unknown: bool,
+    /// 节点式门控：`filter_multi` 展开结果，或 `filter_enemy` / 恒真 / 恒假 filter 的单节点；
+    /// `Some` 时替代扁平条件判定。
+    pub filter_multi: Option<TeleportFilterNode>,
     /// 是否已进入过该区域。**没有任何判定读它**：写入点只有 `from_json` 的初值 false、
     /// `on_teleported` 的统一清零、以及种子面 `seed_trigger_inside`。
     pub inside: bool,
@@ -142,21 +198,40 @@ pub struct TeleportTrigger {
 /// `triggers` / `destinations` 公开可读；`cooldown` 私有，写路径只有 `check`（置 0.5
 /// 或递减）、`reset_cooldown`（写 0.0）、`seed_cooldown`（写任意值）三条。
 ///
-/// 注意 `Default` 派生的 `filter_enabled` 是 `false`；正常路径由
-/// [`TeleportManager::from_json`] 置 `true`（带名门控）。
-#[derive(Clone, Debug, Default)]
+/// 注意 `Default` 的 `filter_enabled` 是 `false`；正常路径由
+/// [`TeleportManager::from_json`] 置 `true`（带门控）。默认队伍 3（CT）。
+#[derive(Clone, Debug)]
 pub struct TeleportManager {
     pub triggers: Vec<TeleportTrigger>,
     pub destinations: Vec<TeleportDestination>,
     /// 玩家当前 targetname（实体层 `AddOutput targetname` 改名后由宿主推送，默认空串）。
     /// `check` 用它做 `filter_name` 判定：空串匹配不了任何具名 filter。
     pub player_name: String,
-    /// 名门控总开关（默认开）：关掉时 `check` 忽略所有 `filter_name`，所有名门控均视为通过
-    /// （仍受 `enabled`、客户端位掩码与 `dest_index` 检查约束）。供 `__vbspTeleportFilterOff` 关闭。
+    /// 玩家队伍编号（实体层 `teamnum`），默认 3（CT）；供 `filter_activator_team` 判定。
+    pub player_team: u32,
+    /// 门控总开关（默认开）：关掉时 `check` 忽略全部 filter 门控（含无法展开的 filter 图），
+    /// 视为通过（仍受 `enabled`、客户端位掩码与 `dest_index` 检查约束）。供
+    /// `__vbspTeleportFilterOff` 关闭。
     pub filter_enabled: bool,
+    /// 无法展开的 filter 告警每实例只写一次，避免每 tick 刷屏。
+    unresolved_filter_logged: bool,
     /// 冷却剩余时间（秒）。负数也会出现：`check` 只在 `> 0.0` 时递减，越过后就一直保持
     /// 那个负值，直到下一次命中或 `reset_cooldown`。
     cooldown: f64,
+}
+
+impl Default for TeleportManager {
+    fn default() -> Self {
+        Self {
+            triggers: Vec::new(),
+            destinations: Vec::new(),
+            player_name: String::new(),
+            player_team: 3,
+            filter_enabled: false,
+            unresolved_filter_logged: false,
+            cooldown: 0.0,
+        }
+    }
 }
 
 impl TeleportManager {
@@ -172,7 +247,7 @@ impl TeleportManager {
     /// 链接规则：`dest_by_name` 的键是 `targetname`、值是**数组下标**（`enumerate` 得到，
     /// 不是 BSP 实体的 `index` —— 后者是跳跃、非连续的编号，当数组下标会越界）；
     /// trigger 用 `target` 查表，查不到则 `dest_index = -1`。
-    /// 同一个 `targetname` 出现多次时后者覆盖前者（HashMap 收集语义）。
+    /// 同一个 `targetname` 出现多次时保留数组中的第一条（实体列表顺序优先）。
     ///
     /// 参数：`json` 解析失败返回 `Err(String)`。返回值：两张表的顺序与 JSON 一致，
     /// `cooldown = 0.0`、所有 `inside = false`。
@@ -201,9 +276,20 @@ impl TeleportManager {
             start_disabled: Option<bool>,
             /// 名门控（`filter_activator_name` 解析结果）；缺省 = 无过滤。
             filter_name: Option<String>,
+            /// trigger 原始 `filtername`，只用于无法展开的 filter 告警。
+            #[serde(default)]
+            filtername: Option<String>,
+            #[serde(default)]
+            filter_class: Option<String>,
+            #[serde(default)]
+            filter_team: Option<i32>,
+            #[serde(default)]
+            filter_unknown: bool,
             /// 名门控是否取反（filter 实体 `Negated` 键）；缺省 false。
             #[serde(default)]
             filter_negated: bool,
+            #[serde(default)]
+            filter_multi: Option<TeleportFilterNode>,
             #[serde(default)]
             teleport_offset: Option<[f64; 3]>,
         }
@@ -229,11 +315,11 @@ impl TeleportManager {
         // 值必须是数组下标（enumerate 得到），不能用 d.index —— 那是 BSP 实体原始编号，
         // 跳跃、非连续；当数组下标用会取到别的落点或越界。
         // 缺目标名的 trigger 在下面落到 dest_index = -1，由 check 直接跳过。
-        let dest_by_name: std::collections::HashMap<&str, usize> = destinations
-            .iter()
-            .enumerate()
-            .map(|(i, d)| (d.targetname.as_str(), i))
-            .collect();
+        let mut dest_by_name: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for (i, d) in destinations.iter().enumerate() {
+            dest_by_name.entry(d.targetname.as_str()).or_insert(i);
+        }
 
         let mut triggers = Vec::with_capacity(data.triggers.len());
         for t in &data.triggers {
@@ -263,7 +349,12 @@ impl TeleportManager {
                 start_disabled,
                 enabled: !start_disabled,
                 filter_name: t.filter_name.clone(),
+                filtername: t.filtername.clone(),
                 filter_negated: t.filter_negated,
+                filter_class: t.filter_class.clone(),
+                filter_team: t.filter_team,
+                filter_unknown: t.filter_unknown,
+                filter_multi: t.filter_multi.clone(),
                 inside: false,
                 teleport_offset: t.teleport_offset,
             });
@@ -273,7 +364,9 @@ impl TeleportManager {
             triggers,
             destinations,
             player_name: String::new(),
+            player_team: 3,
             filter_enabled: true,
+            unresolved_filter_logged: false,
             cooldown: 0.0,
         })
     }
@@ -318,10 +411,11 @@ impl TeleportManager {
     /// 随后取 `grounded = ground_ticks > 0`：它不是早退，只作 B 路径与 gap 的启用条件。
     ///
     /// 再逐个 trigger 过滤：`enabled`（运行期开关，初值 = `!start_disabled`，由实体 I/O
-    /// `Enable`/`Disable` 切换）、`filter_name` 名门控（匹配才放行，
-    /// `filter_negated` 时取反）、
+    /// `Enable`/`Disable` 切换）、filter 门控（`filter_unknown` 保守拒绝无法展开的循环引用；
+    /// 名称/类/队伍等匹配结果按 `filter_negated` 决定是否放行，节点式门控按
+    /// `filter_multi` 树求值；`filter_enabled=false` 时整段跳过）、
     /// `spawnflags` 非 0 且 0x01 / 0x40 两位都不含、`dest_index < 0`（孤儿）、
-    /// `dest_index` 越界；五道过滤都没跳过它，才试 A 路径
+    /// `dest_index` 越界；全部通过后才试 A 路径
     /// （`in_trigger_zone`）、再试 B 路径（`grounded && probe_below_foot`）。
     /// 命中即写 `cooldown = TRIGGER_COOLDOWN`（0.5 s）并返回目标点克隆。
     ///
@@ -362,12 +456,35 @@ impl TeleportManager {
             if surfing && !is_relative {
                 continue;
             }
-            // 名门控（`filter_activator_name`）：玩家名要与 filter 匹配才放行；
-            // filter 实体带 `Negated=1` 时取反（**不匹配才放行**，surf_666 起点就是这种）。
+            // 门控：无法展开的 filter 图（循环引用）在开启判定时保守拒绝（每实例告警一次）；
+            // 未知 / 非 filter 引用在上游解析为无门控，直接通过。
             // `filter_enabled=false` 是回退开关（`__vbspTeleportFilterOff`）。
             if self.filter_enabled {
-                if let Some(f) = &t.filter_name {
-                    let matched = name_matches(f, &self.player_name);
+                if t.filter_unknown {
+                    if !self.unresolved_filter_logged {
+                        self.unresolved_filter_logged = true;
+                        log_unresolved_teleport_filter(t.index, t.filtername.as_deref());
+                    }
+                    continue;
+                }
+                if let Some(node) = t.filter_multi.as_ref() {
+                    if !eval_filter_node(node, &self.player_name, self.player_team) {
+                        continue;
+                    }
+                } else {
+                    let matched = if let Some(f) = t.filter_name.as_deref() {
+                        if f.eq_ignore_ascii_case("!player") {
+                            true
+                        } else {
+                            name_matches(f, &self.player_name)
+                        }
+                    } else if let Some(f) = t.filter_class.as_deref() {
+                        name_matches(f, "player")
+                    } else if let Some(team) = t.filter_team {
+                        i64::from(self.player_team) == i64::from(team)
+                    } else {
+                        true
+                    };
                     if matched == t.filter_negated {
                         continue;
                     }
@@ -478,22 +595,96 @@ impl TeleportManager {
     }
 }
 
-/// `filter_activator_name` 的名字匹配，语义与 TS 实体层 `NamesMatch`
-/// （`src/ts-shared/entity/entity-list.ts`）一致：
-/// - 大小写不敏感（ASCII 折叠）；
-/// - 只支持**末尾** `*` 通配（`krazy*` 匹配 `krazy1`/`krazy2`），中间 `*`/`?` 不当通配符；
-/// - 空模式不匹配任何名字（含空名），与 Source `CFilterName` 同口径。
+/// filter 名字/类名匹配，与 TS 实体层 `namesMatch`
+/// （`src/ts-shared/entity/entity-list.ts`）逐分支一致：
+/// 从首字符起按大小写不敏感比较 ASCII，全部字符同时耗尽返回 true；否则查询在
+/// 首个不匹配位置（或模式末尾）的字符是 `*` 即返回 true。
+/// 因此空模式只匹配空名字，`*` 匹配任意名字，末尾 `*` 是前缀通配，内部 `*` 只在
+/// 不匹配位置返回 true（不要求后缀匹配）。`?` 不当通配符。
 pub fn name_matches(pattern: &str, name: &str) -> bool {
-    if pattern.is_empty() {
-        return false;
+    let p: Vec<char> = pattern.chars().collect();
+    let n: Vec<char> = name.chars().collect();
+    let mut i = 0usize;
+    while i < n.len() && i < p.len() {
+        if n[i] == p[i] || n[i].eq_ignore_ascii_case(&p[i]) {
+            i += 1;
+            continue;
+        }
+        break;
     }
-    match pattern.strip_suffix('*') {
-        Some(prefix) => match name.get(..prefix.len()) {
-            Some(head) => head.eq_ignore_ascii_case(prefix),
-            None => false,
-        },
-        None => name.eq_ignore_ascii_case(pattern),
+    if i == p.len() && i == n.len() {
+        return true;
     }
+    p.get(i) == Some(&'*')
+}
+
+/// 递归求值 `filter_multi` 组合门控树（支持 AND / OR、Negated 与嵌套 `filter_multi`），
+/// 以及与玩家状态无关的 `filter_enemy` / 恒真 / 恒假单一节点；语义对齐 TS `passesFilter`。
+///
+/// 每个节点的 `negated` 只作用于本节点的基础结果；`Multi` 先合并子节点结果（OR 空集为
+/// false，AND 空集为 true）再做取反。
+fn eval_filter_node(node: &TeleportFilterNode, player_name: &str, player_team: u32) -> bool {
+    match node {
+        TeleportFilterNode::Name { pattern, negated } => {
+            let matched = pattern.eq_ignore_ascii_case("!player") || name_matches(pattern, player_name);
+            matched != *negated
+        }
+        TeleportFilterNode::Class { pattern, negated } => {
+            name_matches(pattern, "player") != *negated
+        }
+        TeleportFilterNode::Team { team, negated } => {
+            (i64::from(player_team) == i64::from(*team)) != *negated
+        }
+        // filter_enemy：空模式匹配任意玩家（默认通过），否则按名模式匹配；没有 `!player` 特判。
+        TeleportFilterNode::Enemy { pattern, negated } => {
+            let matched = pattern.is_empty() || name_matches(pattern, player_name);
+            matched != *negated
+        }
+        TeleportFilterNode::Constant { pass, negated } => *pass != *negated,
+        TeleportFilterNode::Multi {
+            or_mode,
+            negated,
+            children,
+        } => {
+            let base = if *or_mode {
+                children
+                    .iter()
+                    .any(|c| eval_filter_node(c, player_name, player_team))
+            } else {
+                children
+                    .iter()
+                    .all(|c| eval_filter_node(c, player_name, player_team))
+            };
+            base != *negated
+        }
+    }
+}
+
+/// 无法展开的 filter 图告警：浏览器端写一次 console.warn，宿主单测写一次 stderr。
+/// 调用点只在 `check` 首次遇到 `filter_unknown` 时触发，不随 tick 重复。
+#[cfg(target_arch = "wasm32")]
+fn log_unresolved_teleport_filter(trigger_index: usize, filtername: Option<&str>) {
+    use wasm_bindgen::{JsCast, JsValue};
+    let msg = format!(
+        "[teleport] 无法展开的传送过滤器（循环引用），保守拒绝触发: trigger={trigger_index} filtername={}",
+        filtername.unwrap_or("<none>")
+    );
+    if let Ok(console) = js_sys::Reflect::get(&js_sys::global(), &JsValue::from_str("console")) {
+        if let Ok(warn) = js_sys::Reflect::get(&console, &JsValue::from_str("warn")) {
+            if let Ok(func) = warn.dyn_into::<js_sys::Function>() {
+                let _ = func.call1(&console, &JsValue::from_str(&msg));
+            }
+        }
+    }
+}
+
+/// 宿主环境的同一告警出口。
+#[cfg(not(target_arch = "wasm32"))]
+fn log_unresolved_teleport_filter(trigger_index: usize, filtername: Option<&str>) {
+    eprintln!(
+        "[teleport] 无法展开的传送过滤器（循环引用），保守拒绝触发: trigger={trigger_index} filtername={}",
+        filtername.unwrap_or("<none>")
+    );
 }
 
 /// B 路径：脚底往下 `FOOT_PROBE_DEPTH` 的**闭区间** `[pos.y - 8, pos.y]` 是否与 trigger

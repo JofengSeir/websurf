@@ -425,6 +425,18 @@
       background: var(--ch-color); border-radius: 50%;
       box-shadow: 0 0 0 1px rgba(0,0,0,0.85);
     }
+    /* 开火/命中反馈：与 game 端一致，射击提亮准星，命中时显示短暂交叉标记。 */
+    #crosshair.firing { filter: brightness(1.6); }
+    #crosshair::before, #crosshair::after {
+      content: ""; position: absolute; left: 50%; top: 50%;
+      width: 14px; height: 2px; background: #fff;
+      box-shadow: 0 0 0 1px rgba(0,0,0,0.65);
+      opacity: 0; pointer-events: none;
+      transition: opacity 0.08s ease-out;
+    }
+    #crosshair::before { transform: translate(-50%, -50%) rotate(45deg); }
+    #crosshair::after { transform: translate(-50%, -50%) rotate(-45deg); }
+    #crosshair.hit::before, #crosshair.hit::after { opacity: 1; }
     /* 准星旁飞行轨迹状态条：内容由 `apps/debug/src/app.ts` 的 `updateFlightHudUI` 写入；无轨迹/关开关时 hidden */
     #flightStatusHud {
       position: absolute; left: calc(50% + 28px); top: 50%;

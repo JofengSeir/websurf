@@ -19,11 +19,15 @@ export interface BeamEntity {
   width: number;
   /** 线性空间颜色（`rendercolor × renderamt/255`）。 */
   color: THREE.Color;
+  /** 实体块下标（运行期 `TurnOn`/`TurnOff` 寻址）；手动构造可省略。 */
+  entityIndex?: number;
+  /** 初始可见性（`spawnflags & 1` 等同 `SF_BEAM_STARTON`）；省略按可见处理。 */
+  visible?: boolean;
 }
 
 /** 从实体键值块里收集 `env_beam`。 */
 export function collectBeamEntities(blocks: EntityBlockRecords): BeamEntity[] {
-  /** `targetname` → 世界坐标（同名取第一个，与 lasers.ts 的 targetname 解析口径一致）。 */
+  /** `targetname` → 世界坐标（同名取第一个）。 */
   const origins = new Map<string, [number, number, number]>();
   for (const block of blocks) {
     const name = (block['targetname'] ?? '').trim();
@@ -33,7 +37,8 @@ export function collectBeamEntities(blocks: EntityBlockRecords): BeamEntity[] {
     origins.set(name, [src[1], src[2], src[0]]);
   }
   const out: BeamEntity[] = [];
-  for (const block of blocks) {
+  for (let entityIndex = 0; entityIndex < blocks.length; entityIndex++) {
+    const block = blocks[entityIndex];
     if (block['classname'] !== 'env_beam') continue;
     const ownSrc = parseVec3(block['origin'], [0, 0, 0]);
     const own = new THREE.Vector3(ownSrc[1], ownSrc[2], ownSrc[0]);
@@ -58,7 +63,8 @@ export function collectBeamEntities(blocks: EntityBlockRecords): BeamEntity[] {
     const width = Number.isFinite(widthRaw) && widthRaw > 0 ? widthRaw : DEFAULT_BOLT_WIDTH;
     const color = new THREE.Color();
     parseEntityColor(block['rendercolor'], block['renderamt'], color);
-    out.push({ start, end, width, color });
+    const spawnflags = Number.parseInt(block['spawnflags'] ?? '0', 10);
+    out.push({ start, end, width, color, entityIndex, visible: (spawnflags & 1) !== 0 });
   }
   return out;
 }
@@ -68,6 +74,8 @@ export class Beams {
   readonly root = new THREE.Group();
   readonly count: number;
   private readonly beams: BeamEntity[];
+  private readonly visible: Uint8Array;
+  private readonly slotByEntity = new Map<number, number>();
   private readonly texture: THREE.Texture | null;
   private readonly geometry: THREE.BufferGeometry | null;
   private readonly material: THREE.MeshBasicMaterial | null;
@@ -85,6 +93,12 @@ export class Beams {
   constructor(beams: BeamEntity[]) {
     this.beams = beams;
     this.count = beams.length;
+    this.visible = new Uint8Array(beams.length);
+    for (let i = 0; i < beams.length; i++) {
+      this.visible[i] = beams[i].visible === false ? 0 : 1;
+      const entityIndex = beams[i].entityIndex;
+      if (entityIndex !== undefined) this.slotByEntity.set(entityIndex, i);
+    }
     this.root.name = 'entity-beams';
     const quads = Math.max(1, beams.length);
     this.positions = new Float32Array(quads * 12);
@@ -144,7 +158,28 @@ export class Beams {
   }
 
   get draws(): number {
-    return this.beams.length > 0 ? 1 : 0;
+    return this.visible.some((on) => on !== 0) ? 1 : 0;
+  }
+
+  /** 当前开启的 beam 数。 */
+  get visibleCount(): number {
+    let n = 0;
+    for (let i = 0; i < this.visible.length; i++) if (this.visible[i] !== 0) n++;
+    return n;
+  }
+
+  /** 运行期 `TurnOn` / `TurnOff` / `Toggle`；非 env_beam 下标返回 false。 */
+  setEntityVisible(entityIndex: number, visible: boolean): boolean {
+    const slot = this.slotByEntity.get(entityIndex);
+    if (slot === undefined) return false;
+    this.visible[slot] = visible ? 1 : 0;
+    return true;
+  }
+
+  /** 当前可见性；非 env_beam 下标返回 null。 */
+  isEntityVisible(entityIndex: number): boolean | null {
+    const slot = this.slotByEntity.get(entityIndex);
+    return slot === undefined ? null : this.visible[slot] !== 0;
   }
 
   /** 每帧按视线方向重写加宽方向（`Cross(viewForward, beamDir)`），与 `lasers.ts` 同口径，并按 PVS 剔除不可见房间光束。 */
@@ -166,13 +201,14 @@ export class Beams {
     for (let i = 0; i < this.beams.length; i++) {
       const beam = this.beams[i];
       const pvsCulled =
-        pvs !== null
-        && this.startClusters !== null
-        && this.endClusters !== null
-        && this.startClusters[i] >= 0
-        && this.endClusters[i] >= 0
-        && !pvs.isVisible(this.startClusters[i])
-        && !pvs.isVisible(this.endClusters[i]);
+        this.visible[i] === 0
+        || (pvs !== null
+          && this.startClusters !== null
+          && this.endClusters !== null
+          && this.startClusters[i] >= 0
+          && this.endClusters[i] >= 0
+          && !pvs.isVisible(this.startClusters[i])
+          && !pvs.isVisible(this.endClusters[i]));
       if (!pvsCulled && beam.start.distanceToSquared(beam.end) > 1e-6) {
         visibleCount++;
         visHash = (visHash * 31 + (i + 1)) | 0;
@@ -196,13 +232,14 @@ export class Beams {
     for (let i = 0; i < this.beams.length; i++) {
       const beam = this.beams[i];
       const pvsCulled =
-        pvs !== null
-        && this.startClusters !== null
-        && this.endClusters !== null
-        && this.startClusters[i] >= 0
-        && this.endClusters[i] >= 0
-        && !pvs.isVisible(this.startClusters[i])
-        && !pvs.isVisible(this.endClusters[i]);
+        this.visible[i] === 0
+        || (pvs !== null
+          && this.startClusters !== null
+          && this.endClusters !== null
+          && this.startClusters[i] >= 0
+          && this.endClusters[i] >= 0
+          && !pvs.isVisible(this.startClusters[i])
+          && !pvs.isVisible(this.endClusters[i]));
       this.beamDir.subVectors(beam.end, beam.start);
       const length = this.beamDir.length();
       const v = i * 4;

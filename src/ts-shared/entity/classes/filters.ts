@@ -24,7 +24,6 @@ export const BaseFilterClass: EntityClass = {
       else e.fire('OnFail', tested, e);
     }),
   ],
-  spawn: (e) => setFilterImpl(e, () => true),
 };
 
 /** 判断实体是否为 filter 类族（`filter_multi::Activate` 的 dynamic_cast 等价物）。 */
@@ -85,6 +84,7 @@ export const FilterDamageTypeClass: EntityClass = {
 const MAX_FILTERS = 5;
 const FILTER_AND = 0;
 const FILTER_OR = 1;
+const activeMultiFilters = new Set<Entity>();
 
 /** `CFilterMultiple`（filters.cpp:90-230）。 */
 export const FilterMultipleClass: EntityClass = {
@@ -111,15 +111,22 @@ export const FilterMultipleClass: EntityClass = {
     e.set('__filters', list);
   },
   spawn: (e) => setFilterImpl(e, (caller, tested) => {
+    // Source 的链深度有限；这里对递归引用保守判失败，避免地图脚本自引用把浏览器栈打爆。
+    if (activeMultiFilters.has(e)) return false;
     const list = e.get<Entity[]>('__filters') ?? [];
-    if (e.getNumber('filtertype', FILTER_AND) === FILTER_OR) {
-      // OR：空列表返回 false
-      for (const f of list) if (passesFilter(f, caller, tested)) return true;
-      return false;
+    activeMultiFilters.add(e);
+    try {
+      if (e.getNumber('filtertype', FILTER_AND) === FILTER_OR) {
+        // OR：空列表返回 false
+        for (const f of list) if (passesFilter(f, caller, tested)) return true;
+        return false;
+      }
+      // AND（也是 FilterType 缺省值）：空列表返回 true
+      for (const f of list) if (!passesFilter(f, caller, tested)) return false;
+      return true;
+    } finally {
+      activeMultiFilters.delete(e);
     }
-    // AND（也是 FilterType 缺省值）：空列表返回 true
-    for (const f of list) if (!passesFilter(f, caller, tested)) return false;
-    return true;
   }),
 };
 

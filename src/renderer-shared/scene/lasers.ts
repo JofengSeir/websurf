@@ -44,8 +44,12 @@ export function raycastSolidFraction(
   return hit ? Math.max(0, Math.min(1, hit.distance / length)) : 1;
 }
 
-/** 一条可见 `env_laser`（两头坐标已换到 Y-up 世界坐标）。 */
+/** 一条 `env_laser`（两头坐标已换到 Y-up 世界坐标）。 */
 export interface LaserBeam {
+  /** 对应地图实体下标，与 `env_beam` 共用的运行期显隐通道按它路由。 */
+  readonly entityIndex: number;
+  /** `SF_BEAM_STARTON`：地图初始是否点亮；运行期开关由 `LaserBeams.setEntityVisible` 控制。 */
+  readonly startOn: boolean;
   /** start 实体 origin（世界坐标，HU）。 */
   readonly start: THREE.Vector3;
   /** `LaserTarget` 指向的 endpoint origin（世界坐标，HU）。 */
@@ -60,8 +64,6 @@ export interface LaserBeam {
   readonly color: THREE.Color;
   /** `trace` 命中的材质名（诊断用；未命中为 undefined）。 */
   hitMaterial?: string;
-  /** `env_beam` 为点对点光束，不做墙面射线截断。 */
-  readonly noTrace?: boolean;
 }
 
 /** Source 的 `sprites/laserbeam.spr` 实际对应材质 `materials/sprites/laserbeam.vmt` → `sprites/laserbeam.vtf`（32×64 DXT1，VTF 7.1）。 */
@@ -98,9 +100,10 @@ function makeLaserTexture(): THREE.Texture {
   return tex;
 }
 
-/** 从 `entityIoJson`（或已解析的实体块）里收集可见的 `env_laser`。 */
+/** 从 `entityIoJson`（或已解析的实体块）里收集 `env_laser`；默认只返回初始点亮的束。 */
 export function collectLaserBeams(
   entityIoJsonOrBlocks?: string | EntityBlockRecords | null,
+  includeInactive = false,
 ): LaserBeam[] {
   const blocks = resolveEntityBlocks(entityIoJsonOrBlocks);
   // 先建 targetname → origin 索引，env_laser 的 LaserTarget 指向 endpoint 锚点的 targetname。
@@ -115,38 +118,21 @@ export function collectLaserBeams(
     targets.set(name, new THREE.Vector3(src[1], src[2], src[0]));
   }
   const beams: LaserBeam[] = [];
-  for (const block of blocks) {
-    const cn = block['classname'];
-    if (cn !== 'env_laser' && cn !== 'env_beam') continue;
+  for (let entityIndex = 0; entityIndex < blocks.length; entityIndex++) {
+    const block = blocks[entityIndex];
+    if (block['classname'] !== 'env_laser') continue;
     const spawnflags = Number.parseInt(block['spawnflags'] ?? '0', 10);
-    // SF_BEAM_STARTON = 0x0001；否则 Spawn 时处于关闭态。
-    if ((spawnflags & 0x0001) === 0) continue;
-    const isBeam = cn === 'env_beam';
-    let start: THREE.Vector3;
-    let end: THREE.Vector3 | undefined;
-    if (isBeam) {
-      const startName = block['LightningStart'];
-      const endName = block['LightningEnd'] ?? block['LaserTarget'];
-      if (!endName) continue;
-      end = targets.get(endName);
-      if (!end) continue;
-      const resolvedStart = startName ? targets.get(startName) : undefined;
-      if (resolvedStart) {
-        start = resolvedStart.clone();
-      } else {
-        const src = parseVec3(block['origin'], [0, 0, 0]);
-        start = new THREE.Vector3(src[1], src[2], src[0]);
-      }
-    } else {
-      const targetName = block['LaserTarget'];
-      if (!targetName) continue;
-      end = targets.get(targetName);
-      if (!end) continue;
-      const src = parseVec3(block['origin'], [0, 0, 0]);
-      start = new THREE.Vector3(src[1], src[2], src[0]);
-    }
-    const rawWidth = isBeam ? (block['BoltWidth'] ?? block['width'] ?? '2') : (block['width'] ?? '1');
-    const width = Math.max(0.001, Number.parseFloat(rawWidth) || (isBeam ? 2 : 1));
+    const startOn = (spawnflags & 0x0001) !== 0;
+    // 运行期还需要处理 TurnOn/TurnOff，因此装配路径会保留初始熄灭的束。
+    if (!includeInactive && !startOn) continue;
+    const targetName = block['LaserTarget'];
+    if (!targetName) continue;
+    const end = targets.get(targetName);
+    if (!end) continue;
+    const src = parseVec3(block['origin'], [0, 0, 0]);
+    const start = new THREE.Vector3(src[1], src[2], src[0]);
+    const rawWidth = block['width'] ?? '1';
+    const width = Math.max(0.001, Number.parseFloat(rawWidth) || 1);
     const scrollRate = Number.parseFloat(block['TextureScroll'] ?? '0') || 0;
     const rgb = parseVec3(block['rendercolor'], [255, 255, 255]);
     const amount = Math.max(0, Math.min(255, Number.parseInt(block['renderamt'] ?? '255', 10) || 255));
@@ -158,13 +144,14 @@ export function collectLaserBeams(
       THREE.SRGBColorSpace,
     );
     beams.push({
+      entityIndex,
+      startOn,
       start,
       end: end.clone(),
       clippedEnd: end.clone(),
       width,
       scrollRate,
       color,
-      noTrace: isBeam,
     });
   }
   return beams;
@@ -193,6 +180,8 @@ function isNonSolidSurface(hit: THREE.Intersection): boolean {
 export class LaserBeams {
   readonly root = new THREE.Group();
   private readonly beams: LaserBeam[];
+  /** 实体下标 → 当前是否点亮；初始状态来自 `spawnflags & SF_BEAM_STARTON`。 */
+  private readonly visibleByEntity = new Map<number, boolean>();
   private readonly geometry: THREE.BufferGeometry;
   private readonly positions: Float32Array;
   private readonly colors: Float32Array;
@@ -217,6 +206,7 @@ export class LaserBeams {
   constructor(beams: LaserBeam[]) {
     this.root.name = 'env-lasers';
     this.beams = beams;
+    for (const beam of beams) this.visibleByEntity.set(beam.entityIndex, beam.startOn);
     this.hasScroll = beams.some((beam) => beam.scrollRate !== 0);
     this.texture = makeLaserTexture();
     const vertsPerBeam = 4;
@@ -259,6 +249,21 @@ export class LaserBeams {
     this.root.add(this.mesh);
   }
 
+  /** 运行期开关一条 `env_laser`（与 `env_beam` 的 `setBeamVisible` 同语义）。 */
+  setEntityVisible(entityIndex: number, visible: boolean): boolean {
+    if (!this.visibleByEntity.has(entityIndex)) return false;
+    if (this.visibleByEntity.get(entityIndex) === visible) return true;
+    this.visibleByEntity.set(entityIndex, visible);
+    // 已写入的顶点/颜色/UV 必须在下一次 update 重算，不能命中静态帧缓存。
+    this._lastKeyValid = false;
+    return true;
+  }
+
+  /** 诊断与测试用：查询某个实体下标当前是否点亮；不是本管理器持有的 env_laser 返回 null。 */
+  isEntityVisible(entityIndex: number): boolean | null {
+    return this.visibleByEntity.get(entityIndex) ?? null;
+  }
+
   /** 对场景几何做一次 `UTIL_TraceLine` 等价截断（12 条梁，静态地图只需一次）。 */
   trace(
     worldRoot: THREE.Object3D | null,
@@ -270,11 +275,6 @@ export class LaserBeams {
     const hitNormal = new THREE.Vector3();
     const normalMat = new THREE.Matrix3();
     for (const beam of this.beams) {
-      if (beam.noTrace) {
-        beam.clippedEnd.copy(beam.end);
-        beam.hitMaterial = undefined;
-        continue;
-      }
       dir.subVectors(beam.end, beam.start);
       const length = dir.length();
       if (length < 0.1) {
@@ -403,6 +403,10 @@ export class LaserBeams {
     for (let i = 0; i < this.beams.length; i++) {
       const beam = this.beams[i];
       const base = i * 4;
+      if (this.visibleByEntity.get(beam.entityIndex) !== true) {
+        collapse(base, beam.start);
+        continue;
+      }
       dir.subVectors(beam.clippedEnd, beam.start);
       const length = dir.length();
       if (length < 0.1) {

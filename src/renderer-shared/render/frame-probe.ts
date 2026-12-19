@@ -55,6 +55,10 @@ export function installGameFrameProbe(host: FrameProbeHost): void {
     get phys(): unknown {
       return host.phys();
     },
+    /** 脚本实体宿主（验证仪器）：让外部脚本读取回合、实体与 VScript 的运行期状态。 */
+    get gameplay(): unknown {
+      return host.gameplay();
+    },
     /** 确定性推进世界若干固定步（验证仪器）：物理 tick + 实体/宿主副作用（`gameplay.update`）。 */
     stepWorld(frames: number, dt: number): boolean {
       const phys = host.phys();

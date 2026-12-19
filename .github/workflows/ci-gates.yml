@@ -254,6 +254,10 @@ jobs:
       - name: Entity start_solid contract (shared Rust/TS fixture)
         run: node src/scripts/check-entity-start-solid.mjs
 
+      # VScript 解释器单测（node:test / node:assert，纯逻辑，不依赖 wasm / 地图夹具）。
+      - name: VScript interpreter tests (node:test)
+        run: node src/scripts/test-vscript.mjs
+
       # 实体层的 ESM 循环 import 在 tsc/esbuild 阶段静默（运行期才炸初始化顺序），
       # 用本脚本把环前移到门禁；只读源码，不依赖 wasm / node_modules。
       - name: Entity import cycle gate (no ESM cycles under src/ts-shared/entity)

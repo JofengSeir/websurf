@@ -1,6 +1,6 @@
 /** `EntityHost` 的通用观测适配器。 */
 import type {
-  Color32, EntityHost, EntityRef, PlayerState, Vec3,
+  Color32, EntityHost, EntityRef, PlayerState, ThrusterState, Vec3, WorldTextUpdate,
 } from './types.js';
 
 export interface EntityEffectSink {
@@ -28,10 +28,16 @@ export interface EntityEffectSink {
   brushRemove?(entityIndex: number): void;
   /** `env_sprite` 的 ShowSprite / HideSprite / ToggleSprite。 */
   spriteVisible?(entityIndex: number, visible: boolean): void;
+  /** `env_beam` 的 TurnOn / TurnOff / Toggle。 */
+  beamVisible?(entityIndex: number, visible: boolean): void;
   /** `info_particle_system` 的 Start / Stop。 */
   particleActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（只改可见性，不动碰撞）。 */
   propVisible?(entityIndex: number, visible: boolean): void;
+  /** `point_worldtext` 的运行期文本/样式更新。 */
+  setWorldText?(entityIndex: number, update: WorldTextUpdate): void;
+  /** `phys_thruster` 的运行期有效推力状态；由宿主施加到所附着实体。 */
+  setThruster?(entityIndex: number, state: ThrusterState): void;
   script?(code: string, context: {
     kind: 'code' | 'file' | 'function';
     entity: EntityRef;
@@ -39,6 +45,7 @@ export interface EntityEffectSink {
     caller: EntityRef | null;
   }): void;
   terminateScriptScope?(entityIndex: number): void;
+  endRound?(delay?: number): void;
   log?(message: string): void;
 }
 
@@ -68,10 +75,14 @@ export function createObservingHost(
     cloneBrushEntity: (src, dst, offset) => sink.brushClone?.(src, dst, offset),
     removeBrushEntity: (entityIndex) => sink.brushRemove?.(entityIndex),
     setSpriteVisible: (entityIndex, visible) => sink.spriteVisible?.(entityIndex, visible),
+    setBeamVisible: (entityIndex, visible) => sink.beamVisible?.(entityIndex, visible),
     setParticleActive: (entityIndex, active) => sink.particleActive?.(entityIndex, active),
     setPropVisible: (entityIndex, visible) => sink.propVisible?.(entityIndex, visible),
+    setWorldText: (entityIndex, update) => sink.setWorldText?.(entityIndex, update),
+    setThruster: (entityIndex, state) => sink.setThruster?.(entityIndex, state),
     evalScript: (code, context) => sink.script?.(code, context),
     terminateScriptScope: (entityIndex) => sink.terminateScriptScope?.(entityIndex),
+    endRound: (delay) => sink.endRound?.(delay),
     log: (message) => sink.log?.(message),
   };
 }
@@ -88,16 +99,3 @@ export interface RawPlayerState {
 /** 本项目 cs-movement 的碰撞盒：origin 在脚底，Y 向上，站立高 72、半宽 16。 */
 export const DEFAULT_HULL_MINS: Vec3 = [-16, 0, -16];
 export const DEFAULT_HULL_MAXS: Vec3 = [16, 72, 16];
-
-export function playerStateFromRaw(raw: RawPlayerState): PlayerState {
-  return {
-    origin: [raw.posX, raw.posY, raw.posZ],
-    velocity: [raw.velX ?? 0, raw.velY ?? 0, raw.velZ ?? 0],
-    // 这里保留 Source `[pitch,yaw,roll]` 语义；yaw 已是宿主度数值。
-    angles: [raw.pitch ?? 0, raw.yaw ?? 0, 0],
-    hullMins: [...DEFAULT_HULL_MINS] as Vec3,
-    hullMaxs: [...DEFAULT_HULL_MAXS] as Vec3,
-    onGround: raw.onGround ?? false,
-    alive: raw.alive ?? true,
-  };
-}

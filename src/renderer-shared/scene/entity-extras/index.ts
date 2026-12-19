@@ -10,6 +10,7 @@ import { collectDustMoteVolumes, DustMotes, parseEntityVolumeBoxes, type DustVol
 export { parseEntityVolumeBoxes, type DustVolumeBox };
 import { collectSpriteEntities, SpriteGlows } from './sprites.js';
 import { collectWorldTextEntities, WorldTexts } from './worldtext.js';
+import type { WorldTextUpdate } from '../../../ts-shared/entity/types.js';
 
 /** 验收/面板用的装配统计（`globalThis.__vbspEntityExtrasStats`）。 */
 export interface EntityExtrasStats {
@@ -184,10 +185,20 @@ export class EntityExtras {
     return this.sprites ? this.sprites.visibleCount : 0;
   }
 
-  /** 每帧推进：sprite / 文字 / 光束都是屏幕朝向的，按相机矩阵重写四边形顶点，并按 PVS 隐藏不可见房间图元。 */
+  /** 运行期 point_worldtext Set*：实体下标不存在或没有文字图元时返回 false。 */
+  setWorldText(entityIndex: number, update: Partial<WorldTextUpdate>): boolean {
+    return this.worldTexts ? this.worldTexts.setEntityText(entityIndex, update) : false;
+  }
+
+  /** 运行期 `env_beam` 的 TurnOn / TurnOff / Toggle；未知下标返回 false。 */
+  setBeamVisible(entityIndex: number, visible: boolean): boolean {
+    return this.beams ? this.beams.setEntityVisible(entityIndex, visible) : false;
+  }
+
+  /** 每帧推进：sprite / beam 按相机矩阵重写四边形，worldtext 按其 orientation（屏幕朝向或实体朝向），并按 PVS 隐藏不可见房间图元。 */
   update(camera: THREE.Camera, pvs: EntityExtrasPvs | null = null, dt = 1 / 64): void {
     this.sprites?.update(camera, pvs);
-    this.worldTexts?.update(camera);
+    this.worldTexts?.update(camera, dt);
     this.beams?.update(camera, pvs);
     this.dustMotes?.update(camera, pvs, dt);
   }

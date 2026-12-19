@@ -232,7 +232,7 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             let k = toks[0].to_ascii_lowercase();
             if k.starts_with("unlit") {
                 unlit = true;
-            } else if k == "refract" {
+            } else if k.starts_with("refract") {
                 is_refract = true;
             }
             continue;
@@ -243,7 +243,12 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             "$basetexture" => {
                 if info.basetexture.is_none() {
                     let v = val.replace('\\', "/");
-                    let v = v.trim_matches('/').to_string();
+                    let v = v.trim_matches('/');
+                    let v = if v.to_ascii_lowercase().ends_with(".vtf") {
+                        v[..v.len() - 4].to_string()
+                    } else {
+                        v.to_string()
+                    };
                     if !v.is_empty() {
                         info.basetexture = Some(v);
                     }
@@ -527,10 +532,20 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
     // 水面：与 BSP 世界面共用同一套 VMT 解析（`parse_water_params`），模型内部的水体
     // 因此也能拿到 `vbsp_water`；非水材质保持 None（不注入水面着色器）。
     let lower = text.to_ascii_lowercase();
-    if lower.contains("%compilewater") || lower.trim_start().starts_with("\"water\"") {
+    let shader = crate::bsp_to_gltf_core::materials::parse_shader_name(text);
+    let lower_shader = shader.as_deref().map(str::to_ascii_lowercase);
+    let is_water_shader = lower_shader
+        .as_deref()
+        .map(|s| s.starts_with("water"))
+        .unwrap_or(false);
+    if lower.contains("%compilewater") || is_water_shader {
         info.water = Some(crate::bsp_to_gltf_core::materials::parse_water_params(text));
     }
-    if is_refract || lower.trim_start().starts_with("\"refract\"") {
+    let is_refract_shader = lower_shader
+        .as_deref()
+        .map(|s| s.starts_with("refract"))
+        .unwrap_or(false);
+    if is_refract || is_refract_shader {
         let (params, normal_path) = crate::bsp_to_gltf_core::materials::parse_refract_params(text);
         info.refract = Some(params);
         info.refract_normal = normal_path.map(|p| {
@@ -773,5 +788,45 @@ mod tests {
         assert!((pc[0] - 0.60).abs() < 1e-3);
         assert!(pc[1].abs() < 1e-3);
         assert!((pc[2] - 0.80).abs() < 1e-3);
+    }
+
+    /// `Refract_DX90` 等带后缀的着色器名同样识别为折射；`$basetexture` 的 `.vtf` 后缀被剥掉。
+    #[test]
+    fn parses_refract_dx90_and_strips_basetexture_vtf_extension() {
+        let vmt = r#"
+"Refract_DX90"
+{
+    "$basetexture" "models\props_swamp\picnic_table_dark.VTF"
+    "$normalmap" "watersource/ice_reflections/ice1_nrm.vtf"
+}
+"#;
+        let info = parse_vmt(vmt);
+        assert_eq!(info.basetexture.as_deref(), Some("models/props_swamp/picnic_table_dark"));
+        assert!(info.refract.is_some());
+        assert!(info.water.is_none());
+        assert_eq!(info.alpha_mode, 1);
+    }
+
+    /// `Water` 着色器（带引号、无引号或带后缀）都标出水面参数。
+    #[test]
+    fn parses_water_shader_variants() {
+        let quoted = r#""Water"
+{
+  "$fogcolor" "{33 127 158}"
+}
+"#;
+        let info = parse_vmt(quoted);
+        assert!(info.water.is_some());
+        assert!(info.refract.is_none());
+        let bare = r#"Water
+{
+}
+"#;
+        assert!(parse_vmt(bare).water.is_some());
+        let suffixed = r#""Water_DX90"
+{
+}
+"#;
+        assert!(parse_vmt(suffixed).water.is_some());
     }
 }

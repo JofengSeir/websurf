@@ -42,6 +42,25 @@ export interface PlayerState {
   alive: boolean;
 }
 
+/** `point_worldtext` 运行期文本/样式快照；字段与实体键同名同义。 */
+export interface WorldTextUpdate {
+  message: string;
+  textsize: number;
+  textSpacingX: number;
+  textSpacingY: number;
+  orientation: number;
+  font: number;
+  rainbow: boolean;
+  color: string;
+}
+
+/** `phys_thruster` 的运行期推力状态（`Activate`/`Deactivate`/`AddOutput force|angles` 归并后的有效值）。 */
+export interface ThrusterState {
+  active: boolean;
+  force: number;
+  angles: Vec3;
+}
+
 /** 宿主必须提供的世界副作用。缺省方法表示「该端不实现这类表现」，实体逻辑照常走到调用点，只是没有可见效果（与 SDK 里 server-only 端的降级一致）。 */
 export interface EntityHost {
   getPlayerState(): PlayerState;
@@ -94,10 +113,18 @@ export interface EntityHost {
   setPlayerSpeedMod?(speed: number, suppressJump: boolean): void;
   /** `env_sprite` 的 ShowSprite / HideSprite / ToggleSprite（`Sprite.cpp:590-602`）。 */
   setSpriteVisible?(entityIndex: number, visible: boolean): void;
+  /** `env_beam` 的 TurnOn / TurnOff / Toggle。 */
+  setBeamVisible?(entityIndex: number, visible: boolean): void;
   /** `info_particle_system` 的 Start / Stop（`particle_system.cpp:117-118`）。 */
   setParticleActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（`props.cpp:1927-1930` 的 `EF_NODRAW`）。 */
   setPropVisible?(entityIndex: number, visible: boolean): void;
+  /** `point_worldtext` 运行期文本或样式更新（`SetText` 输入、VScript `__KeyValueFromString` 等）。 */
+  setWorldText?(entityIndex: number, update: WorldTextUpdate): void;
+  /** `phys_thruster` 运行期有效推力变化；由宿主把它施加到所附着实体。 */
+  setThruster?(entityIndex: number, state: ThrusterState): void;
+  /** `game_round_win` / `game_end` 触发回合结束，进入结束延时后重开下一回合。 */
+  endRound?(delay?: number): void;
   /** 诊断日志（默认丢弃）。 */
   log?(message: string): void;
 }
@@ -123,6 +150,8 @@ export interface EntityIoPayload {
   /** entities lump 无损原文（保留大小写、重复键、ESC 分隔的 I/O 串）。 */
   entities_text: string;
   volumes: EntityVolume[];
+  /** 地图 pakfile 内的 `.nut` VScript 原文（键为 pak 内路径）。 */
+  scripts?: Record<string, string>;
 }
 
 /** `EntityEvent.detail` 的结构化镜像（可选）。 */
@@ -140,6 +169,12 @@ export interface EntityEventData {
   /** `vscript` 事件：接收脚本的实体是否为玩家及脚本文本。 */
   isPlayer?: boolean;
   code?: string;
+  /** `vscript` 输入种类：RunScriptCode / RunScriptFile / CallScriptFunction。 */
+  scriptKind?: 'code' | 'file' | 'function';
+  /** `vscript` 事件的作用实体与调用上下文（含运行期实体下标，供脚本定位 self/activator/caller）。 */
+  entityRef?: EntityRef;
+  activator?: EntityRef | null;
+  caller?: EntityRef | null;
 }
 
 /** 一个实体被宿主观测到的事件，用于 debug HUD / 回放 / 计时状态机。 */

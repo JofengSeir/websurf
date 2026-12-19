@@ -245,3 +245,138 @@ export const GLOW_PROFILES: Record<string, GlowProfile> = {
     },
   },
 };
+
+/**
+ * 地图 PCF 里 `render_animated_sprites` / `render_sprites` / `render_rope` 的近似层参数。
+ * 坐标按引擎 Y-up；尺寸、初速、加速度分别用 HU、HU/s、HU/s²。
+ * 这是有意的低成本近似：保留每个自定义效果的色调、寿命和运动方向，不逐节点复刻子发射器与曲线。
+ */
+export interface PcfLayerProfile {
+  colorMin: number;
+  colorMax: number;
+  sizeMin: number;
+  sizeMax: number;
+  lifeMin: number;
+  lifeMax: number;
+  /** 活跃期间每秒追加发射的粒子数。 */
+  rate: number;
+  /** 每次 Start / 初态激活立即发射的粒子数。 */
+  burst: number;
+  /** 为这一层预留的最大活跃粒子上限。 */
+  capacity: number;
+  speedMin: number;
+  speedMax: number;
+  /** 出生点在原点周围球内的最大半径。 */
+  spread: number;
+  gravityY: number;
+  drag?: number;
+  /** 基础不透明度（0..1），再加淡入淡出包络。 */
+  alpha: number;
+  fadeIn?: number;
+  fadeOut?: number;
+}
+
+export interface PcfEffectProfile {
+  label: string;
+  layers: readonly PcfLayerProfile[];
+}
+
+/** 两张地图 PCF 中 11 个顶层自定义效果的可见近似；未列出的 effect 交给显式兜底。 */
+export const PCF_PROFILES: Record<string, PcfEffectProfile> = {
+  custom_particle_001: {
+    label: 'pebble dust and green sparks',
+    layers: [
+      { colorMin: 0x5c341e, colorMax: 0xab805e, sizeMin: 4, sizeMax: 13, lifeMin: 3, lifeMax: 6, rate: 20, burst: 32, capacity: 100, speedMin: 18, speedMax: 70, spread: 55, gravityY: -100, drag: 0.05, alpha: 0.5, fadeIn: 0.1, fadeOut: 1.2 },
+      { colorMin: 0x4cff51, colorMax: 0x8dffb0, sizeMin: 3, sizeMax: 8, lifeMin: 0.25, lifeMax: 0.7, rate: 6, burst: 14, capacity: 24, speedMin: 40, speedMax: 150, spread: 20, gravityY: -120, alpha: 0.8, fadeOut: 0.2 },
+      { colorMin: 0x6b6158, colorMax: 0x9a8c7d, sizeMin: 25, sizeMax: 50, lifeMin: 2, lifeMax: 4, rate: 6, burst: 8, capacity: 30, speedMin: 10, speedMax: 35, spread: 30, gravityY: 20, alpha: 0.16, fadeIn: 0.2, fadeOut: 1.5 },
+    ],
+  },
+  custom_particle_002: {
+    label: 'green rings with yellow cloud and sparks',
+    layers: [
+      { colorMin: 0x00e205, colorMax: 0x029502, sizeMin: 22, sizeMax: 54, lifeMin: 1.8, lifeMax: 3, rate: 24, burst: 24, capacity: 90, speedMin: 50, speedMax: 140, spread: 25, gravityY: 150, drag: 0.08, alpha: 0.28, fadeIn: 0.05, fadeOut: 0.6 },
+      { colorMin: 0xe5e050, colorMax: 0x25a000, sizeMin: 3, sizeMax: 9, lifeMin: 0.4, lifeMax: 1, rate: 12, burst: 16, capacity: 40, speedMin: 60, speedMax: 200, spread: 10, gravityY: 100, alpha: 0.7, fadeOut: 0.2 },
+      { colorMin: 0xeaff00, colorMax: 0xa8ff79, sizeMin: 18, sizeMax: 42, lifeMin: 0.8, lifeMax: 2, rate: 6, burst: 5, capacity: 24, speedMin: 5, speedMax: 30, spread: 20, gravityY: 20, alpha: 0.16, fadeOut: 0.5 },
+    ],
+  },
+  custom_particle_003: {
+    label: 'rising green ring waves',
+    layers: [
+      { colorMin: 0x00e205, colorMax: 0x029502, sizeMin: 18, sizeMax: 60, lifeMin: 1.5, lifeMax: 3, rate: 18, burst: 26, capacity: 80, speedMin: 50, speedMax: 130, spread: 25, gravityY: 150, drag: 0.085, alpha: 0.3, fadeOut: 0.7 },
+    ],
+  },
+  custom_particle_011: {
+    label: 'green bokeh clouds',
+    layers: [
+      { colorMin: 0x20c000, colorMax: 0x037e00, sizeMin: 18, sizeMax: 80, lifeMin: 0.6, lifeMax: 1.3, rate: 9, burst: 6, capacity: 40, speedMin: 5, speedMax: 40, spread: 2, gravityY: 3, drag: 0.25, alpha: 0.28, fadeOut: 0.25 },
+    ],
+  },
+  custom_particle_013: {
+    label: 'cyan burst with yellow sparks and teal smoke',
+    layers: [
+      { colorMin: 0x00e5ff, colorMax: 0xb9f7ff, sizeMin: 18, sizeMax: 40, lifeMin: 0.15, lifeMax: 0.4, rate: 0, burst: 24, capacity: 24, speedMin: 40, speedMax: 170, spread: 20, gravityY: 0, alpha: 0.8, fadeOut: 0.15 },
+      { colorMin: 0xe5e050, colorMax: 0x25a000, sizeMin: 3, sizeMax: 10, lifeMin: 0.2, lifeMax: 0.6, rate: 0, burst: 36, capacity: 36, speedMin: 120, speedMax: 380, spread: 8, gravityY: 200, alpha: 0.9, fadeOut: 0.2 },
+      { colorMin: 0x0cc4c2, colorMax: 0x5e65f3, sizeMin: 22, sizeMax: 58, lifeMin: 0.7, lifeMax: 1.4, rate: 0, burst: 22, capacity: 22, speedMin: 25, speedMax: 100, spread: 35, gravityY: 30, drag: 0.08, alpha: 0.3, fadeOut: 0.6 },
+      { colorMin: 0x007dff, colorMax: 0x91d8ed, sizeMin: 6, sizeMax: 16, lifeMin: 0.3, lifeMax: 0.8, rate: 0, burst: 16, capacity: 16, speedMin: 80, speedMax: 260, spread: 20, gravityY: -40, alpha: 0.6, fadeOut: 0.25 },
+    ],
+  },
+  custom_particle_025: {
+    label: 'purple rings and violet sparkle',
+    layers: [
+      { colorMin: 0x631996, colorMax: 0x701686, sizeMin: 36, sizeMax: 90, lifeMin: 2.4, lifeMax: 4, rate: 4, burst: 4, capacity: 20, speedMin: 8, speedMax: 50, spread: 110, gravityY: 0, drag: 0.04, alpha: 0.45, fadeIn: 0.4, fadeOut: 0.8 },
+      { colorMin: 0xdbb3e8, colorMax: 0xd68eed, sizeMin: 3, sizeMax: 10, lifeMin: 0.6, lifeMax: 1.2, rate: 10, burst: 8, capacity: 20, speedMin: 20, speedMax: 90, spread: 20, gravityY: 0, drag: 0.1, alpha: 0.65, fadeIn: 0.3, fadeOut: 0.4 },
+      { colorMin: 0xead0f4, colorMax: 0xead0f4, sizeMin: 18, sizeMax: 34, lifeMin: 0.8, lifeMax: 1.5, rate: 3, burst: 3, capacity: 6, speedMin: 0, speedMax: 10, spread: 6, gravityY: 0, alpha: 0.18, fadeOut: 0.4 },
+    ],
+  },
+  custom_particle_026: {
+    label: 'green-yellow soft glow',
+    layers: [
+      { colorMin: 0x8eff43, colorMax: 0x00ffae, sizeMin: 16, sizeMax: 40, lifeMin: 0.4, lifeMax: 1, rate: 28, burst: 10, capacity: 70, speedMin: 10, speedMax: 50, spread: 8, gravityY: 150, drag: 0.002, alpha: 0.38, fadeIn: 0.05, fadeOut: 0.3 },
+    ],
+  },
+  custom_particle_027: {
+    label: 'purple bats with dark energy trail',
+    layers: [
+      { colorMin: 0x6a2ccc, colorMax: 0xe14bff, sizeMin: 5, sizeMax: 16, lifeMin: 1.5, lifeMax: 3.5, rate: 28, burst: 16, capacity: 120, speedMin: 20, speedMax: 110, spread: 20, gravityY: 24, drag: 0.03, alpha: 0.65, fadeIn: 0.1, fadeOut: 0.5 },
+      { colorMin: 0x333333, colorMax: 0x5f5f5f, sizeMin: 5, sizeMax: 16, lifeMin: 1.5, lifeMax: 3, rate: 8, burst: 10, capacity: 36, speedMin: 25, speedMax: 80, spread: 15, gravityY: 10, alpha: 0.5, fadeIn: 0.1, fadeOut: 0.5 },
+    ],
+  },
+  custom_particle_029: {
+    label: 'tan-green spark burst',
+    layers: [
+      { colorMin: 0x757c3b, colorMax: 0xd3cccc, sizeMin: 3, sizeMax: 9, lifeMin: 0.35, lifeMax: 0.65, rate: 0, burst: 40, capacity: 40, speedMin: 140, speedMax: 340, spread: 14, gravityY: -40, alpha: 0.55, fadeOut: 0.2 },
+    ],
+  },
+  custom_particle_030: {
+    label: 'final cyan-green blast',
+    layers: [
+      { colorMin: 0x8eff43, colorMax: 0x00ffaa, sizeMin: 18, sizeMax: 46, lifeMin: 0.5, lifeMax: 1.2, rate: 24, burst: 36, capacity: 70, speedMin: 30, speedMax: 150, spread: 15, gravityY: 150, drag: 0.02, alpha: 0.45, fadeOut: 0.35 },
+      { colorMin: 0x57f5e5, colorMax: 0x45ed7e, sizeMin: 8, sizeMax: 26, lifeMin: 0.4, lifeMax: 1, rate: 20, burst: 54, capacity: 80, speedMin: 180, speedMax: 520, spread: 8, gravityY: -500, drag: 0.05, alpha: 0.75, fadeOut: 0.25 },
+      { colorMin: 0x02fbe1, colorMax: 0x00ff54, sizeMin: 12, sizeMax: 44, lifeMin: 0.3, lifeMax: 0.8, rate: 10, burst: 44, capacity: 70, speedMin: 150, speedMax: 480, spread: 10, gravityY: -100, drag: 0.04, alpha: 0.55, fadeOut: 0.25 },
+    ],
+  },
+  custom_particle_034: {
+    label: 'drifting green-red fireflies',
+    layers: [
+      { colorMin: 0x11ca34, colorMax: 0xff0000, sizeMin: 4, sizeMax: 12, lifeMin: 2, lifeMax: 4, rate: 30, burst: 24, capacity: 80, speedMin: 3, speedMax: 20, spread: 300, gravityY: -15, drag: 0.02, alpha: 0.7, fadeIn: 0.2, fadeOut: 0.6 },
+    ],
+  },
+};
+
+/** 不在 PCF 表内的 effect 也必须显眼可见；该命名效果属于游戏内置库，这里用暖色爆炸近似。 */
+export const PCF_FALLBACK_PROFILE: PcfEffectProfile = {
+  label: 'fallback warm explosion',
+  layers: [
+    { colorMin: 0xfff2cc, colorMax: 0xff7a1a, sizeMin: 10, sizeMax: 30, lifeMin: 0.3, lifeMax: 0.9, rate: 0, burst: 30, capacity: 30, speedMin: 80, speedMax: 280, spread: 12, gravityY: -120, alpha: 0.85, fadeOut: 0.2 },
+    { colorMin: 0x5c4b3f, colorMax: 0x9a8473, sizeMin: 24, sizeMax: 60, lifeMin: 0.8, lifeMax: 1.8, rate: 0, burst: 16, capacity: 16, speedMin: 20, speedMax: 70, spread: 20, gravityY: 50, drag: 0.07, alpha: 0.28, fadeOut: 0.6 },
+    { colorMin: 0xffd27a, colorMax: 0x47e2ff, sizeMin: 3, sizeMax: 9, lifeMin: 0.5, lifeMax: 1.1, rate: 6, burst: 12, capacity: 18, speedMin: 60, speedMax: 220, spread: 10, gravityY: -60, alpha: 0.65, fadeOut: 0.35 },
+  ],
+};
+
+/** 查询 effect 的可见近似；未知名称显式回退，不能静默返回无图元。 */
+export function resolvePcfProfile(effect: string): { profile: PcfEffectProfile; fallback: boolean } {
+  if (Object.prototype.hasOwnProperty.call(PCF_PROFILES, effect)) {
+    return { profile: PCF_PROFILES[effect], fallback: false };
+  }
+  return { profile: PCF_FALLBACK_PROFILE, fallback: true };
+}

@@ -774,6 +774,24 @@ function updateGameStatsUI(): void {
 function bindInput(canvas: HTMLCanvasElement): void {
 	// 键盘绑定 window（canvas 无 tabindex 无法获焦，绑定 canvas 则 keydown/keyup 永不触发）
 	keyboard.bind(window);
+	let shotFeedbackTimer = 0;
+	let hitFeedbackTimer = 0;
+	/** 左键开火反馈：miss 也闪一下准星，命中才显示中心交叉标记。 */
+	const showAttackFeedback = (hit: number): void => {
+		const crosshair = document.getElementById('crosshair');
+		if (!crosshair) return;
+		crosshair.classList.remove('firing');
+		void crosshair.offsetWidth;
+		crosshair.classList.add('firing');
+		window.clearTimeout(shotFeedbackTimer);
+		shotFeedbackTimer = window.setTimeout(() => crosshair.classList.remove('firing'), 90);
+		if (hit <= 0) return;
+		crosshair.classList.remove('hit');
+		void crosshair.offsetWidth;
+		crosshair.classList.add('hit');
+		window.clearTimeout(hitFeedbackTimer);
+		hitFeedbackTimer = window.setTimeout(() => crosshair.classList.remove('hit'), 180);
+	};
 
 	// +use：F 键（按住不重复触发）。与 WASD 同口径，只在 Pointer Lock 锁定时生效；
 	// 选靶由渲染器按相机视线完成，按钮/门走地图既有实体 I/O。
@@ -782,6 +800,12 @@ function bindInput(canvas: HTMLCanvasElement): void {
 		const target = event.target as Element | null;
 		if (target && typeof target.closest === 'function' && target.closest('input, textarea, select')) return;
 		rendererMain?.usePressed();
+	});
+
+	// +attack：鼠标左键（仅在 Pointer Lock 锁定时生效，用于打 Boss / 破坏物 / 射击按钮）。
+	window.addEventListener('mousedown', (event) => {
+		if (event.button !== 0 || !pointerLock.isLocked()) return;
+		showAttackFeedback(rendererMain?.attackPressed() ?? 0);
 	});
 
 	// G 键：打开/关闭准星所指可交互实体的关联浮层（连锁信息不随 F 弹出）。

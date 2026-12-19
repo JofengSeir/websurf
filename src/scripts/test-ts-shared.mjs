@@ -1572,6 +1572,71 @@ test('SpriteGlows 与 Beams 静止视角零重传且全隐时置 visible=false',
   }
 });
 
+test('Beams 按实体下标切换运行期可见性并驱动绘制与顶点刷新', () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createElement() {
+      return {
+        width: 64,
+        height: 64,
+        getContext() {
+          return {
+            fillStyle: '',
+            createRadialGradient() {
+              return { addColorStop() {} };
+            },
+            createImageData(w, h) {
+              return { data: new Uint8ClampedArray(w * h * 4) };
+            },
+            putImageData() {},
+            fillRect() {},
+          };
+        },
+      };
+    },
+  };
+  const beams = new Beams([
+    { entityIndex: 7, visible: true, start: new THREE.Vector3(0, 0, 0), end: new THREE.Vector3(0, 100, 0), width: 4, color: new THREE.Color(1, 0.5, 0) },
+    { entityIndex: 8, visible: false, start: new THREE.Vector3(0, 0, 0), end: new THREE.Vector3(50, 100, 0), width: 4, color: new THREE.Color(0, 0.5, 1) },
+  ]);
+  const mesh = beams.root.children[0];
+  const posAttr = mesh.geometry.getAttribute('position');
+  const cam = new THREE.PerspectiveCamera(70, 1, 1, 1000);
+  cam.position.set(0, 0, 200);
+  cam.lookAt(0, 0, 0);
+  cam.updateMatrixWorld(true);
+  try {
+    assert.equal(beams.visibleCount, 1);
+    assert.equal(beams.isEntityVisible(7), true);
+    assert.equal(beams.isEntityVisible(8), false);
+    assert.equal(beams.isEntityVisible(999), null);
+    assert.equal(beams.setEntityVisible(999, true), false);
+    beams.update(cam, null);
+    assert.equal(mesh.visible, true);
+    assert.equal(beams.draws, 1);
+    const version = posAttr.version;
+    beams.update(cam, null);
+    assert.equal(posAttr.version, version, '可见性未变时不应重传顶点');
+    assert.equal(beams.setEntityVisible(8, true), true);
+    beams.update(cam, null);
+    assert.equal(beams.visibleCount, 2);
+    assert.equal(beams.draws, 1);
+    assert.notEqual(posAttr.version, version, 'TurnOn 后应重传顶点');
+    assert.equal(beams.setEntityVisible(7, false), true);
+    beams.update(cam, null);
+    assert.equal(beams.visibleCount, 1);
+    assert.equal(beams.setEntityVisible(8, false), true);
+    beams.update(cam, null);
+    assert.equal(beams.visibleCount, 0);
+    assert.equal(beams.draws, 0);
+    assert.equal(mesh.visible, false, '全部关闭后不应绘制光束');
+  } finally {
+    beams.dispose();
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});
+
 test('applyClusterIndex 无翻位跳过 GPU 上传、局部切片上传且跳过 LOD_FAR 块', () => {
   // 2 个三角形分别在 cluster 10 与 cluster 20，同一单 group 合并块（增量路径）
   const geom = new THREE.BufferGeometry();
@@ -9229,5 +9294,894 @@ test('viewer topbar-contrast: sRGB 切片亮度计算与滞回防抖判定', asy
   assert.equal(resolveButtonLightState(true, 0.4), false);
 });
 
+// ── ZE 实体核心：过滤、玩家生命/队伍、回合、预步触摸、脚本宿主与透传事件 ──
+const { RoundController: CoreRoundController } = await loadTsBundle('src/ts-shared/gameplay/round-controller.ts', 'round-controller-core');
+const { PlayerLifecycle: CorePlayerLifecycle } = await loadTsBundle('src/ts-shared/gameplay/player-lifecycle.ts', 'player-lifecycle-core');
+
+test('filters: spawn 保留名称/类别/队伍派生判定及 Negated', () => {
+  const { sys } = w15LoadSystem([
+    ['classname', 'filter_activator_name', 'targetname', 'f_name', 'filtername', 'tester',
+      'OnPass', 'pass,Toggle,,0,-1', 'OnFail', 'fail,Toggle,,0,-1'],
+    ['classname', 'filter_activator_name', 'targetname', 'f_name_neg', 'filtername', 'other', 'Negated', '1',
+      'OnPass', 'pass,Toggle,,0,-1', 'OnFail', 'fail,Toggle,,0,-1'],
+    ['classname', 'filter_activator_class', 'targetname', 'f_class', 'filterclass', 'info_target',
+      'OnPass', 'pass,Toggle,,0,-1', 'OnFail', 'fail,Toggle,,0,-1'],
+    ['classname', 'filter_activator_team', 'targetname', 'f_team', 'filterteam', '3',
+      'OnPass', 'pass,Toggle,,0,-1', 'OnFail', 'fail,Toggle,,0,-1'],
+    ['classname', 'filter_activator_speed', 'targetname', 'f_plain',
+      'OnPass', 'pass,Toggle,,0,-1', 'OnFail', 'fail,Toggle,,0,-1'],
+    ['classname', 'info_target', 'targetname', 'tester', 'teamnum', '3'],
+    ['classname', 'logic_relay', 'targetname', 'pass'],
+    ['classname', 'logic_relay', 'targetname', 'fail'],
+  ], []);
+  try {
+    const tested = sys.getEntity(5);
+    const passed = sys.getEntity(6);
+    const failed = sys.getEntity(7);
+    const verdict = (index, subject = tested) => {
+      passed.set('disabled', false);
+      failed.set('disabled', false);
+      const filter = sys.getEntity(index);
+      filter.acceptInput('TestActivator', subject, tested, Variant.void(), 0);
+      sys.serviceEventsNow();
+      return { pass: passed.getBool('disabled', false), fail: failed.getBool('disabled', false) };
+    };
+    assert.deepEqual(verdict(0), { pass: true, fail: false }, '名称相等必须通过，派生 spawn 不能被基类覆盖');
+    assert.deepEqual(verdict(1), { pass: true, fail: false }, '名称不等但 Negated 必须反转失败为通过');
+    assert.deepEqual(verdict(2), { pass: true, fail: false }, '类别过滤按 filterclass 与实体 classname 匹配');
+    assert.deepEqual(verdict(3, sys.getPlayer()), { pass: true, fail: false }, '队伍过滤读取玩家队伍 3');
+    assert.deepEqual(verdict(4), { pass: true, fail: false }, '无专用 impl 的 filter 仍沿用基类默认通过');
+
+    sys.acceptInputOn('!player', 'SetTeam', Variant.fromInt(2));
+    assert.deepEqual(verdict(3, sys.getPlayer()), { pass: false, fail: true }, 'SetTeam 改变玩家 teamnum 后队伍过滤必须失败');
+    sys.acceptInputOn('!player', 'SetTeam', Variant.fromInt(3));
+    assert.deepEqual(verdict(3, sys.getPlayer()), { pass: true, fail: false });
+
+    sys.getEntity(1).set('filtername', 'tester');
+    assert.deepEqual(verdict(1), { pass: false, fail: true }, 'Negated 命中真实匹配时输出 OnFail');
+    sys.getEntity(2).set('filterclass', 'func_brush');
+    assert.deepEqual(verdict(2), { pass: false, fail: true });
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('entity-system: 玩家伪实体默认 health/teamnum、AddOutput 与 load 选项/scripts 保留', () => {
+  const rec = createRecordingHost();
+  const sys = new EntitySystem({
+    host: rec.host,
+    loadType: 'transition',
+    multiplayer: false,
+    roundRestart: true,
+  });
+  try {
+    const payload = {
+      entities_text: s6Block(['classname', 'info_target', 'targetname', 'dummy']),
+      volumes: [],
+      scripts: { 'scripts/vscripts/boss_hp.nut': 'function Boss() {}', invalid: 12 },
+    };
+    sys.load(payload);
+    const player = sys.getPlayer();
+    assert.equal(player.getNumber('health', -1), 100);
+    assert.equal(player.getNumber('teamnum', -1), 3);
+    assert.deepEqual(sys.loadOptions, { loadType: 'transition', multiplayer: false, roundRestart: true });
+    assert.deepEqual(sys.scripts, { 'scripts/vscripts/boss_hp.nut': 'function Boss() {}' });
+
+    sys.acceptInputOn('!player', 'AddOutput', Variant.fromString('health 37'));
+    assert.equal(player.getNumber('health', -1), 37, 'AddOutput 必须更新伪实体 health');
+    sys.acceptInputOn('!player', 'AddOutput', Variant.fromString('teamnum 2'));
+    assert.equal(player.getNumber('teamnum', -1), 2, 'AddOutput 必须更新伪实体 teamnum');
+    sys.acceptInputOn('!player', 'SetTeam', Variant.fromInt(4));
+    assert.equal(player.getNumber('teamnum', -1), 4, 'SetTeam 输入写入伪实体 teamnum');
+
+    sys.load(payload);
+    assert.equal(sys.getPlayer().getNumber('health', -1), 100, '重载回到默认满血');
+    assert.equal(sys.getPlayer().getNumber('teamnum', -1), 3, '重载回到默认队伍');
+    sys.setLoadOptions({ loadType: 'loadgame', multiplayer: true, roundRestart: false });
+    assert.deepEqual(sys.loadOptions, { loadType: 'loadgame', multiplayer: true, roundRestart: false });
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('EntitySystem/EntityGameplay: 触摸用 pre-tick AABB，同帧事件恢复 post-tick origin', () => {
+  const blocks = [
+    ['classname', 'trigger_multiple', 'targetname', 'old_zone', 'model', '*1', 'spawnflags', '1',
+      'OnStartTouch', 'zone_relay,Toggle,,0,-1'],
+    ['classname', 'logic_relay', 'targetname', 'zone_relay'],
+  ];
+  const volumes = [{ index: 0, model: '*1', origin: [0, 0, 0], brushes: [{ mins: [-12, -12, -12], maxs: [12, 12, 12], planes: [] }] }];
+  const { sys, player: hostPlayer } = w15LoadSystem(blocks, volumes);
+  try {
+    hostPlayer.origin = [100, 0, 0];
+    const pre = {
+      origin: [0, 0, 0], velocity: [0, 0, 0], angles: [0, 0, 0],
+      hullMins: [-16, 0, -16], hullMaxs: [16, 72, 16], onGround: true, alive: true,
+    };
+    sys.frame(0.016, pre);
+    assert.equal(sys.getEntity(1).getBool('disabled', false), true, '命中应取 pre-tick origin');
+    assert.deepEqual(sys.getPlayer().origin, [100, 0, 0], '触摸结束必须把伪实体 origin 恢复为 post-tick');
+  } finally {
+    sys.dispose();
+  }
+
+  const postRaw = { posX: 100, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const preRaw = { ...postRaw, posX: 0 };
+  const phys = {};
+  const gp = new EntityGameplay({ getPlayerState: () => postRaw, getPhys: () => phys });
+  try {
+    assert.equal(gp.requiresPreTickState, true);
+    gp.load(JSON.stringify({ entities_text: blocks.map(s6Block).join('\n'), volumes }));
+    gp.update(0.016, postRaw, preRaw);
+    assert.equal(gp.system.getEntity(1).getBool('disabled', false), true, 'EntityGameplay.update 第三参进入 serviceTouch');
+    assert.deepEqual(gp.system.getPlayer().origin, [100, 0, 0]);
+  } finally {
+    gp.dispose();
+  }
+
+  const gpOld = new EntityGameplay({ getPlayerState: () => postRaw, getPhys: () => phys });
+  try {
+    gpOld.load(JSON.stringify({ entities_text: blocks.map(s6Block).join('\n'), volumes }));
+    gpOld.update(0.016, postRaw);
+    assert.equal(gpOld.system.getEntity(1).getBool('disabled', false), false, '旧两参调用只用 post-tick 状态，不能误触发');
+  } finally {
+    gpOld.dispose();
+  }
+});
+
+test('player-presentation: 仅 requiresPreTickState 的游戏层在 tick 前抓 preState 并传给 update', () => {
+  let state = { posX: 0, posY: 0, posZ: 0, yaw: 0, pitch: 0, eyeHeight: 64, velX: 0, velY: 0, velZ: 0, onGround: true };
+  let stateReads = 0;
+  const calls = [];
+  const phys = {
+    tick() { state = { ...state, posX: state.posX + 1 }; return state; },
+    state() { stateReads++; return { ...state }; },
+  };
+  const gameplay = {
+    requiresPreTickState: true,
+    update(dt, post, pre) { calls.push({ dt, post, pre }); },
+  };
+  const pres = createPlayerPresentation({
+    phys: () => phys,
+    gameplay: () => gameplay,
+    input: () => ({ keys: 0, dx: 0, dy: 0 }),
+    clearInputDeltas: () => {},
+  });
+  assert.equal(pres.step(0.016, 1000), true);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].pre.posX, 0, '第三个参数是 tick 前状态');
+  assert.equal(calls[0].post.posX, 1, '第二个参数是 tick 后状态');
+  assert.ok(stateReads >= 1, '无 state_into 时回退 state() 抓取独立快照');
+  assert.notEqual(calls[0].pre, calls[0].post, 'preState 必须是独立快照，不能被 tick 原地改写');
+});
+
+test('PlayerLifecycle: 扣血/治疗/死亡/移除/重生及 AddOutput 外部写入', () => {
+  const life = new CorePlayerLifecycle();
+  assert.deepEqual(life.snapshot(), { health: 100, maxHealth: 100, team: 3, alive: true });
+  assert.equal(life.damage(25), true);
+  assert.equal(life.damage(-10), true, '负伤害是治疗');
+  assert.equal(life.health, 85);
+  assert.equal(life.damage(0), false);
+  assert.equal(life.damage(Number.NaN), false);
+  assert.equal(life.setTeam(2), true);
+  assert.equal(life.setTeam(2), false);
+  assert.equal(life.removePlayer(), true);
+  assert.deepEqual(life.snapshot(), { health: 0, maxHealth: 100, team: 2, alive: false });
+  assert.equal(life.damage(-50), false, '死亡后治疗无效');
+  life.respawn();
+  assert.deepEqual(life.snapshot(), { health: 100, maxHealth: 100, team: 3, alive: true });
+  const fields = { health: 100, teamnum: 3 };
+  const fakeEntity = { get: (k) => fields[k], set: (k, v) => { fields[k] = v; } };
+  life.syncFromEntity(fakeEntity);
+  fields.health = 40;
+  fields.teamnum = 4;
+  const changed = life.syncFromEntity(fakeEntity);
+  assert.deepEqual(changed, { healthChanged: true, teamChanged: true, aliveChanged: false });
+  assert.deepEqual(life.snapshot(), { health: 40, maxHealth: 100, team: 4, alive: true });
+  life.damage(40);
+  life.syncFromEntity(fakeEntity);
+  assert.equal(fields.health, 0, '内部伤害必须写回伪实体字段');
+  assert.equal(life.alive, false);
+});
+
+test('RoundController: cvar 单位、冻结/进行/结束、到点重开并保留设置', () => {
+  const rounds = new CoreRoundController();
+  assert.deepEqual(rounds.state, {
+    phase: 'freeze', roundNumber: 1, freezeTime: 6, roundTime: 300, roundEndDelay: 3,
+    fallDamageScale: 1, freezeRemaining: 6, roundRemaining: 300, roundEndRemaining: 0,
+  });
+  assert.equal(rounds.applyServerCommand('mp_freezetime 1; mp_roundtime 0.1; sv_falldamage_scale 0.25'), true);
+  assert.equal(rounds.freezeTime, 1);
+  assert.equal(rounds.freezeRemaining, 1);
+  assert.equal(rounds.roundTime, 6, 'mp_roundtime 单位是分钟');
+  assert.equal(rounds.fallDamageScale, 0.25);
+  assert.equal(rounds.applyCvar('mp_roundtime', '-1'), false);
+  assert.equal(rounds.applyServerCommand('say hello'), false);
+  assert.deepEqual(rounds.tick(0.25), { started: false, ended: false, restarted: false });
+  assert.equal(rounds.phase, 'freeze');
+  assert.deepEqual(rounds.tick(0.75), { started: true, ended: false, restarted: false });
+  assert.equal(rounds.phase, 'active');
+  assert.equal(rounds.roundRemaining, 6);
+  assert.deepEqual(rounds.tick(5), { started: false, ended: false, restarted: false });
+  assert.deepEqual(rounds.tick(1), { started: false, ended: true, restarted: false });
+  assert.equal(rounds.phase, 'ended');
+  assert.equal(rounds.roundEndRemaining, 3);
+  assert.deepEqual(rounds.tick(3), { started: false, ended: false, restarted: true });
+  assert.equal(rounds.phase, 'freeze');
+  assert.equal(rounds.roundNumber, 2);
+  assert.equal(rounds.freezeTime, 1);
+  assert.equal(rounds.roundTime, 6);
+  assert.equal(rounds.fallDamageScale, 0.25);
+  assert.equal(rounds.applyCvar('mp_roundtime', 0), true);
+  rounds.reset();
+  assert.equal(rounds.roundNumber, 1);
+  assert.equal(rounds.phase, 'freeze');
+  assert.deepEqual(rounds.tick(100), { started: true, ended: false, restarted: false }, 'mp_roundtime 0 表示不限时');
+  assert.equal(rounds.phase, 'active');
+});
+
+test('EntityGameplay: 伤害事件同步生命/alive/team，到点重开重置实体并触发 OnMultiNewRound', () => {
+  const entities = [
+    ['classname', 'info_target', 'targetname', 'dummy'],
+    ['classname', 'logic_relay', 'targetname', 'r_map'],
+    ['classname', 'logic_relay', 'targetname', 'r_round'],
+    ['classname', 'logic_auto', 'targetname', 'auto', 'spawnflags', '1',
+      'OnMultiNewMap', 'r_map,Toggle,,0,-1', 'OnMultiNewRound', 'r_round,Toggle,,0,-1'],
+  ];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const phys = {
+    teams: [], respawns: 0,
+    set_player_team(team) { this.teams.push(team); },
+    respawn() { this.respawns++; },
+  };
+  const healthEvents = [];
+  const teamEvents = [];
+  const roundEvents = [];
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => phys,
+    onPlayerHealthChange: (health, alive) => healthEvents.push([health, alive]),
+    onPlayerTeamChange: (team) => teamEvents.push(team),
+    onRoundStateChange: (state) => roundEvents.push(state),
+  });
+  try {
+    assert.equal(gp.requiresPreTickState, true);
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
+    assert.equal(gp.playerHealth, 100);
+    assert.equal(gp.playerAlive, true);
+    assert.equal(gp.playerTeam, 3);
+    assert.deepEqual(phys.teams, [3], '加载即向支持 set_player_team 的物理推送队伍');
+    assert.deepEqual(healthEvents[0], [100, true]);
+
+    gp['onEntityEvent']({ kind: 'servercommand', detail: 'mp_freezetime 0.1;mp_roundtime 0.01;sv_falldamage_scale 0.5', entityIndex: -1, classname: '', targetname: '', time: 0 });
+    assert.equal(gp.roundState.freezeTime, 0.1);
+    assert.equal(gp.roundState.roundTime, 0.6);
+    assert.equal(gp.fallDamageScale, 0.5);
+    assert.equal(gp.roundState.phase, 'freeze');
+    gp.update(0.001, raw);
+
+    gp['onEntityEvent']({ kind: 'entity:damage', detail: '25/1', data: { amount: 25, damageType: 1 }, entityIndex: -1, classname: '', targetname: '', time: 0 });
+    assert.equal(gp.playerHealth, 75);
+    assert.equal(gp.system.getPlayer().getNumber('health', -1), 75, '真实扣血同步伪实体');
+    assert.deepEqual(healthEvents[healthEvents.length - 1], [75, true]);
+    gp['onEntityEvent']({ kind: 'entity:damage', detail: '-10/1', data: { amount: -10, damageType: 1 }, entityIndex: -1, classname: '', targetname: '', time: 0 });
+    assert.equal(gp.playerHealth, 85, '负数伤害治疗');
+    assert.equal(gp.system.getPlayer().getNumber('health', -1), 85);
+
+    gp.system.acceptInputOn('!player', 'AddOutput', Variant.fromString('health 40'));
+    gp.update(0.001, raw);
+    assert.equal(gp.playerHealth, 40, 'AddOutput 外部写入在 update 同步入生命模型');
+    gp.system.getPlayer().set('health', 66);
+    gp.update(0.001, raw);
+    assert.equal(gp.playerHealth, 66, '脚本写伪实体 health 同样被吸收');
+    gp.system.acceptInputOn('!player', 'SetTeam', Variant.fromInt(4));
+    gp.update(0.001, raw);
+    assert.equal(gp.playerTeam, 4);
+    assert.equal(phys.teams[phys.teams.length - 1], 4, '脚本改队伍后重新推送 set_player_team');
+    assert.equal(teamEvents[teamEvents.length - 1], 4);
+
+    gp['onEntityEvent']({ kind: 'entity:damage', detail: '999/1', data: { amount: 999, damageType: 1 }, entityIndex: -1, classname: '', targetname: '', time: 0 });
+    assert.equal(gp.playerHealth, 0);
+    assert.equal(gp.playerAlive, false);
+    assert.equal(gp.system.getPlayer().getNumber('health', -1), 0);
+    assert.equal(gp.system.getPlayer().isAlive(), false);
+    gp.update(0.001, raw);
+    assert.equal(gp.system.host.getPlayerState().alive, false, '死亡后宿主观测状态 alive=false');
+    gp['onEntityEvent']({ kind: 'entity:damage', detail: '-80/1', data: { amount: -80, damageType: 1 }, entityIndex: -1, classname: '', targetname: '', time: 0 });
+    assert.equal(gp.playerHealth, 0, '死亡后不接受治疗');
+    gp['onEntityEvent']({ kind: 'entity:removePlayer', detail: '', entityIndex: -1, classname: '', targetname: '', time: 0 });
+    assert.equal(gp.playerAlive, false);
+
+    let firstMapRound = null;
+    for (let i = 0; i < 110; i++) {
+      gp.update(0.05, raw);
+      if (i > 4 && i < 10 && gp.roundController.roundNumber === 1) {
+        firstMapRound = {
+          map: gp.system.getEntity(1).getBool('disabled', false),
+          round: gp.system.getEntity(2).getBool('disabled', false),
+        };
+      }
+    }
+    assert.deepEqual(firstMapRound, { map: true, round: false }, '首轮 logic_auto 只触发 OnMultiNewMap');
+    assert.equal(gp.roundController.roundNumber, 2, '计时归零并经过结束延时后重开');
+    assert.equal(phys.respawns, 1, '重开时调用物理 respawn');
+    assert.equal(gp.playerHealth, 100);
+    assert.equal(gp.playerAlive, true);
+    assert.equal(gp.playerTeam, 3, '重开恢复默认队伍 3');
+    assert.deepEqual(healthEvents[healthEvents.length - 1], [100, true]);
+    assert.equal(gp.system.getPlayer().getNumber('health', -1), 100);
+    assert.equal(gp.system.getEntity(1).getBool('disabled', false), false, 'roundRestart 的新实例不再触发 OnMultiNewMap');
+    assert.equal(gp.system.getEntity(2).getBool('disabled', false), true, 'roundRestart 时 logic_auto 触发 OnMultiNewRound');
+    assert.equal(phys.teams[phys.teams.length - 1], 3);
+    assert.ok(roundEvents.some((r) => r.phase === 'active'));
+    assert.ok(roundEvents.some((r) => r.phase === 'ended'));
+    const phases = roundEvents.map((r) => r.phase);
+    assert.ok(phases.lastIndexOf('freeze') > phases.indexOf('ended'), '结束后再次发布冻结阶段');
+    assert.ok(phases.lastIndexOf('active') > phases.indexOf('ended'), '新回合继续进入 active');
+  } finally {
+    gp.dispose();
+  }
+});
+test('EntityGameplay: 零血或 trigger-only 破坏物不可被普通射击摧毁，AddHealth 后恢复受伤', () => {
+  const entities = [
+    ['classname', 'info_target', 'targetname', 'dummy'],
+    ['classname', 'func_physbox', 'targetname', 'zero_box', 'model', '*1', 'origin', '0 0 0', 'health', '0'],
+    ['classname', 'func_physbox', 'targetname', 'trigger_box', 'model', '*2', 'origin', '200 0 0', 'health', '100', 'spawnflags', '1'],
+    ['classname', 'func_breakable', 'targetname', 'glass_box', 'model', '*3', 'origin', '400 0 0', 'health', '10'],
+    ['classname', 'func_button', 'targetname', 'shoot_btn', 'model', '*4', 'origin', '600 0 0', 'spawnflags', '512'],
+  ];
+  const volumes = [
+    { index: 1, origin: [0, 0, 0], brushes: [{ mins: [-10, -10, -10], maxs: [10, 10, 10], planes: [] }] },
+    { index: 2, origin: [200, 0, 0], brushes: [{ mins: [190, -10, -10], maxs: [210, 10, 10], planes: [] }] },
+    { index: 3, origin: [400, 0, 0], brushes: [{ mins: [390, -10, -10], maxs: [410, 10, 10], planes: [] }] },
+    { index: 4, origin: [600, 0, 0], brushes: [{ mins: [590, -10, -10], maxs: [610, 10, 10], planes: [] }] },
+  ];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes }));
+    const sys = gp.system;
+    const zero = sys.getEntity(1);
+    assert.equal(zero.getNumber('health', -1), 0);
+    assert.equal(sys.pickDamageableFromView([0, 0, 60], [0, 0, -1], 100), null, '零血 physbox 是事件型实体，不能被普通射击选中');
+    assert.equal(sys.damageFromView([0, 0, 60], [0, 0, -1], 25, 100), 0);
+    assert.equal(zero.getBool('broken', false), false, '零血 physbox 不能被一枪打碎');
+    assert.equal(sys.pickDamageableFromView([200, 0, 60], [0, 0, -1], 100), null, 'SF_BREAK_TRIGGER_ONLY 实体同样不可被普通射击选中');
+    assert.equal(sys.pickDamageableFromView([400, 0, 60], [0, 0, -1], 100), sys.getEntity(3));
+    assert.equal(sys.pickDamageableFromView([600, 0, 60], [0, 0, -1], 100), sys.getEntity(4));
+
+    sys.acceptInputOn('zero_box', 'AddHealth', Variant.fromFloat(100), null, null);
+    assert.equal(zero.getNumber('health', 0), 100);
+    assert.equal(sys.damageFromView([0, 0, 60], [0, 0, -1], 25, 100), 1, 'AddHealth 回到正血后可被普通射击命中');
+    assert.equal(zero.getNumber('health', 0), 75);
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntityGameplay: 冻结期玩家死亡也会进入回合结束倒计时', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const roundEvents = [];
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => null,
+    onRoundStateChange: (state) => roundEvents.push(state),
+  });
+  try {
+    gp.load(JSON.stringify({ entities_text: s6Block(['classname', 'info_target', 'targetname', 'dummy']), volumes: [] }));
+    assert.equal(gp.roundState.phase, 'freeze');
+    gp['onEntityEvent']({ kind: 'entity:damage', detail: '999/1', data: { amount: 999, damageType: 1 }, entityIndex: -1, classname: '', targetname: '', time: 0 });
+    gp.update(0.01, raw);
+    assert.equal(gp.playerAlive, false);
+    assert.equal(gp.roundState.phase, 'ended', '冻结期死亡不能等整轮计时结束');
+    assert.ok(gp.roundState.roundEndRemaining > 2.9 && gp.roundState.roundEndRemaining <= 3, '进入结束倒计时');
+    assert.ok(roundEvents.some((state) => state.phase === 'ended'));
+    for (let i = 0; i < 62; i++) gp.update(0.05, raw);
+    assert.equal(gp.roundController.roundNumber, 2, '结束延时到期后进入下一回合');
+    assert.equal(gp.playerHealth, 100);
+    assert.equal(gp.playerAlive, true);
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntityGameplay: phys_thruster 按 force/angles 驱动依附 brush 并在关闭后阻尼滑停', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const offsets = [];
+  const callbacks = [];
+  const phys = {
+    set_brush_offset(entity, x, y, z) { offsets.push([entity, x, y, z]); return 1; },
+  };
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => phys,
+    onBrushOffsetChange: (entity, offset) => callbacks.push([entity, [...offset]]),
+  });
+  try {
+    const entities = [
+      ['classname', 'func_physbox', 'targetname', 'drive_box_off'],
+      ['classname', 'phys_thruster', 'targetname', 'drive_thruster_off', 'attach1', 'drive_box_off', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '0'],
+      ['classname', 'func_physbox', 'targetname', 'drive_box_on'],
+      ['classname', 'phys_thruster', 'targetname', 'drive_thruster_on', 'attach1', 'drive_box_on', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '1'],
+    ];
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
+    const offBox = gp.system.entList.findFirstByName('drive_box_off');
+    const onBox = gp.system.entList.findFirstByName('drive_box_on');
+    assert.ok(offBox && onBox, '两个依附 brush 已装载');
+    gp.update(0.1, raw);
+    const idle = gp.brushOffsetOf(offBox.index);
+    assert.ok(!idle || Math.abs(idle[2]) < 1e-9, 'spawnflags 0 的推进器初始不产生推力');
+    const startOn = gp.brushOffsetOf(onBox.index);
+    assert.ok(startOn && startOn[2] > 0 && Math.abs(startOn[0]) < 1e-9 && Math.abs(startOn[1]) < 1e-9, 'Start On 推进器在装配期发布的状态到首个更新帧仍生效，并沿本地 +Z 推出');
+    gp.system.acceptInputOn('drive_thruster_off', 'Activate');
+    gp.update(0.1, raw);
+    const moved = gp.brushOffsetOf(offBox.index);
+    assert.ok(moved && moved[2] > 0, 'Activate 后按 force/angles 推动 brush');
+    gp.update(0.1, raw);
+    const accelerated = gp.brushOffsetOf(offBox.index);
+    assert.ok(accelerated[2] > moved[2], '持续激活时位移累积');
+    assert.ok(Math.abs(accelerated[2] - moved[2]) > moved[2], '激活期间速度随积分增长（第二段位移大于首段）');
+    assert.ok(offsets.some((o) => o[0] === offBox.index && Math.abs(o[3] - accelerated[2]) < 1e-9), '物理 set_brush_offset 与镜像同步');
+    assert.deepEqual(callbacks[callbacks.length - 1], [offBox.index, accelerated], '宿主渲染回调同步最新位移');
+    gp.system.acceptInputOn('drive_thruster_off', 'Deactivate');
+    let last = accelerated[2];
+    let lastDelta = 0;
+    for (let i = 0; i < 80; i++) {
+      gp.update(0.1, raw);
+      const cur = gp.brushOffsetOf(offBox.index);
+      lastDelta = cur[2] - last;
+      last = cur[2];
+      if (lastDelta < 1e-6) break;
+    }
+    assert.ok(lastDelta >= 0 && lastDelta < 1e-3, `Deactivate 后速度阻尼衰减到停止，末段位移 ${lastDelta}`);
+    const settled = gp.brushOffsetOf(offBox.index);
+    gp.update(0.1, raw);
+    const afterSettled = gp.brushOffsetOf(offBox.index);
+    assert.ok(afterSettled && settled && Math.abs(afterSettled[2] - settled[2]) < 1e-5, '滑停后不再漂移');
+  } finally {
+    gp.dispose();
+  }
+});
 
 
+test('EntityGameplay: 注入 VScript 运行时装载并路由非玩家脚本，玩家速度/overlay 分支保留', () => {
+  const entities = [
+    ['classname', 'logic_timer', 'targetname', 'timer1', 'vscripts', 'boss_hp.nut'],
+    ['classname', 'func_physbox', 'targetname', 'box1', 'vscripts', 'moving_npc.nut'],
+    ['classname', 'info_target', 'targetname', 'dummy'],
+  ];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 1, velY: 2, velZ: 3, onGround: true, alive: true };
+  const calls = { load: [], code: [], fn: [], term: [], reset: 0 };
+  const events = { world: [], thruster: [], overlays: [], velocity: [] };
+  const phys = {
+    set_velocity(x, y, z) { events.velocity.push([x, y, z]); },
+  };
+  let gp = null;
+  const runtime = {
+    loadScript(index, source, options) { calls.load.push([index, source, options]); return { ok: true }; },
+    runScriptCode(index, code, context) {
+      calls.code.push([index, code, context]);
+      if (code === 'SetHealth') gp.system.getPlayer().set('health', 55);
+      return { ok: true };
+    },
+    callFunction(index, name, args, context) { calls.fn.push([index, name, args, context]); return { ok: true }; },
+    terminateScope(index) { calls.term.push(index); return true; },
+    hasScope() { return true; },
+    reset() { calls.reset++; },
+  };
+  gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => phys,
+    vscriptRuntime: runtime,
+    onWorldTextChange: (entity, update) => events.world.push([entity, update]),
+    onThrusterChange: (entity, state) => events.thruster.push([entity, state]),
+    onScriptOverlayChange: (material) => events.overlays.push(material),
+  });
+  try {
+    gp.load(JSON.stringify({
+      entities_text: entities.map(s6Block).join('\n'),
+      volumes: [],
+      scripts: {
+        'scripts/vscripts/boss_hp.nut': '// boss source',
+        'scripts/vscripts/moving_npc.nut': '// npc source',
+        'scripts/vscripts/precache.nut': '// precache source',
+      },
+    }));
+    assert.equal(calls.reset, 1, '注入的运行时在 load 时 reset');
+    assert.deepEqual(calls.load.map((c) => [c[0], c[1], c[2].filename]), [
+      [0, '// boss source', 'boss_hp.nut'],
+      [1, '// npc source', 'moving_npc.nut'],
+    ], '按 vscripts 原始键在 pak scripts 中按 basename 解析并预载');
+    assert.deepEqual(gp.scripts, {
+      'scripts/vscripts/boss_hp.nut': '// boss source',
+      'scripts/vscripts/moving_npc.nut': '// npc source',
+      'scripts/vscripts/precache.nut': '// precache source',
+    });
+
+    const player = gp.system.getPlayer();
+    const dummy = gp.system.getEntity(2);
+    gp.system.acceptInputOn('timer1', 'RunScriptCode', Variant.fromString('SetHealth'), player, dummy);
+    assert.deepEqual(calls.code[0], [0, 'SetHealth', { activatorIndex: -1, callerIndex: 2 }], 'RunScriptCode 携带实体下标与 activator/caller 上下文');
+    gp.update(0.001, raw);
+    assert.equal(gp.playerHealth, 55, '非玩家脚本经实体层事件路由到注入 runtime');
+
+    gp.system.acceptInputOn('timer1', 'CallScriptFunction', Variant.fromString('OnHit'));
+    assert.deepEqual(calls.fn[0], [0, 'OnHit', [], { activatorIndex: null, callerIndex: null }]);
+    gp.system.acceptInputOn('box1', 'RunScriptFile', Variant.fromString('scripts/vscripts/moving_npc.nut'));
+    assert.deepEqual(calls.load[calls.load.length - 1], [1, '// npc source', { filename: 'scripts/vscripts/moving_npc.nut' }]);
+    gp.system.acceptInputOn('timer1', 'TerminateScriptScope');
+    assert.deepEqual(calls.term, [0]);
+
+    const textUpdate = { message: 'hello', textsize: 0.5, textSpacingX: 1, textSpacingY: 1, orientation: 0, font: 0, rainbow: false, color: '255 255 255' };
+    gp.system.host.setWorldText?.(0, textUpdate);
+    assert.deepEqual(events.world, [[0, textUpdate]], 'host.setWorldText 经 sink/attach 进入 onWorldTextChange');
+    const thruster = { active: true, force: 120, angles: [0, 0, 0] };
+    gp.system.host.setThruster?.(1, thruster);
+    assert.deepEqual(events.thruster, [[1, thruster]], 'host.setThruster 经 sink/attach 进入 onThrusterChange');
+
+    gp.system.host.evalScript?.('self.SetAbsVelocity(Vector(100, 0, 0))', {
+      kind: 'code', entity: { targetname: 'player', classname: 'player', index: -1 }, activator: null, caller: null,
+    });
+    assert.equal(calls.code.length, 1, '玩家脚本不走非玩家 runtime');
+    assert.equal(events.velocity.length, 1, '玩家速度脚本仍直接落到物理 set_velocity');
+    gp.system.host.evalScript?.('self.SetScriptOverlayMaterial("core-overlay")', {
+      kind: 'code', entity: { targetname: 'player', classname: 'player', index: -1 }, activator: null, caller: null,
+    });
+    assert.deepEqual(events.overlays, ['core-overlay']);
+
+    const other = { ...calls, load: [], code: [], fn: [], term: [], reset: 0 };
+    const runtime2 = { ...runtime, reset() { other.reset++; }, loadScript(...a) { other.load.push(a); return { ok: true }; } };
+    gp.setVScriptRuntime(runtime2);
+    assert.equal(other.reset, 1);
+    assert.equal(other.load.length, 2, '替换 runtime 后重载脚本作用域');
+    gp.setVScriptRuntime(null);
+    gp.system.acceptInputOn('timer1', 'RunScriptCode', Variant.fromString('Noop'));
+    assert.equal(other.code.length, 0, '无 runtime 时非玩家脚本安全忽略');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntityGameplay: spawn 钩子在模板克隆出生时装载 VScript 作用域，后续出生输入不落入空 scope', () => {
+  const entities = [
+    ['classname', 'point_template', 'targetname', 'tmpl', 'Template01', 'spawn_npc'],
+    ['classname', 'logic_relay', 'targetname', 'spawn_npc', 'vscripts', 'moving_npc.nut'],
+  ];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const calls = [];
+  const results = [];
+  const runtime = {
+    loadScript(index, source, options) {
+      calls.push(`load:${index}:${options.filename}:${source.length}`);
+      return { ok: true, kind: 'loadScript', entityIndex: index, value: undefined, steps: 1, error: null, diagnostics: [] };
+    },
+    runScriptCode(index, code) {
+      calls.push(`code:${index}:${code}`);
+      return { ok: true, kind: 'runScriptCode', entityIndex: index, value: true, steps: 1, error: null, diagnostics: [] };
+    },
+    callFunction() { return { ok: true, kind: 'callFunction', entityIndex: null, value: undefined, steps: 0, error: null, diagnostics: [] }; },
+    terminateScope() { return true; },
+    hasScope() { return true; },
+    reset() {},
+  };
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => null,
+    vscriptRuntime: runtime,
+    onVScriptResult: (result) => results.push(result),
+  });
+  try {
+    gp.load(JSON.stringify({
+      entities_text: entities.map(s6Block).join('\n'),
+      volumes: [],
+      scripts: { 'scripts/vscripts/moving_npc.nut': 'function Start() { return TICKRATE; }' },
+    }));
+    assert.ok(calls.some((c) => c.startsWith('load:1:moving_npc.nut:')), '装载时先建立现有成员的作用域');
+    assert.equal(results.length, 1, '装载结果经 onVScriptResult 上报');
+    calls.length = 0;
+    assert.equal(gp.system.acceptInputOn('tmpl', 'ForceSpawn'), 1);
+    const clone = gp.system.entList.findFirstByName('spawn_npc&0001');
+    assert.ok(clone && clone.index > 1, 'point_template 动态克隆出新下标实体');
+    assert.deepEqual(calls, [`load:${clone.index}:moving_npc.nut:37`], '克隆体在 spawn 阶段即装载脚本，不是等到首次输入才创建空作用域');
+    gp.system.acceptInputOn('spawn_npc&0001', 'RunScriptCode', Variant.fromString('SetThruster(true)'));
+    assert.deepEqual(calls.slice(1), [`code:${clone.index}:SetThruster(true)`], '出生后的脚本输入落到刚装载的作用域');
+    gp.update(0.02, raw);
+    assert.equal(calls.filter((c) => c.startsWith('load:')).length, 1, '同一实体更新帧不重复执行顶层脚本');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('VScript TraceLine ignore: 从被忽略实体内部出发时把起点推进到其包围盒外', async () => {
+  const { advanceTraceStartIgnoringVolumes } = await loadTsBundle(
+    'src/ts-shared/gameplay/vscript-entity-adapter.ts',
+    'vscript-trace-ignore',
+  );
+  const volumes = [{ mins: [0, 0, 0], maxs: [10, 10, 10] }];
+  const forward = advanceTraceStartIgnoringVolumes([5, 5, 5], [25, 5, 5], volumes);
+  assert.ok(forward);
+  assert.ok(Math.abs(forward.fraction - 0.2501) < 1e-9, '从中心到 x=25 的线上 x=10 处退出包围盒');
+  assert.ok(forward.start[0] > 10 && forward.start[0] < 10.01, '推进后的起点在包围盒外');
+  const backward = advanceTraceStartIgnoringVolumes([5, 5, 5], [-15, 5, 5], volumes);
+  assert.ok(backward);
+  assert.ok(backward.start[0] < 0 && backward.start[0] > -0.01, '反向穿过最近的面退出包围盒');
+  assert.equal(advanceTraceStartIgnoringVolumes([15, 5, 5], [25, 5, 5], volumes), null, '起点不在忽略实体内部时保持原样');
+  const contained = advanceTraceStartIgnoringVolumes([5, 5, 5], [7, 5, 5], volumes);
+  assert.equal(contained?.fraction, 1, '终点仍在内部时整段都在忽略体内');
+});
+
+test('math_counter: SetValue 只更新值，OnGetValue 只由 GetValue 触发', () => {
+  const entities = [
+    ['classname', 'logic_relay', 'targetname', 'after_get'],
+    ['classname', 'math_counter', 'targetname', 'counter', 'startvalue', '0', 'min', '0', 'max', '10',
+      'OnGetValue', 'after_get,Toggle,,0,-1'],
+  ];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
+    const relay = gp.system.getEntity(0);
+    assert.equal(relay.getBool('disabled', false), false);
+    gp.system.acceptInputOn('counter', 'SetValue', Variant.fromFloat(2));
+    assert.equal(gp.system.getEntity(1).output('OutValue').get(), 2);
+    gp.update(0.01, raw);
+    assert.equal(relay.getBool('disabled', false), false, 'SetValue 不得触发 OnGetValue');
+    gp.system.acceptInputOn('counter', 'GetValue');
+    gp.update(0.01, raw);
+    assert.equal(relay.getBool('disabled', false), true, 'GetValue 才触发 OnGetValue');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntityGameplay: 致命 trigger_hurt 的 Enable 结束回合并跨回合恢复 Level_Counter', () => {
+  const entities = [
+    ['classname', 'point_template', 'targetname', 'tmpl_counter', 'Template01', 'Level_Counter'],
+    ['classname', 'math_counter', 'targetname', 'Level_Counter', 'startvalue', '1', 'min', '1', 'max', '4'],
+    ['classname', 'trigger_hurt', 'targetname', 'hurt_small', 'damage', '5000', 'StartDisabled', '1'],
+    ['classname', 'trigger_hurt', 'targetname', 'hurt_big', 'damage', '1000000', 'StartDisabled', '1'],
+    ['classname', 'trigger_hurt', 'targetname', 'hurt_inside', 'damage', '1000000', 'StartDisabled', '1'],
+  ];
+  const volumes = [{
+    index: 4,
+    origin: [0, 0, 0],
+    brushes: [{ mins: [-20, -20, -20], maxs: [20, 80, 20], planes: [] }],
+  }];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes }));
+    gp.system.acceptInputOn('tmpl_counter', 'ForceSpawn');
+    gp.update(0.01, raw);
+    const counter = gp.system.entList.findFirstByName('Level_Counter&0001');
+    assert.ok(counter, '第一回合的关卡计数器由模板克隆');
+    gp.system.acceptInputOn('Level_Counter&0001', 'SetValue', Variant.fromFloat(9));
+    assert.equal(counter.output('OutValue').get(), 4, 'SetValue 按 max 夹取');
+    assert.equal(counter.getBool('hitMax', false), true, '超过 max 时锁存 hitMax');
+
+    gp.system.acceptInputOn('hurt_small', 'Enable');
+    assert.equal(gp.roundState.phase, 'freeze', '非致命 hurt 陷阱不能结束回合');
+    gp.system.acceptInputOn('hurt_inside', 'Enable');
+    assert.equal(gp.roundState.phase, 'freeze', '玩家就在其中的致命 hurt 区域是伤害陷阱，不能提前结束回合');
+    gp.system.acceptInputOn('hurt_big', 'Enable');
+    assert.equal(gp.roundState.phase, 'ended', 'Enable 致命 trigger_hurt 视为清场并进入结束倒计时');
+    assert.ok(gp.roundState.roundEndRemaining > 2.9 && gp.roundState.roundEndRemaining <= 3);
+    for (let i = 0; i < 61; i++) gp.update(0.05, raw);
+    assert.equal(gp.roundController.roundNumber, 2, '结束延时后进入下一回合');
+
+    gp.system.acceptInputOn('tmpl_counter', 'ForceSpawn');
+    const next = gp.system.entList.findFirstByName('Level_Counter&0001');
+    assert.ok(next, '新回合的关卡计数器重新克隆');
+    assert.equal(next.output('OutValue').get(), 4, 'spawn 后、activate 前同步恢复上一回合的关卡值而不是 startvalue=1');
+    assert.equal(next.getBool('hitMax', false), true, 'hitMax 锁存状态同步跨回合保留');
+    gp.system.acceptInputOn('tmpl_counter', 'ForceSpawn');
+    const later = gp.system.entList.findFirstByName('Level_Counter&0002');
+    assert.ok(later, '同回合随后仍可再克隆一个关卡计数器');
+    assert.equal(later.output('OutValue').get(), 1, '旧回合快照只消费一次，后续克隆回到 startvalue');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntityGameplay: Toggle 关闭的致命 trigger_hurt 再 Enable 也结束回合', () => {
+  const entities = [
+    ['classname', 'trigger_hurt', 'targetname', 'hurt_toggle', 'damage', '1000000'],
+  ];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
+    assert.equal(gp.roundState.phase, 'freeze');
+    gp.system.acceptInputOn('hurt_toggle', 'Toggle');
+    gp.system.acceptInputOn('hurt_toggle', 'Enable');
+    assert.equal(gp.roundState.phase, 'ended', 'Toggle 把已开启的 trigger 关了后再 Enable 仍须视为清场');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntitySystem: 回合重开保留 func_brush 与 func_wall_toggle 的启停态', () => {
+  const rec = createRecordingHost();
+  const sys = new EntitySystem({ host: rec.host });
+  try {
+    const entities = [
+      ['classname', 'info_target', 'targetname', 'dummy'],
+      ['classname', 'func_wall_toggle', 'targetname', 'toggle_wall', 'spawnflags', '1', 'model', '*1'],
+      ['classname', 'func_brush', 'targetname', 'plain_brush', 'StartDisabled', '1', 'model', '*2'],
+    ];
+    const payload = { entities_text: entities.map(s6Block).join('\n'), volumes: [] };
+    sys.load(payload);
+    assert.equal(sys.getEntity(1).getBool('brushOn', true), false, 'START_OFF 的 func_wall_toggle 出生关闭');
+    sys.acceptInputOn('toggle_wall', 'Toggle');
+    assert.equal(sys.getEntity(1).getBool('brushOn', true), true);
+    sys.acceptInputOn('plain_brush', 'Enable');
+    assert.equal(sys.getEntity(2).getBool('brushOn', true), true);
+
+    sys.setLoadOptions({ loadType: 'transition', multiplayer: false, roundRestart: true });
+    sys.load(payload);
+    assert.equal(sys.getEntity(1).getBool('brushOn', false), true, 'func_wall_toggle 也按子类保留打开态');
+    assert.equal(sys.getEntity(1).disabled, false);
+    assert.equal(sys.getEntity(2).getBool('brushOn', false), true, 'func_brush 原有持久化不回归');
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('EntityGameplay: VScript 脚本解析优先完整路径，同名 basename 仅作回退', () => {
+  const gp = new EntityGameplay({
+    getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true }),
+    getPhys: () => null,
+  });
+  try {
+    const scripts = { 'scripts/a/foo.nut': 'A', 'scripts/vscripts/foo.nut': 'B' };
+    assert.equal(gp['resolveScriptSource']('scripts/vscripts/foo.nut', scripts), 'B');
+    assert.equal(gp['resolveScriptSource']('foo.nut', scripts), 'A', '仅给 basename 时仍按第一个同名脚本回退');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntitySystem: 可拾取武器共享 50ms 扫描，禁用或死亡时不拾取', () => {
+  const entities = [
+    ['classname', 'weapon_elite', 'targetname', 'wep', 'OnPlayerPickup', 'picked_relay,Toggle,,0,-1'],
+    ['classname', 'logic_relay', 'targetname', 'picked_relay'],
+  ];
+  let raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
+    const weapon = gp.system.getEntity(0);
+    const relay = gp.system.getEntity(1);
+    assert.equal(weapon.thinkFn, null, '武器不再各自挂 50ms think');
+    gp.update(0.02, raw);
+    assert.equal(relay.getBool('disabled', false), false, '未到轮询间隔不拾取');
+    gp.update(0.05, raw);
+    assert.equal(weapon.getBool('picked', false), true, '进入半径后由玩家锚点的共享扫描拾取');
+    assert.equal(relay.getBool('disabled', false), true, 'OnPlayerPickup 输出触发');
+
+    weapon.set('picked', false);
+    relay.set('disabled', false);
+    weapon.disabled = true;
+    raw = { ...raw, posX: 0 };
+    gp.update(0.1, raw);
+    assert.equal(weapon.getBool('picked', false), false, '禁用的武器不被拾取');
+    weapon.disabled = false;
+    raw = { ...raw, alive: false };
+    gp.update(0.1, raw);
+    assert.equal(weapon.getBool('picked', false), false, '死亡玩家不拾取武器');
+    raw = { ...raw, alive: true };
+    gp.update(0.1, raw);
+    assert.equal(weapon.getBool('picked', false), true, '恢复可用的玩家由仍在运行的共享扫描拾取');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('VScript 实体适配层: 拒绝 NaN/Infinity 写回实体坐标、角度与速度', () => {
+  const entities = [
+    ['classname', 'func_physbox', 'targetname', 'guard_box', 'model', '*1', 'vscripts', 'guard.nut',
+      'origin', '16 32 64', 'angles', '10 20 30', 'velocity', '1 2 3'],
+  ];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const traceCalls = [];
+  const fakeWorld = { debug_line_trace: (...args) => { traceCalls.push(args); return [0.5, 0, 0, 0]; } };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => fakeWorld });
+  try {
+    gp.load(JSON.stringify({
+      entities_text: entities.map(s6Block).join('\n'),
+      volumes: [],
+      scripts: {
+        'scripts/vscripts/guard.nut':
+          'function poison() { local bad = Vector(0 / 0, 1 / 0, -1 / 0); self.SetOrigin(bad); self.SetAngles(bad); self.SetAbsVelocity(bad); TraceLine(bad, Vector(1, 2, 3), null); }',
+      },
+    }));
+    const box = gp.system.getEntity(0);
+    const beforeOrigin = [...box.origin];
+    const beforeAngles = [...box.angles];
+    const beforeVelocity = box.getRaw('velocity');
+    const result = gp['vscriptRuntime'].runScriptCode(0, 'poison()');
+    assert.equal(result.ok, true, '脚本本身正常结束，非有限值在宿主边界被忽略');
+    assert.deepEqual(box.origin, beforeOrigin, 'SetOrigin 不接受 NaN/Infinity');
+    assert.deepEqual(box.angles, beforeAngles, 'SetAngles 不接受 NaN/Infinity');
+    assert.equal(box.getRaw('velocity'), beforeVelocity, 'SetAbsVelocity 不接受 NaN/Infinity');
+    assert.equal(traceCalls.length, 0, 'TraceLine 不接受 NaN/Infinity 起终点');
+    gp['vscriptRuntime'].runScriptCode(0, 'TraceLine(Vector(1, 2, 3), Vector(4, 5, 6), null)');
+    assert.equal(traceCalls.length, 1, '有限起终点的 TraceLine 仍调用物理');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('filter_multi: 自引用过滤器不会无限递归，按失败判定', () => {
+  const { sys } = w15LoadSystem([
+    ['classname', 'filter_multi', 'targetname', 'f_self', 'FilterType', '1', 'Filter01', 'f_self',
+      'OnPass', 'pass,Toggle,,0,-1', 'OnFail', 'fail,Toggle,,0,-1'],
+    ['classname', 'info_target', 'targetname', 'tester'],
+    ['classname', 'logic_relay', 'targetname', 'pass'],
+    ['classname', 'logic_relay', 'targetname', 'fail'],
+  ], []);
+  try {
+    const tested = sys.getEntity(1);
+    const passed = sys.getEntity(2);
+    const failed = sys.getEntity(3);
+    const filter = sys.getEntity(0);
+    filter.acceptInput('TestActivator', tested, tested, Variant.void(), 0);
+    sys.serviceEventsNow();
+    assert.equal(passed.getBool('disabled', false), false, '递归保护触发时 OR 不得产生虚假通过');
+    assert.equal(failed.getBool('disabled', false), true, '自引用 filter_multi 按 OnFail 输出');
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('env_laser: 初始熄灭项保留，TurnOn/TurnOff/Toggle 经共享 beam 通道切换 LaserBeams 显隐', async () => {
+  const { SceneExtrasManager } = await loadTsBundle(
+    'src/renderer-shared/scene/scene-extras.ts',
+    'scene-extras-laser-toggle-unit',
+  );
+  const blocks = [
+    [['classname', 'info_target'], ['targetname', 'laser_end'], ['origin', '100 200 300']],
+    [['classname', 'env_laser'], ['spawnflags', '1'], ['origin', '0 10 20'], ['LaserTarget', 'laser_end']],
+    [['classname', 'env_laser'], ['spawnflags', '0'], ['origin', '0 20 30'], ['LaserTarget', 'laser_end']],
+    [['classname', 'env_laser'], ['spawnflags', '2'], ['origin', '0 30 40'], ['LaserTarget', 'laser_end']],
+  ];
+  const entityText = JSON.stringify({ entities_text: s7EntityText(blocks) });
+  assert.equal(collectLaserBeams(entityText).length, 1, '默认仅收集初始点亮的束');
+  const all = collectLaserBeams(entityText, true);
+  assert.equal(all.length, 3, 'includeInactive 保留 TurnOn 后才可见的束');
+  assert.deepEqual(all.map((beam) => [beam.entityIndex, beam.startOn]), [[1, true], [2, false], [3, false]]);
+
+  const inst = Object.create(LaserBeams.prototype);
+  inst.beams = all;
+  inst.visibleByEntity = new Map(all.map((beam) => [beam.entityIndex, beam.startOn]));
+  inst._lastKeyValid = true;
+  const manager = new SceneExtrasManager();
+  manager.laserBeams = inst;
+  assert.equal(manager.setBeamVisible(2, true), true, 'SceneExtrasManager 回退到 LaserBeams');
+  assert.equal(inst.isEntityVisible(2), true);
+  assert.equal(inst._lastKeyValid, false, '切换可见性必须使静态帧缓存失效');
+  assert.equal(manager.setBeamVisible(999, true), false, '未知实体不得被误记为可见');
+  assert.equal(inst.isEntityVisible(999), null);
+
+  const calls = [];
+  const { sys } = w15LoadSystem(
+    [
+      ['classname', 'env_laser', 'spawnflags', '0'],
+      ['classname', 'env_laser', 'spawnflags', '1'],
+    ],
+    [],
+    (host) => {
+      host.setBeamVisible = (entityIndex, visible) => calls.push([entityIndex, visible]);
+    },
+  );
+  try {
+    const hidden = sys.getEntity(0);
+    const lit = sys.getEntity(1);
+    hidden.acceptInput('TurnOn', null, null, Variant.void(), 0);
+    hidden.acceptInput('TurnOff', null, null, Variant.void(), 0);
+    lit.acceptInput('Toggle', null, null, Variant.void(), 0);
+    assert.deepEqual(calls, [[0, true], [0, false], [1, false]], 'env_laser 复用 env_beam 的显隐回调语义');
+  } finally {
+    sys.dispose();
+  }
+});

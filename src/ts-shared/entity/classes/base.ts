@@ -133,6 +133,20 @@ function setTriggerEnabled(entity: Entity, enabled: boolean): void {
   // SDK 在这里调 PhysicsTouchTriggers 立即重算；本运行期由下一帧 touch 扫描统一完成。
 }
 
+/** 触发器实际开启需要 Disable 未生效且 FSOLID_TRIGGER 未被 Toggle 关掉。 */
+function isTriggerEnabled(entity: Entity): boolean {
+  return !entity.disabled && entity.triggerSolidFlag;
+}
+
+function emitTriggerEnabled(entity: Entity): void {
+  entity.runtime.emit({
+    kind: 'trigger:enabled',
+    entityIndex: entity.index,
+    classname: entity.classname,
+    targetname: entity.targetname,
+  });
+}
+
 /** `InputDisableAndEndTouch`（triggers.cpp:143-160）：逆序逐个 EndTouch（每轮重取长度以容错删除），全部补发完才 Disable。 */
 function disableAndEndTouch(entity: Entity): void {
   for (;;) {
@@ -195,7 +209,15 @@ export const BaseTriggerClass: EntityClass = {
     { name: 'OnNotTouching', kind: 'event' },
   ],
   inputs: [
-    { name: 'Enable', type: FIELD_VOID, handler: (e) => setTriggerEnabled(e, true) },
+    {
+      name: 'Enable',
+      type: FIELD_VOID,
+      handler: (e) => {
+        const wasEnabled = isTriggerEnabled(e);
+        setTriggerEnabled(e, true);
+        if (!wasEnabled) emitTriggerEnabled(e);
+      },
+    },
     { name: 'Disable', type: FIELD_VOID, handler: (e) => setTriggerEnabled(e, false) },
     { name: 'DisableAndEndTouch', type: FIELD_VOID, handler: (e) => disableAndEndTouch(e) },
     {
@@ -203,7 +225,9 @@ export const BaseTriggerClass: EntityClass = {
       type: FIELD_VOID,
       // 只翻 FSOLID_TRIGGER，不改 m_bDisabled（triggers.cpp:588-600）
       handler: (e) => {
+        const wasEnabled = isTriggerEnabled(e);
         e.triggerSolidFlag = !e.triggerSolidFlag;
+        if (!wasEnabled && isTriggerEnabled(e)) emitTriggerEnabled(e);
       },
     },
     { name: 'TouchTest', type: FIELD_VOID, handler: (e) => touchTest(e) },

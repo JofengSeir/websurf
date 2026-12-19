@@ -124,6 +124,7 @@ impl<'a> VTFImage<'a> {
     /// - `Bgra8888` 按 4 字节块交换 B/R（`convert_bgra`，得到 RGBA 布局）后按 **`ImageRgba8`**
     ///   解释——4 通道缓冲不能配 `ImageRgb8`：`ImageBuffer::from_raw` 只查「够用」不查「恰好」，
     ///   多出的 25% 容量会滞留容器，PNG 编码按 `color()` 算期望长度即 panic；
+    /// - `Bgrx8888` 同样交换 B/R，并把未使用的 X 字节置为不透明 255；
     /// - `Ia88`（2 B/像素、`[I][A]`）与 `Bgra4444`（小端 u16、位序 `A4R4G4B4`、4 位按 `v*17` 展宽）
     ///   各有一臂，输出同为 RGBA8；
     /// - `I8`（1 B/像素灰度）与 `Uv88`（2 B/像素 `[U][V]`，中值 128 表示 0）各有一臂：前者
@@ -164,6 +165,15 @@ impl<'a> VTFImage<'a> {
                 let mut bgra = bytes.to_vec();
                 convert_bgra(&mut bgra);
                 self.image_from_buffer(bgra, DynamicImage::ImageRgba8)
+            }
+            // `Bgrx8888`：4 字节/像素，内存序 B,G,R,X；X 是填充字节不是 alpha。
+            ImageFormat::Bgrx8888 => {
+                let mut bgrx = bytes.to_vec();
+                convert_bgra(&mut bgrx);
+                for px in bgrx.chunks_exact_mut(4) {
+                    px[3] = 255;
+                }
+                self.image_from_buffer(bgrx, DynamicImage::ImageRgba8)
             }
             // `Abgr8888`（判别值 1）：4 字节/像素，**内存序 A,B,G,R** —— 与 `Bgra8888` 不是
             // 同一件事（后者是 B,G,R,A）。整像素反转即得 RGBA8。
@@ -366,10 +376,10 @@ impl ImageFormat {
     /// 表内口径：`None` → 0；`Rgba8888` / `Abgr8888` / `Argb8888` / `Bgra8888` → `w*h*4`；
     /// `Rgb888` / `Bgr888` → `w*h*3`；`Rgb565` / `Ia88` / `Uv88` → `w*h*2`；`I8` / `A8` → `w*h`；
     /// `Rgba16161616f` / `Rgba16161616` → `w*h*8`；`Dxt1` → 每个 4×4 块 8B；
-    /// `Dxt3` / `Dxt5` → 每个 4×4 块 16B。
+    /// `Dxt3` / `Dxt5` → 每个 4×4 块 16B；`Bgrx8888` 同 4 字节格式 → `w*h*4`。
     ///
     /// 块数按 `((w + 3) / 4) * ((h + 3) / 4)` 向上取整，边长不是 4 的倍数时按整块算。
-    /// 表外格式（`Dxt1Onebitalpha`、`P8`、`Bgrx8888` 等）→ `UnsupportedImageFormat`。
+    /// 表外格式（`Dxt1Onebitalpha`、`P8`、`Bgrx5551` 等）→ `UnsupportedImageFormat`。
     pub fn frame_size(&self, width: u32, height: u32) -> Result<u32, Error> {
         match self {
             ImageFormat::None => Ok(0),
@@ -385,6 +395,7 @@ impl ImageFormat {
             ImageFormat::A8 => Ok(width * height),
             ImageFormat::Argb8888 => Ok(width * height * 4),
             ImageFormat::Bgra8888 => Ok(width * height * 4),
+            ImageFormat::Bgrx8888 => Ok(width * height * 4),
             ImageFormat::Dxt1 | ImageFormat::Dxt1Onebitalpha => {
                 Ok(((width + 3) / 4) * ((height + 3) / 4) * 8)
             }
@@ -466,6 +477,19 @@ mod tests {
             .decode(0)
             .expect("BGRA8888 应可解码");
         assert_eq!(rgba_pixels(img), vec![[30, 20, 10, 40]]);
+    }
+
+    /// BGRX8888：B/R 交换，未使用的 X 字节被忽略并输出不透明 alpha。
+    #[test]
+    fn bgrx8888_swaps_red_blue_and_forces_opaque_alpha() {
+        let img = image_view(ImageFormat::Bgrx8888, 1, 1, &[10, 20, 30, 0])
+            .decode(0)
+            .expect("BGRX8888 应可解码");
+        assert_eq!(rgba_pixels(img), vec![[30, 20, 10, 255]]);
+        assert_eq!(
+            ImageFormat::Bgrx8888.frame_size(2, 3).expect("BGRX8888 应有帧长"),
+            24
+        );
     }
 
     /// RGB888：三通道原样，输出补不透明 alpha。

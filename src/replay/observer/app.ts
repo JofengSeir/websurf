@@ -14,8 +14,9 @@ import type { Pose } from '../support/pose.js';
 import { humanizeBspError, loadBspFile } from './core/bsp.js';
 import type { ObserverBindings, BspLoadResult } from './core/bsp.js';
 import type { EntitySystem } from '../../ts-shared/entity/entity-system.js';
+import type { PlayerState, Vec3 } from '../../ts-shared/entity/types.js';
 import { attachEntitySystem } from '../../ts-shared/entity/attach.js';
-import { playerStateFromRaw } from '../../ts-shared/entity/host.js';
+import { DEFAULT_HULL_MAXS, DEFAULT_HULL_MINS, type RawPlayerState } from '../../ts-shared/entity/host.js';
 import { sniffFileKind } from '../support/filekind.js';
 import { checkField, el, qs, section } from '../support/dom.js';
 import { Hud } from './ui/hud.js';
@@ -98,6 +99,15 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   fly.onLockError = () => hud.flashStatus('鼠标锁定失败，请再点击一次画布重试');
 
   /** 通用 Source 实体运行期：viewer 无玩家物理，用自由相机/回放相机的脚底位姿作玩家状态。副作用走观测模式（只上报不施加），详见 `src/ts-shared/entity/attach.ts`。 */
+  const playerStateFromRaw = (raw: RawPlayerState): PlayerState => ({
+    origin: [raw.posX, raw.posY, raw.posZ],
+    velocity: [raw.velX ?? 0, raw.velY ?? 0, raw.velZ ?? 0],
+    angles: [raw.pitch ?? 0, raw.yaw ?? 0, 0],
+    hullMins: [...DEFAULT_HULL_MINS] as Vec3,
+    hullMaxs: [...DEFAULT_HULL_MAXS] as Vec3,
+    onGround: raw.onGround ?? false,
+    alive: raw.alive ?? true,
+  });
   let entitySystem: EntitySystem | null = null;
   function setupEntitySystem(entityIoJson?: string): void {
     entitySystem?.dispose();

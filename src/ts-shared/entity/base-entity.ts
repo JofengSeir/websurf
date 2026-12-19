@@ -144,6 +144,8 @@ export class Entity implements EntityLike {
   spawnflags = 0;
   origin: Vec3 = [0, 0, 0];
   angles: Vec3 = [0, 0, 0];
+  /** 首次 `spawn()` 记录的世界坐标（之后不变）；运行期按位移移动实体的代码以它为基准计算绝对偏移。 */
+  spawnOrigin: Vec3 | null = null;
   model = '';
   /** 原样保留的键值序列（含重复键），不参与分派，只供类实现与宿主读取。 */
   readonly props: KeyValuePair[] = [];
@@ -327,7 +329,8 @@ export class Entity implements EntityLike {
     // 扩展（非 SDK 严格行为）：未知类 / 未声明输出的 `On*` 键动态注册为 COutputEvent。
     // 引擎会丢弃这些键；这里保留是为了让未建模的实体类（如地图专有类）仍能被 I/O 链 fire，
     // 且不会污染已注册类的严格分派。所有动态注册都会记一条诊断日志。
-    if (this.runtime.allowDynamicOutputs && /^on/i.test(key)) {
+    // 输出名按 PascalCase 命名：`On` 后紧跟大写字母或数字（OnTrigger / OnUser1）才是输出，`OnlyFallingPlayers` 不是；匹配区分大小写。
+    if (this.runtime.allowDynamicOutputs && /^On[A-Z0-9]/.test(key)) {
       if (!this.outputs.has(lower)) {
         this.outputs.set(lower, makeOutput('event'));
         this.runtime.log(`dynamic output ${this.classname}.${key}`);
@@ -442,6 +445,7 @@ export class Entity implements EntityLike {
 
   // 生命周期
   spawn(): void {
+    if (this.spawnOrigin === null) this.spawnOrigin = [this.origin[0], this.origin[1], this.origin[2]];
     for (const cls of this.classChain) cls.spawn?.(this);
   }
   activate(): void {
@@ -479,10 +483,11 @@ function scriptInput(
   entity.runtime.emit({ kind: 'vscript', detail: `${kind}:${code.slice(0, 120)}` });
   const evalScript = entity.runtime.host.evalScript;
   if (!evalScript) return;
-  const ref = (e: EntityLike | null) => (e ? { targetname: e.targetname, classname: e.classname } : null);
+  const ref = (e: EntityLike | null) =>
+    e ? { targetname: e.targetname, classname: e.classname, index: e.index } : null;
   evalScript(code, {
     kind,
-    entity: { targetname: entity.targetname, classname: entity.classname },
+    entity: { targetname: entity.targetname, classname: entity.classname, index: entity.index },
     activator: ref(data.activator),
     caller: ref(data.caller),
   });
@@ -560,10 +565,36 @@ export const BaseEntityClass: EntityClass = {
     { name: 'Alpha', type: FIELD_INTEGER, key: 'renderamt' },
     { name: 'AlternativeSorting', type: FIELD_BOOLEAN, key: 'alternativesorting' },
     { name: 'Color', type: FIELD_COLOR32, key: 'rendercolor' },
-    { name: 'SetParent', type: FIELD_STRING, key: 'parentname' },
+    {
+      name: 'SetParent',
+      type: FIELD_STRING,
+      handler: (e, d) => {
+        const raw = d.value.string().trim();
+        if (!raw) {
+          e.set('parentname', '');
+          return;
+        }
+        const lower = raw.toLowerCase();
+        if (lower === '!activator') {
+          const act = d.activator as Entity | null;
+          if (act?.isPlayer()) e.set('parentname', '!player');
+          else if (act && act.targetname) e.set('parentname', act.targetname);
+          // Source 找不到父级时只报 Bad parent、不改现有父级；未命名的非玩家 activator 也无法写进 parentname。
+          else e.runtime.log(`${e.classname}.SetParent: unresolved !activator`);
+          return;
+        }
+        e.set('parentname', raw);
+      },
+    },
     { name: 'SetParentAttachment', type: FIELD_STRING, key: 'parentattachment' },
     // ClearParent 清父级名字段 parentname；parentattachment 只由 SetParentAttachment 写入。
-    { name: 'ClearParent', type: FIELD_VOID, key: 'parentname' },
+    {
+      name: 'ClearParent',
+      type: FIELD_VOID,
+      handler: (e) => {
+        e.set('parentname', '');
+      },
+    },
     { name: 'SetDamageFilter', type: FIELD_STRING, key: 'damagefilter' },
     { name: 'AddContext', type: FIELD_STRING, key: 'context' },
     { name: 'RemoveContext', type: FIELD_STRING, key: 'context' },

@@ -139,13 +139,10 @@ export const MathCounterClass: EntityClass = {
     { name: 'Multiply', type: FIELD_FLOAT, handler: counterArithmetic('mul') },
     { name: 'Divide', type: FIELD_FLOAT, handler: counterArithmetic('div') },
     input('SetValue', FIELD_FLOAT, (e, d) => {
-      // Source/CS:GO 语义：SetValue 更新值并触发 OutValue（含 hit 判定）以及 OnGetValue；
-      // SetValueNoFire 才是不触发任何输出。CS:GO ze 图的关卡阶段机依赖这一条
-      // （ze_cursed: warmup relay `SetValue 2` → OnGetValue → logic_case InValue → Stage01）。
+      // `SetValue` 只更新 OutValue（含 hit 判定），不触发 OnGetValue；只有 `GetValue` 才发 OnGetValue。
+      // 回合制地图靠下一次 OnMapSpawn → GetValue 进入新关卡，SetValue 不能在同一回合提前切阶段。
       if (e.getBool('disabled', false)) return;
       updateOutValue(e, d.activator as Entity | null, d.value.float());
-      const out = e.output('OnGetValue');
-      if (out instanceof OutputTyped) out.set(counterValue(e), d.activator, d.caller);
     }),
     input('SetValueNoFire', FIELD_FLOAT, (e, d) => {
       if (e.getBool('disabled', false)) return;

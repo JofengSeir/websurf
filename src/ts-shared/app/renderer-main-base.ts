@@ -7,11 +7,13 @@ import {
 } from './compute-cap.js';
 import type { PredictionPhysState } from './player-presentation.js';
 import type { SimClock } from './sim-clock.js';
-import { EntityGameplay } from '../gameplay/entity-gameplay.js';
+import { EntityGameplay, type VScriptRuntimeLike } from '../gameplay/entity-gameplay.js';
 import type { EntitySystemStats } from '../entity/entity-system.js';
 import type { RawPlayerState } from '../entity/host.js';
-import type { EntityEvent } from '../entity/types.js';
+import type { EntityEvent, ThrusterState, WorldTextUpdate } from '../entity/types.js';
+import type { MapLoadType } from '../entity/classes/logic.js';
 import type { MapZone, MapZoneLayout } from '../gameplay/map-zones.js';
+import type { RoundState } from '../gameplay/round-controller.js';
 import type { LightingMode } from '../../renderer-shared/shader/lightmap-shader.js';
 import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
 import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
@@ -100,6 +102,19 @@ export interface GameplayHostOptions {
   mapName?: string;
   onZonesLoaded?: (layout: MapZoneLayout) => void;
   onActiveZonesChange?: (activeZones: readonly MapZone[]) => void;
+  /** 首次加载的实体图语义；回合重开沿用 roundRestart=true。 */
+  loadType?: MapLoadType;
+  multiplayer?: boolean;
+  roundRestart?: boolean;
+  /** 可选 VScript 运行时；核心只注入，不装配具体 adapter。 */
+  vscriptRuntime?: VScriptRuntimeLike | null;
+  onPlayerHealthChange?: (health: number, alive: boolean) => void;
+  onPlayerTeamChange?: (team: number) => void;
+  onRoundStateChange?: (state: RoundState) => void;
+  /** 运行期 worldtext 更新；默认已写入 RenderSession，再由该钩子转发到 Worker/宿主。 */
+  onWorldTextChange?: (entity: number, update: WorldTextUpdate) => void;
+  /** 运行期 thruster 状态；视觉侧方法或宿主钩子由上层接入。 */
+  onThrusterChange?: (entity: number, state: ThrusterState) => void;
 }
 
 /** 把地图世界数据喂进物理实例（两端逐字相同的构建口径：二进制优先，缺省回退 JSON）。 */
@@ -460,6 +475,23 @@ export abstract class RendererMainBase {
       onMapPhysicsParam: opts.onMapPhysicsParam,
       onZonesLoaded: opts.onZonesLoaded,
       onActiveZonesChange: opts.onActiveZonesChange,
+      loadType: opts.loadType,
+      multiplayer: opts.multiplayer,
+      roundRestart: opts.roundRestart,
+      vscriptRuntime: opts.vscriptRuntime,
+      onPlayerHealthChange: opts.onPlayerHealthChange,
+      onPlayerTeamChange: opts.onPlayerTeamChange,
+      onRoundStateChange: opts.onRoundStateChange,
+      onWorldTextChange: (entity, update) => {
+        this.session?.setWorldText(entity, update);
+        emitCmd?.({ kind: 'worldtext', entity, update });
+        opts.onWorldTextChange?.(entity, update);
+      },
+      onThrusterChange: (entity, state) => {
+        const session = this.session as (RenderSession & { setThruster?: (index: number, value: ThrusterState) => unknown }) | null;
+        session?.setThruster?.(entity, state);
+        opts.onThrusterChange?.(entity, state);
+      },
       onBrushSolidChange: (entity, solid) => {
         this.brushVisibility?.setEntityHidden(entity, !solid);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !solid });
@@ -498,6 +530,10 @@ export abstract class RendererMainBase {
       onSpriteVisibleChange: (entity, visible) => {
         this.session?.setSpriteVisible(entity, visible);
         emitCmd?.({ kind: 'sprite-visible', entity, visible });
+      },
+      onBeamVisibleChange: (entity, visible) => {
+        this.session?.setBeamVisible(entity, visible);
+        emitCmd?.({ kind: 'beam-visible', entity, visible });
       },
       onParticleActiveChange: (entity, active) => {
         this.session?.setParticleActive(entity, active);

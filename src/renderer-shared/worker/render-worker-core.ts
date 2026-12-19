@@ -350,8 +350,12 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         session?.unregisterDynamicEntityGroup(c.entity);
       } else if (c.kind === 'sprite-visible') {
         session?.setSpriteVisible(c.entity, c.visible);
+      } else if (c.kind === 'beam-visible') {
+        session?.setBeamVisible(c.entity, c.visible);
       } else if (c.kind === 'particle-active') {
         session?.setParticleActive(c.entity, c.active);
+      } else if (c.kind === 'worldtext') {
+        session?.setWorldText(c.entity, c.update);
       } else if (c.kind === 'script-overlay') {
         session?.setScriptOverlay(c.material);
       } else if (c.kind === 'laser-clips') {

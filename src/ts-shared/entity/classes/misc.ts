@@ -1,9 +1,14 @@
 /** 地图脚本最常用的「输出目标」实体族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
+import type { IEntityList } from '../interfaces.js';
+import { g_Runtime } from '../runtime.js';
 import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
-import { input } from './common.js';
+import { bspYawToCsYaw } from '../../phys/angles.js';
+import { fire, input } from './common.js';
 import { registerClass } from './registry.js';
-import type { Color32 } from '../types.js';
+import type { Color32, Vec3 } from '../types.js';
+
+const DEG2RAD = Math.PI / 180;
 
 /** `CGameText::Display`（maprules.cpp:313-345）。 */
 function displayGameText(entity: Entity, activator: Entity | null): void {
@@ -73,6 +78,7 @@ export const EnvFadeClass: EntityClass = {
   keyfields: [
     { name: 'duration', type: 'float', defaultValue: 0 },
     { name: 'holdtime', type: 'float', defaultValue: 0 },
+    { name: 'ReverseFadeDuration', type: 'float', defaultValue: 0 },
   ],
   inputs: [
     input('Fade', FIELD_VOID, (e, d) => {
@@ -86,6 +92,23 @@ export const EnvFadeClass: EntityClass = {
       e.runtime.host.fadeScreen?.(
         { r: c.r, g: c.g, b: c.b, a: alpha },
         e.getNumber('duration', 0),
+        e.getNumber('holdtime', 0),
+        flags,
+      );
+      e.fire('OnBeginFade', d.activator, e);
+    }),
+    input('FadeReverse', FIELD_VOID, (e, d) => {
+      // 反向淡入淡出：与普通 Fade 方向相反，持续时间用 ReverseFadeDuration。
+      let flags = e.hasSpawnFlags(SF_FADE_IN) ? FFADE_OUT : FFADE_IN;
+      if (e.hasSpawnFlags(SF_FADE_MODULATE)) flags |= FFADE_MODULATE;
+      if (e.hasSpawnFlags(SF_FADE_STAYOUT)) flags |= FFADE_STAYOUT;
+      if (!e.hasSpawnFlags(SF_FADE_ONLYONE)) flags |= FFADE_PURGE;
+      const c = e.get<Color32>('rendercolor') ?? { r: 0, g: 0, b: 0, a: 255 };
+      const alpha = e.getNumber('renderamt', 255);
+      const reverseDuration = e.getNumber('reversefadeduration', 0);
+      e.runtime.host.fadeScreen?.(
+        { r: c.r, g: c.g, b: c.b, a: alpha },
+        reverseDuration > 0 ? reverseDuration : e.getNumber('duration', 0),
         e.getNumber('holdtime', 0),
         flags,
       );
@@ -162,10 +185,243 @@ const PLAIN_MISC = [
   'env_texturetoggle', 'env_projectedtexture', 'env_lightglow',
   'logic_choreographed_scene', 'logic_scene_list_manager',
   'game_zone_player', 'game_player_equip', 'game_player_hurt',
-  'game_score', 'game_end', 'game_round_win',
-  'point_give_ammo', 'point_teleport', 'point_hurt',
+  'game_score',
+  'point_give_ammo',
   'func_precipitation_blocker', 'math_colorblind',
 ];
+
+/** `game_round_win`：触发后通过宿主结束当前回合进入重开延时。 */
+export const GameRoundWinClass: EntityClass = {
+  name: 'game_round_win',
+  base: 'point',
+  keyfields: [
+    { name: 'TeamNum', type: 'int', defaultValue: 0 },
+    { name: 'force_map_reset', type: 'bool', defaultValue: true },
+  ],
+  inputs: [
+    input('RoundWin', FIELD_VOID, (e, d) => {
+      fire(e, 'OnRoundWin', d.activator as Entity | null);
+      e.runtime.host.endRound?.();
+    }),
+    { name: 'SetTeam', type: FIELD_FLOAT, key: 'teamnum' },
+  ],
+  outputs: [{ name: 'OnRoundWin', kind: 'event' }],
+};
+
+/** `game_end`：触发后结束当前回合。 */
+export const GameEndClass: EntityClass = {
+  name: 'game_end',
+  base: 'point',
+  inputs: [
+    input('EndGame', FIELD_VOID, (e) => e.runtime.host.endRound?.()),
+  ],
+};
+
+/** `point_hurt`：仅对玩家结算；设 `DamageTarget` 时忽略半径。*/
+function applyPointHurt(entity: Entity, activator: Entity | null): void {
+  const player = entity.runtime.getPlayer();
+  if (!player || !player.isAlive()) return;
+  const rawDamage = entity.getNumber('damage', 0);
+  const effectiveDamage = (rawDamage <= 0 ? 2 : rawDamage) * 0.5;
+  const damageType = entity.getNumber('damagetype', 0);
+  const targetName = (entity.getString('damagetarget', '') || entity.getRaw('damagetarget') || '').trim();
+  let hit = false;
+  if (targetName.length > 0) {
+    const lower = targetName.toLowerCase();
+    if (lower === '!player') hit = true;
+    else if (lower === '!activator') hit = activator !== null && activator.isPlayer();
+    else hit = player.nameMatches(targetName);
+  } else {
+    const rawRadius = entity.getNumber('damageradius', 0);
+    const radius = rawRadius <= 0 ? 128 : rawRadius;
+    const state = entity.runtime.host.getPlayerState();
+    const dx = state.origin[0] - entity.origin[0];
+    const dy = state.origin[1] - entity.origin[1];
+    const dz = state.origin[2] - entity.origin[2];
+    hit = dx * dx + dy * dy + dz * dz <= radius * radius;
+  }
+  if (!hit) return;
+  entity.runtime.host.damagePlayer(effectiveDamage, damageType);
+}
+
+function pointHurtTick(entity: Entity): void {
+  if (!entity.getBool('hurton', false) || entity.markedForDeletion) return;
+  applyPointHurt(entity, entity.get<Entity | null>('__hurtActivator') ?? null);
+  const rawDelay = entity.getNumber('damagedelay', 0);
+  const delay = rawDelay <= 0 ? 0.1 : rawDelay;
+  entity.setThink(pointHurtTick, delay);
+}
+
+export const PointHurtClass: EntityClass = {
+  name: 'point_hurt',
+  base: 'point',
+  keyfields: [
+    { name: 'Damage', type: 'float', defaultValue: 5 },
+    { name: 'DamageRadius', type: 'float', defaultValue: 256 },
+    { name: 'DamageDelay', type: 'float', defaultValue: 1 },
+    { name: 'DamageType', type: 'int', defaultValue: 0 },
+    { name: 'DamageTarget', type: 'string', defaultValue: '' },
+  ],
+  inputs: [
+    input('Hurt', FIELD_VOID, (e, d) => applyPointHurt(e, d.activator as Entity | null)),
+    input('TurnOn', FIELD_VOID, (e, d) => {
+      e.set('hurton', true);
+      e.set('__hurtActivator', d.activator as Entity | null);
+      e.setThink(pointHurtTick, 0);
+    }),
+    input('TurnOff', FIELD_VOID, (e) => {
+      e.set('hurton', false);
+      e.clearThink();
+    }),
+    input('Toggle', FIELD_VOID, (e, d) => {
+      const on = !e.getBool('hurton', false);
+      e.set('hurton', on);
+      if (on) {
+        e.set('__hurtActivator', d.activator as Entity | null);
+        e.setThink(pointHurtTick, 0);
+      } else {
+        e.clearThink();
+      }
+    }),
+  ],
+};
+
+/** `point_teleport` 的 `SF_TELEPORT_TO_SPAWN_POS`：Activate 时改存目标的出生位姿。 */
+const SF_TELEPORT_TO_SPAWN_POS = 0x0001;
+
+/**
+ * `gEntList.FindEntityByName(NULL, name, self, activator, caller)` 的目标解析。
+ * `!player` / `!activator` / `!caller` / `!self` 是过程式名字，不依赖实体表；其余名字交给全局实体表。
+ */
+function findTeleportTarget(
+  rawName: string,
+  self: Entity | null,
+  activator: Entity | null,
+  caller: Entity | null,
+  localPlayer: Entity | null,
+): Entity | null {
+  const name = rawName.trim();
+  if (!name) return null;
+  const lower = name.toLowerCase();
+  if (lower === '!player') return (g_Runtime.player as Entity | null) ?? localPlayer;
+  if (lower === '!activator') return activator;
+  if (lower === '!caller') return caller;
+  if (lower === '!self') return self;
+  const list = g_Runtime.entList as IEntityList<Entity> | null;
+  return list ? list.findEntityByName(null, name, self, activator, caller) : null;
+}
+
+/** Source `CPointTeleport::EntityMayTeleport`：有 move parent 的目标拒绝传送；项目没有载具战斗角色例外。 */
+function hasMoveParent(target: Entity): boolean {
+  return target.getString('parentname', '').trim().length > 0;
+}
+
+const teleportBaselines = new WeakMap<Entity, Vec3>();
+
+/** 非玩家目标按出生基准发绝对位移（与 brush 位移宿主的基准一致），重复传送不累积漂移。 */
+function teleportBaseline(target: Entity): Vec3 {
+  let base = teleportBaselines.get(target);
+  if (!base) {
+    const spawn = target.spawnOrigin;
+    base = spawn ? [spawn[0], spawn[1], spawn[2]] : [target.origin[0], target.origin[1], target.origin[2]];
+    teleportBaselines.set(target, base);
+  }
+  return base;
+}
+
+/** 保存 `point_teleport` 使用的位姿：origin 为 Y-up 世界坐标，angles 为原始 Source `[pitch, yaw, roll]`。 */
+function saveTeleportPose(entity: Entity, origin: readonly number[], angles: readonly number[]): void {
+  entity.set('__teleportOrigin', [origin[0], origin[1], origin[2]]);
+  entity.set('__teleportAngles', [angles[0], angles[1], angles[2]]);
+}
+
+function savedTeleportPose(entity: Entity): { origin: Vec3; angles: Vec3 } {
+  const origin = entity.get<Vec3>('__teleportOrigin');
+  const angles = entity.get<Vec3>('__teleportAngles');
+  return {
+    origin: origin && origin.length >= 3
+      ? [origin[0], origin[1], origin[2]]
+      : [entity.origin[0], entity.origin[1], entity.origin[2]],
+    angles: angles && angles.length >= 3
+      ? [angles[0], angles[1], angles[2]]
+      : [entity.angles[0], entity.angles[1], entity.angles[2]],
+  };
+}
+
+/**
+ * `point_teleport`：把目标实体（或玩家）传送到保存的位姿。
+ * 默认保存本点实体的 origin/angles；带 `SF_TELEPORT_TO_SPAWN_POS` 时在 Activate 改存目标的出生位姿。
+ * 有 parentname 的目标（`EntityMayTeleport` 拒绝）既不保存也不传送。
+ */
+export const PointTeleportClass: EntityClass = {
+  name: 'point_teleport',
+  base: 'point',
+  keyfields: [
+    { name: 'target', type: 'string', defaultValue: '' },
+  ],
+  activate: (e) => {
+    saveTeleportPose(e, e.origin, e.angles);
+    if (!e.hasSpawnFlags(SF_TELEPORT_TO_SPAWN_POS)) return;
+    const target = findTeleportTarget(
+      e.getString('target', '') || e.getRaw('target') || '',
+      null,
+      null,
+      null,
+      e.runtime.getPlayer(),
+    );
+    if (!target) {
+      e.runtime.log(`${e.classname}.Activate: teleport target not found`);
+      e.remove();
+      return;
+    }
+    if (hasMoveParent(target)) {
+      e.runtime.log(`${e.classname}.Activate: can't teleport parented target ${target.targetname || target.classname}`);
+      return;
+    }
+    if (target.isPlayer()) {
+      const state = e.runtime.host.getPlayerState();
+      saveTeleportPose(e, state.origin, [state.angles[0], bspYawToCsYaw(state.angles[1]), state.angles[2]]);
+    } else {
+      saveTeleportPose(e, target.origin, target.angles);
+    }
+  },
+  inputs: [
+    input('Teleport', FIELD_VOID, (e, d) => {
+      const target = findTeleportTarget(
+        e.getString('target', '') || e.getRaw('target') || '',
+        e,
+        d.activator as Entity | null,
+        d.caller as Entity | null,
+        e.runtime.getPlayer(),
+      );
+      if (!target) return;
+      if (hasMoveParent(target)) {
+        e.runtime.log(`${e.classname}: can't teleport parented target ${target.targetname || target.classname}`);
+        return;
+      }
+      const pose = savedTeleportPose(e);
+      const host = e.runtime.host;
+      if (target.isPlayer()) {
+        host.teleportPlayer(pose.origin, [pose.angles[0], bspYawToCsYaw(pose.angles[1]), pose.angles[2]], null);
+        return;
+      }
+      // 非玩家目标：先让宿主按出生基准同步碰撞/渲染（并回写 origin），再回写实体自身的位姿。
+      const base = teleportBaseline(target);
+      host.setBrushOffset?.(target.index, [
+        pose.origin[0] - base[0],
+        pose.origin[1] - base[1],
+        pose.origin[2] - base[2],
+      ]);
+      host.setBrushRotation?.(target.index, [
+        pose.angles[0] * DEG2RAD,
+        pose.angles[1] * DEG2RAD,
+        pose.angles[2] * DEG2RAD,
+      ]);
+      target.origin = [pose.origin[0], pose.origin[1], pose.origin[2]];
+      target.angles = [pose.angles[0], pose.angles[1], pose.angles[2]];
+    }),
+  ],
+};
 
 /** `player_speedmod`：`ModifySpeed` 改玩家移速倍率，`spawnflags & 4`（`SF_SPEEDMOD_SUPPRESS_JUMP`）在速率非 1 时禁用跳跃。 */
 const PlayerSpeedModClass: EntityClass = {
@@ -185,10 +441,46 @@ const PlayerSpeedModClass: EntityClass = {
   ],
 };
 
+/** `env_beam`：`SF_BEAM_STARTON` 与光束装配的 `spawnflags & 1` 同口径。 */
+const SF_BEAM_STARTON = 0x0001;
+export const EnvBeamClass: EntityClass = {
+  name: 'env_beam',
+  base: 'point',
+  spawnFlags: {
+    START_ON: SF_BEAM_STARTON,
+  },
+  inputs: [
+    input('TurnOn', FIELD_VOID, (e) => {
+      e.set('beamactive', true);
+      e.runtime.host.setBeamVisible?.(e.index, true);
+    }),
+    input('TurnOff', FIELD_VOID, (e) => {
+      e.set('beamactive', false);
+      e.runtime.host.setBeamVisible?.(e.index, false);
+    }),
+    input('Toggle', FIELD_VOID, (e) => {
+      const on = !e.getBool('beamactive', e.hasSpawnFlags(SF_BEAM_STARTON));
+      e.set('beamactive', on);
+      e.runtime.host.setBeamVisible?.(e.index, on);
+    }),
+  ],
+};
+
+/** `env_laser` 与 `env_beam` 共用 TurnOn/TurnOff/Toggle；渲染端按实体下标在 `LaserBeams` 中切显隐。 */
+export const EnvLaserClass: EntityClass = {
+  name: 'env_laser',
+  base: 'point',
+  spawnFlags: {
+    START_ON: SF_BEAM_STARTON,
+  },
+  inputs: EnvBeamClass.inputs,
+};
+
 export function registerMiscClasses(): void {
   for (const cls of [
     GameTextClass, EnvFadeClass, PointServerCommandClass,
-    PointClientCommandClass, AmbientGenericClass, PlayerSpeedModClass,
+    PointClientCommandClass, AmbientGenericClass, PlayerSpeedModClass, EnvBeamClass, EnvLaserClass,
+    GameRoundWinClass, GameEndClass, PointHurtClass, PointTeleportClass,
   ]) registerClass(cls);
   for (const name of POINT_TARGETS) registerClass({ name, base: 'point' });
   for (const name of PLAIN_MISC) registerClass({ name, base: 'point' });

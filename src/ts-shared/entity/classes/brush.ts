@@ -3,7 +3,7 @@ import type { Entity, EntityClass } from '../base-entity.js';
 import { parseVec3 } from '../map-data.js';
 import { entityStartSolidRaw } from '../start-solid.js';
 import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
-import { fire, input } from './common.js';
+import { fire, fireValue, input } from './common.js';
 import { registerClass } from './registry.js';
 
 const SF_BUTTON = {
@@ -978,17 +978,30 @@ export const FuncBreakableClass: EntityClass = {
     { name: 'material', type: 'int', defaultValue: 0 },
     { name: 'explodemagnitude', type: 'float', defaultValue: 0 },
   ],
+  spawn: (e) => {
+    // 起始生命只决定承伤上限；零生命实体保持零血，后续 AddHealth 才能把它加回正值。
+    e.set('maxHealth', Math.max(e.getNumber('health', 1), 1));
+    e.set('broken', false);
+  },
   inputs: [
     input('Break', FIELD_VOID, (e, d) => {
-      if (e.getBool('broken', false)) return;
-      e.set('broken', true);
-      // 落地副作用（SDK `CBreakable::Break` 会 Eject + 隐藏/移除实体）：本引擎的 brush 几何与碰撞体是载图时静态导出的，Break 若只 fire OnBreak，玩家仍会被一块「已经碎了」的墙挡住。
-      e.runtime.host.setBrushEnabled?.(e.index, false);
-      fire(e, 'OnBreak', d.activator as Entity | null);
+      breakBreakable(e, d.activator as Entity | null);
     }),
-    { name: 'SetHealth', type: FIELD_FLOAT, key: 'health' },
-    { name: 'AddHealth', type: FIELD_FLOAT, handler: (e, d) => e.set('health', e.getNumber('health', 0) + d.value.float()) },
-    { name: 'RemoveHealth', type: FIELD_FLOAT, handler: (e, d) => e.set('health', e.getNumber('health', 0) - d.value.float()) },
+    {
+      name: 'SetHealth',
+      type: FIELD_FLOAT,
+      handler: (e, d) => updateBreakableHealth(e, d.value.float(), d.activator as Entity | null),
+    },
+    {
+      name: 'AddHealth',
+      type: FIELD_FLOAT,
+      handler: (e, d) => updateBreakableHealth(e, e.getNumber('health', 0) + d.value.float(), d.activator as Entity | null, true),
+    },
+    {
+      name: 'RemoveHealth',
+      type: FIELD_FLOAT,
+      handler: (e, d) => updateBreakableHealth(e, e.getNumber('health', 0) - d.value.float(), d.activator as Entity | null, true),
+    },
   ],
   outputs: [
     { name: 'OnBreak', kind: 'event' },
@@ -997,9 +1010,35 @@ export const FuncBreakableClass: EntityClass = {
   ],
 };
 
+/** 破坏只发生一次；禁用 brush 同时让静态几何与碰撞不再阻挡玩家。 */
+function breakBreakable(entity: Entity, activator: Entity | null): void {
+  if (entity.getBool('broken', false)) return;
+  entity.set('broken', true);
+  entity.runtime.host.setBrushEnabled?.(entity.index, false);
+  fire(entity, 'OnBreak', activator);
+}
+
+/** 与 `CBreakable::UpdateHealth` 对齐：变化时按最大生命归一化通知，非正生命触发破坏。 */
+function updateBreakableHealth(
+  entity: Entity,
+  newHealth: number,
+  activator: Entity | null,
+  damage = false,
+): void {
+  if (entity.getBool('broken', false)) return;
+  const oldHealth = entity.getNumber('health', 0);
+  if (!Number.isFinite(newHealth) || newHealth === oldHealth) return;
+  if (damage && newHealth < oldHealth) fire(entity, 'OnTakeDamage', activator);
+  entity.set('health', newHealth);
+  const maxHealth = entity.getNumber('maxHealth', 1);
+  const ratio = Math.max(0, Math.min(1, newHealth / (maxHealth > 0 ? maxHealth : 1)));
+  fireValue(entity, 'OnHealthChanged', ratio, activator);
+  if (newHealth <= 0) breakBreakable(entity, activator);
+}
+
 /** 纯几何 / 无 I/O 的 brush 实体：仍注册为 brush 类，保证体积可查询。 */
 const PLAIN_BRUSH = [
-  'func_wall', 'func_illusionary', 'func_physbox', 'func_physbox_multiplayer',
+  'func_wall', 'func_illusionary',
   'func_areaportal', 'func_occluder', 'func_dustmotes', 'func_dustcloud',
   'func_precipitation', 'func_lod', 'func_ladderendpoint', 'func_buyzone',
   'func_bomb_target', 'func_hostage_rescue', 'func_nobuild', 'func_nogrenades',
@@ -1043,5 +1082,9 @@ export function registerBrushClasses(): void {
   registerClass({ ...FuncDoorClass, name: 'func_water_analog' });
   registerClass({ ...FuncButtonClass, name: 'func_rot_button' });
   registerClass({ ...FuncButtonClass, name: 'momentary_rot_button' });
+  // 物理实体保留生命与破坏 I/O，继承同一份实现并进入 `func_breakable` 类族。
+  for (const name of ['func_physbox', 'func_physbox_multiplayer']) {
+    registerClass({ ...FuncBreakableClass, name, base: FuncBreakableClass.name });
+  }
   for (const name of PLAIN_BRUSH) registerClass({ name, base: 'base', brush: true });
 }

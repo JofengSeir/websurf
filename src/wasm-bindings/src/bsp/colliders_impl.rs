@@ -52,12 +52,20 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         /// 触发器自身的 `filtername`（原始值，指向 filter 实体的 targetname）；
         /// `None` = 无门控。仅作溯源，运行时判定用 `filter_name`。
         filtername: Option<String>,
-        /// 解析后的名门控模式：`filtername` → `filter_activator_name.filtername`
-        /// （filter 实体里真正要匹配的玩家名，支持末尾 `*`）。`None` = 无门控或解析不到。
+        /// 解析后的名门控模式：`filtername` → `filter_activator_name.filtername`。
+        /// `None` = 无此门控。模式语义与 TS `namesMatch` 一致。
         filter_name: Option<String>,
-        /// 名门控是否取反：来自 filter 实体的 `Negated` 键。默认 false = 匹配才放行；
-        /// true = **不匹配才放行**（surf_666 起点 3 条门控全是 Negated=1）。
+        /// 类门控模式：`filter_activator_class.filterclass`。
+        filter_class: Option<String>,
+        /// 队伍门控：`filter_activator_team.filterteam`（TS 整数 keyfield 转换）。
+        filter_team: Option<i32>,
+        /// 门控是否取反：来自 filter 实体的 `Negated` 键（TS 布尔 keyfield 转换）。
         filter_negated: bool,
+        /// `filtername` 指向缺失或不受支持的 filter；运行时保守拒绝该 trigger。
+        filter_unknown: bool,
+        /// `filter_multi` 展开后的组合门控树。
+        #[serde(skip_serializing_if = "Option::is_none")]
+        filter_multi: Option<super::teleport_filters::ResolvedFilterNode>,
         origin_raw: String,
         model_raw: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -273,10 +281,9 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         let classname = ent.prop("classname").unwrap_or("");
         let is_dest = classname == "info_teleport_destination"
             || classname.starts_with("info_teleport_destination_");
-        if let Some(existing) = entity_origins.get(&key) {
-            if existing.5 && !is_dest {
-                continue;
-            }
+        // 同名实体保留实体列表顺序的第一条（含重复 info_teleport_destination）。
+        if entity_origins.contains_key(&key) {
+            continue;
         }
         let angles_raw = ent.prop("angles").ok().map(|s| s.to_string());
         let angles = angles_raw
@@ -296,10 +303,9 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         );
     }
 
-    // 名门控表：`filter_activator_name.targetname` → (玩家名模式, 是否取反)。
-    // 名门控与 debug-tools 路径共用 `teleport_filters` 一份实现：缺了它，被名称过滤的
-    // 触发器会退化成无门控，条件不匹配也继续每 0.5s 回卷。
-    let filter_names = super::teleport_filters::build_filter_names(bsp);
+    // filter 定义表：支持名称 / 类 / 队伍；未知引用标 `filter_unknown` 交运行期保守拒绝。
+    // 与 debug-tools 路径共用 `teleport_filters` 一份实现。
+    let filter_defs = super::teleport_filters::build_filter_defs(bsp);
 
     for (idx, ent) in bsp.entities.iter().enumerate() {
         let Ok(classname) = ent.prop("classname") else {
@@ -321,7 +327,10 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                 .as_ref()
                 .and_then(|s| parse_vec3(s))
                 .unwrap_or([0.0, 0.0, 0.0]);
-            dest_names_added.insert(targetname.to_ascii_lowercase());
+            // 同名信息落点保留实体顺序第一条，后续重复项不再产出。
+            if !dest_names_added.insert(targetname.to_ascii_lowercase()) {
+                continue;
+            }
             teleports.push(TeleportDest {
                 index: idx,
                 targetname,
@@ -408,11 +417,11 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                 .map(|s| s == "1")
                 .unwrap_or(false);
 
-            // 名门控：trigger.filtername 指向 filter 实体，filter.filtername 是玩家名模式。
-            // 解析不到（比如指向不存在的 filter）按无门控处理，避免阻塞这类 trigger。
+            // 门控：trigger.filtername 指向 filter 实体；缺失目标不当作无门控，
+            // 而是带 filter_unknown 交物理层拒绝并只告警一次。
             let filtername_raw = ent.prop("filtername").ok().map(|s| s.to_string());
-            let (filtername, filter_name, filter_negated) =
-                super::teleport_filters::resolve_trigger_filter(&filter_names, filtername_raw);
+            let resolved =
+                super::teleport_filters::resolve_trigger_filter(&filter_defs, filtername_raw);
 
             // model 格式 "*N" 指向 bsp.models[N]，几何为局部坐标（相对实体 origin）。
             // trigger 可把多个分散 brush 绑到同一实体（Hammer 的 Tie to entity），此时
@@ -508,9 +517,13 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                     model_planes: None,
                     spawnflags,
                     start_disabled,
-                    filtername,
-                    filter_name,
-                    filter_negated,
+                    filtername: resolved.filtername,
+                    filter_name: resolved.filter_name,
+                    filter_class: resolved.filter_class,
+                    filter_team: resolved.filter_team,
+                    filter_negated: resolved.filter_negated,
+                    filter_unknown: resolved.filter_unknown,
+                    filter_multi: resolved.filter_multi,
                     origin_raw,
                     model_raw,
                     teleport_offset,
@@ -533,9 +546,13 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                         },
                         spawnflags,
                         start_disabled,
-                        filtername: filtername.clone(),
-                        filter_name: filter_name.clone(),
-                        filter_negated,
+                        filtername: resolved.filtername.clone(),
+                        filter_name: resolved.filter_name.clone(),
+                        filter_class: resolved.filter_class.clone(),
+                        filter_team: resolved.filter_team,
+                        filter_negated: resolved.filter_negated,
+                        filter_unknown: resolved.filter_unknown,
+                        filter_multi: resolved.filter_multi.clone(),
                         origin_raw: origin_raw.clone(),
                         model_raw: model_raw.clone(),
                         teleport_offset,

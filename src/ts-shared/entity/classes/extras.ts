@@ -1,6 +1,7 @@
 /** 装饰 / 特效实体：`env_sprite`、`prop_dynamic`、`info_particle_system`、`point_worldtext`。 */
 import type { Entity, EntityClass } from '../base-entity.js';
-import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
+import type { WorldTextUpdate } from '../types.js';
+import { FIELD_COLOR32, FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { input } from './common.js';
 import { registerClass } from './registry.js';
 
@@ -116,13 +117,46 @@ export const InfoParticleSystemClass: EntityClass = {
   },
 };
 
-/** `point_worldtext`：没有显隐/启停语义（SDK 里就恒可见），这里只声明内容键与 Set* 输入，保证 I/O 链不落 unhandled；渲染侧的更新通道不在本类职责内。 */
+function finiteEntityNumber(entity: Entity, key: string, fallback: number): number {
+  const value = entity.get<unknown>(key);
+  if (typeof value === 'number') return Number.isFinite(value) ? value : fallback;
+  if (typeof value === 'string') {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+  return fallback;
+}
+
+/** 从实体字段生成渲染端可订阅的完整文本样式快照；数字输入键也接受字符串。 */
+export function worldTextSnapshot(entity: Entity): WorldTextUpdate {
+  return {
+    message: entity.getString('message', ''),
+    textsize: finiteEntityNumber(entity, 'textsize', 10),
+    textSpacingX: finiteEntityNumber(entity, 'textSpacingX', 0),
+    textSpacingY: finiteEntityNumber(entity, 'textSpacingY', 0),
+    orientation: finiteEntityNumber(entity, 'orientation', 0),
+    font: finiteEntityNumber(entity, 'font', 0),
+    rainbow: entity.getBool('rainbow', false),
+    color: entity.getString('color', '255 255 255'),
+  };
+}
+
+function notifyWorldText(entity: Entity): void {
+  entity.runtime.host.setWorldText?.(entity.index, worldTextSnapshot(entity));
+}
+
+function setWorldTextField(entity: Entity, key: string, value: unknown): void {
+  entity.set(key, value);
+  notifyWorldText(entity);
+}
+
+/** `point_worldtext`：没有显隐/启停语义（SDK 里就恒可见）；Set* 修改字段后才通知可选的渲染宿主。 */
 export const PointWorldTextClass: EntityClass = {
   name: 'point_worldtext',
   base: 'point',
   keyfields: [
     { name: 'message', type: 'string', defaultValue: '' },
-    { name: 'textsize', type: 'float', defaultValue: 32 },
+    { name: 'textsize', type: 'float', defaultValue: 10 },
     { name: 'textspacingX', type: 'float', defaultValue: 0 },
     { name: 'textspacingY', type: 'float', defaultValue: 0 },
     { name: 'orientation', type: 'int', defaultValue: 0 },
@@ -131,15 +165,19 @@ export const PointWorldTextClass: EntityClass = {
     { name: 'color', type: 'string', defaultValue: '255 255 255' },
   ],
   inputs: [
-    input('SetText', FIELD_STRING, (e, d) => e.set('message', d.value.string())),
-    input('SetTextSize', FIELD_FLOAT, (e, d) => e.set('textsize', d.value.float())),
-    input('SetTextSpacingX', FIELD_FLOAT, (e, d) => e.set('textspacingX', d.value.float())),
-    input('SetTextSpacingY', FIELD_FLOAT, (e, d) => e.set('textspacingY', d.value.float())),
-    input('SetOrientation', FIELD_STRING, (e, d) => e.set('orientation', d.value.string())),
-    input('SetFont', FIELD_STRING, (e, d) => e.set('font', d.value.string())),
-    input('SetRainbow', FIELD_VOID, (e) => e.set('rainbow', true)),
-    input('SetColor', FIELD_STRING, (e, d) => e.set('color', d.value.string())),
+    input('SetText', FIELD_STRING, (e, d) => setWorldTextField(e, 'message', d.value.string())),
+    input('SetTextSize', FIELD_FLOAT, (e, d) => setWorldTextField(e, 'textsize', d.value.float())),
+    input('SetTextSpacingX', FIELD_FLOAT, (e, d) => setWorldTextField(e, 'textspacingX', d.value.float())),
+    input('SetTextSpacingY', FIELD_FLOAT, (e, d) => setWorldTextField(e, 'textspacingY', d.value.float())),
+    input('SetOrientation', FIELD_STRING, (e, d) => setWorldTextField(e, 'orientation', d.value.string())),
+    input('SetFont', FIELD_STRING, (e, d) => setWorldTextField(e, 'font', d.value.string())),
+    input('SetRainbow', FIELD_VOID, (e) => setWorldTextField(e, 'rainbow', true)),
+    input('SetColor', FIELD_COLOR32, (e, d) => {
+      const c = d.value.color32();
+      setWorldTextField(e, 'color', `${c.r} ${c.g} ${c.b} ${c.a}`);
+    }),
   ],
+  // Spawn 只依赖地图键的初态，布告板初始化前没有可通知的会话；运行期只由 Set* 输入推送。
 };
 
 /** 注册四类装饰/特效实体；由 `classes/index.ts` 在 Misc 之后调用（Misc 不注册同名类）。 */

@@ -25,6 +25,7 @@ export const L2_LOGIC_TESTS = [
   { id: 'ts-shared', kind: 'node', label: 'TS shared unit tests (test-ts-shared.mjs)', args: ['src/scripts/test-ts-shared.mjs'] },
   { id: 'entity-io', kind: 'node', label: 'Entity I/O selftest (check-entity-io.mjs)', args: ['src/scripts/check-entity-io.mjs'] },
   { id: 'start-solid', kind: 'node', label: 'Entity start_solid contract (check-entity-start-solid.mjs)', args: ['src/scripts/check-entity-start-solid.mjs'] },
+  { id: 'vscript', kind: 'node', label: 'VScript interpreter tests (test-vscript.mjs)', args: ['src/scripts/test-vscript.mjs'] },
 ];
 
 /** L3a：三端 TypeScript 类型检查（支持 `--skip-wasm` 忽略未生成的 `pkg/websurf*` 导入）。 */

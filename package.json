@@ -10,7 +10,7 @@
     "check:entity-cycles": "node src/scripts/check-entity-cycles.mjs",
     "dev:check": "node src/scripts/dev-preflight.mjs --all",
     "hooks:install": "git config core.hooksPath .githooks",
-    "test:ts": "node src/scripts/test-ts-shared.mjs && node src/scripts/check-entity-io.mjs && node src/scripts/check-entity-start-solid.mjs && node src/scripts/check-entity-cycles.mjs && node src/scripts/check-visual-loop.mjs",
+    "test:ts": "node src/scripts/test-ts-shared.mjs && node src/scripts/check-entity-io.mjs && node src/scripts/check-entity-start-solid.mjs && node src/scripts/check-entity-cycles.mjs && node src/scripts/check-visual-loop.mjs && node src/scripts/test-vscript.mjs",
     "verify:fast": "node src/scripts/verify.mjs fast",
     "verify:rust": "node src/scripts/verify.mjs rust",
     "verify:ts": "node src/scripts/verify.mjs ts",

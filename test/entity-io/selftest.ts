@@ -269,10 +269,9 @@ check('A13 math_counter：OutValue 存值，OnHitMax 边沿锁存', () => {
   sys.dispose();
 });
 
-check('A13b math_counter：SetValue 触发 OnGetValue，SetValueNoFire 不触发', () => {
-  // Source/CS:GO 语义：SetValue = 写值 + OutValue（含 hit 边沿）+ OnGetValue；
-  // SetValueNoFire 只写值、不触发任何输出。ze_cursed 的 WARMUP→Stage01 就靠这一条
-  // （StageWARMUP relay → `Level_Counter SetValue 2` → OnGetValue → logic_case InValue）。
+check('A13b math_counter：SetValue 只写值，GetValue 才触发 OnGetValue', () => {
+  // Source 的 SetValue 更新 OutValue（含 hit 边沿），不触发 OnGetValue；
+  // 回合制 ZE 关卡靠下一回合 logic_auto GetValue 读取 Level_Counter 选关。
   const { sys } = fixture([
     block('math_counter', [
       ['targetname', 'src'], ['min', '0'], ['max', '4'], ['startvalue', '1'],
@@ -285,7 +284,11 @@ check('A13b math_counter：SetValue 触发 OnGetValue，SetValueNoFire 不触发
   sys.acceptInputOn('src', 'SetValue', Variant.fromFloat(2));
   sys.serviceEventsNow();
   eq(sys.getEntity(0)!.output('OutValue')?.currentValue().float(), 2, 'SetValue 更新自身值');
-  eq(sys.getEntity(1)!.output('OutValue')?.currentValue().float(), 2, 'SetValue 触发 OnGetValue 并把值传给下游');
+  eq(sys.getEntity(1)!.output('OutValue')?.currentValue().float(), 0, 'SetValue 不触发 OnGetValue');
+
+  sys.acceptInputOn('src', 'GetValue');
+  sys.serviceEventsNow();
+  eq(sys.getEntity(1)!.output('OutValue')?.currentValue().float(), 2, 'GetValue 触发 OnGetValue 并把值传给下游');
 
   sys.acceptInputOn('src', 'SetValueNoFire', Variant.fromFloat(3));
   sys.serviceEventsNow();

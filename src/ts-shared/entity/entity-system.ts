@@ -17,7 +17,7 @@ import type {
   PlayerState,
   Vec3,
 } from './types.js';
-import { installEntityClasses, invokeEndTouch, invokeStartTouch, invokeTouch, resolveClassChain } from './classes/index.js';
+import { getClass, installEntityClasses, invokeEndTouch, invokeStartTouch, invokeTouch, resolveClassChain } from './classes/index.js';
 import { globalStates, mapLoad, type MapLoadType } from './classes/logic.js';
 import { ENV_ENTITY_MAKER_AUTOSPAWN, registryFor, type TemplateSummary } from './template-registry.js';
 
@@ -28,6 +28,12 @@ const TOUCH_GRID_CELL = 128;
 
 /** 单个实体横跨 cell 数超过该值（超大 trigger）时不入网格，每帧直接视为可能接触。 */
 const TOUCH_GRID_MAX_CELLS_PER_ENTITY = 4096;
+
+/** `func_wall_toggle` 继承 `func_brush` 的 Enable/Disable/Toggle 语义，跨回合同样保留启停态。 */
+function keepsRoundBrushState(entity: Entity): boolean {
+  const classname = entity.classname.toLowerCase();
+  return classname === 'func_brush' || classname === 'func_wall_toggle';
+}
 
 /** 归一化射线与 AABB 的最近正向交点距离（slab 法）；未命中或超出 `maxDist` 返回 null。 */
 function rayAabbHit(origin: Vec3, dir: Vec3, mins: Vec3, maxs: Vec3, maxDist: number): number | null {
@@ -66,6 +72,10 @@ export interface EntitySystemOptions {
   multiplayer?: boolean;
   roundRestart?: boolean;
   onEvent?: (event: EntityEvent) => void;
+  /** 新实体（含模板/`point_template` 克隆）执行 `spawn()` 前的同步回调；用于在出生输出触发脚本输入前装载该实体的 VScript 作用域。 */
+  onEntitySpawned?: (entity: Entity, system: EntitySystem) => void;
+  /** 新实体执行 `spawn()` 之后、`activate()` 之前同步回调；用于在早期输出读到被 `spawn()` 重置的跨回合状态前恢复它。 */
+  onEntitySpawnedPost?: (entity: Entity, system: EntitySystem) => void;
   log?: (message: string) => void;
 }
 
@@ -113,6 +123,19 @@ function hasUseBehaviour(entity: Entity): boolean {
   return entity.classChain.some((c) => typeof c.use === 'function');
 }
 
+/**
+ * 玩家枪械能实际扣血的破坏物：Source `CBreakable::Spawn` / `CPhysBox::Spawn` 把
+ * `health<=0` 或 `SF_BREAK_TRIGGER_ONLY(1)` 的实体设为 DAMAGE_NO / DAMAGE_EVENTS_ONLY，
+ * 普通子弹不能减血。零血 physbox 在地图里常被拿来做门框、载具或脚本载体，必须排除，
+ * 否则 25 点伤害走 RemoveHealth 会一枪把它们打碎。
+ */
+function isDamageableBreakable(entity: Entity): boolean {
+  const cls = entity.classname;
+  if (cls !== 'func_breakable' && cls !== 'func_physbox' && cls !== 'func_physbox_multiplayer') return false;
+  if (entity.getNumber('health', 0) <= 0) return false;
+  return !entity.hasSpawnFlags(1);
+}
+
 /** 地图实体运行期。零 `three` / 零 DOM 依赖，可直接在 Node 里跑地图 I/O 夹具。 */
 /** 诊断事件缓冲上限。 `emit` 每个输入/副作用都会 push 一条，而 `events` 只在 `unload` 清空；长会话下会无限增长（观测模式下这些事件大多被丢弃），造成堆占用与 GC 抖动。 */
 const MAX_DIAG_EVENTS = 1024;
@@ -125,6 +148,11 @@ export class EntitySystem implements EntityRuntime {
   readonly events: EntityEvent[] = [];
 
   private readonly options: EntitySystemOptions;
+  private loadType: MapLoadType;
+  private multiplayer: boolean;
+  private roundRestart: boolean;
+  /** `EntityIoPayload.scripts` 的当前地图副本（归一化文件名由消费方匹配）。 */
+  private mapScripts: Readonly<Record<string, string>> = {};
   private readonly deletion = new Set<Entity>();
   private playerEntity: Entity;
   private touchCandidates: Entity[] = [];
@@ -164,12 +192,44 @@ export class EntitySystem implements EntityRuntime {
     this.options = options;
     this.host = options.host;
     this.allowDynamicOutputs = options.allowDynamicOutputs ?? true;
+    this.loadType = options.loadType ?? 'newgame';
+    this.multiplayer = options.multiplayer ?? true;
+    this.roundRestart = options.roundRestart ?? false;
+    // `player` 的空注册类由地图层提供；玩家生命与队伍是运行期伪实体的通用键值。
+    // 在构造链缓存前就地补 keyfields，使 resetPlayerEntity 的默认值重建也覆盖它们。
+    const playerClass = getClass('player');
+    if (playerClass) {
+      const keyfields = [...(playerClass.keyfields ?? [])];
+      const names = new Set(keyfields.map((def) => def.name.toLowerCase()));
+      if (!names.has('teamnum')) keyfields.push({ name: 'teamnum', type: 'int', defaultValue: 3 });
+      if (!names.has('health')) keyfields.push({ name: 'health', type: 'int', defaultValue: 100 });
+      playerClass.keyfields = keyfields;
+    }
     this.bindGlobals();
     // SDK 里玩家是全局实体表的一员，但没有地图实体块；用 -1 作为伪序号。
     this.playerEntity = new Entity(-1, 'player', [], resolveClassChain('player'), this);
     this.entList.add(this.playerEntity);
     this.entityByIndex.set(this.playerEntity.index, this.playerEntity);
     g_Runtime.player = this.playerEntity;
+  }
+
+  /** 当前地图的脚本文件表（键为 pak 内相对路径，值为 UTF-8 源码）。 */
+  get scripts(): Readonly<Record<string, string>> {
+    return this.mapScripts;
+  }
+
+  /** 当前地图加载语义；回合重载前由宿主改回 roundRestart 等字段。 */
+  get loadOptions(): { loadType: MapLoadType; multiplayer: boolean; roundRestart: boolean } {
+    return { loadType: this.loadType, multiplayer: this.multiplayer, roundRestart: this.roundRestart };
+  }
+
+  setLoadOptions(next: { loadType?: MapLoadType; multiplayer?: boolean; roundRestart?: boolean }): void {
+    if (next.loadType !== undefined) this.loadType = next.loadType;
+    if (next.multiplayer !== undefined) this.multiplayer = next.multiplayer;
+    if (next.roundRestart !== undefined) this.roundRestart = next.roundRestart;
+    this.options.loadType = this.loadType;
+    this.options.multiplayer = this.multiplayer;
+    this.options.roundRestart = this.roundRestart;
   }
 
   onThinkChanged(entity: Entity, active: boolean): void {
@@ -229,7 +289,12 @@ export class EntitySystem implements EntityRuntime {
       }
     }
 
-    for (const entity of created) entity.spawn();
+    // 整个批次先建立脚本作用域，再开始执行任何实体的 spawn 输出；克隆体的出生脚本可能回查同批实体。
+    for (const entity of created) this.options.onEntitySpawned?.(entity, this);
+    for (const entity of created) {
+      entity.spawn();
+      this.options.onEntitySpawnedPost?.(entity, this);
+    }
     for (const entity of created) entity.activate();
 
     for (let i = 0; i < created.length; i++) {
@@ -328,11 +393,28 @@ export class EntitySystem implements EntityRuntime {
       ? JSON.parse(payload) as EntityIoPayload
       : payload;
 
+    // Source 跨回合持久化：回合重开时保留 globalStates 与 func_brush 启停态（ZE 关卡阶段常用 func_brush 记 Stage）。
+    const persistedGlobals = this.roundRestart ? new Map(globalStates) : null;
+    const persistedBrushes = this.roundRestart ? new Map<number, boolean>() : null;
+    if (persistedBrushes) {
+      for (const entity of this.entList.entities) {
+        if (keepsRoundBrushState(entity) && entity.index >= 0 && entity.index < this.staticEntityCount) {
+          persistedBrushes.set(entity.index, entity.getBool('brushOn', !entity.disabled));
+        }
+      }
+    }
     this.unload();
-    globalStates.clear();
-    mapLoad.type = this.options.loadType ?? 'newgame';
-    mapLoad.multiplayer = this.options.multiplayer ?? true;
-    mapLoad.roundRestart = this.options.roundRestart ?? false;
+    if (persistedGlobals) {
+      for (const [k, v] of persistedGlobals) globalStates.set(k, v);
+    } else {
+      globalStates.clear();
+    }
+    mapLoad.type = this.loadType;
+    mapLoad.multiplayer = this.multiplayer;
+    mapLoad.roundRestart = this.roundRestart;
+    this.mapScripts = Object.fromEntries(
+      Object.entries(data.scripts ?? {}).filter((entry): entry is [string, string] => typeof entry[1] === 'string'),
+    );
 
     const volumes = new Map<number, EntityVolume>();
     for (const v of data.volumes ?? []) volumes.set(v.index, v);
@@ -359,7 +441,22 @@ export class EntitySystem implements EntityRuntime {
 
     // SDK：全部实体 Spawn 完，再全部 Activate（filter_multi 要在 Activate 里找齐子 filter）。
     const all = [...this.entList.entities];
-    for (const entity of all) entity.spawn();
+    for (const entity of all) this.options.onEntitySpawned?.(entity, this);
+    for (const entity of all) {
+      entity.spawn();
+      this.options.onEntitySpawnedPost?.(entity, this);
+    }
+    if (persistedBrushes && persistedBrushes.size > 0) {
+      for (const [idx, enabled] of persistedBrushes) {
+        const brush = this.entityByIndex.get(idx);
+        if (!brush || !keepsRoundBrushState(brush)) continue;
+        if (brush.getBool('brushOn', true) !== enabled) {
+          brush.set('brushOn', enabled);
+          brush.disabled = !enabled;
+          this.host.setBrushEnabled?.(brush.index, enabled);
+        }
+      }
+    }
     for (const entity of all) entity.activate();
 
     // point_template 成员摘除与蓝图快照：必须在全部实体 Spawn + Activate 之后做。
@@ -408,6 +505,7 @@ export class EntitySystem implements EntityRuntime {
     this.nextDynamicIndex = 0;
     this.statsStructDirty = true;
     globalStates.clear();
+    this.mapScripts = {};
     g_Runtime.time = 0;
   }
 
@@ -446,6 +544,9 @@ export class EntitySystem implements EntityRuntime {
         }
       }
     }
+    // 注册类缺失时也维持玩家生命/队伍默认键；已存在的动态值（如 AddOutput health）不被覆盖。
+    if (!player.fields.has('teamnum')) player.fields.set('teamnum', 3);
+    if (!player.fields.has('health')) player.fields.set('health', 100);
     // targetname 在这里被写回 ''：实体名字索引（entity-list.ts）要同步摘掉原名字，
     // 否则下一张图 `findFirstByName` 还能命中这个跨图残留的玩家伪实体。
     this.entList.refresh(player);
@@ -459,7 +560,7 @@ export class EntitySystem implements EntityRuntime {
 
   // 服务器帧
   /** 推进一帧。`dt` 单位秒；所有延迟、think、timer 都以 `g_Runtime.time` 为基准。返回本帧 ServiceEvents 处理的事件数，便于宿主观测 I/O 活跃度。 */
-  frame(dt: number): number {
+  frame(dt: number, touchState?: PlayerState): number {
     this.bindGlobals();
     g_Runtime.time += Math.max(0, dt);
     const now = g_Runtime.time;
@@ -485,7 +586,7 @@ export class EntitySystem implements EntityRuntime {
         }
       }
     }
-    this.serviceTouch();
+    this.serviceTouch(touchState);
     const processed = this.eventQueue.serviceEvents(now, this.options.maxEventsPerService ?? DEFAULT_MAX_EVENTS_PER_SERVICE);
     this.cleanupDeleteList();
     return processed;
@@ -665,8 +766,8 @@ export class EntitySystem implements EntityRuntime {
   }
 
   /** `PhysicsTouchTriggers` 的宿主等价物：用 touchStamp 帧心跳维护 touchlink。 */
-  private serviceTouch(): void {
-    const state = this.host.getPlayerState();
+  private serviceTouch(touchState?: PlayerState): void {
+    const state = touchState ?? this.host.getPlayerState();
     this.playerEntity.origin[0] = state.origin[0];
     this.playerEntity.origin[1] = state.origin[1];
     this.playerEntity.origin[2] = state.origin[2];
@@ -712,6 +813,15 @@ export class EntitySystem implements EntityRuntime {
       } else if (link) {
         entity.touchLinks.delete(this.playerEntity);
         invokeEndTouch(entity, this.playerEntity);
+      }
+    }
+    // 接触判定使用 tick 前 AABB；随后同帧事件与脚本读玩家 origin 时必须看到 post-tick 状态。
+    if (touchState !== undefined) {
+      const post = this.host.getPlayerState();
+      for (let axis = 0; axis < 3; axis++) {
+        this.playerEntity.origin[axis] = post.origin[axis];
+        mins[axis] = post.origin[axis] + post.hullMins[axis];
+        maxs[axis] = post.origin[axis] + post.hullMaxs[axis];
       }
     }
   }
@@ -791,6 +901,45 @@ export class EntitySystem implements EntityRuntime {
   useEntity(entity: Entity): void {
     this.bindGlobals();
     entity.use(this.playerEntity, this.playerEntity, 0);
+  }
+
+  /** 玩家射击选靶：从视线选最近的可受击实体（`func_breakable` / `func_physbox*` / 带 Damage activates 的 `func_button`）。 */
+  pickDamageableFromView(eye: Vec3, dir: Vec3, reach = 4096): Entity | null {
+    this.bindGlobals();
+    const len = Math.hypot(dir[0], dir[1], dir[2]);
+    if (!Number.isFinite(len) || len < 1e-6) return null;
+    const d: Vec3 = [dir[0] / len, dir[1] / len, dir[2] / len];
+    let best: Entity | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (const entity of this.entList.entities) {
+      if (entity === this.playerEntity || entity.markedForDeletion || entity.disabled) continue;
+      if (entity.volumes.length === 0 || entity.getBool('broken', false)) continue;
+      const isDamageButton = entity.classname === 'func_button' && entity.hasSpawnFlags(512);
+      if (!isDamageableBreakable(entity) && !isDamageButton) continue;
+      for (let j = 0; j < entity.volumes.length; j++) {
+        const brush = entity.volumes[j];
+        const hit = rayAabbHit(eye, d, brush.mins, brush.maxs, reach);
+        if (hit !== null && hit < bestDist) {
+          bestDist = hit;
+          best = entity;
+        }
+      }
+    }
+    return best;
+  }
+
+  /** 玩家射击造成伤害：命中破坏物/Boss 触发 `RemoveHealth`（联动 `OnTakeDamage`/`OnHealthChanged`/`OnBreak`），命中射击按钮触发 `OnDamaged` 与按压。 */
+  damageFromView(eye: Vec3, dir: Vec3, amount = 25, reach = 4096): number {
+    if (!Number.isFinite(amount) || amount <= 0) return 0;
+    const best = this.pickDamageableFromView(eye, dir, reach);
+    if (!best) return 0;
+    if (best.classname === 'func_button') {
+      best.fire('OnDamaged', this.playerEntity, best);
+      best.use(this.playerEntity, this.playerEntity, 0);
+      return 1;
+    }
+    best.acceptInput('RemoveHealth', this.playerEntity, this.playerEntity, Variant.fromFloat(amount), 0);
+    return 1;
   }
 
   /** 玩家 `+use`：直接调 `CBaseEntity::Use`，不经 AcceptInput。 */

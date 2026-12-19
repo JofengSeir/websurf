@@ -87,6 +87,7 @@ const PHYS_API = [
   'brush_offset',
   'set_teleport_enabled',
   'teleport_enabled',
+  'set_player_team',
   'debug_line_trace',
   'clone_brush_entity',
   'remove_brush_entity',

@@ -20,8 +20,8 @@
 //!   都以 `path = "../../../../src"` 指到本目录。`apps/viewer` 是纯查看器，
 //!   其 `crates/wasm` 只依赖 `websurf-wasm-core`，不含 `websurf-phys`。
 //!
-//! 导出面：本文件 `#[wasm_bindgen] impl PhysWorld` 共 **44 个 `pub fn`**（含 `new`）；默认构建
-//! （不开 `phys-debug`）**32 个**：主 impl 31 个（含 `new` 与 `build_world_binary`，后者与
+//! 导出面：本文件 `#[wasm_bindgen] impl PhysWorld` 共 **45 个 `pub fn`**（含 `new`）；默认构建
+//! （不开 `phys-debug`）**33 个**：主 impl 32 个（含 `new` 与 `build_world_binary`，后者与
 //! `build_world` 共用装配），加文件末尾独立 impl 的 `set_auto_restore_hull`。
 //! 此外 12 个仅 debug 的导出放在 `#[cfg(feature = "phys-debug")] impl` 块里（`set_state_ex` / `state_full_json` /
 //! `gate_veto_count` / `debug_trace` / `debug_position_probe` / `debug_collide_attrib` /
@@ -566,9 +566,12 @@ impl PhysWorld {
         //     每次从这份快照重算，避免逐帧累加漂移（见 World::set_entity_offset）。
         self.world.capture_base_solids();
 
-        // 4. teleport
-        self.teleport = TeleportManager::from_json(teleport_json)
+        // 4. teleport：重建静态表时保留宿主已下发的玩家名与队伍（运行期状态）。
+        let mut teleport = TeleportManager::from_json(teleport_json)
             .map_err(|e| JsValue::from_str(&format!("teleport: {e}")))?;
+        teleport.player_name = self.teleport.player_name.clone();
+        teleport.player_team = self.teleport.player_team;
+        self.teleport = teleport;
 
         // 5. 出生点 + 玩家
         self.spawn = [spawn_x, spawn_y, spawn_z];
@@ -1050,6 +1053,13 @@ impl PhysWorld {
         self.teleport.player_name = name.to_string();
     }
 
+    /// 设置玩家队伍编号（实体层 `teamnum`），默认 3（CT）；供传送 trigger 的
+    /// `filter_activator_team` 门控比较（`TeleportManager::player_team`）。
+    /// 不写 `state` 输出、不触发事件、不改位置/速度；重复调用幂等，世界重建后保留。
+    pub fn set_player_team(&mut self, team: u32) {
+        self.teleport.player_team = team;
+    }
+
     /// 运行期开关某个实体（BSP 实体编号）名下的全部传送触发区域。
     ///
     /// 地图 `trigger_teleport` 的 `StartDisabled` 在建表时只决定**初始**开关（见
@@ -1065,7 +1075,7 @@ impl PhysWorld {
         self.teleport.trigger_enabled(entity)
     }
 
-    /// 名门控总开关（默认开，`from_json` 置 true）。`false` = 忽略所有 `filter_name`，
+    /// 门控总开关（默认开，`from_json` 置 true）。`false` = 忽略所有 filter 门控（含未知 filter），
     /// 触碰即传送（仍受启用状态、客户端掩码与 `dest_index` 约束）；供 `__vbspTeleportFilterOff` 逃生舱使用。
     pub fn set_teleport_filter_enabled(&mut self, enabled: bool) {
         self.teleport.filter_enabled = enabled;
