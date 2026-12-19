@@ -49,7 +49,7 @@ export const ENHANCE_FLAGS: readonly EnhanceFlagDef[] = [
     id: 'weapons',
     label: '枪械玩法',
     summary:
-      '仅 debug 可选的枪械插件：拾取本图的 weapon_elite 后接管左键，按住连续射击并显示剩余弹匣。' +
+      '仅 debug 可选的枪械插件：拾取本图的 weapon_elite（或按 B 领取测试枪）后接管左键，按住连续射击并显示剩余弹匣与枪口/曳光反馈。' +
       '默认关：不装载、不读输入；game 与 viewer 不接入此插件宿主。',
   },
 ];

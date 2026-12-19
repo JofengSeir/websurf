@@ -8,6 +8,7 @@ import {
 } from './flags.js';
 import type { EntityEvent } from '../ts-shared/entity/types.js';
 import type {
+  EnhanceAttackResult,
   EnhancePlugin,
   EnhancePluginFactory,
   EnhanceRuntime,
@@ -46,8 +47,8 @@ export interface EnhanceHostDeps {
   getPlayerState(): { posX: number; posY: number; posZ: number; yaw?: number } | null;
   /** 统一日志出口（宿主内部已加 `[enhance]` 前缀）。 */
   log(message: string): void;
-  /** 沿 debug 第一人称相机的视线造成一次伤害；未就绪返回 0。 */
-  attackFromView(damage: number, reach?: number): number;
+  /** 沿 debug 第一人称相机的视线造成一次伤害；未就绪或玩家死亡时 fired=false。 */
+  attackFromView(damage: number, reach?: number): EnhanceAttackResult;
 }
 
 /** 宿主对 app 的挂接需求。 */
@@ -123,6 +124,7 @@ export class EnhanceHost {
       getPlayerState: () => this.deps.getPlayerState(),
       log: (message) => this.deps.log(message),
       attackFromView: (damage, reach) => this.deps.attackFromView(damage, reach),
+      refreshStatus: () => this.notifyStatusChanged(),
     };
   }
 
@@ -133,6 +135,18 @@ export class EnhanceHost {
 
   isEnabled(id: string): boolean {
     return this.enabled.has(id);
+  }
+
+  /** 是否有插件当前确实接管主攻击（未装备/装载中返回 false，debug 应走默认徒手攻击）。 */
+  canUsePrimaryAttack(): boolean {
+    for (const plugin of this.plugins.values()) {
+      try {
+        if (plugin.canUsePrimaryAttack?.()) return true;
+      } catch (err) {
+        this.deps.log(`插件主攻击查询异常：${String(err)}`);
+      }
+    }
+    return false;
   }
 
   /** 面板/控制台状态：静态定义 + 启用/装载 + 插件自报状态。 */

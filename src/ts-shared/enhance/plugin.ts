@@ -24,8 +24,16 @@ export interface EnhanceRuntime {
   getPlayerState(): { posX: number; posY: number; posZ: number; yaw?: number } | null;
   /** 统一日志前缀（`[enhance]`）；插件不应绕过它直接打 console。 */
   log(message: string): void;
-  /** 沿当前第一人称相机视线对最近可受击实体造成一次伤害；未就绪或未命中返回 0。由 debug 宿主注入。 */
-  attackFromView(damage: number, reach?: number): number;
+  /** 沿当前第一人称相机视线对最近可受击实体造成一次伤害。未就绪或玩家已死亡时 fired=false。由 debug 宿主注入。 */
+  attackFromView(damage: number, reach?: number): EnhanceAttackResult;
+  /** 插件内部状态变化时通知宿主刷新面板状态行（可选）。 */
+  refreshStatus?(): void;
+}
+
+/** 一次开火尝试的结果；`fired=false` 表示宿主未就绪或玩家已死亡，此时不应扣弹或播放开火反馈。 */
+export interface EnhanceAttackResult {
+  fired: boolean;
+  hit: number;
 }
 
 /** 一个增强插件：由工厂函数创建，生命周期由 `EnhanceHost` 管理。 */
@@ -36,6 +44,8 @@ export interface EnhancePlugin {
   onMapLoad?(context: EnhanceSceneContext): void;
   /** 实体运行期事件（宿主已过滤掉高频的 `input` 事件）。 */
   onEvent?(event: EntityEvent): void;
+  /** 是否已准备好接管主攻击（左键）；未装备、装载前返回 false，让 debug 保留默认攻击。 */
+  canUsePrimaryAttack?(): boolean;
   /** 面板/控制台显示的一行状态（诊断用；可选）。 */
   statusText?(): string;
   /** 卸载：释放所有订阅与缓存。 */

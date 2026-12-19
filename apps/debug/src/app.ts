@@ -397,7 +397,8 @@ async function main(): Promise<void> {
 			},
 			getPlayerState: () => rendererMain?.predictionState() ?? null,
 			log: (message) => console.info(`[enhance] ${message}`),
-			attackFromView: (damage, reach) => rendererMain?.attackPressed(damage, reach) ?? 0,
+			attackFromView: (damage, reach) =>
+				rendererMain?.attackAttempt(damage, reach) ?? { fired: false, hit: 0 },
 		},
 		{
 			setEventSink: (handler) => {
@@ -819,8 +820,8 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	// +attack：鼠标左键（仅在 Pointer Lock 锁定时生效，用于打 Boss / 破坏物 / 射击按钮）。
 	window.addEventListener('mousedown', (event) => {
 		if (event.button !== 0 || !pointerLock.isLocked()) return;
-		// 枪械插件启用时由插件接管主攻击（自管射速、弹匣与命中反馈），默认 +attack 不再额外造成 25 伤害。
-		if (enhanceHost?.isEnabled('weapons')) return;
+		// 只有已装备并接管主攻击的插件才接管左键；仅启用或尚未拾取时必须保留默认徒手 25 伤害。
+		if (enhanceHost?.canUsePrimaryAttack()) return;
 		showAttackFeedback(rendererMain?.attackPressed() ?? 0);
 	});
 

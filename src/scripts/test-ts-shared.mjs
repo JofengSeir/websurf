@@ -10326,9 +10326,11 @@ test('枪械增强插件: 只装备 weapon_elite，受射速限制，打空后�
 
   assert.equal(state.equip(WEAPON_ELITE.classname), true);
   assert.equal(state.magazine, WEAPON_ELITE.magazineSize);
+  assert.equal(state.canFire(), true);
   assert.equal(state.consumeShot(), true);
   assert.equal(state.magazine, WEAPON_ELITE.magazineSize - 1);
   assert.equal(state.consumeShot(), false, '射速冷却内不能再开火');
+  assert.equal(state.canFire(), false);
   state.update(WEAPON_ELITE.fireInterval);
   assert.equal(state.consumeShot(), true);
 
@@ -10356,12 +10358,13 @@ test('枪械增强插件: 只装备 weapon_elite，受射速限制，打空后�
     teleport() {},
     getPlayerState: () => null,
     log() {},
-    attackFromView: () => 0,
+    attackFromView: () => ({ fired: true, hit: 0 }),
   };
   const plugin = createWeaponsPlugin(runtime);
   assert.equal(plugin.statusText(), '', '未载入地图不报告状态');
+  assert.equal(plugin.canUsePrimaryAttack(), false, '未载入地图不接管主攻击');
   plugin.onMapLoad();
-  assert.match(plugin.statusText(), /未拾取枪械/);
+  assert.match(plugin.statusText(), /未装备枪械/);
   plugin.onEvent({
     kind: 'weapon:picked',
     entityIndex: 0,
@@ -10378,7 +10381,249 @@ test('枪械增强插件: 只装备 weapon_elite，受射速限制，打空后�
     time: 0,
   });
   assert.match(plugin.statusText(), /双持贝瑞塔/, '只装备本图实际存在的武器');
+  assert.equal(plugin.canUsePrimaryAttack(), true);
   plugin.dispose();
+});
+
+function createWeaponPluginDom() {
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const byId = new Map();
+  let rafSeq = 1;
+  const raf = new Map();
+
+  const addListener = (store, type, fn) => {
+    if (!store.has(type)) store.set(type, new Set());
+    store.get(type).add(fn);
+  };
+  const removeListener = (store, type, fn) => {
+    store.get(type)?.delete(fn);
+  };
+  const dispatch = (store, type, event) => {
+    for (const fn of [...(store.get(type) ?? [])]) fn(event);
+  };
+  const makeClassList = () => {
+    const names = new Set();
+    return {
+      add(...next) { for (const name of next) names.add(name); },
+      remove(...next) { for (const name of next) names.delete(name); },
+      contains(name) { return names.has(name); },
+    };
+  };
+  const makeElement = () => {
+    const element = {
+      id: '',
+      className: '',
+      textContent: '',
+      style: {},
+      children: [],
+      parent: null,
+      classList: makeClassList(),
+      offsetWidth: 1,
+      setAttribute() {},
+      appendChild(child) {
+        element.children.push(child);
+        child.parent = element;
+        if (child.id) byId.set(child.id, child);
+        return child;
+      },
+      remove() {
+        if (element.parent) {
+          const at = element.parent.children.indexOf(element);
+          if (at >= 0) element.parent.children.splice(at, 1);
+          element.parent = null;
+        }
+        if (element.id && byId.get(element.id) === element) byId.delete(element.id);
+      },
+    };
+    return element;
+  };
+
+  const head = makeElement();
+  const body = makeElement();
+  const crosshair = makeElement();
+  crosshair.id = 'crosshair';
+  body.appendChild(crosshair);
+  const document = {
+    pointerLockElement: null,
+    head,
+    body,
+    createElement: () => makeElement(),
+    getElementById: (id) => byId.get(id) ?? null,
+    addEventListener: (type, fn) => addListener(docListeners, type, fn),
+    removeEventListener: (type, fn) => removeListener(docListeners, type, fn),
+  };
+  const window = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: (type, fn) => addListener(winListeners, type, fn),
+    removeEventListener: (type, fn) => removeListener(winListeners, type, fn),
+  };
+  const prev = {
+    document: globalThis.document,
+    window: globalThis.window,
+    raf: globalThis.requestAnimationFrame,
+    caf: globalThis.cancelAnimationFrame,
+  };
+  globalThis.document = document;
+  globalThis.window = window;
+  globalThis.requestAnimationFrame = (fn) => {
+    const id = rafSeq;
+    rafSeq += 1;
+    raf.set(id, fn);
+    return id;
+  };
+  globalThis.cancelAnimationFrame = (id) => { raf.delete(id); };
+  return {
+    document,
+    window,
+    crosshair,
+    dispatchWindow: (type, event) => dispatch(winListeners, type, event),
+    dispatchDocument: (type, event) => dispatch(docListeners, type, event),
+    advanceFrame(now) {
+      const callbacks = [...raf.values()];
+      raf.clear();
+      for (const fn of callbacks) fn(now);
+    },
+    listenerCount() {
+      let count = 0;
+      for (const set of winListeners.values()) count += set.size;
+      for (const set of docListeners.values()) count += set.size;
+      return count;
+    },
+    pendingFrames: () => raf.size,
+    restore() {
+      if (prev.document === undefined) delete globalThis.document;
+      else globalThis.document = prev.document;
+      if (prev.window === undefined) delete globalThis.window;
+      else globalThis.window = prev.window;
+      if (prev.raf === undefined) delete globalThis.requestAnimationFrame;
+      else globalThis.requestAnimationFrame = prev.raf;
+      if (prev.caf === undefined) delete globalThis.cancelAnimationFrame;
+      else globalThis.cancelAnimationFrame = prev.caf;
+    },
+  };
+}
+
+test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门控扣弹与 DOM 反馈', async () => {
+  const { createWeaponsPlugin } = await loadTsBundle(
+    'src/enhance/plugins/weapons.ts',
+    'enhance-weapons-plugin-dom',
+  );
+  const dom = createWeaponPluginDom();
+  const calls = [];
+  let nextResult = { fired: true, hit: 0 };
+  let throwNext = false;
+  let refreshed = 0;
+  const runtime = {
+    teleport() {},
+    getPlayerState: () => null,
+    log() {},
+    refreshStatus() { refreshed += 1; },
+    attackFromView(damage, reach) {
+      calls.push([damage, reach]);
+      if (throwNext) {
+        throwNext = false;
+        throw new Error('offline');
+      }
+      return nextResult;
+    },
+  };
+  const plugin = createWeaponsPlugin(runtime);
+  const mouseDown = (button = 0) => {
+    const event = { button, prevented: false, preventDefault() { this.prevented = true; } };
+    dom.dispatchWindow('mousedown', event);
+    return event;
+  };
+  try {
+    plugin.onMapLoad();
+    dom.advanceFrame(1000);
+    const hud = dom.document.getElementById('enhance-weapons-hud');
+    assert.ok(hud, '地图载入后立即创建武器 HUD');
+    assert.equal(hud.style.display, 'block');
+    assert.match(hud.textContent, /未装备.*按 B/);
+    assert.equal(plugin.canUsePrimaryAttack(), false);
+
+    const idle = mouseDown();
+    assert.equal(idle.prevented, false, '未装备时把左键还给默认攻击');
+    assert.equal(calls.length, 0, '未装备时不调用枪械攻击');
+    dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
+    assert.equal(plugin.canUsePrimaryAttack(), true);
+    assert.equal(refreshed, 1);
+    assert.equal(hud.textContent, '双持贝瑞塔 · 30 / 30');
+
+    const lockedDown = mouseDown();
+    assert.equal(lockedDown.prevented, false, '未锁定时不拦截鼠标');
+    assert.equal(calls.length, 0);
+    dom.document.pointerLockElement = {};
+
+    nextResult = { fired: false, hit: 0 };
+    const missReady = mouseDown();
+    assert.equal(missReady.prevented, true, '已装备由插件接管左键');
+    assert.equal(calls.length, 1);
+    assert.equal(hud.textContent, '双持贝瑞塔 · 30 / 30', '宿主未确认发射不扣弹');
+    assert.equal(dom.crosshair.classList.contains('firing'), false);
+    dom.dispatchWindow('mouseup', { button: 0 });
+
+    nextResult = { fired: true, hit: 0 };
+    mouseDown();
+    assert.deepEqual(calls.at(-1), [24, 4096]);
+    assert.equal(hud.textContent, '双持贝瑞塔 · 29 / 30');
+    assert.equal(dom.crosshair.classList.contains('firing'), true);
+    assert.equal(dom.crosshair.classList.contains('hit'), false);
+    const fx = dom.document.getElementById('enhance-weapons-fx');
+    assert.ok(fx, '有效开火生成枪口/曳光/命中层');
+    assert.equal(fx.children[0].classList.contains('on'), true, '枪口闪光');
+    assert.equal(fx.children[1].classList.contains('on'), true, '曳光');
+    assert.equal(fx.children[2].classList.contains('on'), false, '未命中不加命中火花');
+    dom.dispatchWindow('mouseup', { button: 0 });
+
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    assert.equal(dom.crosshair.classList.contains('firing'), false, '准星亮斑会自动清理');
+    dom.advanceFrame(1120);
+    nextResult = { fired: true, hit: 1 };
+    mouseDown();
+    assert.equal(hud.textContent, '双持贝瑞塔 · 28 / 30');
+    assert.equal(dom.crosshair.classList.contains('hit'), true, '命中叠加 hit 反馈');
+    assert.equal(fx.children[2].classList.contains('on'), true, '命中叠加命中火花');
+    dom.dispatchWindow('mouseup', { button: 0 });
+
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    dom.advanceFrame(1260);
+    nextResult = { fired: false, hit: 0 };
+    mouseDown();
+    assert.equal(hud.textContent, '双持贝瑞塔 · 28 / 30', '死亡/未就绪返回未发射时不扣弹');
+    assert.equal(dom.crosshair.classList.contains('firing'), false);
+    dom.dispatchWindow('mouseup', { button: 0 });
+
+    dom.advanceFrame(1260);
+    throwNext = true;
+    mouseDown();
+    assert.equal(hud.textContent, '双持贝瑞塔 · 28 / 30', '攻击抛异常不扣弹');
+    assert.equal(dom.crosshair.classList.contains('firing'), false);
+    dom.dispatchWindow('mouseup', { button: 0 });
+
+    dom.advanceFrame(1400);
+    nextResult = { fired: true, hit: 0 };
+    mouseDown();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    dom.advanceFrame(1410);
+    dom.advanceFrame(1540);
+    dom.dispatchWindow('mouseup', { button: 0 });
+    assert.equal(hud.textContent, '双持贝瑞塔 · 26 / 30', '按住期间下一帧间隔后再次开火');
+
+    plugin.onMapLoad();
+    assert.equal(plugin.canUsePrimaryAttack(), false, '换图后收起测试枪');
+    assert.equal(hud.textContent, '双持贝瑞塔 · 未装备 · 按 B 领取测试枪');
+    plugin.dispose();
+    assert.equal(dom.document.getElementById('enhance-weapons-hud'), null, '卸载后移除 HUD');
+    assert.equal(dom.document.getElementById('enhance-weapons-fx'), null, '卸载后移除可见反馈层');
+    assert.equal(dom.listenerCount(), 0, '卸载后清空全部输入监听');
+    assert.equal(dom.pendingFrames(), 0, '卸载后取消 rAF');
+  } finally {
+    plugin.dispose();
+    dom.restore();
+  }
 });
 
 test('VScript 实体适配层: 拒绝 NaN/Infinity 写回实体坐标、角度与速度', () => {
