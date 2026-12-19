@@ -9809,7 +9809,7 @@ test('EntityGameplay: 冻结期玩家死亡也会进入回合结束倒计时', (
   }
 });
 
-test('EntityGameplay: phys_thruster 按 force/angles 驱动依附 brush 并在关闭后阻尼滑停', () => {
+test('EntityGameplay: phys_thruster 的 FORCE 位按 force/angles 驱动依附 brush 并在关闭后阻尼滑停', () => {
   const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
   const offsets = [];
   const callbacks = [];
@@ -9824,9 +9824,9 @@ test('EntityGameplay: phys_thruster 按 force/angles 驱动依附 brush 并在�
   try {
     const entities = [
       ['classname', 'func_physbox', 'targetname', 'drive_box_off'],
-      ['classname', 'phys_thruster', 'targetname', 'drive_thruster_off', 'attach1', 'drive_box_off', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '0'],
+      ['classname', 'phys_thruster', 'targetname', 'drive_thruster_off', 'attach1', 'drive_box_off', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '2'],
       ['classname', 'func_physbox', 'targetname', 'drive_box_on'],
-      ['classname', 'phys_thruster', 'targetname', 'drive_thruster_on', 'attach1', 'drive_box_on', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '1'],
+      ['classname', 'phys_thruster', 'targetname', 'drive_thruster_on', 'attach1', 'drive_box_on', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '3'],
     ];
     gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
     const offBox = gp.system.entList.findFirstByName('drive_box_off');
@@ -9862,6 +9862,110 @@ test('EntityGameplay: phys_thruster 按 force/angles 驱动依附 brush 并在�
     gp.update(0.1, raw);
     const afterSettled = gp.brushOffsetOf(offBox.index);
     assert.ok(afterSettled && settled && Math.abs(afterSettled[2] - settled[2]) < 1e-5, '滑停后不再漂移');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntityGameplay: phys_thruster 的 TORQUE/LOCAL_ORIENTATION/IGNORE_POS 位控制 yaw 与局部方向', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const rotations = [];
+  const thrusterStates = [];
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => null,
+    onBrushRotationChange: (entity, angles) => rotations.push([entity, [...angles]]),
+    onThrusterChange: (entity, state) => thrusterStates.push([entity, state]),
+  });
+  try {
+    const entities = [
+      ['classname', 'func_physbox', 'targetname', 'force_world'],
+      ['classname', 'phys_thruster', 'targetname', 'force_world_t', 'attach1', 'force_world', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '3'],
+      ['classname', 'func_physbox', 'targetname', 'force_local', 'angles', '0 90 0'],
+      ['classname', 'phys_thruster', 'targetname', 'force_local_t', 'attach1', 'force_local', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '11'],
+      ['classname', 'func_physbox', 'targetname', 'torque_pos'],
+      ['classname', 'phys_thruster', 'targetname', 'torque_pos_t', 'attach1', 'torque_pos', 'origin', '48 0 0', 'force', '500', 'angles', '0 90 0', 'spawnflags', '29'],
+      ['classname', 'func_physbox', 'targetname', 'torque_neg'],
+      ['classname', 'phys_thruster', 'targetname', 'torque_neg_t', 'attach1', 'torque_neg', 'origin', '48 0 0', 'force', '500', 'angles', '0 270 0', 'spawnflags', '29'],
+      ['classname', 'func_physbox', 'targetname', 'torque_ignored'],
+      ['classname', 'phys_thruster', 'targetname', 'torque_ignored_t', 'attach1', 'torque_ignored', 'origin', '48 0 0', 'force', '500', 'angles', '0 90 0', 'spawnflags', '61'],
+    ];
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
+    const byName = (name) => gp.system.entList.findFirstByName(name);
+    const forceWorld = byName('force_world');
+    const forceLocal = byName('force_local');
+    const torquePos = byName('torque_pos');
+    const torqueNeg = byName('torque_neg');
+    const torqueIgnored = byName('torque_ignored');
+    const torquePosThruster = byName('torque_pos_t');
+    assert.ok(forceWorld && forceLocal && torquePos && torqueNeg && torqueIgnored && torquePosThruster);
+    assert.equal(thrusterStates.find(([entity]) => entity === torquePosThruster.index)?.[1].flags, 29, '推力状态携带 Source spawnflags');
+
+    gp.update(0.05, raw);
+    const world = gp.brushOffsetOf(forceWorld.index);
+    assert.ok(world && world[2] > 0 && Math.abs(world[0]) < 1e-9, 'FORCE 沿本地 +Z 推出');
+    const local = gp.brushOffsetOf(forceLocal.index);
+    assert.ok(local && local[0] > 0 && Math.abs(local[2]) < 1e-9, 'LOCAL_ORIENTATION 随目标 yaw=90° 转向项目 +X');
+
+    const posAngle = gp.system.getEntity(torquePos.index).angles[1];
+    const negAngle = gp.system.getEntity(torqueNeg.index).angles[1];
+    assert.ok(posAngle > 0.1 && posAngle < 10, `正扭矩 yaw 增加（${posAngle}）`);
+    assert.ok(negAngle > 350 && negAngle <= 360, `负扭矩 yaw 向 0° 回绕（${negAngle}）`);
+    const posRotation = rotations.find(([entity]) => entity === torquePos.index);
+    assert.ok(posRotation && posRotation[1][1] > 0, 'yaw 变化同步到渲染旋转回调');
+    assert.ok(Math.abs((posRotation[1][1] * 180) / Math.PI - posAngle) < 1e-6, '渲染用的弧度与实体角度一致');
+    assert.equal(gp.brushOffsetOf(torquePos.index), undefined, '纯 TORQUE 不产生线性位移');
+    assert.equal(gp.brushOffsetOf(torqueIgnored.index), undefined, 'IGNORE_POS 屏蔽偏移扭矩');
+    assert.ok(!rotations.some(([entity]) => entity === torqueIgnored.index), 'IGNORE_POS 不产生旋转回调');
+
+    gp.update(0.05, raw);
+    assert.ok(gp.system.getEntity(torquePos.index).angles[1] > posAngle, '正扭矩继续增加 yaw');
+    assert.ok(gp.system.getEntity(torqueNeg.index).angles[1] < negAngle, '负扭矩继续向 0° 回绕');
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('EntityGameplay: phys_thruster 按 overridescript 的 damping/rotdamping 调整平移与转向阻尼', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => null,
+  });
+  try {
+    const entities = [
+      ['classname', 'func_physbox', 'targetname', 'plain_force'],
+      ['classname', 'phys_thruster', 'targetname', 'plain_force_t', 'attach1', 'plain_force', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '3'],
+      ['classname', 'func_physbox', 'targetname', 'damped_force', 'overridescript', 'damping,5,rotdamping,5'],
+      ['classname', 'phys_thruster', 'targetname', 'damped_force_t', 'attach1', 'damped_force', 'force', '1000', 'angles', '0 0 0', 'spawnflags', '3'],
+      ['classname', 'func_physbox', 'targetname', 'plain_torque'],
+      ['classname', 'phys_thruster', 'targetname', 'plain_torque_t', 'attach1', 'plain_torque', 'origin', '48 0 0', 'force', '500', 'angles', '0 90 0', 'spawnflags', '29'],
+      ['classname', 'func_physbox', 'targetname', 'damped_torque', 'overridescript', ' damping, 5, rotdamping, 5 '],
+      ['classname', 'phys_thruster', 'targetname', 'damped_torque_t', 'attach1', 'damped_torque', 'origin', '48 0 0', 'force', '500', 'angles', '0 90 0', 'spawnflags', '29'],
+    ];
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }));
+    const byName = (name) => gp.system.entList.findFirstByName(name);
+    const plainForce = byName('plain_force');
+    const dampedForce = byName('damped_force');
+    const plainTorque = byName('plain_torque');
+    const dampedTorque = byName('damped_torque');
+    assert.ok(plainForce && dampedForce && plainTorque && dampedTorque);
+
+    gp.update(0.05, raw);
+    const plainForce1 = gp.brushOffsetOf(plainForce.index)?.[2] ?? 0;
+    const dampedForce1 = gp.brushOffsetOf(dampedForce.index)?.[2] ?? 0;
+    const plainYaw1 = gp.system.getEntity(plainTorque.index).angles[1];
+    const dampedYaw1 = gp.system.getEntity(dampedTorque.index).angles[1];
+    assert.ok(plainForce1 > 0 && Math.abs(plainForce1 - dampedForce1) < 1e-9, '首帧从静止起步，线性阻尼尚未拉出差异');
+    assert.ok(plainYaw1 > 0 && Math.abs(plainYaw1 - dampedYaw1) < 1e-9, '首帧从静止起步，旋转阻尼尚未拉出差异');
+
+    gp.update(0.05, raw);
+    const plainForce2 = gp.brushOffsetOf(plainForce.index)?.[2] ?? 0;
+    const dampedForce2 = gp.brushOffsetOf(dampedForce.index)?.[2] ?? 0;
+    const plainYaw2 = gp.system.getEntity(plainTorque.index).angles[1];
+    const dampedYaw2 = gp.system.getEntity(dampedTorque.index).angles[1];
+    assert.ok(dampedForce2 > dampedForce1 && dampedForce2 < plainForce2, 'damping=5 降低持续加速下的速度');
+    assert.ok(dampedYaw2 > dampedYaw1 && dampedYaw2 < plainYaw2, 'rotdamping=5 降低持续转向下的角速度');
   } finally {
     gp.dispose();
   }

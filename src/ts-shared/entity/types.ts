@@ -59,6 +59,8 @@ export interface ThrusterState {
   active: boolean;
   force: number;
   angles: Vec3;
+  /** Source `spawnflags`：决定线性力/扭矩、局部朝向与偏移。 */
+  flags?: number;
 }
 
 /** 宿主必须提供的世界副作用。缺省方法表示「该端不实现这类表现」，实体逻辑照常走到调用点，只是没有可见效果（与 SDK 里 server-only 端的降级一致）。 */

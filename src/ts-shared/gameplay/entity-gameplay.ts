@@ -7,7 +7,13 @@ import {
 } from '../entity/attach.js';
 import type { Entity } from '../entity/base-entity.js';
 import { passesTriggerFilters } from '../entity/classes/base.js';
-import { thrusterDirection } from '../entity/classes/thrusters.js';
+import {
+  SF_THRUSTER_FORCE,
+  SF_THRUSTER_IGNORE_POS,
+  SF_THRUSTER_LOCAL_ORIENTATION,
+  SF_THRUSTER_TORQUE,
+  thrusterDirection,
+} from '../entity/classes/thrusters.js';
 import type { MapLoadType } from '../entity/classes/logic.js';
 import { OutputTyped } from '../entity/entity-io.js';
 import { entityStartsNonSolid } from '../entity/start-solid.js';
@@ -45,6 +51,12 @@ const THRUSTER_ACCEL_PER_FORCE = 0.2;
 const THRUSTER_DAMPING_PER_SECOND = 2;
 const THRUSTER_MAX_SPEED = 450;
 const THRUSTER_MAX_STEP = 0.1;
+/** 推进器偏移（HU）× 力 → 绕 Y 轴的角加速度（rad/s²）；32×32 盒体的 Iy/m=(32²+32²)/12，再乘线性推力的 0.2 归一化。 */
+const THRUSTER_TURN_ACCEL_PER_TORQUE = 0.00117;
+const THRUSTER_TURN_DAMPING_PER_SECOND = 2;
+const THRUSTER_MAX_TURN_SPEED = 8;
+const DEG2RAD = Math.PI / 180;
+const RAD2DEG = 180 / Math.PI;
 /** `trigger_hurt.damage` 达到此值视为整队清场：地图用被 Enable 的致命 hurt 代替玩家被全歼。 */
 const LETHAL_TRIGGER_HURT_DAMAGE = 1_000_000;
 /** ZE 地图的关卡阶段计数器；Source 在 OnMapSpawn → GetValue 时才切 logic_case。 */
@@ -55,6 +67,48 @@ interface LevelCounterSnapshot {
   value: number;
   hitMin: boolean;
   hitMax: boolean;
+}
+
+interface ThrusterBinding {
+  attachName: string;
+  target: number | null;
+  active: boolean;
+  force: number;
+  /** 推进器本地朝向（Source pitch/yaw → 项目 Y-up 单位向量）。 */
+  direction: [number, number, number];
+  flags: number;
+  /** 推进器相对附着目标的偏移，已转到目标的本地坐标系（HU）；用于 FORCE 无扭矩或 TORQUE 计算。 */
+  localOffset: [number, number, number] | null;
+}
+
+interface DrivenBrushBody {
+  offset: [number, number, number];
+  velocity: [number, number, number];
+  angularVelocity: number;
+  linearDamping: number;
+  angularDamping: number;
+}
+
+/** 绕项目 +Y 旋转（three 的 Y 欧拉角）；保持 Source yaw 的正方向。 */
+function rotateAroundY(v: readonly [number, number, number], radians: number): [number, number, number] {
+  const c = Math.cos(radians);
+  const s = Math.sin(radians);
+  return [v[0] * c + v[2] * s, v[1], -v[0] * s + v[2] * c];
+}
+
+/** `overridescript` 是历届 Source 物理对象的逗号键值属性；推进器驱动的 brush 沿用 damping/rotdamping。 */
+function thrusterDamping(entity: Entity): { linear: number; angular: number } {
+  let linear = THRUSTER_DAMPING_PER_SECOND;
+  let angular = THRUSTER_TURN_DAMPING_PER_SECOND;
+  const tokens = (entity.getRaw('overridescript') ?? '').split(',');
+  for (let i = 0; i + 1 < tokens.length; i += 2) {
+    const key = tokens[i].trim().toLowerCase();
+    const value = Number(tokens[i + 1].trim());
+    if (!Number.isFinite(value) || value < 0) continue;
+    if (key === 'damping') linear = value;
+    else if (key === 'rotdamping') angular = value;
+  }
+  return { linear, angular };
 }
 
 /** 可注入的 VScript 运行时面；ze-script 的运行时实现按实体下标执行脚本。 */
@@ -256,11 +310,11 @@ export class EntityGameplay {
   /** 移动 brush 的位移镜像（`entity → [x,y,z]` 绝对位移）：与 `brushSolid` 同理，实体层动态加载后、物理实例建立前发生的事件要先记下来，`update` 换实例时重放。 */
   private brushOffset = new Map<number, [number, number, number]>();
   /** `phys_thruster` 下发表：推进器实体下标 → 依附的 brush 目标与当前推力方向。 */
-  private thrusterBindings = new Map<number, { attachName: string; target: number | null; active: boolean; force: number; direction: [number, number, number] }>();
+  private thrusterBindings = new Map<number, ThrusterBinding>();
   /** 装配期（`entitySystem` 尚未挂接）收到的推进器状态；挂接完成后补建绑定。 */
   private pendingThrusters = new Map<number, ThrusterState>();
   /** 被推进器驱动的 brush 运动状态（实体下标 → 位移/速度）；与 `brushOffset` 同步并通过物理位移下发。 */
-  private drivenBrushes = new Map<number, { offset: [number, number, number]; velocity: [number, number, number] }>();
+  private drivenBrushes = new Map<number, DrivenBrushBody>();
   /** 旋转 brush 的角度镜像（`entity → [x,y,z]` three 欧拉角，弧度）：旋转只走渲染线，没有物理副作用；换图/重建渲染索引后由宿主按它重放。 */
   private brushRotation = new Map<number, [number, number, number]>();
   /** 传送触发器的启用状态镜像（`entity → enabled`）：地图 `trigger_teleport` 的 `StartDisabled` 在 Rust 建表时只决定初值，运行期 `Enable`/`Disable` 需要本层同步到 `TeleportManager`（否则实体层开了、物理静态表仍是关的，玩家永远传不过去）。 */
@@ -1276,23 +1330,26 @@ export class EntityGameplay {
     const source = system.getEntity(entityIndex);
     if (!source) return;
     const attachName = (source.getString('attach1', '') || source.getString('parentname', '') || source.getString('thrusterattach', '')).trim();
+    const flags = typeof state.flags === 'number' && Number.isFinite(state.flags) ? state.flags : source.spawnflags;
     let binding = this.thrusterBindings.get(entityIndex);
     if (!binding) {
-      binding = { attachName, target: null, active: false, force: 0, direction: [0, 0, 0] };
+      binding = { attachName, target: null, active: false, force: 0, direction: [0, 0, 0], flags: 0, localOffset: null };
       this.thrusterBindings.set(entityIndex, binding);
     }
     const targetEntity = binding.target !== null ? system.getEntity(binding.target) : undefined;
     if (binding.attachName !== attachName || !targetEntity || targetEntity.markedForDeletion) {
       binding.attachName = attachName;
       binding.target = this.resolveThrusterAttach(attachName, entityIndex);
+      binding.localOffset = null;
     }
     binding.active = state.active === true;
     binding.force = Number.isFinite(state.force) ? state.force : 0;
+    binding.flags = flags | 0;
     const direction = thrusterDirection(state.angles);
     binding.direction = [direction[0], direction[1], direction[2]];
   }
 
-  /** 每帧把 phys_thruster 推力积分成依附 brush 的位移并下发物理/渲染；无推力时按阻尼滑停。 */
+  /** 每帧按 Source `phys_thruster` 的 FORCE/TORQUE 位把依附 brush 积分成平移与 yaw 旋转，并同步物理/渲染。 */
   private stepThrusterDrivenBrushes(dt: number): void {
     if (this.thrusterBindings.size === 0 && this.drivenBrushes.size === 0) return;
     const step = Math.min(Math.max(dt, 0), THRUSTER_MAX_STEP);
@@ -1308,20 +1365,46 @@ export class EntityGameplay {
       if (binding.target === null) binding.target = this.resolveThrusterAttach(binding.attachName, thruster);
     }
     const forces = new Map<number, [number, number, number]>();
-    for (const binding of this.thrusterBindings.values()) {
+    const torques = new Map<number, number>();
+    for (const [thruster, binding] of this.thrusterBindings) {
       if (!binding.active || binding.target === null || binding.force === 0) continue;
       const targetEntity = system.getEntity(binding.target);
       if (!targetEntity || targetEntity.markedForDeletion) continue;
-      let sum = forces.get(binding.target);
-      if (!sum) {
-        sum = [0, 0, 0];
-        forces.set(binding.target, sum);
+      const source = system.getEntity(thruster);
+      if (!source) continue;
+      const sourceBase = this.baseCoordsOf(source).origin;
+      const targetBase = this.baseCoordsOf(targetEntity).origin;
+      if (!binding.localOffset) {
+        const localYaw = this.brushRotation.get(binding.target)?.[1] ?? targetEntity.angles[1] * DEG2RAD;
+        binding.localOffset = rotateAroundY(
+          [sourceBase[0] - targetBase[0], sourceBase[1] - targetBase[1], sourceBase[2] - targetBase[2]],
+          -localYaw,
+        );
       }
-      for (let k = 0; k < 3; k++) sum[k] += binding.direction[k] * binding.force;
+      const targetYaw = this.brushRotation.get(binding.target)?.[1] ?? targetEntity.angles[1] * DEG2RAD;
+      const local = (binding.flags & SF_THRUSTER_LOCAL_ORIENTATION) !== 0;
+      const direction = local ? rotateAroundY(binding.direction, targetYaw) : binding.direction;
+      if ((binding.flags & SF_THRUSTER_FORCE) !== 0) {
+        let sum = forces.get(binding.target);
+        if (!sum) {
+          sum = [0, 0, 0];
+          forces.set(binding.target, sum);
+        }
+        for (let k = 0; k < 3; k++) sum[k] += direction[k] * binding.force;
+      }
+      if ((binding.flags & SF_THRUSTER_TORQUE) !== 0) {
+        const offset = (binding.flags & SF_THRUSTER_IGNORE_POS) !== 0
+          ? ([0, 0, 0] as [number, number, number])
+          : rotateAroundY(binding.localOffset, targetYaw);
+        // (r × F) 的 Y 分量；正 yaw 从 +Z 转向 +X（Source 逆时针方向）。
+        const torque = (offset[2] * direction[0] - offset[0] * direction[2]) * binding.force;
+        torques.set(binding.target, (torques.get(binding.target) ?? 0) + torque);
+      }
     }
-    const targets = new Set<number>([...this.drivenBrushes.keys(), ...forces.keys()]);
+    const targets = new Set<number>([...this.drivenBrushes.keys(), ...forces.keys(), ...torques.keys()]);
     for (const target of targets) {
       const force = forces.get(target);
+      const torque = torques.get(target) ?? 0;
       const targetEntity = system.getEntity(target);
       if (!targetEntity || targetEntity.markedForDeletion) {
         this.drivenBrushes.delete(target);
@@ -1329,12 +1412,19 @@ export class EntityGameplay {
       }
       let body = this.drivenBrushes.get(target);
       if (!body) {
-        if (!force) continue;
+        if (!force && torque === 0) continue;
         const existing = this.brushOffset.get(target) ?? [0, 0, 0];
-        body = { offset: [existing[0], existing[1], existing[2]], velocity: [0, 0, 0] };
+        const damping = thrusterDamping(targetEntity);
+        body = {
+          offset: [existing[0], existing[1], existing[2]],
+          velocity: [0, 0, 0],
+          angularVelocity: 0,
+          linearDamping: damping.linear,
+          angularDamping: damping.angular,
+        };
         this.drivenBrushes.set(target, body);
       }
-      const decay = Math.exp(-THRUSTER_DAMPING_PER_SECOND * step);
+      const decay = Math.exp(-body.linearDamping * step);
       let speedSq = 0;
       for (let k = 0; k < 3; k++) {
         let v = body.velocity[k] * decay;
@@ -1358,6 +1448,31 @@ export class EntityGameplay {
         body.velocity[0] = 0;
         body.velocity[1] = 0;
         body.velocity[2] = 0;
+      }
+      const angularDecay = Math.exp(-body.angularDamping * step);
+      const angularVelocity = Math.max(
+        -THRUSTER_MAX_TURN_SPEED,
+        Math.min(
+          THRUSTER_MAX_TURN_SPEED,
+          body.angularVelocity * angularDecay + torque * THRUSTER_TURN_ACCEL_PER_TORQUE * step,
+        ),
+      );
+      body.angularVelocity = angularVelocity;
+      const angularSpeed = Math.abs(angularVelocity);
+      if (angularSpeed > 1e-4 || torque !== 0) {
+        const current = this.brushRotation.get(target);
+        const baseAngles = targetEntity.angles;
+        const currentYaw = current ? current[1] : baseAngles[1] * DEG2RAD;
+        const yawDeg = ((((currentYaw + angularVelocity * step) * RAD2DEG) % 360) + 360) % 360;
+        targetEntity.angles[1] = yawDeg;
+        this.applyBrushRotation(target, [
+          current ? current[0] : baseAngles[0] * DEG2RAD,
+          yawDeg * DEG2RAD,
+          current ? current[2] : baseAngles[2] * DEG2RAD,
+        ]);
+      }
+      if (speedSq <= 1e-6 && !force && angularSpeed <= 1e-4 && torque === 0) {
+        body.angularVelocity = 0;
         this.drivenBrushes.delete(target);
       }
     }

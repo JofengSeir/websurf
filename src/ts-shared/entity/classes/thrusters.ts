@@ -7,6 +7,16 @@ import { registerClass } from './registry.js';
 
 /** `phys_thruster` 的 Start On 位；地图脚本驱动的推进器不带此位，出生时保持关闭。 */
 export const SF_THRUSTER_START_ON = 0x0001;
+/** `SF_THRUST_FORCE`：把推力施加为线性力。 */
+export const SF_THRUSTER_FORCE = 0x0002;
+/** `SF_THRUST_TORQUE`：把推力施加为绕附着点偏移产生的扭矩。 */
+export const SF_THRUSTER_TORQUE = 0x0004;
+/** `SF_THRUST_LOCAL_ORIENTATION`：方向随附着实体的当前朝向旋转。 */
+export const SF_THRUSTER_LOCAL_ORIENTATION = 0x0008;
+/** `SF_THRUST_MASS_INDEPENDENT`：Source 中用于按质量放大推力；本实现对驱动物体统一使用归一化加速度。 */
+export const SF_THRUSTER_MASS_INDEPENDENT = 0x0010;
+/** `SF_THRUST_IGNORE_POS`：忽略推进器相对附着实体的偏移，不产生扭矩。 */
+export const SF_THRUSTER_IGNORE_POS = 0x0020;
 
 function finiteAngles(raw: unknown): Vec3 {
   if (!Array.isArray(raw)) return [0, 0, 0];
@@ -19,6 +29,7 @@ interface ThrusterSnapshot {
   active: boolean;
   force: number;
   angles: Vec3;
+  flags: number;
   /** 生效的依附目标名（`attach1` 优先，其次 `parentname`）；它变化时宿主必须重新解析依附目标。 */
   attach: string;
 }
@@ -29,6 +40,7 @@ function sameSnapshot(a: ThrusterSnapshot, b: ThrusterSnapshot): boolean {
   return (
     a.active === b.active &&
     a.force === b.force &&
+    a.flags === b.flags &&
     a.angles[0] === b.angles[0] &&
     a.angles[1] === b.angles[1] &&
     a.angles[2] === b.angles[2] &&
@@ -53,18 +65,20 @@ export function thrusterDirection(angles: readonly number[] | null | undefined):
 function syncThruster(entity: Entity, active: boolean): void {
   const force = entity.getNumber('force', 0);
   const angles = finiteAngles(entity.angles);
+  const flags = entity.spawnflags;
   const attach = (entity.getString('attach1', '') || entity.getString('parentname', '')).trim();
   // 这些字段是脚本/宿主读取合并结果及依附对象的稳定入口；entity.angles 仍是原始欧拉角。
   entity.set('thrusteractive', active);
   entity.set('thrusterforce', force);
   entity.set('thrusterangles', angles);
+  entity.set('thrusterflags', flags);
   entity.set('thrusterattach', attach);
-  const next: ThrusterSnapshot = { active, force, angles, attach };
+  const next: ThrusterSnapshot = { active, force, angles, flags, attach };
   const previous = published.get(entity);
   if (previous && sameSnapshot(previous, next)) return;
   // 先记录再回调：宿主在回调里回读或重入相同输入时不会收到重复状态。
-  published.set(entity, { active, force, angles: [angles[0], angles[1], angles[2]], attach });
-  const state: ThrusterState = { active, force, angles: [angles[0], angles[1], angles[2]] };
+  published.set(entity, { active, force, angles: [angles[0], angles[1], angles[2]], flags, attach });
+  const state: ThrusterState = { active, force, angles: [angles[0], angles[1], angles[2]], flags };
   entity.runtime.host.setThruster?.(entity.index, state);
 }
 
