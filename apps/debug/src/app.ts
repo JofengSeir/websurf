@@ -815,7 +815,8 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	// +attack：鼠标左键（仅在 Pointer Lock 锁定时生效，用于打 Boss / 破坏物 / 射击按钮）。
 	window.addEventListener('mousedown', (event) => {
 		if (event.button !== 0 || !pointerLock.isLocked()) return;
-		showAttackFeedback(rendererMain?.attackPressed() ?? 0);
+		const outcome = rendererMain?.attackPressed();
+		if (outcome?.fired) showAttackFeedback(outcome.hit);
 	});
 
 	// G 键：打开/关闭准星所指可交互实体的关联浮层（连锁信息不随 F 弹出）。

@@ -106,6 +106,19 @@ canvas { display: block; width: 100%; height: 100%; background: var(--bg); }
 #stats .unit { font-size: 12px; color: var(--muted); font-weight: 400; margin-left: 3px; }
 #computeStats { font-size: 12px; color: var(--muted); margin-top: 2px; font-variant-numeric: tabular-nums; }
 
+/* ── 武器 HUD（右下角）：拾取枪械后才显示，读数是弹匣 / 备弹 ── */
+#weaponHud {
+  position: absolute; right: 20px; bottom: 20px; z-index: 4;
+  min-width: 178px; padding: 8px 14px 8px 16px;
+  background: var(--panel-trans); border: 1px solid var(--border); border-right: 2px solid var(--accent);
+  text-align: right; pointer-events: none; user-select: none;
+  font-family: var(--mono); color: var(--hud-text);
+}
+#weaponHud[hidden] { display: none; }
+#weaponName { font-size: 12px; letter-spacing: 0.06em; color: var(--muted); }
+#weaponAmmo { font-size: 22px; font-weight: 600; line-height: 1.25; font-variant-numeric: tabular-nums; }
+#weaponHint { min-height: 14px; font-size: 10.5px; color: var(--accent); }
+
 /* ── 左下角按键簇 #keys（细线键帽 + 激活态琥珀内嵌）：3 列网格，
    Q/W/E 上排 · A/S/D 中排 · 蹲（1 格）+ 跳（2 格）；标签由 src/app.ts
    按当前键位写入；某动作键位被删光时显示 "—" 并加 .off ── */

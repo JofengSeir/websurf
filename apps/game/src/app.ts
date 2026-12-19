@@ -48,6 +48,10 @@ const dom = {
   statusEl: document.getElementById('status') as HTMLElement | null,
   statsEl: document.getElementById('stats') as HTMLElement | null,
   keys: document.getElementById('keys') as HTMLElement | null,
+  weaponHud: document.getElementById('weaponHud') as HTMLElement | null,
+  weaponNameEl: document.getElementById('weaponName') as HTMLElement | null,
+  weaponAmmoEl: document.getElementById('weaponAmmo') as HTMLElement | null,
+  weaponHintEl: document.getElementById('weaponHint') as HTMLElement | null,
   spawnSelect: optDom<HTMLSelectElement>('spawnSelect'),
   respawnBtn: optDom<HTMLButtonElement>('respawnBtn'),
   fpsEl: document.getElementById('fps') as HTMLElement | null,
@@ -88,6 +92,10 @@ const CONFIG_SYNC_SECTIONS: ReadonlyArray<keyof RuntimeConfig> = ['physics', 'in
 let configSync: ConfigSync<RuntimeConfig> | null = null;
 /** 速度面板刷新门控时刻（ms）：输入循环间隔 ≥125ms 才调 updateSpeedHud。 */
 let speedUpdateAt = 0;
+/** 鼠标左键是否按住；只有连发枪械在输入循环里据此持续开火。 */
+let attackHeld = false;
+/** bindInput 内建立的开火入口（含开火/命中反馈），输入循环用它承接按住连发。 */
+let fireHeldAttack: (() => void) | null = null;
 /** 滚轮跳待消费标志：wheel 事件置位，输入循环下一帧把它并入键位掩码后清零。 */
 let wheelJumpPending = false;
 /** 当前地图名（handleLoadBsp 去掉 .bsp 后缀写入；SavePointStore 以它为持久化键）。 */
@@ -249,6 +257,13 @@ function bindInput(): void {
     window.clearTimeout(hitFeedbackTimer);
     hitFeedbackTimer = window.setTimeout(() => crosshair.classList.remove('hit'), 180);
   };
+  const fireAttack = (): void => {
+    const outcome = renderer?.attackPressed();
+    // 冷却/换弹中或玩家死亡时不算一次开火，也不闪枪口反馈。
+    if (!outcome || !outcome.fired) return;
+    showAttackFeedback(outcome.hit);
+  };
+  fireHeldAttack = fireAttack;
 
   // +use：F 键（按住不重复触发）。与 WASD 同口径，只在 Pointer Lock 锁定时生效；
   // 选靶由渲染器按相机视线完成，按钮/门走地图既有实体 I/O。
@@ -259,10 +274,23 @@ function bindInput(): void {
     renderer?.usePressed();
   });
 
-  // +attack：鼠标左键（仅在 Pointer Lock 锁定时生效，用于打 Boss / 破坏物 / 射击按钮）。
+  // +attack：左键开火（有枪按枪械弹匣/冷却，徒手仍可打 Boss / 破坏物 / 射击按钮）；右键换弹。
   window.addEventListener('mousedown', (event) => {
-    if (event.button !== 0 || !pointerLock.isLocked()) return;
-    showAttackFeedback(renderer?.attackPressed() ?? 0);
+    if (!pointerLock.isLocked()) return;
+    if (event.button === 2) {
+      event.preventDefault();
+      renderer?.reloadWeapon();
+      return;
+    }
+    if (event.button !== 0) return;
+    attackHeld = true;
+    fireAttack();
+  });
+  window.addEventListener('mouseup', (event) => {
+    if (event.button === 0) attackHeld = false;
+  });
+  window.addEventListener('contextmenu', (event) => {
+    if (pointerLock.isLocked()) event.preventDefault();
   });
 
   const handleMouseDelta = (mx: number, my: number): void => {
@@ -298,6 +326,7 @@ function bindInput(): void {
   });
 
   pointerLock.onLockChange((locked) => {
+    attackHeld = false;
     mouseDelta.resetRawLatch();
     mouseBuffer.onLockChange(locked);
     // 按键捕获门控：仅锁定时接受按键；退锁（ESC 打开面板）后忽略面板内按键
@@ -318,6 +347,7 @@ function bindInput(): void {
   });
 
   window.addEventListener('blur', () => {
+    attackHeld = false;
     keyboard.reset();
     // 页面失焦：rAF 后台停摆会让主线程物理停在失焦前键位继续移动——立即显式
     // clearPendingInput 清待喂键位/视角增量。
@@ -480,11 +510,13 @@ function startInputLoop(): void {
       fpsFrames = 0;
       fpsTime = now;
     }
+    updateWeaponHud();
     if (!bridge || !sceneReady) return;
     // 未锁定（面板打开）时强制输入为 0：面板内按键不进入物理（keyboard 已禁用，
     // 这里双保险防 ESC 前后按键状态残留）
     const keyState = keyboard.getStateRef();
     const mask = pointerLock.isLocked() ? keysToMask(keyState) : 0;
+    if (attackHeld && pointerLock.isLocked() && renderer?.getWeaponHud()?.automatic) fireHeldAttack?.();
     updateKeyHud(keyState); // 左下角按键簇高亮（仅状态变化时写 DOM）
     // 滚轮跳：仅锁定时并入本帧输入（消费一次即清；renderer.feedInput 内对 wheelJump 做锁存，防被高刷覆盖）
     const maskWithWheel = pointerLock.isLocked() && wheelJumpPending ? mask | KEY_MASK.wheelJump : mask;
@@ -522,6 +554,29 @@ interface SpeedHudNodes {
 let speedHudNodes: SpeedHudNodes | null = null;
 /** 上一次渲染内容键（mode|主数字|次数字）：未变化时零 DOM 写。 */
 let lastSpeedKey = '';
+
+/** 上一次武器 HUD 内容键；未装备/切图后清空并再隐藏。 */
+let lastWeaponHudKey = '';
+
+/** 武器 HUD 只在弹药/换弹/换枪变化时写 DOM（每帧 `sampleFrame` 调用，无变化零写入）。 */
+function updateWeaponHud(): void {
+  if (!dom.weaponHud) return;
+  const hud = sceneReady ? renderer?.getWeaponHud() ?? null : null;
+  if (!hud) {
+    if (lastWeaponHudKey !== '') {
+      lastWeaponHudKey = '';
+      dom.weaponHud.hidden = true;
+    }
+    return;
+  }
+  const key = `${hud.className}|${hud.magazine}|${hud.magazineSize}|${hud.reserve}|${hud.reloading}`;
+  if (key === lastWeaponHudKey) return;
+  lastWeaponHudKey = key;
+  dom.weaponHud.hidden = false;
+  if (dom.weaponNameEl) dom.weaponNameEl.textContent = hud.displayName;
+  if (dom.weaponAmmoEl) dom.weaponAmmoEl.textContent = `${hud.magazine} / ${hud.magazineSize}  ·  ${hud.reserve}`;
+  if (dom.weaponHintEl) dom.weaponHintEl.textContent = hud.reloading ? '换弹中…' : '右键换弹';
+}
 
 /** 首次创建持久子节点（后续只更新文本节点）。 */
 function ensureSpeedHudNodes(el: HTMLElement): SpeedHudNodes {

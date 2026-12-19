@@ -44,6 +44,11 @@
     <!-- 双指标「计算 xxxHz / 呈现 xxxfps」；计算侧读 rendererMain.simClockStats（未就绪时显示 —） -->
     <div id="computeStats">—</div>
   </div>
+  <div id="weaponHud" hidden aria-live="polite">
+    <div id="weaponName"></div>
+    <div id="weaponAmmo"></div>
+    <div id="weaponHint"></div>
+  </div>
 
     <!-- 按键簇：结构与 data-action 在此，grid 位置见 web/styles.css 的 #keys .tm-key-* 规则；
        8 个 data-action 与 src/ts-shared/input/keymap.ts 的动作名一一对应，标签由 src/app.ts 写入，

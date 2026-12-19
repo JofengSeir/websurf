@@ -18,6 +18,7 @@ import type { TeleportTrigger } from '../world/teleport-manager.js';
 import { TeleportManager } from '../world/teleport-manager.js';
 import { adaptBrushes } from '../world/collider-adapter.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
+import type { AttackOutcome, WeaponHudState } from '../../../../src/ts-shared/gameplay/weapon-controller.js';
 import {
   createPlayerPresentation,
   type PlayerPresentation,
@@ -1063,15 +1064,25 @@ export class RendererMain extends RendererMainBase {
     return 1;
   }
 
-  /** 玩家开火（左键）：从相机视线对最近的可受击实体造成伤害（Boss / 破坏物 / 射击按钮）。 */
-  attackPressed(damage = 25, reach = 4096): number {
-    if (!this.camera || !this.gameplay) return 0;
+  /** 玩家开火（左键）：有枪走枪械弹匣/冷却，徒手沿用旧 25 伤；返回是否真正发射与命中。 */
+  attackPressed(damage = 25, reach = 4096): AttackOutcome {
+    if (!this.camera || !this.gameplay) return { fired: false, hit: 0 };
     this._fwdDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const eye: [number, number, number] = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
     const dir: [number, number, number] = [this._fwdDir.x, this._fwdDir.y, this._fwdDir.z];
-    const hit = this.gameplay.damageFromView(eye, dir, damage, reach);
-    if (hit > 0) this.needsRender = true;
-    return hit;
+    const outcome = this.gameplay.attackFromView(eye, dir, damage, reach);
+    if (outcome.hit > 0) this.needsRender = true;
+    return outcome;
+  }
+
+  /** 主动换弹（右键）；当前枪械不可换弹时返回 false。 */
+  reloadWeapon(): boolean {
+    return this.gameplay?.reloadWeapon() ?? false;
+  }
+
+  /** 当前武器 HUD 的只读快照；未装备枪械时为 null。 */
+  getWeaponHud(): WeaponHudState | null {
+    return this.gameplay?.getWeaponHud() ?? null;
   }
 
   /** 玩家按 G（关联）：对视线命中的可交互实体展开右侧关联浮层（常驻、可折叠/删除条目），连锁连线同时常驻；对同一实体再按 G 关闭（连线一起收起）；视线内没有可交互物时，若浮层开着也按 G 收起（根实体失效后的冻结态也能关掉）。 */
