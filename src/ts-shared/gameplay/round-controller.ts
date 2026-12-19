@@ -183,3 +183,9 @@ export class RoundController {
     return result;
   }
 }
+
+/** 回合刚进入结束阶段时的聊天提示；同一次结束阶段内只返回一次。 */
+export function roundEndNotice(previousPhase: RoundPhase | null, state: RoundState): string | null {
+  if (state.phase !== 'ended' || previousPhase === 'ended') return null;
+  return `*** 回合结束 *** ${Math.max(0, Math.ceil(state.roundEndRemaining))} 秒后开始下一回合`;
+}

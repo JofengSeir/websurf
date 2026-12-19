@@ -11,6 +11,7 @@ import { mode, observing, preferences, simulating } from '../../../src/ts-shared
 import { installModeBar } from './mode-bar.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
+import { roundEndNotice, type RoundPhase } from '../../../src/ts-shared/gameplay/round-controller.js';
 import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
@@ -272,6 +273,8 @@ let lastTeleportIdx = -1;
 let rendererMain: RendererMain | null = null;
 /** 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示（ze 类图的倒计时、「门 20 秒后开」等）。放在 body 上、避开左侧面板。 */
 let chatOverlay: ChatOverlay | null = null;
+/** 上一份回合阶段：只在进入 ended 的那一次输出结束提示。 */
+let lastRoundPhase: RoundPhase | null = null;
 /** 可选增强插件宿主：默认全关时零成本（不 import 插件、不挂实体事件）；面板/控制台可开。 */
 let enhanceHost: EnhanceHost | null = null;
 
@@ -366,6 +369,13 @@ async function main(): Promise<void> {
 	// 300px，左移避开，底部给状态栏留位。换图时由载图入口清空（见 handleLoadBsp 开头）。
 	chatOverlay = new ChatOverlay({ left: 312, bottom: 56 });
 	if (rendererMain) rendererMain.onChatMessage = (text) => chatOverlay?.push(text);
+	if (rendererMain) {
+		rendererMain.onRoundStateChange = (state) => {
+			const notice = roundEndNotice(lastRoundPhase, state);
+			if (notice) chatOverlay?.push(notice);
+			lastRoundPhase = state.phase;
+		};
+	}
 	mainWasmReady = runtime.wasmReady;
 
 	// 地图 servercommand 物理参数：写入面板参数表（来源记地图）并刷新快照。
@@ -1722,6 +1732,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	if (!rendererMain || !inputBridge) return;
 	// 换图清空上一张图的聊天提示（倒计时/关卡台词不应跨图残留）。
 	chatOverlay?.clear();
+	lastRoundPhase = null;
 	loadingOverlay.show(fileName);
 	await new Promise((r) => setTimeout(r, 0));
 	const workerRes = await loadBspInWorker({

@@ -475,6 +475,9 @@ export class EntityGameplay {
   /** 换图装载：装配实体系统、收集 trigger 体积与地图区域；换图时自动释放旧实例。 */
   load(entityIoJson?: string | null, teleportJson?: string | null, mapName?: string): void {
     const roundReload = this.pendingRoundRestart;
+    const previousNonSolid = roundReload
+      ? [...this.brushSolid].filter(([, solid]) => !solid).map(([index]) => index)
+      : [];
     const roundLevelCounter = roundReload ? this.snapshotLevelCounter() : null;
     this.pendingRoundRestart = false;
     this.pendingLevelCounter = roundLevelCounter;
@@ -588,6 +591,19 @@ export class EntityGameplay {
       for (const index of attached.suppressedBrushIndices()) {
         this.brushSolid.set(index, false);
         this.options.onBrushSolidChange?.(index, false);
+      }
+      // 回合重开复用的是同一个 PhysWorld，只调用 `respawn()` 复位玩家；上一回合被 Kill / Break
+      // 直接关掉的静态 brush 不会因重建实体而重新变实。若本回合的初始状态没有再次把它标成非实心，
+      // 就把碰撞和显示一起恢复，避免重开后的同位置出现"看不见的墙"。模板摘除和 START_OFF 的项
+      // 已在上面的循环写入 false，因此这里只处理新回合没有盖戳的旧非实心项。
+      if (previousNonSolid.length > 0) {
+        const phys = this.options.getPhys();
+        for (const index of previousNonSolid) {
+          if (!attached.getEntity(index) || this.brushSolid.has(index)) continue;
+          this.brushSolid.set(index, true);
+          phys?.set_brush_solid?.(index, true);
+          this.options.onBrushSolidChange?.(index, true);
+        }
       }
       // `prop_dynamic` 的 `StartDisabled` 是纯视觉隐藏（props.cpp:1927-1930 AddEffects(EF_NODRAW)），
       // 在 SDK 里碰撞照旧：所以只发可见性回调，绝不能写进 brushSolid / onBrushSolidChange。

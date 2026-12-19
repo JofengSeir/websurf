@@ -749,6 +749,12 @@ export class EntitySystem implements EntityRuntime {
       this.entityByIndex.delete(entity.index);
       if (entity.index >= this.staticEntityCount) {
         this.host.removeBrushEntity?.(entity.index);
+      } else if (
+        entity.volumes.length > 0
+        && !entity.classChain.some((cls) => cls.name === 'trigger')
+      ) {
+        // 静态 brush 没有可移除的克隆组；只摘逻辑会让母版继续挡路，必须同时关闭碰撞与显隐。
+        this.host.setBrushEnabled?.(entity.index, false);
       }
     }
     // 批量删链表：一次重建代替 D 次 `splice` 搬移；名字索引同步摘除。

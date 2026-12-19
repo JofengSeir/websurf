@@ -12,6 +12,7 @@ import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.
 import { bindBuildRevCopy, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
+import { roundEndNotice, type RoundPhase } from '../../../src/ts-shared/gameplay/round-controller.js';
 import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
@@ -72,6 +73,8 @@ let bridge: InputBridge | null = null;
 let renderer: RendererMain | null = null;
 /** 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示。 */
 let chatOverlay: ChatOverlay | null = null;
+/** 上一份回合阶段：只在进入 ended 的那一次输出结束提示。 */
+let lastRoundPhase: RoundPhase | null = null;
 /** 共享 bootstrap 实例：死亡阈值等「端侧决定时机」的下发必须经它。 */
 let appRuntime: AppRuntime<RuntimeConfig, RendererMain, InputBridge> | null = null;
 let panel: PanelController | null = null;
@@ -120,6 +123,13 @@ async function main(): Promise<void> {
   chatOverlay = new ChatOverlay({ left: 12, bottom: 56 });
   renderer = runtime.renderer;
   if (renderer) renderer.onChatMessage = (text) => chatOverlay?.push(text);
+  if (renderer) {
+    renderer.onRoundStateChange = (state) => {
+      const notice = roundEndNotice(lastRoundPhase, state);
+      if (notice) chatOverlay?.push(notice);
+      lastRoundPhase = state.phase;
+    };
+  }
   mainWasmReady = runtime.wasmReady;
   bridge = runtime.bridge;
   if (!bridge) {
@@ -613,6 +623,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
   }
   // 换图清空上一张图的聊天提示。
   chatOverlay?.clear();
+  lastRoundPhase = null;
   // 存点按地图持久化：记录地图名并加载该地图存点列表（换地图清空/载入）
   currentMapName = fileName.replace(/\.bsp$/i, '');
   if (dom.panelMapName) {

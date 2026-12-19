@@ -193,6 +193,8 @@ export abstract class RendererMainBase {
   protected brushVisibility: BrushEntityVisibility | null = null;
   /** 共享实体 I/O 与玩法宿主。 */
   protected gameplay: EntityGameplay | null = null;
+  /** 回合状态变化回调（端入口接聊天提示等）。 */
+  onRoundStateChange: ((state: RoundState) => void) | null = null;
 
   /** 子类返回当前渲染物理实例（未建世界时为 null）。 */
   protected abstract getPredictionPhys(): PredictionPhysApi | null;
@@ -481,7 +483,10 @@ export abstract class RendererMainBase {
       vscriptRuntime: opts.vscriptRuntime,
       onPlayerHealthChange: opts.onPlayerHealthChange,
       onPlayerTeamChange: opts.onPlayerTeamChange,
-      onRoundStateChange: opts.onRoundStateChange,
+      onRoundStateChange: (state) => {
+        opts.onRoundStateChange?.(state);
+        this.onRoundStateChange?.(state);
+      },
       onWorldTextChange: (entity, update) => {
         this.session?.setWorldText(entity, update);
         emitCmd?.({ kind: 'worldtext', entity, update });

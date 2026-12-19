@@ -9295,7 +9295,7 @@ test('viewer topbar-contrast: sRGB 切片亮度计算与滞回防抖判定', asy
 });
 
 // ── ZE 实体核心：过滤、玩家生命/队伍、回合、预步触摸、脚本宿主与透传事件 ──
-const { RoundController: CoreRoundController } = await loadTsBundle('src/ts-shared/gameplay/round-controller.ts', 'round-controller-core');
+const { RoundController: CoreRoundController, roundEndNotice } = await loadTsBundle('src/ts-shared/gameplay/round-controller.ts', 'round-controller-core');
 const { PlayerLifecycle: CorePlayerLifecycle } = await loadTsBundle('src/ts-shared/gameplay/player-lifecycle.ts', 'player-lifecycle-core');
 
 test('filters: spawn 保留名称/类别/队伍派生判定及 Negated', () => {
@@ -10183,5 +10183,90 @@ test('env_laser: 初始熄灭项保留，TurnOn/TurnOff/Toggle 经共享 beam �
     assert.deepEqual(calls, [[0, true], [0, false], [1, false]], 'env_laser 复用 env_beam 的显隐回调语义');
   } finally {
     sys.dispose();
+  }
+});
+
+test('RoundController: 回合结束提示只在刚进入 ended 时产生', () => {
+  const round = new CoreRoundController();
+  assert.equal(roundEndNotice(null, round.state), null, '非结束阶段不提示');
+  const ended = { ...round.state, phase: 'ended', roundEndRemaining: 2.01 };
+  assert.equal(roundEndNotice('active', ended), '*** 回合结束 *** 3 秒后开始下一回合');
+  assert.equal(roundEndNotice('ended', ended), null, '同一结束阶段不重复提示');
+});
+
+test('EntitySystem: Kill 静态 brush 同时关闭碰撞与显示，trigger 不受影响', () => {
+  const rec = createRecordingHost();
+  const sys = new EntitySystem({ host: rec.host });
+  try {
+    const entities = [
+      ['classname', 'func_wall_toggle', 'targetname', 'air_wall', 'model', '*1'],
+      ['classname', 'trigger_multiple', 'targetname', 'touch_trigger', 'model', '*2'],
+    ];
+    sys.load({
+      entities_text: entities.map(s6Block).join('\n'),
+      volumes: [
+        { index: 0, model: '*1', origin: [0, 0, 0], brushes: [{ mins: [-10, -10, -10], maxs: [10, 10, 10], planes: [] }] },
+        { index: 1, model: '*2', origin: [0, 0, 0], brushes: [{ mins: [-10, -10, -10], maxs: [10, 10, 10], planes: [] }] },
+      ],
+    });
+    rec.calls.brushEnabled.length = 0;
+    rec.calls.brushRemoved.length = 0;
+    sys.acceptInputOn('air_wall', 'Kill');
+    sys.acceptInputOn('touch_trigger', 'Kill');
+    sys.frame(0.016);
+    assert.deepEqual(rec.calls.brushEnabled, [[0, false]], '静态实体 Kill 后必须关闭碰撞与显示');
+    assert.deepEqual(rec.calls.brushRemoved, [], '静态母版组不可按动态克隆移除');
+    assert.equal(sys.getEntity(0), undefined);
+    assert.equal(sys.getEntity(1), undefined);
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('EntityGameplay: 回合重开恢复被 Kill 的静态 brush 碰撞与显示', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const solidCalls = [];
+  const hidden = [];
+  const phys = {
+    respawns: 0,
+    respawn() { this.respawns++; },
+    set_brush_solid(entity, solid) { solidCalls.push([entity, solid]); },
+  };
+  const gp = new EntityGameplay({
+    getPlayerState: () => raw,
+    getPhys: () => phys,
+    onBrushSolidChange: (entity, solid) => hidden.push([entity, solid]),
+  });
+  try {
+    const entities = [
+      ['classname', 'info_target', 'targetname', 'dummy'],
+      ['classname', 'func_wall_toggle', 'targetname', 'air_wall', 'model', '*1', 'spawnflags', '0'],
+      ['classname', 'func_wall_toggle', 'targetname', 'start_off_wall', 'model', '*2', 'spawnflags', '1'],
+    ];
+    const volumes = [
+      { index: 1, model: '*1', origin: [0, 0, 0], brushes: [{ mins: [-10, -10, -10], maxs: [10, 10, 10], planes: [] }] },
+      { index: 2, model: '*2', origin: [100, 0, 0], brushes: [{ mins: [90, -10, -10], maxs: [110, 10, 10], planes: [] }] },
+    ];
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes }), null, 'round-brush');
+    assert.equal(gp.brushSolidOf(1), undefined, '默认实心墙初始无运行期覆盖');
+    assert.equal(gp.brushSolidOf(2), false, 'START_OFF 墙初始非实心');
+
+    gp.system.acceptInputOn('air_wall', 'Kill');
+    gp.update(0.01, raw);
+    assert.equal(gp.system.getEntity(1), undefined);
+    assert.equal(gp.brushSolidOf(1), false, 'Kill 后镜像为非实心');
+
+    gp['onEntityEvent']({ kind: 'entity:damage', detail: '999/1', data: { amount: 999, damageType: 1 }, entityIndex: -1, classname: '', targetname: '', time: 0 });
+    gp.update(0.01, raw);
+    assert.equal(gp.roundState.phase, 'ended');
+    for (let i = 0; i < 62; i++) gp.update(0.05, raw);
+    assert.equal(gp.roundController.roundNumber, 2);
+    assert.equal(gp.brushSolidOf(1), true, '重开后的静态墙恢复为实心');
+    assert.equal(gp.brushSolidOf(2), false, 'START_OFF 墙沿用本回合初始非实心状态');
+    assert.ok(solidCalls.some(([entity, solid]) => entity === 1 && solid === true), '物理碰撞恢复');
+    assert.deepEqual(hidden[hidden.length - 1], [1, true], '渲染可见性恢复');
+    assert.equal(gp.system.getEntity(1)?.getBool('brushOn', true), true);
+  } finally {
+    gp.dispose();
   }
 });
