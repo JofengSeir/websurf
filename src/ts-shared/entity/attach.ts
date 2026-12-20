@@ -69,13 +69,13 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     consoleSink(event);
   };
   // `data` 是 detail 字符串的结构化镜像：热路径（brush / sprite / particle / prop / velocity）
-  // 顺带给出数值，消费方据此跳过字符串 + 正则解析；detail 仍照旧生成（debug / 插件兼容）。
+  // 顺带给出数值，消费方据此跳过字符串 + 正则解析；detail 仍照旧生成（日志 / 外部观察兼容）。
   const effect = (kind: string, detail: string, data?: EntityEventData): void => {
     emit({ kind, detail, data, entityIndex: -1, classname: '', targetname: '', time: system?.time ?? 0 });
   };
   const host = createObservingHost(options.getPlayerState, {
-    // 载荷带上 angles/velocity：增强插件（`entity:teleport` 消费方）需要朝向才能按
-    // Source 语义落点；插件同时兼容仅带裸 origin 的载荷。
+    // 载荷带上 angles/velocity：核心运行时传送（`entity:teleport` 消费方）需要朝向才能按
+    // Source 语义落点；消费方同时兼容仅带裸 origin 的载荷。
     teleport: (origin, angles, velocity) => effect('entity:teleport', JSON.stringify({ origin, angles, velocity })),
     addVelocity: (v) => effect('entity:addVelocity', JSON.stringify(v), { x: v[0], y: v[1], z: v[2] }),
     baseVelocity: (v) => effect('entity:baseVelocity', JSON.stringify(v), v ? { x: v[0], y: v[1], z: v[2] } : undefined),
@@ -87,8 +87,8 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     } as EntityDamageEventData),
     removePlayer: () => effect('entity:removePlayer', ''),
     gameText: (message) => effect('game_text', message),
-    // 载荷带上颜色：增强插件（`env_fade` 消费方）要用 rendercolor/renderamt 才能按参数
-    // 呈现过场渐变；插件同时兼容裸数字三元组 `duration/hold/flags` 载荷（颜色按黑色处理）。
+    // 载荷带上颜色：核心运行时淡屏（`env_fade` 消费方）要用 rendercolor/renderamt 才能按参数
+    // 呈现过场渐变；消费方同时兼容裸数字三元组 `duration/hold/flags` 载荷（颜色按黑色处理）。
     fade: (color, duration, hold, flags) => effect('env_fade', JSON.stringify({ color, duration, hold, flags })),
     serverCommand: (c) => effect('servercommand', c),
     clientCommand: (c) => effect('clientcommand', c),

@@ -132,7 +132,7 @@ function classifyChangedFiles(files) {
   for (const f of files) {
     if (/^Cargo\.(toml|lock)$|^src\/(phys|wasm-core|wasm-bindings)\/|^apps\/[^/]+\/crates\//.test(f)) {
       cats.add('rust');
-    } else if (/^src\/(ts-shared|renderer-shared|replay|debug-tools|enhance|materials|web)\/|^apps\/[^/]+\/(src|web)\/|^test\/entity-io\//.test(f)) {
+    } else if (/^src\/(ts-shared|renderer-shared|replay|debug-tools|materials|web)\/|^apps\/[^/]+\/(src|web)\/|^test\/entity-io\//.test(f)) {
       cats.add('ts_app');
     } else if (/^src\/scripts\/|^\.github\/|^\.githooks\/|^package(-lock)?\.json$|^apps\/[^/]+\/(package\.json|scripts\/|[^/]+\.(cmd|bat|ps1))$/.test(f)) {
       cats.add('infra');

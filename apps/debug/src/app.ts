@@ -1,6 +1,4 @@
 /** apps/debug 的主线程装配入口。 */
-import { ENHANCE_THREE } from '../../../src/enhance/enhance-three.js';
-
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
 import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
@@ -45,8 +43,6 @@ import { mergeOptimizeFlags, matchOptimizePreset, setOptimizeFlags } from '../..
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
 import { RendererMain, type CullStatsLike, type RenderPhysEvent } from './renderer/renderer-main.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
-// 可选增强插件宿主（默认全关；见 src/enhance/ 与本文件 main 的装配点）
-import { EnhanceHost } from '../../../src/enhance/enhance-host.js';
 import { formatTime, GameState } from './game-state.js';
 import type { MapZoneLayout, ZoneJumpTarget } from '../../../src/ts-shared/gameplay/map-zones.js';
 import { PARAM_DEFS, PARAM_NAMES } from './physics/param-defs.js';
@@ -224,17 +220,6 @@ const dom = {
 	optPredictiveBudgetChk: document.getElementById('optPredictiveBudget') as HTMLInputElement | null,
 	computeRateCapRange: document.getElementById('computeRateCap') as HTMLInputElement | null,
 	computeRateCapNum: document.getElementById('computeRateCapNum') as HTMLInputElement | null,
-	// 「增强插件（实验）」区：默认全关；勾选 → EnhanceHost.setEnabled → 动态 import 插件
-	enhRuntimeTeleportChk: document.getElementById('enhRuntimeTeleport') as HTMLInputElement | null,
-	enhPropAppearanceChk: document.getElementById('enhPropAppearance') as HTMLInputElement | null,
-	enhDamageHealthChk: document.getElementById('enhDamageHealth') as HTMLInputElement | null,
-	enhFadeScreenChk: document.getElementById('enhFadeScreen') as HTMLInputElement | null,
-	enhWeaponsChk: document.getElementById('enhWeapons') as HTMLInputElement | null,
-	enhanceStatusLine: document.getElementById('enhanceStatusLine') as HTMLElement | null,
-	enhPropAppearanceStatus: document.getElementById('enhPropAppearanceStatus') as HTMLElement | null,
-	enhDamageHealthStatus: document.getElementById('enhDamageHealthStatus') as HTMLElement | null,
-	enhFadeScreenStatus: document.getElementById('enhFadeScreenStatus') as HTMLElement | null,
-	enhWeaponsStatus: document.getElementById('enhWeaponsStatus') as HTMLElement | null,
 	// 物理控制面板（碰撞箱体型控件 + 参数表容器 + 全部复位按钮）
 	hullScale: document.getElementById('hullScale') as HTMLInputElement | null,
 	hullScaleNum: document.getElementById('hullScaleNum') as HTMLInputElement | null,
@@ -278,25 +263,6 @@ let rendererMain: RendererMain | null = null;
 let chatOverlay: ChatOverlay | null = null;
 /** 上一份回合阶段：只在进入 ended 的那一次输出结束提示。 */
 let lastRoundPhase: RoundPhase | null = null;
-/** 可选增强插件宿主：默认全关时零成本（不 import 插件、不挂实体事件）；面板/控制台可开。 */
-let enhanceHost: EnhanceHost | null = null;
-
-/** 刷新「增强插件（实验）」区的状态行。 */
-function refreshEnhanceStatusLines(): void {
-	if (dom.enhanceStatusLine) {
-		dom.enhanceStatusLine.textContent = `增强插件：${enhanceHost?.describe() ?? '未初始化'}`;
-	}
-	const setPluginLine = (el: HTMLElement | null, id: string, label: string): void => {
-		if (!el) return;
-		const status = enhanceHost?.statusOf(id) ?? '';
-		el.classList.toggle('hidden', !status);
-		el.textContent = status ? `${label}：${status}` : '';
-	};
-	setPluginLine(dom.enhPropAppearanceStatus, 'prop-appearance', 'prop 外观');
-	setPluginLine(dom.enhDamageHealthStatus, 'damage-health', '伤害 / 生命');
-	setPluginLine(dom.enhFadeScreenStatus, 'fade-screen', '屏幕渐变');
-	setPluginLine(dom.enhWeaponsStatus, 'weapons', '枪械玩法');
-}
 /** config 段同步实例：AppRuntime 就绪后构造；下发经 sendConfig，渲染器副作用经 applyConfigPatch。 */
 let configSync: ConfigSync<RuntimeConfig> | null = null;
 let sceneReady = false;
@@ -386,37 +352,6 @@ async function main(): Promise<void> {
 	rendererMain.onMapPhysicsParam = (name, value) => inputBridge?.sendSetMapPhysicsParam(name, value);
 	rendererMain.onZonesLoaded = (layout) => applyLoadedZones(layout);
 	rendererMain.onActiveZonesChange = (zones) => game.onActiveZonesChange(zones);
-
-	// 可选增强插件宿主（默认全关 ⇒ 不动态 import 插件、rendererMain.onEntityEvent 保持 null、零成本）。
-	// 传送只走 InputBridge 一条路：它直接写主线程权威物理。
-	// 落点朝向缺省时保持当前朝向；实体的 angles 已由 EntitySystem 换算成项目 yaw 度。
-	enhanceHost = new EnhanceHost(
-		{
-			teleport: (pos, yawDeg) => {
-				const yaw = yawDeg ?? rendererMain?.predictionState()?.yaw ?? 0;
-				inputBridge?.sendTeleportToPos([pos[0], pos[1], pos[2]], yaw);
-			},
-			getPlayerState: () => rendererMain?.predictionState() ?? null,
-			log: (message) => console.info(`[enhance] ${message}`),
-			attackFromView: (damage, reach) =>
-				rendererMain?.attackAttempt(damage, reach) ?? { fired: false, hit: 0 },
-			setFrameOverlay: (callback) => rendererMain?.setFrameOverlay(callback),
-			getThree: () => ENHANCE_THREE,
-			getViewRay: () => rendererMain?.getViewRay() ?? null,
-			raycastView: (maxDistance) => rendererMain?.raycastView(maxDistance) ?? null,
-		},
-		{
-			setEventSink: (handler) => {
-				if (rendererMain) rendererMain.onEntityEvent = handler;
-			},
-			// 插件自报状态变化（含 brush 事件后的「已隐藏实体数/最后事件」）→ 刷新面板两行。
-			// 同时同步 brush 可见性所有者：插件接管/交还主渲染器，避免两套实例互相覆盖。
-			onStatusChanged: () => {
-				refreshEnhanceStatusLines();
-			},
-		},
-	);
-	enhanceHost.installConsoleApi();
 
 	// 3. config 段同步实例：在 AppRuntime 就绪后构造（bridge/renderer 已存在）。
 	// syncConfig 逐段 apply → render → send：下发经 inputBridge.sendConfig，渲染器经 applyConfigPatch；
@@ -825,8 +760,8 @@ function bindInput(canvas: HTMLCanvasElement): void {
 	// +attack：鼠标左键（仅在 Pointer Lock 锁定时生效，用于打 Boss / 破坏物 / 射击按钮）。
 	window.addEventListener('mousedown', (event) => {
 		if (event.button !== 0 || !pointerLock.isLocked()) return;
-		// 只有已装备并接管主攻击的插件才接管左键；仅启用或尚未拾取时必须保留默认徒手 25 伤害。
-		if (enhanceHost?.canUsePrimaryAttack()) return;
+		// 已装备枪械时左键归核心武器控制器；尚未拾取时必须保留默认徒手 25 伤害。
+		if (rendererMain?.canUsePrimaryAttack()) return;
 		showAttackFeedback(rendererMain?.attackPressed() ?? 0);
 	});
 
@@ -1612,44 +1547,6 @@ function bindUI(): void {
 		},
 	);
 
-	// 「增强插件（实验）」：默认全关；勾选 → EnhanceHost.setEnabled（落盘 + 动态 import + 订阅实体事件）。
-	// 与「优化处理」不同，这里没有每帧读的共享 flag：关闭时插件根本没加载，事件 sink 为 null。
-	if (dom.enhRuntimeTeleportChk) {
-		dom.enhRuntimeTeleportChk.checked = enhanceHost?.isEnabled('runtime-teleport') ?? false;
-		dom.enhRuntimeTeleportChk.addEventListener('change', (e) => {
-			enhanceHost?.setEnabled('runtime-teleport', (e.target as HTMLInputElement).checked);
-			refreshEnhanceStatusLines();
-		});
-	}
-	if (dom.enhPropAppearanceChk) {
-		dom.enhPropAppearanceChk.checked = enhanceHost?.isEnabled('prop-appearance') ?? false;
-		dom.enhPropAppearanceChk.addEventListener('change', (e) => {
-			enhanceHost?.setEnabled('prop-appearance', (e.target as HTMLInputElement).checked);
-			refreshEnhanceStatusLines();
-		});
-	}
-	if (dom.enhDamageHealthChk) {
-		dom.enhDamageHealthChk.checked = enhanceHost?.isEnabled('damage-health') ?? false;
-		dom.enhDamageHealthChk.addEventListener('change', (e) => {
-			enhanceHost?.setEnabled('damage-health', (e.target as HTMLInputElement).checked);
-			refreshEnhanceStatusLines();
-		});
-	}
-	if (dom.enhFadeScreenChk) {
-		dom.enhFadeScreenChk.checked = enhanceHost?.isEnabled('fade-screen') ?? false;
-		dom.enhFadeScreenChk.addEventListener('change', (e) => {
-			enhanceHost?.setEnabled('fade-screen', (e.target as HTMLInputElement).checked);
-			refreshEnhanceStatusLines();
-		});
-	}
-	if (dom.enhWeaponsChk) {
-		dom.enhWeaponsChk.checked = enhanceHost?.isEnabled('weapons') ?? false;
-		dom.enhWeaponsChk.addEventListener('change', (e) => {
-			enhanceHost?.setEnabled('weapons', (e.target as HTMLInputElement).checked);
-			refreshEnhanceStatusLines();
-		});
-	}
-	refreshEnhanceStatusLines();
 }
 
 /** 滑块 ↔ 数字输入框双向同步绑定（round 统一取整；apply 实时回调）。 */
@@ -1898,19 +1795,6 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 			)
 			.join('');
 	}
-	// 增强插件：换图上下文（实体 I/O + 传送表 + 合并后场景根；只在启用时才会被消费，默认无成本）
-	// sceneRoot：RendererMain 的 scene 是私有字段，且 renderer-main.ts 不在本次改动范围；此处用结构
-	// 类型只读一次引用，插件侧也按结构类型遍历（EnhanceSceneContext.sceneRoot 故意是 unknown）。
-	enhanceHost?.onSceneLoaded({
-		mapName: fileName,
-		entityIoJson: bundle.entityIoJson,
-		teleportJson: bundle.teleportJson,
-		sceneRoot: rendererMain?.getSceneRoot() ?? null,
-		// 死亡/重生类插件用：本图主出生点（与 game.setInitialSpawn 同一份 bundle.spawn）
-		spawn: [bundle.spawn.x, bundle.spawn.y, bundle.spawn.z],
-		spawnYawDeg: bundle.spawn.yawDeg,
-	});
-	refreshEnhanceStatusLines();
 	// UI 激活（控件/面板同步/缺失纹理弹窗）
 	await onSceneReadyUi(diag, sceneData);
 	loadingOverlay.finish();

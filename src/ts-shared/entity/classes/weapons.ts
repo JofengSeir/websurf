@@ -90,7 +90,7 @@ function runWeaponPickupSweep(anchor: Entity): void {
     // 先落标记再发输出：输出链里的同步输入或查询不会再触发第二次拾取。
     entity.set('picked', true);
     fire(entity, 'OnPlayerPickup', playerEntity);
-    // 只上报拾取事实；是否装备、弹匣与 HUD 等玩法由具体端/插件自行决定。
+    // 只上报拾取事实；是否装备、弹匣与 HUD 等玩法由核心武器控制器决定。
     entity.runtime.emit({
       kind: 'weapon:picked',
       detail: entity.classname,

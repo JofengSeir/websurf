@@ -1,8 +1,8 @@
-/** debug 枪械第一人称叠加层：双持手枪、枪口闪光、曳光与命中火花，全部使用三维几何。 */
-import type * as THREE from 'three';
-import type { EnhanceThree, EnhanceViewHit, EnhanceViewRay } from '../../ts-shared/enhance/plugin.js';
+/** 枪械第一人称叠加层：双持手枪、枪口闪光、曳光与命中火花，全部使用三维几何。 */
+import * as THREE from 'three';
+import type { ViewHit, ViewRay } from './types.js';
 
-export type ThreeNamespace = EnhanceThree;
+export type ThreeNamespace = typeof THREE;
 
 const GUN_VIEW_FOV = 58;
 const TRACER_LIFE_SECONDS = 0.12;
@@ -83,7 +83,7 @@ export class WeaponVisuals {
   private active = false;
   private disposed = false;
 
-  constructor(three: ThreeNamespace) {
+  constructor(three: ThreeNamespace = THREE) {
     this.three = three;
     this.scene = new three.Scene();
     this.camera = new three.PerspectiveCamera(GUN_VIEW_FOV, 16 / 9, 0.01, 5000);
@@ -243,7 +243,7 @@ export class WeaponVisuals {
   }
 
   /** 插件确认本次真的发射后调用；`surface` 只用于决定弹道落点，不参与伤害判定。 */
-  fire(side: number, hit: boolean, view: EnhanceViewRay | null, surface: EnhanceViewHit | null): void {
+  fire(side: number, hit: boolean, view: ViewRay | null, surface: ViewHit | null): void {
     if (this.disposed || !this.active) return;
     const gun = this.guns[side === 1 ? 1 : 0];
     const started = this.now();

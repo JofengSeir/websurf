@@ -33,7 +33,8 @@
 | `src/ts-shared` | 玩法、输入、物理接线、实体和世界数据 |
 | `src/renderer-shared` | 场景装配、渲染会话、相机、渲染设置和可选渲染 Worker |
 | `src/replay` | 记录与录像解析、播放和共享观察界面，供 debug 与 viewer 使用 |
-| `src/debug-tools`、`src/enhance` | 前者仅进 debug 包，后者是共享增强插件 |
+| `src/debug-tools` | 仅进 debug 包的工具内核与完整子面板 |
+| `src/ts-shared/plugin` | 中性的插件入口契约与宿主（显式组合、能力注入、生命周期）；当前三端不挂载插件 |
 | `src/phys`、`src/wasm-core`、`src/wasm-bindings` | Rust 玩家物理、BSP / 模型 / 材质与 GLB 导出、按 feature 分层的共享绑定 |
 | `src/materials`、`src/web` | 材质包与共享 Web 资产 |
 | `src/scripts` | 验证、构建、静态服务与提交检查。`src/scripts/tools/` 放手工辅助脚本 |

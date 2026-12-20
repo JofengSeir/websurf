@@ -158,7 +158,7 @@ export function collectLaserBeams(
 }
 
 /** 判断对象及其祖先是否都可见（射线只应命中可见几何，见 `trace` 注释）。 */
-function isVisibleInHierarchy(object: THREE.Object3D): boolean {
+export function isVisibleInHierarchy(object: THREE.Object3D): boolean {
   let cur: THREE.Object3D | null = object;
   while (cur) {
     if (!cur.visible) return false;
@@ -168,7 +168,7 @@ function isVisibleInHierarchy(object: THREE.Object3D): boolean {
 }
 
 /** 非实体表面：`env_laser` 的 trace 走 `MASK_SOLID`，水面、触发体、clip 刷、nodraw、天空盒都不参与命中；而 `Raycaster` 会命中它们的 mesh，导致梁被提前截断（用户报的「坡上该有的光线没画出来」多半就是这类误截）。 */
-function isNonSolidSurface(hit: THREE.Intersection): boolean {
+export function isNonSolidSurface(hit: THREE.Intersection): boolean {
   const mesh = hit.object as THREE.Mesh;
   const material = mesh.material;
   if (!material) return false;

@@ -18,11 +18,8 @@ import type { TeleportTrigger } from '../world/teleport-manager.js';
 import { TeleportManager } from '../world/teleport-manager.js';
 import { adaptBrushes } from '../world/collider-adapter.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
-import type {
-  EnhanceFrameOverlay,
-  EnhanceViewHit,
-  EnhanceViewRay,
-} from '../../../../src/ts-shared/enhance/plugin.js';
+import type { AttackResult, FrameOverlay, ViewHit, ViewRay } from '../../../../src/renderer-shared/weapon/types.js';
+import { WeaponVisuals } from '../../../../src/renderer-shared/weapon/weapon-visuals.js';
 import {
   createPlayerPresentation,
   type PlayerPresentation,
@@ -120,8 +117,8 @@ export class RendererMain extends RendererMainBase {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
-  /** 增强插件在场景主渲染之后追加的第一人称叠加层（例如枪模）；null 表示零成本。 */
-  private frameOverlay: EnhanceFrameOverlay | null = null;
+  /** 核心武器在场景主渲染之后追加的第一人称叠加层（例如枪模）；null 表示零成本。 */
+  private frameOverlay: FrameOverlay | null = null;
   private cameraController: CameraController | null = null; /** 位姿冻结（共享位姿入口写入；每帧相机同步消费，见 `tick`）。 */ poseHold: { x: number; y: number; z: number; yawRad: number; pitchRad: number } | null = null;
   private teleportManager: { getTriggers(): readonly TeleportTrigger[] } | null = null;
   /** 实体碰撞体列表 = `solids` + `ladders`（`ColliderDebug` 的碰撞箱可视化数据源）。 */
@@ -691,6 +688,7 @@ export class RendererMain extends RendererMainBase {
     // 实体副作用宿主（含实体系统）先释放：它持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
+    this.disposeCoreFeatures();
     // 渲染资源（根/天空/环境/渲染列表/PVS/可见性/粒子/激光）全部由共享会话释放
     this.session?.disposeScene();
     this.brushVisibility?.dispose();
@@ -1045,7 +1043,7 @@ export class RendererMain extends RendererMainBase {
   /** 上次下发剔除统计的墙钟毫秒。 */
   private lastStatsAt = 0;
 
-  /** 在共享会话完成主场景渲染后，用同一个 WebGLRenderer 绘制插件叠加层。 */
+  /** 在共享会话完成主场景渲染后，用同一个 WebGLRenderer 绘制第一人称叠加层。 */
   private renderFrameOverlay(): void {
     const renderer = this.renderer;
     const callback = this.frameOverlay;
@@ -1058,23 +1056,23 @@ export class RendererMain extends RendererMainBase {
       renderer.clearDepth();
       callback(renderer);
     } catch (err) {
-      // 插件画面失败不能拖垮主渲染；撤销回调等插件下次场景重载再注册。
+      // 叠加层异常不能拖垮主渲染；撤销回调，等下次场景重载再注册。
       this.frameOverlay = null;
-      console.error('[render] 增强插件叠加渲染失败，已停用回调：', err);
+      console.error('[render] 第一人称叠加渲染失败，已停用回调：', err);
     } finally {
       renderer.autoClear = previousAutoClear;
       renderer.setRenderTarget(previousTarget);
     }
   }
 
-  /** debug 增强插件专用：注册/注销主场景渲染之后的第一人称叠加层。 */
-  setFrameOverlay(callback: EnhanceFrameOverlay | null): void {
+  /** 注册/注销主场景渲染之后的第一人称叠加层。 */
+  setFrameOverlay(callback: FrameOverlay | null): void {
     this.frameOverlay = callback;
     this.needsRender = true;
   }
 
-  /** debug 增强插件专用：当前第一人称相机的世界空间视图基。 */
-  getViewRay(): EnhanceViewRay | null {
+  /** 当前第一人称相机的世界空间视图基。 */
+  getViewRay(): ViewRay | null {
     if (!this.camera) return null;
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
@@ -1088,8 +1086,8 @@ export class RendererMain extends RendererMainBase {
     };
   }
 
-  /** debug 增强插件专用：从当前相机中心沿视线查询静态世界表面（不含触发器）。 */
-  raycastView(maxDistance = 4096): EnhanceViewHit | null {
+  /** 从当前相机中心沿视线查询静态世界表面（不含触发器）。 */
+  raycastView(maxDistance = 4096): ViewHit | null {
     if (!this.camera || !this.bspModelScene) return null;
     const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
     const hit = this.planeInspector.cast(
@@ -1137,8 +1135,8 @@ export class RendererMain extends RendererMainBase {
     return this.attackAttempt(damage, reach).hit;
   }
 
-  /** 枪械插件用的开火尝试：区分「没有发射」（未就绪/玩家死亡）和「已发射但未命中」。 */
-  attackAttempt(damage = 25, reach = 4096): { fired: boolean; hit: number } {
+  /** 核心武器控制器用的开火尝试：区分「没有发射」（未就绪/玩家死亡）和「已发射但未命中」。 */
+  attackAttempt(damage = 25, reach = 4096): AttackResult {
     if (!this.camera || !this.gameplay || !this.gameplay.playerAlive) return { fired: false, hit: 0 };
     this._fwdDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const eye: [number, number, number] = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
@@ -1146,6 +1144,16 @@ export class RendererMain extends RendererMainBase {
     const hit = this.gameplay.damageFromView(eye, dir, damage, reach);
     if (hit > 0) this.needsRender = true;
     return { fired: true, hit };
+  }
+
+  /** debug 保留主线程 Three，用于第一人称枪模叠加层。 */
+  protected createWeaponVisuals(): WeaponVisuals | null {
+    return this.renderer ? new WeaponVisuals() : null;
+  }
+
+  /** 仅 debug 提供 B 键测试领取入口；正式玩法只认地图武器拾取。 */
+  protected override weaponDebugGrant(): boolean {
+    return true;
   }
 
   /** 玩家按 G（关联）：对视线命中的可交互实体展开右侧关联浮层（常驻、可折叠/删除条目），连锁连线同时常驻；对同一实体再按 G 关闭（连线一起收起）；视线内没有可交互物时，若浮层开着也按 G 收起（根实体失效后的冻结态也能关掉）。 */
@@ -1986,7 +1994,7 @@ export class RendererMain extends RendererMainBase {
     return this.predPhys;
   }
 
-  /** 当前预测物理状态（脚底原点 + yaw；增强插件/诊断用，只读）。 */
+  /** 当前预测物理状态（脚底原点 + yaw；核心运行时/诊断用，只读）。 */
   predictionState(): { posX: number; posY: number; posZ: number; yaw: number } | null {
     const st = this.predPhys?.state() as
       | { posX: number; posY: number; posZ: number; yaw: number }
@@ -1994,7 +2002,7 @@ export class RendererMain extends RendererMainBase {
     return st ? { posX: st.posX, posY: st.posY, posZ: st.posZ, yaw: st.yaw } : null;
   }
 
-  /** 合并后的渲染场景根（增强插件遍历几何用；只读，不暴露 three 具体类型）。换图后 `session` 里的 root 会重建，所以插件每次 onMapLoad 都要重新取。 */
+  /** 合并后的渲染场景根（核心呈现层遍历几何用；只读，不暴露 three 具体类型）。换图后 `session` 里的 root 会重建，消费方须重新取。 */
   getSceneRoot(): unknown {
     return this.scene;
   }

@@ -62,7 +62,6 @@ function checkStaleArtifacts(app, root, glue) {
   const tsInputs = [
     join(REPO, 'src', 'ts-shared'),
     join(REPO, 'src', 'renderer-shared'),
-    join(REPO, 'src', 'enhance'),
     join(root, 'src'),
   ];
   if (app !== 'game') tsInputs.push(join(REPO, 'src', 'replay'));

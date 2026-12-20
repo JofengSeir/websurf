@@ -18,6 +18,16 @@ import type { LightingMode } from '../../renderer-shared/shader/lightmap-shader.
 import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
 import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
 import type { RenderEntityCmd } from '../../renderer-shared/render/render-sab.js';
+import { createScreenFade, type CoreScreenFade } from '../../renderer-shared/render/screen-fade.js';
+import { WeaponController } from '../../renderer-shared/weapon/weapon-controller.js';
+import type {
+  AttackResult,
+  FrameOverlay,
+  ViewHit,
+  ViewRay,
+  WeaponVisualsLike,
+} from '../../renderer-shared/weapon/types.js';
+import { RuntimeTeleport } from '../gameplay/runtime-teleport.js';
 
 const DEG2RAD = Math.PI / 180;
 
@@ -71,6 +81,8 @@ export interface PredictionPhysApi {
   set_max_horizontal_speed(limit: number): void;
   respawn(): void;
   teleport_to_spawn(index: number): void;
+  /** 运行时传送（phys 包的新导出）；旧存根或测试 stubs 可省略。 */
+  teleport_to?(x: number, y: number, z: number, yaw: number): void;
   set_death_y(y: number): void;
   set_hull(halfWidth: number, standHeight: number, duckHeight: number): void;
   set_noclip(active: boolean): void;
@@ -193,6 +205,10 @@ export abstract class RendererMainBase {
   protected brushVisibility: BrushEntityVisibility | null = null;
   /** 共享实体 I/O 与玩法宿主。 */
   protected gameplay: EntityGameplay | null = null;
+  /** 核心运行时功能（地图/玩家语义，不再依赖插件宿主）。 */
+  private screenFade: CoreScreenFade | null = null;
+  private runtimeTeleport: RuntimeTeleport | null = null;
+  private weapons: WeaponController | null = null;
   /** 回合状态变化回调（端入口接聊天提示等）。 */
   onRoundStateChange: ((state: RoundState) => void) | null = null;
 
@@ -201,6 +217,21 @@ export abstract class RendererMainBase {
 
   /** 子类实现：按当前相机状态刷新渲染相机。 */
   protected abstract updateCamera(now: number): void;
+
+  /** 子类实现：一次开火尝试（未就绪/玩家死亡时 `fired=false`）。 */
+  protected abstract attackAttempt(damage: number, reach: number): AttackResult;
+  /** 子类实现：当前第一人称相机视图基；无相机返回 null。 */
+  protected abstract getViewRay(): ViewRay | null;
+  /** 子类实现：沿当前视线查询静态世界表面；无世界碰撞返回 null。 */
+  protected abstract raycastView(maxDistance: number): ViewHit | null;
+  /** 子类实现：注册/注销主场景渲染后的第一人称叠加回调。 */
+  protected abstract setFrameOverlay(overlay: FrameOverlay | null): void;
+  /** 子类实现：按端是否拥有主线程渲染器来创建枪模叠加层；无 Three 时返回 null。 */
+  protected abstract createWeaponVisuals(): WeaponVisualsLike | null;
+  /** debug 允许 B 键领取测试枪；game 默认关闭，只认地图拾取。 */
+  protected weaponDebugGrant(): boolean {
+    return false;
+  }
 
   protected holdPoint: Omit<PlayerFullState, 'vx' | 'vy' | 'vz'> | null = null;
 
@@ -453,9 +484,65 @@ export abstract class RendererMainBase {
     return { x: st.velX, y: st.velY, z: st.velZ };
   }
 
+  /** 已装备枪械时左键归核心武器控制器，端入口不再触发默认徒手攻击。 */
+  canUsePrimaryAttack(): boolean {
+    return this.weapons?.canUsePrimaryAttack() ?? false;
+  }
+
+  /** 当前核心武器状态行（诊断/测试用）。 */
+  weaponStatusText(): string {
+    return this.weapons?.statusText() ?? '';
+  }
+
+  /** 释放核心运行时功能（两端换图/卸载时由子类调用）。 */
+  protected disposeCoreFeatures(): void {
+    this.weapons?.dispose();
+    this.weapons = null;
+    this.runtimeTeleport?.dispose();
+    this.runtimeTeleport = null;
+    this.screenFade?.dispose();
+    this.screenFade = null;
+  }
+
   /** 装配共享 `EntityGameplay` 宿主（debug/game 同构的 6 条实体→渲染同步通道）。 */
   protected setupGameplayHost(entityIoJson: string | undefined, opts: GameplayHostOptions): void {
     this.gameplay?.dispose();
+    this.disposeCoreFeatures();
+    this.screenFade = createScreenFade();
+    this.screenFade.onMapLoad();
+    this.runtimeTeleport = new RuntimeTeleport({
+      getPlayerState: () => {
+        const st = this.getPredictionPhys()?.state() as
+          | { posX?: number; posY?: number; posZ?: number }
+          | undefined;
+        if (!st || typeof st.posX !== 'number' || typeof st.posY !== 'number' || typeof st.posZ !== 'number') {
+          return null;
+        }
+        return { posX: st.posX, posY: st.posY, posZ: st.posZ };
+      },
+      teleport: (pos, yawDeg) => {
+        const phys = this.getPredictionPhys();
+        if (!phys?.teleport_to) return;
+        const curYaw = (phys.state() as { yaw?: number } | undefined)?.yaw;
+        phys.teleport_to(pos[0], pos[1], pos[2], yawDeg ?? curYaw ?? 0);
+        this.snapCamera();
+        this.clearPendingInput();
+      },
+      log: (message) => console.info(`[runtime-teleport] ${message}`),
+    });
+    this.runtimeTeleport.onMapLoad();
+    this.weapons = new WeaponController({
+      host: {
+        attack: (damage, reach) => this.attackAttempt(damage, reach),
+        viewRay: () => this.getViewRay(),
+        raycastView: (maxDistance) => this.raycastView(maxDistance),
+        setFrameOverlay: (overlay) => this.setFrameOverlay(overlay),
+        log: (message) => console.info(`[weapon] ${message}`),
+      },
+      visuals: this.createWeaponVisuals(),
+      debugGrant: this.weaponDebugGrant(),
+    });
+    this.weapons.onMapLoad();
     this.brushVisibility?.setCloneObserver((entityIndex, group) => {
       this.session?.registerDynamicEntityGroup(
         entityIndex,
@@ -472,7 +559,12 @@ export abstract class RendererMainBase {
       defaultAutobhop: this.defaultAutobhop,
       defaultBhopSpeedClamp: this.defaultBhopSpeedClamp,
       initialUserSpeedCap: opts.initialUserSpeedCap,
-      onEntityEvent: opts.onEntityEvent,
+      onEntityEvent: (event) => {
+        this.screenFade?.onEvent(event);
+        this.runtimeTeleport?.onEntityEvent(event);
+        this.weapons?.onEntityEvent(event);
+        opts.onEntityEvent?.(event);
+      },
       onChatMessage: opts.onChatMessage,
       onMapPhysicsParam: opts.onMapPhysicsParam,
       onZonesLoaded: opts.onZonesLoaded,

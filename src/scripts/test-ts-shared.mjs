@@ -10314,10 +10314,10 @@ test('EntitySystem: 可拾取武器共享 50ms 扫描，禁用或死亡时不拾
   }
 });
 
-test('枪械增强插件: 只装备 weapon_elite，受射速限制，打空后自动补弹', async () => {
-  const { createWeaponsPlugin, WeaponAmmoState, WEAPON_ELITE } = await loadTsBundle(
-    'src/enhance/plugins/weapons.ts',
-    'enhance-weapons-plugin',
+test('枪械核心: 只装备 weapon_elite，受射速限制，打空后自动补弹', async () => {
+  const { WeaponAmmoState, WEAPON_ELITE } = await loadTsBundle(
+    'src/ts-shared/gameplay/weapon-state.ts',
+    'core-weapon-state',
   );
   const state = new WeaponAmmoState();
   assert.equal(state.equip('weapon_deagle'), false, '未臆造本图不存在枪械的数值');
@@ -10354,35 +10354,41 @@ test('枪械增强插件: 只装备 weapon_elite，受射速限制，打空后�
   state.update(-1);
   assert.equal(state.magazine, WEAPON_ELITE.magazineSize - 1, '非正或非有限 dt 不改状态');
 
-  const runtime = {
-    teleport() {},
-    getPlayerState: () => null,
-    log() {},
-    attackFromView: () => ({ fired: true, hit: 0 }),
-  };
-  const plugin = createWeaponsPlugin(runtime);
-  assert.equal(plugin.statusText(), '', '未载入地图不报告状态');
-  assert.equal(plugin.canUsePrimaryAttack(), false, '未载入地图不接管主攻击');
-  plugin.onMapLoad();
-  assert.match(plugin.statusText(), /未装备枪械/);
-  plugin.onEvent({
+  const { WeaponController } = await loadTsBundle(
+    'src/renderer-shared/weapon/weapon-controller.ts',
+    'core-weapon-controller-state',
+  );
+  const controller = new WeaponController({
+    host: {
+      attack: () => ({ fired: true, hit: 0 }),
+      viewRay: () => null,
+      raycastView: () => null,
+      setFrameOverlay() {},
+      log() {},
+    },
+  });
+  assert.equal(controller.statusText(), '', '未载入地图不报告状态');
+  assert.equal(controller.canUsePrimaryAttack(), false, '未载入地图不接管主攻击');
+  controller.onMapLoad();
+  assert.match(controller.statusText(), /未装备枪械/);
+  controller.onEntityEvent({
     kind: 'weapon:picked',
     entityIndex: 0,
     classname: 'weapon_elite',
     targetname: 'item_dual01',
     time: 0,
   });
-  assert.match(plugin.statusText(), /双持贝瑞塔/);
-  plugin.onEvent({
+  assert.match(controller.statusText(), /双持贝瑞塔/);
+  controller.onEntityEvent({
     kind: 'weapon:picked',
     entityIndex: 1,
     classname: 'weapon_deagle',
     targetname: 'other',
     time: 0,
   });
-  assert.match(plugin.statusText(), /双持贝瑞塔/, '只装备本图实际存在的武器');
-  assert.equal(plugin.canUsePrimaryAttack(), true);
-  plugin.dispose();
+  assert.match(controller.statusText(), /双持贝瑞塔/, '只装备本图实际存在的武器');
+  assert.equal(controller.canUsePrimaryAttack(), true);
+  controller.dispose();
 });
 
 function createWeaponPluginDom() {
@@ -10505,16 +10511,19 @@ function createWeaponPluginDom() {
   };
 }
 
-test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门控扣弹与 DOM 反馈', async () => {
-  const { createWeaponsPlugin } = await loadTsBundle(
-    'src/enhance/plugins/weapons.ts',
-    'enhance-weapons-plugin-dom',
+test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣弹与 DOM 反馈', async () => {
+  const { WeaponController } = await loadTsBundle(
+    'src/renderer-shared/weapon/weapon-controller.ts',
+    'core-weapon-controller-dom',
+  );
+  const { WeaponVisuals } = await loadTsBundle(
+    'src/renderer-shared/weapon/weapon-visuals.ts',
+    'core-weapon-visuals',
   );
   const dom = createWeaponPluginDom();
   const calls = [];
   let nextResult = { fired: true, hit: 0 };
   let throwNext = false;
-  let refreshed = 0;
   let overlay = null;
   let overlayClears = 0;
   let renderedScene = null;
@@ -10537,19 +10546,15 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
     });
     return count;
   };
-  const runtime = {
-    teleport() {},
-    getPlayerState: () => null,
+  const host = {
     log() {},
-    refreshStatus() { refreshed += 1; },
-    getViewRay: () => null,
+    viewRay: () => null,
     raycastView: () => null,
-    getThree: () => THREE,
     setFrameOverlay(callback) {
       overlay = callback;
       if (!callback) overlayClears += 1;
     },
-    attackFromView(damage, reach) {
+    attack(damage, reach) {
       calls.push([damage, reach]);
       if (throwNext) {
         throwNext = false;
@@ -10558,27 +10563,26 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
       return nextResult;
     },
   };
-  const plugin = createWeaponsPlugin(runtime);
+  const controller = new WeaponController({ host, visuals: new WeaponVisuals(), debugGrant: true });
   const mouseDown = (button = 0) => {
     const event = { button, prevented: false, preventDefault() { this.prevented = true; } };
     dom.dispatchWindow('mousedown', event);
     return event;
   };
   try {
-    plugin.onMapLoad();
+    controller.onMapLoad();
     dom.advanceFrame(1000);
-    const hud = dom.document.getElementById('enhance-weapons-hud');
+    const hud = dom.document.getElementById('weapons-hud');
     assert.ok(hud, '地图载入后立即创建武器 HUD');
     assert.equal(hud.style.display, 'block');
     assert.match(hud.textContent, /未装备.*按 B/);
-    assert.equal(plugin.canUsePrimaryAttack(), false);
+    assert.equal(controller.canUsePrimaryAttack(), false);
 
     const idle = mouseDown();
     assert.equal(idle.prevented, false, '未装备时把左键还给默认攻击');
     assert.equal(calls.length, 0, '未装备时不调用枪械攻击');
     dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
-    assert.equal(plugin.canUsePrimaryAttack(), true);
-    assert.equal(refreshed, 1);
+    assert.equal(controller.canUsePrimaryAttack(), true);
     assert.equal(hud.textContent, '双持贝瑞塔 · 30 / 30');
     assert.equal(typeof overlay, 'function', '装备后注册 debug 第一人称 3D 叠加层');
     overlay(renderer);
@@ -10593,7 +10597,7 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
 
     nextResult = { fired: false, hit: 0 };
     const missReady = mouseDown();
-    assert.equal(missReady.prevented, true, '已装备由插件接管左键');
+    assert.equal(missReady.prevented, true, '已装备由核心控制器接管左键');
     assert.equal(calls.length, 1);
     assert.equal(hud.textContent, '双持贝瑞塔 · 30 / 30', '宿主未确认发射不扣弹');
     assert.equal(dom.crosshair.classList.contains('firing'), false);
@@ -10605,7 +10609,7 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
     assert.equal(hud.textContent, '双持贝瑞塔 · 29 / 30');
     assert.equal(dom.crosshair.classList.contains('firing'), true);
     assert.equal(dom.crosshair.classList.contains('hit'), false);
-    assert.equal(dom.document.getElementById('enhance-weapons-fx'), null, '不再创建 DOM 假枪口层');
+    assert.equal(dom.document.getElementById('enhance-weapons-fx'), null, '不创建 DOM 假枪口层');
     overlay(renderer);
     assert.equal(renderCalls, 2);
     assert.ok(countMeshes(renderedScene) > idleMeshes, '有效开火生成三维曳光效果');
@@ -10646,43 +10650,51 @@ test('枪械增强插件: 未装备不接管主攻击，B 测试枪，fired 门�
     dom.dispatchWindow('mouseup', { button: 0 });
     assert.equal(hud.textContent, '双持贝瑞塔 · 26 / 30', '按住期间下一帧间隔后再次开火');
 
-    plugin.onMapLoad();
-    assert.equal(plugin.canUsePrimaryAttack(), false, '换图后收起测试枪');
+    controller.onMapLoad();
+    assert.equal(controller.canUsePrimaryAttack(), false, '换图后收起测试枪');
     assert.equal(hud.textContent, '双持贝瑞塔 · 未装备 · 按 B 领取测试枪');
     assert.equal(overlay, null, '换图卸载上一场景的 3D 叠加');
     assert.equal(overlayClears, 1);
     dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
     assert.equal(typeof overlay, 'function', '换图后重新领枪再次注册 3D 叠加');
-    plugin.dispose();
-    assert.equal(overlay, null, '插件卸载注销 3D 叠加');
-    assert.equal(dom.document.getElementById('enhance-weapons-hud'), null, '卸载后移除 HUD');
+    controller.dispose();
+    assert.equal(overlay, null, '控制器卸载注销 3D 叠加');
+    assert.equal(dom.document.getElementById('weapons-hud'), null, '卸载后移除 HUD');
     assert.equal(dom.listenerCount(), 0, '卸载后清空全部输入监听');
     assert.equal(dom.pendingFrames(), 0, '卸载后取消 rAF');
   } finally {
-    plugin.dispose();
+    controller.dispose();
     dom.restore();
   }
 });
 
-test('枪械增强插件: 视觉射线异常不打断扣弹', async () => {
-  const { createWeaponsPlugin } = await loadTsBundle(
-    'src/enhance/plugins/weapons.ts',
-    'enhance-weapons-plugin-visual-error',
+test('枪械核心: 视觉射线异常不打断扣弹', async () => {
+  const { WeaponController } = await loadTsBundle(
+    'src/renderer-shared/weapon/weapon-controller.ts',
+    'core-weapon-controller-visual-error',
   );
   const dom = createWeaponPluginDom();
   const logs = [];
+  let controller = null;
   try {
-    const plugin = createWeaponsPlugin({
-      teleport() {},
-      getPlayerState: () => null,
-      log(message) { logs.push(String(message)); },
-      getThree: () => THREE,
-      getViewRay() { throw new Error('view offline'); },
-      raycastView: () => null,
-      setFrameOverlay() {},
-      attackFromView: () => ({ fired: true, hit: 0 }),
+    controller = new WeaponController({
+      debugGrant: true,
+      visuals: {
+        setActive() {},
+        reset() {},
+        fire() {},
+        render() {},
+        dispose() {},
+      },
+      host: {
+        log(message) { logs.push(String(message)); },
+        viewRay() { throw new Error('view offline'); },
+        raycastView: () => null,
+        setFrameOverlay() {},
+        attack: () => ({ fired: true, hit: 0 }),
+      },
     });
-    plugin.onMapLoad();
+    controller.onMapLoad();
     dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
     dom.document.pointerLockElement = {};
     dom.dispatchWindow('mousedown', {
@@ -10690,11 +10702,11 @@ test('枪械增强插件: 视觉射线异常不打断扣弹', async () => {
       prevented: false,
       preventDefault() { this.prevented = true; },
     });
-    assert.equal(dom.document.getElementById('enhance-weapons-hud').textContent, '双持贝瑞塔 · 29 / 30');
+    assert.equal(dom.document.getElementById('weapons-hud').textContent, '双持贝瑞塔 · 29 / 30');
     assert.ok(logs.some((message) => message.includes('枪械视觉反馈异常')));
     dom.dispatchWindow('mouseup', { button: 0 });
-    plugin.dispose();
   } finally {
+    controller?.dispose();
     dom.restore();
   }
 });
@@ -10891,4 +10903,113 @@ test('EntityGameplay: 回合重开恢复被 Kill 的静态 brush 碰撞与显示
   } finally {
     gp.dispose();
   }
+});
+
+test('PluginHost: 挂载失败隔离、监听器异常隔离与逆序清理', async () => {
+  const { PluginHost } = await loadTsBundle('src/ts-shared/plugin/plugin-host.ts', 'plugin-host-core');
+  const trace = [];
+  const failures = [];
+  const capabilities = { tag: 'core' };
+  const host = new PluginHost({
+    capabilities,
+    reportError: (failure) => { failures.push(`${failure.pluginId}:${failure.phase}`); },
+    plugins: [
+      {
+        id: 'a',
+        mount(ctx) {
+          assert.equal(ctx.capabilities, capabilities, '能力对象按引用共享');
+          ctx.on('ping', (value) => { trace.push(`a:${value}`); });
+          ctx.onDispose(() => { trace.push('cleanup:a1'); });
+          ctx.onDispose(() => { trace.push('cleanup:a2'); });
+        },
+      },
+      { id: 'broken', mount() { throw new Error('boom'); } },
+      {
+        id: 'b',
+        mount(ctx) {
+          ctx.on('ping', () => { throw new Error('listener'); });
+          ctx.on('ping', (value) => { trace.push(`b:${value}`); });
+          ctx.onDispose(async () => {
+            await Promise.resolve();
+            trace.push('cleanup:b');
+          });
+        },
+      },
+    ],
+  });
+  await host.start();
+  host.emit('ping', 7);
+  assert.deepEqual(trace, ['a:7', 'b:7'], '坏插件的 mount 失败不阻断后续插件，单监听器异常不阻断同插件其它监听器');
+  assert.deepEqual(failures, ['broken:mount', 'b:event']);
+  await host.dispose();
+  assert.deepEqual(trace, ['a:7', 'b:7', 'cleanup:b', 'cleanup:a2', 'cleanup:a1'], '插件逆序、同插件清理函数逆序');
+  host.emit('ping', 8);
+  await host.dispose();
+  assert.equal(trace.length, 5, 'dispose 幂等且卸载后不再分发');
+});
+
+test('screen-fade: env_fade 时间线采样与结束判定', async () => {
+  const { parseFadeDetail, buildTimeline, sampleTimeline, isTimelineFinished } = await loadTsBundle(
+    'src/renderer-shared/render/screen-fade.ts',
+    'screen-fade-core',
+  );
+  const legacyIn = parseFadeDetail('2/1/1');
+  assert.ok(legacyIn, '兼容 duration/hold/flags 三元组');
+  assert.deepEqual(legacyIn.color, { r: 0, g: 0, b: 0, a: 255 });
+  const fadeIn = buildTimeline(legacyIn, 0);
+  assert.equal(sampleTimeline(fadeIn, 0), 1, 'FADE_IN 从目标色开始');
+  assert.equal(sampleTimeline(fadeIn, 1000), 0.5);
+  assert.equal(sampleTimeline(fadeIn, 2000), 0);
+  assert.equal(sampleTimeline(fadeIn, 3500), 0, 'hold 结束后保持透明');
+  assert.equal(isTimelineFinished(fadeIn, 2999), false);
+  assert.equal(isTimelineFinished(fadeIn, 3000), true);
+
+  const fadeOut = buildTimeline(parseFadeDetail('2/0/0'), 0);
+  assert.equal(sampleTimeline(fadeOut, 1000), 0.5);
+  assert.equal(sampleTimeline(fadeOut, 2500), 0.75, '无 STAYOUT 的淡出在到达全黑后淡回');
+  assert.equal(sampleTimeline(fadeOut, 4000), 0);
+  assert.equal(isTimelineFinished(fadeOut, 3999), false);
+  assert.equal(isTimelineFinished(fadeOut, 4000), true);
+
+  const hold = buildTimeline(parseFadeDetail('1/1/8'), 0);
+  assert.equal(sampleTimeline(hold, 2500), 1, 'STAYOUT 保持目标色');
+  assert.equal(isTimelineFinished(hold, 2000), true);
+  assert.equal(parseFadeDetail('bad'), null);
+  const structured = parseFadeDetail(JSON.stringify({ color: { r: 300, g: -4, b: 12.6, a: 128 }, duration: 1, hold: 0, flags: 5 }));
+  assert.deepEqual(structured.color, { r: 255, g: 0, b: 13, a: 128 }, '结构化载荷夹取并取整颜色');
+});
+
+test('RuntimeTeleport: 跳过已由静态链处理的位置，去重同落点并按图重置', async () => {
+  const { RuntimeTeleport } = await loadTsBundle('src/ts-shared/gameplay/runtime-teleport.ts', 'runtime-teleport-core');
+  const calls = [];
+  const logs = [];
+  let clock = 1000;
+  let state = { posX: 0, posY: 0, posZ: 0 };
+  const teleport = new RuntimeTeleport({
+    getPlayerState: () => state,
+    teleport: (pos, yawDeg) => { calls.push([pos, yawDeg]); },
+    log: (message) => { logs.push(message); },
+    now: () => clock,
+  });
+  const event = (detail) => teleport.onEntityEvent({ kind: 'entity:teleport', detail });
+  event(JSON.stringify({ origin: [100, 20, 0], angles: [0, 90, 0], velocity: [0, 0, 0] }));
+  clock = 1100;
+  event(JSON.stringify({ origin: [100, 20, 0], angles: [0, 90, 0] }));
+  assert.equal(calls.length, 1, '同一落点 250ms 内只施加一次');
+  clock = 1400;
+  event(JSON.stringify({ origin: [100, 20, 0], angles: [0, 90, 0] }));
+  assert.equal(calls.length, 2, '去重窗口结束后可再次传送同一落点');
+  state = { posX: 100, posY: 20, posZ: 0 };
+  clock = 2000;
+  event(JSON.stringify({ origin: [100, 20, 0] }));
+  assert.equal(calls.length, 2, '玩家已在落点附近时跳过，避免覆盖静态链结果');
+  state = { posX: 0, posY: 0, posZ: 0 };
+  event('[105,20,0]');
+  event('not-json');
+  assert.deepEqual(calls, [[[100, 20, 0], 90], [[100, 20, 0], 90], [[105, 20, 0], undefined]], '兼容裸三元组且无 yaw');
+  assert.equal(teleport.statusText(), '已施加 3 次，跳过 1（另一链已处理），去重 1');
+  assert.equal(logs.length, 3);
+  assert.ok(logs[0].includes('yaw=90.0°'));
+  teleport.onMapLoad();
+  assert.equal(teleport.statusText(), '已施加 0 次，跳过 0（另一链已处理），去重 0');
 });

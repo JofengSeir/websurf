@@ -81,8 +81,14 @@ import { resetBumpTextures } from '../shader/bumpmap.js';
 import { resetDetailTextures } from '../shader/detail.js';
 import { advanceRefractAnimation, resetRefractTextures } from '../shader/refract.js';
 import { resetLocalCubemaps } from '../environment/local-cubemaps.js';
-import { raycastSolidFraction } from './lasers.js';
+import {
+  isNonSolidSurface,
+  isVisibleInHierarchy,
+  raycastSolidFraction,
+} from './lasers.js';
 import { parseEntityIoBlocks, type EntityBlockRecords } from './particles.js';
+import { createPropAppearance, type PropAppearanceController } from './prop-appearance.js';
+import type { ViewHit } from '../weapon/types.js';
 import type { WorldTextUpdate } from '../../ts-shared/entity/types.js';
 import {
   parseEntityVolumeBoxes,
@@ -259,6 +265,8 @@ export class RenderSession {
   private pendingDynamicEntityIndices: ReadonlySet<number> | null = null;
   /** 主根里的半透明块（每帧按相机距离重排 `renderOrder`，见 `TransparentSorter`）。 */
   private readonly sorter = new TransparentSorter();
+  /** Source prop 实体外观（rendermode / renderamt / skin 等）：随当前场景根建、换图释放。 */
+  private propAppearance: PropAppearanceController | null = null;
   /** 天空层：第二相机 + 只挂 `SKY_LAYER` 的图元组。 */
   private skyCamera: THREE.PerspectiveCamera | null = null;
   private skyGroup: THREE.Group | null = null;
@@ -301,6 +309,8 @@ export class RenderSession {
   /** 相机朝向复用向量（每帧 `getWorldDirection`；热路径不新建对象）。 */
   private readonly predCamDir = new THREE.Vector3();
   private readonly spotRaycaster = new THREE.Raycaster();
+  private readonly viewRaycaster = new THREE.Raycaster();
+  private readonly viewRayDir = new THREE.Vector3();
   private readonly spotRayDir = new THREE.Vector3();
   private readonly spotNormalMat = new THREE.Matrix3();
   private readonly spotHitNormal = new THREE.Vector3();
@@ -559,6 +569,8 @@ export class RenderSession {
     }
     // 合并后的块把顶点烘焙成世界坐标、local 矩阵清成单位阵，但 `matrixWorld` 要等一次 updateMatrixWorld 才会跟上（mergeIntoChunks 里只调了 `m.updateMatrix`，从未刷新 matrixWorld；`renderer.compile` 也不刷）。
     this.root.updateMatrixWorld(true);
+    this.propAppearance = createPropAppearance((message) => console.info(`[${this.app}][prop] ${message}`));
+    this.propAppearance.apply(this.root, input.entityIoJson ?? undefined);
     this.sorter.collect(this.root);
 
     this.skyGroup = asm.skyGroup;
@@ -725,6 +737,8 @@ export class RenderSession {
 
   /** 换图/卸载：释放根、天空组、环境与渲染列表；renderer/scene/camera 本身复用。 */
   disposeScene(): void {
+    this.propAppearance?.dispose();
+    this.propAppearance = null;
     setMapExposureScale(1.0);
     resetWindowImposterTextures();
     // 滚动贴图属于被换下的根，disposeScene 后不能再推进（会写已释放的贴图）。
@@ -1470,6 +1484,26 @@ export class RenderSession {
   /** 诊断：屏幕某点（NDC）射线打中的第一个块，及其 cluster / 可见性——「眼前这面墙到底被谁剔了」。 */
   pickAt(ndcX = 0, ndcY = 0): { idx: number; name: string; d: number; clusters: number[]; cameraCluster: number; hasCamera: boolean; pvsVisible: boolean | null; visible: boolean; mat: string; matTransparent: boolean; matMap: string; matWater: boolean; srcMesh: string; srcFace: number | null; srcTri: number } | null {
     return pickChunkAt(this.diagHost(), ndcX, ndcY);
+  }
+
+  /** 第一人称武器用：从当前相机沿视线查询主根上可见、实心的世界表面。 */
+  raycastView(maxDistance = 4096): ViewHit | null {
+    if (!this.root || !this.camera) return null;
+    this.viewRayDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    this.viewRaycaster.set(this.camera.position, this.viewRayDir);
+    this.viewRaycaster.near = 0;
+    this.viewRaycaster.far = maxDistance;
+    const hits = this.viewRaycaster.intersectObject(this.root, true);
+    for (const hit of hits) {
+      if (!isVisibleInHierarchy(hit.object) || isNonSolidSurface(hit)) continue;
+      let normal: [number, number, number] | null = null;
+      if (hit.face) {
+        const n = hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize();
+        normal = [n.x, n.y, n.z];
+      }
+      return { distance: hit.distance, point: [hit.point.x, hit.point.y, hit.point.z], normal };
+    }
+    return null;
   }
 
   /** 诊断：某个块（按索引）的 cluster 采样明细——每个顶点落到哪个 cluster、多少落进固体、以及离相机最近的顶点们分别落在哪个 cluster。 */

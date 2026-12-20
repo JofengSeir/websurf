@@ -1,5 +1,4 @@
-/** 增强插件：prop 外观层级（rendermode / renderamt / renderfx / parentname / skin）。 */
-import type { EnhancePlugin, EnhanceRuntime, EnhanceSceneContext } from '../../ts-shared/enhance/plugin.js';
+/** 核心 prop 外观层级（rendermode / renderamt / renderfx / parentname / skin）。 */
 
 /** 合并来源表挂在几何 userData 上的键（与 `scene-optimizer.ts` 的 `MERGE_SOURCE_TABLE_KEY` 一致）。 */
 const MERGE_SOURCE_TABLE_KEY = 'websurfMergeSourceTable';
@@ -445,9 +444,18 @@ function copyRange(array: NumericArray, offset: number, length: number): number[
   return backup;
 }
 
-// 插件主体
+// 控制器主体
 
-export function createPropAppearancePlugin(runtime: EnhanceRuntime): EnhancePlugin {
+export interface PropAppearanceController {
+  /** 在合并后的场景根上应用 prop 外观；同一实例重复调用会先恢复上一张图的状态。 */
+  apply(sceneRoot: unknown, entityIoJson: string | undefined): void;
+  statusText(): string;
+  dispose(): void;
+}
+
+export function createPropAppearance(
+  log: (message: string) => void = (message) => console.info(message),
+): PropAppearanceController {
   /** entities lump 解析结果（实体下标 = 块序号）。 */
   const entities = new Map<number, ParsedEntity>();
   const rangeBindings = new Map<number, RangeBinding>();
@@ -498,7 +506,7 @@ export function createPropAppearancePlugin(runtime: EnhanceRuntime): EnhancePlug
     for (const message of limitations) {
       if (loggedLimitations >= LOG_LIMIT) break;
       loggedLimitations += 1;
-      runtime.log(`prop 外观限制：${message}`);
+      log(`prop 外观限制：${message}`);
     }
   };
 
@@ -960,14 +968,12 @@ export function createPropAppearancePlugin(runtime: EnhanceRuntime): EnhancePlug
   };
 
   return {
-    id: 'prop-appearance',
-
-    onMapLoad(context: EnhanceSceneContext): void {
+    apply(sceneRoot: unknown, entityIoJson: string | undefined): void {
       // 同一场景重入（重复 onMapLoad / 换图）时先恢复旧状态，再重建索引。
       restoreAll();
       resetState();
-      parseEntityIo(context.entityIoJson);
-      const root = context.sceneRoot as SceneRootLike | null | undefined;
+      parseEntityIo(entityIoJson);
+      const root = sceneRoot as SceneRootLike | null | undefined;
       if (!root || typeof root.traverse !== 'function') {
         limitations.push('宿主未注入 sceneRoot：拿不到合并后的几何');
         storeLimitations();
@@ -989,7 +995,7 @@ export function createPropAppearancePlugin(runtime: EnhanceRuntime): EnhancePlug
       applyAll();
       storeLimitations();
       const located = locatedEntityIndexes().size;
-      runtime.log(
+      log(
         `prop 外观索引：定位 ${located}/${totalPropEntities} 个 prop 实体` +
           `（来源表 ${tablesAccepted} 张/跳过 ${tablesRejected} 张，区间 ${rangeSlotCount} 个/${rangeTriangleCount} 三角；` +
           `直挂 mesh ${directMeshCount}）；已应用 ${appliedEntities.size}` +

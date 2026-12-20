@@ -1010,7 +1010,7 @@ export class EntityGameplay {
     return this.brushOffset.get(entity);
   }
 
-  /** 遍历运行期改过实心状态的实体 brush（entity → 当前是否实心）。渲染侧在「可见性管理权交接」时用它重放几何隐藏/恢复，避免与插件实例状态错位。 */
+  /** 遍历运行期改过实心状态的实体 brush（entity → 当前是否实心）。渲染侧在「可见性管理权交接」时用它重放几何隐藏/恢复，避免与渲染侧实体分组状态错位。 */
   forEachBrushSolid(callback: (entity: number, solid: boolean) => void): void {
     for (const [entity, solid] of this.brushSolid) callback(entity, solid);
   }

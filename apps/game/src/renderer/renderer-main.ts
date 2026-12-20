@@ -46,6 +46,8 @@ import {
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import { Variant } from '../../../../src/ts-shared/entity/variant.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
+import type { AttackResult, FrameOverlay, ViewHit, ViewRay } from '../../../../src/renderer-shared/weapon/types.js';
+import { WeaponVisuals } from '../../../../src/renderer-shared/weapon/weapon-visuals.js';
 
 /** 视觉俯仰钳制（度）：与 Rust `player::PITCH_CLAMP`（89）一致。 */
 const VIEW_PITCH_CLAMP = 89;
@@ -56,6 +58,7 @@ export class RendererMain extends RendererMainBase {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
+  private frameOverlay: FrameOverlay | null = null;
   /** `usePressed` 的复用前向向量（每帧 +use 不分配新对象）。 */
   private readonly _useDir = new THREE.Vector3();
   /** 运行时配置（`init` 注入）：纹理画质、FOV 等端内配置。 */
@@ -418,11 +421,46 @@ export class RendererMain extends RendererMainBase {
 
   /** 玩家开火（左键）：从相机视线对最近的可受击实体造成伤害（Boss / 破坏物 / 射击按钮）。 */
   attackPressed(damage = 25, reach = 4096): number {
-    if (!this.camera || !this.gameplay) return 0;
+    return this.attackAttempt(damage, reach).hit;
+  }
+
+  /** 核心武器控制器用的开火尝试：未就绪或玩家死亡时 `fired=false`，不扣弹也不反馈。 */
+  attackAttempt(damage = 25, reach = 4096): AttackResult {
+    if (!this.camera || !this.gameplay || !this.gameplay.playerAlive) return { fired: false, hit: 0 };
     this._useDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const eye: [number, number, number] = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
     const dir: [number, number, number] = [this._useDir.x, this._useDir.y, this._useDir.z];
-    return this.gameplay.damageFromView(eye, dir, damage, reach);
+    return { fired: true, hit: this.gameplay.damageFromView(eye, dir, damage, reach) };
+  }
+
+  /** 当前第一人称相机的世界空间视图基。 */
+  getViewRay(): ViewRay | null {
+    if (!this.camera) return null;
+    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion).normalize();
+    const origin = this.camera.position;
+    return {
+      origin: [origin.x, origin.y, origin.z],
+      forward: [forward.x, forward.y, forward.z],
+      right: [right.x, right.y, right.z],
+      up: [up.x, up.y, up.z],
+    };
+  }
+
+  /** 沿当前视线查询静态世界表面；worker 模式主线程无场景，返回 null。 */
+  raycastView(maxDistance = 4096): ViewHit | null {
+    return this.session?.raycastView(maxDistance) ?? null;
+  }
+
+  /** 注册/注销主场景渲染之后的第一人称叠加层。 */
+  setFrameOverlay(callback: FrameOverlay | null): void {
+    this.frameOverlay = callback;
+  }
+
+  /** 主线程渲染器存在时使用 Three 构建枪模；worker 模式由 Worker 出画面，主线程不重复绘制。 */
+  protected createWeaponVisuals(): WeaponVisuals | null {
+    return this.renderMode === 'main' && this.renderer ? new WeaponVisuals() : null;
   }
 
   /** 贴图画质切换：算法与状态在共享会话，本端只转发。 */
@@ -461,6 +499,8 @@ export class RendererMain extends RendererMainBase {
     // 实体副作用宿主（含实体系统）先释放：持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
+    this.disposeCoreFeatures();
+    this.frameOverlay = null;
     // 可见性索引持有旧场景的几何引用/备份，换图前必须恢复并释放（否则旧 buffer 残留退化数据）
     this.brushVisibility?.dispose();
     this.brushVisibility = null;
@@ -698,12 +738,34 @@ export class RendererMain extends RendererMainBase {
     }
 
     this.session?.frame({ updateNearPlane: this.predReady, lowRefresh: pacing.isLowRefresh });
+    if (this.frameOverlay) this.renderFrameOverlay();
 
     // 首帧材质编译完成后统计注入结果。
     if (this.pendingInjectReport && !this.injectReported && this.scene) {
       this.injectReported = true;
       this.pendingInjectReport = false;
       reportInjectStatsOnce(this.scene);
+    }
+  }
+
+  /** 主场景渲染完成后用同一个 WebGLRenderer 绘制第一人称枪模；必须恢复自改的 renderer 状态。 */
+  private renderFrameOverlay(): void {
+    const renderer = this.renderer;
+    const callback = this.frameOverlay;
+    if (!renderer || !callback) return;
+    const previousTarget = renderer.getRenderTarget();
+    const previousAutoClear = renderer.autoClear;
+    try {
+      renderer.setRenderTarget(null);
+      renderer.autoClear = false;
+      renderer.clearDepth();
+      callback(renderer);
+    } catch (err) {
+      this.frameOverlay = null;
+      console.error('[render] 第一人称叠加渲染失败，已停用回调：', err);
+    } finally {
+      renderer.autoClear = previousAutoClear;
+      renderer.setRenderTarget(previousTarget);
     }
   }
 

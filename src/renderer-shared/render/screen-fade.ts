@@ -1,5 +1,4 @@
-/** 增强插件：运行时屏幕渐变（env_fade）。 */
-import type { EnhancePlugin, EnhancePluginFactory } from '../../ts-shared/enhance/plugin.js';
+/** 核心屏幕渐变（env_fade）：解析 payload、生成时间线并在独立覆盖层上绘制。 */
 import type { EntityEvent } from '../../ts-shared/entity/types.js';
 
 /** `screenfade.h` 的 FFADE_* 位（与 `src/ts-shared/entity/classes/misc.ts` 一致）。 */
@@ -134,7 +133,14 @@ export function isTimelineFinished(timeline: FadeTimeline, elapsed: number): boo
   return elapsed >= endMs;
 }
 
-export function createFadeScreenPlugin(_runtime: { log(message: string): void }): EnhancePlugin {
+export interface CoreScreenFade {
+  onMapLoad(): void;
+  onEvent(event: EntityEvent): void;
+  statusText(): string;
+  dispose(): void;
+}
+
+export function createScreenFade(log: (message: string) => void = (message) => console.warn(message)): CoreScreenFade {
   let screen: FadeScreen | null = null;
   let rafId = 0;
   let fadeCount = 0;
@@ -145,7 +151,7 @@ export function createFadeScreenPlugin(_runtime: { log(message: string): void })
     if (typeof document === 'undefined' || !document.body) return null;
     if (screen) return screen;
     const element = document.createElement('div');
-    element.id = 'enhance-fade-overlay';
+    element.id = 'screen-fade-overlay';
     element.style.position = 'fixed';
     element.style.inset = '0';
     element.style.pointerEvents = 'none';
@@ -187,7 +193,7 @@ export function createFadeScreenPlugin(_runtime: { log(message: string): void })
   const applyFade = (payload: FadePayload): void => {
     const target = ensureScreen();
     if (!target) {
-      _runtime.log('env_fade：当前环境没有 document，无法呈现覆盖层');
+      log('env_fade：当前环境没有 document，无法呈现覆盖层');
       return;
     }
     fadeCount += 1;
@@ -205,7 +211,6 @@ export function createFadeScreenPlugin(_runtime: { log(message: string): void })
   };
 
   return {
-    id: 'fade-screen',
     onMapLoad(): void {
       removeScreen();
       fadeCount = 0;
@@ -216,7 +221,7 @@ export function createFadeScreenPlugin(_runtime: { log(message: string): void })
       if (event.kind !== 'env_fade') return;
       const payload = parseFadeDetail(event.detail);
       if (!payload) {
-        _runtime.log(`env_fade：无法解析载荷（${String(event.detail).slice(0, 80)}）`);
+        log(`env_fade：无法解析载荷（${String(event.detail).slice(0, 80)}）`);
         return;
       }
       applyFade(payload);
@@ -235,6 +240,3 @@ export function createFadeScreenPlugin(_runtime: { log(message: string): void })
     },
   };
 }
-
-export const createFadeScreenPluginFactory: EnhancePluginFactory = async (runtime) =>
-  createFadeScreenPlugin(runtime);
