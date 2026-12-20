@@ -8,7 +8,7 @@ import {
   precompileScene,
   type RendererContextAttrs,
 } from '../render/create-renderer.js';
-import type { RenderCanvas } from '../render/canvas-compat.js';
+import type { RenderCanvas } from '../render/create-renderer.js';
 import { installRenderProbe } from '../render/render-probe.js';
 import { assembleScene } from './assemble-scene.js';
 import { detectDxtCapabilities, type VbspDxtStats } from './dxt-texture.js';
@@ -22,6 +22,7 @@ import {
 } from '../environment/scene-environment.js';
 import { lastSkyPassTiming, renderSkyPass, type MapFogParams } from '../environment/render-sky-pass.js';
 import { BloomPostFx, DEFAULT_BLOOM_PARAMS, buildDepthProxy, markGlowMeshes, type BloomParams } from '../environment/post-fx.js';
+import { CinematicPostFx, DEFAULT_MAP_ATMOSPHERE, extractMapAtmosphere, type MapAtmosphereParams } from '../environment/cinematic-post-fx.js';
 import { ScreenOverlayFx } from '../environment/screen-overlay-fx.js';
 import { createSkyCamera, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import {
@@ -69,7 +70,7 @@ import {
 import { createRenderFrameContext, mirrorFrameContext, type RenderFrameContext } from './render-context.js';
 import { TransparentSorter } from './transparent-sorter.js';
 import { SpotLightSelector } from './spot-light-selector.js';
-import type { SpotBeamRig } from './spot-beams.js';
+import { buildSpotBeams, collectBeamSpotlightsFromBlocks, type PunctualSpot, type SpotBeamRig } from './spot-beams.js';
 import { DynamicAmbientTracker } from './dynamic-ambient.js';
 import { mergeMainRoots } from './merge-main.js';
 import { FrameBudgetController } from './frame-budget.js';
@@ -288,6 +289,9 @@ export class RenderSession {
   private skyFog: THREE.Fog | null = null;
   /** 屏幕泛光（HDR 亮部软晕）。 */
   private bloomFx: BloomPostFx | null = null;
+  /** 地图参数驱动的电影级全链路光影后处理（SSAO + 太阳丁达尔 + 多级 HDR 泛光 + 米氏散射）。 */
+  private cinematicFx: CinematicPostFx | null = null;
+  private mapAtmosphere: MapAtmosphereParams = { ...DEFAULT_MAP_ATMOSPHERE };
   private screenOverlayFx: ScreenOverlayFx | null = null;
   /** 上一次标记到 `GLOW_LAYER` 的加色光效 mesh 数（变化时打日志，便于核对）。 */
   private glowMarked = 0;
@@ -558,8 +562,15 @@ export class RenderSession {
     this.bbox = asm.bbox;
     this.maxDim = asm.maxDim;
     this.scene.add(this.root);
-    // spot 光源的可见光柱（起源 point_spotlight 的锥面/光斑观感）：不参与剔块，单独挂场景。
+    // spot 光源的可见光柱（起源 point_spotlight / beam_spotlight 的丁达尔体积光锥）：不参与剔块，单独挂场景。
     this.spotBeams = asm.spotBeams;
+    if (entityBlocks && entityBlocks.length > 0) {
+      const extraBeamSpots = collectBeamSpotlightsFromBlocks(entityBlocks);
+      if (extraBeamSpots.length > 0) {
+        const existingSpots = (this.spotBeams?.userData.spots as PunctualSpot[] | undefined) ?? [];
+        this.spotBeams = buildSpotBeams([...existingSpots, ...extraBeamSpots], this.root);
+      }
+    }
     if (this.spotBeams) this.scene.add(this.spotBeams);
     if (entityBlocks && entityBlocks.length > 0) {
       (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.attachEntityHierarchy(entityBlocks);
@@ -823,6 +834,8 @@ export class RenderSession {
     volumeBoxes?: Map<number, DustVolumeBox>,
   ): void {
     this.extras.setup(this.app, this.scene, this.camera, this.root, entityBlocks, ropeMaterials, volumeBoxes);
+    this.mapAtmosphere = extractMapAtmosphere(entityBlocks);
+    this.cinematicFx?.setAtmosphere(this.mapAtmosphere);
     this.decorHiddenByOpt = false;
     this.glowDirty = true;
   }
@@ -859,20 +872,36 @@ export class RenderSession {
 
   /** 把一条源实体输入事件（`EntityEvent.kind === 'input'` 的 `detail` = `classname.InputName`）映射到图元显隐/启停。 */
   applyEntityInput(event: { classname: string; entityIndex: number; detail?: string }): boolean {
+    if (event.classname === 'point_spotlight' || event.classname === 'beam_spotlight') {
+      const rig = this.spotBeams?.userData.rig as SpotBeamRig | undefined;
+      if (!rig) return false;
+      const detail = event.detail ?? '';
+      const dot = detail.lastIndexOf('.');
+      const input = dot >= 0 ? detail.slice(dot + 1) : detail;
+      if (input === 'LightOn' || input === 'TurnOn') return rig.setEntityVisible(event.entityIndex, true);
+      if (input === 'LightOff' || input === 'TurnOff') return rig.setEntityVisible(event.entityIndex, false);
+      if (input === 'Toggle') {
+        const cur = rig.isEntityVisible(event.entityIndex);
+        return cur === null ? false : rig.setEntityVisible(event.entityIndex, !cur);
+      }
+      return false;
+    }
     return this.extras.applyEntityInput(event);
   }
 
-  /** 更新实体平移偏移：同步随 parentname 挂载的 point_spotlight 与动态实体实时光照采样。 */
+  /** 更新实体平移偏移：同步随 parentname 挂载的 point_spotlight / light_dynamic 与动态实体实时光照采样。 */
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.setEntityOffset(entityIndex, offset);
+    this.extras.setEntityOffset(entityIndex, offset);
     this.dynamicAmbient.markMoved(entityIndex);
     this.dirtyDynamicEntities.add(entityIndex);
     this.nearPlane.invalidateCache();
   }
 
-  /** 更新实体旋转角度（Source pitch/yaw/roll）：同步随 parentname 挂载的 point_spotlight。 */
+  /** 更新实体旋转角度（Source pitch/yaw/roll）：同步随 parentname 挂载的 point_spotlight / light_dynamic。 */
   setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
     (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.setEntityRotation(entityIndex, angles);
+    this.extras.setEntityRotation(entityIndex, angles);
     this.dynamicAmbient.markMoved(entityIndex);
     this.dirtyDynamicEntities.add(entityIndex);
     this.nearPlane.invalidateCache();
@@ -988,7 +1017,7 @@ export class RenderSession {
         this.pvsIndexActive = false;
       }
     }
-    this.spots.update(this.spotBeams, this.camera);
+    this.spots.update(this.spotBeams, this.camera, this.extras.dynamicLightInputs);
     if (dbgVis) this.lastVisMs = +(performance.now() - tVis).toFixed(2);
     return this.lastVisibility;
   }
@@ -1095,6 +1124,21 @@ export class RenderSession {
     if (!fx) return null;
     fx.ensureSize();
     return fx.enabled ? fx : null;
+  }
+
+  /** 懒建电影级全链路光影后处理实例。 */
+  private ensureCinematicFx(): CinematicPostFx | null {
+    if (!this.cinematicFx) {
+      try {
+        this.cinematicFx = new CinematicPostFx(this.renderer);
+        this.cinematicFx.setAtmosphere(this.mapAtmosphere);
+      } catch (err) {
+        console.warn('[render] 电影级光影后处理初始化失败，回退直画：', err);
+        this.cinematicFx = null;
+        return null;
+      }
+    }
+    return this.cinematicFx.enabled ? this.cinematicFx : null;
   }
 
   /** 每帧绘制：可见性 → 近平面贴墙（隔帧）→ 起源两遍法（天空相机 + 主相机）。 */
@@ -1268,9 +1312,11 @@ export class RenderSession {
     renderWaterFramePasses(this.renderer, this.scene, this.camera, this.frameCtx);
     const tWaterEnd = performance.now();
     mark('water');
-    const overlayFx = this.screenOverlayFx?.active ? this.screenOverlayFx : null;
-    const prevOverlayTarget = overlayFx ? this.renderer.getRenderTarget() : null;
-    const overlaySceneRt = overlayFx ? overlayFx.beginScenePass() : null;
+    const chromaActive = Boolean(this.screenOverlayFx?.active);
+    const cinematicFx = optimizeFlag('skipBloom') ? null : this.ensureCinematicFx();
+    const overlayFx = !cinematicFx && chromaActive ? this.screenOverlayFx : null;
+    const prevOutTarget = cinematicFx || overlayFx ? this.renderer.getRenderTarget() : null;
+    const sceneRt = cinematicFx ? cinematicFx.beginScenePass() : overlayFx ? overlayFx.beginScenePass() : null;
     this.skyFog = renderSkyPass({
       renderer: this.renderer,
       scene: this.scene,
@@ -1281,7 +1327,8 @@ export class RenderSession {
       skyFog: this.skyFog,
     });
     const passTiming = predOn ? lastSkyPassTiming() : null;
-    const bloom = optimizeFlag('skipBloom') ? null : this.ensureBloomFx();
+    // 当电影级全链路 HDR 后处理启用时，由其内部 3 级宽域泛光统一接管场景发光体，避免与旧 GLOW_LAYER 泛光叠加产生双层发白光晕与冗余 GPU 趟次。
+    const bloom = optimizeFlag('skipBloom') || cinematicFx ? null : this.ensureBloomFx();
     if (bloom) {
       // 粒子/激光由各端在装配之后挂进 scene（晚于载图），仅在场景结构变更时重扫。
       if (this.glowDirty || this.scene.children.length !== this.glowSceneChildCount) {
@@ -1299,10 +1346,12 @@ export class RenderSession {
         this.frameCtx.predSkipBloom = this.predictive.evaluateBeforeBloom(performance.now() - tBudget).skipBloom;
       }
       bloom.renderGlow(this.scene, this.camera, this.glowMeshes, activePvs?.visibleRow?.() ?? null);
-      bloom.overlay(overlaySceneRt);
+      bloom.overlay(sceneRt);
     }
-    if (overlayFx) {
-      overlayFx.present(prevOverlayTarget);
+    if (cinematicFx && sceneRt) {
+      cinematicFx.present(this.camera, chromaActive, prevOutTarget);
+    } else if (overlayFx) {
+      overlayFx.present(prevOutTarget);
     }
     // 预测预算：帧末回填四个通道的记录耗时（没跑的通道是 0，不参与 EMA）。
     // bloom 为 null 时也要回填 —— main/sky 已经有值。
@@ -1566,6 +1615,8 @@ export class RenderSession {
     this.disposeScene();
     this.bloomFx?.dispose();
     this.bloomFx = null;
+    this.cinematicFx?.dispose();
+    this.cinematicFx = null;
     this.screenOverlayFx?.dispose();
     this.screenOverlayFx = null;
     this.renderer.dispose();

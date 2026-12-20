@@ -1,7 +1,7 @@
 /** Source `env_laser` 光束的 three.js 实现。 */
 
 import * as THREE from 'three';
-import { create2dCanvas } from '../render/canvas-compat.js';
+import { create2dCanvas } from '../render/create-renderer.js';
 
 import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from './particles.js';
 
@@ -82,8 +82,11 @@ function makeLaserTexture(): THREE.Texture {
     for (let x = 0; x < size; x++) {
       const u = x / (size - 1);
       const d = Math.abs(u - 0.5) * 2; // 0 = 梁心，1 = 四边形边缘
-      // 平顶 + 1 像素收边：可见带 = 0.625（与起源半亮带一致），边缘取硬边，不做软边。
-      const profile = d <= LASER_VISIBLE_HALF_FRACTION ? 1 : 0;
+      // 炽热能量核 + 柔和等离子外晕（保持 0.625 半亮可读宽度，消除 1-bit 硬切锯齿）。
+      const edge = Math.max(0, 1 - d * d);
+      const hotCore = Math.exp(-d * d * 24.0);
+      const bodyGlow = Math.exp(-Math.pow(d / LASER_VISIBLE_HALF_FRACTION, 2.6) * 0.693) * edge;
+      const profile = Math.min(1, hotCore * 0.72 + bodyGlow * 0.78);
       const l = Math.round(profile * 255);
       const i = (y * size + x) * 4;
       img.data[i] = l;

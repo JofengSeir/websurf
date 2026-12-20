@@ -244,6 +244,7 @@ export class SpriteGlows {
       return;
     }
 
+    const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
     const visChanged = visHash !== this.lastVisHash;
     for (const group of this.groups) {
       group.batch.begin();
@@ -255,13 +256,26 @@ export class SpriteGlows {
           group.batch.collapseAt(slot);
           continue;
         }
+        let halfW = Math.max(0, entity.width) * 0.5;
+        let halfH = Math.max(0, entity.height) * 0.5;
+        // Source rendermode 3 (Glow) / 9 (WorldGlow)：远距适度保底缩放，避免路灯光晕在远处缩成亚像素闪烁。
+        if (entity.rendermode === 3 || entity.rendermode === 9) {
+          const dist = Math.hypot(
+            entity.origin[0] - camPos.x,
+            entity.origin[1] - camPos.y,
+            entity.origin[2] - camPos.z,
+          );
+          const distBoost = 1 + Math.min(1.6, dist / 900);
+          halfW *= distBoost;
+          halfH *= distBoost;
+        }
         group.batch.billboardAt(
           slot,
           entity.origin[0],
           entity.origin[1],
           entity.origin[2],
-          Math.max(0, entity.width) * 0.5,
-          Math.max(0, entity.height) * 0.5,
+          halfW,
+          halfH,
           this.basis,
           entity.color.r,
           entity.color.g,

@@ -24,10 +24,13 @@ export interface PunctualSpot {
 }
 
 const MAX_BEAM_WIDTH = 102.3;
-/** 柔和体积散射基准亮度：侧视可见度充足且无尖锐高亮芯。 */
+/** 3D 体积丁达尔圆台径向与轴向分段数。 */
+const BEAM_RADIAL_SEGMENTS = 32;
+const BEAM_AXIAL_SEGMENTS = 10;
+/** 3D 实心光学厚度体积光柱单壁基准亮度（双壁叠加后饱满丝滑、核心温润、边缘柔雾）。 */
 const BEAM_PEAK = 0.46;
-/** 起源 `FBEAM_SHADEOUT` 的近似：贴脸 30 HU 内淡出。 */
-const SHADEOUT_DISTANCE = 30;
+/** 每根静态体积光柱内部散布的受光浮尘粒子数。 */
+const MOTES_PER_BEAM = 44;
 
 /** 从 GLB 的 `KHR_lights_punctual` 扩展里取出 spot 光源数据。 */
 export function collectPunctualSpots(json: unknown): PunctualSpot[] {
@@ -90,58 +93,119 @@ export function collectPunctualSpots(json: unknown): PunctualSpot[] {
 	return out;
 }
 
-/** 光柱顶点：把一条「沿本地 +Y 的窄带」在视图空间里朝相机展开（经典的 beam billboard）。 */
+/** 真 3D 体积光柱顶点：传出世界位置、圆台法线与沿光轴进度。 */
 const BEAM_VERT = `
-attribute float aHalf;
-varying vec2 vBeamUv;
-varying vec3 vBeamWorld;
-varying float vViewFade;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying float vAlong;
 void main() {
-	vBeamUv = uv;
+	vAlong = uv.y;
 	vec4 world = modelMatrix * vec4(position, 1.0);
-	vBeamWorld = world.xyz;
-	vec4 mv = viewMatrix * world;
-	vec3 axisView = normalize((viewMatrix * modelMatrix * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
-	vec3 toEye = normalize(-mv.xyz);
-	vec3 side = cross(axisView, toEye);
-	float len = length(side);
-	vViewFade = smoothstep(0.04, 0.32, len);
-	side = len > 1e-4 ? side / len : vec3(1.0, 0.0, 0.0);
-	mv.xyz += side * (position.x * 2.0 * aHalf);
-	gl_Position = projectionMatrix * mv;
+	vWorldPos = world.xyz;
+	vWorldNormal = normalize(mat3(modelMatrix) * normal);
+	gl_Position = projectionMatrix * viewMatrix * world;
 }
 `;
 
-/** 体积射灯光锥片元：柔和大气散射 + 仅在灯口极短距离保留微弱白芯 + 掠角/贴脸淡出。 */
+/** 连续饱满的 3D 体积光柱片元：双瓣实心光学厚度 + 逆光米氏前向散射增强 + 极细腻 3D 空气薄雾流动，无人工假条纹。 */
 const BEAM_FRAG = `
 uniform vec3 uColor;
+uniform vec3 uSpotDir;
 uniform float uPeak;
-varying vec2 vBeamUv;
-varying vec3 vBeamWorld;
-varying float vViewFade;
+uniform float uTime;
+uniform float uSeed;
+varying vec3 vWorldPos;
+varying vec3 vWorldNormal;
+varying float vAlong;
 void main() {
-	float across = abs(vBeamUv.x * 2.0 - 1.0);
-	float edgeMask = max(0.0, 1.0 - across * across);
-	float scatter = exp(-across * across * 2.4) * edgeMask * edgeMask;
-	float mouthHot = exp(-vBeamUv.y * 10.0) * exp(-across * across * 5.0);
-	float along = smoothstep(0.0, 0.008, vBeamUv.y) * pow(max(0.0, 1.0 - vBeamUv.y), 2.15);
-	float camFade = smoothstep(0.0, ${SHADEOUT_DISTANCE.toFixed(1)}, distance(cameraPosition, vBeamWorld));
-	float a = uPeak * (scatter * 0.85 + mouthHot * 0.35) * along * camFade * vViewFade;
+	vec3 toCam = cameraPosition - vWorldPos;
+	float camDist = max(1.0, length(toCam));
+	vec3 viewDir = toCam / camDist;
+	// 3D 实心圆锥光学厚度近似：轮廓切线处自然归零，中心光学路程最厚、温润饱满。
+	float ndv = abs(dot(normalize(vWorldNormal), viewDir));
+	if (ndv <= 0.01) discard;
+	float coreColumn = pow(ndv, 3.0) * 0.74;
+	float outerMist = pow(ndv, 1.35) * 0.42;
+	float profile = coreColumn + outerMist;
+
+	// 面对光源（逆光迎射）时空气悬浮微粒的米氏前向散射显著增强。
+	float fwdScatter = pow(max(0.0, dot(normalize(uSpotDir), viewDir)), 2.2);
+	float mieBoost = 1.0 + fwdScatter * 0.85;
+
+	// 极细腻连续的 3D 空气薄雾流动（绝不把光柱切碎成假条纹）。
+	float drift = uTime * 0.16;
+	float hazeA = sin(vWorldPos.x * 0.015 + vWorldPos.z * 0.013 + vWorldPos.y * 0.011 - drift + uSeed * 6.2831);
+	float hazeB = cos(vWorldPos.z * 0.021 - vWorldPos.x * 0.018 + vWorldPos.y * 0.009 + drift * 0.7);
+	float airMist = 0.90 + 0.10 * (hazeA * hazeB);
+
+	// 灯口柔和渐入 + 沿光轴舒展的物理反比衰减，末端平滑收束衔接地面光池。
+	float mouthRamp = smoothstep(0.0, 0.016, vAlong);
+	float axialFalloff = (1.0 / (1.0 + vAlong * 1.85)) * (1.0 - smoothstep(0.68, 1.0, vAlong) * 0.75);
+	float nearHotCore = exp(-vAlong * 3.6) * pow(ndv, 2.0);
+	float camFade = smoothstep(4.0, 24.0, camDist);
+
+	float a = uPeak * profile * mieBoost * airMist * mouthRamp * axialFalloff * camFade;
 	if (a <= 0.001) discard;
-	vec3 tint = mix(uColor, vec3(1.0), mouthHot * 0.45);
+	// 灯口与光核中心偏暖白炽热，外围保留灯具原本的柔和散射色温。
+	vec3 tint = mix(uColor, vec3(1.0), clamp(nearHotCore * 0.62 + coreColumn * 0.20 + fwdScatter * 0.16, 0.0, 0.78));
 	gl_FragColor = vec4(tint * a, a);
 }
 `;
 
-/** 屏幕空间光学镜头炫光： */
+/** 光柱内部受光悬浮微尘顶点：粒子在光锥体内缓慢漂浮循环，亮度随径向深度与轴向距离自然调制。 */
+const MOTES_VERT = `
+attribute vec3 aMoteParams;
+uniform float uTime;
+uniform float uLength;
+uniform float uHalfStart;
+uniform float uHalfEnd;
+varying float vMoteAlpha;
+void main() {
+	// position.xyz 存放 (径向比例 0..1, 初始方位角 0..2pi, 轴向进度 0..1)
+	float radNorm = position.x;
+	float angle = position.y + uTime * aMoteParams.x;
+	float along = fract(position.z + uTime * aMoteParams.y);
+	float y = along * uLength;
+	float coneR = mix(uHalfStart, uHalfEnd, along);
+	float r = radNorm * coneR * 0.92;
+	vec3 localPos = vec3(cos(angle) * r, y, sin(angle) * r);
+	vec4 mvPos = modelViewMatrix * vec4(localPos, 1.0);
+	float dist = max(12.0, -mvPos.z);
+	float radialFade = 1.0 - smoothstep(0.45, 1.0, radNorm);
+	float axialFade = smoothstep(0.02, 0.12, along) * (1.0 - smoothstep(0.75, 1.0, along));
+	float twinkle = 0.65 + 0.35 * sin(uTime * 1.4 + aMoteParams.z * 6.2831);
+	vMoteAlpha = radialFade * axialFade * twinkle * smoothstep(20.0, 70.0, dist) * (1.0 - smoothstep(900.0, 2200.0, dist));
+	gl_PointSize = clamp((aMoteParams.z * 2.6 + 1.4) * (220.0 / dist), 1.2, 5.5);
+	gl_Position = projectionMatrix * mvPos;
+}
+`;
+
+/** 受光浮尘片元：柔和圆形光点。 */
+const MOTES_FRAG = `
+uniform vec3 uColor;
+uniform float uGain;
+varying float vMoteAlpha;
+void main() {
+	vec2 p = gl_PointCoord * 2.0 - 1.0;
+	float r2 = dot(p, p);
+	if (r2 >= 1.0) discard;
+	float dotGlow = exp(-r2 * 6.5) * (1.0 - r2);
+	float a = dotGlow * vMoteAlpha * uGain;
+	if (a <= 0.004) discard;
+	vec3 col = mix(uColor, vec3(1.0), 0.42) * a;
+	gl_FragColor = vec4(col, a);
+}
+`;
+
+/** 物理光学灯头眩光顶点：侧看克制紧凑，近距离直视光源轴向时自然展开大气光幕与镜头晕（Optical Veiling Glare）。 */
 const GLARE_VERT = `
 uniform vec3 uSpotDir;
 uniform float uAspect;
 varying vec2 vUv;
-varying vec2 vNdc;
 varying float vFacing;
 varying float vBulb;
 varying float vGlare;
+varying float vClose;
 varying float vCamFade;
 void main() {
 	vUv = uv;
@@ -150,39 +214,39 @@ void main() {
 	float dist = max(1.0, length(toCam));
 	vec3 viewDir = toCam / dist;
 	vFacing = dot(normalize(uSpotDir), viewDir);
-	vCamFade = smoothstep(0.0, ${SHADEOUT_DISTANCE.toFixed(1)}, dist);
+	vClose = smoothstep(380.0, 40.0, dist);
+	vCamFade = smoothstep(4.0, 18.0, dist);
 	vec4 clip = projectionMatrix * viewMatrix * worldOrigin;
 	if (clip.w <= 0.1) {
-		vNdc = vec2(2.0);
 		vBulb = 0.0;
 		vGlare = 0.0;
 		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
 		return;
 	}
 	vec2 ndc = clip.xy / clip.w;
-	vNdc = ndc;
-	float aimFactor = exp(-dot(ndc, ndc) * 1.4);
-	// 0° 起连续非线性爬升：灯头球亮度先温和亮起，光学星芒/彩虹炫光随后在更大倾角加速绽放。
+	float aimFactor = exp(-dot(ndc, ndc) * 1.45);
 	float fwd = max(0.0, vFacing);
-	vBulb = pow(fwd, 1.8);
-	vGlare = pow(fwd, 3.2) * (0.30 + 0.70 * aimFactor);
-	float distScale = clamp(420.0 / (dist + 180.0), 0.45, 1.15);
-	float scale = mix(0.22 * distScale, 1.15, vGlare);
+	vBulb = pow(fwd, 1.35);
+	vGlare = pow(fwd, 2.4) * (0.30 + 0.70 * aimFactor);
+	// 侧看保持小巧灯头光晕；直视光源轴向且靠近时，光学晕环与大气光幕随距离平滑展开。
+	float distScale = clamp(280.0 / (dist + 160.0), 0.12, 0.85);
+	float scale = mix(0.14 * distScale, 0.56 * distScale + 0.16 * vClose, vGlare);
 	vec2 halfExt = vec2(scale / max(0.5, uAspect), scale);
 	gl_Position = vec4(ndc + position.xy * 2.0 * halfExt, 0.0, 1.0);
 }
 `;
 
+/** 物理光学灯头眩光片元：HDR 白炽热核（自然驱动全场景 3 级 HDR 泛光）+ 米氏大气光幕 + 直视克制镜头衍射晕环。 */
 const GLARE_FRAG = `
 uniform vec3 uColor;
 uniform float uGain;
 uniform float uVis;
 uniform float uSeed;
 varying vec2 vUv;
-varying vec2 vNdc;
 varying float vFacing;
 varying float vBulb;
 varying float vGlare;
+varying float vClose;
 varying float vCamFade;
 void main() {
 	if (uVis <= 0.002) discard;
@@ -193,43 +257,22 @@ void main() {
 	float edge = 1.0 - r2;
 	float edge2 = edge * edge;
 
-	float pinpoint = exp(-r2 * 140.0);
-	float innerHalo = exp(-r2 * 9.0) * 0.24 + exp(-r2 * 3.2) * edge2 * 0.14;
-	float veiling = exp(-r2 * 1.35) * 0.22 * vGlare * edge;
+	// 近距离正视光源的光学增益（侧看时自动回落，不干扰正常环境）
+	float directDazzle = vGlare * (0.45 + 0.95 * vClose);
 
-	float ang = atan(p.y, p.x) + uSeed + vNdc.x * 0.45 - vNdc.y * 0.35;
-	float h1 = pow(abs(cos(ang * 3.0 + 0.4)), 24.0);
-	float h2 = pow(abs(cos(ang * 5.0 - 1.1)), 18.0) * 0.65;
-	float h3 = pow(abs(cos(ang * 7.0 + 2.3)), 28.0) * 0.50;
-	float h4 = pow(abs(cos(ang * 11.0 - 0.7)), 32.0) * 0.35;
-	float rayMod = 0.65 + 0.35 * sin(ang * 3.0 + uSeed * 6.28);
-	float rays = (h1 + h2 + h3 + h4) * rayMod * exp(-r * 2.8) * smoothstep(0.01, 0.06, r) * edge;
+	// ① HDR 白炽灯芯：直视时突破 1.0 以自然驱动全场景宽域 HDR 泛光
+	float core = (1.0 / (1.0 + r2 * 72.0)) * (0.68 + 0.95 * vBulb + 0.70 * directDazzle) * edge;
+	// ② 中层暖光晕 + 广域米氏大气光幕（Optical Veiling Glare）
+	float innerHalo = exp(-r2 * 7.8) * (0.28 + 0.36 * vBulb + 0.28 * directDazzle) * edge;
+	float outerVeil = exp(-r2 * 2.2) * (0.14 + 0.28 * directDazzle) * edge2;
+	// ③ 仅近距离直视强光时浮现极细腻的光学镜头衍射晕环（带极轻微色散）
+	float ring = exp(-pow(r - 0.56, 2.0) * 52.0) * edge * directDazzle * 0.16;
+	vec3 ringTint = mix(uColor, vec3(0.86, 0.95, 1.0), 0.35);
 
-	float streak = exp(-p.y * p.y * 65.0) * exp(-p.x * p.x * 2.2) * edge;
-
-	float sideMask = smoothstep(0.10, 0.65, abs(p.x)) * exp(-p.y * p.y * 2.1) * edge;
-	vec3 arcPrimary = vec3(
-		exp(-pow((r - 0.56) * 11.0, 2.0)),
-		exp(-pow((r - 0.62) * 11.0, 2.0)),
-		exp(-pow((r - 0.68) * 11.0, 2.0))
-	);
-	vec3 arcOuter = vec3(
-		exp(-pow((r - 0.78) * 14.0, 2.0)),
-		exp(-pow((r - 0.82) * 14.0, 2.0)),
-		exp(-pow((r - 0.86) * 14.0, 2.0))
-	) * 0.45;
-	vec3 rainbow = (arcPrimary + arcOuter) * sideMask * 0.40 * vGlare;
-
-	float sideBase = mix(0.14, 0.42, smoothstep(-0.25, 0.15, vFacing));
-	float baseTerm = innerHalo * (sideBase + 0.30 * vBulb) + pinpoint * (0.28 + 0.32 * vBulb) + veiling;
-	float opticalTerm = (rays * 0.46 + streak * 0.26) * vGlare;
-
-	vec3 baseTint = mix(uColor, vec3(1.0), clamp(pinpoint * 0.90 + veiling * 0.45, 0.0, 1.0));
-	vec3 rayTint = mix(uColor, vec3(0.90, 0.95, 1.0), 0.58);
-	vec3 arcTint = mix(vec3(1.0), uColor, 0.28);
-	vec3 col = baseTint * baseTerm + rayTint * opticalTerm + rainbow * arcTint;
-	col *= uGain * vCamFade * uVis;
-	col = col / (1.0 + col * 0.35);
+	float sideBase = mix(0.28, 0.72, smoothstep(-0.35, 0.35, vFacing));
+	float mainIntensity = core * (0.48 + 0.52 * sideBase) + innerHalo * (0.45 + 0.55 * sideBase) + outerVeil;
+	vec3 coreTint = mix(uColor, vec3(1.0), clamp(core * 0.78, 0.0, 0.88));
+	vec3 col = (coreTint * mainIntensity + ringTint * ring) * uGain * vCamFade * uVis;
 	if (max(col.r, max(col.g, col.b)) <= 0.002) discard;
 	gl_FragColor = vec4(col, 1.0);
 }
@@ -294,6 +337,30 @@ export class SpotBeamRig {
 	/** @internal 装配期登记一条射灯实例。 */
 	addEntry(entry: RigEntry): void {
 		this.entries.push(entry);
+	}
+
+	/** 运行期 `LightOn`/`LightOff`/`TurnOn`/`TurnOff`/`Toggle` 开关 `point_spotlight`。 */
+	setEntityVisible(entityIndex: number, visible: boolean): boolean {
+		let matched = false;
+		for (const entry of this.entries) {
+			if (entry.spot.entityIndex !== entityIndex) continue;
+			entry.baseVisible = visible;
+			if (!visible) {
+				entry.beam.visible = false;
+				entry.glare.visible = false;
+				entry.visTarget = 0;
+				entry.visCurrent = 0;
+			}
+			matched = true;
+		}
+		return matched;
+	}
+
+	isEntityVisible(entityIndex: number): boolean | null {
+		for (const entry of this.entries) {
+			if (entry.spot.entityIndex === entityIndex) return entry.baseVisible;
+		}
+		return null;
 	}
 
 	/** 节流视线遮挡检测（走 Rust WASM 物理空间网格，每帧最多 1 次，冷却 ≥80ms）+ PVS 可见性剔除。 */
@@ -370,8 +437,15 @@ export class SpotBeamRig {
 			}
 		}
 
+		const timeSec = nowMs * 0.001;
 		const alpha = 1 - Math.exp(-dt * 18.0);
 		for (const entry of this.entries) {
+			if (entry.beam.visible) {
+				const beamMat = entry.beam.material as THREE.ShaderMaterial;
+				if (beamMat.uniforms?.uTime) beamMat.uniforms.uTime.value = timeSec;
+				const motesMat = entry.beam.userData.motesMat as THREE.ShaderMaterial | undefined;
+				if (motesMat?.uniforms?.uTime) motesMat.uniforms.uTime.value = timeSec;
+			}
 			if (!entry.glare.visible) continue;
 			entry.visCurrent += (entry.visTarget - entry.visCurrent) * alpha;
 			if (entry.visCurrent <= 0.002) {
@@ -403,7 +477,8 @@ export class SpotBeamRig {
 					const amt = Number.isFinite(amtRaw) ? Math.min(255, Math.max(0, amtRaw)) / 255 : 1;
 					const hdrRaw = Number.parseFloat(rec['hdrcolorscale'] ?? rec['HDRColorScale'] ?? '');
 					const hdrScale = Number.isFinite(hdrRaw) && hdrRaw > 0 ? Math.min(2.0, Math.max(0.25, hdrRaw)) : 1;
-					const gain = amt * hdrScale;
+					const vehicleScale = entry.spot.parentName ? 0.55 : 1.0;
+					const gain = amt * hdrScale * vehicleScale;
 					const beamMat = entry.beam.material as THREE.ShaderMaterial;
 					if (beamMat.uniforms?.uPeak) beamMat.uniforms.uPeak.value = BEAM_PEAK * gain;
 					const glareMat = entry.glare.material as THREE.ShaderMaterial;
@@ -489,6 +564,10 @@ export class SpotBeamRig {
 		entry.beam.quaternion.setFromUnitVectors(this.upAxis, dir);
 		entry.beam.updateMatrix();
 		entry.beam.updateMatrixWorld(true);
+		const beamMat = entry.beam.material as THREE.ShaderMaterial;
+		if (beamMat.uniforms?.uSpotDir) {
+			(beamMat.uniforms.uSpotDir.value as THREE.Vector3).copy(dir);
+		}
 		entry.glare.position.copy(pos);
 		entry.glare.updateMatrix();
 		entry.glare.updateMatrixWorld(true);
@@ -558,39 +637,78 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 		const length = hit ? hit.length : maxLength;
 		const hitPoint = hit ? hit.point : origin.clone().addScaledVector(axis, length);
 		const width = Math.min(MAX_BEAM_WIDTH, s.beamWidth as number);
-		// 灯头紧凑聚拢（halfStart 窄口）→ 随照射距离自然散开成体积光锥，灯头不做成大矩形。
-		const halfStart = Math.max(2.2, Math.min(7.5, width * 0.12));
-		const halfEnd = Math.max(halfStart + 4, (width * 0.5) * (0.28 + 0.72 * (length / maxLength)));
+		const isVehicleSpot = s.parentName !== null;
+		// 静态路灯/环境光柱：饱满舒展的 3D 体积光锥；车载挂接灯：收紧灯口与发散角，避免光雾穿入车厢。
+		const halfStart = isVehicleSpot
+			? Math.max(1.8, Math.min(5.0, width * 0.11))
+			: Math.max(6.0, Math.min(18.0, width * 0.28));
+		const halfEnd = isVehicleSpot
+			? Math.max(halfStart + 10, (width * 0.45) * (0.35 + 0.65 * (length / maxLength)))
+			: Math.max(halfStart + 26, (width * 1.05) * (0.40 + 0.60 * (length / maxLength)));
 		const color = new THREE.Color(s.color[0], s.color[1], s.color[2]);
 		let dlight: SpotDLightEntry | null = null;
 		if (!noDLight && !startsOff) {
-			const k = Math.min(1.5, Math.max(0.25, s.intensity / 1000));
+			const k = Math.min(1.8, Math.max(0.45, s.intensity / 750)) * (isVehicleSpot ? 0.55 : 1.0);
 			dlight = {
-				position: [hitPoint.x, hitPoint.y + 5, hitPoint.z],
+				position: [hitPoint.x, hitPoint.y + 6, hitPoint.z],
 				color: [s.color[0] * k, s.color[1] * k, s.color[2] * k],
-				range: Math.max(48, 5.4 * halfEnd),
+				range: Math.max(56, (isVehicleSpot ? 3.0 : 4.8) * halfEnd),
 			};
 			dlights.push(dlight);
+			// 静态灯具灯口补一圈紧凑的局部溢光池，照亮灯座四周的地面/墙面（避免贴地射灯像悬浮灰点）。
+			if (!isVehicleSpot) {
+				const mk = k * 0.62;
+				dlights.push({
+					position: [origin.x + axis.x * 10, origin.y + axis.y * 10 + 4, origin.z + axis.z * 10],
+					color: [s.color[0] * mk, s.color[1] * mk, s.color[2] * mk],
+					range: Math.max(72, halfStart * 5.6),
+				});
+			}
 		}
 
+		// 构建真 3D 开放圆台体积网格（沿本地 +Y，径向 32 × 轴向 10）。
+		const vertPositions: number[] = [];
+		const vertNormals: number[] = [];
+		const vertUvs: number[] = [];
+		const vertIndices: number[] = [];
+		const slopeY = -(halfEnd - halfStart) / Math.max(1, length);
+		const stride = BEAM_RADIAL_SEGMENTS + 1;
+		for (let a = 0; a <= BEAM_AXIAL_SEGMENTS; a++) {
+			const t = a / BEAM_AXIAL_SEGMENTS;
+			const y = t * length;
+			const radius = halfStart + (halfEnd - halfStart) * t;
+			for (let r = 0; r <= BEAM_RADIAL_SEGMENTS; r++) {
+				const u = r / BEAM_RADIAL_SEGMENTS;
+				const theta = u * Math.PI * 2;
+				const cs = Math.cos(theta);
+				const sn = Math.sin(theta);
+				vertPositions.push(cs * radius, y, sn * radius);
+				const nLen = Math.hypot(cs, slopeY, sn) || 1;
+				vertNormals.push(cs / nLen, slopeY / nLen, sn / nLen);
+				vertUvs.push(u, t);
+			}
+			if (a < BEAM_AXIAL_SEGMENTS) {
+				const row0 = a * stride;
+				const row1 = (a + 1) * stride;
+				for (let r = 0; r < BEAM_RADIAL_SEGMENTS; r++) {
+					vertIndices.push(row0 + r, row1 + r, row0 + r + 1, row0 + r + 1, row1 + r, row1 + r + 1);
+				}
+			}
+		}
 		const geometry = new THREE.BufferGeometry();
-		geometry.setAttribute(
-			'position',
-			new THREE.Float32BufferAttribute([
-				-0.5, 0, 0,
-				0.5, 0, 0,
-				-0.5, length, 0,
-				0.5, length, 0,
-			], 3),
-		);
-		geometry.setAttribute('aHalf', new THREE.Float32BufferAttribute([halfStart, halfStart, halfEnd, halfEnd], 1));
-		geometry.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
-		geometry.setIndex([0, 2, 1, 1, 2, 3]);
+		geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertPositions, 3));
+		geometry.setAttribute('normal', new THREE.Float32BufferAttribute(vertNormals, 3));
+		geometry.setAttribute('uv', new THREE.Float32BufferAttribute(vertUvs, 2));
+		geometry.setIndex(vertIndices);
 
+		const spotSeed = ((s.entityIndex ?? activeSpots.length) * 1.6180339) % 1.0;
 		const material = new THREE.ShaderMaterial({
 			uniforms: {
 				uColor: { value: color },
-				uPeak: { value: BEAM_PEAK },
+				uSpotDir: { value: axis.clone() },
+				uPeak: { value: BEAM_PEAK * (isVehicleSpot ? 0.42 : 1.0) },
+				uTime: { value: 0 },
+				uSeed: { value: spotSeed },
 			},
 			vertexShader: BEAM_VERT,
 			fragmentShader: BEAM_FRAG,
@@ -608,6 +726,51 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 		beam.frustumCulled = false;
 		beam.renderOrder = 10;
 		beam.visible = !startsOff;
+
+		// 为静态体积光柱挂载内部受光悬浮微尘粒子，增强空气体积感。
+		if (!isVehicleSpot) {
+			const motePos = new Float32Array(MOTES_PER_BEAM * 3);
+			const moteParams = new Float32Array(MOTES_PER_BEAM * 3);
+			let seedState = ((s.entityIndex ?? activeSpots.length) + 1) * 2654435761 >>> 0;
+			const nextRand = (): number => {
+				seedState = (seedState * 1664525 + 1013904223) >>> 0;
+				return seedState / 4294967296;
+			};
+			for (let m = 0; m < MOTES_PER_BEAM; m++) {
+				motePos[m * 3] = Math.sqrt(nextRand());
+				motePos[m * 3 + 1] = nextRand() * Math.PI * 2;
+				motePos[m * 3 + 2] = nextRand();
+				moteParams[m * 3] = (nextRand() - 0.5) * 0.28;
+				moteParams[m * 3 + 1] = (nextRand() - 0.35) * 0.032;
+				moteParams[m * 3 + 2] = nextRand();
+			}
+			const moteGeo = new THREE.BufferGeometry();
+			moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+			moteGeo.setAttribute('aMoteParams', new THREE.BufferAttribute(moteParams, 3));
+			const moteMat = new THREE.ShaderMaterial({
+				uniforms: {
+					uColor: { value: color },
+					uTime: { value: 0 },
+					uLength: { value: length },
+					uHalfStart: { value: halfStart },
+					uHalfEnd: { value: halfEnd },
+					uGain: { value: 0.72 },
+				},
+				vertexShader: MOTES_VERT,
+				fragmentShader: MOTES_FRAG,
+				transparent: true,
+				depthWrite: false,
+				depthTest: true,
+				blending: THREE.AdditiveBlending,
+				fog: false,
+			});
+			const motes = new THREE.Points(moteGeo, moteMat);
+			motes.frustumCulled = false;
+			motes.renderOrder = 11;
+			motes.userData.vbspNoGlow = true;
+			beam.add(motes);
+			beam.userData.motesMat = moteMat;
+		}
 		group.add(beam);
 
 		// 灯头光学炫光（depthTest=false + 节流 LOS uVis 遮挡 + vbspNoGlow 保留锐利星芒与色散月牙弧）。
@@ -671,4 +834,46 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 	group.userData.dlights = dlights;
 	group.userData.rig = rig;
 	return group;
+}
+
+/** 从实体键值块补充收集 CS:S `beam_spotlight`（未在 GLB KHR_lights_punctual 导出的体积光柱实体）。 */
+export function collectBeamSpotlightsFromBlocks(blocks: EntityBlockRecords): PunctualSpot[] {
+	const out: PunctualSpot[] = [];
+	for (let entityIndex = 0; entityIndex < blocks.length; entityIndex++) {
+		const block = blocks[entityIndex];
+		if ((block['classname'] ?? '').toLowerCase() !== 'beam_spotlight') continue;
+		const origin = parseOriginTuple(block['origin']);
+		const angParts = (block['angles'] ?? '0 0 0').trim().split(/\s+/).map(Number);
+		const pitch = (Number.isFinite(angParts[0]) ? angParts[0] : 0) * (Math.PI / 180);
+		const yaw = (Number.isFinite(angParts[1]) ? angParts[1] : 0) * (Math.PI / 180);
+		const cp = Math.cos(pitch);
+		const sx = cp * Math.cos(yaw);
+		const sy = cp * Math.sin(yaw);
+		const sz = -Math.sin(pitch);
+		const dLen = Math.hypot(sy, sz, sx) || 1;
+		const colParts = (block['rendercolor'] ?? '255 255 255').trim().split(/\s+/).map(Number);
+		const r = (Number.isFinite(colParts[0]) ? Math.min(255, Math.max(0, colParts[0])) : 255) / 255;
+		const g = (Number.isFinite(colParts[1]) ? Math.min(255, Math.max(0, colParts[1])) : 255) / 255;
+		const b = (Number.isFinite(colParts[2]) ? Math.min(255, Math.max(0, colParts[2])) : 255) / 255;
+		const c = new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
+		const widthRaw = Number.parseFloat(block['spotlightwidth'] ?? '');
+		const lengthRaw = Number.parseFloat(block['spotlightlength'] ?? '');
+		const flagsRaw = Number.parseInt(block['spawnflags'] ?? '1', 10);
+		const parent = (block['parentname'] ?? '').trim();
+		out.push({
+			position: [origin.x, origin.y, origin.z],
+			direction: [sy / dLen, sz / dLen, sx / dLen],
+			color: [c.r, c.g, c.b],
+			intensity: 600,
+			range: Number.isFinite(lengthRaw) && lengthRaw > 0 ? lengthRaw : 500,
+			innerConeAngle: Math.PI / 12,
+			outerConeAngle: Math.PI / 4,
+			beamWidth: Number.isFinite(widthRaw) && widthRaw > 0 ? widthRaw : 50,
+			beamLength: Number.isFinite(lengthRaw) && lengthRaw > 0 ? lengthRaw : 500,
+			entityIndex,
+			parentName: parent || null,
+			spawnFlags: Number.isFinite(flagsRaw) ? flagsRaw : 1,
+		});
+	}
+	return out;
 }

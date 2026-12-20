@@ -8,7 +8,7 @@ import {
 } from '../shader/lightmap-shader.js';
 
 const SPOT_TOP_N = 8;
-const DLIGHT_TOP_N = 2;
+const DLIGHT_TOP_N = 8;
 
 /** 零分配 scratch。 */
 export class SpotLightSelector {
@@ -37,9 +37,15 @@ export class SpotLightSelector {
     range: 0,
   }));
   private readonly dlightOutList: DLightInput[] = [];
+  private readonly combinedDlights: DLightInput[] = [];
 
-  /** 每帧调用：选最近 8 盏 spot / 2 个 dlight 并写入 lightmap uniform。 `beams` 是本图的 `point_spotlight` 组（null = 本图没有 spot）。 */
-  update(beams: THREE.Object3D | null, camera: THREE.PerspectiveCamera): void {
+  /** 每帧调用：选最近 8 盏 spot 与最近 8 个 dlight（含 `point_spotlight` 命中光斑 + `light_dynamic`）并写入 lightmap uniform。 */
+  update(
+    beams: THREE.Object3D | null,
+    camera: THREE.PerspectiveCamera,
+    extraDlights?: readonly DLightInput[] | null,
+  ): void {
+    const cam = camera.position;
     const spots = beams?.userData.spots as
       | {
           position: [number, number, number];
@@ -52,9 +58,9 @@ export class SpotLightSelector {
         }[]
       | undefined;
     if (!spots || spots.length === 0) {
-      // 无 spot 时提前返回，dlight uniform 保持上一帧的值。
       this.spotOutList.length = 0;
       setSpotLights(this.spotOutList);
+      this.updateDlights(beams, cam, extraDlights);
       return;
     }
     const len = spots.length;
@@ -70,7 +76,6 @@ export class SpotLightSelector {
       this.spotCosRef = spots;
       this.spotCosCount = len;
     }
-    const cam = camera.position;
     const topIdx = this.spotTopIdx;
     const topDist = this.spotTopDist;
     // 单趟 O(N) 选最近 SPOT_TOP_N 盏：插入位置在「所有距离相同者之后」，因此同距离时
@@ -120,16 +125,36 @@ export class SpotLightSelector {
     }
     out.length = count;
     setSpotLights(out);
-    // 命中点的 dlight：宽而软的光斑，按距离取最近 2 个（同上的零分配选法）。
-    const dlights = beams?.userData.dlights as
+    this.updateDlights(beams, cam, extraDlights);
+  }
+
+  private updateDlights(
+    beams: THREE.Object3D | null,
+    cam: THREE.Vector3,
+    extraDlights?: readonly DLightInput[] | null,
+  ): void {
+    const beamDlights = beams?.userData.dlights as
       | { position: [number, number, number]; color: [number, number, number]; range: number }[]
       | undefined;
+    const combined = this.combinedDlights;
+    combined.length = 0;
+    if (beamDlights) {
+      for (let i = 0; i < beamDlights.length; i++) combined.push(beamDlights[i]);
+    }
+    if (extraDlights) {
+      for (let i = 0; i < extraDlights.length; i++) combined.push(extraDlights[i]);
+    }
+    const dLen = combined.length;
+    if (dLen === 0) {
+      this.dlightOutList.length = 0;
+      setDLights(this.dlightOutList);
+      return;
+    }
     const dTopIdx = this.dlightTopIdx;
     const dTopDist = this.dlightTopDist;
-    const dLen = dlights ? dlights.length : 0;
     let dCount = 0;
     for (let i = 0; i < dLen; i++) {
-      const d = dlights![i];
+      const d = combined[i];
       const dx = d.position[0] - cam.x;
       const dy = d.position[1] - cam.y;
       const dz = d.position[2] - cam.z;
@@ -157,7 +182,7 @@ export class SpotLightSelector {
     }
     const outD = this.dlightOutList;
     for (let j = 0; j < dCount; j++) {
-      const d = dlights![dTopIdx[j]];
+      const d = combined[dTopIdx[j]];
       const slot = this.dlightOutSlots[j];
       slot.position = d.position;
       slot.color = d.color;

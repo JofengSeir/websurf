@@ -148,7 +148,7 @@ pub fn collect_pakfile_models(
     let zip = bsp.pack.clone().into_zip();
     let mut zip_guard = zip.lock().map_err(|e| format!("pakfile 锁定失败: {e}"))?;
     let mut entry_names: Vec<String> = Vec::with_capacity(zip_guard.len());
-    let mut vhv_blobs: HashMap<usize, Vec<u8>> = HashMap::new();
+    let mut vhv_blobs: HashMap<usize, (Vec<u8>, bool)> = HashMap::new();
     for i in 0..zip_guard.len() {
         if let Ok(mut entry) = zip_guard.by_index(i) {
             let name = entry.name().to_string();
@@ -166,7 +166,7 @@ pub fn collect_pakfile_models(
                     let mut buf = Vec::with_capacity(entry.size() as usize);
                     if std::io::Read::read_to_end(&mut entry, &mut buf).is_ok() && !buf.is_empty() {
                         if is_hdr || !vhv_blobs.contains_key(&idx) {
-                            vhv_blobs.insert(idx, buf);
+                            vhv_blobs.insert(idx, (buf, is_hdr));
                         }
                     }
                 }
@@ -216,7 +216,10 @@ pub fn collect_pakfile_models(
         .static_props()
         .enumerate()
         .map(|(i, prop)| {
-            let vertex_lighting = match vhv_blobs.get(&i).and_then(|b| crate::vhv::parse_vhv(b)) {
+            let vertex_lighting = match vhv_blobs
+                .get(&i)
+                .and_then(|(b, is_hdr)| crate::vhv::parse_vhv_with_mode(b, *is_hdr))
+            {
                 Some(v) => {
                     vhv_ok += 1;
                     Some(v.colors)

@@ -125,6 +125,22 @@ export function applyDetailToMaterial(material: THREE.Material, entry: DetailEnt
 		const sampleExpr = useTri
 			? 'vbspSampleTri(vbspDetailTex, vbspTriP * vbspDetailScale, vbspTriW)'
 			: 'texture2D(vbspDetailTex, ' + uv + ' * vbspDetailScale)';
+		const isUnlitAdditive = entry.mode === 5 || entry.mode === 6;
+		const opaqueAnchor = '#include <opaque_fragment>';
+		if (isUnlitAdditive && shader.fragmentShader.includes(opaqueAnchor)) {
+			const unlitBlock = [
+				'\t{',
+				'\t\tvec4 vbspD = ' + sampleExpr + ';',
+				'\t\tvec3 vbspDetailAdd = pow(max(vbspD.rgb, vec3(0.0)), vec3(2.2));',
+				'\t\toutgoingLight += vbspDetailAdd * vbspDetailFactor;',
+				'\t}',
+				'\t' + opaqueAnchor,
+			].join('\n');
+			shader.fragmentShader = shader.fragmentShader
+				.replace('#include <common>', decls + '\n#include <common>')
+				.replace(opaqueAnchor, unlitBlock);
+			return;
+		}
 		const block = [
 			anchor,
 			'\t{',
@@ -132,7 +148,7 @@ export function applyDetailToMaterial(material: THREE.Material, entry: DetailEnt
 			'\t\tif (vbspDetailMode < 0.5) {',
 			'\t\t\tvec3 vbspDetailMul = clamp(pow(max(vbspD.rgb * 2.0, vec3(0.0)), vec3(2.2)), vec3(0.25), vec3(2.0));',
 			'\t\t\tdiffuseColor.rgb *= mix(vec3(1.0), vbspDetailMul, clamp(vbspDetailFactor, 0.0, 1.0));',
-			'\t\t} else if (vbspDetailMode < 1.5) {',
+			'\t\t} else if (vbspDetailMode < 1.5 || (vbspDetailMode > 4.5 && vbspDetailMode < 6.5)) {',
 			'\t\t\tvec3 vbspDetailAdd = pow(max(vbspD.rgb, vec3(0.0)), vec3(2.2));',
 			'\t\t\tdiffuseColor.rgb += vbspDetailAdd * vbspDetailFactor;',
 			'\t\t} else {',

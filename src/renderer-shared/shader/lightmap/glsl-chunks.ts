@@ -108,6 +108,10 @@ vec3 vbspSpotLight(vec3 P) {
 	if (vbspSpotCount <= 0 && vbspDLightCount <= 0) return vec3(0.0);
 	vec3 N = normalize(cross(dFdx(P), dFdy(P)));
 	vec3 V = normalize(cameraPosition - P);
+	if (dot(N, V) < 0.0) N = -N;
+	float ndv = max(0.0, dot(N, V));
+	// Schlick 菲涅尔掠射增强：贴近掠射角时在地面、金属和木箱边缘自然形成物理光泽反光。
+	float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.0);
 	vec3 sum = vec3(0.0);
 	for (int i = 0; i < ${SPOT_MAX}; i++) {
 		if (i >= vbspSpotCount) break;
@@ -115,23 +119,27 @@ vec3 vbspSpotLight(vec3 P) {
 		float d = length(toL);
 		if (d <= 0.001 || d > vbspSpotRange[i]) continue;
 		vec3 L = toL / d;
-		float ndl = abs(dot(N, L));
+		float ndl = max(0.0, dot(N, L));
+		if (ndl <= 0.001) continue;
 		float att = 1.0 - d / vbspSpotRange[i];
 		att *= att;
 		float cd = dot(-L, vbspSpotDir[i]);
 		float cone = smoothstep(vbspSpotCosOuter[i], vbspSpotCosInner[i], cd);
-		// 近场散射/泛光：贴近车体或墙面安装的灯具对外照射时，对灯座周围表面仍有近距离漫反射与掠射反光。
-		float spillR = min(vbspSpotRange[i] * 0.22, 95.0);
+		// 克制的灯座前向近场柔光：仅照亮灯口前方极近表面，防止红绿车载灯穿透车体或在侧面糊出色斑。
+		float spillR = min(vbspSpotRange[i] * 0.07, 24.0);
 		float near = clamp(1.0 - d / spillR, 0.0, 1.0);
-		float spill = near * near * (0.28 + 0.52 * ndl) * 0.75;
+		float fwdMask = smoothstep(-0.10, 0.45, cd);
+		float spill = near * near * ndl * fwdMask * 0.18;
 		float contrib = max(att * cone * ndl, spill);
 		if (contrib <= 0.001) continue;
 		vec3 H = normalize(L + V);
-		float nh = abs(dot(N, H));
+		float nh = max(0.0, dot(N, H));
 		float nh2 = nh * nh;
 		float nh4 = nh2 * nh2;
-		float sheen = nh4 * nh4 * nh4 * 0.45;
-		sum += vbspSpotColor[i] * (contrib * (1.0 + sheen));
+		// 双瓣物理微表面高光：宽柔粗糙光泽 + 菲涅尔调制的锐利高光芯。
+		float broadSpec = nh4 * 0.16;
+		float tightSpec = nh4 * nh4 * nh4 * nh4 * (0.28 + 0.65 * fresnel);
+		sum += vbspSpotColor[i] * (contrib * (1.0 + broadSpec + tightSpec));
 	}
 	for (int i = 0; i < ${DLIGHT_MAX}; i++) {
 		if (i >= vbspDLightCount) break;
@@ -139,12 +147,18 @@ vec3 vbspSpotLight(vec3 P) {
 		float d = length(toL);
 		if (d <= 0.001 || d > vbspDLightRange[i]) continue;
 		vec3 L = toL / d;
+		float ndl = max(0.0, dot(N, L));
+		if (ndl <= 0.001) continue;
 		float att = 1.0 - d / vbspDLightRange[i];
-		sum += vbspDLightColor[i] * (att * att * abs(dot(N, L)) * vbspDLightScale);
+		vec3 H = normalize(L + V);
+		float nh = max(0.0, dot(N, H));
+		float nh4 = nh * nh * nh * nh;
+		float dSpec = nh4 * nh4 * (0.15 + 0.45 * fresnel);
+		sum += vbspDLightColor[i] * (att * att * ndl * (1.0 + dSpec) * vbspDLightScale);
 	}
 	// 软上限：spot 是加法光，白贴图上直接叠很容易过曝成纯白（观感像闪光灯）。
-	// 这里限幅到 0.55，保留亮斑又不会把材质细节烧掉。
-	return min(sum * vbspSpotScale, vec3(0.55));
+	// 这里限幅到 0.60，保留亮斑又不会把材质细节烧掉。
+	return min(sum * vbspSpotScale, vec3(0.60));
 }
 `;
 
@@ -164,8 +178,19 @@ const CHUNK_LIGHTMAP_REPLACEMENT =
 
 /** 输出编码的替换目标与替换文本（`COLORSPACE_CHUNK_NAME` / `GAMMA22_OUTPUT`）。 */
 const COLORSPACE_CHUNK_NAME = 'colorspace_fragment';
-const GAMMA22_OUTPUT =
-	'gl_FragColor.rgb = pow(max(gl_FragColor.rgb, vec3(0.0)), vec3(1.0/2.2));';
+// HDR 柔和肩部压缩 + γ2.2 输出：暗部与中间调（<= 0.78）严格 1:1 透传，高光（> 0.78，如室外 HDR 雪地）按 C1 连续有理肩部平滑压缩至 1.0，避免过曝死白。
+const GAMMA22_OUTPUT = [
+	'vec3 vbspLin = max(gl_FragColor.rgb, vec3(0.0));',
+	'float vbspPeak = max(vbspLin.r, max(vbspLin.g, vbspLin.b));',
+	'if (vbspPeak > 0.78) {',
+	'\tfloat vbspOver = vbspPeak - 0.78;',
+	'\tfloat vbspComp = 0.78 + vbspOver / (1.0 + vbspOver / 0.22);',
+	'\tvec3 vbspScaled = vbspLin * (vbspComp / vbspPeak);',
+	'\tfloat vbspDesat = clamp((vbspPeak - 0.78) * 0.14, 0.0, 0.35);',
+	'\tvbspLin = mix(vbspScaled, vec3(vbspComp), vbspDesat);',
+	'}',
+	'gl_FragColor.rgb = pow(max(vbspLin, vec3(0.0)), vec3(1.0/2.2));',
+].join('\n');
 /** 与 `BASIC_INLINE_LIGHTMAP_SRC` 对应的失配字面量：把 three 源码里分行的两行拼成一行（去掉了中间的换行与两个制表符）⇒ `String.prototype.replace` 命中 0 次 ⇒ 注入静默失效。 */
 const BASIC_INLINE_LIGHTMAP_SRC_LEGACY_MISMATCH =
 	'vec4 lightMapTexel = texture2D( lightMap, vLightMapUv );reflectedLight.indirectDiffuse += lightMapTexel.rgb * lightMapIntensity * RECIPROCAL_PI;';

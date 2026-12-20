@@ -2,8 +2,8 @@ import * as THREE from 'three';
 
 // spot 光源（起源 `point_spotlight` / `light_spot`）的有界直接光烘焙 lightmap 只含静态灯的贡献；`point_spotlight` 由引擎运行时生成，烘焙里没有。
 const SPOT_MAX = 8;
-/** 起源 `point_spotlight` 命中点会额外分配一盏 dlight（宽而软的光斑），最多同时 2 盏。 */
-const DLIGHT_MAX = 2;
+/** 运行期动态点光源上限（覆盖 `point_spotlight` 命中点光斑与 `light_dynamic` 实体）。 */
+const DLIGHT_MAX = 8;
 
 const spotUniforms = {
 	vbspSpotCount: { value: 0 },

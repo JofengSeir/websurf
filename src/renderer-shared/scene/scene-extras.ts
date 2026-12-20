@@ -112,8 +112,10 @@ export class SceneExtrasManager {
       const extrasStats = this.entityExtras?.stats;
       console.info(
         `[${app}][extras] env_laser ${beams.length} 条 / PCF 粒子 ${entities.length} 组 / ` +
-          `资产实体 sprite ${extrasStats?.sprite ?? 0} · worldtext ${extrasStats?.worldtext ?? 0} · ` +
-          `rope ${extrasStats?.rope ?? 0} · beam ${extrasStats?.beam ?? 0} · dustmotes ${extrasStats?.dustmotes ?? 0} ` +
+          `资产实体 sprite ${extrasStats?.sprite ?? 0} · lightglow/sun ${extrasStats?.lightglow ?? 0} · ` +
+          `smoke/steam ${extrasStats?.smoke ?? 0} · light_dynamic ${extrasStats?.dlight ?? 0} · ` +
+          `worldtext ${extrasStats?.worldtext ?? 0} · rope ${extrasStats?.rope ?? 0} · ` +
+          `beam ${extrasStats?.beam ?? 0} · dustmotes ${extrasStats?.dustmotes ?? 0} ` +
           `（新增 draws ${extrasStats?.draws ?? 0}）已挂入场景`,
       );
     } catch (err) {
@@ -193,6 +195,18 @@ export class SceneExtrasManager {
     return this.particleSystems ? this.particleSystems.isEntityActive(entityIndex) : null;
   }
 
+  get dynamicLightInputs() {
+    return this.entityExtras ? this.entityExtras.dynamicLightInputs : null;
+  }
+
+  setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
+    this.entityExtras?.setEntityOffset(entityIndex, offset);
+  }
+
+  setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
+    this.entityExtras?.setEntityRotation(entityIndex, angles);
+  }
+
   /** 把一条源实体输入事件映射到图元显隐/启停。 */
   applyEntityInput(event: { classname: string; entityIndex: number; detail?: string }): boolean {
     const detail = event.detail ?? '';
@@ -210,6 +224,34 @@ export class SceneExtrasManager {
     if (event.classname === 'info_particle_system') {
       if (input === 'Start') return this.setParticleActive(event.entityIndex, true);
       if (input === 'Stop') return this.setParticleActive(event.entityIndex, false);
+      return false;
+    }
+    if (event.classname === 'env_lightglow') {
+      if (input === 'ShowSprite' || input === 'TurnOn') return this.entityExtras?.setLightGlowVisible(event.entityIndex, true) ?? false;
+      if (input === 'HideSprite' || input === 'TurnOff') return this.entityExtras?.setLightGlowVisible(event.entityIndex, false) ?? false;
+      return false;
+    }
+    if (
+      event.classname === 'env_smokestack'
+      || event.classname === 'env_steam'
+      || event.classname === 'func_smokevolume'
+      || event.classname === 'func_dustcloud'
+    ) {
+      if (input === 'TurnOn' || input === 'Enable') return this.entityExtras?.setSmokeActive(event.entityIndex, true) ?? false;
+      if (input === 'TurnOff' || input === 'Disable') return this.entityExtras?.setSmokeActive(event.entityIndex, false) ?? false;
+      if (input === 'Toggle') {
+        const cur = this.entityExtras?.smokeActive(event.entityIndex) ?? null;
+        return cur === null ? false : (this.entityExtras?.setSmokeActive(event.entityIndex, !cur) ?? false);
+      }
+      return false;
+    }
+    if (event.classname === 'light_dynamic') {
+      if (input === 'TurnOn') return this.entityExtras?.setDynamicLightActive(event.entityIndex, true) ?? false;
+      if (input === 'TurnOff') return this.entityExtras?.setDynamicLightActive(event.entityIndex, false) ?? false;
+      if (input === 'Toggle') {
+        const cur = this.entityExtras?.dynamicLightActive(event.entityIndex) ?? null;
+        return cur === null ? false : (this.entityExtras?.setDynamicLightActive(event.entityIndex, !cur) ?? false);
+      }
       return false;
     }
     return false;

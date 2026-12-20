@@ -4,12 +4,52 @@ import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
 import { parseEntityColor } from './colors.js';
-import { makeBeamTexture } from './textures.js';
 
 /** `BoltWidth` 缺失时的宽度（HU，Source 默认 2）。 */
 const DEFAULT_BOLT_WIDTH = 2;
 /** 画在透明光效层最后（lasers 13 之后）。 */
 const BEAM_RENDER_ORDER = 14;
+
+/** `env_beam` 发光能量束着色器：炽热白核 + 饱和等离子外晕 + 动态能量脉动 + 两端柔化收口（单 draw call）。 */
+const BEAM_VERT = /* glsl */ `
+attribute vec2 aBeamParams;
+varying vec2 vUv;
+varying vec4 vColor;
+varying vec2 vParams;
+void main() {
+	vUv = uv;
+	vColor = color;
+	vParams = aBeamParams;
+	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+}
+`;
+
+const BEAM_FRAG = /* glsl */ `
+uniform float uTime;
+varying vec2 vUv;
+varying vec4 vColor;
+varying vec2 vParams;
+void main() {
+	float d = abs(vUv.x * 2.0 - 1.0);
+	float edge = max(0.0, 1.0 - d * d);
+	// 沿光束轴向柔和收口，消除在墙面/锚点处的硬切边界。
+	float endFade = smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
+	float scroll = vParams.x;
+	float noiseAmp = vParams.y;
+	float wave = sin(vUv.y * 18.0 - uTime * (2.6 + scroll * 0.45)) * 0.5 + 0.5;
+	float ripple = sin(vUv.y * 41.0 + uTime * (4.2 + scroll * 0.7)) * 0.5 + 0.5;
+	float pulse = mix(1.0, 0.78 + 0.22 * (wave * 0.65 + ripple * 0.35), clamp(0.28 + noiseAmp * 0.06, 0.28, 0.85));
+
+	float hotCore = exp(-d * d * 18.0) * 0.85;
+	float outerPlasma = pow(edge, 1.85) * 0.65;
+	float intensity = (hotCore + outerPlasma) * endFade * pulse;
+	if (intensity <= 0.002) discard;
+
+	vec3 baseCol = vColor.rgb;
+	vec3 col = mix(baseCol, max(baseCol, vec3(1.0)), clamp(hotCore * 0.72, 0.0, 0.72)) * intensity;
+	gl_FragColor = vec4(col, intensity);
+}
+`;
 
 /** 一条 `env_beam`（两端已换算到 Y-up 世界坐标）。 */
 export interface BeamEntity {
@@ -23,6 +63,10 @@ export interface BeamEntity {
   entityIndex?: number;
   /** 初始可见性（`spawnflags & 1` 等同 `SF_BEAM_STARTON`）；省略按可见处理。 */
   visible?: boolean;
+  /** Source `TextureScroll` 流动速率。 */
+  scrollRate?: number;
+  /** Source `NoiseAmplitude` 扰动幅度。 */
+  noiseAmplitude?: number;
 }
 
 /** 从实体键值块里收集 `env_beam`。 */
@@ -64,7 +108,9 @@ export function collectBeamEntities(blocks: EntityBlockRecords): BeamEntity[] {
     const color = new THREE.Color();
     parseEntityColor(block['rendercolor'], block['renderamt'], color);
     const spawnflags = Number.parseInt(block['spawnflags'] ?? '0', 10);
-    out.push({ start, end, width, color, entityIndex, visible: (spawnflags & 1) !== 0 });
+    const scrollRate = Number.parseFloat(block['TextureScroll'] ?? block['texturescroll'] ?? '0') || 0;
+    const noiseAmplitude = Number.parseFloat(block['NoiseAmplitude'] ?? block['noiseamplitude'] ?? '0') || 0;
+    out.push({ start, end, width, color, entityIndex, visible: (spawnflags & 1) !== 0, scrollRate, noiseAmplitude });
   }
   return out;
 }
@@ -78,7 +124,7 @@ export class Beams {
   private readonly slotByEntity = new Map<number, number>();
   private readonly texture: THREE.Texture | null;
   private readonly geometry: THREE.BufferGeometry | null;
-  private readonly material: THREE.MeshBasicMaterial | null;
+  private readonly material: THREE.ShaderMaterial | null;
   private readonly positions: Float32Array;
   private readonly viewDir = new THREE.Vector3();
   private readonly beamDir = new THREE.Vector3();
@@ -104,6 +150,7 @@ export class Beams {
     this.positions = new Float32Array(quads * 12);
     const colors = new Float32Array(quads * 16);
     const uvs = new Float32Array(quads * 8);
+    const beamParams = new Float32Array(quads * 8);
     const indices: number[] = [];
     for (let q = 0; q < quads; q++) {
       const v = q * 4;
@@ -120,6 +167,8 @@ export class Beams {
       indices.push(v, v + 1, v + 2, v, v + 2, v + 3);
       if (q < beams.length) {
         const color = beams[q].color;
+        const scroll = beams[q].scrollRate ?? 0;
+        const noise = beams[q].noiseAmplitude ?? 0;
         const colorOffset = q * 16;
         for (let vert = 0; vert < 4; vert++) {
           const c = colorOffset + vert * 4;
@@ -127,19 +176,27 @@ export class Beams {
           colors[c + 1] = color.g;
           colors[c + 2] = color.b;
           colors[c + 3] = 1;
+          const p = uvOffset + vert * 2;
+          beamParams[p] = scroll;
+          beamParams[p + 1] = noise;
         }
       }
     }
-    this.texture = makeBeamTexture();
+    this.texture = null;
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+    geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 2));
     geometry.setIndex(indices);
     geometry.setDrawRange(0, quads * 6);
     this.geometry = geometry;
-    const material = new THREE.MeshBasicMaterial({
-      map: this.texture,
+    const material = new THREE.ShaderMaterial({
+      vertexShader: BEAM_VERT,
+      fragmentShader: BEAM_FRAG,
+      uniforms: {
+        uTime: { value: 0 },
+      },
       vertexColors: true,
       transparent: true,
       blending: THREE.AdditiveBlending,
@@ -188,6 +245,7 @@ export class Beams {
     pvs: { isVisible(clusterId: number): boolean; getClusterAt(pos: { x: number; y: number; z: number }): number } | null = null,
   ): void {
     if (this.beams.length === 0) return;
+    if (this.material) this.material.uniforms.uTime.value = performance.now() * 0.001;
     if (pvs && !this.startClusters) {
       this.startClusters = new Int32Array(this.beams.length);
       this.endClusters = new Int32Array(this.beams.length);

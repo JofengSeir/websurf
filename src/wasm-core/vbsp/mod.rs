@@ -701,35 +701,19 @@ impl Bsp {
         None
     }
 
-    /// Source 坐标（**不旋转、不做 `map_coords`**）→ 该点所在 leaf 的最近采样 6 面 ambient cube。
-    ///
-    /// 实体放置模型（`prop_dynamic` 等）没有 `sp_<i>.vhv` 烘焙产物，只能按「实体 origin 所在 leaf」取
-    /// 第 2 级光照；与 `prop_ambient_cube` 共用同一段树遍历 / 最近采样 / 解码——HDR-LDR 选取规则、
-    /// `NEUTRAL_AMBIENT` 兜底与 `AMBIENT_SCALE` 口径都只有这一份实现。
-    pub fn ambient_cube_at_point(&self, p: [f32; 3]) -> Option<[f32; 18]> {
-        // 组选择：严格更长才用 HDR（长度相等时归 LDR 组）；两组都空由下面的 is_empty 守卫拦下
-        let use_hdr = self.leaf_ambient_lighting_hdr.len() > self.leaf_ambient_lighting.len();
-        let (indices, samples) = if use_hdr {
-            (&self.leaf_ambient_indices_hdr, &self.leaf_ambient_lighting_hdr)
-        } else {
-            (&self.leaf_ambient_indices, &self.leaf_ambient_lighting)
-        };
-        if indices.is_empty() || samples.is_empty() {
-            return Some(NEUTRAL_AMBIENT);
-        }
-        let Some(li) = self.leaf_index_at_point(p) else {
-            return Some(NEUTRAL_AMBIENT);
-        };
-        let Some(index) = indices.get(li) else {
-            return Some(NEUTRAL_AMBIENT);
-        };
+    /// 在单个 Source 坐标点采样所在 leaf 的最近 6 面 ambient cube；落在实心/无采样 leaf 时返回 `None`。
+    fn sample_leaf_ambient_at(
+        &self,
+        p: [f32; 3],
+        indices: &[LeafAmbientIndex],
+        samples: &[LeafAmbientSample],
+    ) -> Option<[f32; 18]> {
+        let li = self.leaf_index_at_point(p)?;
+        let index = indices.get(li)?;
         if index.ambient_sample_count == 0 {
-            return Some(NEUTRAL_AMBIENT);
+            return None;
         }
-        let Some(leaf) = self.leaves.get(li) else {
-            return Some(NEUTRAL_AMBIENT);
-        };
-        // 最近采样点：样本的 0..255 相对坐标按 leaf bounds 展开成世界位置，比距离平方
+        let leaf = self.leaves.get(li)?;
         let mut best: Option<(f32, usize)> = None;
         for k in 0..index.ambient_sample_count as usize {
             let Some(s) = samples.get(index.first_ambient_sample as usize + k) else {
@@ -746,12 +730,8 @@ impl Bsp {
                 best = Some((d2, index.first_ambient_sample as usize + k));
             }
         }
-        let Some((_, si)) = best else {
-            return Some(NEUTRAL_AMBIENT);
-        };
-        let Some(s) = samples.get(si) else {
-            return Some(NEUTRAL_AMBIENT);
-        };
+        let (_, si) = best?;
+        let s = samples.get(si)?;
         let mut out = [0f32; 18];
         for (j, face) in s.cube.iter().enumerate() {
             let v = face.decode_linear_ambient();
@@ -760,6 +740,50 @@ impl Bsp {
             out[j * 3 + 2] = v[2] * AMBIENT_SCALE;
         }
         Some(out)
+    }
+
+    /// Source 坐标（**不旋转、不做 `map_coords`**）→ 该点所在 leaf 的最近采样 6 面 ambient cube。
+    ///
+    /// 实体放置模型（`prop_dynamic` 等）没有 `sp_<i>.vhv` 烘焙产物，只能按「实体 origin 所在 leaf」取
+    /// 第 2 级光照；与 `prop_ambient_cube` 共用同一段树遍历 / 最近采样 / 解码。
+    /// 贴地/贴墙/倒挂天花板的模型 origin 常落在实心 leaf（`ambient_sample_count == 0`），此时按
+    /// 源引擎 Z-up 邻域偏移（优先抬高 +Z，再试天花板 -Z 与四周 ±X/±Y）寻找最近空气 leaf。
+    pub fn ambient_cube_at_point(&self, p: [f32; 3]) -> Option<[f32; 18]> {
+        // 组选择：严格更长才用 HDR（长度相等时归 LDR 组）；两组都空由下面的 is_empty 守卫拦下
+        let use_hdr = self.leaf_ambient_lighting_hdr.len() > self.leaf_ambient_lighting.len();
+        let (indices, samples) = if use_hdr {
+            (&self.leaf_ambient_indices_hdr, &self.leaf_ambient_lighting_hdr)
+        } else {
+            (&self.leaf_ambient_indices, &self.leaf_ambient_lighting)
+        };
+        if indices.is_empty() || samples.is_empty() {
+            return Some(NEUTRAL_AMBIENT);
+        }
+        const PROBE_OFFSETS: &[[f32; 3]] = &[
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 8.0],
+            [0.0, 0.0, 16.0],
+            [0.0, 0.0, 24.0],
+            [0.0, 0.0, 36.0],
+            [0.0, 0.0, 48.0],
+            [0.0, 0.0, -16.0],
+            [0.0, 0.0, -32.0],
+            [16.0, 0.0, 8.0],
+            [-16.0, 0.0, 8.0],
+            [0.0, 16.0, 8.0],
+            [0.0, -16.0, 8.0],
+            [32.0, 0.0, 16.0],
+            [-32.0, 0.0, 16.0],
+            [0.0, 32.0, 16.0],
+            [0.0, -32.0, 16.0],
+        ];
+        for off in PROBE_OFFSETS {
+            let probe = [p[0] + off[0], p[1] + off[1], p[2] + off[2]];
+            if let Some(cube) = self.sample_leaf_ambient_at(probe, indices, samples) {
+                return Some(cube);
+            }
+        }
+        Some(NEUTRAL_AMBIENT)
     }
 
 

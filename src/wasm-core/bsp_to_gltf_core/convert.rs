@@ -1475,10 +1475,6 @@ fn inject_unhandled_audit_json(
     use std::collections::BTreeMap;
 
     const WATCHED_UNHANDLED_ENTITIES: &[&str] = &[
-        "func_dustcloud",
-        "env_smokestack",
-        "env_steam",
-        "func_smokevolume",
         "color_correction",
         "func_areaportalwindow",
         "func_occluder",

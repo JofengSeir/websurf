@@ -736,6 +736,7 @@ function applyVertexLightingShader(mat: THREE.MeshBasicMaterial): void {
 		// 调试面板：vhv 项的伽马处理（0 = pow(2.2)，1 = 伽马空间直接乘）
 		shader.uniforms.vbspVhvLinear = vhvLinearUniform;
 		shader.uniforms.vbspFogMaxDensity = fogMaxDensityUniform;
+		shader.uniforms = Object.assign(shader.uniforms, spotUniforms);
 		// 声明必须来自共享常量（守卫断言"注入单元自洽"）
 		const decls = [...VBSP_LIGHTMAP_UNIFORM_DECLS, 'uniform float vbspAmbientScale;', 'uniform float vbspVhvGain;', 'uniform float vbspVhvLinear;'].join('\n');
 		// ⚠️ 这个数组进的是 fragment shader ⇒ 不能出现 `attribute` （GLSL 里 `attribute` 仅限 vertex 阶段，出现在 fragment 里时编译报 `'attribute' : Illegal use of reserved word` ⇒ program 无效 ⇒ 模型不渲染）。
@@ -754,21 +755,31 @@ function applyVertexLightingShader(mat: THREE.MeshBasicMaterial): void {
 		const vs = shader.vertexShader;
 		const vsA = vs.replace(
 			'#include <common>',
-			'attribute vec3 ' + VERTEX_LIGHTING_ATTR + ';\nvarying vec3 vbspVLight;\n#include <common>',
+			SPOT_VERT_DECL + 'attribute vec3 ' + VERTEX_LIGHTING_ATTR + ';\nvarying vec3 vbspVLight;\n#include <common>',
 		);
-		const vsB =
+		const vsB0 =
 			vsA !== vs
 				? vsA.replace(
 						'#include <begin_vertex>',
 						'#include <begin_vertex>\n\tvbspVLight = ' + VERTEX_LIGHTING_ATTR + ';',
 					)
 				: vsA;
+		const vsB =
+			vsB0 !== vsA
+				? vsB0.replace(
+						'#include <project_vertex>',
+						'#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+					)
+				: vsB0;
 		const vsChanged = vsB !== vs;
 		const fs = shader.fragmentShader;
 		const mulSrc = 'reflectedLight.indirectDiffuse *= diffuseColor.rgb;';
 		const fsA = fs
-			.replace('#include <common>', decls + '\n' + fn + '\n#include <common>')
-			.replace(mulSrc, mulSrc.slice(0, -1) + ' * vbspVertexLightTerm();')
+			.replace('#include <common>', SPOT_FRAG_DECLS + '\n' + decls + '\n' + fn + '\n#include <common>')
+			.replace(
+				mulSrc,
+				mulSrc.slice(0, -1) + ' * vbspVertexLightTerm();\n\treflectedLight.indirectDiffuse += vbspSpotLight(vbspSpotWPos) * (diffuseColor.rgb + vec3(0.12));',
+			)
 			// `$envmap` 反射要被烘焙光照调制，见 `ENVMAP_MODULATED` 说明
 			.replace(ENVMAP_INCLUDE_SRC, ENVMAP_MODULATED('vbspVertexLightTerm()'));
 		const fsChanged = fsA !== fs;

@@ -257,19 +257,18 @@ impl ModelIntegrator {
             // 正常的烘焙结果，会被误判成没有信息、换成明亮 lightmap 兜底 ⇒ 石头过亮且丢烘焙细节。
             let model_vertex_total = model.vertices().len();
             for p in placements.iter_mut() {
-                // vhv 一律照用，不做「非零占比阈值」「全零判为无信息」这类过滤：
-                // 会把**真实的烘焙**当成缺失丢掉（石头 `rock03_epic` 77% 零、`rock03_giant` 75% 零，
-                // 那是洞穴里正常的烘焙结果；丢掉后会换成明亮 lightmap ⇒ 石头过亮且丢烘焙细节）。
+                // 仅过滤严格全零的 vhv（所有顶点均为 0 时多为原点埋入实心体导致 VRAD 未受光），
+                // 只要存在任意非零顶点（如洞穴暗部石头）即保留真实烘焙，不设非零占比阈值。
                 // 重排失败（长度对不上两种顶点序）时按模型顶点序原样透传。
                 p.vertex_lighting = p
                     .vertex_lighting
                     .as_ref()
+                    .filter(|c| c.iter().any(|v| v[0] > 0.0 || v[1] > 0.0 || v[2] > 0.0))
                     .and_then(|c| {
                         model
                             .remap_strip_group_colors(c)
                             .or_else(|| (c.len() == model_vertex_total).then(|| c.clone()))
                     });
-
             }
 
             // 推送模型几何。**按"逐顶点光照"分组**：同一模型的多个实例各有自己的
@@ -1707,33 +1706,35 @@ pub fn resolve_placements<E: PlacementEntitySource>(
         source: None,
     };
 
-    // 1. 完整路径精确匹配
+    // 1. 静态道具：完整路径精确匹配；未命中再回退文件名包含匹配
     let mut out: Vec<Placement> = static_props
         .iter()
         .filter(|p| normalize(&p.model) == full)
         .map(from_prop)
         .collect();
-    if !out.is_empty() {
-        return out;
+    if out.is_empty() {
+        out = static_props
+            .iter()
+            .filter(|p| normalize(&p.model).contains(&filename))
+            .map(from_prop)
+            .collect();
     }
 
-    // 2. 文件名包含匹配
-    out = static_props
-        .iter()
-        .filter(|p| normalize(&p.model).contains(&filename))
-        .map(from_prop)
-        .collect();
-    if !out.is_empty() {
-        return out;
-    }
-
-    // 3. 实体来源
+    // 2. 实体来源（prop_dynamic / prop_dynamic_override / prop_physics 等与 static_props 独立共存，
+    //    同一 .mdl 可同时用于静态装饰与动态神器/机关，不能因命中静态道具而提前返回）
+    let has_dir = full.contains('/');
     for entity in entities {
         let properties = entity.entity_properties();
         let Some(model_path) = &properties.model else {
             continue;
         };
-        if !normalize(model_path).contains(&filename) {
+        let ent_norm = normalize(model_path);
+        let matched = if has_dir {
+            ent_norm == full
+        } else {
+            ent_norm.contains(&filename)
+        };
+        if !matched {
             continue;
         }
         let Some(origin) = &properties.origin else {
@@ -1921,7 +1922,266 @@ pub fn map_coords<C: Into<[f32; 3]>>(vec: C) -> [f32; 3] {
 ///
 /// 与 `static_props` 的关系：`resolve_placements` 前两级（完整路径 / 文件名包含）命中静态道具时
 /// 提前返回，故本表只补「没有 static prop 条目」的实例（动态道具即此类）。
+struct StaticDirectLight {
+    origin: [f32; 3],
+    /// 线性 RGB × (brightness / 255)，已含 HDR 缩放因子。
+    color_intensity: [f32; 3],
+    constant: f32,
+    linear: f32,
+    quadratic: f32,
+    max_dist: f32,
+    /// `light_spot` 的朝向（Source 坐标单位向量）与内外锥余弦；点光源为 `None`。
+    spot: Option<([f32; 3], f32, f32)>,
+}
+
+fn parse_light_rgb_brightness(raw: &str) -> Option<([f32; 3], f32)> {
+    let nums: Vec<f32> = raw
+        .split_whitespace()
+        .filter_map(|t| t.parse::<f32>().ok())
+        .collect();
+    if nums.len() < 3 {
+        return None;
+    }
+    if nums[0] < 0.0 || nums[1] < 0.0 || nums[2] < 0.0 {
+        return None;
+    }
+    let brightness = nums.get(3).copied().unwrap_or(200.0).max(0.0);
+    if brightness <= 0.0 {
+        return None;
+    }
+    let to_lin = |c: f32| (c / 255.0).clamp(0.0, 1.0).powf(2.2);
+    Some(([to_lin(nums[0]), to_lin(nums[1]), to_lin(nums[2])], brightness))
+}
+
+fn collect_static_direct_lights(bsp: &crate::vbsp::Bsp) -> Vec<StaticDirectLight> {
+    let is_hdr = bsp.lighting.as_ref().is_some_and(|l| l.is_hdr);
+    let mut lights = Vec::new();
+    for ent in bsp.entities.iter() {
+        let Ok(cn) = ent.prop("classname") else {
+            continue;
+        };
+        if cn != "light" && cn != "light_spot" {
+            continue;
+        }
+        // spawnflag 1 = Initially Dark，跳过初始熄灭的灯
+        if ent
+            .prop("spawnflags")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .is_some_and(|f| (f & 1) != 0)
+        {
+            continue;
+        }
+        let Some(origin) = ent.prop("origin").ok().and_then(parse_origin_source) else {
+            continue;
+        };
+        let hdr_parsed = if is_hdr {
+            ent.prop("_lighthdr").ok().and_then(parse_light_rgb_brightness)
+        } else {
+            None
+        };
+        let Some((rgb, brightness)) = hdr_parsed
+            .or_else(|| ent.prop("_light").ok().and_then(parse_light_rgb_brightness))
+        else {
+            continue;
+        };
+        let hdr_scale = if is_hdr {
+            ent.prop("_lightscalehdr")
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(1.0)
+        } else {
+            1.0
+        };
+        let constant = ent
+            .prop("_constant_attn")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .unwrap_or(0.0)
+            .max(0.0);
+        let linear = ent
+            .prop("_linear_attn")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .unwrap_or(0.0)
+            .max(0.0);
+        let mut quadratic = ent
+            .prop("_quadratic_attn")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .unwrap_or(0.0)
+            .max(0.0);
+        if constant == 0.0 && linear == 0.0 && quadratic == 0.0 {
+            quadratic = 1.0;
+        }
+        let zero_dist = ent
+            .prop("_zero_percent_distance")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(768.0)
+            .min(1024.0);
+        let spot = if cn == "light_spot" {
+            let angles = ent
+                .prop("angles")
+                .ok()
+                .map(|s| {
+                    let v: Vec<f32> = s
+                        .split_whitespace()
+                        .filter_map(|t| t.parse::<f32>().ok())
+                        .collect();
+                    (
+                        v.first().copied().unwrap_or(0.0),
+                        v.get(1).copied().unwrap_or(0.0),
+                    )
+                })
+                .unwrap_or((0.0, 0.0));
+            let pitch = ent
+                .prop("pitch")
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .unwrap_or(-angles.0);
+            let pr = pitch.to_radians();
+            let yr = angles.1.to_radians();
+            let dir = [pr.cos() * yr.cos(), pr.cos() * yr.sin(), pr.sin()];
+            let outer_deg = ent
+                .prop("_cone")
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .unwrap_or(45.0)
+                .clamp(1.0, 90.0);
+            let inner_deg = ent
+                .prop("_inner_cone")
+                .ok()
+                .and_then(|s| s.trim().parse::<f32>().ok())
+                .unwrap_or(outer_deg * 0.7)
+                .clamp(0.0, outer_deg);
+            Some((dir, inner_deg.to_radians().cos(), outer_deg.to_radians().cos()))
+        } else {
+            None
+        };
+        let scale = (brightness / 255.0) * hdr_scale;
+        lights.push(StaticDirectLight {
+            origin,
+            color_intensity: [rgb[0] * scale, rgb[1] * scale, rgb[2] * scale],
+            constant,
+            linear,
+            quadratic,
+            max_dist: zero_dist,
+            spot,
+        });
+    }
+    lights
+}
+
+/// 粗粒度 BSP 实心叶遮挡检测：避免隔墙灯光穿透照亮另一侧房间的动态模型。
+fn has_light_line_of_sight(bsp: &crate::vbsp::Bsp, from: [f32; 3], to: [f32; 3]) -> bool {
+    const CONTENTS_SOLID: i32 = 0x1;
+    let dx = to[0] - from[0];
+    let dy = to[1] - from[1];
+    let dz = to[2] - from[2];
+    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+    if dist <= 24.0 {
+        return true;
+    }
+    let steps = ((dist / 32.0).ceil() as usize).clamp(2, 16);
+    for s in 1..steps {
+        let t = s as f32 / steps as f32;
+        let p = [from[0] + dx * t, from[1] + dy * t, from[2] + dz * t];
+        if let Some(li) = bsp.leaf_index_at_point(p) {
+            if let Some(leaf) = bsp.leaves.get(li) {
+                if (leaf.contents & CONTENTS_SOLID) != 0 {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+/// 模拟 Source `StudioRender`：把附近可见静态 `light` / `light_spot` 的直接光投影进动态道具的 6 面 cube。
+fn add_direct_static_lights_to_cube(
+    bsp: &crate::vbsp::Bsp,
+    origin: [f32; 3],
+    lights: &[StaticDirectLight],
+    cube: &mut [f32; 18],
+) {
+    // 抬高 16 HU 避开贴地 origin 自遮挡；与 ambient_cube 同量级系数（渲染端会再乘 PROP_CUBE_GAIN × exposure）
+    let sample = [origin[0], origin[1], origin[2] + 16.0];
+    const DIRECT_SCALE: f32 = 0.11;
+    const MAX_DIRECT_PER_CHANNEL: f32 = 0.72;
+    let mut direct = [0.0f32; 18];
+    for l in lights {
+        let vx = l.origin[0] - sample[0];
+        let vy = l.origin[1] - sample[1];
+        let vz = l.origin[2] - sample[2];
+        let d2 = vx * vx + vy * vy + vz * vz;
+        if d2 > l.max_dist * l.max_dist {
+            continue;
+        }
+        let dist = d2.sqrt().max(16.0);
+        let dir = [vx / dist, vy / dist, vz / dist];
+        let mut spot_factor = 1.0f32;
+        if let Some((sdir, cos_in, cos_out)) = l.spot {
+            // 光线从灯指向样本：dot(-dir, sdir)
+            let cos_a = -(dir[0] * sdir[0] + dir[1] * sdir[1] + dir[2] * sdir[2]);
+            if cos_a <= cos_out {
+                continue;
+            }
+            if cos_a < cos_in && cos_in > cos_out {
+                spot_factor = ((cos_a - cos_out) / (cos_in - cos_out)).clamp(0.0, 1.0);
+            }
+        }
+        let denom = l.constant + l.linear * dist + l.quadratic * dist * dist;
+        if denom <= 1e-6 {
+            continue;
+        }
+        let norm = if l.quadratic > 0.0 {
+            10000.0
+        } else if l.linear > 0.0 {
+            100.0
+        } else {
+            1.0
+        };
+        let atten = (norm / denom) * spot_factor * DIRECT_SCALE;
+        if atten * l.color_intensity[0].max(l.color_intensity[1]).max(l.color_intensity[2]) < 0.001 {
+            continue;
+        }
+        if !has_light_line_of_sight(bsp, sample, l.origin) {
+            continue;
+        }
+        // 模拟 Source StudioRender 的柔和 Half-Lambert 包裹：正对灯光的面受主光，相邻侧面自然获得柔和掠射过渡
+        let wrap = |c: f32| c.max(0.0).max(((c + 0.30) / 1.30).clamp(0.0, 1.0) * 0.34);
+        // 6 面法线序：[+X, -X, +Y, -Y, +Z, -Z]
+        let weights = [
+            wrap(dir[0]),
+            wrap(-dir[0]),
+            wrap(dir[1]),
+            wrap(-dir[1]),
+            wrap(dir[2]),
+            wrap(-dir[2]),
+        ];
+        for (face, w) in weights.iter().enumerate() {
+            if *w <= 0.0 {
+                continue;
+            }
+            let k = w * atten;
+            direct[face * 3] += l.color_intensity[0] * k;
+            direct[face * 3 + 1] += l.color_intensity[1] * k;
+            direct[face * 3 + 2] += l.color_intensity[2] * k;
+        }
+    }
+    for i in 0..18 {
+        // 柔和饱和压缩，近灯提亮且不会把亮色表面烧白
+        let v = direct[i];
+        let soft = (v / (1.0 + v * 0.55)).min(MAX_DIRECT_PER_CHANNEL);
+        cube[i] += soft;
+    }
+}
+
 pub fn collect_model_entities(bsp: &crate::vbsp::Bsp) -> Vec<ModelEntity> {
+    let direct_lights = collect_static_direct_lights(bsp);
     let mut out = Vec::new();
     for (entity_index, ent) in bsp.entities.iter().enumerate() {
         let Ok(model) = ent.prop("model") else {
@@ -1938,6 +2198,15 @@ pub fn collect_model_entities(bsp: &crate::vbsp::Bsp) -> Vec<ModelEntity> {
         let number = |key: &'static str| prop(key).and_then(|v| v.trim().parse::<u16>().ok());
         let u8_key = |key: &'static str| number(key).and_then(|v| u8::try_from(v).ok());
         let non_empty = |key: &'static str| prop(key).filter(|s| !s.is_empty());
+        let ambient_cube = prop("origin")
+            .and_then(|o| parse_origin_source(&o))
+            .and_then(|p| {
+                let mut cube = bsp.ambient_cube_at_point(p)?;
+                if !direct_lights.is_empty() {
+                    add_direct_static_lights_to_cube(bsp, p, &direct_lights, &mut cube);
+                }
+                Some(cube)
+            });
         out.push(ModelEntity {
             properties: EntityProperties {
                 classname: classname.to_string(),
@@ -1958,7 +2227,7 @@ pub fn collect_model_entities(bsp: &crate::vbsp::Bsp) -> Vec<ModelEntity> {
                 parentname: None,
                 spawnflags: None,
             },
-            ambient_cube: prop("origin").and_then(|o| parse_origin_source(&o)).and_then(|p| bsp.ambient_cube_at_point(p)),
+            ambient_cube,
             source: PlacementSource {
                 entity_index: entity_index as u32,
                 classname: classname.to_string(),
@@ -2164,4 +2433,6 @@ mod tests {
         assert_eq!(f32_at(29 + 10), 0.0);
     }
 }
+
+
 

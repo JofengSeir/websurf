@@ -96,6 +96,11 @@ fn read_u32(b: &[u8], off: usize) -> Option<u32> {
 /// 仍会把 leaf ambient cube 一并交给渲染侧，由渲染侧回退（两条通路的分工见本模块头部）。
 /// 因此本方法**不做**任何兜底颜色。
 pub fn parse_vhv(bytes: &[u8]) -> Option<PropVertexLighting> {
+    parse_vhv_with_mode(bytes, false)
+}
+
+/// 按 LDR（`sp_<idx>.vhv`，上界 2.0）或 HDR（`sp_hdr_<idx>.vhv`，上界 16.0）口径解析 `.vhv`。
+pub fn parse_vhv_with_mode(bytes: &[u8], is_hdr: bool) -> Option<PropVertexLighting> {
     if bytes.is_empty() {
         return None;
     }
@@ -170,12 +175,12 @@ pub fn parse_vhv(bytes: &[u8]) -> Option<PropVertexLighting> {
                 };
                 (avg(2), avg(1), avg(0))
             };
-            // 引擎口径：`vVertexLighting = byte × (2.0 / 255.0)`，取值域 **[0, 2]**。
-            //
-            // `_VBSP_VLIGHT` 是**屏幕倍率**，上界 2 而非 1，着色器再 `pow(v, 2.2/γ)` 还原成线性。
-            // 不要按数值看起来偏大改成 `1.0 / 255.0`，那会改变亮度语义。
-            const K: f32 = 2.0 / 255.0;
-            colors.push([r as f32 * K, g as f32 * K, b as f32 * K]);
+            // LDR（`sp_<idx>.vhv`）经 `pow(v, 2.2)` 后线性倍率为 `2^1.2 ≈ 2.2974`；
+            // HDR（`sp_hdr_<idx>.vhv`）按 16.0 量程经 gamma 2.2 写入，对齐同一线性基线即 `(16 * 2^1.2)^(1/2.2) / 255`。
+            const K_LDR: f32 = 2.0 / 255.0;
+            const K_HDR: f32 = 5.147644 / 255.0;
+            let k = if is_hdr { K_HDR } else { K_LDR };
+            colors.push([r as f32 * k, g as f32 * k, b as f32 * k]);
         }
     }
     if colors.is_empty() {
@@ -284,5 +289,26 @@ mod tests {
         assert_eq!(p.mesh_vert_counts, vec![3], "块计数也只应记 LOD0");
         assert!((p.colors[0][0] - 10.0 * 2.0 / 255.0).abs() < 1e-6);
         assert!((p.colors[2][0] - 30.0 * 2.0 / 255.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hdr_three_stream_matches_ldr_linear_baseline() {
+        let mut v = Vec::new();
+        v.extend_from_slice(&2u32.to_le_bytes());
+        v.extend_from_slice(&0i32.to_le_bytes());
+        v.extend_from_slice(&2u32.to_le_bytes()); // vert_flags = 2 (3-stream)
+        v.extend_from_slice(&12u32.to_le_bytes()); // vert_size = 12
+        v.extend_from_slice(&1u32.to_le_bytes());
+        v.extend_from_slice(&1i32.to_le_bytes());
+        v.extend_from_slice(&[0u8; 16]);
+        v.extend_from_slice(&0i32.to_le_bytes());
+        v.extend_from_slice(&1i32.to_le_bytes());
+        v.extend_from_slice(&68i32.to_le_bytes());
+        v.extend_from_slice(&[0u8; 16]);
+        // 3 组 B,G,R,A 均为 R=12
+        v.extend_from_slice(&[0, 0, 12, 0, 0, 0, 12, 0, 0, 0, 12, 0]);
+        let p = parse_vhv_with_mode(&v, true).expect("应能解析 HDR 3-stream");
+        let expected = 12.0f32 * 5.147644 / 255.0;
+        assert!((p.colors[0][0] - expected).abs() < 1e-5);
     }
 }
