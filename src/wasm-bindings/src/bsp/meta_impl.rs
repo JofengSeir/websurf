@@ -151,7 +151,7 @@ pub(crate) fn parse_spawn_points(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
 
     // 坐标旋转 [x,y,z]→[y,z,x]（det=+1，正交变换，BSP Z-up → Three.js Y-up）
     fn rotate_yup(v: [f32; 3]) -> [f32; 3] {
-        [v[1], v[2], v[0]]
+        websurf_wasm_core::coords::source_to_world_arr(v)
     }
 
     // 出生点 classname 列表（按优先级排序）

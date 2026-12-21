@@ -369,7 +369,7 @@ fn compute_vertices(planes: &[&vbsp::Plane]) -> Vec<[f32; 3]> {
 
 /// 坐标旋转 `[x,y,z]→[y,z,x]`（det=+1，正交变换，BSP Z-up → Three.js Y-up）。
 fn rotate_yup(v: &vbsp::Vector) -> [f32; 3] {
-    [v.y, v.z, v.x]
+    websurf_wasm_core::coords::source_to_world_arr([v.x, v.y, v.z])
 }
 
 /// 导出 BSP brush 的凸包碰撞体（`WasmBrush[]` JSON）。

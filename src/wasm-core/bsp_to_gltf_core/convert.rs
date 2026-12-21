@@ -517,8 +517,7 @@ pub fn pad_byte_vector(vec: &mut Vec<u8>) {
 /// 模型顶点、碰撞体顶点、灯光位置都经它搬进 GLB 坐标系；调用方必须与
 /// `model_integrator` 的放置链用同一套映射，否则碰撞体与显示模型会错位。
 pub fn map_coords<C: Into<[f32; 3]>>(vec: C) -> [f32; 3] {
-    let vec = vec.into();
-    [vec[1], vec[2], vec[0]]
+    crate::coords::source_to_world_arr(vec.into())
 }
 
 /// `momentary_rot_button` 的旋转参数：写进 GLB 节点 extras `vbsp_rot_button`，

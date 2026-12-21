@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
+import { sourceToWorld } from '../../../ts-shared/coords.js';
 import { parseEntityColor } from './colors.js';
 
 /** `BoltWidth` 缺失时的宽度（HU，Source 默认 2）。 */
@@ -78,14 +79,15 @@ export function collectBeamEntities(blocks: EntityBlockRecords): BeamEntity[] {
     if (name.length === 0 || origins.has(name)) continue;
     const src = parseVec3(block['origin'], [0, 0, 0]);
     // Source Z-up → 引擎 Y-up：world = (src.y, src.z, src.x)。
-    origins.set(name, [src[1], src[2], src[0]]);
+    origins.set(name, sourceToWorld(src));
   }
   const out: BeamEntity[] = [];
   for (let entityIndex = 0; entityIndex < blocks.length; entityIndex++) {
     const block = blocks[entityIndex];
     if (block['classname'] !== 'env_beam') continue;
     const ownSrc = parseVec3(block['origin'], [0, 0, 0]);
-    const own = new THREE.Vector3(ownSrc[1], ownSrc[2], ownSrc[0]);
+    const ownW = sourceToWorld(ownSrc);
+    const own = new THREE.Vector3(ownW[0], ownW[1], ownW[2]);
     const startName = (block['LightningStart'] ?? '').trim();
     const endName = (block['LightningEnd'] ?? '').trim();
     const startOrigin = startName.length > 0 ? origins.get(startName) : undefined;

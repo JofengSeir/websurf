@@ -551,6 +551,8 @@ pub struct BspMetadata {
     pub schema_version: u32,
     /// BSP 魔术字，由 header 的 `v`/`b`/`s`/`p` 四个字节按字符拼成（`VBSP` 地图）。
     pub magic: String,
+    pub bsp_version: u32,
+    pub dialect: String,
     /// 地图名：当前实现恒为空串，未从任何 lump 取值。
     pub map_name: String,
     pub num_models: usize,
@@ -584,6 +586,8 @@ impl BspMetadata {
         BspMetadata {
             schema_version: 1,
             magic,
+            bsp_version: bsp.version,
+            dialect: bsp.dialect.as_str().to_string(),
             map_name: String::new(),
             num_models: bsp.models.len(),
             num_faces: bsp.faces.len(),
@@ -837,6 +841,8 @@ pub struct BspMetadata {
     pub schema_version: u32,
     /// BSP 魔术字，由 `header` 的 v/b/s/p 拼成（如 "VBSP"）。
     pub magic: String,
+    pub bsp_version: u32,
+    pub dialect: String,
     pub map_name: String,
     pub num_models: usize,
     pub num_faces: usize,
@@ -860,6 +866,8 @@ impl BspMetadata {
         BspMetadata {
             schema_version: 1,
             magic,
+            bsp_version: bsp.version,
+            dialect: bsp.dialect.as_str().to_string(),
             map_name: String::new(),
             num_models: bsp.models.len(),
             num_faces: bsp.faces.len(),

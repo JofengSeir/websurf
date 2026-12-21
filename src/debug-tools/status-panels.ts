@@ -285,9 +285,13 @@ export function syncFlightStatusUi(dom: FlightStatusDom, reader: PathStatusReade
 
 /** 渲染场景元数据 KV 列表 HTML。 */
 export function renderMetadataHtml(meta: WorldMetadata, filename: string): string {
+  const dialectLabel = meta.dialect === 'csgo' ? 'CS:GO' : meta.dialect === 'css' ? 'CS:S' : '';
   const rows: [string, string | number][] = [
     ['文件名', filename],
     ['魔术字', meta.magic ?? ''],
+    ...(dialectLabel || meta.bspVersion !== undefined
+      ? [['方言/版本', `${dialectLabel || 'VBSP'}${meta.bspVersion !== undefined ? ` (v${meta.bspVersion})` : ''}`] as [string, string | number]]
+      : []),
     ['模型数', meta.numModels],
     ['面数', meta.numFaces],
     ['顶点数', meta.numVertices],

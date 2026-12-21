@@ -37,6 +37,7 @@
 
 mod bspfile;
 pub mod data;
+pub mod dialects;
 pub mod error;
 mod handle;
 mod reader;
@@ -45,6 +46,7 @@ use crate::vbsp::bspfile::LumpType;
 pub use crate::vbsp::data::TextureFlags;
 pub use crate::vbsp::data::Vector;
 pub use crate::vbsp::data::*;
+pub use crate::vbsp::dialects::{BspDialect, DialectCapabilities};
 
 /// prop ambient cube 的**唯一量级旋钮**：对 `decode_linear_ambient` 的结果统一乘它。
 ///
@@ -434,6 +436,10 @@ pub struct Bsp {
     pub sky_occluder_sides: Vec<SkyOccluderSide>,
     /// `PAKFILE`(40) 解出的 zip 包：模型三件套、VMT/VTF、逐顶点光照 `.vhv` 都从这里取。
     pub pack: Packfile,
+    /// BSP 文件头中的主版本号（19/20 = CS:S，21 = CS:GO）。
+    pub version: u32,
+    /// 解析入口判定的方言标识（供上游导出与渲染/物理按能力分派）。
+    pub dialect: BspDialect,
 }
 
 impl Bsp {
@@ -502,7 +508,7 @@ impl Bsp {
             .unwrap_or(-1);
         let leaves = bsp_file
             .lump_reader(LumpType::Leaves)?
-            .read_leaves(max_leaf_index)?
+            .read_leaves_for_version(max_leaf_index, bsp_file.version())?
             .into();
         let leaf_faces = bsp_file
             .lump_reader(LumpType::LeafFaces)?
@@ -623,7 +629,7 @@ impl Bsp {
         let game_lumps: GameLumpHeader = bsp_file.lump_reader(LumpType::GameLump)?.read()?;
         let pack = Packfile::read(bsp_file.lump_reader(LumpType::PakFile)?.into_data())?;
 
-        let static_props = game_lumps
+        let static_props: PropStaticGameLump = game_lumps
             .find(data)
             .ok_or(ValidationError::NoStaticPropLump)??;
         // Leaf ambient light：HDR 组先读、LDR 组后读，lump 缺失或读取失败都落成空 vec。
@@ -669,8 +675,13 @@ impl Bsp {
             &texture_string_data,
         );
 
+        let bsp_version = bsp_file.version();
+        let dialect = BspDialect::detect(bsp_version, Some(static_props.version));
+
         let bsp = Bsp {
             header: bsp_file.header().clone(),
+            version: bsp_version,
+            dialect,
             entities,
             textures_data,
             textures_info,
@@ -1632,6 +1643,8 @@ mod tests {
                 s: b'S',
                 p: b'P',
             },
+            version: 20,
+            dialect: BspDialect::Css,
             entities: Entities {
                 entities: String::new(),
                 raw: String::new(),
@@ -1680,6 +1693,7 @@ mod tests {
             vertex_normals: Vec::new(),
             vertex_normal_indices: Vec::new(),
             static_props: PropStaticGameLump {
+                version: 10,
                 dict: StaticPropDictLump {
                     entries: 0,
                     name: Vec::new(),
@@ -1716,6 +1730,8 @@ mod tests {
     fn validate_ignores_unreferenced_sentinel_edges_but_rejects_face_referenced_ones() {
         let mut bsp = Bsp {
             header: unsafe { std::mem::zeroed() },
+            version: 20,
+            dialect: BspDialect::Css,
             entities: Entities { raw: String::new(), entities: String::new() },
             textures_data: Vec::new(),
             textures_info: Vec::new(),
@@ -1740,6 +1756,7 @@ mod tests {
             vertex_normals: Vec::new(),
             vertex_normal_indices: Vec::new(),
             static_props: PropStaticGameLump {
+                version: 10,
                 dict: StaticPropDictLump { entries: 0, name: Vec::new() },
                 leaf: StaticPropLeafLump { entries: 0, leaves: Vec::new() },
                 props: StaticPropLumps { entries: 0, props: Vec::new() },
@@ -1811,6 +1828,8 @@ mod tests {
             .into_inner();
         Bsp {
             header: Header { v: b'V', b: b'B', s: b'S', p: b'P' },
+            version: 20,
+            dialect: BspDialect::Css,
             entities: Entities { entities: String::new(), raw: String::new() },
             textures_data: Vec::new(),
             textures_info: Vec::new(),
@@ -1839,6 +1858,7 @@ mod tests {
             vertex_normals: Vec::new(),
             vertex_normal_indices: Vec::new(),
             static_props: PropStaticGameLump {
+                version: 10,
                 dict: StaticPropDictLump { entries: 0, name: Vec::new() },
                 leaf: StaticPropLeafLump { entries: 0, leaves: Vec::new() },
                 props: StaticPropLumps { entries: 0, props: Vec::new() },

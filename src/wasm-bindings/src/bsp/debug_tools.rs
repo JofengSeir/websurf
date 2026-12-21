@@ -1643,6 +1643,8 @@ pub struct BspMetadata {
     pub schema_version: u32,
     /// BSP 魔术字（如 "VBSP"），由 header.v/b/s/p 拼成。
     pub magic: String,
+    pub bsp_version: u32,
+    pub dialect: String,
     /// 地图名。`from_bsp` 恒写空串，本结构没有别的写入点。
     pub map_name: String,
     /// 以下计数一律取对应 lump 的长度（`Vec::len()`），不是 BSP 头里的声明值。
@@ -1681,6 +1683,8 @@ impl BspMetadata {
         BspMetadata {
             schema_version: 1,
             magic,
+            bsp_version: bsp.version,
+            dialect: bsp.dialect.as_str().to_string(),
             map_name: String::new(),
             num_models: bsp.models.len(),
             num_faces: bsp.faces.len(),

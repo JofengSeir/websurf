@@ -29,6 +29,7 @@ pub struct BspFile<'a> {
     data: &'a [u8],
     directories: Directories,
     header: Header,
+    version: u32,
 }
 
 impl<'a> BspFile<'a> {
@@ -65,12 +66,18 @@ impl<'a> BspFile<'a> {
             data,
             directories,
             header,
+            version,
         })
     }
 
     /// 返回解析时读到的魔数（`v`/`b`/`s`/`p` 四个字节，正常即 `VBSP`）。
     pub fn header(&self) -> &Header {
         &self.header
+    }
+
+    /// 返回 BSP 文件头中的主版本号（CS:S 通常为 19/20，CS:GO 通常为 21）。
+    pub fn version(&self) -> u32 {
+        self.version
     }
 
     /// 按目录项定位某个 lump，并包成一个带该 lump 版本号的 `LumpReader`。

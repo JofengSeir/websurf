@@ -28,14 +28,12 @@
 //! 该助手读 512 个零字节后断言 `reader.position() == size_of::<T>()`，即**只验字节宽度**，不验
 //! 字段值。V11 与 `StaticPropLumpV11` 无测试覆盖。
 
-use crate::vbsp::error::UnsupportedLumpVersion;
 use crate::vbsp::{lzma_decompress_with_header, Angles, BspError, FixedString, Vector};
 use binrw::{BinRead, BinReaderExt, BinResult, Endian};
 use bitflags::bitflags;
 use cgmath::Quaternion;
 use std::borrow::Cow;
 use std::io::{Cursor, Read, Seek};
-use std::mem::size_of;
 
 /// game lump 目录：条目数 + 条目表（表的长度由 `count` 驱动）。
 #[derive(Debug, Clone, BinRead)]
@@ -136,6 +134,8 @@ pub trait GameLumpType: BinRead {
 #[derive(Debug, Clone, BinRead)]
 #[br(import(version: u16))]
 pub struct PropStaticGameLump {
+    #[br(calc = version)]
+    pub version: u16,
     pub dict: StaticPropDictLump,
     pub leaf: StaticPropLeafLump,
     #[br(args(version))]
@@ -192,9 +192,52 @@ pub struct StaticPropLump {
     pub max_dx_level: u16,
     pub flags: StaticPropLumpFlags,
     pub lightmap_resolution: [u16; 2],
+    pub uniform_scale: f32,
+    pub diffuse_modulation: [u8; 4],
 }
 
 impl StaticPropLump {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new(
+        origin: Vector,
+        angles: Angles,
+        prop_type: u16,
+        first_leaf: u16,
+        leaf_count: u16,
+        solid: SolidType,
+        skin: i32,
+        fade_min_distance: f32,
+        fade_max_distance: f32,
+        lighting_origin: Vector,
+        forced_fade_scale: f32,
+        min_dx_level: u16,
+        max_dx_level: u16,
+        flags: StaticPropLumpFlags,
+        lightmap_resolution: [u16; 2],
+        uniform_scale: f32,
+        diffuse_modulation: [u8; 4],
+    ) -> Self {
+        Self {
+            origin,
+            angles,
+            prop_type,
+            first_leaf,
+            leaf_count,
+            solid,
+            skin,
+            fade_min_distance,
+            fade_max_distance,
+            lighting_origin,
+            forced_fade_scale,
+            min_dx_level,
+            max_dx_level,
+            flags,
+            lightmap_resolution,
+            uniform_scale,
+            diffuse_modulation,
+        }
+    }
+
     /// 以四元数形式返回道具朝向（由 `Angles::as_quaternion` 按 yaw·pitch·roll 左乘序组合）。
     /// 消费点：`src/wasm-core/vbsp/data/mod.rs` 的 `PropDynamic` / `PropDynamicOverride` 归一路径。
     pub fn rotation(&self) -> Quaternion<f32> {
@@ -211,28 +254,13 @@ impl StaticPropLump {
 impl BinRead for StaticPropLump {
     type Args<'a> = (u16,);
 
-    /// 版本分派：`4` → V4；`5` → V5；`6` → V6；`7` 与 `10` → **共用** V10 布局；`11` → V11。
-    /// 其余版本返回 `binrw::Error::Custom`（内嵌 `UnsupportedLumpVersion`），
-    /// 错误位置取 `reader.stream_position()`。
+    /// 按 `sprp` 版本委托给 `vbsp::dialects` 方言解析器（CS:S V4..V10 / CS:GO V11）。
     fn read_options<R: Read + Seek>(
         reader: &mut R,
         endian: Endian,
         args: Self::Args<'static>,
     ) -> BinResult<Self> {
-        match args.0 {
-            4 => StaticPropLumpV4::read_options(reader, endian, ()).map(StaticPropLump::from),
-            5 => StaticPropLumpV5::read_options(reader, endian, ()).map(StaticPropLump::from),
-            6 => StaticPropLumpV6::read_options(reader, endian, ()).map(StaticPropLump::from),
-            7 | 10 => StaticPropLumpV10::read_options(reader, endian, ()).map(StaticPropLump::from),
-            11 => StaticPropLumpV11::read_options(reader, endian, ()).map(StaticPropLump::from),
-            version => Err(binrw::Error::Custom {
-                err: Box::new(UnsupportedLumpVersion {
-                    lump_type: "static props",
-                    version,
-                }),
-                pos: reader.stream_position().unwrap(),
-            }),
-        }
+        crate::vbsp::dialects::read_static_prop_record(args.0, reader, endian)
     }
 }
 
@@ -272,290 +300,7 @@ pub enum SolidType {
     Last,
 }
 
-/// V6 的 1 字节标志位 → 归一 `u32` 标志位：零扩展，`from_bits_truncate` 丢弃两边不重合的位。
-impl From<StaticPropLumpFlagsV6> for StaticPropLumpFlags {
-    fn from(v6: StaticPropLumpFlagsV6) -> Self {
-        StaticPropLumpFlags::from_bits_truncate(v6.bits().into())
-    }
-}
-
-/// V6 记录：`solid` 只占 1 字节（**无** `pad_after`），`flags` 是 1 字节的
-/// `StaticPropLumpFlagsV6` 且排在 `skin` **之前**，末尾没有 `lightmap_resolution`。
-#[derive(BinRead)]
-struct StaticPropLumpV6 {
-    pub origin: Vector,
-    pub angles: Angles,
-    pub prop_type: u16,
-    pub first_leaf: u16,
-    pub leaf_count: u16,
-    pub solid: SolidType,
-    pub flags: StaticPropLumpFlagsV6,
-    pub skin: i32,
-    pub fade_min_distance: f32,
-    pub fade_max_distance: f32,
-    pub lighting_origin: Vector,
-    pub forced_fade_scale: f32,
-    pub min_dx_level: u16,
-    pub max_dx_level: u16,
-}
-
-/// 断言 V6 记录的**读取字节数**等于 `size_of::<StaticPropLumpV6>()`（见 `super::test_read_bytes`）。
-#[test]
-fn test_static_prop_lump_v6_bytes() {
-    super::test_read_bytes::<StaticPropLumpV6>();
-}
-
-/// V4 记录（**56 B**）：Source 2006 / CS:S 时代的布局 —— `solid` 与 `flags` 各 1 字节、`flags`
-/// 排在 `skin` **之前**，末尾**既没有** `forced_fade_scale` 也**没有** DX 级别字段。
-/// 依据是 SDK 的 `gamebspfile.h` 里 `StaticPropLumpV4_t`。
-#[derive(BinRead)]
-struct StaticPropLumpV4 {
-    pub origin: Vector,
-    pub angles: Angles,
-    pub prop_type: u16,
-    pub first_leaf: u16,
-    pub leaf_count: u16,
-    pub solid: SolidType,
-    pub flags: StaticPropLumpFlagsV6,
-    pub skin: i32,
-    pub fade_min_distance: f32,
-    pub fade_max_distance: f32,
-    pub lighting_origin: Vector,
-}
-
-/// 断言 V4 记录的**读取字节数**等于 `size_of::<StaticPropLumpV4>()`。
-#[test]
-fn test_static_prop_lump_v4_bytes() {
-    super::test_read_bytes::<StaticPropLumpV4>();
-}
-
-/// V5 记录（**60 B**）：V4 再加末尾一个 `forced_fade_scale`；DX 级别字段仍然没有。
-/// 依据是 SDK 的 `StaticPropLumpV5_t`。
-#[derive(BinRead)]
-struct StaticPropLumpV5 {
-    pub origin: Vector,
-    pub angles: Angles,
-    pub prop_type: u16,
-    pub first_leaf: u16,
-    pub leaf_count: u16,
-    pub solid: SolidType,
-    pub flags: StaticPropLumpFlagsV6,
-    pub skin: i32,
-    pub fade_min_distance: f32,
-    pub fade_max_distance: f32,
-    pub lighting_origin: Vector,
-    pub forced_fade_scale: f32,
-}
-
-/// 断言 V5 记录的**读取字节数**等于 `size_of::<StaticPropLumpV5>()`。
-#[test]
-fn test_static_prop_lump_v5_bytes() {
-    super::test_read_bytes::<StaticPropLumpV5>();
-}
-
-/// V6 的 1 字节标志位（8 位，取值与归一 `StaticPropLumpFlags` 的前 8 位相同）。
-#[derive(BinRead, Debug, Clone, Copy)]
-struct StaticPropLumpFlagsV6(u8);
-
-bitflags! {
-    impl StaticPropLumpFlagsV6: u8 {
-        const FLAG_FADES	= 0x1;
-        const USE_LIGHTING_ORIGIN	= 0x2;
-        const NO_DRAW = 0x4;
-        const IGNORE_NORMALS	= 0x8;
-        const NO_SHADOW	= 0x10;
-        const SCREEN_SPACE_FADE	= 0x20;
-        const NO_PER_VERTEX_LIGHTING = 0x40;
-        const NO_SELF_SHADOWING = 0x80;
-    }
-}
-
-/// V10 记录：字段与归一结构 `StaticPropLump` **逐字段相同**（末尾 `const_assert_eq!` 钉死二者
-/// `size_of` 相等），唯一额外之处是 `#[br(pad_after = 1)]` 让 `solid` 占 2 字节。
-/// **V7 也走这一套布局**（见 `StaticPropLump::read_options` 的 `7 | 10` 分支）。
-#[derive(BinRead)]
-struct StaticPropLumpV10 {
-    pub origin: Vector,
-    pub angles: Angles,
-    pub prop_type: u16,
-    pub first_leaf: u16,
-    pub leaf_count: u16,
-    // pad，而非 align
-    #[br(pad_after = 1)]
-    pub solid: SolidType,
-    pub skin: i32,
-    pub fade_min_distance: f32,
-    pub fade_max_distance: f32,
-    pub lighting_origin: Vector,
-    pub forced_fade_scale: f32,
-    pub min_dx_level: u16,
-    pub max_dx_level: u16,
-    pub flags: StaticPropLumpFlags,
-    pub lightmap_resolution: [u16; 2],
-}
-
-/// V11 记录（按字段宽度累加为 **80 B/记录**），相对 V10 的差异是三处：
-/// ① `flags` 移到 `solid` 之后、排在 `skin` **之前**；② 末尾新增
-/// `min_gpu_level` / `max_gpu_level` / `diff_modulation` / `unknown`；
-/// ③ **没有 `lightmap_resolution`**（转换时填 `Default::default()`）。
-///
-/// `solid` 同样带 `#[br(pad_after = 1)]`；`angles` 与 V6/V10 是同一个 `Angles`（12 字节）。
-/// 本布局**无测试覆盖**。
-#[derive(BinRead)]
-struct StaticPropLumpV11 {
-    pub origin: Vector,
-    /// 角度（`Angles`：pitch / yaw / roll 三个 `f32`，与 V6/V10 同类型同宽度）。
-    pub angles: Angles,
-    pub prop_type: u16,
-    pub first_leaf: u16,
-    pub leaf_count: u16,
-    #[br(pad_after = 1)]
-    pub solid: SolidType,
-    pub flags: StaticPropLumpFlags,
-    pub skin: i32,
-    pub fade_min_distance: f32,
-    pub fade_max_distance: f32,
-    pub lighting_origin: Vector,
-    pub forced_fade_scale: f32,
-    pub min_dx_level: u16,
-    pub max_dx_level: u16,
-    pub min_gpu_level: u16,
-    pub max_gpu_level: u16,
-    pub diff_modulation: u32,
-    pub unknown: f32,
-}
-
-/// 断言 V10 记录的**读取字节数**等于 `size_of::<StaticPropLumpV10>()`。
-#[test]
-fn test_static_prop_lump_bytes() {
-    super::test_read_bytes::<StaticPropLumpV10>();
-}
-
-// 编译期不变量：V10 与归一结构 `StaticPropLump` 的 `size_of` 必须相等。两者字段一一对应，
-// 若某次字段改动只落在一侧，这里会直接编译失败。
-const _: () = assert!(size_of::<StaticPropLumpV10>() == size_of::<StaticPropLump>());
-
-/// V4 → 归一结构：`forced_fade_scale` 按 SDK 的 `operator=(StaticPropLumpV4_t)` 取 **1.0**，
-/// DX 级别与 lightmap 分辨率取 0（V4 无这些字段）。
-///
-/// **与 SDK 的一处已知分歧**：SDK 的 `operator=` 链条（V4 → V5 → V6）会给 V4/V5/V6 都补上
-/// `STATIC_PROP_NO_PER_TEXEL_LIGHTING`（0x100）位，而本仓的 V6/V10/V11 转换都不补。这里与
-/// V6/V10/V11 保持同一口径（不补），以免同一字段在不同版本上表现不一致；该位在本仓没有消费点。
-impl From<StaticPropLumpV4> for StaticPropLump {
-    fn from(from: StaticPropLumpV4) -> Self {
-        StaticPropLump {
-            origin: from.origin,
-            angles: from.angles,
-            prop_type: from.prop_type,
-            first_leaf: from.first_leaf,
-            leaf_count: from.leaf_count,
-            solid: from.solid,
-            skin: from.skin,
-            fade_min_distance: from.fade_min_distance,
-            fade_max_distance: from.fade_max_distance,
-            lighting_origin: from.lighting_origin,
-            forced_fade_scale: 1.0,
-            min_dx_level: 0,
-            max_dx_level: 0,
-            flags: from.flags.into(),
-            lightmap_resolution: Default::default(),
-        }
-    }
-}
-
-/// V5 → 归一结构：与 V4 同，只有 `forced_fade_scale` 取记录里的值 —— SDK 的 V5 `operator=` 也是
-/// 「先按 V4 转、再覆盖这一个字段」。DX 级别与 lightmap 分辨率同样取 0（V5 无这些字段）。
-impl From<StaticPropLumpV5> for StaticPropLump {
-    fn from(from: StaticPropLumpV5) -> Self {
-        StaticPropLump {
-            origin: from.origin,
-            angles: from.angles,
-            prop_type: from.prop_type,
-            first_leaf: from.first_leaf,
-            leaf_count: from.leaf_count,
-            solid: from.solid,
-            skin: from.skin,
-            fade_min_distance: from.fade_min_distance,
-            fade_max_distance: from.fade_max_distance,
-            lighting_origin: from.lighting_origin,
-            forced_fade_scale: from.forced_fade_scale,
-            min_dx_level: 0,
-            max_dx_level: 0,
-            flags: from.flags.into(),
-            lightmap_resolution: Default::default(),
-        }
-    }
-}
-
-/// V6 → 归一结构：`flags` 经 `From` 零扩展；`lightmap_resolution` 填默认值（V6 无此字段）。
-impl From<StaticPropLumpV6> for StaticPropLump {
-    fn from(from: StaticPropLumpV6) -> Self {
-        StaticPropLump {
-            origin: from.origin,
-            angles: from.angles,
-            prop_type: from.prop_type,
-            first_leaf: from.first_leaf,
-            leaf_count: from.leaf_count,
-            solid: from.solid,
-            skin: from.skin,
-            fade_min_distance: from.fade_min_distance,
-            fade_max_distance: from.fade_max_distance,
-            lighting_origin: from.lighting_origin,
-            forced_fade_scale: from.forced_fade_scale,
-            min_dx_level: from.min_dx_level,
-            max_dx_level: from.max_dx_level,
-            flags: from.flags.into(),
-            lightmap_resolution: Default::default(),
-        }
-    }
-}
-
-/// V10 → 归一结构：逐字段搬移，**含** `lightmap_resolution`。
-impl From<StaticPropLumpV10> for StaticPropLump {
-    fn from(from: StaticPropLumpV10) -> Self {
-        StaticPropLump {
-            origin: from.origin,
-            angles: from.angles,
-            prop_type: from.prop_type,
-            first_leaf: from.first_leaf,
-            leaf_count: from.leaf_count,
-            solid: from.solid,
-            skin: from.skin,
-            fade_min_distance: from.fade_min_distance,
-            fade_max_distance: from.fade_max_distance,
-            lighting_origin: from.lighting_origin,
-            forced_fade_scale: from.forced_fade_scale,
-            min_dx_level: from.min_dx_level,
-            max_dx_level: from.max_dx_level,
-            flags: from.flags,
-            lightmap_resolution: from.lightmap_resolution,
-        }
-    }
-}
-
-/// V11 → 归一结构：`lightmap_resolution` 填默认值（V11 无此字段）；V11 新增的四个字段不进
-/// 归一结构，转换时丢弃。
-impl From<StaticPropLumpV11> for StaticPropLump {
-    fn from(from: StaticPropLumpV11) -> Self {
-        StaticPropLump {
-            origin: from.origin,
-            angles: from.angles,
-            prop_type: from.prop_type,
-            first_leaf: from.first_leaf,
-            leaf_count: from.leaf_count,
-            solid: from.solid,
-            skin: from.skin,
-            fade_min_distance: from.fade_min_distance,
-            fade_max_distance: from.fade_max_distance,
-            lighting_origin: from.lighting_origin,
-            forced_fade_scale: from.forced_fade_scale,
-            min_dx_level: from.min_dx_level,
-            max_dx_level: from.max_dx_level,
-            flags: from.flags,
-            lightmap_resolution: Default::default(), // V11 无此字段
-        }
-    }
-}
+// V4..V11 具体记录布局已拆分至 `vbsp::dialects::{css, csgo}`，本模块只保留归一后的 `StaticPropLump`。
 
 // ═══════════════════════════════════════════════════════════════════
 // Leaf Ambient Light（prop 静态光照数据源）

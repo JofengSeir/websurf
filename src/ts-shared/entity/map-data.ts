@@ -1,4 +1,6 @@
 /** `CEntityMapData` 视角的实体文本解析。 */
+import { sourceToWorld } from '../coords.js';
+
 export interface KeyValuePair {
   key: string;
   value: string;
@@ -74,7 +76,7 @@ export function parseVec3(raw: string | undefined): [number, number, number] {
   ];
 }
 
-/** BSP Z-up `[x,y,z]` → 项目物理 Y-up `[y,z,x]`（det=+1 的正交循环置换）。 */
+/** BSP Z-up `[x,y,z]` → 项目物理 Y-up `[y,z,x]`（委托 `src/ts-shared/coords.ts`）。 */
 export function bspVec3ToYup(v: [number, number, number]): [number, number, number] {
-  return [v[1], v[2], v[0]];
+  return sourceToWorld(v);
 }

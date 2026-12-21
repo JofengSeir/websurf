@@ -35,6 +35,7 @@
 
 pub mod bsp_to_gltf_core;
 pub mod color_correction;
+pub mod coords;
 pub mod model_integrator;
 pub mod mosaic;
 pub mod pakfile_models;

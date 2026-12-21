@@ -175,18 +175,23 @@ impl<R: BinReaderExt + Read> LumpReader<R> {
     /// v1 分支下，每条记录多读的 24 字节 ambient 被丢弃（`Leaf` 没有该字段）。
     /// 调用方须在读完 nodes、拿到 `max_leaf_index` 之后再调用本方法。
     pub fn read_leaves(&mut self, max_leaf_index: i32) -> BspResult<Vec<Leaf>> {
+        self.read_leaves_for_version(max_leaf_index, 20)
+    }
+
+    /// 按 BSP 主版本分派方言 leaf 宽度规则读取 leaves lump。
+    pub fn read_leaves_for_version(
+        &mut self,
+        max_leaf_index: i32,
+        bsp_version: u32,
+    ) -> BspResult<Vec<Leaf>> {
         const LEAF_V1_SIZE: usize = 56;
-        let n56 = self.length / LEAF_V1_SIZE;
-        let use_v1 = self.length % LEAF_V1_SIZE == 0 && (max_leaf_index as usize) < n56;
-        if !use_v1 {
+        let record_size = crate::vbsp::dialects::leaf_record_size(
+            bsp_version,
+            self.length,
+            max_leaf_index,
+        );
+        if record_size != LEAF_V1_SIZE {
             return self.read_vec(|r| r.read());
-        }
-        if self.length % LEAF_V1_SIZE != 0 {
-            return Err(BspError::InvalidLumpSize {
-                lump: self.lump,
-                element_size: LEAF_V1_SIZE,
-                lump_size: self.length,
-            });
         }
         let num_entries = self.length / LEAF_V1_SIZE;
         let mut entries = Vec::with_capacity(num_entries);

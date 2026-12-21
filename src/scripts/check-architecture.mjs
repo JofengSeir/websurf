@@ -100,6 +100,11 @@ const requiredCoreFiles = [
   'src/ts-shared/gameplay/savepoint.ts',
   'src/ts-shared/app/renderer-main-base.ts',
   'src/ts-shared/app/dom-helpers.ts',
+  'src/ts-shared/coords.ts',
+  'src/wasm-core/coords.rs',
+  'src/wasm-core/vbsp/dialects/mod.rs',
+  'src/wasm-core/vbsp/dialects/css.rs',
+  'src/wasm-core/vbsp/dialects/csgo.rs',
 ];
 for (const rel of requiredCoreFiles) {
   if (!existsSync(join(REPO, rel))) {

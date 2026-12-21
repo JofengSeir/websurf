@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
+import { sourceToWorld } from '../../../ts-shared/coords.js';
 import { BillboardQuadBatch, billboardBasisOf, type BillboardBasis, type BillboardBlend } from './billboard-batch.js';
 import { parseEntityColor } from './colors.js';
 import { spriteStartsVisible } from './entity-state.js';
@@ -90,7 +91,7 @@ export function collectSpriteEntities(
     out.push({
       entityIndex,
       startVisible: spriteStartsVisible(block),
-      origin: [src[1], src[2], src[0]],
+      origin: sourceToWorld(src),
       width: baseW * scale,
       height: baseH * scale,
       color,

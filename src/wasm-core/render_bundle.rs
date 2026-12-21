@@ -942,16 +942,11 @@ fn default_true() -> bool {
 /// 玩家碰撞）；ze_cursed_bear_tales 的 3 个 `func_buyzone` 体积正好罩住 T/CT 出生点房间，
 /// 若被当固体，玩家出生即嵌在实心里、全候选无解 ⇒ 整局冻结（WASD 完全不动）。
 pub fn entity_is_non_solid(classname: &str) -> bool {
-    classname.starts_with("trigger_")
-        || classname == "func_illusionary"
-        || classname == "func_occluder"
-        || classname == "func_dustmotes"
-        || classname == "func_areaportal"
-        || classname == "func_precipitation"
-        || classname == "func_dustcloud"
-        || classname == "func_smokevolume"
-        || classname == "func_lod"
-        || classname == "func_buyzone"
+    vbsp::dialects::entity_is_non_solid(vbsp::BspDialect::Css, classname)
+}
+
+pub fn entity_is_non_solid_for_dialect(dialect: vbsp::BspDialect, classname: &str) -> bool {
+    vbsp::dialects::entity_is_non_solid(dialect, classname)
 }
 
 /// 实体 → 模型 classname 映射（`model="*N"` 实体）；model[0]（worldspawn）为 None。

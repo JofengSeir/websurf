@@ -2,6 +2,12 @@
 import { Euler } from 'three';
 import type * as THREE from 'three';
 import { EYE_STAND } from '../../ts-shared/phys/constants.js';
+import {
+  sourceAnglesToWorldPose,
+  sourceToWorld,
+  worldPoseToSourceAngles,
+  worldToSource,
+} from '../../ts-shared/coords.js';
 
 export { EYE_STAND };
 
@@ -45,6 +51,8 @@ export interface PoseEntry {
   readonly ready: boolean;
   setPose(spec: PoseSpec): Promise<PoseReadout | null>;
   cameraPose(): PoseReadout | null;
+  setSourcePose(spec: PoseSpec): Promise<PoseReadout | null>;
+  sourcePose(): PoseSpec | null;
   release(): void;
 }
 
@@ -121,6 +129,26 @@ export function installPoseEntry(host: PoseHost, scope: PoseScope): PoseEntry {
     },
     cameraPose(): PoseReadout | null {
       return host.readPose();
+    },
+    async setSourcePose(spec: PoseSpec): Promise<PoseReadout | null> {
+      const ang = sourceAnglesToWorldPose(spec.pitchDeg, spec.yawDeg);
+      const norm = normalizePoseSpec({
+        pos: sourceToWorld(spec.pos),
+        yawDeg: ang.yawDeg,
+        pitchDeg: ang.pitchDeg,
+      });
+      await host.applyPose(norm);
+      return host.readPose();
+    },
+    sourcePose(): PoseSpec | null {
+      const cur = host.readPose();
+      if (!cur) return null;
+      const ang = worldPoseToSourceAngles(cur.yawDeg, cur.pitchDeg);
+      return {
+        pos: worldToSource(cur.pos),
+        yawDeg: ang.yawDeg,
+        pitchDeg: ang.pitchDeg,
+      };
     },
     release(): void {
       host.releasePose();

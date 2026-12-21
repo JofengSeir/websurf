@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
+import { sourceToWorld } from '../../../ts-shared/coords.js';
 import type { DLightInput } from '../../shader/lightmap-shader.js';
 
 /** Source Engine `lightstyle` 0..11 闪烁序列（`a`=0 .. `m`=1.0 .. `z`=2.0，10Hz 采样）。 */
@@ -39,8 +40,8 @@ function kv(block: Record<string, string>, lowerKey: string, exactKey?: string):
 }
 
 function parseSourceOrigin(raw: string | undefined): THREE.Vector3 {
-  const [x, y, z] = parseVec3(raw, [0, 0, 0]);
-  return new THREE.Vector3(y, z, x);
+  const [x, y, z] = sourceToWorld(parseVec3(raw, [0, 0, 0]));
+  return new THREE.Vector3(x, y, z);
 }
 
 /** 从实体键值块收集 `light_dynamic` 实体。 */

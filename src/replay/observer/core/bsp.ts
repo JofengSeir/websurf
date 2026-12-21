@@ -26,6 +26,8 @@ import { fogParamsFromEntities } from '../../../renderer-shared/environment/fog-
 export interface BspMeta {
   schema_version?: number;
   magic?: string;
+  bsp_version?: number;
+  dialect?: string;
   map_name?: string;
   num_models?: number;
   num_faces?: number;
