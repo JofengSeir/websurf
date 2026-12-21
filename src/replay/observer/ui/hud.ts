@@ -1,6 +1,6 @@
 /** HUD、引导层、拖拽反馈、启动兜底卡、帮助浮层。 */
 
-import { el, qs } from '../../support/dom.js';
+import { el, qs } from '../../../ts-shared/app/dom-helpers.js';
 
 export class Hud {
   private readonly poseEl = qs('pose');

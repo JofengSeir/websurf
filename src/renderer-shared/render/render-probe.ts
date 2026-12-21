@@ -2,7 +2,7 @@
 import { getReflectionEnvMapState } from '../shader/lightmap-shader.js';
 import { readRenderPrefs, renderPrefsFingerprint } from '../config/render-prefs.js';
 import type { PoseScope } from '../camera/pose-entry.js';
-import type { RenderCanvas } from './canvas-compat.js';
+import type { RenderCanvas } from './create-renderer.js';
 
 /** 视口来源声明（D3）：debug 的画布在布局内（`#previewArea`），game/viewer 用整窗画布。 */
 export type ViewportSource = 'layout-canvas' | 'full-window';

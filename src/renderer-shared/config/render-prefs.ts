@@ -56,7 +56,7 @@ export function renderPrefsKey(): string {
 }
 
 /** 结构版本：字段增删时递增；版本不符按「丢弃存档、用默认档」处理（与面板偏好同口径）。 */
-export const RENDER_PREFS_VERSION = 5;
+export const RENDER_PREFS_VERSION = 6;
 
 /** 只读兼容的旧键（迁移来源；待不再需要迁移旧存档后可删）：[0] = game 面板旧档（game 作用域迁移用）。 */
 export const LEGACY_PREFS_KEYS = ['vbsp:panelPrefs', 'vbsp:uiPrefs'] as const;
@@ -92,6 +92,33 @@ export const RENDER_EXTRAS_DEFAULTS: RenderExtrasPrefs = {
   fogMaxDensity: 0,
   fogScale: 1,
   nearPlaneScale: 1,
+};
+
+/** 电影级后处理档（仅 debug 面板开放，全部 live 即时生效）。 */
+export interface RenderPostFxPrefs {
+  enabled: boolean;
+  autoExposure: boolean;
+  keyValue: number;
+  colorCorrection: boolean;
+  bloomGain: number;
+  ssao: number;
+  vignette: number;
+  godRays: number;
+  mie: number;
+  agx: boolean;
+}
+
+export const RENDER_POST_FX_DEFAULTS: RenderPostFxPrefs = {
+  enabled: true,
+  autoExposure: true,
+  keyValue: 0.18,
+  colorCorrection: true,
+  bloomGain: 1,
+  ssao: 0,
+  vignette: 0,
+  godRays: 0.45,
+  mie: 0.1,
+  agx: true,
 };
 
 export interface RenderPresentPrefs {
@@ -137,6 +164,7 @@ export interface RenderPrefs {
   culling: { distance: number; pvs: boolean };
   camera: { fov: number };
   extras: RenderExtrasPrefs;
+  postFx: RenderPostFxPrefs;
   present: RenderPresentPrefs;
   debug: RenderDebugPrefs;
 }
@@ -148,6 +176,7 @@ export interface RenderPrefsPatch {
   culling?: Partial<RenderPrefs['culling']>;
   camera?: Partial<RenderPrefs['camera']>;
   extras?: Partial<RenderExtrasPrefs>;
+  postFx?: Partial<RenderPostFxPrefs>;
   present?: Partial<RenderPresentPrefs>;
   debug?: Partial<RenderDebugPrefs>;
 }
@@ -170,6 +199,7 @@ export function defaultRenderPrefs(): RenderPrefs {
     culling: { distance: RENDER_DEFAULT_CULL_DISTANCE, pvs: RENDER_DEFAULT_PVS },
     camera: { fov: RENDER_DEFAULT_FOV },
     extras: { ...RENDER_EXTRAS_DEFAULTS },
+    postFx: { ...RENDER_POST_FX_DEFAULTS },
     present: { ...RENDER_PRESENT_DEFAULTS },
     debug: { ...RENDER_DEBUG_DEFAULTS },
   };
@@ -194,6 +224,7 @@ function normalize(raw: unknown): RenderPrefs {
   const c = (o.culling ?? {}) as Record<string, unknown>;
   const cam = (o.camera ?? {}) as Record<string, unknown>;
   const ex = (o.extras ?? {}) as Record<string, unknown>;
+  const pf = (o.postFx ?? {}) as Record<string, unknown>;
   const pr = (o.present ?? {}) as Record<string, unknown>;
   const db = (o.debug ?? {}) as Record<string, unknown>;
   return {
@@ -216,6 +247,18 @@ function normalize(raw: unknown): RenderPrefs {
       fogScale: num(ex.fogScale, d.extras.fogScale) > 0 ? num(ex.fogScale, d.extras.fogScale) : d.extras.fogScale,
       // 缩放系数必须为正，否则 near 会退化成 0/负值把整个场景裁掉
       nearPlaneScale: num(ex.nearPlaneScale, d.extras.nearPlaneScale) > 0 ? num(ex.nearPlaneScale, d.extras.nearPlaneScale) : d.extras.nearPlaneScale,
+    },
+    postFx: {
+      enabled: bool(pf.enabled, d.postFx.enabled),
+      autoExposure: bool(pf.autoExposure, d.postFx.autoExposure),
+      keyValue: num(pf.keyValue, d.postFx.keyValue) > 0 ? num(pf.keyValue, d.postFx.keyValue) : d.postFx.keyValue,
+      colorCorrection: bool(pf.colorCorrection, d.postFx.colorCorrection),
+      bloomGain: Math.max(0, num(pf.bloomGain, d.postFx.bloomGain)),
+      ssao: Math.max(0, num(pf.ssao, d.postFx.ssao)),
+      vignette: Math.max(0, num(pf.vignette, d.postFx.vignette)),
+      godRays: Math.max(0, num(pf.godRays, d.postFx.godRays)),
+      mie: Math.max(0, num(pf.mie, d.postFx.mie)),
+      agx: bool(pf.agx, d.postFx.agx),
     },
     present: {
       antialias: bool(pr.antialias, d.present.antialias),
@@ -388,7 +431,7 @@ export function projectRenderPrefs(scope: string, source: RenderPrefs, base = de
     if (typeof value === 'number') value = Math.max(item.min ?? -Infinity, Math.min(item.max ?? Infinity, value));
     const patch = prefsPathPatch(item.pref, value);
     if (patch.textureQuality) base.textureQuality = patch.textureQuality;
-    for (const section of ['camera', 'lighting', 'culling', 'extras', 'present'] as const) {
+    for (const section of ['camera', 'lighting', 'culling', 'extras', 'postFx', 'present'] as const) {
       if (patch[section]) Object.assign(base[section], patch[section]);
     }
   }
@@ -479,6 +522,8 @@ export function renderPrefsFingerprint(p: RenderPrefs): string {
     p.camera.fov,
     p.extras.lightFloor, p.extras.propCubeGain, p.extras.bumpStrength,
     p.extras.bumpDetail, p.extras.fogMaxDensity, p.extras.fogScale, p.extras.nearPlaneScale,
+    p.postFx.enabled, p.postFx.autoExposure, p.postFx.keyValue, p.postFx.colorCorrection,
+    p.postFx.bloomGain, p.postFx.ssao, p.postFx.vignette, p.postFx.godRays, p.postFx.mie, p.postFx.agx,
     p.present.antialias,
     p.debug.lightmapStage, p.debug.outputGamma22, p.debug.vertexLightingOff, p.debug.bumpOff,
     p.debug.worldTransitionOff, p.debug.envMapAll, p.debug.lightView, p.debug.texLinear, p.debug.fullbrightNames,
@@ -520,6 +565,7 @@ export function writeRenderPrefs(patch: RenderPrefsPatch): RenderPrefs {
     culling: { ...cur.culling, ...(patch.culling ?? {}) },
     camera: { ...cur.camera, ...(patch.camera ?? {}) },
     extras: { ...cur.extras, ...(patch.extras ?? {}) },
+    postFx: { ...cur.postFx, ...(patch.postFx ?? {}) },
     present: { ...cur.present, ...(patch.present ?? {}) },
     debug: { ...cur.debug, ...(patch.debug ?? {}) },
   }));
@@ -533,6 +579,24 @@ export function applyRenderPrefs(p: RenderPrefs): void {
   applyLightingPresentation(p.lighting);
   setLightingMode(p.lighting.mode);
   applyRenderExtras(p.extras);
+  applyRenderPostFx(p.postFx);
+}
+
+/** 把后处理档实时写入 `CinematicPostFx` 读取的全局配置槽。 */
+export function applyRenderPostFx(pf: RenderPostFxPrefs): void {
+  const g = globalThis as Record<string, unknown>;
+  g.__vbspCinematicPostFx = pf.enabled;
+  g.__vbspAutoExposure = pf.autoExposure;
+  g.__vbspColorCorrection = pf.colorCorrection;
+  g.__vbspPostFxPrefs = {
+    keyValue: pf.keyValue,
+    bloomGain: pf.bloomGain,
+    ssao: pf.ssao,
+    vignette: pf.vignette,
+    godRays: pf.godRays,
+    mie: pf.mie,
+    agx: pf.agx,
+  };
 }
 
 /** 施加 `extras`：有 setter 的走 setter（`lightFloor` / `fogMaxDensity`），只有 global 覆盖口的（`propCubeGain` / `bumpStrength` / `bumpDetail`）写 globalThis——它们本来就在「加载前注入」这一层，面板改完提示「需重新加载地图」即可生效；`nearPlaneScale` 无全局口，由相机侧每帧读档。 */
@@ -574,6 +638,7 @@ export function prefsPathPatch(path: string, value: number | boolean | string): 
   if (key === 'lighting') return { lighting: { [leaf]: value } as never };
   if (key === 'culling') return { culling: { [leaf]: value } as never };
   if (key === 'camera') return { camera: { [leaf]: value } as never };
+  if (key === 'postFx') return { postFx: { [leaf]: value } as never };
   if (key === 'present') return { present: { [leaf]: value } as never };
   if (key === 'debug') return { debug: { [leaf]: value } as never };
   return { extras: { [leaf]: value } as never };

@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { VERTEX_LIGHTING_ATTR } from './glsl-chunks.js';
 import { canUseComputePool, computePool } from '../../scene/compute-pool.js';
+import {
+	quantizeNormalKey,
+	readUnitNormals,
+	vlightGateAccepts,
+} from '../../scene/vlight-gate.js';
 
 /** `_vbsp_vlight` 去接缝的采样半径（HU）。 */
 const VLIGHT_SMOOTH_RADIUS = 16;
@@ -10,146 +15,17 @@ const VLIGHT_SMOOTH_PASSES = 2;
 
 /** 逐顶点预烘焙光照（`_VBSP_VLIGHT`）的去分段接缝：对每个顶点取 `R` 半径内顶点的距离加权平均（自身权重 1），跑 {@link VLIGHT_SMOOTH_PASSES} 遍。 */
 export function smoothVertexLighting(geom: THREE.BufferGeometry): number {
-	// A/B 开关：默认走快速实现；设 `globalThis.__vbspVLightFast = false` 走同文件基准实现（数值语义完全一致）。
-	const g = globalThis as { __vbspVLightFast?: boolean };
-	if (g.__vbspVLightFast === false) return smoothVertexLightingLegacy(geom);
 	return smoothVertexLightingFast(geom);
 }
 
-/** 基准实现（保留作 A/B 对照）：每遍重新扫 27 个 cell、每遍重算 sqrt 权重。 */
-function smoothVertexLightingLegacy(geom: THREE.BufferGeometry): number {
-	const attr = geom.getAttribute(VERTEX_LIGHTING_ATTR) as THREE.BufferAttribute | undefined;
-	const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
-	if (!attr || !pos) return 0;
-	const n = pos.count;
-	if (n < 2) return 0;
-	const r = VLIGHT_SMOOTH_RADIUS;
-	const r2 = r * r;
-
-	// 1) 位置焊接：法线分裂会让同一位置出现 2~4 份顶点，平滑只需按位置算一次，
-	// 写完再投影回所有副本——大 prop 的顶点数能直接砍掉一多半。
-	const weld = new Map<string, number>();
-	const rep = new Int32Array(n);
-	const ux: number[] = [];
-	const uy: number[] = [];
-	const uz: number[] = [];
-	// 每个唯一位置的代表顶点：颜色要从它身上取，不能拿唯一位置下标当顶点下标用。
-	const firstVertex: number[] = [];
-	for (let i = 0; i < n; i++) {
-		const x = pos.getX(i);
-		const y = pos.getY(i);
-		const z = pos.getZ(i);
-		const k = Math.round(x * 100) + ',' + Math.round(y * 100) + ',' + Math.round(z * 100);
-		let u = weld.get(k);
-		if (u === undefined) {
-			u = ux.length;
-			weld.set(k, u);
-			ux.push(x);
-			uy.push(y);
-			uz.push(z);
-			firstVertex.push(i);
-		}
-		rep[i] = u;
-	}
-	const m = ux.length;
-	// 性能护栏：这只是渲染期的观感修补，单块超过 8 万个独立位置时跳过，
-	// 免得把地图加载拖成几十秒（boreas 的个别大 prop 会命中）。
-	if (m > 80000) return 0;
-
-	// 2) 空间桶（数字键，避免每遍几十万次字符串拼接）
-	const key = (gx: number, gy: number, gz: number): number =>
-		(gx + 1024) * 4194304 + (gy + 1024) * 2048 + (gz + 1024);
-	const cellOf = (v: number): number => Math.floor(v / r);
-	const grid = new Map<number, number[]>();
-	for (let u = 0; u < m; u++) {
-		const k = key(cellOf(ux[u]), cellOf(uy[u]), cellOf(uz[u]));
-		const list = grid.get(k);
-		if (list) list.push(u);
-		else grid.set(k, [u]);
-	}
-
-	// 3) 逐遍平滑：每顶点最多取 MAX_NEIGHBORS 个邻居（双缓冲 typed array）。
-	// 邻居上限是硬要求——boreas 的密集岩石网格里，几万个唯一位置可能两两都落在半径内，
-	// 不限量建邻接表会把主线程卡死。
-	const MAX_NEIGHBORS = 128;
-	let src = new Float32Array(m * 3);
-	for (let u = 0; u < m; u++) {
-		const i = firstVertex[u];
-		src[u * 3] = attr.getX(i);
-		src[u * 3 + 1] = attr.getY(i);
-		src[u * 3 + 2] = attr.getZ(i);
-	}
-	let dst = new Float32Array(m * 3);
-	const t0 = performance.now();
-	for (let pass = 0; pass < VLIGHT_SMOOTH_PASSES; pass++) {
-		for (let u = 0; u < m; u++) {
-			let w = 1;
-			let cr = src[u * 3];
-			let cg = src[u * 3 + 1];
-			let cb = src[u * 3 + 2];
-			let taken = 0;
-			const x = ux[u];
-			const y = uy[u];
-			const z = uz[u];
-			const gx = cellOf(x);
-			const gy = cellOf(y);
-			const gz = cellOf(z);
-			gather: for (let dx = -1; dx <= 1; dx++) {
-				for (let dy = -1; dy <= 1; dy++) {
-					for (let dz = -1; dz <= 1; dz++) {
-						const list = grid.get(key(gx + dx, gy + dy, gz + dz));
-						if (!list) continue;
-						for (let t = 0; t < list.length; t++) {
-							const v = list[t];
-							if (v === u) continue;
-							const ddx = ux[v] - x;
-							const ddy = uy[v] - y;
-							const ddz = uz[v] - z;
-							const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
-							if (d2 >= r2) continue;
-							const ww = 1 - Math.sqrt(d2) / r;
-							w += ww;
-							cr += ww * src[v * 3];
-							cg += ww * src[v * 3 + 1];
-							cb += ww * src[v * 3 + 2];
-							if (++taken >= MAX_NEIGHBORS) break gather;
-						}
-					}
-				}
-			}
-			dst[u * 3] = cr / w;
-			dst[u * 3 + 1] = cg / w;
-			dst[u * 3 + 2] = cb / w;
-		}
-		const t = src;
-		src = dst;
-		dst = t;
-		// 观感修补不该把载图拖成几十秒：单块预算 80ms，超了就停在这一遍的结果上。
-		if (performance.now() - t0 > 80) break;
-	}
-	let changed = 0;
-	// 收口：把平滑后的唯一值写回属性
-	for (let i = 0; i < n; i++) {
-		const u = rep[i];
-		if (
-			Math.abs(src[u * 3] - attr.getX(i)) +
-			Math.abs(src[u * 3 + 1] - attr.getY(i)) +
-			Math.abs(src[u * 3 + 2] - attr.getZ(i)) > 0.004) {
-			changed++;
-		}
-		attr.setXYZ(i, src[u * 3], src[u * 3 + 1], src[u * 3 + 2]);
-	}
-	if (changed > 0) attr.needsUpdate = true;
-	return changed;
-}
-
-/** 快速实现：数值语义与同文件基准实现逐位一致（同一焊接量化、同一邻居遍历顺序与 MAX_NEIGHBORS 上限、同一权重公式 `1 - sqrt(d2)/r`、同一两遍双缓冲与除法）。提速点：1) 焊接键用数值哈希 + 桶内精确比较；2) 邻居表只构建一次并存下权重，平滑各遍不扫 27 格、不重算 sqrt；3) 邻居与权重用 typed array 存放。 */
+/** 同曲面去接缝平滑：焊接键 = 位置 + 量化法线（棱角处不同朝向的面互不合并），邻居须法线相近且落在查询点切平面附近；邻居表只构建一次并存下权重，平滑各遍不重算 sqrt。 */
 function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const attr = geom.getAttribute(VERTEX_LIGHTING_ATTR) as THREE.BufferAttribute | undefined;
 	const pos = geom.getAttribute('position') as THREE.BufferAttribute | undefined;
 	if (!attr || !pos) return 0;
 	const n = pos.count;
 	if (n < 2) return 0;
+	const nrm = readUnitNormals(geom, n);
 	const r = VLIGHT_SMOOTH_RADIUS;
 	const r2 = r * r;
 	// 分项计时（收益归因用；`__vbspVLightPerf` 可读累计值）
@@ -170,6 +46,10 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 	const qx: number[] = [];
 	const qy: number[] = [];
 	const qz: number[] = [];
+	const qn: number[] = [];
+	const unx: number[] = [];
+	const uny: number[] = [];
+	const unz: number[] = [];
 	const firstVertex: number[] = [];
 	const weld = new Map<number, number[]>();
 	for (let i = 0; i < n; i++) {
@@ -179,13 +59,17 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 		const ex = Math.round(x * 100);
 		const ey = Math.round(y * 100);
 		const ez = Math.round(z * 100);
-		const h = (Math.imul(ex, 0x9e3779b1) ^ Math.imul(ey, 0x85ebca77) ^ Math.imul(ez, 0xc2b2ae3d)) >>> 0;
+		const nx = nrm[i * 3];
+		const ny = nrm[i * 3 + 1];
+		const nz = nrm[i * 3 + 2];
+		const en = quantizeNormalKey(nx, ny, nz);
+		const h = (Math.imul(ex, 0x9e3779b1) ^ Math.imul(ey, 0x85ebca77) ^ Math.imul(ez, 0xc2b2ae3d) ^ Math.imul(en, 0x27d4eb2f)) >>> 0;
 		let bucket = weld.get(h);
 		let u = -1;
 		if (bucket !== undefined) {
 			for (let t = 0; t < bucket.length; t++) {
 				const c = bucket[t];
-				if (qx[c] === ex && qy[c] === ey && qz[c] === ez) {
+				if (qx[c] === ex && qy[c] === ey && qz[c] === ez && qn[c] === en) {
 					u = c;
 					break;
 				}
@@ -203,6 +87,10 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 			qx.push(ex);
 			qy.push(ey);
 			qz.push(ez);
+			qn.push(en);
+			unx.push(nx);
+			uny.push(ny);
+			unz.push(nz);
 			firstVertex.push(i);
 		}
 		rep[i] = u;
@@ -255,6 +143,9 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 		const gx = cellOf(x);
 		const gy = cellOf(y);
 		const gz = cellOf(z);
+		const qnx = unx[u];
+		const qny = uny[u];
+		const qnz = unz[u];
 		let taken = 0;
 		gather: for (let dx = -1; dx <= 1; dx++) {
 			for (let dy = -1; dy <= 1; dy++) {
@@ -269,7 +160,9 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 						const ddz = uz[v] - z;
 						const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
 						if (d2 >= r2) continue;
-						const ww = 1 - Math.sqrt(d2) / r;
+						const dd = Math.sqrt(d2);
+						if (!vlightGateAccepts(qnx, qny, qnz, unx[v], uny[v], unz[v], ddx, ddy, ddz, dd)) continue;
+						const ww = 1 - dd / r;
 						growNeighbors(nbrCount + 1);
 						nbrV[nbrCount] = v;
 						nbrW[nbrCount] = ww;
@@ -349,8 +242,7 @@ function smoothVertexLightingFast(geom: THREE.BufferGeometry): number {
 /** 批量并行平滑：当 ComputePool 可用且几何数 >= 2 时，把各几何的 `position` / `_vbsp_vlight` 拷贝到 Worker 池并行跑 `smoothVertexLightingFast`，再写回属性。 */
 export async function smoothVertexLightingBatch(geoms: THREE.BufferGeometry[]): Promise<number> {
 	if (geoms.length === 0) return 0;
-	const g = globalThis as { __vbspVLightFast?: boolean };
-	if (g.__vbspVLightFast === false || !canUseComputePool() || geoms.length < 2) {
+	if (!canUseComputePool() || geoms.length < 2) {
 		let total = 0;
 		for (const geom of geoms) total += smoothVertexLighting(geom);
 		return total;
@@ -379,11 +271,12 @@ export async function smoothVertexLightingBatch(geoms: THREE.BufferGeometry[]): 
 		posCopy.set(pos.array.subarray(0, n * 3));
 		const vlightCopy = new Float32Array(n * 3);
 		vlightCopy.set(attr.array.subarray(0, n * 3));
+		const nrmCopy = readUnitNormals(geom, n);
 		tasks.push({
 			geom,
 			attr,
-			payload: { kind: 'vlight-smooth', pos: posCopy, vlight: vlightCopy },
-			transfer: [posCopy.buffer, vlightCopy.buffer],
+			payload: { kind: 'vlight-smooth', pos: posCopy, vlight: vlightCopy, nrm: nrmCopy },
+			transfer: [posCopy.buffer, vlightCopy.buffer, nrmCopy.buffer],
 		});
 	}
 

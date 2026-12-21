@@ -613,6 +613,21 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         mins: [i16; 3],
         maxs: [i16; 3],
         is_solid: bool,
+        flags: u8,
+    }
+    #[derive(serde::Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct PvsWorldLight {
+        origin: [f32; 3],
+        intensity: [f32; 3],
+        normal: [f32; 3],
+        cluster: i32,
+        kind: i32,
+        style: i32,
+        radius: f32,
+        constant_attn: f32,
+        linear_attn: f32,
+        quadratic_attn: f32,
     }
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
@@ -630,6 +645,13 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         bytes_per_row: usize,
         /// 每 leaf 25B（`valid: u8` + 6×4B `ColorRgbExp32`），供运行期动态实体按实时位置重采 ambient cube。
         leaf_ambient_b64: String,
+        /// WorldLights 保留 Source Z-up 坐标与原始强度，供运行期按与 Rust 相同的公式补光。
+        world_lights: Vec<PvsWorldLight>,
+        /// 天空遮挡 brush 的 CSR 偏移：`sky_occluder_sides_b64[offsets[i]..offsets[i+1]]` 为第 i 个实心 brush。
+        sky_occluder_offsets: Vec<u32>,
+        /// 天空遮挡侧平面（与 `vbsp::SkyOccluderSide` 同序）：每侧 5 个 little-endian f32
+        /// `[nx, ny, nz, dist, isSky]`，Source 坐标；TS 用它重放与 `Bsp::sky_visible_from` 相同的凸体射线。
+        sky_occluder_sides_b64: String,
     }
 
     // 坐标旋转 [x,y,z]→[y,z,x]（BSP Z-up → Three.js Y-up），与其他导出函数保持一致
@@ -667,6 +689,7 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
             mins: rotate_yup_i16(leaf.mins),
             maxs: rotate_yup_i16(leaf.maxs),
             is_solid: leaf.cluster < 0,
+            flags: leaf.flags(),
         })
         .collect();
 
@@ -737,7 +760,7 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
     };
 
     // ---- 5. 紧凑导出每 leaf 的 ambient cube（25B/leaf: valid + 6x ColorRgbExp32），与 Bsp::ambient_cube_at_point 同 HDR/LDR 口径 ----
-    let use_hdr = bsp.leaf_ambient_lighting_hdr.len() > bsp.leaf_ambient_lighting.len();
+    let use_hdr = !bsp.leaf_ambient_lighting_hdr.is_empty() && !bsp.leaf_ambient_indices_hdr.is_empty();
     let (amb_indices, amb_samples) = if use_hdr {
         (&bsp.leaf_ambient_indices_hdr, &bsp.leaf_ambient_lighting_hdr)
     } else {
@@ -767,6 +790,44 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         String::new()
     };
 
+    let world_lights: Vec<PvsWorldLight> = bsp
+        .world_lights
+        .iter()
+        .map(|light| PvsWorldLight {
+            origin: light.origin,
+            intensity: light.intensity,
+            normal: light.normal,
+            cluster: light.cluster,
+            kind: light.kind,
+            style: light.style,
+            radius: light.radius,
+            constant_attn: light.constant_attn,
+            linear_attn: light.linear_attn,
+            quadratic_attn: light.quadratic_attn,
+        })
+        .collect();
+
+    // ---- 6. 天空遮挡几何：与 `Bsp::sky_visible_from` 共用同一份实心 brush 侧平面（Source 坐标）----
+    let sky_occluder_offsets = bsp.sky_occluder_offsets.clone();
+    let sky_occluder_sides_b64 = {
+        let mut flat = Vec::with_capacity(bsp.sky_occluder_sides.len() * 5);
+        for side in &bsp.sky_occluder_sides {
+            flat.extend_from_slice(&[
+                side.normal[0],
+                side.normal[1],
+                side.normal[2],
+                side.dist,
+                if side.is_sky { 1.0 } else { 0.0 },
+            ]);
+        }
+        let mut bytes = Vec::with_capacity(flat.len() * 4);
+        for value in flat {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        use base64::Engine as _;
+        base64::engine::general_purpose::STANDARD.encode(&bytes)
+    };
+
     let pvs_data = PvsData {
         root_node: 0,
         nodes,
@@ -778,6 +839,9 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         cluster_count,
         bytes_per_row,
         leaf_ambient_b64,
+        world_lights,
+        sky_occluder_offsets,
+        sky_occluder_sides_b64,
     };
 
     serde_json::to_string(&pvs_data).map_err(|e| to_js_err(e, "序列化 PVS 数据失败"))

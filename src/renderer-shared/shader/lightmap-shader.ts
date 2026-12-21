@@ -19,6 +19,8 @@ export {
   LIGHTMAP_UV_CHANNEL_CORRECT,
   resolveLightmapUvChannel,
   loadLightmapAtlas,
+  loadPropLightmapAtlas,
+  loadPropLightmapAtlases,
   applyLightmapToMeshes,
   fullbrightUnlitLitMaterials,
 } from './lightmap/material-patch.js';
@@ -40,6 +42,7 @@ export {
   setFogMaxDensity,
   setActiveFogMaxDensity,
   getMapFogMaxDensity,
+  setWorldLightsPropCubeGainActive,
   setReflectionEnvMap,
   getReflectionEnvMapState,
 } from './lightmap/state.js';

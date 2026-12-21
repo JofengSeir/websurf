@@ -1,6 +1,6 @@
 /** 计时挑战状态机（debug 端入口）：委托共享 `SurfTimer`，同时保留旧版传送/移动回退接口。 */
-import type { Vec3 } from './physics/math/vec3.js';
-import type { TeleportDestination } from './world/teleport-manager.js';
+import type { Vec3 } from '../../../src/debug-tools/physics/math/vec3.js';
+import type { TeleportDestination } from '../../../src/debug-tools/world/teleport-manager.js';
 import type { MapZone, MapZoneLayout } from '../../../src/ts-shared/gameplay/map-zones.js';
 import {
 	formatTime,

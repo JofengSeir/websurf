@@ -1,6 +1,6 @@
 /** PVS 可见性管理器：把 `parse_pvs_data` 的 JSON 变成运行时可查询的可见集。 */
 
-import type { WasmPvsData, WasmPvsNode, WasmPvsLeaf } from './types.js';
+import type { WasmPvsData, WasmPvsNode, WasmPvsLeaf, WasmPvsWorldLight } from './types.js';
 import { base64ToBytes } from '../wasm/loader.js';
 
 /** 相机位置入参。只要求结构等价 `{x;y;z}`，故不引入共享向量类型——各工程传自己的 `Vec3`（`apps/debug/src/physics/math/vec3.ts`）/ `Vec3Like`（`apps/debug/src/world/types.ts`）。 */
@@ -28,6 +28,54 @@ const NEAR_DIRECTIONS: readonly (readonly [number, number, number])[] = [
 
 /** `radius` 的放大序列（由近到远）；每次探测半径 = radius × scale。 */
 const NEAR_RADIUS_SCALES: readonly number[] = [1, 3, 6, 10, 16, 24, 32];
+
+// 世界光补光参数：必须与 `src/wasm-core/vbsp/mod.rs` 的 `apply_world_lights` 保持同口径。
+const WORLD_LIGHT_POINT = 1;
+const WORLD_LIGHT_SKYLIGHT = 3;
+const LEAF_SKY_FLAGS = 0x01 | 0x04;
+const SKYLIGHT_SCALE = 1.0;
+const WORLD_LIGHT_MIN_CONTRIBUTION = 0.0002;
+const LIGHT_MIN_LIGHT_VALUE = 0.03;
+const CONSTANT_ATTN_FALLBACK_RADIUS = 2000;
+const MAX_WORLD_LIGHTS = 4;
+const WORLD_LIGHT_FACE_NORMALS: readonly (readonly [number, number, number])[] = [
+  [1, 0, 0],
+  [-1, 0, 0],
+  [0, 1, 0],
+  [0, -1, 0],
+  [0, 0, 1],
+  [0, 0, -1],
+];
+
+function worldLightAngleWeight(cosAngle: number): number {
+  return cosAngle > 0 ? cosAngle : 0;
+}
+
+/** 按 Source `engine/gl_drawlights.cpp` 的 `ComputeLightRadius` 计算世界光有效半径。 */
+export function computeWorldLightRadius(
+  light: Pick<WasmPvsWorldLight, 'intensity' | 'radius' | 'constantAttn' | 'linearAttn' | 'quadraticAttn'>,
+  isHdr = false,
+): number {
+  if (light.radius >= 1) {
+    return light.radius;
+  }
+  const minLight = isHdr ? LIGHT_MIN_LIGHT_VALUE * 0.5 : LIGHT_MIN_LIGHT_VALUE;
+  const intensity = Math.hypot(light.intensity[0], light.intensity[1], light.intensity[2]);
+  if (light.quadraticAttn === 0) {
+    if (light.linearAttn === 0) {
+      return CONSTANT_ATTN_FALLBACK_RADIUS;
+    }
+    return Math.max(0, (intensity / minLight - light.constantAttn) / light.linearAttn);
+  }
+  const a = light.quadraticAttn;
+  const b = light.linearAttn;
+  const c = light.constantAttn - intensity / minLight;
+  const discrim = b * b - 4 * a * c;
+  if (discrim < 0) {
+    return CONSTANT_ATTN_FALLBACK_RADIUS;
+  }
+  return Math.max(0, (-b + Math.sqrt(discrim)) / (2 * a));
+}
 
 // PvsManager
 
@@ -67,6 +115,12 @@ export class PvsManager {
   private readonly pvsBits: Uint8Array;
   /** 每 leaf 25B（valid + 6×RGBExp32）的紧凑环境光表；缺省或长度不符时为 null。 */
   private readonly leafAmbient: Uint8Array | null;
+  /** 世界光（Source 坐标）；缺省时为空数组，运行期只使用 leaf ambient。 */
+  private readonly worldLights: WasmPvsWorldLight[];
+  /** 天空遮挡 brush 的 CSR 偏移（每 brush 一段 side 下标）；缺失时 skylight 一律不叠加（fail-closed）。 */
+  private readonly skyOccluderOffsets: Uint32Array | null;
+  /** 天空遮挡侧平面：每侧 5 个 f32 `[nx,ny,nz,dist,isSky]`（Source 坐标，外法线）。 */
+  private readonly skyOccluderSides: Float32Array | null;
   /** cluster 总数，同时是位图位索引的上界。 */
   private readonly clusterCount: number;
   /** 每行字节数，用于把 cluster 映射到 `pvsBits` 的行首。 */
@@ -113,7 +167,35 @@ export class PvsManager {
     }
     this.clusterCount = data.clusterCount;
     this.bytesPerRow = data.bytesPerRow;
+    this.worldLights = Array.isArray(data.worldLights) ? data.worldLights : [];
     this.hasPvs = data.clusterCount > 0 && data.pvsBitsBase64.length > 0;
+    // 天空遮挡几何：与 Rust `Bsp::sky_visible_from` 共用同一份侧平面（little-endian f32，Source 坐标）。
+    let skyOffsets: Uint32Array | null = null;
+    let skySides: Float32Array | null = null;
+    if (
+      Array.isArray(data.skyOccluderOffsets) &&
+      data.skyOccluderOffsets.length >= 2 &&
+      typeof data.skyOccluderSidesB64 === 'string' &&
+      data.skyOccluderSidesB64.length > 0
+    ) {
+      const bytes = base64ToBytes(data.skyOccluderSidesB64);
+      if (bytes.byteLength > 0 && bytes.byteLength % 20 === 0) {
+        const sideCount = bytes.byteLength / 20;
+        const count = sideCount * 5;
+        const floats = new Float32Array(count);
+        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        for (let i = 0; i < count; i++) floats[i] = view.getFloat32(i * 4, true);
+        const offsets = Uint32Array.from(data.skyOccluderOffsets);
+        let valid = offsets[offsets.length - 1] <= sideCount;
+        for (let i = 1; valid && i < offsets.length; i++) valid = offsets[i] >= offsets[i - 1];
+        if (valid) {
+          skyOffsets = offsets;
+          skySides = floats;
+        }
+      }
+    }
+    this.skyOccluderOffsets = skyOffsets;
+    this.skyOccluderSides = skySides;
 
     // Base64 解码 → Uint8Array（共享单点：src/ts-shared/wasm/loader.ts 的 base64ToBytes）
     this.pvsBits = this.hasPvs
@@ -499,6 +581,11 @@ export class PvsManager {
     return this.leafAmbient !== null && this.nodes.length > 0;
   }
 
+  /** 当前地图是否带 WorldLights（prop cube 已走 lit 路径，与 raw fallback 的 gain 解耦）。 */
+  hasWorldLights(): boolean {
+    return this.worldLights.length > 0;
+  }
+
   /** 按世界坐标（Y-up）从 BSP 树定位所在 leaf，解码 6 面线性 RGB ambient cube 写入 `out`（长度 >= 18）。 */
   getAmbientCubeAt(pos: PvsVec3, out: Float32Array): boolean {
     if (!this.leafAmbient || this.nodes.length === 0 || out.length < 18) {
@@ -521,6 +608,235 @@ export class PvsManager {
       out[j * 3 + 2] = this.leafAmbient[foff + 2] * scale;
     }
     return true;
+  }
+
+  /**
+   * 与 [`getAmbientCubeAt`] 相同的 leaf ambient 结果，再叠加所在 leaf 可见的 WorldLights 点光/天光。
+   * 世界光坐标是 Source Z-up；入参 pos 为 Three.js Y-up，换算为 Source [z,x,y] 后参与计算。
+   */
+  getLitAmbientCubeAt(pos: PvsVec3, out: Float32Array): boolean {
+    if (!this.getAmbientCubeAt(pos, out)) {
+      return false;
+    }
+    if (this.worldLights.length === 0) {
+      return true;
+    }
+    const li = this.findLeaf(pos);
+    const leaf = li >= 0 ? this.leaves[li] : undefined;
+    const targetCluster = leaf?.cluster ?? -1;
+    const leafFlags = leaf?.flags ?? 0;
+    const px = pos.z;
+    const py = pos.x;
+    const pz = pos.y;
+    const candidates: Array<{
+      strength: number;
+      index: number;
+      dx: number;
+      dy: number;
+      dz: number;
+      r: number;
+      g: number;
+      b: number;
+    }> = [];
+
+    for (let i = 0; i < this.worldLights.length; i++) {
+      const light = this.worldLights[i];
+      if (light.style !== 0) continue;
+      if (light.kind === WORLD_LIGHT_POINT) {
+        if (!this.pvsAllowsWorldLight(targetCluster, light.cluster)) continue;
+        const dx = light.origin[0] - px;
+        const dy = light.origin[1] - py;
+        const dz = light.origin[2] - pz;
+        const distSq = dx * dx + dy * dy + dz * dz;
+        const radius = light.radius >= 1 ? light.radius : computeWorldLightRadius(light, false);
+        if (distSq > radius * radius) continue;
+        const dist = Math.sqrt(distSq);
+        if (dist < 1e-4) continue;
+        const attenuation =
+          light.constantAttn + light.linearAttn * dist + light.quadraticAttn * distSq;
+        if (attenuation <= 1e-12) continue;
+        const falloff = 1 / attenuation;
+        const peak = Math.max(light.intensity[0], light.intensity[1], light.intensity[2]);
+        const strength = peak * falloff;
+        if (strength < WORLD_LIGHT_MIN_CONTRIBUTION) continue;
+        if (!this.isSegmentUnoccluded(px, py, pz, light.origin[0], light.origin[1], light.origin[2])) continue;
+        candidates.push({
+          strength,
+          index: i,
+          dx: dx / dist,
+          dy: dy / dist,
+          dz: dz / dist,
+          r: light.intensity[0] * falloff,
+          g: light.intensity[1] * falloff,
+          b: light.intensity[2] * falloff,
+        });
+      } else if (light.kind === WORLD_LIGHT_SKYLIGHT) {
+        if ((leafFlags & LEAF_SKY_FLAGS) === 0) continue;
+        const nx = light.normal[0];
+        const ny = light.normal[1];
+        const nz = light.normal[2];
+        const lenSq = nx * nx + ny * ny + nz * nz;
+        if (lenSq <= 1e-12) continue;
+        const len = Math.sqrt(lenSq);
+        const ux = -nx / len;
+        const uy = -ny / len;
+        const uz = -nz / len;
+        // leaf.flags 只做快速淘汰；还要沿 -normal 做真实遮挡射线（命中天空侧才算见到 sky）。
+        if (this.skyOccluderSides === null || !this.isSkyVisibleFrom(px, py, pz, ux, uy, uz)) continue;
+        const peak = Math.max(light.intensity[0], light.intensity[1], light.intensity[2]);
+        const strength = peak * SKYLIGHT_SCALE;
+        if (strength < WORLD_LIGHT_MIN_CONTRIBUTION) continue;
+        candidates.push({
+          strength,
+          index: i,
+          dx: ux,
+          dy: uy,
+          dz: uz,
+          r: light.intensity[0] * SKYLIGHT_SCALE,
+          g: light.intensity[1] * SKYLIGHT_SCALE,
+          b: light.intensity[2] * SKYLIGHT_SCALE,
+        });
+      }
+    }
+    candidates.sort((a, b) => (b.strength - a.strength) || (a.index - b.index));
+    const limit = Math.min(candidates.length, MAX_WORLD_LIGHTS);
+    for (let k = 0; k < limit; k++) {
+      const c = candidates[k];
+      for (let face = 0; face < 6; face++) {
+        const n = WORLD_LIGHT_FACE_NORMALS[face];
+        const weight = worldLightAngleWeight(n[0] * c.dx + n[1] * c.dy + n[2] * c.dz);
+        if (weight <= 0) continue;
+        out[face * 3] += weight * c.r;
+        out[face * 3 + 1] += weight * c.g;
+        out[face * 3 + 2] += weight * c.b;
+      }
+    }
+    return true;
+  }
+
+  /** 与 Rust `Bsp::segment_unoccluded` 同算法：检测线段是否穿过任一实心 brush；无遮挡数据时放行。 */
+  private isSegmentUnoccluded(
+    px: number, py: number, pz: number,
+    qx: number, qy: number, qz: number,
+  ): boolean {
+    const offsets = this.skyOccluderOffsets;
+    const sides = this.skyOccluderSides;
+    if (!offsets || !sides || offsets.length < 2) return true;
+    const dx = qx - px;
+    const dy = qy - py;
+    const dz = qz - pz;
+    const distSq = dx * dx + dy * dy + dz * dz;
+    if (!(distSq > 1e-8)) return true;
+    const dist = Math.sqrt(distSq);
+    const inv = 1 / dist;
+    const ux = dx * inv;
+    const uy = dy * inv;
+    const uz = dz * inv;
+    const eps = Math.min(1, dist * 0.01);
+    for (let b = 0; b + 1 < offsets.length; b++) {
+      const start = offsets[b];
+      const end = offsets[b + 1];
+      if (end <= start || end * 5 > sides.length) continue;
+      let tEnter = -Infinity;
+      let tExit = Infinity;
+      let overlaps = true;
+      for (let s = start; s < end; s++) {
+        const base = s * 5;
+        const nx = sides[base];
+        const ny = sides[base + 1];
+        const nz = sides[base + 2];
+        const planeDist = sides[base + 3];
+        const denom = nx * ux + ny * uy + nz * uz;
+        const numer = planeDist - (nx * px + ny * py + nz * pz);
+        if (Math.abs(denom) < 1e-20) {
+          if (numer < 0) { overlaps = false; break; }
+          continue;
+        }
+        const t = numer / denom;
+        if (denom < 0) {
+          if (t > tEnter) tEnter = t;
+        } else if (t < tExit) {
+          tExit = t;
+        }
+        if (tEnter > tExit) { overlaps = false; break; }
+      }
+      if (overlaps && tExit > eps && tEnter < dist - eps) return false;
+    }
+    return true;
+  }
+
+  /**
+   * 与 Rust `Bsp::sky_visible_from` 同算法：对每个实心 brush 凸体做射线裁剪（内部满足 `n·x <= d`），
+   * 取所有 brush 的最近进入点；只有该进入侧是天空才返回 true。起点在实心 brush 内 → false；
+   * 没有遮挡数据或射线没命中任何实心 brush → false（fail-closed）。坐标均为 Source Z-up。
+   */
+  private isSkyVisibleFrom(
+    px: number, py: number, pz: number,
+    dx: number, dy: number, dz: number,
+  ): boolean {
+    const offsets = this.skyOccluderOffsets;
+    const sides = this.skyOccluderSides;
+    if (!offsets || !sides || offsets.length < 2) return false;
+    const lenSq = dx * dx + dy * dy + dz * dz;
+    if (!(lenSq > 1e-12)) return false;
+    const inv = 1 / Math.sqrt(lenSq);
+    const ux = dx * inv;
+    const uy = dy * inv;
+    const uz = dz * inv;
+    let bestT = Infinity;
+    let bestIsSky = false;
+    for (let b = 0; b + 1 < offsets.length; b++) {
+      const start = offsets[b];
+      const end = offsets[b + 1];
+      if (end <= start || end * 5 > sides.length) continue;
+      let tEnter = -Infinity;
+      let tExit = Infinity;
+      let enterIsSky = false;
+      let overlaps = true;
+      for (let s = start; s < end; s++) {
+        const base = s * 5;
+        const nx = sides[base];
+        const ny = sides[base + 1];
+        const nz = sides[base + 2];
+        const dist = sides[base + 3];
+        const denom = nx * ux + ny * uy + nz * uz;
+        const numer = dist - (nx * px + ny * py + nz * pz);
+        if (Math.abs(denom) < 1e-20) {
+          if (numer < 0) { overlaps = false; break; }
+          continue;
+        }
+        const t = numer / denom;
+        if (denom < 0) {
+          if (t > tEnter) { tEnter = t; enterIsSky = sides[base + 4] > 0.5; }
+        } else if (t < tExit) {
+          tExit = t;
+        }
+        if (tEnter > tExit) { overlaps = false; break; }
+      }
+      if (!overlaps || tExit < 0) continue;
+      if (tEnter < 0) return false;
+      if (tEnter < bestT) { bestT = tEnter; bestIsSky = enterIsSky; }
+    }
+    return bestIsSky;
+  }
+
+  /** 目标 cluster 的 PVS 明确不可见时返回 false；无 PVS 或簇号无效时按未知放行。 */
+  private pvsAllowsWorldLight(targetCluster: number, lightCluster: number): boolean {
+    if (
+      !this.hasPvs
+      || targetCluster < 0
+      || targetCluster >= this.clusterCount
+      || lightCluster < 0
+      || lightCluster >= this.clusterCount
+    ) {
+      return true;
+    }
+    const rowStart = targetCluster * this.bytesPerRow;
+    if (rowStart + this.bytesPerRow > this.pvsBits.length) {
+      return true;
+    }
+    const byte = this.pvsBits[rowStart + (lightCluster >> 3)];
+    return (byte & (1 << (lightCluster & 7))) !== 0;
   }
 
   /** 当前可见集的元素个数。本仓零调用点（同数据可从 `getStats.visibleCount` 取）。 */

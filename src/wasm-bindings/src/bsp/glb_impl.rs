@@ -85,6 +85,7 @@ fn export_glb_impl(
         models,
         static_props,
         entry_names,
+        prop_lightmap_atlas,
     } = proc.take_models_for(&bsp, opts.vhv_log)?;
 
     // 基名 VMT 回退索引与 VMT 回退表只对带默认纹理包的路径有意义；裸导出保持空表。
@@ -152,6 +153,7 @@ fn export_glb_impl(
         } else {
             Vec::new()
         },
+        prop_lightmap_atlas,
     };
     let integrator =
         ModelIntegrator::from_in_memory(resources, ExportOptions { include_lights: opts.include_lights });

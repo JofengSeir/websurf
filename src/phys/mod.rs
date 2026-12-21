@@ -937,8 +937,11 @@ impl PhysWorld {
             .unwrap_or([0.0; 3]);
         let delta = [x - previous[0], y - previous[1], z - previous[2]];
         let moved = self.world.set_entity_offset(entity, [x, y, z]);
-        if moved > 0 && (delta[0] != 0.0 || delta[1] != 0.0 || delta[2] != 0.0) {
-            self.carry_player_on_moved_brush(entity, previous, delta);
+        if moved > 0 && !self.noclip && (delta[0] != 0.0 || delta[1] != 0.0 || delta[2] != 0.0) {
+            let carried = self.carry_player_on_moved_brush(entity, previous, delta);
+            if !carried && (delta[0].abs() > 1e-6 || delta[2].abs() > 1e-6) {
+                self.push_player_by_moved_brush(entity, [x, y, z], delta);
+            }
         }
         moved
     }
@@ -949,9 +952,9 @@ impl PhysWorld {
     /// 判定用**移动前**的几何（`dynamic_base_solids + previous`）：脚底 y 与 brush 顶面差 ≤ 2 HU、
     /// 水平位置落在 brush AABB 外扩 2 HU 内即视为「站在上面」。命中第一个这样的 brush 就
     /// 整段位移，忽略其余 brush。
-    fn carry_player_on_moved_brush(&mut self, entity: i32, previous: [f64; 3], delta: [f64; 3]) {
+    fn carry_player_on_moved_brush(&mut self, entity: i32, previous: [f64; 3], delta: [f64; 3]) -> bool {
         if !self.player.on_ground {
-            return;
+            return false;
         }
         let feet = self.player.origin;
         for (_, base) in &self.world.dynamic_base_solids {
@@ -975,9 +978,95 @@ impl PhysWorld {
                 self.player.origin[0] += delta[0];
                 self.player.origin[1] += delta[1];
                 self.player.origin[2] += delta[2];
-                return;
+                return true;
             }
         }
+        false
+    }
+
+    /// 水平移动的实心 brush 撞上玩家时把玩家沿前进方向往前挤开，避免矿车/移动门直接穿人。
+    fn push_player_by_moved_brush(&mut self, entity: i32, current: [f64; 3], delta: [f64; 3]) {
+        let idx = entity as usize;
+        if idx < self.world.entity_solid.len() && !self.world.entity_solid[idx] {
+            return;
+        }
+        let origin = self.player.origin;
+        let mins = self.player.mins();
+        let maxs = self.player.maxs();
+        let p_min = [origin[0] + mins[0], origin[1] + mins[1], origin[2] + mins[2]];
+        let p_max = [origin[0] + maxs[0], origin[1] + maxs[1], origin[2] + maxs[2]];
+        let mut push = [0.0_f64; 3];
+        let mut hit = false;
+        for (_, base) in &self.world.dynamic_base_solids {
+            if base.entity != entity {
+                continue;
+            }
+            let b_min = [
+                base.min[0] + current[0],
+                base.min[1] + current[1],
+                base.min[2] + current[2],
+            ];
+            let b_max = [
+                base.max[0] + current[0],
+                base.max[1] + current[1],
+                base.max[2] + current[2],
+            ];
+            if p_max[0] <= b_min[0] || p_min[0] >= b_max[0] {
+                continue;
+            }
+            if p_max[1] <= b_min[1] || p_min[1] >= b_max[1] {
+                continue;
+            }
+            if p_max[2] <= b_min[2] || p_min[2] >= b_max[2] {
+                continue;
+            }
+            hit = true;
+            let mut px = delta[0];
+            let mut pz = delta[2];
+            if delta[0].abs() >= delta[2].abs() {
+                if delta[0] > 0.0 {
+                    let need = (b_max[0] - p_min[0]) + 0.125;
+                    if need > px {
+                        px = need;
+                    }
+                } else if delta[0] < 0.0 {
+                    let need = (b_min[0] - p_max[0]) - 0.125;
+                    if need < px {
+                        px = need;
+                    }
+                }
+            } else if delta[2] > 0.0 {
+                let need = (b_max[2] - p_min[2]) + 0.125;
+                if need > pz {
+                    pz = need;
+                }
+            } else if delta[2] < 0.0 {
+                let need = (b_min[2] - p_max[2]) - 0.125;
+                if need < pz {
+                    pz = need;
+                }
+            }
+            if px.abs() > push[0].abs() {
+                push[0] = px;
+            }
+            if pz.abs() > push[2].abs() {
+                push[2] = pz;
+            }
+        }
+        if !hit || (push[0] == 0.0 && push[2] == 0.0) {
+            return;
+        }
+        let target = [origin[0] + push[0], origin[1], origin[2] + push[2]];
+        let saved_solid = self.world.entity_solid.get(idx).copied();
+        if idx < self.world.entity_solid.len() {
+            self.world.entity_solid[idx] = false;
+        }
+        let tr = self.world.trace(&origin, &target, &mins, &maxs);
+        if let Some(prev_solid) = saved_solid {
+            self.world.entity_solid[idx] = prev_solid;
+        }
+        self.player.origin[0] = origin[0] + (target[0] - origin[0]) * tr.fraction;
+        self.player.origin[2] = origin[2] + (target[2] - origin[2]) * tr.fraction;
     }
 
     /// 查询某个实体 brush 当前的位移（诊断 / 断言用；未登记返回 `[0,0,0]`）。
@@ -1073,6 +1162,16 @@ impl PhysWorld {
     /// 某个实体的传送触发区域当前是否启用（诊断 / 宿主回读用）。
     pub fn teleport_enabled(&self, entity: i32) -> bool {
         self.teleport.trigger_enabled(entity)
+    }
+
+    /// 运行期更新传送落点实体坐标（Y-up，对应 `AddOutput origin` 移动 `info_teleport_destination`）。
+    pub fn set_teleport_destination_origin(&mut self, entity: i32, x: f64, y: f64, z: f64) -> bool {
+        self.teleport.set_destination_origin(entity, x, y, z) > 0
+    }
+
+    /// 运行期更新传送触发器目标落点名（对应 `AddOutput target` / `SetRemoteDestination`）。
+    pub fn set_teleport_target(&mut self, entity: i32, target: &str) -> bool {
+        self.teleport.set_trigger_target(entity, target) > 0
     }
 
     /// 门控总开关（默认开，`from_json` 置 true）。`false` = 忽略所有 filter 门控（含未知 filter），
@@ -1657,18 +1756,24 @@ fn noclip_step(p: &mut Player, dt: f64, params: &PhysParams) {
     let fmove = (if p.input.forward { 1.0 } else { 0.0 }) - (if p.input.back { 1.0 } else { 0.0 });
     let smove = (if p.input.right { 1.0 } else { 0.0 }) - (if p.input.left { 1.0 } else { 0.0 });
     if fmove == 0.0 && smove == 0.0 {
+        p.velocity = [0.0, 0.0, 0.0];
         return;
     }
-    // noclip_speed 基准；sprint（Shift）再 ×4 加速
-    let speed = params.noclip_speed * if p.input.walk { 4.0 } else { 1.0 } * dt;
+    // noclip_speed 基准；sprint（Shift）再 ×4 加速；同步写入 velocity，关闭飞行时无缝保持飞行惯性。
+    let speed_per_sec = params.noclip_speed * if p.input.walk { 4.0 } else { 1.0 };
     let yaw_rad = p.yaw * (std::f64::consts::PI / 180.0);
     let pitch_rad = p.pitch * (std::f64::consts::PI / 180.0);
     let cp = pitch_rad.cos();
     let fwd = [-yaw_rad.sin() * cp, pitch_rad.sin(), -yaw_rad.cos() * cp];
     let right = [yaw_rad.cos(), 0.0, -yaw_rad.sin()];
-    p.origin[0] += (fwd[0] * fmove + right[0] * smove) * speed;
-    p.origin[1] += fwd[1] * fmove * speed;
-    p.origin[2] += (fwd[2] * fmove + right[2] * smove) * speed;
+    let vx = (fwd[0] * fmove + right[0] * smove) * speed_per_sec;
+    let vy = fwd[1] * fmove * speed_per_sec;
+    let vz = (fwd[2] * fmove + right[2] * smove) * speed_per_sec;
+    p.velocity = [vx, vy, vz];
+    p.on_ground = false;
+    p.origin[0] += vx * dt;
+    p.origin[1] += vy * dt;
+    p.origin[2] += vz * dt;
     p.prev_origin = p.origin;
 }
 

@@ -2,6 +2,9 @@
 
 export type RoundPhase = 'freeze' | 'active' | 'ended';
 
+/** 回合/关卡切换类型：下一回合 / 复原当前关 / 重载地图（归零）。 */
+export type RoundTransitionKind = 'next-round' | 'reset-stage' | 'restart-map';
+
 /** `mp_freezetime` 与 `mp_roundtime` 已换算为秒；`mp_roundtime 0` 表示不限时。 */
 export interface RoundSettings {
   freezeTime: number;
@@ -89,6 +92,23 @@ export class RoundController {
   reset(): void {
     this._phase = 'freeze';
     this._roundNumber = 1;
+    this._freezeRemaining = this._freezeTime;
+    this._roundRemaining = this._roundTime;
+    this._roundEndRemaining = 0;
+  }
+
+  /** 主动切入下一回合（回合号 +1，重置冻结与回合计时）。 */
+  startNextRound(): void {
+    this._roundNumber += 1;
+    this._phase = 'freeze';
+    this._freezeRemaining = this._freezeTime;
+    this._roundRemaining = this._roundTime;
+    this._roundEndRemaining = 0;
+  }
+
+  /** 复原当前回合/关卡（保持回合号不变，回到冻结期重新计时）。 */
+  restartCurrentRound(): void {
+    this._phase = 'freeze';
     this._freezeRemaining = this._freezeTime;
     this._roundRemaining = this._roundTime;
     this._roundEndRemaining = 0;

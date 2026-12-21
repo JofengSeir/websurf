@@ -1,7 +1,7 @@
 /** PCF 粒子系统使用的程序化 Canvas2D 贴图生成器。 */
 
 import * as THREE from 'three';
-import { create2dCanvas } from '../render/canvas-compat.js';
+import { create2dCanvas } from '../render/create-renderer.js';
 
 /** 光柱横截面贴图：按 `laser01.vtf` 的 RGB 阶梯剖面重建（不是高斯软边）。 */
 export function makeBeamTexture(): THREE.Texture {

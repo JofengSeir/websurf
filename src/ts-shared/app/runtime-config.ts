@@ -2,6 +2,7 @@
 
 import { PHYSICS_PARAM_DEFAULTS } from '../phys/param-defaults.js';
 import { COMPUTE_CAP_DEFAULT } from './compute-cap.js';
+import { HUD_DEFAULTS, type SpeedMode } from '../gameplay/practice.js';
 import type { OptimizeFlags } from '../../renderer-shared/config/optimize-flags.js';
 
 export interface BasePhysicsConfig {
@@ -28,6 +29,12 @@ export interface BaseInputConfig {
   noclipSpeed: number;
 }
 
+export interface BasePlayerConfig {
+  halfWidth: number;
+  standHeight: number;
+  duckHeight: number;
+}
+
 export interface CrosshairConfig {
   color: string;
   size: number;
@@ -35,6 +42,15 @@ export interface CrosshairConfig {
   gap: number;
   outline: boolean;
   dot: boolean;
+}
+
+export interface BaseHudConfig {
+  speedMode: SpeedMode;
+  showSpeed: boolean;
+  showKeys: boolean;
+  showFps: boolean;
+  showCrosshair: boolean;
+  crosshair: CrosshairConfig;
 }
 
 export interface TextureConfig {
@@ -67,6 +83,12 @@ export const DEFAULT_BASE_INPUT: BaseInputConfig = {
   noclipSpeed: 800,
 };
 
+export const DEFAULT_BASE_PLAYER: BasePlayerConfig = {
+  halfWidth: 16,
+  standHeight: 72,
+  duckHeight: 55,
+};
+
 export const DEFAULT_CROSSHAIR: CrosshairConfig = {
   color: '#4ade80',
   size: 6,
@@ -74,6 +96,12 @@ export const DEFAULT_CROSSHAIR: CrosshairConfig = {
   gap: 4,
   outline: true,
   dot: false,
+};
+
+export const DEFAULT_BASE_HUD: BaseHudConfig = {
+  ...HUD_DEFAULTS,
+  showCrosshair: true,
+  crosshair: { ...DEFAULT_CROSSHAIR },
 };
 
 /** 按段浅合并 patch：段不存在或非对象时静默返回。 */

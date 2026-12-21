@@ -36,6 +36,8 @@ export interface SceneDataMessage {
   } | null;
   /** Source 实体 I/O 无损数据（`buildWorldBundle` 的 `entityIoJson`）。 */
   entityIoJson?: string;
+  /** `color_correction` LUT 列表（`buildWorldBundle` 的 `colorCorrectionsJson`）。 */
+  colorCorrectionsJson?: string;
   /** debug 端调试可视化用字段（可选）。 */
   brushJson?: string;
   triJson?: string;

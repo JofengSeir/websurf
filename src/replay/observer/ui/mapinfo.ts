@@ -1,8 +1,8 @@
 /** 地图信息面板 + 出生点导航（右侧「地图」标签页的内容，挂在 `#pane-map` 下）。 */
 
-import { el, foldBox, section } from '../../support/dom.js';
+import { el, foldBox, section } from '../../../ts-shared/app/dom-helpers.js';
 import { spawnPointAng } from '../core/spawn.js';
-import type { Pose } from '../../support/pose.js';
+import type { Pose } from '../../types.js';
 import type { BspLoadResult } from '../core/bsp.js';
 
 export interface WorldBox {

@@ -1,5 +1,6 @@
 /** brush 实体与可交互实体家族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
+import { g_Runtime } from '../types.js';
 import { parseVec3 } from '../map-data.js';
 import { entityStartSolidRaw } from '../start-solid.js';
 import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
@@ -118,7 +119,7 @@ const SF_DOOR_NO_AUTO_RETURN = 32;
 const SF_DOOR_START_OPEN_OBSOLETE = 512;
 
 /** 移动 brush 的动画步长（秒）：20ms 一次，与 tick 对齐；只影响平滑度，不影响总时长。 */
-const MOVE_STEP_SECONDS = 0.02;
+const MOVE_STEP_SECONDS = 1 / 1000;
 
 // func_door 平移换算（Source SDK 2013 `game/server/doors.cpp`） `CBaseDoor::Spawn`：`AngleVectors(movedir)` →
 
@@ -1010,12 +1011,28 @@ export const FuncBreakableClass: EntityClass = {
   ],
 };
 
-/** 破坏只发生一次；禁用 brush 同时让静态几何与碰撞不再阻挡玩家。 */
+/** 破坏只发生一次；禁用 brush 碰撞/显隐，并同步清理挂接在它上面的视觉子模型（如 NPC/Boss 的 prop_dynamic）。 */
 function breakBreakable(entity: Entity, activator: Entity | null): void {
   if (entity.getBool('broken', false)) return;
   entity.set('broken', true);
   entity.runtime.host.setBrushEnabled?.(entity.index, false);
   fire(entity, 'OnBreak', activator);
+  if (entity.targetname) {
+    const parentKey = entity.targetname.toLowerCase();
+    for (const child of [...(entity.runtime.entList?.entities ?? [])]) {
+      if (child === entity || child.markedForDeletion) continue;
+      if (child.getString('parentname', '').trim().toLowerCase() !== parentKey) continue;
+      const cls = child.classname.toLowerCase();
+      if (
+        cls.startsWith('prop_dynamic')
+        || cls.startsWith('prop_physics')
+        || cls.startsWith('env_sprite')
+        || cls === 'info_particle_system'
+      ) {
+        child.kill();
+      }
+    }
+  }
 }
 
 /** 与 `CBreakable::UpdateHealth` 对齐：变化时按最大生命归一化通知，非正生命触发破坏。 */
@@ -1072,19 +1089,181 @@ export const FuncConveyorClass: EntityClass = {
   },
 };
 
+// path_track & func_tracktrain
+const TRACKTRAIN_DT = 1 / 64;
+
+function trackTrainEmitOffset(entity: Entity): void {
+  const spawn = entity.spawnOrigin ?? entity.get<readonly [number, number, number]>('trainSpawnOrigin');
+  if (!spawn) return;
+  const dx = entity.origin[0] - spawn[0];
+  const dy = entity.origin[1] - spawn[1];
+  const dz = entity.origin[2] - spawn[2];
+  // Entity.origin 与 spawnOrigin 均已由 parseMapData 换算为 Y-up 坐标。
+  entity.runtime.host.setBrushOffset?.(entity.index, [dx, dy, dz]);
+}
+
+function trackTrainResolveTrack(entity: Entity, name: string): Entity | null {
+  void entity;
+  const trimmed = name.trim();
+  if (!trimmed) return null;
+  return (g_Runtime.entList?.findFirstByName(trimmed) as Entity | null) ?? null;
+}
+
+function trackTrainStep(entity: Entity): void {
+  if (entity.markedForDeletion || !entity.getBool('trainMoving', false)) {
+    entity.clearThink();
+    return;
+  }
+  const next = entity.get<Entity | null>('trainNextTrack');
+  if (!next || next.markedForDeletion) {
+    entity.set('trainMoving', false);
+    entity.clearThink();
+    return;
+  }
+  const speed = Math.abs(entity.getNumber('trainSpeed', 100));
+  if (!(speed > 0)) {
+    entity.setThink(() => trackTrainStep(entity), TRACKTRAIN_DT);
+    return;
+  }
+  const dx = next.origin[0] - entity.origin[0];
+  const dy = next.origin[1] - entity.origin[1];
+  const dz = next.origin[2] - entity.origin[2];
+  const dist = Math.hypot(dx, dy, dz);
+  const move = speed * TRACKTRAIN_DT;
+  if (dist <= move || dist <= 1e-4) {
+    entity.origin = [next.origin[0], next.origin[1], next.origin[2]];
+    entity.set('trainCurrentTrack', next);
+    const nextName = next.getString('target', '');
+    const following = trackTrainResolveTrack(entity, nextName);
+    entity.set('trainNextTrack', following);
+    trackTrainEmitOffset(entity);
+    next.fire('OnPass', entity, next);
+    if (entity.markedForDeletion || !following || following === next) {
+      entity.set('trainMoving', false);
+      entity.clearThink();
+      return;
+    }
+  } else {
+    const k = move / dist;
+    entity.origin = [
+      entity.origin[0] + dx * k,
+      entity.origin[1] + dy * k,
+      entity.origin[2] + dz * k,
+    ];
+    trackTrainEmitOffset(entity);
+  }
+  entity.setThink(() => trackTrainStep(entity), TRACKTRAIN_DT);
+}
+
+function trackTrainStart(entity: Entity): void {
+  const cur = entity.get<Entity | null>('trainCurrentTrack');
+  let next = entity.get<Entity | null>('trainNextTrack');
+  if (!next && cur) {
+    next = trackTrainResolveTrack(entity, cur.getString('target', ''));
+    entity.set('trainNextTrack', next);
+  }
+  if (!next) return;
+  entity.set('trainMoving', true);
+  entity.setThink(() => trackTrainStep(entity), TRACKTRAIN_DT);
+}
+
+export const PathTrackClass: EntityClass = {
+  name: 'path_track',
+  base: 'point',
+  keyfields: [
+    { name: 'target', type: 'string', defaultValue: '' },
+    { name: 'speed', type: 'float', defaultValue: 0 },
+    { name: 'orientationtype', type: 'int', defaultValue: 1 },
+    { name: 'altpath', type: 'string', defaultValue: '' },
+  ],
+  outputs: [{ name: 'OnPass', kind: 'event' }],
+};
+
+export const FuncTrackTrainClass: EntityClass = {
+  name: 'func_tracktrain',
+  base: 'base_toggle',
+  brush: true,
+  keyfields: [
+    { name: 'target', type: 'string', defaultValue: '' },
+    { name: 'speed', type: 'float', defaultValue: 100 },
+    { name: 'startspeed', type: 'float', defaultValue: 0 },
+    { name: 'height', type: 'float', defaultValue: 0 },
+    { name: 'wheels', type: 'float', defaultValue: 50 },
+    { name: 'orientationtype', type: 'int', defaultValue: 1 },
+  ],
+  inputs: [
+    input('StartForward', FIELD_VOID, (e) => trackTrainStart(e)),
+    input('StartBackward', FIELD_VOID, (e) => trackTrainStart(e)),
+    input('Resume', FIELD_VOID, (e) => trackTrainStart(e)),
+    input('Stop', FIELD_VOID, (e) => {
+      e.set('trainMoving', false);
+      e.clearThink();
+    }),
+    input('SetSpeed', FIELD_FLOAT, (e, d) => {
+      const maxSpeed = Math.abs(e.getNumber('trainMaxSpeed', 100)) || 100;
+      const frac = Math.min(1, Math.max(-1, d.value.float()));
+      e.set('trainSpeed', Math.abs(frac) * maxSpeed);
+      if (frac !== 0) trackTrainStart(e);
+    }),
+    input('SetSpeedReal', FIELD_FLOAT, (e, d) => {
+      const spd = Math.abs(d.value.float());
+      e.set('trainSpeed', spd);
+      if (spd > 0) trackTrainStart(e);
+    }),
+    input('TeleportToPathTrack', FIELD_STRING, (e, d) => {
+      const track = trackTrainResolveTrack(e, d.value.string());
+      if (!track) return;
+      e.origin = [track.origin[0], track.origin[1], track.origin[2]];
+      e.set('trainCurrentTrack', track);
+      e.set('trainNextTrack', trackTrainResolveTrack(e, track.getString('target', '')));
+      trackTrainEmitOffset(e);
+      track.fire('OnPass', e, track);
+    }),
+  ],
+  spawn: (e) => {
+    const maxSpeed = Math.abs(e.getNumber('speed', 100)) || 100;
+    const startSpeed = Math.abs(e.getNumber('startspeed', 0)) || maxSpeed;
+    e.set('trainSpawnOrigin', [e.origin[0], e.origin[1], e.origin[2]] as const);
+    e.set('trainMaxSpeed', maxSpeed);
+    e.set('trainSpeed', startSpeed);
+    e.set('trainMoving', false);
+    e.set('trainCurrentTrack', null);
+    e.set('trainNextTrack', null);
+  },
+  activate: (e) => {
+    if (e.markedForDeletion) return;
+    const first = trackTrainResolveTrack(e, e.getString('target', ''));
+    if (!first) return;
+    e.origin = [first.origin[0], first.origin[1], first.origin[2]];
+    e.set('trainCurrentTrack', first);
+    e.set('trainNextTrack', trackTrainResolveTrack(e, first.getString('target', '')));
+    trackTrainEmitOffset(e);
+    first.fire('OnPass', e, first);
+  },
+};
+
 export function registerBrushClasses(): void {
   for (const cls of [
     FuncButtonClass, FuncDoorClass, FuncBrushClass, FuncWallToggleClass,
     FuncMovelinearClass, FuncRotatingClass, FuncBreakableClass, FuncConveyorClass,
+    PathTrackClass, FuncTrackTrainClass,
   ]) registerClass(cls);
   // 旋转门有独立的角度状态机（doors.cpp CRotDoor），不能复用 func_door 的平移/0.1s 隐藏近似。
   registerClass(FuncDoorRotatingClass);
   registerClass({ ...FuncDoorClass, name: 'func_water_analog' });
   registerClass({ ...FuncButtonClass, name: 'func_rot_button' });
   registerClass({ ...FuncButtonClass, name: 'momentary_rot_button' });
-  // 物理实体保留生命与破坏 I/O，继承同一份实现并进入 `func_breakable` 类族。
+  // 物理实体保留生命与破坏 I/O，继承同一份实现并补齐重力/运动开关输入（供浮空 Boss 等 physbox 使用）。
+  const physboxInputs = [
+    ...(FuncBreakableClass.inputs ?? []),
+    input('DisableGravity', FIELD_VOID, (e) => e.set('gravityEnabled', false)),
+    input('EnableGravity', FIELD_VOID, (e) => e.set('gravityEnabled', true)),
+    input('DisableMotion', FIELD_VOID, (e) => e.set('motionEnabled', false)),
+    input('EnableMotion', FIELD_VOID, (e) => e.set('motionEnabled', true)),
+    input('Wake', FIELD_VOID, (e) => e.set('motionEnabled', true)),
+  ];
   for (const name of ['func_physbox', 'func_physbox_multiplayer']) {
-    registerClass({ ...FuncBreakableClass, name, base: FuncBreakableClass.name });
+    registerClass({ ...FuncBreakableClass, name, base: FuncBreakableClass.name, inputs: physboxInputs });
   }
   for (const name of PLAIN_BRUSH) registerClass({ name, base: 'base', brush: true });
 }

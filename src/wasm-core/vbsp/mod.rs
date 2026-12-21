@@ -25,9 +25,10 @@
 //! 边界：只做解析、组装与跨表校验；不解释各 lump 的内部布局（那是 `data/**` 的职责），
 //! 不做几何与光照计算——`prop_ambient_cube` 是唯一对外的查询例外。
 //!
-//! 测试归属：本文件 3 个 `#[test]`：`test_leaf_clusters`（钉 `Leaves::clusters` 的分组语义）、
-//! `tf2_file`（`#[ignore]`，要求工作目录下存在本地 BSP 文件）与
-//! `vbsp_leaf_at_handles_cyclic_nodes_without_infinite_loop`（畸形节点环不得死循环）。
+//! 测试归属：本文件含 `test_leaf_clusters`（钉 `Leaves::clusters` 的分组语义）、
+//! `tf2_file`（`#[ignore]`，要求工作目录下存在本地 BSP 文件）、
+//! `vbsp_leaf_at_handles_cyclic_nodes_without_infinite_loop`（畸形节点环不得死循环）与
+//! 世界光补光的点光/天光/PVS 测试（`world_light_*`）。
 //!
 //! 来源：本模块是 crates.io `vbsp` 0.6.0 的本地分叉（`Cargo.toml` 依赖表内没有 `vbsp` 条目）。
 
@@ -54,6 +55,43 @@ pub(crate) const AMBIENT_SCALE: f32 = 1.0;
 /// 无 ambient 数据时的中性灰兜底（18 个分量同值）：解码域是 mantissa × 2^exp（不除 255），固定常数
 /// 0.0109 再乘 `AMBIENT_SCALE`，使没有数据的 prop / 实体与有数据的落在同一量级。
 const NEUTRAL_AMBIENT: [f32; 18] = [AMBIENT_SCALE * 0.0109; 18];
+
+/// 世界光中参与本地补光的光源类型（Source `emittype_t`）。
+const WORLD_LIGHT_POINT: i32 = 1;
+const WORLD_LIGHT_SPOTLIGHT: i32 = 2;
+const WORLD_LIGHT_SKYLIGHT: i32 = 3;
+/// 只有带 SKY / SKY2D 标记的 leaf 才接受天光直射。
+const LEAF_SKY_FLAGS: u8 = 0x01 | 0x04;
+/// 天光强度乘子；点光不使用它，避免改变已烘焙的局部光照量级。
+const SKYLIGHT_SCALE: f32 = 1.0;
+/// 点光对单面贡献低于该值时跳过。
+const WORLD_LIGHT_MIN_CONTRIBUTION: f32 = 0.0002;
+/// 对齐 Source `engine/gl_drawlights.cpp` 的 `LIGHT_MIN_LIGHT_VALUE` 与纯常数衰减兜底半径。
+const LIGHT_MIN_LIGHT_VALUE: f32 = 0.03;
+const CONSTANT_ATTN_FALLBACK_RADIUS: f32 = 2000.0;
+/// 单采样点叠加的世界光数量上限（对齐 Source 引擎默认 `r_worldlights 4`）。
+const MAX_WORLD_LIGHTS: usize = 4;
+/// 天空遮挡只认可这些 brush side：Source 的 sky 纹理名（不区分大小写）或 SURF_SKY/SKY2D 标记。
+const SKY_TEXTURE_NAME: &str = "TOOLS/TOOLSSKYBOX";
+/// 纯 trigger 体积不参与天空遮挡（天空射线按 Source `MASK_SOLID_BRUSHONLY` 的实心口径）。
+const TRIGGER_TEXTURE_NAME: &str = "TOOLS/TOOLSTRIGGER";
+
+/// 天空遮挡凸体的一侧：外法线 + 平面常数 `dist`（内部满足 `normal·x <= dist`）+ 是否天空材质。
+/// 与 [`Bsp::sky_occluder_sides`] 同布局，WASM 导出与 TS `getLitAmbientCubeAt` 共用同一份判定。
+#[derive(Debug, Clone, Copy)]
+pub struct SkyOccluderSide {
+    pub normal: [f32; 3],
+    pub dist: f32,
+    pub is_sky: bool,
+}
+
+/// 世界光的角度响应；HalfLambert 为 `saturate(NDotL * 0.5 + 0.5)^2`。
+#[derive(Clone, Copy)]
+enum WorldLightAngleModel {
+    Lambert,
+    HalfLambert,
+}
+const WORLD_LIGHT_ANGLE_MODEL: WorldLightAngleModel = WorldLightAngleModel::Lambert;
 use crate::vbsp::error::ValidationError;
 pub use crate::vbsp::handle::Handle;
 use binrw::io::Cursor;
@@ -386,6 +424,14 @@ pub struct Bsp {
     pub leaf_ambient_indices: Vec<LeafAmbientIndex>,
     /// `LEAF_AMBIENT_INDEX_HDR`(51)：每 leaf 的采样区间（HDR 组）。
     pub leaf_ambient_indices_hdr: Vec<LeafAmbientIndex>,
+    /// `WORLD_LIGHTS_HDR`(54) 非空时取它，否则取 `WORLD_LIGHTS`(15)；缺失或读取失败为空。
+    pub world_lights: Vec<WorldLight>,
+    /// 天空遮挡 brush 的侧平面区间：`sky_occluder_sides[offsets[i]..offsets[i + 1]]` 为第 i 个实心 brush。
+    /// 只收 `BrushFlags::SOLID` 的 brush，并跳过纯 `TOOLS/TOOLSTRIGGER` 体积。
+    pub sky_occluder_offsets: Vec<u32>,
+    /// 展平的天空遮挡 brush 侧平面（Source 坐标，外法线；`is_sky` 来自该侧纹理）。
+    /// `parse_pvs_data` 原样导出给 TS，Rust 的 [`Bsp::sky_visible_from`] 也读同一份数据。
+    pub sky_occluder_sides: Vec<SkyOccluderSide>,
     /// `PAKFILE`(40) 解出的 zip 包：模型三件套、VMT/VTF、逐顶点光照 `.vhv` 都从这里取。
     pub pack: Packfile,
 }
@@ -598,6 +644,30 @@ impl Bsp {
             .lump_reader(LumpType::LeafAmbientIndex)
             .and_then(|mut r| r.read_vec(|r| r.read()))
             .unwrap_or_default();
+        let world_lights_hdr = bsp_file
+            .lump_reader(LumpType::WorldLightsHdr)
+            .and_then(|mut r| r.read_vec(|r| r.read()))
+            .unwrap_or_default();
+        let world_lights_ldr = bsp_file
+            .lump_reader(LumpType::WorldLights)
+            .and_then(|mut r| r.read_vec(|r| r.read()))
+            .unwrap_or_default();
+        let is_world_lights_hdr = !world_lights_hdr.is_empty();
+        let mut world_lights = if is_world_lights_hdr {
+            world_lights_hdr
+        } else {
+            world_lights_ldr
+        };
+        normalize_world_lights(&mut world_lights, is_world_lights_hdr);
+        let (sky_occluder_offsets, sky_occluder_sides) = build_sky_occluders(
+            &brushes,
+            &brush_sides,
+            &planes,
+            &textures_info,
+            &textures_data,
+            &texture_string_tables,
+            &texture_string_data,
+        );
 
         let bsp = Bsp {
             header: bsp_file.header().clone(),
@@ -633,6 +703,9 @@ impl Bsp {
             leaf_ambient_lighting_hdr,
             leaf_ambient_indices,
             leaf_ambient_indices_hdr,
+            world_lights,
+            sky_occluder_offsets,
+            sky_occluder_sides,
             pack,
         };
         bsp.validate()?;
@@ -675,7 +748,7 @@ impl Bsp {
         } else {
             [origin.x, origin.y, origin.z]
         };
-        self.ambient_cube_at_point(p)
+        self.lit_ambient_cube_at_point(p)
     }
 
     /// Source 坐标（**不旋转、不做 `map_coords`**）→ 该点所在 leaf 在 `Bsp::leaves` 里的下标。
@@ -701,13 +774,14 @@ impl Bsp {
         None
     }
 
-    /// 在单个 Source 坐标点采样所在 leaf 的最近 6 面 ambient cube；落在实心/无采样 leaf 时返回 `None`。
+    /// 在单个 Source 坐标点采样所在 leaf 的最近 6 面 ambient cube，
+    /// 同时返回命中的 leaf 下标供世界光判定使用；落在实心/无采样 leaf 时返回 `None`。
     fn sample_leaf_ambient_at(
         &self,
         p: [f32; 3],
         indices: &[LeafAmbientIndex],
         samples: &[LeafAmbientSample],
-    ) -> Option<[f32; 18]> {
+    ) -> Option<([f32; 18], usize)> {
         let li = self.leaf_index_at_point(p)?;
         let index = indices.get(li)?;
         if index.ambient_sample_count == 0 {
@@ -739,25 +813,21 @@ impl Bsp {
             out[j * 3 + 1] = v[1] * AMBIENT_SCALE;
             out[j * 3 + 2] = v[2] * AMBIENT_SCALE;
         }
-        Some(out)
+        Some((out, li))
     }
 
-    /// Source 坐标（**不旋转、不做 `map_coords`**）→ 该点所在 leaf 的最近采样 6 面 ambient cube。
-    ///
-    /// 实体放置模型（`prop_dynamic` 等）没有 `sp_<i>.vhv` 烘焙产物，只能按「实体 origin 所在 leaf」取
-    /// 第 2 级光照；与 `prop_ambient_cube` 共用同一段树遍历 / 最近采样 / 解码。
-    /// 贴地/贴墙/倒挂天花板的模型 origin 常落在实心 leaf（`ambient_sample_count == 0`），此时按
-    /// 源引擎 Z-up 邻域偏移（优先抬高 +Z，再试天花板 -Z 与四周 ±X/±Y）寻找最近空气 leaf。
-    pub fn ambient_cube_at_point(&self, p: [f32; 3]) -> Option<[f32; 18]> {
-        // 组选择：严格更长才用 HDR（长度相等时归 LDR 组）；两组都空由下面的 is_empty 守卫拦下
-        let use_hdr = self.leaf_ambient_lighting_hdr.len() > self.leaf_ambient_lighting.len();
+    /// 采样 leaf ambient 并保留命中 leaf 下标；没有环境光数据时返回中性灰和 `None`。
+    fn ambient_cube_with_leaf_at_point(&self, p: [f32; 3]) -> Option<([f32; 18], Option<usize>)> {
+        // 组选择：HDR 采样表与索引表均非空即用 HDR（与 lighting / world_lights 规则一致）
+        let use_hdr =
+            !self.leaf_ambient_lighting_hdr.is_empty() && !self.leaf_ambient_indices_hdr.is_empty();
         let (indices, samples) = if use_hdr {
             (&self.leaf_ambient_indices_hdr, &self.leaf_ambient_lighting_hdr)
         } else {
             (&self.leaf_ambient_indices, &self.leaf_ambient_lighting)
         };
         if indices.is_empty() || samples.is_empty() {
-            return Some(NEUTRAL_AMBIENT);
+            return Some((NEUTRAL_AMBIENT, None));
         }
         const PROBE_OFFSETS: &[[f32; 3]] = &[
             [0.0, 0.0, 0.0],
@@ -779,11 +849,334 @@ impl Bsp {
         ];
         for off in PROBE_OFFSETS {
             let probe = [p[0] + off[0], p[1] + off[1], p[2] + off[2]];
-            if let Some(cube) = self.sample_leaf_ambient_at(probe, indices, samples) {
-                return Some(cube);
+            if let Some((cube, leaf)) = self.sample_leaf_ambient_at(probe, indices, samples) {
+                return Some((cube, Some(leaf)));
             }
         }
-        Some(NEUTRAL_AMBIENT)
+        Some((NEUTRAL_AMBIENT, None))
+    }
+
+    /// Source 坐标（**不旋转、不做 `map_coords`**）→ 该点所在 leaf 的最近采样 6 面 ambient cube。
+    ///
+    /// 实体放置模型（`prop_dynamic` 等）没有 `sp_<i>.vhv` 烘焙产物，只能按「实体 origin 所在 leaf」取
+    /// 第 2 级光照；与 `prop_ambient_cube` 共用同一段树遍历 / 最近采样 / 解码。
+    /// 贴地/贴墙/倒挂天花板的模型 origin 常落在实心 leaf（`ambient_sample_count == 0`），此时按
+    /// 源引擎 Z-up 邻域偏移（优先抬高 +Z，再试天花板 -Z 与四周 ±X/±Y）寻找最近空气 leaf。
+    pub fn ambient_cube_at_point(&self, p: [f32; 3]) -> Option<[f32; 18]> {
+        self.ambient_cube_with_leaf_at_point(p).map(|(cube, _)| cube)
+    }
+
+    /// 从 `point` 沿 `direction` 做天空遮挡射线：只穿过空气，**首次**进入的实心 brush 必须命中天空侧
+    /// （`TOOLS/TOOLSSKYBOX` 或 SURF_SKY/SKY2D）才算见到天空；未命中任何实心 brush 时按被封闭处理（false）。
+    ///
+    /// 用实心 brush 的侧平面做凸体射线裁剪，取所有 brush 里最近的进入点；起点在实心 brush 内直接判 false
+    /// （Source trace 的 start-solid 语义）。leaf 的 SKY 位只做快速淘汰，不能替代本判定——leaf 的包围盒
+    /// 可能延伸到天空面，而实际射线被内部实心几何（如 `CS_ITALY/BLACK`、`TOOLS/TOOLSNODRAW` detail）挡住。
+    pub fn sky_visible_from(&self, point: [f32; 3], direction: [f32; 3]) -> bool {
+        let len_sq = direction[0] * direction[0]
+            + direction[1] * direction[1]
+            + direction[2] * direction[2];
+        if !(len_sq > 1e-12) {
+            return false;
+        }
+        let inv = 1.0 / len_sq.sqrt();
+        let d = [direction[0] * inv, direction[1] * inv, direction[2] * inv];
+        let offsets = &self.sky_occluder_offsets;
+        let sides = &self.sky_occluder_sides;
+        if offsets.len() < 2 || sides.is_empty() {
+            return false;
+        }
+        let mut best_t = f32::INFINITY;
+        let mut best_is_sky = false;
+        for pair in offsets.windows(2) {
+            let Some(brush_sides) = sides.get(pair[0] as usize..pair[1] as usize) else {
+                continue;
+            };
+            let mut t_enter = f32::NEG_INFINITY;
+            let mut t_exit = f32::INFINITY;
+            let mut enter_is_sky = false;
+            let mut overlaps = true;
+            for side in brush_sides {
+                let n = side.normal;
+                let denom = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+                let numer = side.dist - (n[0] * point[0] + n[1] * point[1] + n[2] * point[2]);
+                if denom.abs() < 1e-20 {
+                    if numer < 0.0 {
+                        overlaps = false;
+                        break;
+                    }
+                    continue;
+                }
+                let t = numer / denom;
+                if denom < 0.0 {
+                    if t > t_enter {
+                        t_enter = t;
+                        enter_is_sky = side.is_sky;
+                    }
+                } else if t < t_exit {
+                    t_exit = t;
+                }
+                if t_enter > t_exit {
+                    overlaps = false;
+                    break;
+                }
+            }
+            if !overlaps || t_exit < 0.0 {
+                continue;
+            }
+            if t_enter < 0.0 {
+                return false;
+            }
+            if t_enter < best_t {
+                best_t = t_enter;
+                best_is_sky = enter_is_sky;
+            }
+        }
+        best_is_sky
+    }
+
+    /// 线段 `from -> to` 是否未被实心 brush 遮挡；无遮挡几何数据时按放行（true）处理。
+    pub fn segment_unoccluded(&self, from: [f32; 3], to: [f32; 3]) -> bool {
+        let offsets = &self.sky_occluder_offsets;
+        let sides = &self.sky_occluder_sides;
+        if offsets.len() < 2 || sides.is_empty() {
+            return true;
+        }
+        let delta = [to[0] - from[0], to[1] - from[1], to[2] - from[2]];
+        let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+        if !(dist_sq > 1e-8) {
+            return true;
+        }
+        let dist = dist_sq.sqrt();
+        let inv = 1.0 / dist;
+        let d = [delta[0] * inv, delta[1] * inv, delta[2] * inv];
+        let eps = 1.0f32.min(dist * 0.01);
+        for pair in offsets.windows(2) {
+            let Some(brush_sides) = sides.get(pair[0] as usize..pair[1] as usize) else {
+                continue;
+            };
+            let mut t_enter = f32::NEG_INFINITY;
+            let mut t_exit = f32::INFINITY;
+            let mut overlaps = true;
+            for side in brush_sides {
+                let n = side.normal;
+                let denom = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
+                let numer = side.dist - (n[0] * from[0] + n[1] * from[1] + n[2] * from[2]);
+                if denom.abs() < 1e-20 {
+                    if numer < 0.0 {
+                        overlaps = false;
+                        break;
+                    }
+                    continue;
+                }
+                let t = numer / denom;
+                if denom < 0.0 {
+                    if t > t_enter {
+                        t_enter = t;
+                    }
+                } else if t < t_exit {
+                    t_exit = t;
+                }
+                if t_enter > t_exit {
+                    overlaps = false;
+                    break;
+                }
+            }
+            if overlaps && t_exit > eps && t_enter < dist - eps {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// 在 leaf ambient cube 上叠加 `WORLD_LIGHTS` 的局部点光与天光，返回线性 RGB 六面 cube。
+    ///
+    /// 点光按强度 × 衰减与角度权重写入每个面；天光同时要求 leaf 带 SKY/SKY2D 标记、且从采样点沿
+    /// `-skylight.normal` 的遮挡射线真正命中天空（见 [`Self::sky_visible_from`]）。
+    /// 世界光为空时结果与 [`Self::ambient_cube_at_point`] 完全一致。
+    pub fn lit_ambient_cube_at_point(&self, p: [f32; 3]) -> Option<[f32; 18]> {
+        let (mut cube, leaf_index) = self.ambient_cube_with_leaf_at_point(p)?;
+        if self.world_lights.is_empty() {
+            return Some(cube);
+        }
+        let leaf = leaf_index.and_then(|index| self.leaves.get(index));
+        let target_cluster = leaf.map_or(-1, |leaf| leaf.cluster as i32);
+        let pvs_row = self.pvs_row_for_cluster(target_cluster);
+        let leaf_flags = leaf.map_or(0, Leaf::flags);
+        self.apply_world_lights(
+            &mut cube,
+            p,
+            &self.world_lights,
+            pvs_row.as_deref(),
+            leaf_flags,
+        );
+        Some(cube)
+    }
+
+    /// 解出 `target_cluster` 的一行 PVS 位图；簇号或偏移无效时返回 `None`（按未知处理）。
+    fn pvs_row_for_cluster(&self, target_cluster: i32) -> Option<Vec<u8>> {
+        let cluster_count = self.vis_data.cluster_count;
+        let target = usize::try_from(target_cluster).ok()?;
+        if target >= cluster_count as usize {
+            return None;
+        }
+        let offset = *self.vis_data.pvs_offsets.get(target)?;
+        let offset = usize::try_from(offset).ok()?;
+        if offset >= self.vis_data.data.len() {
+            return None;
+        }
+        let bytes_per_row = (cluster_count as usize + 7) / 8;
+        let mut row = vec![0u8; bytes_per_row];
+        decode_pvs_row(
+            &self.vis_data.data,
+            offset,
+            cluster_count,
+            bytes_per_row,
+            0,
+            &mut row,
+        );
+        Some(row)
+    }
+
+    /// PVS 位图明确不可见时返回 false；位图缺失或光簇号无效时按未知放行。
+    fn pvs_row_allows(row: Option<&[u8]>, light_cluster: i32) -> bool {
+        let Some(row) = row else {
+            return true;
+        };
+        let Ok(cluster) = usize::try_from(light_cluster) else {
+            return true;
+        };
+        row.get(cluster / 8)
+            .map_or(true, |byte| (byte & (1 << (cluster % 8))) != 0)
+    }
+
+    fn angle_weight(cos_angle: f32) -> f32 {
+        match WORLD_LIGHT_ANGLE_MODEL {
+            WorldLightAngleModel::Lambert => cos_angle.max(0.0),
+            WorldLightAngleModel::HalfLambert => {
+                let half = (0.5 + 0.5 * cos_angle).clamp(0.0, 1.0);
+                half * half
+            }
+        }
+    }
+
+    fn apply_world_lights(
+        &self,
+        cube: &mut [f32; 18],
+        p: [f32; 3],
+        lights: &[WorldLight],
+        pvs_row: Option<&[u8]>,
+        leaf_flags: u8,
+    ) {
+        const FACE_NORMALS: [[f32; 3]; 6] = [
+            [1.0, 0.0, 0.0],
+            [-1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, -1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, -1.0],
+        ];
+        let mut candidates: Vec<(f32, usize, [f32; 3], [f32; 3])> = Vec::new();
+        for (idx, light) in lights.iter().enumerate() {
+            if light.style != 0 {
+                continue;
+            }
+            match light.kind {
+                WORLD_LIGHT_POINT => {
+                    if !Self::pvs_row_allows(pvs_row, light.cluster) {
+                        continue;
+                    }
+                    let delta = [
+                        light.origin[0] - p[0],
+                        light.origin[1] - p[1],
+                        light.origin[2] - p[2],
+                    ];
+                    let dist_sq = delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2];
+                    let radius = if light.radius >= 1.0 {
+                        light.radius
+                    } else {
+                        compute_world_light_radius(light, false)
+                    };
+                    if dist_sq > radius * radius {
+                        continue;
+                    }
+                    let dist = dist_sq.sqrt();
+                    if dist < 1e-4 {
+                        continue;
+                    }
+                    let attenuation = light.constant_attn
+                        + light.linear_attn * dist
+                        + light.quadratic_attn * dist_sq;
+                    if attenuation <= 1e-12 {
+                        continue;
+                    }
+                    let falloff = 1.0 / attenuation;
+                    let peak = light.intensity[0]
+                        .max(light.intensity[1])
+                        .max(light.intensity[2]);
+                    let strength = peak * falloff;
+                    if strength < WORLD_LIGHT_MIN_CONTRIBUTION {
+                        continue;
+                    }
+                    if !self.segment_unoccluded(p, light.origin) {
+                        continue;
+                    }
+                    let dir = [delta[0] / dist, delta[1] / dist, delta[2] / dist];
+                    let color = [
+                        light.intensity[0] * falloff,
+                        light.intensity[1] * falloff,
+                        light.intensity[2] * falloff,
+                    ];
+                    candidates.push((strength, idx, dir, color));
+                }
+                WORLD_LIGHT_SKYLIGHT => {
+                    if leaf_flags & LEAF_SKY_FLAGS == 0 {
+                        continue;
+                    }
+                    let normal = light.normal;
+                    let len_sq = normal[0] * normal[0]
+                        + normal[1] * normal[1]
+                        + normal[2] * normal[2];
+                    if len_sq <= 1e-12 {
+                        continue;
+                    }
+                    let len = len_sq.sqrt();
+                    let sky_direction = [-normal[0] / len, -normal[1] / len, -normal[2] / len];
+                    if !self.sky_visible_from(p, sky_direction) {
+                        continue;
+                    }
+                    let peak = light.intensity[0]
+                        .max(light.intensity[1])
+                        .max(light.intensity[2]);
+                    let strength = peak * SKYLIGHT_SCALE;
+                    if strength < WORLD_LIGHT_MIN_CONTRIBUTION {
+                        continue;
+                    }
+                    let color = [
+                        light.intensity[0] * SKYLIGHT_SCALE,
+                        light.intensity[1] * SKYLIGHT_SCALE,
+                        light.intensity[2] * SKYLIGHT_SCALE,
+                    ];
+                    candidates.push((strength, idx, sky_direction, color));
+                }
+                _ => {}
+            }
+        }
+        candidates.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        for (_, _, dir, color) in candidates.into_iter().take(MAX_WORLD_LIGHTS) {
+            for (face, face_normal) in FACE_NORMALS.iter().enumerate() {
+                let cos_angle = face_normal[0] * dir[0]
+                    + face_normal[1] * dir[1]
+                    + face_normal[2] * dir[2];
+                let weight = Self::angle_weight(cos_angle);
+                if weight <= 0.0 {
+                    continue;
+                }
+                for channel in 0..3 {
+                    cube[face * 3 + channel] += weight * color[channel];
+                }
+            }
+        }
     }
 
 
@@ -1099,6 +1492,113 @@ impl Bsp {
     }
 }
 
+
+/// 取 `textures_data[i]` 的纹理名：`name_string_table_id` → `texture_string_tables` 的字节偏移 →
+/// 在 `texture_string_data` 里截到第一个 NUL。任一跳越界返回 `None`。
+fn texture_data_name<'a>(
+    textures_data: &[TextureData],
+    texture_string_tables: &[i32],
+    texture_string_data: &'a str,
+    texture_data_index: i32,
+) -> Option<&'a str> {
+    let data = textures_data.get(usize::try_from(texture_data_index).ok()?)?;
+    let table_index = usize::try_from(data.name_string_table_id).ok()?;
+    let offset = usize::try_from(*texture_string_tables.get(table_index)?).ok()?;
+    let rest = texture_string_data.get(offset..)?;
+    let end = rest.find('\0').unwrap_or(rest.len());
+    Some(&rest[..end])
+}
+
+/// brush side 的纹理是否命中给定名字（不区分大小写）或（仅天空）SURF_SKY/SKY2D 标记。
+fn brush_side_texture_matches(
+    side: &BrushSide,
+    textures_info: &[TextureInfo],
+    textures_data: &[TextureData],
+    texture_string_tables: &[i32],
+    texture_string_data: &str,
+    name: &str,
+) -> bool {
+    let Some(info) = usize::try_from(side.texture_info)
+        .ok()
+        .and_then(|index| textures_info.get(index))
+    else {
+        return false;
+    };
+    if name == SKY_TEXTURE_NAME && info.flags.intersects(TextureFlags::SKY | TextureFlags::SKY2D) {
+        return true;
+    }
+    texture_data_name(
+        textures_data,
+        texture_string_tables,
+        texture_string_data,
+        info.texture_data_index,
+    )
+    .is_some_and(|resolved| resolved.eq_ignore_ascii_case(name))
+}
+
+/// 从 BSP 表构建天空遮挡几何：只保留实心 brush（`BrushFlags::SOLID`），跳过纯 `TOOLS/TOOLSTRIGGER`
+/// 体积（Source 天空射线不命中 trigger）。每个侧记录外法线、`dist` 与是否天空侧；`offsets` 为 CSR 偏移。
+fn build_sky_occluders(
+    brushes: &[Brush],
+    brush_sides: &[BrushSide],
+    planes: &[Plane],
+    textures_info: &[TextureInfo],
+    textures_data: &[TextureData],
+    texture_string_tables: &[i32],
+    texture_string_data: &str,
+) -> (Vec<u32>, Vec<SkyOccluderSide>) {
+    let mut offsets = vec![0u32];
+    let mut sides = Vec::new();
+    for brush in brushes {
+        if !brush.flags.contains(BrushFlags::SOLID) {
+            continue;
+        }
+        let start = brush.brush_side as usize;
+        let count = brush.num_brush_sides as usize;
+        let Some(end) = start.checked_add(count) else {
+            continue;
+        };
+        let Some(slice) = brush_sides.get(start..end) else {
+            continue;
+        };
+        if slice.is_empty() {
+            continue;
+        }
+        let matches = |side: &BrushSide, name: &str| {
+            brush_side_texture_matches(
+                side,
+                textures_info,
+                textures_data,
+                texture_string_tables,
+                texture_string_data,
+                name,
+            )
+        };
+        if slice.iter().all(|side| matches(side, TRIGGER_TEXTURE_NAME)) {
+            continue;
+        }
+        let mut pending = Vec::with_capacity(slice.len());
+        let mut valid = true;
+        for side in slice {
+            let Some(plane) = planes.get(side.plane as usize) else {
+                valid = false;
+                break;
+            };
+            pending.push(SkyOccluderSide {
+                normal: [plane.normal.x, plane.normal.y, plane.normal.z],
+                dist: plane.dist,
+                is_sky: matches(side, SKY_TEXTURE_NAME),
+            });
+        }
+        if !valid {
+            continue;
+        }
+        sides.extend_from_slice(&pending);
+        offsets.push(sides.len() as u32);
+    }
+    (offsets, sides)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1197,6 +1697,9 @@ mod tests {
             leaf_ambient_lighting_hdr: Vec::new(),
             leaf_ambient_indices: Vec::new(),
             leaf_ambient_indices_hdr: Vec::new(),
+            world_lights: Vec::new(),
+            sky_occluder_offsets: Vec::new(),
+            sky_occluder_sides: Vec::new(),
             pack: Packfile::read(std::borrow::Cow::Owned(empty_zip)).expect("empty packfile"),
         };
 
@@ -1251,6 +1754,9 @@ mod tests {
             leaf_ambient_lighting_hdr: Vec::new(),
             leaf_ambient_indices: Vec::new(),
             leaf_ambient_indices_hdr: Vec::new(),
+            world_lights: Vec::new(),
+            sky_occluder_offsets: Vec::new(),
+            sky_occluder_sides: Vec::new(),
             faces_hdr: Vec::new(),
             overlays: Vec::new(),
         };
@@ -1296,6 +1802,454 @@ mod tests {
                 size: 2,
             })
         ));
+    }
+
+    fn empty_test_bsp() -> Bsp {
+        let empty_zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()))
+            .finish()
+            .expect("empty zip")
+            .into_inner();
+        Bsp {
+            header: Header { v: b'V', b: b'B', s: b'S', p: b'P' },
+            entities: Entities { entities: String::new(), raw: String::new() },
+            textures_data: Vec::new(),
+            textures_info: Vec::new(),
+            texture_string_tables: Vec::new(),
+            texture_string_data: String::new(),
+            planes: Vec::new(),
+            nodes: Vec::new(),
+            leaves: Leaves::new(Vec::new()),
+            leaf_faces: Vec::new(),
+            leaf_brushes: Vec::new(),
+            models: Vec::new(),
+            brushes: Vec::new(),
+            brush_sides: Vec::new(),
+            vertices: Vec::new(),
+            edges: Vec::new(),
+            surface_edges: Vec::new(),
+            faces: Vec::new(),
+            faces_hdr: Vec::new(),
+            overlays: Vec::new(),
+            lighting: None,
+            original_faces: Vec::new(),
+            vis_data: VisData::default(),
+            displacements: Vec::new(),
+            displacement_vertices: Vec::new(),
+            displacement_triangles: Vec::new(),
+            vertex_normals: Vec::new(),
+            vertex_normal_indices: Vec::new(),
+            static_props: PropStaticGameLump {
+                dict: StaticPropDictLump { entries: 0, name: Vec::new() },
+                leaf: StaticPropLeafLump { entries: 0, leaves: Vec::new() },
+                props: StaticPropLumps { entries: 0, props: Vec::new() },
+            },
+            leaf_ambient_lighting: Vec::new(),
+            leaf_ambient_lighting_hdr: Vec::new(),
+            leaf_ambient_indices: Vec::new(),
+            leaf_ambient_indices_hdr: Vec::new(),
+            world_lights: Vec::new(),
+            sky_occluder_offsets: Vec::new(),
+            sky_occluder_sides: Vec::new(),
+            pack: Packfile::read(std::borrow::Cow::Owned(empty_zip)).expect("empty packfile"),
+        }
+    }
+
+    fn push_test_box(
+        planes: &mut Vec<Plane>,
+        brush_sides: &mut Vec<BrushSide>,
+        brushes: &mut Vec<Brush>,
+        mins: [f32; 3],
+        maxs: [f32; 3],
+        texture_info: i16,
+        flags: BrushFlags,
+    ) {
+        let box_planes = [
+            (1.0, 0.0, 0.0, maxs[0]),
+            (-1.0, 0.0, 0.0, -mins[0]),
+            (0.0, 1.0, 0.0, maxs[1]),
+            (0.0, -1.0, 0.0, -mins[1]),
+            (0.0, 0.0, 1.0, maxs[2]),
+            (0.0, 0.0, -1.0, -mins[2]),
+        ];
+        let side_start = brush_sides.len() as u32;
+        for (x, y, z, dist) in box_planes {
+            let plane = planes.len() as u16;
+            planes.push(Plane { normal: Vector { x, y, z }, dist, ty: 0 });
+            brush_sides.push(BrushSide {
+                plane,
+                texture_info,
+                displacement_info: -1,
+                bevel: 0,
+            });
+        }
+        brushes.push(Brush {
+            brush_side: side_start,
+            num_brush_sides: 6,
+            flags,
+        });
+    }
+
+    /// 最小世界：z>=0 的 leaf 0 带 0x01 SKY flag；z=100..110 为天空 brush，可选 z=40..50 的实心
+    /// 天花板与 z=60..70 的 trigger 体积；世界光只有一盏向上（normal=-Z）的 skylight。
+    fn build_test_sky_world(blocking_ceiling: bool, include_trigger: bool) -> Bsp {
+        let names = ["CS_ITALY/BLACK", "TOOLS/TOOLSSKYBOX", "TOOLS/TOOLSTRIGGER"];
+        let mut texture_string_data = String::new();
+        let mut texture_string_tables = Vec::new();
+        for name in names {
+            texture_string_tables.push(texture_string_data.len() as i32);
+            texture_string_data.push_str(name);
+            texture_string_data.push('\0');
+        }
+        let textures_data: Vec<TextureData> = (0..names.len())
+            .map(|i| TextureData {
+                reflectivity: Vector { x: 1.0, y: 1.0, z: 1.0 },
+                name_string_table_id: i as i32,
+                width: 64,
+                height: 64,
+                view_width: 0,
+                view_height: 0,
+            })
+            .collect();
+        let textures_info: Vec<TextureInfo> = (0..names.len())
+            .map(|i| TextureInfo {
+                texture_transforms_u: [0.0; 4],
+                texture_transforms_v: [0.0; 4],
+                light_map_scale: [0.0; 4],
+                light_map_transform: [0.0; 4],
+                flags: TextureFlags::empty(),
+                texture_data_index: i as i32,
+            })
+            .collect();
+        let mut planes = vec![Plane {
+            normal: Vector { x: 0.0, y: 0.0, z: 1.0 },
+            dist: 0.0,
+            ty: 0,
+        }];
+        let mut brush_sides = Vec::new();
+        let mut brushes = Vec::new();
+        push_test_box(&mut planes, &mut brush_sides, &mut brushes, [0.0, 0.0, 100.0], [10.0, 10.0, 110.0], 1, BrushFlags::SOLID);
+        if blocking_ceiling {
+            push_test_box(&mut planes, &mut brush_sides, &mut brushes, [0.0, 0.0, 40.0], [10.0, 10.0, 50.0], 0, BrushFlags::SOLID);
+        }
+        if include_trigger {
+            push_test_box(&mut planes, &mut brush_sides, &mut brushes, [0.0, 0.0, 60.0], [10.0, 10.0, 70.0], 2, BrushFlags::SOLID);
+        }
+        let (sky_occluder_offsets, sky_occluder_sides) = build_sky_occluders(
+            &brushes,
+            &brush_sides,
+            &planes,
+            &textures_info,
+            &textures_data,
+            &texture_string_tables,
+            &texture_string_data,
+        );
+        let mut bsp = empty_test_bsp();
+        bsp.textures_data = textures_data;
+        bsp.textures_info = textures_info;
+        bsp.texture_string_tables = texture_string_tables;
+        bsp.texture_string_data = texture_string_data;
+        bsp.planes = planes;
+        bsp.brush_sides = brush_sides;
+        bsp.brushes = brushes;
+        bsp.sky_occluder_offsets = sky_occluder_offsets;
+        bsp.sky_occluder_sides = sky_occluder_sides;
+        let mut leaf = Leaf::default();
+        leaf.cluster = 0;
+        leaf.area_and_flags = (0x01u16 << 9) as i16;
+        leaf.mins = [-1000, -1000, -1000];
+        leaf.maxs = [1000, 1000, 1000];
+        bsp.leaves = Leaves::new(vec![leaf]);
+        bsp.nodes = vec![Node {
+            plane_index: 0,
+            children: [-1, -1],
+            mins: [-1000, -1000, -1000],
+            maxs: [1000, 1000, 1000],
+            first_face: 0,
+            face_count: 0,
+            area: 0,
+            padding: 0,
+        }];
+        bsp.leaf_ambient_indices = vec![LeafAmbientIndex { ambient_sample_count: 1, first_ambient_sample: 0 }];
+        bsp.leaf_ambient_lighting = vec![LeafAmbientSample {
+            cube: [ColorRgbExp32 { r: 0, g: 0, b: 0, exponent: 0 }; 6],
+            x: 128,
+            y: 128,
+            z: 128,
+            _padding: 0,
+        }];
+        bsp.world_lights = vec![test_world_light(WORLD_LIGHT_SKYLIGHT)];
+        bsp
+    }
+
+    fn test_world_light(kind: i32) -> WorldLight {
+        WorldLight {
+            origin: [10.0, 0.0, 0.0],
+            intensity: [1.0, 2.0, 3.0],
+            normal: [0.0, 0.0, -1.0],
+            cluster: 0,
+            kind,
+            style: 0,
+            stopdot: 0.0,
+            stopdot2: 0.0,
+            exponent: 0.0,
+            radius: 0.0,
+            constant_attn: 1.0,
+            linear_attn: 0.0,
+            quadratic_attn: 0.0,
+            flags: 0,
+            texinfo: 0,
+            owner: 0,
+        }
+    }
+
+    fn assert_cube_close(actual: &[f32], expected: &[f32]) {
+        assert_eq!(actual.len(), expected.len());
+        for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
+            assert!((a - e).abs() < 1e-5, "cube[{i}]: {a} != {e}");
+        }
+    }
+
+    #[test]
+    fn world_light_point_uses_lambert_and_honors_radius_and_style() {
+        let bsp = empty_test_bsp();
+        let mut cube = [0.0f32; 18];
+        let light = test_world_light(WORLD_LIGHT_POINT);
+        bsp.apply_world_lights(&mut cube, [0.0, 0.0, 0.0], &[light.clone()], None, 0);
+        let mut expected = [0.0f32; 18];
+        expected[0..3].copy_from_slice(&[1.0, 2.0, 3.0]);
+        assert_cube_close(&cube, &expected);
+
+        let mut outside = [0.0f32; 18];
+        let mut small = light.clone();
+        small.radius = 5.0;
+        bsp.apply_world_lights(&mut outside, [0.0, 0.0, 0.0], &[small], None, 0);
+        assert_cube_close(&outside, &[0.0f32; 18]);
+
+        let mut styled = [0.0f32; 18];
+        let mut flicker = light;
+        flicker.style = 1;
+        bsp.apply_world_lights(&mut styled, [0.0, 0.0, 0.0], &[flicker], None, 0);
+        assert_cube_close(&styled, &[0.0f32; 18]);
+    }
+
+    #[test]
+    fn world_light_point_blocked_by_solid_wall_brush() {
+        let mut bsp = build_test_sky_world(true, false);
+        let p = [5.0, 5.0, 0.0];
+        let mut blocked_light = test_world_light(WORLD_LIGHT_POINT);
+        blocked_light.origin = [5.0, 5.0, 80.0];
+        assert!(!bsp.segment_unoccluded(p, blocked_light.origin));
+        let mut blocked_cube = [0.0f32; 18];
+        bsp.apply_world_lights(&mut blocked_cube, p, &[blocked_light], None, 0);
+        assert_cube_close(&blocked_cube, &[0.0f32; 18]);
+
+        let mut open_light = test_world_light(WORLD_LIGHT_POINT);
+        open_light.origin = [5.0, 5.0, 20.0];
+        assert!(bsp.segment_unoccluded(p, open_light.origin));
+        let mut open_cube = [0.0f32; 18];
+        bsp.apply_world_lights(&mut open_cube, p, &[open_light], None, 0);
+        assert_cube_close(&open_cube[12..15], &[1.0, 2.0, 3.0]);
+        for face in 0..4 {
+            assert_cube_close(&open_cube[face * 3..face * 3 + 3], &[0.0, 0.0, 0.0]);
+        }
+        bsp.world_lights.clear();
+    }
+
+    #[test]
+    fn world_light_caps_at_top_four_strongest_lights() {
+        let bsp = empty_test_bsp();
+        let intensities = [0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6];
+        let lights: Vec<WorldLight> = intensities
+            .iter()
+            .map(|&v| {
+                let mut l = test_world_light(WORLD_LIGHT_POINT);
+                l.origin = [10.0, 0.0, 0.0];
+                l.intensity = [v, v, v];
+                l
+            })
+            .collect();
+        let mut cube = [0.0f32; 18];
+        bsp.apply_world_lights(&mut cube, [0.0, 0.0, 0.0], &lights, None, 0);
+        // 仅最强 4 盏（0.6 + 0.5 + 0.4 + 0.3 = 1.8）叠加。
+        assert_cube_close(&cube[0..3], &[1.8, 1.8, 1.8]);
+        assert_cube_close(&cube[3..18], &[0.0f32; 15]);
+    }
+
+    #[test]
+    fn world_light_skylight_requires_sky_ray_not_only_sky_leaf_flag() {
+        let p = [5.0, 5.0, 0.0];
+        let light = test_world_light(WORLD_LIGHT_SKYLIGHT);
+
+        // 无 SKY flag：即使天空射线畅通也不叠加天光。
+        let mut ground = build_test_sky_world(false, false);
+        for leaf in ground.leaves.iter_mut() {
+            leaf.area_and_flags = 0;
+        }
+        let mut ground_cube = [0.0f32; 18];
+        ground.apply_world_lights(&mut ground_cube, p, &[light.clone()], None, 0);
+        assert_cube_close(&ground_cube, &[0.0f32; 18]);
+
+        // leaf flags=SKY 且头顶是真正的 TOOLS/TOOLSSKYBOX：透传天光（Lambert 仅照亮 +Z 顶面）。
+        let open = build_test_sky_world(false, true);
+        assert!(open.sky_visible_from(p, [0.0, 0.0, 1.0]), "天空 brush 应可见（纯 trigger 体积不算遮挡）");
+        let mut sky_cube = [0.0f32; 18];
+        open.apply_world_lights(&mut sky_cube, p, &[light.clone()], None, 0x01);
+        for face in 0..4 {
+            assert_cube_close(&sky_cube[face * 3..face * 3 + 3], &[0.0, 0.0, 0.0]);
+        }
+        assert_cube_close(&sky_cube[12..15], &[1.0, 2.0, 3.0]);
+        assert_cube_close(&sky_cube[15..18], &[0.0, 0.0, 0.0]);
+
+        // leaf flags=SKY 但头顶被实心 CS_ITALY/BLACK 挡住：不得叠加天光。
+        let blocked = build_test_sky_world(true, true);
+        assert!(!blocked.sky_visible_from(p, [0.0, 0.0, 1.0]), "实心天花板应挡住天空射线");
+        let mut blocked_cube = [0.0f32; 18];
+        blocked.apply_world_lights(&mut blocked_cube, p, &[light.clone()], None, 0x01);
+        assert_cube_close(&blocked_cube, &[0.0f32; 18]);
+
+        // SKY2D（0x04）与 SKY 同口径；遮挡数据缺失时 fail-closed。
+        let mut sky2d_bsp = build_test_sky_world(false, false);
+        for leaf in sky2d_bsp.leaves.iter_mut() {
+            leaf.area_and_flags = (0x04u16 << 9) as i16;
+        }
+        let mut sky2d = [0.0f32; 18];
+        sky2d_bsp.apply_world_lights(&mut sky2d, p, &[light.clone()], None, 0x04);
+        assert!(sky2d[12] > 0.0);
+        let empty = empty_test_bsp();
+        assert!(!empty.sky_visible_from(p, [0.0, 0.0, 1.0]));
+        let mut no_geometry = [0.0f32; 18];
+        empty.apply_world_lights(&mut no_geometry, p, &[light], None, 0x01);
+        assert_cube_close(&no_geometry, &[0.0f32; 18]);
+    }
+
+    #[test]
+    fn lit_ambient_cube_at_point_blocks_skylight_under_solid_ceiling_for_sky_leaf() {
+        let p = [5.0, 5.0, 0.0];
+        let blocked = build_test_sky_world(true, false);
+        let cube = blocked.lit_ambient_cube_at_point(p).expect("nearest leaf ambient sample");
+        assert_cube_close(&cube, &[0.0f32; 18]);
+
+        let open = build_test_sky_world(false, false);
+        let lit = open.lit_ambient_cube_at_point(p).expect("nearest leaf ambient sample");
+        for face in 0..4 {
+            assert_cube_close(&lit[face * 3..face * 3 + 3], &[0.0, 0.0, 0.0]);
+        }
+        assert_cube_close(&lit[12..15], &[1.0, 2.0, 3.0]);
+    }
+
+    #[test]
+    fn world_light_pvs_row_culls_only_explicitly_hidden_clusters() {
+        let row = [0b0000_0010u8];
+        assert!(!Bsp::pvs_row_allows(Some(&row), 0));
+        assert!(Bsp::pvs_row_allows(Some(&row), 1));
+        assert!(Bsp::pvs_row_allows(Some(&row), 999));
+        assert!(Bsp::pvs_row_allows(Some(&row), -1));
+        assert!(Bsp::pvs_row_allows(None, 0));
+    }
+
+    #[test]
+    fn compute_world_light_radius_matches_source_cutoff() {
+        // 纯常数衰减 + radius=0：按 Source 兜底到 2000 HU。
+        let mut constant = test_world_light(WORLD_LIGHT_POINT);
+        constant.radius = 0.0;
+        constant.constant_attn = 1.0;
+        constant.linear_attn = 0.0;
+        constant.quadratic_attn = 0.0;
+        assert!((compute_world_light_radius(&constant, false) - 2000.0).abs() < 1e-4);
+        assert!((compute_world_light_radius(&constant, true) - 2000.0).abs() < 1e-4);
+
+        // 显式 radius >= 1 原样保留。
+        let mut explicit = constant.clone();
+        explicit.radius = 320.0;
+        assert!((compute_world_light_radius(&explicit, false) - 320.0).abs() < 1e-4);
+
+        // 线性衰减：LDR 与 HDR 阈值差 2 倍。
+        let mut linear = test_world_light(WORLD_LIGHT_POINT);
+        linear.intensity = [3.0, 0.0, 0.0];
+        linear.constant_attn = 0.0;
+        linear.linear_attn = 1.0;
+        linear.quadratic_attn = 0.0;
+        assert!((compute_world_light_radius(&linear, false) - 100.0).abs() < 1e-3);
+        assert!((compute_world_light_radius(&linear, true) - 200.0).abs() < 1e-3);
+
+        // 二次衰减：取正根。
+        let mut quad = test_world_light(WORLD_LIGHT_POINT);
+        quad.intensity = [3.0, 0.0, 0.0];
+        quad.constant_attn = 0.0;
+        quad.linear_attn = 0.0;
+        quad.quadratic_attn = 1.0;
+        assert!((compute_world_light_radius(&quad, false) - 10.0).abs() < 1e-3);
+        assert!((compute_world_light_radius(&quad, true) - 200.0f32.sqrt()).abs() < 1e-3);
+
+        // apply_world_lights：5000 HU 处纯常数衰减点光被 2000 HU 剔除，1000 HU 处保留。
+        let bsp = empty_test_bsp();
+        let mut far = constant.clone();
+        far.origin = [5000.0, 0.0, 0.0];
+        let mut far_cube = [0.0f32; 18];
+        bsp.apply_world_lights(&mut far_cube, [0.0, 0.0, 0.0], &[far], None, 0);
+        assert_cube_close(&far_cube, &[0.0f32; 18]);
+
+        let mut near = constant;
+        near.origin = [1000.0, 0.0, 0.0];
+        let mut near_cube = [0.0f32; 18];
+        bsp.apply_world_lights(&mut near_cube, [0.0, 0.0, 0.0], &[near], None, 0);
+        assert_cube_close(&near_cube[0..3], &[1.0, 2.0, 3.0]);
+    }
+}
+
+/// 按 Source `engine/gl_drawlights.cpp` 的 `ComputeLightRadius` 计算世界光有效半径。
+pub fn compute_world_light_radius(light: &WorldLight, is_hdr: bool) -> f32 {
+    if light.radius >= 1.0 {
+        return light.radius;
+    }
+    let min_light = if is_hdr {
+        LIGHT_MIN_LIGHT_VALUE * 0.5
+    } else {
+        LIGHT_MIN_LIGHT_VALUE
+    };
+    let intensity = (light.intensity[0] * light.intensity[0]
+        + light.intensity[1] * light.intensity[1]
+        + light.intensity[2] * light.intensity[2])
+        .sqrt();
+    if light.quadratic_attn == 0.0 {
+        if light.linear_attn == 0.0 {
+            CONSTANT_ATTN_FALLBACK_RADIUS
+        } else {
+            ((intensity / min_light - light.constant_attn) / light.linear_attn).max(0.0)
+        }
+    } else {
+        let a = light.quadratic_attn;
+        let b = light.linear_attn;
+        let c = light.constant_attn - intensity / min_light;
+        let discrim = b * b - 4.0 * a * c;
+        if discrim < 0.0 {
+            CONSTANT_ATTN_FALLBACK_RADIUS
+        } else {
+            ((-b + discrim.sqrt()) / (2.0 * a)).max(0.0)
+        }
+    }
+}
+
+/// 对齐 Source `engine/modelloader.cpp` 的 `Mod_LoadWorldlights` 归一化衰减与半径。
+fn normalize_world_lights(lights: &mut [WorldLight], is_hdr: bool) {
+    for light in lights.iter_mut() {
+        if light.kind == WORLD_LIGHT_SPOTLIGHT {
+            if light.constant_attn == 0.0 && light.linear_attn == 0.0 && light.quadratic_attn == 0.0 {
+                light.quadratic_attn = 1.0;
+            }
+            if light.exponent == 0.0 {
+                light.exponent = 1.0;
+            }
+        } else if light.kind == WORLD_LIGHT_POINT
+            && light.constant_attn == 0.0
+            && light.linear_attn == 0.0
+            && light.quadratic_attn == 0.0
+        {
+            light.quadratic_attn = 1.0;
+        }
+        if light.radius < 1.0 {
+            light.radius = compute_world_light_radius(light, is_hdr);
+        }
     }
 }
 

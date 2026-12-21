@@ -30,7 +30,7 @@ export function bindKeyEditor(keyboard: KeyboardInput, onChange: () => void): { 
       e.stopImmediatePropagation();
       if (e.repeat) return;
       if (e.code === 'Escape') return cancel();
-      if (!isBindableCode(e.code) || ['KeyX', 'KeyC', 'KeyZ', 'KeyM', 'KeyF', 'KeyG'].includes(e.code)) {
+      if (!isBindableCode(e.code) || ['KeyX', 'KeyC', 'KeyT', 'KeyM', 'KeyF', 'KeyH'].includes(e.code)) {
         hint.textContent = '此键已保留，请换一个键或按 Esc 取消';
         return;
       }

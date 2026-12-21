@@ -1,8 +1,7 @@
 /** apps/debug 的主线程装配入口。 */
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
-import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
-import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
+import { createDprWatcher, createMapReloadScheduler, installCloseGuard } from '../../../src/ts-shared/dom/browser-lifecycle.js';
 import { applyCrosshairDom, bindBuildRevCopy, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
 import { loadKeymap, codeLabel } from '../../../src/ts-shared/input/keymap.js';
@@ -11,13 +10,15 @@ import { installModeBar } from './mode-bar.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { roundEndNotice, type RoundPhase } from '../../../src/ts-shared/gameplay/round-controller.js';
-import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
 import { createInputReplayHarness } from '../../../src/debug-tools/input-replay-harness.js';
 import { bindFlightAndPathPanel } from '../../../src/debug-tools/flight-path-panel.js';
 import { formatFlightChip } from '../../../src/debug-tools/flight-status.js';
 import { bindCustomTeleportPanel } from '../../../src/debug-tools/custom-teleport-panel.js';
+import { installDebugConsoleApi } from '../../../src/debug-tools/console-debug.js';
+import { mountDebugRoundPanel, type DebugRoundPanelHandle } from '../../../src/debug-tools/round-panel.js';
+import { mountDebugWeaponPanel, type DebugWeaponPanelHandle } from '../../../src/debug-tools/weapon-panel.js';
 import { createConfig, applyConfigPatch } from './config.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { loadDefaultTexturePack } from './default-pack.js';
@@ -26,26 +27,33 @@ import { ensureMainWasm, mainWasmUrl, mosaic_decode } from './main-wasm.js';
 // 主线程侧的 WASM 入口：BSP 解析与 MTZ 解压（与 Worker 各自的 wasm 模块实例）
 import { BspProcessor, decode_vtf_to_png, decompress_mtz, parse_mtz_index } from '../pkg/websurf_wasm.js';
 import type { RuntimeConfig } from './config.js';
-import type {
-	SceneDataMessage,
-	PhysicsSnapshotMessage,
-} from './worker/worker-types.js';
+import type { PhysicsSnapshotMessage } from '../../../src/debug-tools/types.js';
+import type { SceneDataMessage } from '../../../src/ts-shared/world/scene-data.js';
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { createAppRuntime, type AppHooks } from '../../../src/ts-shared/app/app-runtime.js';
 import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/config-sync.js';
 import { COMPUTE_CAP_DEFAULT, formatComputeHudText } from '../../../src/ts-shared/app/compute-cap.js';
-import { bindComputeCapControls, bindCrosshairControls, bindOptimizeControls } from '../../../src/ts-shared/app/control-panel-bindings.js';
+import { mountFeaturePanels, type MountedFeaturePanels } from '../../../src/ts-shared/app/feature-panels.js';
+import {
+	bindBspDropTarget,
+	bindRenderFrameLoop,
+	bindSpawnSelector,
+	createQeStepper,
+} from '../../../src/ts-shared/app/play-session.js';
 
 import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
-import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities } from '../../../src/renderer-shared/environment/miniature-sky.js'; import { readRenderPrefs, writeRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js'; import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
+import { populateSpawnSelect, runBspLoadPipeline } from '../../../src/ts-shared/app/bsp-load-pipeline.js';
+import { buildSkyboxCubeTexture, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js';
+import { readRenderPrefs, writeRenderPrefs, flushRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js';
+import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags（定义见共享模块头注释）
-import { mergeOptimizeFlags, matchOptimizePreset, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { mergeOptimizeFlags, setOptimizeFlags } from '../../../src/renderer-shared/config/optimize-flags.js';
 import type { WorldMetadata } from '../../../src/ts-shared/phys/world-builder.js';
 import { RendererMain, type CullStatsLike, type RenderPhysEvent } from './renderer/renderer-main.js';
 import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js';
 import { formatTime, GameState } from './game-state.js';
 import type { MapZoneLayout, ZoneJumpTarget } from '../../../src/ts-shared/gameplay/map-zones.js';
-import { PARAM_DEFS, PARAM_NAMES } from './physics/param-defs.js';
+import { PARAM_DEFS, PARAM_NAMES } from '../../../src/debug-tools/physics/param-defs.js';
 import { createPhysicsPanelController } from '../../../src/debug-tools/physics-panel.js';
 import {
 	escapeHtml,
@@ -63,10 +71,10 @@ import {
 	addCustomTeleport,
 	removeCustomTeleport,
 	clearCustomTeleports,
-} from './world/custom-teleports.js';
-import type { CustomTeleport } from './world/custom-teleports.js';
+} from '../../../src/debug-tools/world/custom-teleports.js';
+import type { CustomTeleport } from '../../../src/debug-tools/world/custom-teleports.js';
 // 物理参数映射（主线程物理 + 输入录制 meta 共用同一份实现）
-import { buildDebugPredictionParams } from './physics/prediction-params.js';
+import { buildDebugPredictionParams } from '../../../src/debug-tools/physics/prediction-params.js';
 import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshness.js';
 import { startObserver } from '../../../src/replay/observer/app.js';
 
@@ -109,23 +117,8 @@ const dom = {
 	hudEl: document.getElementById('hud') as HTMLElement | null,
 	crosshairEl: document.getElementById('crosshair') as HTMLElement | null,
 	hudVisibleChk: document.getElementById('hudVisible') as HTMLInputElement | null,
-	showCrosshairChk: document.getElementById('showCrosshair') as HTMLInputElement | null,
-	// 准星风格化
-	chColor: document.getElementById('chColor') as HTMLInputElement | null,
-	chSizeRange: document.getElementById('chSize') as HTMLInputElement | null,
-	chSizeNum: document.getElementById('chSizeNum') as HTMLInputElement | null,
-	chThicknessRange: document.getElementById('chThickness') as HTMLInputElement | null,
-	chThicknessNum: document.getElementById('chThicknessNum') as HTMLInputElement | null,
-	chGapRange: document.getElementById('chGap') as HTMLInputElement | null,
-	chGapNum: document.getElementById('chGapNum') as HTMLInputElement | null,
-	chOutlineChk: document.getElementById('chOutline') as HTMLInputElement | null,
-	chDotChk: document.getElementById('chDot') as HTMLInputElement | null,
 	physicsModeSelect: document.getElementById('physicsMode') as HTMLSelectElement | null,
 	colliderSourceSelect: document.getElementById('colliderSource') as HTMLSelectElement | null,
-	mouseSensRange: document.getElementById('mouseSens') as HTMLInputElement | null,
-	mouseSensNum: document.getElementById('mouseSensNum') as HTMLInputElement | null,
-	yawBindSpeedRange: document.getElementById('yawBindSpeed') as HTMLInputElement | null,
-	yawBindSpeedNum: document.getElementById('yawBindSpeedNum') as HTMLInputElement | null,
 	pitchLimitRange: document.getElementById('pitchLimit') as HTMLInputElement | null,
 	pitchLimitNum: document.getElementById('pitchLimitNum') as HTMLInputElement | null,
 	cullDistRange: document.getElementById('cullDistance') as HTMLInputElement | null,
@@ -212,14 +205,13 @@ const dom = {
 	visViewDistanceNum: document.getElementById('visViewDistanceNum') as HTMLInputElement | null,
 	showPlaneInfoChk: document.getElementById('showPlaneInfo') as HTMLInputElement | null,
 	planeInfoEl: document.getElementById('planeInfo') as HTMLElement | null,
-	// 性能预设与单项开关
-	optSkipWaterRtChk: document.getElementById('optSkipWaterRt') as HTMLInputElement | null,
-	optSkipBloomChk: document.getElementById('optSkipBloom') as HTMLInputElement | null,
-	optSkip3dSkyboxChk: document.getElementById('optSkip3dSkybox') as HTMLInputElement | null,
-	optSkipDecorEffectsChk: document.getElementById('optSkipDecorEffects') as HTMLInputElement | null,
-	optPredictiveBudgetChk: document.getElementById('optPredictiveBudget') as HTMLInputElement | null,
-	computeRateCapRange: document.getElementById('computeRateCap') as HTMLInputElement | null,
-	computeRateCapNum: document.getElementById('computeRateCapNum') as HTMLInputElement | null,
+	// 计算帧率上限控件由共享面板槽位延迟注入，使用实时 getter 供物理面板读取
+	get computeRateCapRange(): HTMLInputElement | null {
+		return document.getElementById('computeRateCap') as HTMLInputElement | null;
+	},
+	get computeRateCapNum(): HTMLInputElement | null {
+		return document.getElementById('computeRateCapNum') as HTMLInputElement | null;
+	},
 	// 物理控制面板（碰撞箱体型控件 + 参数表容器 + 全部复位按钮）
 	hullScale: document.getElementById('hullScale') as HTMLInputElement | null,
 	hullScaleNum: document.getElementById('hullScaleNum') as HTMLInputElement | null,
@@ -255,8 +247,8 @@ const pointerLock = new PointerLockController();
 
 let inputBridge: InputBridge | null = null;
 
-/** 出生点传送去重游标：与上一次相同（或非数）的索引不再下发，换图时由 handleBspFile 置 -1 重新开放。 */
-let lastTeleportIdx = -1;
+/** 出生点传送选择器（换图时 reset 游标重新开放）。 */
+let spawnPicker: { reset(): void } | null = null;
 /** 主线程渲染器：持主线程 WASM 物理与 Three.js 场景，渲染、剔除与面板即时生效都经它。 */
 let rendererMain: RendererMain | null = null;
 /** 地图聊天框：渲 `point_servercommand` / `point_clientcommand` 的 `say` 提示（ze 类图的倒计时、「门 20 秒后开」等）。放在 body 上、避开左侧面板。 */
@@ -294,6 +286,68 @@ const inputReplay = createInputReplayHarness({
 		const file = lastBspFile;
 		if (!file) return Promise.resolve({ ok: false, reason: 'no-bsp-loaded' });
 		return handleBspFile(file).then(() => ({ ok: true }));
+	},
+});
+
+installDebugConsoleApi({
+	getMapName: () => teleportMapName,
+	getPlayerState: () => {
+		const st = rendererMain?.getCurrentState();
+		return st ? { pos: st.pos, yaw: st.yaw, pitch: st.pitch } : null;
+	},
+	teleportTo: (x, y, z) => {
+		const st = rendererMain?.getCurrentState();
+		inputBridge?.sendTeleportToPos([x, y, z], st?.yaw ?? 0);
+	},
+	inspectEntities: () => rendererMain?.inspectEntities() ?? [],
+	inspectTemplates: () => rendererMain?.inspectTemplates() ?? [],
+	inspectIO: (keyword) => rendererMain?.inspectIO(keyword) ?? [],
+	fireEntityInput: (target, inputName, param) => rendererMain?.fireEntityInput(target, inputName, param) ?? 0,
+	getRoundSnapshot: () => rendererMain?.getRoundSnapshot() ?? null,
+	getItems: () => rendererMain?.getWeaponController()?.getSnapshot().items ?? [],
+	getTeam: () => rendererMain?.getPlayerTeam() ?? 3,
+	setTeam: (team) => {
+		const ok = rendererMain?.setPlayerTeam(team) ?? false;
+		if (ok) debugRoundPanelHandle?.sync();
+		return ok;
+	},
+	spawnTDummy: (distance) => {
+		const bot = rendererMain?.spawnTDummy(distance) ?? null;
+		if (bot) debugRoundPanelHandle?.sync();
+		return bot;
+	},
+	clearTDummies: () => {
+		const count = rendererMain?.clearTDummies() ?? 0;
+		debugRoundPanelHandle?.sync();
+		return count;
+	},
+	listTDummies: () => rendererMain?.listTDummies() ?? [],
+	startNextRound: () => {
+		const ok = rendererMain?.startNextRound() ?? false;
+		if (ok) {
+			lastRoundPhase = null;
+			debugRoundPanelHandle?.sync();
+			debugWeaponPanelHandle?.sync();
+		}
+		return ok;
+	},
+	resetCurrentStage: () => {
+		const ok = rendererMain?.resetCurrentStage() ?? false;
+		if (ok) {
+			lastRoundPhase = null;
+			debugRoundPanelHandle?.sync();
+			debugWeaponPanelHandle?.sync();
+		}
+		return ok;
+	},
+	restartMap: () => {
+		const ok = rendererMain?.restartMap() ?? false;
+		if (ok) {
+			lastRoundPhase = null;
+			debugRoundPanelHandle?.sync();
+			debugWeaponPanelHandle?.sync();
+		}
+		return ok;
 	},
 });
 
@@ -344,6 +398,7 @@ async function main(): Promise<void> {
 			const notice = roundEndNotice(lastRoundPhase, state);
 			if (notice) chatOverlay?.push(notice);
 			lastRoundPhase = state.phase;
+			debugRoundPanelHandle?.sync();
 		};
 	}
 	mainWasmReady = runtime.wasmReady;
@@ -375,6 +430,8 @@ async function main(): Promise<void> {
 	// 3. 绑定输入（以下均为端层：DOM/面板/回放/输入循环）
 	bindInput(dom.canvas);
 	loadUiPrefs();
+	// 共享功能面板必须在 bindPractice 前注入，确保 noclip/savepoint/practiceHud/keybinds 控件已在 DOM 就绪
+	setupFeaturePanels();
 	practice = bindPractice({
 		config, keyboard, host: rendererMain, status: setStatus,
 		canPlay: () => sceneReady && pointerLock.isLocked() && !inputReplay.isReplaying(),
@@ -765,9 +822,9 @@ function bindInput(canvas: HTMLCanvasElement): void {
 		showAttackFeedback(rendererMain?.attackPressed() ?? 0);
 	});
 
-	// G 键：打开/关闭准星所指可交互实体的关联浮层（连锁信息不随 F 弹出）。
+	// H 键：打开/关闭准星所指可交互实体的关联浮层（G 键留给丢枪，连锁信息不随 F 弹出）。
 	window.addEventListener('keydown', (event) => {
-		if (event.code !== 'KeyG' || event.repeat || !pointerLock.isLocked() || document.body.classList.contains('product-view')) return;
+		if (event.code !== 'KeyH' || event.repeat || !pointerLock.isLocked() || document.body.classList.contains('product-view')) return;
 		const target = event.target as Element | null;
 		if (target && typeof target.closest === 'function' && target.closest('input, textarea, select')) return;
 		rendererMain?.chainPressed();
@@ -834,7 +891,7 @@ function bindInput(canvas: HTMLCanvasElement): void {
 			setStatus(
 				document.body.classList.contains('product-view')
 					? 'Pointer Lock 已锁定。WASD 移动，鼠标视角，F 使用，ESC 退出。'
-					: 'Pointer Lock 已锁定。WASD 移动，鼠标视角，F 使用，G 关联，ESC 退出。',
+					: 'Pointer Lock 已锁定。WASD 移动，鼠标视角，F 使用，R 换弹，G 丢枪，Z 重生，H 关联，ESC 退出。',
 				'',
 			);
 		} else {
@@ -1004,7 +1061,7 @@ function setupRenderPanel(): void {
 		...baseApi,
 		simulate: mode === 'game' ? 'game' : undefined,
 		hasMap: () => teleportMapName !== '',
-		groups: ['光照', '材质与法线', '剔除与相机', '雾'],
+		groups: ['光照', '后处理', '材质与法线', '剔除与相机', '雾'],
 	});
 	const debugHandle = debugHost
 		? buildRenderPanel(debugHost, {
@@ -1026,25 +1083,133 @@ function setupRenderPanel(): void {
 	};
 }
 
-function applyCrosshairStyle(): void {
-	const el = dom.crosshairEl;
-	if (!el) return;
-	const c = config.hud.crosshair;
-	applyCrosshairDom(el, c);
-	el.classList.toggle('hidden', !config.hud.showCrosshair);
-	const dot = el.querySelector('.ch-dot') as HTMLElement | null;
-	if (dot) dot.style.display = c.dot ? 'block' : 'none';
-	updateFlightHudUI();
+let featurePanelsHandle: MountedFeaturePanels | null = null;
+let debugRoundPanelHandle: DebugRoundPanelHandle | null = null;
+let debugWeaponPanelHandle: DebugWeaponPanelHandle | null = null;
+
+function setupFeaturePanels(): void {
+	featurePanelsHandle = mountFeaturePanels({
+		app: 'debug',
+		contexts: {
+			look: {
+				getState: () => ({
+					sensitivity: config.input.sensitivity,
+					yawBindSpeed: config.input.yawBindSpeed,
+				}),
+				onSensitivityChange: (val) => {
+					config.input.sensitivity = val;
+					inputBridge?.sendConfig('input', { sensitivity: val });
+					saveUiPrefs();
+				},
+				onYawBindSpeedChange: (val) => {
+					applyConfigPatch(config, 'input', { yawBindSpeed: val });
+					inputBridge?.sendConfig('input', { yawBindSpeed: val });
+					saveUiPrefs();
+				},
+				onNumInput: (input) => softValidateNum(input),
+			},
+			noclip: {},
+			savepoint: {},
+			practiceHud: {
+				getState: () => ({
+					speedMode: config.hud.speedMode,
+					showSpeed: config.hud.showSpeed,
+					showKeys: config.hud.showKeys,
+					showFps: config.hud.showFps,
+				}),
+			},
+			keybinds: {},
+			crosshair: {
+				getState: () => ({ showCrosshair: config.hud.showCrosshair, crosshair: config.hud.crosshair }),
+				onShowChange: (visible) => {
+					applyConfigPatch(config, 'hud', { showCrosshair: visible });
+					inputBridge?.sendConfig('hud', { showCrosshair: visible });
+					applyCrosshairStyle();
+					saveUiPrefs();
+				},
+				onStylePatch: (patch) => {
+					applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, ...patch } });
+					applyCrosshairStyle();
+					saveUiPrefs();
+				},
+				screenCrosshair: () => dom.crosshairEl,
+			},
+			optimize: {
+				getState: () => ({ optimize: config.optimize, computeRateCap: config.physics.computeRateCap }),
+				onApplyPreset: (flags) => {
+					applyConfigPatch(config, 'optimize', { ...flags });
+					applyOptimizeFlags();
+					syncPrefsControls();
+					saveUiPrefs();
+				},
+				onToggleFlag: (key, enabled) => {
+					applyConfigPatch(config, 'optimize', { [key]: enabled });
+					applyOptimizeFlags();
+					featurePanelsHandle?.sync();
+					saveUiPrefs();
+				},
+				onComputeCapChange: (v) => {
+					physicsPanel.markComputeCapUserTouched();
+					config.physics.computeRateCap = v;
+					rendererMain?.setComputeRateCap(v);
+					inputBridge?.sendSetPhysicsParam('computeRateCap', v);
+				},
+			},
+		},
+	});
+	debugRoundPanelHandle = mountDebugRoundPanel({
+		host: document.getElementById('roundSlot'),
+		getSnapshot: () => rendererMain?.getRoundSnapshot() ?? null,
+		getItems: () => rendererMain?.getWeaponController()?.getSnapshot().items ?? [],
+		getTeam: () => rendererMain?.getPlayerTeam() ?? 3,
+		getHealth: () => rendererMain?.getPlayerHealth() ?? 100,
+		onSetTeam: (team) => rendererMain?.setPlayerTeam(team) ?? false,
+		getTDummyCount: () => rendererMain?.listTDummies().length ?? 0,
+		onSpawnTDummy: () => (rendererMain?.spawnTDummy() ? (rendererMain?.listTDummies().length ?? 0) : 0),
+		onClearTDummies: () => rendererMain?.clearTDummies() ?? 0,
+		onStartNextRound: () => {
+			const ok = rendererMain?.startNextRound() ?? false;
+			if (ok) {
+				lastRoundPhase = null;
+				debugWeaponPanelHandle?.sync();
+			}
+			return ok;
+		},
+		onResetCurrentStage: () => {
+			const ok = rendererMain?.resetCurrentStage() ?? false;
+			if (ok) {
+				lastRoundPhase = null;
+				debugWeaponPanelHandle?.sync();
+			}
+			return ok;
+		},
+		onRestartMap: () => {
+			const ok = rendererMain?.restartMap() ?? false;
+			if (ok) {
+				lastRoundPhase = null;
+				debugWeaponPanelHandle?.sync();
+			}
+			return ok;
+		},
+	});
+	debugWeaponPanelHandle = mountDebugWeaponPanel({
+		host: document.getElementById('weaponSlot'),
+		getController: () => rendererMain?.getWeaponController() ?? null,
+		onSync: () => debugRoundPanelHandle?.sync(),
+	});
 }
 
-/** 同步 debug 性能预设按钮高亮。 */
-function syncDebugOptimizePresets(): void {
-	const host = document.getElementById('debugOptPresets');
-	if (!host) return;
-	const matched = matchOptimizePreset(config.optimize);
-	host.querySelectorAll<HTMLButtonElement>('[data-preset]').forEach((btn) => {
-		btn.classList.toggle('active', btn.dataset.preset === matched);
-	});
+function applyCrosshairStyle(): void {
+	if (featurePanelsHandle) {
+		featurePanelsHandle.sync();
+	} else if (dom.crosshairEl) {
+		const c = config.hud.crosshair;
+		applyCrosshairDom(dom.crosshairEl, c);
+		dom.crosshairEl.classList.toggle('hidden', !config.hud.showCrosshair);
+		const dot = dom.crosshairEl.querySelector('.ch-dot') as HTMLElement | null;
+		if (dot) dot.style.display = c.dot ? 'block' : 'none';
+	}
+	updateFlightHudUI();
 }
 
 /** 同步面板控件值（config → 控件；启动/偏好加载后调用）。 */
@@ -1058,16 +1223,10 @@ function syncPrefsControls(): void {
 		const el = document.getElementById(id) as HTMLInputElement | null;
 		if (el) el.checked = val;
 	};
-	setNum('mouseSens', config.input.sensitivity);
-	setNum('mouseSensNum', config.input.sensitivity);
-	setNum('yawBindSpeed', config.input.yawBindSpeed);
-	setNum('yawBindSpeedNum', config.input.yawBindSpeed);
 	setNum('pitchLimit', config.input.pitchLimit);
 	setNum('pitchLimitNum', config.input.pitchLimit);
 	setNum('noclipSpeed', config.input.noclipSpeed);
 	setNum('noclipSpeedNum', config.input.noclipSpeed);
-	setNum('computeRateCap', config.physics.computeRateCap);
-	setNum('computeRateCapNum', config.physics.computeRateCap);
 	const distance = readRenderPrefs().culling.distance;
 	setNum('cullDistance', distance);
 	setNum('cullDistanceNum', distance);
@@ -1087,26 +1246,10 @@ function syncPrefsControls(): void {
 	setNum('visViewDistanceNum', config.debug.visViewDistance);
 	setChk('showPlaneInfo', config.debug.showPlaneInfo);
 	setChk('flightStatusVisibleChk', config.debug.showFlightStatus);
-	// 「优化处理」：config（默认/落盘恢复值）→ 复选框
-	setChk('optSkipWaterRt', config.optimize.skipWaterRt);
-	setChk('optSkipBloom', config.optimize.skipBloom);
-	setChk('optSkip3dSkybox', config.optimize.skip3dSkybox);
-	setChk('optSkipDecorEffects', config.optimize.skipDecorEffects);
-	setChk('optPredictiveBudget', config.optimize.predictiveBudget);
-	syncDebugOptimizePresets();
 	if (dom.hudVisibleChk) dom.hudVisibleChk.checked = config.hud.visible;
-	if (dom.showCrosshairChk) dom.showCrosshairChk.checked = config.hud.showCrosshair;
-	if (dom.chColor) dom.chColor.value = config.hud.crosshair.color;
-	setNum('chSize', config.hud.crosshair.size);
-	setNum('chSizeNum', config.hud.crosshair.size);
-	setNum('chThickness', config.hud.crosshair.thickness);
-	setNum('chThicknessNum', config.hud.crosshair.thickness);
-	setNum('chGap', config.hud.crosshair.gap);
-	setNum('chGapNum', config.hud.crosshair.gap);
-	if (dom.chOutlineChk) dom.chOutlineChk.checked = config.hud.crosshair.outline;
-	if (dom.chDotChk) dom.chDotChk.checked = config.hud.crosshair.dot;
 	if (dom.hudEl) dom.hudEl.style.display = config.hud.visible ? '' : 'none';
 	if (dom.planeInfoEl) dom.planeInfoEl.classList.toggle('hidden', !config.debug.showPlaneInfo);
+	featurePanelsHandle?.sync();
 }
 
 /** 全部 UI 控件绑定（文件选择/面板/传送点/准星/显示设置）。 */
@@ -1124,14 +1267,7 @@ function bindUI(): void {
 		input.value = '';
 	});
 
-	window.addEventListener('dragover', (e) => {
-		if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
-	});
-	window.addEventListener('drop', (e) => {
-		const file = e.dataTransfer?.files?.[0];
-		if (!file) return;
-		e.preventDefault();
-		if (!/\.bsp$/i.test(file.name)) return;
+	bindBspDropTarget((file) => {
 		void handleBspFile(file);
 	});
 
@@ -1151,46 +1287,6 @@ function bindUI(): void {
 	});
 
 	// 物理 tick 率只在「力学参数」面板行（PARAM_DEFS 的 tickRate）维护，避免两套控件互不同步。
-
-	// 鼠标灵敏度（cs-movement 乘数：有效灵敏度 = sensitivity * m_yaw 0.022 deg/px）
-	dom.mouseSensRange?.addEventListener('input', (e) => {
-		const val = parseFloat((e.target as HTMLInputElement).value);
-		if (dom.mouseSensNum && Number.isFinite(val)) dom.mouseSensNum.value = String(val);
-		config.input.sensitivity = val;
-		inputBridge?.sendConfig('input', { sensitivity: val });
-		saveUiPrefs();
-	});
-	dom.mouseSensNum?.addEventListener('input', () => softValidateNum(dom.mouseSensNum));
-	dom.mouseSensNum?.addEventListener('change', (e) => {
-		const raw = parseFloat((e.target as HTMLInputElement).value);
-		if (!Number.isFinite(raw)) return;
-		const val = Math.min(5, Math.max(0.1, raw)); // 提交时才夹取，滑块、输入框与 config 统一写夹取后的值
-		if (dom.mouseSensRange) dom.mouseSensRange.value = String(val);
-		if (dom.mouseSensNum) dom.mouseSensNum.value = String(val);
-		config.input.sensitivity = val;
-		inputBridge?.sendConfig('input', { sensitivity: val });
-		saveUiPrefs();
-	});
-
-	// Q/E 键 yaw 旋转速度（度/秒）
-	dom.yawBindSpeedRange?.addEventListener('input', (e) => {
-		const val = parseFloat((e.target as HTMLInputElement).value);
-		if (dom.yawBindSpeedNum && Number.isFinite(val)) dom.yawBindSpeedNum.value = String(val);
-		applyConfigPatch(config, 'input', { yawBindSpeed: val });
-		inputBridge?.sendConfig('input', { yawBindSpeed: val });
-		saveUiPrefs();
-	});
-	dom.yawBindSpeedNum?.addEventListener('input', () => softValidateNum(dom.yawBindSpeedNum));
-	dom.yawBindSpeedNum?.addEventListener('change', (e) => {
-		const raw = parseFloat((e.target as HTMLInputElement).value);
-		if (!Number.isFinite(raw)) return;
-		const val = Math.min(720, Math.max(0, raw));
-		if (dom.yawBindSpeedRange) dom.yawBindSpeedRange.value = String(val);
-		if (dom.yawBindSpeedNum) dom.yawBindSpeedNum.value = String(val);
-		applyConfigPatch(config, 'input', { yawBindSpeed: val });
-		inputBridge?.sendConfig('input', { yawBindSpeed: val });
-		saveUiPrefs();
-	});
 
 	// 俯仰角限制（相机 pitch clamp，度；渲染端即时生效）
 	bindSlider(dom.pitchLimitRange, dom.pitchLimitNum, (v) => {
@@ -1229,21 +1325,11 @@ function bindUI(): void {
 		if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
 	});
 
-	// Spawn 选择（input + change 双监听：重选当前值/部分浏览器只触发 input 时
-	// 也能响应；去重防重复传送——同步自主项目修复）。
-	// 传送只走 InputBridge（直接写主线程权威物理）+ resetTo 贴齐状态。
-	const onSpawnPick = (idx: number): void => {
-		if (idx === lastTeleportIdx || Number.isNaN(idx)) return;
-		lastTeleportIdx = idx;
+	// Spawn 选择（input + change 双监听，去重防重复传送；换图时由 spawnPicker.reset() 重置）。
+	spawnPicker = bindSpawnSelector(dom.spawnSelect, (idx) => {
 		inputBridge?.sendTeleport(idx);
 		const st = rendererMain?.getCurrentState();
 		if (st) rendererMain?.resetTo([st.pos.x, st.pos.y, st.pos.z], st.yaw, st.pitch);
-	};
-	dom.spawnSelect?.addEventListener('change', (e) => {
-		onSpawnPick(parseInt((e.target as HTMLSelectElement).value, 10));
-	});
-	dom.spawnSelect?.addEventListener('input', (e) => {
-		onSpawnPick(parseInt((e.target as HTMLSelectElement).value, 10));
 	});
 
 	const teleportSelectedZone = (): void => {
@@ -1283,35 +1369,8 @@ function bindUI(): void {
 		saveUiPrefs();
 	});
 
-	// 准星可见性与风格化（颜色/尺寸/粗细/间隙/描边/中心点；复用共享控件绑定）
-	bindCrosshairControls(
-		{
-			showCrosshair: dom.showCrosshairChk,
-			color: dom.chColor,
-			sizeRange: dom.chSizeRange,
-			sizeNum: dom.chSizeNum,
-			thicknessRange: dom.chThicknessRange,
-			thicknessNum: dom.chThicknessNum,
-			gapRange: dom.chGapRange,
-			gapNum: dom.chGapNum,
-			outline: dom.chOutlineChk,
-			dot: dom.chDotChk,
-		},
-		{
-			onShowChange: (visible) => {
-				if (dom.crosshairEl) dom.crosshairEl.classList.toggle('hidden', !visible);
-				applyConfigPatch(config, 'hud', { showCrosshair: visible });
-				inputBridge?.sendConfig('hud', { showCrosshair: visible });
-				updateFlightHudUI();
-				saveUiPrefs();
-			},
-			onStylePatch: (patch) => {
-				applyConfigPatch(config, 'hud', { crosshair: { ...config.hud.crosshair, ...patch } });
-				applyCrosshairStyle();
-				saveUiPrefs();
-			},
-		},
-	);
+	// 共享功能面板已在 bindPractice 前注入，此处再同步一次以覆盖物理面板恢复的 computeRateCap
+	featurePanelsHandle?.sync();
 
 	// 纹理画质（mosaic 切换：渲染器实时替换贴图）
 	dom.textureQualityRadios.forEach((radio) => {
@@ -1447,105 +1506,86 @@ function bindUI(): void {
 	document.getElementById('collapseAllAccBtn')?.addEventListener('click', () => {
 		document.querySelectorAll<HTMLDetailsElement>('#sidebar > details').forEach((d) => { d.open = false; });
 	});
-	bindTwoStepReset(document.getElementById('resetAllSettings') as HTMLButtonElement | null, {
-		idleText: '全部重置',
-		confirmText: '确认重置?',
-		doneText: '已重置 ✓',
-		onConfirm: () => {
-			const limitedGame = mode === 'game' && document.body.classList.contains('product-view');
-			const def = createConfig();
-			renderPanelHandle?.resetAll(limitedGame);
-			applyConfigPatch(config, 'input', {
-				sensitivity: def.input.sensitivity,
-				yawBindSpeed: def.input.yawBindSpeed,
-				noclipSpeed: def.input.noclipSpeed,
-				...(limitedGame ? {} : { pitchLimit: def.input.pitchLimit }),
-			});
-			rendererMain?.applyConfigPatch('input', { ...config.input });
-			inputBridge?.sendConfig('input', { ...config.input });
-			applyConfigPatch(config, 'hud', {
-				showCrosshair: def.hud.showCrosshair,
-				crosshair: def.hud.crosshair,
-				speedMode: def.hud.speedMode,
-				showSpeed: def.hud.showSpeed,
-				showKeys: def.hud.showKeys,
-				showFps: def.hud.showFps,
-				...(limitedGame ? {} : { visible: def.hud.visible }),
-			});
-			if (!limitedGame) {
-				applyConfigPatch(config, 'debug', { ...def.debug });
-				rendererMain?.applyConfigPatch('debug', { ...config.debug });
-				if (dom.pvsRegionsChk) dom.pvsRegionsChk.checked = false;
-				rendererMain?.setPvsRegionOverlay(false);
-				if (dom.showPushTriggersChk) dom.showPushTriggersChk.checked = false;
-				if (dom.showOtherTriggersChk) dom.showOtherTriggersChk.checked = false;
-				rendererMain?.setEntityTriggerVisibility(false, false);
-				if (dom.showZoneBoxesChk) dom.showZoneBoxesChk.checked = false;
-				rendererMain?.setZoneBoxesVisible(false);
-				uiVhvLinear = false;
-				if (dom.vhvLinearChk) dom.vhvLinearChk.checked = false;
-				rendererMain?.setVhvLinear(false);
-				clearPhysicsPrefs();
-				inputBridge?.sendResetPhysicsParam();
-				inputBridge?.sendResetHull();
-				restoreDefaultComputeCap();
-				config.physics.maxHorizontalSpeed = PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed;
-				rendererMain?.setHorizontalSpeedCap(PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed);
-			} else {
-				config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
-				rendererMain?.setComputeRateCap(COMPUTE_CAP_DEFAULT);
-				inputBridge?.sendSetPhysicsParam('computeRateCap', COMPUTE_CAP_DEFAULT);
-			}
-			applyConfigPatch(config, 'optimize', { ...def.optimize });
-			applyOptimizeFlags();
-			practice?.resetKeys();
-			practice?.syncControls();
-			applyCrosshairStyle();
-			syncPrefsControls();
-			syncKeyHints();
-			saveUiPrefs();
-			setStatus('已重置全部设置到默认值', 'success');
-		},
-	});
-
-	// 「优化处理」与计算帧率上限（复用共享控件绑定）
-	bindOptimizeControls(
-		{
-			presetsHost: document.getElementById('debugOptPresets'),
-			checkboxes: {
-				skipWaterRt: dom.optSkipWaterRtChk,
-				skipBloom: dom.optSkipBloomChk,
-				skip3dSkybox: dom.optSkip3dSkyboxChk,
-				skipDecorEffects: dom.optSkipDecorEffectsChk,
-				predictiveBudget: dom.optPredictiveBudgetChk,
-			},
-		},
-		{
-			onApplyPreset: (flags) => {
-				applyConfigPatch(config, 'optimize', { ...flags });
-				applyOptimizeFlags();
-				syncPrefsControls();
-				saveUiPrefs();
-			},
-			onToggleFlag: (key, enabled) => {
-				applyConfigPatch(config, 'optimize', { [key]: enabled });
-				applyOptimizeFlags();
-				syncDebugOptimizePresets();
-				saveUiPrefs();
-			},
-		},
-	);
-	bindComputeCapControls(
-		{ range: dom.computeRateCapRange, num: dom.computeRateCapNum },
-		{
-			onChange: (v) => {
-				physicsPanel.markComputeCapUserTouched();
-				config.physics.computeRateCap = v;
-				rendererMain?.setComputeRateCap(v);
-				inputBridge?.sendSetPhysicsParam('computeRateCap', v);
-			},
-		},
-	);
+	const performGlobalReset = (): void => {
+		const limitedGame = mode === 'game' && document.body.classList.contains('product-view');
+		const def = createConfig();
+		const g = globalThis as Record<string, unknown>;
+		delete g.__vbspPostFxDebug;
+		delete g.__vbspExposure;
+		delete g.__vbspLightGamma;
+		delete g.__vbspLightFloor;
+		delete g.__vbspAmbientScale;
+		delete g.__vbspPropCubeGain;
+		delete g.__vbspVhvGain;
+		if (!limitedGame) {
+			const defRp = defaultRenderPrefs();
+			writeRenderPrefs(defRp);
+			flushRenderPrefs();
+			applyRenderPrefs(defRp);
+			applyRenderDebugSwitches(defRp.debug);
+		}
+		renderPanelHandle?.resetAll(limitedGame);
+		renderPanelHandle?.sync();
+		(g.__vbspPostFx as { resetAutoExposure?: () => void } | undefined)?.resetAutoExposure?.();
+		applyConfigPatch(config, 'input', {
+			sensitivity: def.input.sensitivity,
+			yawBindSpeed: def.input.yawBindSpeed,
+			noclipSpeed: def.input.noclipSpeed,
+			...(limitedGame ? {} : { pitchLimit: def.input.pitchLimit }),
+		});
+		rendererMain?.applyConfigPatch('input', { ...config.input });
+		inputBridge?.sendConfig('input', { ...config.input });
+		applyConfigPatch(config, 'hud', {
+			showCrosshair: def.hud.showCrosshair,
+			crosshair: def.hud.crosshair,
+			speedMode: def.hud.speedMode,
+			showSpeed: def.hud.showSpeed,
+			showKeys: def.hud.showKeys,
+			showFps: def.hud.showFps,
+			...(limitedGame ? {} : { visible: def.hud.visible }),
+		});
+		if (!limitedGame) {
+			applyConfigPatch(config, 'debug', { ...def.debug });
+			rendererMain?.applyConfigPatch('debug', { ...config.debug });
+			if (dom.pvsRegionsChk) dom.pvsRegionsChk.checked = false;
+			rendererMain?.setPvsRegionOverlay(false);
+			if (dom.showPushTriggersChk) dom.showPushTriggersChk.checked = false;
+			if (dom.showOtherTriggersChk) dom.showOtherTriggersChk.checked = false;
+			rendererMain?.setEntityTriggerVisibility(false, false);
+			if (dom.showZoneBoxesChk) dom.showZoneBoxesChk.checked = false;
+			rendererMain?.setZoneBoxesVisible(false);
+			uiVhvLinear = false;
+			if (dom.vhvLinearChk) dom.vhvLinearChk.checked = false;
+			rendererMain?.setVhvLinear(false);
+			clearPhysicsPrefs();
+			inputBridge?.sendResetPhysicsParam();
+			inputBridge?.sendResetHull();
+			restoreDefaultComputeCap();
+			config.physics.maxHorizontalSpeed = PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed;
+			rendererMain?.setHorizontalSpeedCap(PHYSICS_PARAM_DEFAULTS.maxHorizontalSpeed);
+		} else {
+			config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
+			rendererMain?.setComputeRateCap(COMPUTE_CAP_DEFAULT);
+			inputBridge?.sendSetPhysicsParam('computeRateCap', COMPUTE_CAP_DEFAULT);
+		}
+		applyConfigPatch(config, 'optimize', { ...def.optimize });
+		applyOptimizeFlags();
+		practice?.resetKeys();
+		practice?.syncControls();
+		applyCrosshairStyle();
+		syncPrefsControls();
+		syncKeyHints();
+		saveUiPrefs();
+		setStatus('已将画面、后处理、操控与物理等全部设置恢复为默认值', 'success');
+	};
+	for (const resetBtnId of ['resetAllSettings', 'topbarResetAll']) {
+		bindTwoStepReset(document.getElementById(resetBtnId) as HTMLButtonElement | null, {
+			idleText: '恢复全部默认',
+			confirmText: '确认恢复?',
+			doneText: '已恢复 ✓',
+			onConfirm: performGlobalReset,
+		});
+	}
 
 }
 
@@ -1619,13 +1659,16 @@ async function handleBspFile(file: File): Promise<void> {
 	practice.loadMap(file.name);
 	renderPanelHandle?.sync(); // 顶部「未载入地图」状态行随之收起
 	// 换地图重置出生点传送去重（新地图选相同索引也应生效）
-	lastTeleportIdx = -1;
+	spawnPicker?.reset();
 	if (dom.spawnSelect) dom.spawnSelect.innerHTML = '';
 	setError(''); setStatus(`正在加载 ${file.name}（解析 BSP）...`, '');
 	// 让 UI 先更新（解析耗时较长）
 	await new Promise((r) => setTimeout(r, 0));
 	try {
 		await handleLoadBsp(file.name, await file.arrayBuffer());
+		featurePanelsHandle?.sync();
+		debugRoundPanelHandle?.sync();
+		debugWeaponPanelHandle?.sync();
 	} catch (err) {
 		const msg = err instanceof Error ? err.message : String(err);
 		setError(`BSP 解析失败: ${msg}`);
@@ -1651,7 +1694,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	lastRoundPhase = null;
 	loadingOverlay.show(fileName);
 	await new Promise((r) => setTimeout(r, 0));
-	const workerRes = await loadBspInWorker({
+	const { bundle, skyboxFaces, fogParams, skyCamera } = await runBspLoadPipeline({
 		worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
 		wasm: {
 			inlineB64: readEmbedded('__VBSP_WASM_B64__'),
@@ -1660,44 +1703,17 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		},
 		bspBytes: bytes,
 		colliderSource: config.physics.colliderSource ?? 'auto',
+		// 物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
 		colliderEncoding: 'both',
 		collectMissingTextures: true,
 		onProgress: (s) => {
 			setStatus(s, '');
 			loadingOverlay.advance(s);
 		},
+		createMainProcessor: (b) => new BspProcessor(b) as BspProcessor & SkyboxProcessorLike,
+		decodeVtfToPng: (v) => decode_vtf_to_png(v),
+		decompressMtz: decompress_mtz,
 	});
-	let skyboxFaces: ReturnType<typeof collectSkyboxFaces>;
-	let entitiesJson: string;
-	let bundle: Awaited<ReturnType<typeof buildWorldBundle>>;
-	if (workerRes) {
-		console.info(`[load-bsp] Worker 解析完成 (${workerRes.elapsedMs.toFixed(0)}ms)`);
-		skyboxFaces = workerRes.skyboxFaces;
-		entitiesJson = workerRes.entitiesJson;
-		bundle = workerRes.bundle;
-	} else {
-		const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike;
-		try {
-			skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
-			entitiesJson = proc.parse_entities();
-			bundle = await buildWorldBundle(proc, {
-				colliderSource: config.physics.colliderSource ?? 'auto',
-				// 物理走 WSBW 二进制；线框 overlay 仍读 JSON 的 is_real_face/is_bevel。
-				colliderEncoding: 'both',
-				collectMissingTextures: true,
-				decompressMtz: decompress_mtz,
-				onProgress: (s) => {
-					setStatus(s, '');
-					loadingOverlay.advance(s);
-				},
-			});
-		} finally {
-			// 借用结束（含异常）后显式释放 wasm 句柄；bundle 里的字节/JSON 都已拷贝出来。
-			proc.free();
-		}
-	}
-	const fogParams = fogParamsFromEntities(entitiesJson);
-	const skyCamera = skyCameraFromEntities(entitiesJson);
 	renderMetadata(bundle.metadata, fileName);
 	const topbarMapEl = document.getElementById('topbarMapName');
 	if (topbarMapEl) {
@@ -1719,6 +1735,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		pvsJson: bundle.pvsJson,
 		teleportJson: bundle.teleportJson,
 		entityIoJson: bundle.entityIoJson,
+		colorCorrectionsJson: bundle.colorCorrectionsJson,
 		metadata: {
 			mapName: bundle.metadata.mapName,
 			numFaces: bundle.metadata.numFaces,
@@ -1784,17 +1801,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	// 飞行轨迹导出时把地图名写进 meta（换图后能看出轨迹属于哪张图）
 	rendererMain.setFlightMapName(fileName);
 	// 出生点下拉（按 BSP spawn 列表填充）
-	if (dom.spawnSelect) {
-		const spawnPoints = (JSON.parse(bundle.spawnJson) as { spawn_points?: Array<{ classname: string; origin: number[] }> })
-			.spawn_points ?? [];
-		dom.spawnSelect.innerHTML = spawnPoints
-			.map(
-				(sp, i) =>
-					`<option value="${i}">${i}: ${escapeHtml(sp.classname)} (${sp.origin[0].toFixed(0)},` +
-					`${sp.origin[1].toFixed(0)},${sp.origin[2].toFixed(0)})</option>`,
-			)
-			.join('');
-	}
+	populateSpawnSelect(dom.spawnSelect, bundle.spawnJson);
 	// UI 激活（控件/面板同步/缺失纹理弹窗）
 	await onSceneReadyUi(diag, sceneData);
 	loadingOverlay.finish();
@@ -1894,7 +1901,7 @@ const renderPhysicsSnapshot = (msg: PhysicsSnapshotMessage): void => physicsPane
 
 /** 主线程 rAF 循环：按键 → 主线程物理 + HUD 本地采样（与 game 同形）。 */
 function startInputLoop(): void {
-	let lastQeMs = 0;
+	const stepQeDx = createQeStepper();
 	// HUD 本地采样：FPS 主线程 rAF 计数；stats/game-stats 10Hz
 	let lastStatsAt = 0;
 	let lastGameStatsAt = 0;
@@ -1948,13 +1955,8 @@ function startInputLoop(): void {
 				const maskWithWheel = pointerLock.isLocked() && wheelJumpPending ? mask | KEY_MASK.wheelJump : mask;
 				wheelJumpPending = false;
 
-				// Q/E 键 → 等效鼠标像素（与 game 输入层同法：yaw_bind_speed/M_YAW × dt，
-				// 独立增量不受灵敏度影响；实现收敛到 ts-shared qeEquivalentDx），并入本帧输入
-				const dtF = lastQeMs === 0 ? 1 / 144 : Math.min((now - lastQeMs) / 1000, 0.1);
-				lastQeMs = now;
-				const qe = qeEquivalentDx(config.input.yawBindSpeed, dtF);
-				const qeDx = (maskWithWheel & KEY_MASK.yawRight ? qe : 0) - (maskWithWheel & KEY_MASK.yawLeft ? qe : 0);
-				finalDx = qeDx;
+				// Q/E 键 → 等效鼠标像素（与 game 输入层同法），并入本帧输入
+				finalDx = stepQeDx(now, maskWithWheel, config.input.yawBindSpeed);
 				finalDy = 0;
 				finalKeys = maskWithWheel;
 			}
@@ -1989,15 +1991,7 @@ function startInputLoop(): void {
 			updatePathGhostTimelineUI();
 		}
 	};
-	if (rendererMain) {
-		rendererMain.onBeforeRender = sampleFrame;
-	} else {
-		const tick = (now: number): void => {
-			requestAnimationFrame(tick);
-			sampleFrame(now);
-		};
-		requestAnimationFrame(tick);
-	}
+	bindRenderFrameLoop(rendererMain, sampleFrame);
 }
 
 // 配置同步

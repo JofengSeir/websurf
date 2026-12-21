@@ -131,6 +131,8 @@ pub struct InMemoryResources {
     pub textures: HashMap<String, Vec<u8>>,
     /// light / light_spot / light_environment 实体的属性子集；仅 `include_lights` 为真时被读。
     pub light_entities: Vec<Entity>,
+    /// 静态道具逐 texel 预烘焙光照图集（`texelslighting_<idx>.ppl` 合并而成）。
+    pub prop_lightmap_atlas: Option<crate::ppl::PropLightmapAtlas>,
     /// 材质名 → 透明度档位：`1` ⇒ Blend（且双面），`2` ⇒ Mask（`alphaCutoff = 0.5`，单面），
     /// 其余（含缺键）⇒ Opaque。取值由 `pakfile_models::parse_vmt` 的优先级给出：
     /// `$translucent` 或 `$alpha < 0.999` ⇒ 1，否则 `$alphatest` ⇒ 2，否则 0。
@@ -216,6 +218,49 @@ impl ModelIntegrator {
         buffer: &mut Vec<u8>,
     ) -> Result<(), ModelIntegratorError> {
         let resources = &self.in_memory;
+        if let Some(ref prop_atlas) = resources.prop_lightmap_atlas {
+            match crate::ppl::push_prop_lightmap_atlas_textures(buffer, gltf, prop_atlas) {
+                Ok(page_entries) if !page_entries.is_empty() => {
+                    let asset = gltf.asset.clone();
+                    let mut extras_val = asset
+                        .extras
+                        .as_ref()
+                        .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw.get()).ok())
+                        .unwrap_or_else(|| serde_json::json!({}));
+                    if !extras_val.is_object() {
+                        extras_val = serde_json::json!({});
+                    }
+                    let texture_indices: Vec<u32> = page_entries.iter().map(|e| e.0).collect();
+                    let pages_json: Vec<serde_json::Value> = page_entries
+                        .iter()
+                        .map(|&(tex_idx, width, height, prop_count)| {
+                            serde_json::json!({
+                                "textureIndex": tex_idx,
+                                "width": width,
+                                "height": height,
+                                "propCount": prop_count,
+                            })
+                        })
+                        .collect();
+                    if let Some(obj) = extras_val.as_object_mut() {
+                        obj.insert(
+                            "propLightmap".to_string(),
+                            serde_json::json!({
+                                "textureIndex": texture_indices[0],
+                                "textureIndices": texture_indices,
+                                "pages": pages_json,
+                                "propCount": prop_atlas.prop_count,
+                            }),
+                        );
+                    }
+                    gltf.asset.extras = serde_json::value::RawValue::from_string(extras_val.to_string()).ok();
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    eprintln!("⚠️ 跳过静态道具 lightmap 图集嵌入: {e}");
+                }
+            }
+        }
 
         for in_mem in &resources.models {
             // 取文件名用于与 BSP 静态道具字典匹配
@@ -291,7 +336,7 @@ impl ModelIntegrator {
                 let mut static_idxs: Vec<usize> = Vec::new();
                 let mut regular_idxs: Vec<usize> = Vec::new();
                 for &pi in idxs {
-                    if vlight.is_none() && placements[pi].source.is_none() {
+                    if vlight.is_none() && placements[pi].lightmap_rect.is_none() && placements[pi].source.is_none() {
                         static_idxs.push(pi);
                     } else {
                         regular_idxs.push(pi);
@@ -374,6 +419,12 @@ impl ModelIntegrator {
                     let mut extras = serde_json::Map::new();
                     if let Some(c) = p.ambient_cube {
                         extras.insert("ambientCube".into(), serde_json::json!(c));
+                    }
+                    if let Some(rect) = p.lightmap_rect {
+                        extras.insert("propLightmapRect".into(), serde_json::json!(rect));
+                        if p.lightmap_page > 0 {
+                            extras.insert("propLightmapPage".into(), serde_json::json!(p.lightmap_page));
+                        }
                     }
                     if vlight.is_some() {
                         // 第 1 级（逐顶点烘焙）已接线 ⇒ 渲染端优先用它，不再叠 cube
@@ -1509,6 +1560,12 @@ pub struct StaticProp {
     /// `None` = 该 prop 没有 vhv（回退第 2 级 leaf ambient cube）。见 `crate::vhv`。
     #[serde(default)]
     pub vertex_lighting: Option<Vec<[f32; 3]>>,
+    /// 静态道具逐 texel 光照图集里的归一化 UV 子矩形 `[u0, v0, du, dv]`。
+    #[serde(default)]
+    pub lightmap_rect: Option<[f32; 4]>,
+    /// 静态道具逐 texel 光照图集页索引。
+    #[serde(default)]
+    pub lightmap_page: u32,
 }
 
 /// 单个模型实例的放置信息（坐标已转换到 `map_coords` = `[y,z,x]` 的 Y-up 空间）。
@@ -1533,6 +1590,10 @@ pub struct Placement {
     /// 该实例的**逐顶点预烘焙光照**（屏幕倍率，长度 = 模型顶点数）；无 vhv 时为 `None`。
     /// 同一模型的多个实例各有自己的 vhv ⇒ 网格按它分组（见 `integrate`）。
     pub vertex_lighting: Option<Vec<[f32; 3]>>,
+    /// 该实例在静态道具 lightmap 图集里的 UV 子矩形 `[u0, v0, du, dv]`。
+    pub lightmap_rect: Option<[f32; 4]>,
+    /// 该实例在静态道具 lightmap 图集里的页索引。
+    pub lightmap_page: u32,
     /// 实体来源的**身份 + 外观元数据**（实体下标 / classname / rendermode 等）；静态道具为 `None`。
     /// GLB 节点 extras 由它写入（见 [`PlacementSource::write_extras`]），供运行期增强插件按实体寻址。
     pub source: Option<PlacementSource>,
@@ -1703,6 +1764,8 @@ pub fn resolve_placements<E: PlacementEntitySource>(
         skin: prop.skin.max(0) as u16,
         ambient_cube: prop.ambient_cube,
         vertex_lighting: prop.vertex_lighting.clone(),
+        lightmap_rect: prop.lightmap_rect,
+        lightmap_page: prop.lightmap_page,
         source: None,
     };
 
@@ -1761,6 +1824,8 @@ pub fn resolve_placements<E: PlacementEntitySource>(
             // 实体来源（prop_dynamic 等）没有 sp_*.vhv（那是 prop_static 的烘焙产物）⇒ 只有第 2 级
             // leaf ambient cube（由 `collect_model_entities` 按实体 origin 查得）
             vertex_lighting: None,
+            lightmap_rect: None,
+            lightmap_page: 0,
             source: placement_source,
         });
     }
@@ -2181,7 +2246,12 @@ fn add_direct_static_lights_to_cube(
 }
 
 pub fn collect_model_entities(bsp: &crate::vbsp::Bsp) -> Vec<ModelEntity> {
-    let direct_lights = collect_static_direct_lights(bsp);
+    // WorldLights 已参与 lit cube；旧实体灯补光只在地图没有世界光数据时兜底，避免重复叠加。
+    let direct_lights = if bsp.world_lights.is_empty() {
+        collect_static_direct_lights(bsp)
+    } else {
+        Vec::new()
+    };
     let mut out = Vec::new();
     for (entity_index, ent) in bsp.entities.iter().enumerate() {
         let Ok(model) = ent.prop("model") else {
@@ -2201,7 +2271,7 @@ pub fn collect_model_entities(bsp: &crate::vbsp::Bsp) -> Vec<ModelEntity> {
         let ambient_cube = prop("origin")
             .and_then(|o| parse_origin_source(&o))
             .and_then(|p| {
-                let mut cube = bsp.ambient_cube_at_point(p)?;
+                let mut cube = bsp.lit_ambient_cube_at_point(p)?;
                 if !direct_lights.is_empty() {
                     add_direct_static_lights_to_cube(bsp, p, &direct_lights, &mut cube);
                 }
@@ -2380,6 +2450,8 @@ mod tests {
             skin: 0,
             ambient_cube: Some([0.5; 18]),
             vertex_lighting: None,
+            lightmap_rect: None,
+            lightmap_page: 0,
             source: None,
         };
         let p1 = Placement {
@@ -2390,6 +2462,8 @@ mod tests {
             skin: 0,
             ambient_cube: None,
             vertex_lighting: None,
+            lightmap_rect: None,
+            lightmap_page: 0,
             source: None,
         };
         let mut buf: Vec<u8> = vec![1, 2, 3]; // 故意非 4 字节对齐

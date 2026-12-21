@@ -207,6 +207,18 @@ export class SceneExtrasManager {
     this.entityExtras?.setEntityRotation(entityIndex, angles);
   }
 
+  setDynamicLightActive(entityIndex: number, active: boolean): boolean {
+    return this.entityExtras ? this.entityExtras.setDynamicLightActive(entityIndex, active) : false;
+  }
+
+  cloneExtraEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
+    return this.entityExtras ? this.entityExtras.cloneEntity(srcIndex, dstIndex, offset) : false;
+  }
+
+  removeExtraEntity(entityIndex: number): boolean {
+    return this.entityExtras ? this.entityExtras.removeEntity(entityIndex) : false;
+  }
+
   /** 把一条源实体输入事件映射到图元显隐/启停。 */
   applyEntityInput(event: { classname: string; entityIndex: number; detail?: string }): boolean {
     const detail = event.detail ?? '';

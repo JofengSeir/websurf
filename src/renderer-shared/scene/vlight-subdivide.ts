@@ -8,129 +8,21 @@ import {
   canUseSharedMemory,
   computePool,
 } from './compute-pool.js';
+import {
+  quantizeNormalKey,
+  readUnitNormals,
+  vlightGateAccepts,
+} from './vlight-gate.js';
 
 /** 平均边长超过该值（HU）才细分。 */
 const SUBDIV_EDGE_L1 = 96;
 const SUBDIV_EDGE_L2 = 256;
 /** 单个几何最多细分出的索引数，防爆。 */
 const SUBDIV_MAX_INDICES = 600_000;
-/** 重采样半径 = max(该下限, RESAMPLE_EDGE_SCALE × 中位边长)。 */
-const RESAMPLE_RADIUS_MIN = 120;
-const RESAMPLE_EDGE_SCALE = 5;
-
-interface SparseSample {
-  x: number;
-  y: number;
-  z: number;
-  r: number;
-  g: number;
-  b: number;
-}
-
-/** 记下细分前的稀疏光照样本（按位置去重，避免重复顶点被重复加权）。 */
-function captureSparse(geom: THREE.BufferGeometry): SparseSample[] {
-  const pos = geom.getAttribute('position');
-  const col = geom.getAttribute('_vbsp_vlight');
-  if (!pos || !col) return [];
-  const seen = new Set<string>();
-  const out: SparseSample[] = [];
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const key = `${Math.round(x * 2)},${Math.round(y * 2)},${Math.round(z * 2)}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ x, y, z, r: col.getX(i), g: col.getY(i), b: col.getZ(i) });
-  }
-  return out;
-}
-
-/** 用稀疏样本的半径加权平均给细分后的每个顶点重新取值（这才是视觉上真正生效的一步）。 */
-function resampleFromSparse(geom: THREE.BufferGeometry, sparse: SparseSample[], edge: number): void {
-  const col = geom.getAttribute('_vbsp_vlight');
-  const pos = geom.getAttribute('position');
-  if (!col || !pos || sparse.length === 0) return;
-
-  const R = Math.max(RESAMPLE_RADIUS_MIN, edge * RESAMPLE_EDGE_SCALE);
-  const invR = 1 / R;
-  // 位置分桶用数字键（每顶点要查 27 个格子，字符串拼接在大网格上很贵）。
-  const cellKey = (gx: number, gy: number, gz: number): number =>
-    (gx + 2048) * 4194304 + (gy + 2048) * 2048 + (gz + 2048);
-  const sx = new Float32Array(sparse.length);
-  const sy = new Float32Array(sparse.length);
-  const sz = new Float32Array(sparse.length);
-  const sr = new Float32Array(sparse.length);
-  const sg = new Float32Array(sparse.length);
-  const sb = new Float32Array(sparse.length);
-  for (let s = 0; s < sparse.length; s++) {
-    sx[s] = sparse[s].x;
-    sy[s] = sparse[s].y;
-    sz[s] = sparse[s].z;
-    sr[s] = sparse[s].r;
-    sg[s] = sparse[s].g;
-    sb[s] = sparse[s].b;
-  }
-  const cells = new Map<number, number[]>();
-  for (let s = 0; s < sparse.length; s++) {
-    const k = cellKey(Math.floor(sx[s] * invR), Math.floor(sy[s] * invR), Math.floor(sz[s] * invR));
-    let arr = cells.get(k);
-    if (!arr) {
-      arr = [];
-      cells.set(k, arr);
-    }
-    arr.push(s);
-  }
-
-  const out = new Float32Array(col.count * 3);
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i);
-    const y = pos.getY(i);
-    const z = pos.getZ(i);
-    const cx = Math.floor(x * invR);
-    const cy = Math.floor(y * invR);
-    const cz = Math.floor(z * invR);
-    let wr = 0;
-    let wg = 0;
-    let wb = 0;
-    let wsum = 0;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dz = -1; dz <= 1; dz++) {
-          const arr = cells.get(cellKey(cx + dx, cy + dy, cz + dz));
-          if (!arr) continue;
-          for (let t = 0; t < arr.length; t++) {
-            const s = arr[t];
-            const d2 = (sx[s] - x) ** 2 + (sy[s] - y) ** 2 + (sz[s] - z) ** 2;
-            const d = Math.sqrt(d2);
-            if (d >= R) continue;
-            const w = (1 - d * invR) ** 2;
-            wr += sr[s] * w;
-            wg += sg[s] * w;
-            wb += sb[s] * w;
-            wsum += w;
-          }
-        }
-      }
-    }
-    if (wsum > 0) {
-      const inv = 1 / wsum;
-      out[i * 3] = wr * inv;
-      out[i * 3 + 1] = wg * inv;
-      out[i * 3 + 2] = wb * inv;
-    } else {
-      out[i * 3] = col.getX(i);
-      out[i * 3 + 1] = col.getY(i);
-      out[i * 3 + 2] = col.getZ(i);
-    }
-  }
-  for (let i = 0; i < col.count; i++) {
-    col.setXYZ(i, out[i * 3], out[i * 3 + 1], out[i * 3 + 2]);
-  }
-  col.needsUpdate = true;
-  (geom.userData as { __vlResampled?: number }).__vlResampled = (geom.userData as { __vlResampled?: number }).__vlResampled ?? 0;
-  (geom.userData as { __vlResampled?: number }).__vlResampled! += 1;
-}
+/** 重采样半径 = clamp(RESAMPLE_EDGE_SCALE × 中位边长, MIN, MAX)；避免大边长网格跨面稀释烘焙峰值。 */
+const RESAMPLE_RADIUS_MIN = 24;
+const RESAMPLE_RADIUS_MAX = 96;
+const RESAMPLE_EDGE_SCALE = 1;
 
 function medianEdge(geom: THREE.BufferGeometry, triCount: number): number {
   const pos = geom.getAttribute('position');
@@ -257,7 +149,6 @@ function subdivideOnce(geom: THREE.BufferGeometry): boolean {
 
 /** 返回细分层数（0 表示没动）。 */
 export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
-  const fast = (globalThis as { __vbspVLightFast?: boolean }).__vbspVLightFast !== false;
   const gs = globalThis as {
     __vbspSubdivPerf?: {
       chunks: number; median: number; capture: number; resample: number; levels0: number; levelsN: number;
@@ -281,15 +172,11 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
   if (levels === 0) {
     perf.levels0++;
     const tc = performance.now();
-    let fastSparse: SparseFast | null = null;
-    let legacySparse: SparseSample[] | null = null;
-    if (fast) fastSparse = captureSparseFast(geom);
-    else legacySparse = captureSparse(geom);
+    const sparse = captureSparseFast(geom, readUnitNormals(geom, pos.count));
     perf.capture += performance.now() - tc;
-    if ((fast && fastSparse!.count > 1) || (!fast && legacySparse!.length > 1)) {
+    if (sparse.count > 1) {
       const tr = performance.now();
-      if (fast) resampleFast(geom, fastSparse!, edge);
-      else resampleFromSparse(geom, legacySparse!, edge);
+      resampleFast(geom, sparse, edge);
       perf.resample += performance.now() - tr;
     }
     perf.chunks++;
@@ -300,10 +187,7 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
   if (triCount * 16 ** levels > SUBDIV_MAX_INDICES) return 0;
 
   const tc = performance.now();
-  let fastSparse: SparseFast | null = null;
-  let legacySparse: SparseSample[] | null = null;
-  if (fast) fastSparse = captureSparseFast(geom);
-  else legacySparse = captureSparse(geom);
+  const sparse = captureSparseFast(geom, readUnitNormals(geom, pos.count));
   perf.capture += performance.now() - tc;
   let done = 0;
   for (let l = 0; l < levels; l++) {
@@ -311,11 +195,10 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
     done++;
   }
   // 细分本身只是把同一张线性插值切得更碎，视觉不变；必须重采样才有效：
-  // 按细分前稀疏顶点的值做半径加权平均，得到连续的场，再写到细分后的每个顶点上。
+  // 按细分前稀疏顶点的值做同曲面半径加权平均，得到连续的场，再写到细分后的每个顶点上。
   if (done > 0) {
     const tr = performance.now();
-    if (fast) resampleFast(geom, fastSparse!, edge);
-    else resampleFromSparse(geom, legacySparse!, edge);
+    resampleFast(geom, sparse, edge);
     perf.resample += performance.now() - tr;
   }
 
@@ -335,7 +218,7 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
   return done;
 }
 
-// 等价加速实现（A/B：`globalThis.__vbspVLightFast = false` 改用上面的基准路径）。
+// 重采样实现（主线程路径与 Worker 批量路径共用同一门控判据）。
 
 interface SparseFast {
   count: number;
@@ -345,21 +228,18 @@ interface SparseFast {
   sr: Float64Array;
   sg: Float64Array;
   sb: Float64Array;
+  snx: Float64Array;
+  sny: Float64Array;
+  snz: Float64Array;
 }
 
 function emptySparseFast(): SparseFast {
-  return {
-    count: 0,
-    sx: new Float64Array(0),
-    sy: new Float64Array(0),
-    sz: new Float64Array(0),
-    sr: new Float64Array(0),
-    sg: new Float64Array(0),
-    sb: new Float64Array(0),
-  };
+  const e = () => new Float64Array(0);
+  return { count: 0, sx: e(), sy: e(), sz: e(), sr: e(), sg: e(), sb: e(), snx: e(), sny: e(), snz: e() };
 }
 
-function captureSparseFast(geom: THREE.BufferGeometry): SparseFast {
+/** 细分前的稀疏样本：按「位置 + 量化法线」焊接，棱角处不同朝向的面各保留自己的值。 */
+function captureSparseFast(geom: THREE.BufferGeometry, nrm: Float32Array): SparseFast {
   const pos = geom.getAttribute('position');
   const col = geom.getAttribute('_vbsp_vlight');
   if (!pos || !col) return emptySparseFast();
@@ -371,9 +251,13 @@ function captureSparseFast(geom: THREE.BufferGeometry): SparseFast {
   const sr = new Float64Array(n);
   const sg = new Float64Array(n);
   const sb = new Float64Array(n);
+  const snx = new Float64Array(n);
+  const sny = new Float64Array(n);
+  const snz = new Float64Array(n);
   const qx = new Int32Array(n);
   const qy = new Int32Array(n);
   const qz = new Int32Array(n);
+  const qn = new Int32Array(n);
   const weld = new Map<number, number[]>();
   const posIA = (pos as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
   const colIA = (col as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
@@ -390,16 +274,20 @@ function captureSparseFast(geom: THREE.BufferGeometry): SparseFast {
     const x = pa ? pa[i * 3] : pos.getX(i);
     const y = pa ? pa[i * 3 + 1] : pos.getY(i);
     const z = pa ? pa[i * 3 + 2] : pos.getZ(i);
+    const nx = nrm[i * 3];
+    const ny = nrm[i * 3 + 1];
+    const nz = nrm[i * 3 + 2];
     const ex = Math.round(x * 2);
     const ey = Math.round(y * 2);
     const ez = Math.round(z * 2);
-    const h = (Math.imul(ex, 0x9e3779b1) ^ Math.imul(ey, 0x85ebca77) ^ Math.imul(ez, 0xc2b2ae3d)) >>> 0;
+    const en = quantizeNormalKey(nx, ny, nz);
+    const h = (Math.imul(ex, 0x9e3779b1) ^ Math.imul(ey, 0x85ebca77) ^ Math.imul(ez, 0xc2b2ae3d) ^ Math.imul(en, 0x27d4eb2f)) >>> 0;
     const bucket = weld.get(h);
     let found = false;
     if (bucket !== undefined) {
       for (let t = 0; t < bucket.length; t++) {
         const c = bucket[t];
-        if (qx[c] === ex && qy[c] === ey && qz[c] === ez) {
+        if (qx[c] === ex && qy[c] === ey && qz[c] === ez && qn[c] === en) {
           found = true;
           break;
         }
@@ -412,9 +300,13 @@ function captureSparseFast(geom: THREE.BufferGeometry): SparseFast {
     qx[m] = ex;
     qy[m] = ey;
     qz[m] = ez;
+    qn[m] = en;
     sx[m] = x;
     sy[m] = y;
     sz[m] = z;
+    snx[m] = nx;
+    sny[m] = ny;
+    snz[m] = nz;
     sr[m] = ca ? ca[i * 3] : col.getX(i);
     sg[m] = ca ? ca[i * 3 + 1] : col.getY(i);
     sb[m] = ca ? ca[i * 3 + 2] : col.getZ(i);
@@ -428,42 +320,32 @@ function captureSparseFast(geom: THREE.BufferGeometry): SparseFast {
     sr: sr.subarray(0, m),
     sg: sg.subarray(0, m),
     sb: sb.subarray(0, m),
+    snx: snx.subarray(0, m),
+    sny: sny.subarray(0, m),
+    snz: snz.subarray(0, m),
   };
 }
 
-function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: number): void {
+/** 细分后的顶点去重表：结果只依赖 (位置, 法线, 原值)，每个唯一组合只算一次再按 `rep` 写回。 */
+interface RepTable {
+  rep: Int32Array;
+  count: number;
+  x: Float64Array;
+  y: Float64Array;
+  z: Float64Array;
+  r: Float64Array;
+  g: Float64Array;
+  b: Float64Array;
+  nx: Float64Array;
+  ny: Float64Array;
+  nz: Float64Array;
+}
+
+function buildRepTable(geom: THREE.BufferGeometry, nrm: Float32Array): RepTable | null {
   const col = geom.getAttribute('_vbsp_vlight');
   const pos = geom.getAttribute('position');
-  if (!col || !pos || sparse.count === 0) return;
+  if (!col || !pos) return null;
   const n = pos.count;
-  const R = Math.max(RESAMPLE_RADIUS_MIN, edge * RESAMPLE_EDGE_SCALE);
-  const invR = 1 / R;
-  const cellKey = (gx: number, gy: number, gz: number): number =>
-    (gx + 2048) * 4194304 + (gy + 2048) * 2048 + (gz + 2048);
-  const { count, sx, sy, sz, sr, sg, sb } = sparse;
-
-  // 样本分桶（与基准实现相同：Map<key, 样本下标数组>，数组内按样本顺序）
-  const cells = new Map<number, number[]>();
-  for (let s = 0; s < count; s++) {
-    const k = cellKey(Math.floor(sx[s] * invR), Math.floor(sy[s] * invR), Math.floor(sz[s] * invR));
-    let arr = cells.get(k);
-    if (!arr) {
-      arr = [];
-      cells.set(k, arr);
-    }
-    arr.push(s);
-  }
-
-  // 27 邻域偏移（dx→dy→dz 升序，与基准实现的循环顺序一致）
-  const offsets = new Int32Array(27);
-  {
-    let w = 0;
-    for (let dx = -1; dx <= 1; dx++)
-      for (let dy = -1; dy <= 1; dy++)
-        for (let dz = -1; dz <= 1; dz++) offsets[w++] = dx * 4194304 + dy * 2048 + dz;
-  }
-  // 顶点 cell -> 有序 27 邻域样本下标缓存（同一 cell 的所有顶点复用同一顺序表）
-  const cache = new Map<number, Int32Array>();
   const posIA = (pos as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
   const colIA = (col as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
   const pa =
@@ -474,19 +356,22 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
     !colIA && col.itemSize === 3 && col.array instanceof Float32Array
       ? (col.array as Float32Array)
       : null;
-  // 顶点去重：合并块里同一位置 + 同一 vlight 值会被多个三角形/分组重复持有；
-  // 结果只依赖 (位置, 原值) ⇒ 每个唯一组合只算一次，再按 rep 写回（位级结果不变）。
-  const rep = new Int32Array(n);
-  const repX = new Float64Array(n);
-  const repY = new Float64Array(n);
-  const repZ = new Float64Array(n);
-  const repR = new Float64Array(n);
-  const repG = new Float64Array(n);
-  const repB = new Float64Array(n);
+  const t: RepTable = {
+    rep: new Int32Array(n),
+    count: 0,
+    x: new Float64Array(n),
+    y: new Float64Array(n),
+    z: new Float64Array(n),
+    r: new Float64Array(n),
+    g: new Float64Array(n),
+    b: new Float64Array(n),
+    nx: new Float64Array(n),
+    ny: new Float64Array(n),
+    nz: new Float64Array(n),
+  };
   const buckets = new Map<number, number[]>();
-  const tmpF = new Float32Array(6);
+  const tmpF = new Float32Array(9);
   const tmpU = new Uint32Array(tmpF.buffer);
-  let repCount = 0;
   for (let i = 0; i < n; i++) {
     const x = pa ? pa[i * 3] : pos.getX(i);
     const y = pa ? pa[i * 3 + 1] : pos.getY(i);
@@ -494,38 +379,97 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
     const cr = ca ? ca[i * 3] : col.getX(i);
     const cg = ca ? ca[i * 3 + 1] : col.getY(i);
     const cb = ca ? ca[i * 3 + 2] : col.getZ(i);
+    const nx = nrm[i * 3];
+    const ny = nrm[i * 3 + 1];
+    const nz = nrm[i * 3 + 2];
     tmpF[0] = x; tmpF[1] = y; tmpF[2] = z; tmpF[3] = cr; tmpF[4] = cg; tmpF[5] = cb;
+    tmpF[6] = nx; tmpF[7] = ny; tmpF[8] = nz;
     const h = (Math.imul(tmpU[0], 73856093)
       ^ Math.imul(tmpU[1], 19349663)
       ^ Math.imul(tmpU[2], 83492791)
       ^ Math.imul(tmpU[3], 50331653)
       ^ Math.imul(tmpU[4], 16777619)
-      ^ Math.imul(tmpU[5], 2654435761)) >>> 0;
-    let bucket = buckets.get(h);
+      ^ Math.imul(tmpU[5], 2654435761)
+      ^ Math.imul(tmpU[6], 40503)
+      ^ Math.imul(tmpU[7], 69069)
+      ^ Math.imul(tmpU[8], 1103515245)) >>> 0;
+    const bucket = buckets.get(h);
     let found = -1;
     if (bucket !== undefined) {
-      for (let t = 0; t < bucket.length; t++) {
-        const c = bucket[t];
-        if (Object.is(repX[c], x) && Object.is(repY[c], y) && Object.is(repZ[c], z)
-          && Object.is(repR[c], cr) && Object.is(repG[c], cg) && Object.is(repB[c], cb)) { found = c; break; }
+      for (let k = 0; k < bucket.length; k++) {
+        const c = bucket[k];
+        if (Object.is(t.x[c], x) && Object.is(t.y[c], y) && Object.is(t.z[c], z)
+          && Object.is(t.r[c], cr) && Object.is(t.g[c], cg) && Object.is(t.b[c], cb)
+          && Object.is(t.nx[c], nx) && Object.is(t.ny[c], ny) && Object.is(t.nz[c], nz)) { found = c; break; }
       }
     }
-    if (found >= 0) { rep[i] = found; continue; }
-    const c = repCount++;
-    rep[i] = c;
-    repX[c] = x; repY[c] = y; repZ[c] = z; repR[c] = cr; repG[c] = cg; repB[c] = cb;
+    if (found >= 0) { t.rep[i] = found; continue; }
+    const c = t.count++;
+    t.rep[i] = c;
+    t.x[c] = x; t.y[c] = y; t.z[c] = z;
+    t.r[c] = cr; t.g[c] = cg; t.b[c] = cb;
+    t.nx[c] = nx; t.ny[c] = ny; t.nz[c] = nz;
     if (bucket !== undefined) bucket.push(c); else buckets.set(h, [c]);
   }
+  return t;
+}
+
+function buildSampleCells(sparse: SparseFast, invR: number): Map<number, number[]> {
+  const cells = new Map<number, number[]>();
+  for (let s = 0; s < sparse.count; s++) {
+    const k = vlightCellKey(
+      Math.floor(sparse.sx[s] * invR),
+      Math.floor(sparse.sy[s] * invR),
+      Math.floor(sparse.sz[s] * invR),
+    );
+    let arr = cells.get(k);
+    if (!arr) {
+      arr = [];
+      cells.set(k, arr);
+    }
+    arr.push(s);
+  }
+  return cells;
+}
+
+function vlightCellKey(gx: number, gy: number, gz: number): number {
+  return (gx + 2048) * 4194304 + (gy + 2048) * 2048 + (gz + 2048);
+}
+
+/** 半径加权重采样：只采纳与查询顶点同一曲面（法线相近、近切平面）的稀疏样本。 */
+function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: number): void {
+  const col = geom.getAttribute('_vbsp_vlight');
+  const pos = geom.getAttribute('position');
+  if (!col || !pos || sparse.count === 0) return;
+  const R = Math.min(RESAMPLE_RADIUS_MAX, Math.max(RESAMPLE_RADIUS_MIN, edge * RESAMPLE_EDGE_SCALE));
+  const invR = 1 / R;
+  const { sx, sy, sz, sr, sg, sb, snx, sny, snz } = sparse;
+  const cells = buildSampleCells(sparse, invR);
+
+  const offsets = new Int32Array(27);
+  {
+    let w = 0;
+    for (let dx = -1; dx <= 1; dx++)
+      for (let dy = -1; dy <= 1; dy++)
+        for (let dz = -1; dz <= 1; dz++) offsets[w++] = dx * 4194304 + dy * 2048 + dz;
+  }
+  const cache = new Map<number, Int32Array>();
+  const tab = buildRepTable(geom, readUnitNormals(geom, pos.count));
+  if (!tab) return;
+  const { rep, count: repCount } = tab;
 
   const outR = new Float64Array(repCount);
   const outG = new Float64Array(repCount);
   const outB = new Float64Array(repCount);
   const safeR2 = (R * 1.000001) * (R * 1.000001);
   for (let q = 0; q < repCount; q++) {
-    const x = repX[q];
-    const y = repY[q];
-    const z = repZ[q];
-    const baseKey = cellKey(Math.floor(x * invR), Math.floor(y * invR), Math.floor(z * invR));
+    const x = tab.x[q];
+    const y = tab.y[q];
+    const z = tab.z[q];
+    const nx = tab.nx[q];
+    const ny = tab.ny[q];
+    const nz = tab.nz[q];
+    const baseKey = vlightCellKey(Math.floor(x * invR), Math.floor(y * invR), Math.floor(z * invR));
     let cand = cache.get(baseKey);
     if (cand === undefined) {
       const list: number[] = [];
@@ -547,10 +491,10 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
       const dy = sy[s] - y;
       const dz = sz[s] - z;
       const d2 = dx * dx + dy * dy + dz * dz;
-      // 只跳过「必然 d>=R」的样本（留 1ppm 安全余量）；边界样本仍走 sqrt 做与基准实现相同的精确判定
       if (d2 > safeR2) continue;
       const d = Math.sqrt(d2);
       if (d >= R) continue;
+      if (!vlightGateAccepts(nx, ny, nz, snx[s], sny[s], snz[s], dx, dy, dz, d)) continue;
       const e = 1 - d * invR;
       const w = e * e;
       wr += sr[s] * w;
@@ -558,29 +502,27 @@ function resampleFast(geom: THREE.BufferGeometry, sparse: SparseFast, edge: numb
       wb += sb[s] * w;
       wsum += w;
     }
-    // wsum===0 时保持原值（等价于基准实现的 else 分支写回 col.getX/Y/Z(i)）
     if (wsum > 0) {
       const inv = 1 / wsum;
       outR[q] = wr * inv;
       outG[q] = wg * inv;
       outB[q] = wb * inv;
     } else {
-      outR[q] = repR[q];
-      outG[q] = repG[q];
-      outB[q] = repB[q];
+      outR[q] = tab.r[q];
+      outG[q] = tab.g[q];
+      outB[q] = tab.b[q];
     }
   }
-  for (let i = 0; i < n; i++) {
+  const ca = col.itemSize === 3 && col.array instanceof Float32Array && !(col as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute
+    ? (col.array as Float32Array) : null;
+  for (let i = 0; i < pos.count; i++) {
     const q = rep[i];
-    const r = outR[q];
-    const g = outG[q];
-    const b = outB[q];
     if (ca) {
-      ca[i * 3] = r;
-      ca[i * 3 + 1] = g;
-      ca[i * 3 + 2] = b;
+      ca[i * 3] = outR[q];
+      ca[i * 3 + 1] = outG[q];
+      ca[i * 3 + 2] = outB[q];
     } else {
-      col.setXYZ(i, r, g, b);
+      col.setXYZ(i, outR[q], outG[q], outB[q]);
     }
   }
   col.needsUpdate = true;
@@ -599,6 +541,9 @@ export interface PreparedVLightResample {
   sr: Float64Array;
   sg: Float64Array;
   sb: Float64Array;
+  snx: Float64Array;
+  sny: Float64Array;
+  snz: Float64Array;
   cellKeys: Float64Array;
   cellStarts: Int32Array;
   cellSamples: Int32Array;
@@ -610,6 +555,9 @@ export interface PreparedVLightResample {
   repR: Float64Array;
   repG: Float64Array;
   repB: Float64Array;
+  repNx: Float64Array;
+  repNy: Float64Array;
+  repNz: Float64Array;
   outR: Float64Array;
   outG: Float64Array;
   outB: Float64Array;
@@ -639,13 +587,13 @@ export function prepareSubdivideVertexLit(geom: THREE.BufferGeometry): PreparedV
   if (levels === 0) {
     perf.levels0++;
     const tc = performance.now();
-    fastSparse = captureSparseFast(geom);
+    fastSparse = captureSparseFast(geom, readUnitNormals(geom, pos.count));
     perf.capture += performance.now() - tc;
   } else {
     perf.levelsN++;
     if (triCount * 16 ** levels > SUBDIV_MAX_INDICES) return null;
     const tc = performance.now();
-    fastSparse = captureSparseFast(geom);
+    fastSparse = captureSparseFast(geom, readUnitNormals(geom, pos.count));
     perf.capture += performance.now() - tc;
     for (let l = 0; l < levels; l++) {
       if (!subdivideOnce(geom)) break;
@@ -673,30 +621,12 @@ export function prepareSubdivideVertexLit(geom: THREE.BufferGeometry): PreparedV
     return null;
   }
 
-  const col = geom.getAttribute('_vbsp_vlight');
   const posAfter = geom.getAttribute('position');
-  if (!col || !posAfter) return null;
-  const n = posAfter.count;
-  const R = Math.max(RESAMPLE_RADIUS_MIN, edge * RESAMPLE_EDGE_SCALE);
+  if (!posAfter) return null;
+  const R = Math.min(RESAMPLE_RADIUS_MAX, Math.max(RESAMPLE_RADIUS_MIN, edge * RESAMPLE_EDGE_SCALE));
   const invR = 1 / R;
-  const cellKey = (gx: number, gy: number, gz: number): number =>
-    (gx + 2048) * 4194304 + (gy + 2048) * 2048 + (gz + 2048);
-
   const count = fastSparse.count;
-  const cells = new Map<number, number[]>();
-  for (let s = 0; s < count; s++) {
-    const k = cellKey(
-      Math.floor(fastSparse.sx[s] * invR),
-      Math.floor(fastSparse.sy[s] * invR),
-      Math.floor(fastSparse.sz[s] * invR),
-    );
-    let arr = cells.get(k);
-    if (!arr) {
-      arr = [];
-      cells.set(k, arr);
-    }
-    arr.push(s);
-  }
+  const cells = buildSampleCells(fastSparse, invR);
 
   const cellCount = cells.size;
   const cellKeys = allocF64(cellCount);
@@ -712,83 +642,44 @@ export function prepareSubdivideVertexLit(geom: THREE.BufferGeometry): PreparedV
   }
   cellStarts[cellCount] = si;
 
-  const sx = allocF64(count); sx.set(fastSparse.sx);
-  const sy = allocF64(count); sy.set(fastSparse.sy);
-  const sz = allocF64(count); sz.set(fastSparse.sz);
-  const sr = allocF64(count); sr.set(fastSparse.sr);
-  const sg = allocF64(count); sg.set(fastSparse.sg);
-  const sb = allocF64(count); sb.set(fastSparse.sb);
+  const copy = (src: Float64Array, len: number): Float64Array => {
+    const dst = allocF64(len);
+    dst.set(src.subarray(0, len));
+    return dst;
+  };
 
-  const posIA = (posAfter as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
-  const colIA = (col as { isInterleavedBufferAttribute?: boolean }).isInterleavedBufferAttribute === true;
-  const pa = !posIA && posAfter.itemSize === 3 && posAfter.array instanceof Float32Array
-    ? (posAfter.array as Float32Array) : null;
-  const ca = !colIA && col.itemSize === 3 && col.array instanceof Float32Array
-    ? (col.array as Float32Array) : null;
-
-  const rep = new Int32Array(n);
-  const tmpRepX = new Float64Array(n);
-  const tmpRepY = new Float64Array(n);
-  const tmpRepZ = new Float64Array(n);
-  const tmpRepR = new Float64Array(n);
-  const tmpRepG = new Float64Array(n);
-  const tmpRepB = new Float64Array(n);
-  const buckets = new Map<number, number[]>();
-  const tmpF = new Float32Array(6);
-  const tmpU = new Uint32Array(tmpF.buffer);
-  let repCount = 0;
-  for (let i = 0; i < n; i++) {
-    const x = pa ? pa[i * 3] : posAfter.getX(i);
-    const y = pa ? pa[i * 3 + 1] : posAfter.getY(i);
-    const z = pa ? pa[i * 3 + 2] : posAfter.getZ(i);
-    const cr = ca ? ca[i * 3] : col.getX(i);
-    const cg = ca ? ca[i * 3 + 1] : col.getY(i);
-    const cb = ca ? ca[i * 3 + 2] : col.getZ(i);
-    tmpF[0] = x; tmpF[1] = y; tmpF[2] = z; tmpF[3] = cr; tmpF[4] = cg; tmpF[5] = cb;
-    const h = (Math.imul(tmpU[0], 73856093)
-      ^ Math.imul(tmpU[1], 19349663)
-      ^ Math.imul(tmpU[2], 83492791)
-      ^ Math.imul(tmpU[3], 50331653)
-      ^ Math.imul(tmpU[4], 16777619)
-      ^ Math.imul(tmpU[5], 2654435761)) >>> 0;
-    let bucket = buckets.get(h);
-    let found = -1;
-    if (bucket !== undefined) {
-      for (let t = 0; t < bucket.length; t++) {
-        const c = bucket[t];
-        if (Object.is(tmpRepX[c], x) && Object.is(tmpRepY[c], y) && Object.is(tmpRepZ[c], z)
-          && Object.is(tmpRepR[c], cr) && Object.is(tmpRepG[c], cg) && Object.is(tmpRepB[c], cb)) {
-          found = c; break;
-        }
-      }
-    }
-    if (found >= 0) { rep[i] = found; continue; }
-    const c = repCount++;
-    rep[i] = c;
-    tmpRepX[c] = x; tmpRepY[c] = y; tmpRepZ[c] = z;
-    tmpRepR[c] = cr; tmpRepG[c] = cg; tmpRepB[c] = cb;
-    if (bucket !== undefined) bucket.push(c); else buckets.set(h, [c]);
-  }
-
-  const repX = allocF64(repCount); repX.set(tmpRepX.subarray(0, repCount));
-  const repY = allocF64(repCount); repY.set(tmpRepY.subarray(0, repCount));
-  const repZ = allocF64(repCount); repZ.set(tmpRepZ.subarray(0, repCount));
-  const repR = allocF64(repCount); repR.set(tmpRepR.subarray(0, repCount));
-  const repG = allocF64(repCount); repG.set(tmpRepG.subarray(0, repCount));
-  const repB = allocF64(repCount); repB.set(tmpRepB.subarray(0, repCount));
+  const tab = buildRepTable(geom, readUnitNormals(geom, posAfter.count));
+  if (!tab) return null;
+  const rc = tab.count;
 
   return {
     geom,
     done,
     R,
-    sx, sy, sz, sr, sg, sb,
+    sx: copy(fastSparse.sx, count),
+    sy: copy(fastSparse.sy, count),
+    sz: copy(fastSparse.sz, count),
+    sr: copy(fastSparse.sr, count),
+    sg: copy(fastSparse.sg, count),
+    sb: copy(fastSparse.sb, count),
+    snx: copy(fastSparse.snx, count),
+    sny: copy(fastSparse.sny, count),
+    snz: copy(fastSparse.snz, count),
     cellKeys, cellStarts, cellSamples,
-    rep,
-    repCount,
-    repX, repY, repZ, repR, repG, repB,
-    outR: allocF64(repCount),
-    outG: allocF64(repCount),
-    outB: allocF64(repCount),
+    rep: tab.rep,
+    repCount: rc,
+    repX: copy(tab.x, rc),
+    repY: copy(tab.y, rc),
+    repZ: copy(tab.z, rc),
+    repR: copy(tab.r, rc),
+    repG: copy(tab.g, rc),
+    repB: copy(tab.b, rc),
+    repNx: copy(tab.nx, rc),
+    repNy: copy(tab.ny, rc),
+    repNz: copy(tab.nz, rc),
+    outR: allocF64(rc),
+    outG: allocF64(rc),
+    outB: allocF64(rc),
   };
 }
 
@@ -820,7 +711,7 @@ export function applyResampleOutput(p: PreparedVLightResample): void {
 
 export async function subdivideVertexLitBatch(geoms: THREE.BufferGeometry[]): Promise<number> {
   if (geoms.length === 0) return 0;
-  if (!canUseComputePool() || (globalThis as { __vbspVLightFast?: boolean }).__vbspVLightFast === false) {
+  if (!canUseComputePool()) {
     let total = 0;
     for (const g of geoms) total += subdivideVertexLit(g);
     return total;
@@ -856,8 +747,10 @@ export async function subdivideVertexLitBatch(geoms: THREE.BufferGeometry[]): Pr
           kind: 'vlight-resample',
           sab,
           sx: p.sx, sy: p.sy, sz: p.sz, sr: p.sr, sg: p.sg, sb: p.sb,
+          snx: p.snx, sny: p.sny, snz: p.snz,
           cellKeys: p.cellKeys, cellStarts: p.cellStarts, cellSamples: p.cellSamples,
           repX: p.repX, repY: p.repY, repZ: p.repZ, repR: p.repR, repG: p.repG, repB: p.repB,
+          repNx: p.repNx, repNy: p.repNy, repNz: p.repNz,
           outR: p.outR, outG: p.outG, outB: p.outB,
           R: p.R,
           qStart,

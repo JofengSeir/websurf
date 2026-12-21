@@ -408,7 +408,7 @@ select.field-select:focus { border-color: var(--text); }
 .kv .k { color: var(--muted); flex: 0 0 auto; }
 .kv .v { color: var(--text); text-align: right; word-break: break-all; }
 
-/* ── 可折叠分组 .fold：details/summary 结构（src/replay/support/dom.ts 构造 fold-title/fold-name/fold-body）── */
+/* ── 可折叠分组 .fold：details/summary 结构（src/ts-shared/app/dom-helpers.ts 构造 fold-title/fold-name/fold-body）── */
 .fold {
   border: 1px solid var(--border);
   margin-bottom: 12px;
@@ -1264,14 +1264,14 @@ button.dmp-chat-t:hover { color: var(--accent); border-bottom-style: solid; }
 .dmp-chat-empty { padding: 6px 0; font-size: 12px; color: var(--muted); line-height: 1.7; }
 .dmp-chat-hint { display: block; margin-top: 4px; font-size: 11px; color: var(--muted); opacity: 0.75; }
 
-/* ── 画面左下角的**对话浮层** `#chatOverlay`（`src/replay/observer/ui/chatoverlay.ts`）──────────
+/* ── 画面左下角的**对话浮层** `#chatOverlay`（`src/ts-shared/dom/chat-overlay.ts`）──────────
    只显示「当前这一刻」附近的几条聊天：出现 15 秒后淡出、同屏最多 5 条、
    短时间内超过 5 条就把最早那条快速丢出去。**顺序自早到晚、最底下是最晚的** ——
    容器贴着左下角、按 `bottom` 定位（`bottom` 由 ChatOverlay 按 `#dock` 高度动态让位，
    否则会被底部那条时间轴压住），所以内容只会**向上长**，新的一条从底部顶上来。
    `pointer-events: none`：浮层不许挡住画面上的鼠标操作（点击画面要能锁定鼠标）。
    用 transition 表达渐隐；时长与
-   `src/replay/observer/ui/chatoverlay.ts` 的常量一一对应（420ms 正常淡出 / 140ms 被挤掉）。 */
+   `src/ts-shared/dom/chat-overlay.ts` 的常量一一对应（420ms 正常淡出 / 140ms 被挤掉）。 */
 .chat-overlay {
   position: absolute; left: 18px; z-index: 5;
   display: flex; flex-direction: column; align-items: flex-start; gap: 3px;

@@ -1,5 +1,12 @@
 /** 多核计算 Worker 池（`src/renderer-shared/scene/compute-pool.ts`）： */
 
+import {
+  VLIGHT_NORMAL_DOT_MIN,
+  VLIGHT_PLANE_MAX,
+  VLIGHT_PLANE_RATIO,
+  VLIGHT_PLANE_SLACK,
+} from './vlight-gate.js';
+
 export function getComputeWorkerCount(): number {
   const g = globalThis as { __vbspMultiCoreOff?: boolean; __vbspComputeWorkers?: unknown };
   if (g.__vbspMultiCoreOff === true) return 0;
@@ -59,9 +66,9 @@ const WORKER_SCRIPT = /* js */ `
 // ── Kernel 1: vlight-resample (bit-exact with resampleFast) ──────────────────
 function runVLightResample(msg) {
   const {
-    sx, sy, sz, sr, sg, sb,
+    sx, sy, sz, sr, sg, sb, snx, sny, snz,
     cellKeys, cellStarts, cellSamples,
-    repX, repY, repZ, repR, repG, repB,
+    repX, repY, repZ, repR, repG, repB, repNx, repNy, repNz,
     outR, outG, outB,
     R, qStart, qEnd,
   } = msg;
@@ -85,6 +92,10 @@ function runVLightResample(msg) {
     const x = repX[q];
     const y = repY[q];
     const z = repZ[q];
+    const nx = repNx[q];
+    const ny = repNy[q];
+    const nz = repNz[q];
+    const gated = nx * nx + ny * ny + nz * nz >= 0.5;
     const baseKey =
       (Math.floor(x * invR) + 2048) * 4194304 +
       (Math.floor(y * invR) + 2048) * 2048 +
@@ -115,6 +126,12 @@ function runVLightResample(msg) {
       if (d2 > safeR2) continue;
       const d = Math.sqrt(d2);
       if (d >= R) continue;
+      if (gated) {
+        if (nx * snx[s] + ny * sny[s] + nz * snz[s] < ${VLIGHT_NORMAL_DOT_MIN}) continue;
+        const tol = Math.min(${VLIGHT_PLANE_MAX}, ${VLIGHT_PLANE_RATIO} * d + ${VLIGHT_PLANE_SLACK});
+        if (Math.abs(nx * dx + ny * dy + nz * dz) > tol) continue;
+        if (snx[s] * snx[s] + sny[s] * sny[s] + snz[s] * snz[s] >= 0.5 && Math.abs(snx[s] * dx + sny[s] * dy + snz[s] * dz) > tol) continue;
+      }
       const e = 1 - d * invR;
       const w = e * e;
       wr += sr[s] * w;
@@ -148,7 +165,7 @@ function runVLightResample(msg) {
 
 // ── Kernel 2: vlight-smooth (bit-exact with smoothVertexLightingFast) ─────────
 function runVLightSmooth(msg) {
-  const { pos, vlight } = msg;
+  const { pos, vlight, nrm } = msg;
   const n = Math.floor(pos.length / 3);
   if (n < 2) {
     return { res: { outVlight: vlight, changed: 0, skipped: true }, transfer: [vlight.buffer] };
@@ -162,6 +179,10 @@ function runVLightSmooth(msg) {
   const qx = [];
   const qy = [];
   const qz = [];
+  const qn = [];
+  const unx = [];
+  const uny = [];
+  const unz = [];
   const firstVertex = [];
   const weld = new Map();
   for (let i = 0; i < n; i++) {
@@ -171,13 +192,17 @@ function runVLightSmooth(msg) {
     const ex = Math.round(x * 100);
     const ey = Math.round(y * 100);
     const ez = Math.round(z * 100);
-    const h = (Math.imul(ex, 0x9e3779b1) ^ Math.imul(ey, 0x85ebca77) ^ Math.imul(ez, 0xc2b2ae3d)) >>> 0;
+    const nx = nrm[i * 3];
+    const ny = nrm[i * 3 + 1];
+    const nz = nrm[i * 3 + 2];
+    const en = ((Math.round(nx * 4) + 4) * 9 + (Math.round(ny * 4) + 4)) * 9 + (Math.round(nz * 4) + 4);
+    const h = (Math.imul(ex, 0x9e3779b1) ^ Math.imul(ey, 0x85ebca77) ^ Math.imul(ez, 0xc2b2ae3d) ^ Math.imul(en, 0x27d4eb2f)) >>> 0;
     let bucket = weld.get(h);
     let u = -1;
     if (bucket !== undefined) {
       for (let t = 0; t < bucket.length; t++) {
         const c = bucket[t];
-        if (qx[c] === ex && qy[c] === ey && qz[c] === ez) {
+        if (qx[c] === ex && qy[c] === ey && qz[c] === ez && qn[c] === en) {
           u = c;
           break;
         }
@@ -190,7 +215,8 @@ function runVLightSmooth(msg) {
       u = ux.length;
       bucket.push(u);
       ux.push(x); uy.push(y); uz.push(z);
-      qx.push(ex); qy.push(ey); qz.push(ez);
+      qx.push(ex); qy.push(ey); qz.push(ez); qn.push(en);
+      unx.push(nx); uny.push(ny); unz.push(nz);
       firstVertex.push(i);
     }
     rep[i] = u;
@@ -236,6 +262,10 @@ function runVLightSmooth(msg) {
     const gx = cellOf(x);
     const gy = cellOf(y);
     const gz = cellOf(z);
+    const qnx = unx[u];
+    const qny = uny[u];
+    const qnz = unz[u];
+    const qGated = qnx * qnx + qny * qny + qnz * qnz >= 0.5;
     let taken = 0;
     gather: for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {
@@ -250,7 +280,17 @@ function runVLightSmooth(msg) {
             const ddz = uz[v] - z;
             const d2 = ddx * ddx + ddy * ddy + ddz * ddz;
             if (d2 >= r2) continue;
-            const ww = 1 - Math.sqrt(d2) / r;
+            const dd = Math.sqrt(d2);
+            if (qGated) {
+              const vnx = unx[v];
+              const vny = uny[v];
+              const vnz = unz[v];
+              if (qnx * vnx + qny * vny + qnz * vnz < ${VLIGHT_NORMAL_DOT_MIN}) continue;
+              const tol = Math.min(${VLIGHT_PLANE_MAX}, ${VLIGHT_PLANE_RATIO} * dd + ${VLIGHT_PLANE_SLACK});
+              if (Math.abs(qnx * ddx + qny * ddy + qnz * ddz) > tol) continue;
+              if (vnx * vnx + vny * vny + vnz * vnz >= 0.5 && Math.abs(vnx * ddx + vny * ddy + vnz * ddz) > tol) continue;
+            }
+            const ww = 1 - dd / r;
             growNeighbors(nbrCount + 1);
             nbrV[nbrCount] = v;
             nbrW[nbrCount] = ww;

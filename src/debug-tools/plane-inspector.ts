@@ -2,6 +2,7 @@
 
 import * as THREE from 'three';
 import { lookupMergeSource } from '../renderer-shared/scene/scene-optimizer.js';
+import { resolveOriginalFaceIndex } from '../renderer-shared/scene/cluster-filter.js';
 import type { Brush } from '../ts-shared/world/collision-types.js';
 import type { DebugPlaneInfo as PlaneInfo } from './types.js';
 import type { DebugTeleportTrigger as TeleportTrigger } from './types.js';
@@ -135,7 +136,7 @@ export class PlaneInspector {
 		// 元数据写在合并期：块 mesh 由 renderer-main 的 optimizeScene 新建、不带 name/userData，
 		// 真正被指到的来源几何（名 + collectMetadata 的分类元数据）按 `faceIndex` 存在几何上。
 		// 未被合并的 mesh（多材质烘焙保留、或分块开关关闭）没有这张表，退回读 mesh 自身。
-		const source = lookupMergeSource(mesh.geometry, hit.faceIndex);
+		const source = lookupMergeSource(mesh.geometry, resolveOriginalFaceIndex(mesh, hit.faceIndex));
 		const meta = (source?.vbsp ?? mesh.userData?.vbsp) as
 			| {
 					isTools?: boolean;

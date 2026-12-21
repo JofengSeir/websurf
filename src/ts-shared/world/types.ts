@@ -20,6 +20,23 @@ export interface WasmPvsLeaf {
   maxs: [number, number, number];
   /** 是否为固体 leaf（cluster < 0）。 */
   isSolid: boolean;
+  /** leaf flags（`area_and_flags` 高 7 位）；`0x01`=SKY、`0x04`=SKY2D。 */
+  flags?: number;
+}
+
+/** `WORLD_LIGHTS(_HDR)` 的一条世界光；坐标保留 Source Z-up，强度与衰减为原始值。 */
+export interface WasmPvsWorldLight {
+  origin: [number, number, number];
+  intensity: [number, number, number];
+  normal: [number, number, number];
+  cluster: number;
+  /** emittype：1 point、3 skylight；其余类型不参与本地 cube 补光。 */
+  kind: number;
+  style: number;
+  radius: number;
+  constantAttn: number;
+  linearAttn: number;
+  quadraticAttn: number;
 }
 
 /** `parse_pvs_data` 返回的 JSON 顶层结构。 */
@@ -44,4 +61,10 @@ export interface WasmPvsData {
   bytesPerRow: number;
   /** 每 leaf 25 字节（valid + 6×RGBExp32）紧凑 ambient cube 表，base64 编码；缺省或空串即不可用。 */
   leafAmbientB64?: string;
+  /** 世界光列表（Source 坐标）；缺省时运行期只使用 leaf ambient。 */
+  worldLights?: WasmPvsWorldLight[];
+  /** 天空遮挡 brush 的 CSR 偏移（长度 = brush 数 + 1，指向 `skyOccluderSidesB64` 的侧下标）；缺省则不做 skylight。 */
+  skyOccluderOffsets?: number[];
+  /** 天空遮挡侧平面，base64 little-endian f32：每侧 5 个 `[nx,ny,nz,dist,isSky]`（Source 坐标，外法线）。 */
+  skyOccluderSidesB64?: string;
 }

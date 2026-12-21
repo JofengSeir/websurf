@@ -5,7 +5,7 @@
  * 比对页的播放、跳转与显隐也不会污染记录页。
  */
 
-import type { Pose } from '../support/pose.js';
+import type { Pose } from '../types.js';
 import { ReplayPlayer } from '../player.js';
 import { ReplayVisuals, type ReplaySceneHost } from '../visuals.js';
 import type { Clip, Track } from '../types.js';

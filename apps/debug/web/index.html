@@ -382,7 +382,7 @@
     }
     #hud .hud-sec.hidden { display: none; }
     /* 中心准星：几何与配色全部由 --ch-* 变量驱动，变量由 `apps/debug/src/app.ts` 的 `applyCrosshair` 写入 */
-    #crosshair {
+    #crosshair, #crosshairPreview {
       position: absolute; left: 50%; top: 50%;
       transform: translate(-50%, -50%);
       --ch-color: #4ade80;
@@ -393,38 +393,54 @@
       z-index: 10;
     }
     #crosshair.hidden { display: none; }
-    #crosshair .ch-line {
+    :is(#crosshair, #crosshairPreview) .ch-line {
       position: absolute;
       left: 50%; top: 50%;
       background: var(--ch-color);
     }
-    #crosshair .ch-line.outline {
+    :is(#crosshair, #crosshairPreview) .ch-line.outline {
       box-shadow: 0 0 0 1px rgba(0,0,0,0.85);
     }
     /* 四条线都以容器中心为锚点：容器内只有绝对定位子元素（自身尺寸为 0）⇒ 50% 即中心，
        再按 --ch-gap 做对称 translate */
-    #crosshair .ch-t {
+    :is(#crosshair, #crosshairPreview) .ch-t {
       width: var(--ch-thickness); height: var(--ch-size);
       transform: translate(-50%, calc(-100% - var(--ch-gap)));
     }
-    #crosshair .ch-b {
+    :is(#crosshair, #crosshairPreview) .ch-b {
       width: var(--ch-thickness); height: var(--ch-size);
       transform: translate(-50%, var(--ch-gap));
     }
-    #crosshair .ch-l {
+    :is(#crosshair, #crosshairPreview) .ch-l {
       height: var(--ch-thickness); width: var(--ch-size);
       transform: translate(calc(-100% - var(--ch-gap)), -50%);
     }
-    #crosshair .ch-r {
+    :is(#crosshair, #crosshairPreview) .ch-r {
       height: var(--ch-thickness); width: var(--ch-size);
       transform: translate(var(--ch-gap), -50%);
     }
-    #crosshair .ch-dot {
+    :is(#crosshair, #crosshairPreview) .ch-dot {
       width: calc(var(--ch-thickness) * 2.5); height: calc(var(--ch-thickness) * 2.5);
       transform: translate(-50%, -50%);
       background: var(--ch-color); border-radius: 50%;
       box-shadow: 0 0 0 1px rgba(0,0,0,0.85);
     }
+    :is(#crosshair, #crosshairPreview).no-dot .ch-dot { display: none; }
+    .ch-stage {
+      position: relative; height: 84px; margin: 4px 0 6px; overflow: hidden;
+      border: 1px solid #30363d; border-radius: 4px;
+      background: linear-gradient(90deg, #14191c 0%, #14191c 50%, #5c6b73 50%, #5c6b73 100%);
+    }
+    .ch-stage::before {
+      content: ""; position: absolute; inset: 0; pointer-events: none;
+      background: linear-gradient(90deg, transparent calc(50% - 0.5px), rgba(255,255,255,0.08) 50%, transparent calc(50% + 0.5px)),
+                  linear-gradient(0deg, transparent calc(50% - 0.5px), rgba(255,255,255,0.08) 50%, transparent calc(50% + 0.5px));
+    }
+    .ch-stage::after {
+      content: "暗 / 亮 实时预览"; position: absolute; right: 8px; bottom: 5px;
+      font-size: 10px; color: rgba(255,255,255,0.55); pointer-events: none;
+    }
+    .ch-stage.disabled-preview #crosshairPreview { opacity: 0.22; }
     /* 开火/命中反馈：与 game 端一致，射击提亮准星，命中时显示短暂交叉标记。 */
     #crosshair.firing { filter: brightness(1.6); }
     #crosshair::before, #crosshair::after {
@@ -1137,6 +1153,7 @@
     <div id="topbar">
       <span class="title">WebSurf</span>
       <span class="spacer"></span>
+      <button type="button" id="topbarResetAll" title="将画面、后处理、操控、按键与物理等全部设置恢复为默认值">恢复全部默认</button>
       <span class="tb-map" id="topbarMapName">未载入</span>
       <button type="button" class="tb-rev" id="debugBuildRev" title="构建版本（点击复制）">
         <span class="tb-rev-k">REV</span><code class="tb-rev-v" id="debugBuildRevText">dev</code>
@@ -1152,7 +1169,7 @@
         <div class="sb-acc-bar">
           <button type="button" id="expandAllAccBtn" title="展开全部面板区段">全部展开</button>
           <button type="button" id="collapseAllAccBtn" title="收起全部面板区段">全部收起</button>
-          <button type="button" id="resetAllSettings" class="sb-reset-btn" title="将全部设置恢复为默认值（保留存点与自定义传送点）">全部重置</button>
+          <button type="button" id="resetAllSettings" class="sb-reset-btn" title="将画面、后处理、操控、按键与物理等全部设置恢复为默认值">恢复全部默认</button>
         </div>
 
         <!-- 01 地图与传送 -->
@@ -1173,21 +1190,10 @@
               <button id="zoneTeleportBtn" disabled title="传送到选中关卡/奖励关起点">传送</button>
             </div>
             <div class="hint diagnostic-only hidden" id="zoneSummary"></div>
-            <div class="acc-divider">
-              <div class="acc-section-title">穿墙飞行</div>
-              <div class="practice-row"><label for="noclipToggle">穿墙开关 <kbd id="noclipKey">V</kbd></label><button type="button" id="noclipToggle" aria-label="穿墙飞行"></button></div>
-            <div class="ctrl-grid">
-              <label for="noclipSpeed">飞行速度</label>
-              <input type="range" id="noclipSpeed" min="200" max="3000" step="1" />
-              <div class="val"><input class="param-num" type="number" id="noclipSpeedNum" min="200" max="3000" step="1" /></div>
-            </div>
-            </div>
-            <div class="acc-divider">
-              <div class="acc-section-title">练习存点</div>
-              <div class="practice-row"><span>存点列表</span><button type="button" id="savepointClearBtn" disabled>清空</button></div>
-            <div class="practice-note">X 存点 · Z 读点 · 按住 C 定身，松开恢复速度</div>
-              <div id="savepointList"></div>
-            </div>
+            <div id="noclipSlot" class="acc-divider" data-feature-slot="noclip"></div>
+            <div id="savepointSlot" class="acc-divider" data-feature-slot="savepoint"></div>
+            <div id="roundSlot" class="ctrl-grid acc-divider diagnostic-only"></div>
+            <div id="weaponSlot" class="ctrl-grid acc-divider diagnostic-only"></div>
             <div class="acc-divider diagnostic-only">
               <div class="acc-section-title">自定义传送点</div>
               <div class="btn-row">
@@ -1217,32 +1223,16 @@
         <details>
           <summary>按键与练习显示</summary>
           <div class="acc-body">
-            <div class="practice-row"><label for="speedMode">速度模式</label><select id="speedMode"></select></div>
-            <div class="practice-checks">
-              <label><input type="checkbox" id="showSpeed" />速度</label>
-              <label><input type="checkbox" id="showKeys" />按键簇</label>
-              <label><input type="checkbox" id="showFps" />帧率</label>
-            </div>
-            <div class="acc-divider">
-              <div class="acc-section-title">自定义按键</div>
-              <div class="practice-row"><span>键位绑定</span><button type="button" id="keyReset">恢复默认键位</button></div>
-              <div id="keyRecHint"></div><div id="keyList"></div>
-            </div>
+            <div id="practiceHudSlot" data-feature-slot="practiceHud"></div>
+            <div id="keybindsSlot" class="acc-divider" data-feature-slot="keybinds"></div>
           </div>
         </details>
         <!-- 02 操作与视角 -->
         <details open>
           <summary>操作与视角</summary>
           <div class="acc-body">
-            <div class="ctrl-grid">
-              <label title="鼠标灵敏度（cs-movement 乘数：有效灵敏度 = 灵敏度 × m_yaw 0.022 deg/px）">鼠标灵敏度</label>
-              <input type="range" id="mouseSens" min="0.1" max="5.0" step="0.01" value="1.5" />
-              <div class="val"><input type="number" id="mouseSensNum" class="param-num" min="0.1" max="5" step="0.01" value="1.5" /></div>
-
-              <label title="Q/E 键 yaw 旋转速度（度/秒）">Q/E 旋转速度</label>
-              <input type="range" id="yawBindSpeed" min="0" max="720" step="1" value="210" />
-              <div class="val"><input type="number" id="yawBindSpeedNum" class="param-num" min="0" max="720" step="any" value="210" /></div>
-
+            <div id="lookSlot" class="ctrl-grid" data-feature-slot="look"></div>
+            <div class="ctrl-grid" style="margin-top:6px;">
               <div class="diagnostic-only" style="display:contents">
               <label title="相机俯仰角限制（度）：越接近 90° 越接近完全俯视/仰视">俯仰角限制</label>
               <input type="range" id="pitchLimit" min="10" max="89" step="1" value="89" />
@@ -1292,49 +1282,7 @@
 
             <div class="ctrl-grid rp-host acc-divider" id="renderPanel"></div>
 
-            <div class="ctrl-grid acc-divider">
-              <div class="ctrl-full acc-section-title">性能与画质开关（即时生效）</div>
-
-              <div class="opt-preset-strip ctrl-full" id="debugOptPresets">
-                <button type="button" data-preset="balanced" title="静置满画质，高速/重载前瞻让路">默认</button>
-                <button type="button" data-preset="competitive" title="关闭泛光/3D天空/装饰（保留实时水体）">竞速</button>
-                <button type="button" data-preset="quality" title="关闭降级与前瞻，全特效直出">满血</button>
-              </div>
-
-              <div class="ctrl-full acc-section-title" style="margin-top:4px;">智能前瞻（默认开启 · 动静自适应）</div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optPredictiveBudget" checked />
-                <label for="optPredictiveBudget" title="静止满画质，进重载区/高速甩弯前主动让路">PVS 前瞻与高速急转自动保帧</label>
-              </div>
-
-              <div class="ctrl-full acc-section-title" style="margin-top:6px;">竞速精简（主动关闭 · 稳帧优先）</div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optSkipWaterRt" />
-                <label for="optSkipWaterRt" title="关闭实时水下折射与 512² 平面镜像 RT，仅保留基础水体着色">简化水体（关闭实时折射/镜像）</label>
-              </div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optSkipBloom" />
-                <label for="optSkipBloom" title="主动跳过整条泛光后处理链（深度预渲 + 光效缓冲 + 模糊叠加）">关闭泛光后处理</label>
-              </div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optSkip3dSkybox" />
-                <label for="optSkip3dSkybox" title="跳过 3D 微缩天空盒 pass，仅保留 2D 天空背景">关闭 3D 天空盒</label>
-              </div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="optSkipDecorEffects" />
-                <label for="optSkipDecorEffects" title="隐藏并暂停更新粒子/激光/聚光束/资产标牌，不影响玩法实体">关闭装饰粒子与光束</label>
-              </div>
-              <div class="ctrl-full acc-section-title" style="margin-top:6px;">计算帧率</div>
-              <label title="模拟时钟泵频（Hz）；物理仍按固定 tickRate 步进">计算频率上限</label>
-              <input type="range" id="computeRateCap" min="48" max="2000" step="1" value="1000" />
-              <div class="val"><input type="number" id="computeRateCapNum" class="param-num" min="48" max="2000" step="1" value="1000" /></div>
-
-            </div>
+            <div id="optimizeSlot" class="ctrl-grid acc-divider" data-feature-slot="optimize"></div>
           </div>
         </details>
 
@@ -1492,33 +1440,8 @@
 
               <div class="ctrl-full acc-divider"></div>
               </div>
-              <div class="ctrl-full acc-section-title">准星</div>
-
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="showCrosshair" checked />
-                <label for="showCrosshair">显示准星</label>
-              </div>
-              <label title="准星颜色">颜色</label>
-              <input type="color" id="chColor" value="#4ade80" />
-              <label title="准星线长（px）">线长</label>
-              <input type="range" id="chSize" min="1" max="20" step="1" value="6" />
-              <div class="val"><input type="number" id="chSizeNum" class="param-num" min="1" max="20" step="any" value="6" /></div>
-              <label title="准星粗细（px）">粗细</label>
-              <input type="range" id="chThickness" min="1" max="8" step="1" value="2" />
-              <div class="val"><input type="number" id="chThicknessNum" class="param-num" min="1" max="8" step="any" value="2" /></div>
-              <label title="准星中心间隙（px）">中心间隙</label>
-              <input type="range" id="chGap" min="0" max="16" step="1" value="4" />
-              <div class="val"><input type="number" id="chGapNum" class="param-num" min="0" max="16" step="any" value="4" /></div>
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="chOutline" checked />
-                <label for="chOutline" title="黑色描边，深色背景下更清晰">描边</label>
-              </div>
-              <div class="ctrl-checkbox-row ctrl-full">
-                <input type="checkbox" id="chDot" />
-                <label for="chDot" title="中心圆点">中心点</label>
-              </div>
-
             </div>
+            <div id="crosshairSlot" class="ctrl-grid" data-feature-slot="crosshair"></div>
           </div>
         </details>
 
@@ -1692,7 +1615,7 @@
           <div id="planeInfo" class="hud-sec hidden"></div>
         </div>
         <div id="hints">
-          点击画布锁定鼠标 / WASD 移动 / Space 跳跃 / Ctrl 蹲下 / F 使用<span class="diagnostic-only"> / G 关联</span> / Esc 退出
+          点击画布锁定鼠标 / WASD 移动 / Space 跳跃 / Ctrl 蹲下 / F 使用 / R 换弹 / G 丢枪 / Z 重生<span class="diagnostic-only"> / H 关联</span> / Esc 退出
         </div>
 
         <!-- 可交互实体 UI：准星 F/G 提示 + G 关联浮层 + 完整信息抽屉 -->

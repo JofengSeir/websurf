@@ -255,6 +255,7 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
             mosaicManifest: msg.mosaicManifest,
             quality: msg.quality,
             entityIoJson: msg.entityIoJson,
+            colorCorrectionsJson: msg.colorCorrectionsJson,
           });
           brushVisibility?.dispose();
           brushVisibility = new BrushEntityVisibility();
@@ -345,19 +346,25 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
             cloned as Parameters<typeof session.registerDynamicEntityGroup>[1],
           );
         }
+        session?.cloneExtraEntity(c.srcEntity, c.dstEntity, c.offset);
       } else if (c.kind === 'brush-remove') {
         brushVisibility?.removeEntityGroup(c.entity);
         session?.unregisterDynamicEntityGroup(c.entity);
+        session?.removeExtraEntity(c.entity);
       } else if (c.kind === 'sprite-visible') {
         session?.setSpriteVisible(c.entity, c.visible);
       } else if (c.kind === 'beam-visible') {
         session?.setBeamVisible(c.entity, c.visible);
+      } else if (c.kind === 'dlight-active') {
+        session?.setDynamicLightActive(c.entity, c.active);
       } else if (c.kind === 'particle-active') {
         session?.setParticleActive(c.entity, c.active);
       } else if (c.kind === 'worldtext') {
         session?.setWorldText(c.entity, c.update);
       } else if (c.kind === 'script-overlay') {
         session?.setScriptOverlay(c.material);
+      } else if (c.kind === 'color-correction') {
+        session?.applyColorCorrectionChange(c.change);
       } else if (c.kind === 'laser-clips') {
         pendingLaserClips = c.fractions;
         if (sceneReady) session?.setLaserClipFractions(c.fractions);
@@ -420,6 +427,7 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         frameCount,
         emaFps,
         glAttrs: session?.getContextAttributes(),
+        colorCorrection: session?.getColorCorrectionState() ?? null,
       });
     }
   };

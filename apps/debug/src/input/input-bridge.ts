@@ -1,22 +1,24 @@
 /** 配置与状态桥：把面板参数、重生/传送/死亡阈值及地图 convar 同步给主线程单权威物理。 */
 
 import type { PhysWorld } from '../../pkg/websurf_wasm.js';
-import type { PhysicsSnapshotMessage } from '../worker/worker-types.js';
+import type { PhysicsSnapshotMessage } from '../../../../src/debug-tools/types.js';
+import { BaseInputBridge } from '../../../../src/ts-shared/app/input-bridge-base.js';
 import type { RuntimeConfig } from '../config.js';
 import { applyConfigPatch } from '../config.js';
-import { buildDebugPredictionParams } from '../physics/prediction-params.js';
-import { PhysicsParams } from '../physics/physics-params.js';
+import { buildDebugPredictionParams } from '../../../../src/debug-tools/physics/prediction-params.js';
+import { PhysicsParams } from '../../../../src/debug-tools/physics/physics-params.js';
 import type { RendererMain } from '../renderer/renderer-main.js';
 
 /** 面板参数与碰撞箱的唯一主线程实例；面板改动即时写渲染物理并回传快照。 */
-export class InputBridge {
+export class InputBridge extends BaseInputBridge<RuntimeConfig, RendererMain> {
   private readonly physicsParams: PhysicsParams;
 
   constructor(
-    private readonly renderer: RendererMain,
-    private readonly config: RuntimeConfig,
+    renderer: RendererMain,
+    config: RuntimeConfig,
     private readonly onSnapshot: (snapshot: PhysicsSnapshotMessage) => void,
   ) {
+    super(renderer, config);
     // 面板默认碰撞箱跟随 player 段。
     this.physicsParams = new PhysicsParams({
       halfWidth: config.player.radius,
@@ -49,22 +51,6 @@ export class InputBridge {
     // config 先写全量参数，再重放面板覆盖：手动/地图值优先于配置默认值。
     this.physicsParams.attach(this.renderer.getPhysWorld());
     this.syncRendererHull();
-  }
-
-  sendRespawn(): void {
-    this.renderer.respawn();
-  }
-
-  sendTeleport(target: number): void {
-    this.renderer.teleportToSpawn(target);
-  }
-
-  sendTeleportToPos(pos: [number, number, number], yaw?: number): void {
-    this.renderer.teleportToPos(pos, yaw);
-  }
-
-  sendSetDeathThreshold(value: number): void {
-    this.renderer.setDeathY(value);
   }
 
   sendSetPhysicsParam(name: string, value: number | boolean): void {

@@ -1,12 +1,10 @@
 /** 地图脚本最常用的「输出目标」实体族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
-import type { IEntityList } from '../interfaces.js';
-import { g_Runtime } from '../runtime.js';
 import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { bspYawToCsYaw } from '../../phys/angles.js';
 import { fire, input } from './common.js';
 import { registerClass } from './registry.js';
-import type { Color32, Vec3 } from '../types.js';
+import { g_Runtime, type Color32, type IEntityList, type Vec3 } from '../types.js';
 
 const DEG2RAD = Math.PI / 180;
 
@@ -217,31 +215,51 @@ export const GameEndClass: EntityClass = {
   ],
 };
 
-/** `point_hurt`：仅对玩家结算；设 `DamageTarget` 时忽略半径。*/
+/** `point_hurt`：对玩家与范围内测试人物结算；设 `DamageTarget` 时忽略半径。*/
 function applyPointHurt(entity: Entity, activator: Entity | null): void {
   const player = entity.runtime.getPlayer();
-  if (!player || !player.isAlive()) return;
   const rawDamage = entity.getNumber('damage', 0);
   const effectiveDamage = (rawDamage <= 0 ? 2 : rawDamage) * 0.5;
   const damageType = entity.getNumber('damagetype', 0);
   const targetName = (entity.getString('damagetarget', '') || entity.getRaw('damagetarget') || '').trim();
-  let hit = false;
-  if (targetName.length > 0) {
-    const lower = targetName.toLowerCase();
-    if (lower === '!player') hit = true;
-    else if (lower === '!activator') hit = activator !== null && activator.isPlayer();
-    else hit = player.nameMatches(targetName);
-  } else {
-    const rawRadius = entity.getNumber('damageradius', 0);
-    const radius = rawRadius <= 0 ? 128 : rawRadius;
-    const state = entity.runtime.host.getPlayerState();
-    const dx = state.origin[0] - entity.origin[0];
-    const dy = state.origin[1] - entity.origin[1];
-    const dz = state.origin[2] - entity.origin[2];
-    hit = dx * dx + dy * dy + dz * dz <= radius * radius;
+  const rawRadius = entity.getNumber('damageradius', 0);
+  const radius = rawRadius <= 0 ? 128 : rawRadius;
+  const radiusSq = radius * radius;
+
+  if (player && player.isAlive()) {
+    let hit = false;
+    if (targetName.length > 0) {
+      const lower = targetName.toLowerCase();
+      if (lower === '!player') hit = true;
+      else if (lower === '!activator') hit = activator === player;
+      else hit = player.nameMatches(targetName);
+    } else {
+      const state = entity.runtime.host.getPlayerState();
+      const dx = state.origin[0] - entity.origin[0];
+      const dy = state.origin[1] - entity.origin[1];
+      const dz = state.origin[2] - entity.origin[2];
+      hit = dx * dx + dy * dy + dz * dz <= radiusSq;
+    }
+    if (hit) entity.runtime.host.damagePlayer(effectiveDamage, damageType);
   }
-  if (!hit) return;
-  entity.runtime.host.damagePlayer(effectiveDamage, damageType);
+
+  for (const actor of entity.runtime.entList?.entities ?? []) {
+    if (actor === player || actor.classname !== 'player' || !actor.isAlive()) continue;
+    let hit = false;
+    if (targetName.length > 0) {
+      const lower = targetName.toLowerCase();
+      if (lower === '!activator') hit = activator === actor;
+      else if (lower !== '!player') hit = actor.nameMatches(targetName);
+    } else {
+      const dx = actor.origin[0] - entity.origin[0];
+      const dy = (actor.origin[1] + 36) - entity.origin[1];
+      const dz = actor.origin[2] - entity.origin[2];
+      hit = dx * dx + dy * dy + dz * dz <= radiusSq;
+    }
+    if (hit) {
+      actor.set('health', Math.max(0, actor.getNumber('health', 100) - effectiveDamage));
+    }
+  }
 }
 
 function pointHurtTick(entity: Entity): void {

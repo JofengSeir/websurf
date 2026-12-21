@@ -2,8 +2,7 @@
 import type { Entity, EntityClass } from '../base-entity.js';
 import { FIELD_BOOLEAN, FIELD_FLOAT, FIELD_INTEGER, FIELD_INPUT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { OutputTyped } from '../entity-io.js';
-import { g_Runtime } from '../runtime.js';
-import type { InputData } from '../types.js';
+import { g_Runtime, type InputData } from '../types.js';
 import { findAllByName, findByName, fire, fireValue, input } from './common.js';
 import { forceSpawnTemplate } from '../template-registry.js';
 import { registerClass } from './registry.js';
@@ -745,10 +744,74 @@ export const EnvEntityMakerClass: EntityClass = {
   },
 };
 
+/** `logic_measure_movement`（`CLogicMeasureMovement`）：将 `MeasureTarget` 相对 `MeasureReference` 的位移映射到 `TargetReference` 并写入 `Target`。 */
+const MEASURE_TICK = 1 / 64;
+
+function measureMovementThink(e: Entity): void {
+  if (e.disabled || e.markedForDeletion) return;
+  const measureTargetName = e.getString('MeasureTarget', '');
+  const measureRefName = e.getString('MeasureReference', '');
+  const targetName = e.getString('Target', '');
+  const targetRefName = e.getString('TargetReference', '');
+  if (measureTargetName && targetName) {
+    const src = findByName(measureTargetName);
+    const dst = findByName(targetName);
+    if (src && dst && !src.markedForDeletion && !dst.markedForDeletion) {
+      const mRef = measureRefName ? findByName(measureRefName) : null;
+      const tRef = targetRefName ? findByName(targetRefName) : null;
+      const scale = e.getNumber('TargetScale', 1) || 1;
+      const dx = (src.origin[0] - (mRef ? mRef.origin[0] : 0)) * scale;
+      const dy = (src.origin[1] - (mRef ? mRef.origin[1] : 0)) * scale;
+      const dz = (src.origin[2] - (mRef ? mRef.origin[2] : 0)) * scale;
+      const baseX = tRef ? tRef.origin[0] : 0;
+      const baseY = tRef ? tRef.origin[1] : 0;
+      const baseZ = tRef ? tRef.origin[2] : 0;
+      dst.origin[0] = baseX + dx;
+      dst.origin[1] = baseY + dy;
+      dst.origin[2] = baseZ + dz;
+      dst.angles[0] = src.angles[0];
+      dst.angles[1] = src.angles[1];
+      dst.angles[2] = src.angles[2];
+    }
+  }
+  e.setThink(measureMovementThink, MEASURE_TICK);
+}
+
+export const LogicMeasureMovementClass: EntityClass = {
+  name: 'logic_measure_movement',
+  base: 'logical',
+  keyfields: [
+    { name: 'MeasureTarget', type: 'string', defaultValue: '' },
+    { name: 'MeasureReference', type: 'string', defaultValue: '' },
+    { name: 'Target', type: 'string', defaultValue: '' },
+    { name: 'TargetReference', type: 'string', defaultValue: '' },
+    { name: 'TargetScale', type: 'float', defaultValue: 1 },
+    { name: 'MeasureType', type: 'int', defaultValue: 0 },
+  ],
+  spawn: (e) => {
+    if (!e.disabled) e.setThink(measureMovementThink, MEASURE_TICK);
+  },
+  inputs: [
+    input('Enable', FIELD_VOID, (e) => {
+      e.disabled = false;
+      e.setThink(measureMovementThink, MEASURE_TICK);
+    }),
+    input('Disable', FIELD_VOID, (e) => {
+      e.disabled = true;
+      e.clearThink();
+    }),
+    input('SetMeasureTarget', FIELD_STRING, (e, d) => e.set('MeasureTarget', d.value.string())),
+    input('SetMeasureReference', FIELD_STRING, (e, d) => e.set('MeasureReference', d.value.string())),
+    input('SetTarget', FIELD_STRING, (e, d) => e.set('Target', d.value.string())),
+    input('SetTargetReference', FIELD_STRING, (e, d) => e.set('TargetReference', d.value.string())),
+    input('SetTargetScale', FIELD_FLOAT, (e, d) => e.set('TargetScale', d.value.float())),
+  ],
+};
+
 /** 通用"有 I/O 但不建模内部状态"的逻辑实体：保证连接不丢、可被 fire。 */
 const PLAIN_LOGIC = [
   'logic_achievement', 'logic_navigation', 'logic_mirror_movement',
-  'logic_measure_movement', 'logic_playerproxy', 'logic_script',
+  'logic_playerproxy', 'logic_script',
   'logic_game_event_listener', 'logic_collision_pair',
 ];
 
@@ -758,6 +821,7 @@ export function registerLogicClasses(): void {
     LogicBranchClass, LogicBranchListenerClass, LogicTimerClass, LogicAutoClass,
     EnvGlobalClass, MultiSourceClass, LogicMulticompareClass,
     LogicEventListenerClass, PointTemplateClass, EnvEntityMakerClass,
+    LogicMeasureMovementClass,
   ];
   for (const cls of list) registerClass(cls);
   for (const name of PLAIN_LOGIC) registerClass({ name, base: 'logical' });

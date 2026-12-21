@@ -44,7 +44,7 @@ export interface AttachEntityOptions {
 
 /** 缺省诊断出口：只打印低频、能证明 I/O 链真的在跑的事件，每个 kind 每秒最多一条。每次 `AcceptInput` 都会产生 `kind: 'input'` 事件，量很大，故不在白名单内。 */
 const DIAG_KINDS = new Set([
-  'vscript', 'servercommand', 'clientcommand', 'game_text', 'env_fade',
+  'vscript', 'servercommand', 'clientcommand', 'game_text', 'env_fade', 'tonemap',
   'entity:teleport', 'entity:damage', 'entity:unhandled',
 ]);
 
@@ -86,7 +86,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
       damageType: type,
     } as EntityDamageEventData),
     removePlayer: () => effect('entity:removePlayer', ''),
-    gameText: (message) => effect('game_text', message),
+    gameText: (message, params) => effect('game_text', JSON.stringify({ message, ...params })),
     // 载荷带上颜色：核心运行时淡屏（`env_fade` 消费方）要用 rendercolor/renderamt 才能按参数
     // 呈现过场渐变；消费方同时兼容裸数字三元组 `duration/hold/flags` 载荷（颜色按黑色处理）。
     fade: (color, duration, hold, flags) => effect('env_fade', JSON.stringify({ color, duration, hold, flags })),
@@ -105,6 +105,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     // sprite / 粒子的可见性与发射开关，沿用同一「`<实体下标>:<bool>`」载荷约定。
     spriteVisible: (i, on) => effect('sprite', `${i}:${on}`, { entity: i, on }),
     beamVisible: (i, on) => effect('beam', `${i}:${on}`, { entity: i, on }),
+    dynamicLightActive: (i, on) => effect('dlight', `${i}:${on}`, { entity: i, on }),
     particleActive: (i, on) => effect('particle', `${i}:${on}`, { entity: i, on }),
     propVisible: (i, on) => effect('prop', `${i}:${on}`, { entity: i, on }),
     script: (code, ctx) => effect('vscript', `${ctx.kind}:${code}`, {
@@ -120,6 +121,13 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
       effect('entity:worldText', JSON.stringify(update), { entity: i, update } as WorldTextEventData),
     setThruster: (i, state: ThrusterState) =>
       effect('entity:thruster', JSON.stringify(state), { entity: i, state } as ThrusterEventData),
+    colorCorrection: (i, action, weight) =>
+      effect(
+        'color_correction',
+        weight === undefined ? `${i}:${action}` : `${i}:${action}:${weight}`,
+        { entity: i, action, weight },
+      ),
+    tonemap: (change) => effect('tonemap', JSON.stringify(change)),
     endRound: (delay) => effect('entity:endRound', delay !== undefined ? String(delay) : ''),
   });
   try {

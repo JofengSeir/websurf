@@ -20,6 +20,7 @@ import {
   VBSP_APPLY_LIGHTMAP,
   VBSP_DECOMPRESS_LIGHTMAP_SAMPLE,
   VBSP_LIGHTMAP_UNIFORM_DECLS,
+  PROP_LIGHTMAP_UV_ATTR,
   VERTEX_LIGHTING_ATTR,
 } from './glsl-chunks.js';
 import { spotUniforms } from './dynamic-lights.js';
@@ -137,13 +138,67 @@ export async function loadLightmapAtlas(
 	return texture;
 }
 
+/** 从 GLB 的 `asset.extras.propLightmap` 加载多页静态道具逐 texel 光照图集。 */
+export async function loadPropLightmapAtlases(
+	parser: GLTFParser,
+	gltf: GLTF,
+): Promise<THREE.Texture[]> {
+	const assetExtras = (gltf.asset?.extras ?? {}) as Record<string, unknown>;
+	const sceneExtras = (gltf.scene?.userData?.extras ?? {}) as Record<string, unknown>;
+	const propLm = (assetExtras.propLightmap ?? sceneExtras.propLightmap) as
+		| { textureIndex?: number; textureIndices?: number[] }
+		| undefined;
+	const indices = Array.isArray(propLm?.textureIndices) && propLm.textureIndices.length > 0
+		? propLm.textureIndices.filter((n): n is number => typeof n === 'number' && n >= 0)
+		: typeof propLm?.textureIndex === 'number' && propLm.textureIndex >= 0
+			? [propLm.textureIndex]
+			: [];
+	if (indices.length === 0) return [];
+	const out: THREE.Texture[] = [];
+	for (let i = 0; i < indices.length; i++) {
+		let texture: THREE.Texture;
+		try {
+			texture = await parser.loadTexture(indices[i]);
+		} catch (err) {
+			console.error(`[lightmap-shader] 加载 prop lightmap atlas 第 ${i} 页纹理失败:`, err);
+			continue;
+		}
+		texture.name = i === 0 ? '__vbsp_prop_lightmap_atlas__' : `__vbsp_prop_lightmap_atlas_${i}__`;
+		texture.colorSpace = THREE.NoColorSpace;
+		texture.minFilter = THREE.LinearFilter;
+		texture.magFilter = THREE.LinearFilter;
+		texture.wrapS = THREE.ClampToEdgeWrapping;
+		texture.wrapT = THREE.ClampToEdgeWrapping;
+		texture.generateMipmaps = false;
+		texture.flipY = false;
+		texture.needsUpdate = true;
+		out.push(texture);
+	}
+	return out;
+}
+
+/** 从 GLB 的 `asset.extras.propLightmap` 加载静态道具逐 texel 光照图集首页（兼容入口）。 */
+export async function loadPropLightmapAtlas(
+	parser: GLTFParser,
+	gltf: GLTF,
+): Promise<THREE.Texture | null> {
+	const pages = await loadPropLightmapAtlases(parser, gltf);
+	return pages[0] ?? null;
+}
+
 // 应用 lightmap 到 mesh
 
-/** 把 lightmap 施加到 `scene` 子树里的全部 mesh：逐图元路由到三条光照路径之一，并把原材质换成注入过 shader 的 `MeshBasicMaterial`。 */
+/** 把 lightmap 施加到 `scene` 子树里的全部 mesh：逐图元路由到四条光照路径之一，并把原材质换成注入过 shader 的 `MeshBasicMaterial`。 */
 export function applyLightmapToMeshes(
 	scene: THREE.Object3D,
 	atlasTexture: THREE.Texture | null,
+	propAtlasTextures: THREE.Texture | readonly THREE.Texture[] | null = null,
 ): number {
+	const propAtlases: readonly THREE.Texture[] = Array.isArray(propAtlasTextures)
+		? propAtlasTextures
+		: propAtlasTextures
+			? [propAtlasTextures]
+			: [];
 	// 负控阶段 `off`：完全不施加 lightmap（不换材质、不注入）——
 	// 用于出帧对照证明「黑屏确由 lightmap 缺失造成」。
 	if (readLightmapStage() === 'off') {
@@ -172,6 +227,8 @@ export function applyLightmapToMeshes(
 	const fullbrightCache = new Map<string, THREE.MeshBasicMaterial>();
 	/** 第 1 级（逐顶点预烘焙）材质的共享缓存。 */
 	const vertexLightingCache = new Map<string, THREE.MeshBasicMaterial>();
+	/** 第 0 级（静态道具 `.ppl` 逐 texel 光照图集）材质的共享缓存。 */
+	const propLightmapCache = new Map<string, THREE.MeshBasicMaterial>();
 	/** 走第 1 级（逐顶点烘焙）的 mesh 数（诊断口径）。 */
 	let vertexLightingRouted = 0;
 	/** 因 `hasLightmap !== true`（只有中性占位 UV）而改走 fullbright 的图元数（诊断口径）。 */
@@ -188,6 +245,15 @@ export function applyLightmapToMeshes(
 			fullbright++;
 			return;
 		}
+		if (!unlit && propAtlases.length > 0) {
+			const placement = resolvePropLightmapRect(mesh);
+			const pageTex = placement ? propAtlases[placement.page] : undefined;
+			if (placement && pageTex && attachPropLightmapUv(mesh, placement.rect)) {
+				mesh.material = acquirePropLightmapMaterial(mesh, pageTex, placement.page);
+				fullbright++;
+				return;
+			}
+		}
 		if (!unlit && hasVertexLightingAttr(mesh) && !readVertexLightingOff()) {
 			// 第 1 级：逐顶点预烘焙（数据在几何上 ⇒ 材质全场景共享）。
 			mesh.material = acquireVertexLightingMaterial(mesh);
@@ -197,16 +263,12 @@ export function applyLightmapToMeshes(
 		}
 		const rawCube = unlit ? undefined : resolveAmbientCube(mesh);
 		// 第 2 级：leaf ambient cube（逐 prop uniform ⇒ 材质不可复用）。
-		// 数据侧补偿：cube 的 18 个分量逐个乘 `effectivePropCubeGain`（默认 `PROP_CUBE_GAIN`），
-		// 只在长度恰为 18 时做，否则原样传给 `applyAmbientCubeIfAny` 由其判为 miss。
-		const cube =
-			Array.isArray(rawCube) && rawCube.length === 18
-				? rawCube.map((v) => (typeof v === 'number' ? v * effectivePropCubeGain() : v))
-				: rawCube;
-		const usableCube = Array.isArray(cube) && cube.length === 18;
+		// 沿用实例化 cube 路径的同一量级补偿：由 applyAmbientCubeIfAny 把 cube 的 18 个
+		// 分量乘 effectivePropCubeGain（默认 PROP_CUBE_GAIN）后再写入 uniform。
+		const usableCube = Array.isArray(rawCube) && rawCube.length === 18;
 		const targetMat = usableCube ? applyFullbrightBasic(mesh) : acquireFullbrightMaterial(mesh);
 		if (!usableCube) mesh.material = targetMat;
-		if (usableCube) applyAmbientCubeIfAny(mesh, targetMat);
+		if (usableCube) applyAmbientCubeIfAny(mesh, targetMat, effectivePropCubeGain());
 		fullbright++;
 	};
 
@@ -258,6 +320,47 @@ export function applyLightmapToMeshes(
 			copyMaterialRenderState(firstOrig, mat); // 含 alphaTest/alphaMap/side/depthWrite/blending/unlit
 			applyVertexLightingShader(mat);
 			vertexLightingCache.set(key, mat);
+		}
+		return mat;
+	};
+
+	const acquirePropLightmapMaterial = (
+		mesh: THREE.Mesh,
+		propAtlas: THREE.Texture,
+		pageIndex: number,
+	): THREE.MeshBasicMaterial => {
+		const origMat = mesh.material as THREE.Material | THREE.Material[];
+		const firstOrig = Array.isArray(origMat) ? origMat[0] : origMat;
+		const origBasic = firstOrig as THREE.MeshBasicMaterial;
+		const origMap = (origBasic as unknown as { map?: THREE.Texture | null }).map ?? null;
+		const origColor =
+			(origBasic as unknown as { color?: THREE.Color }).color?.clone() ??
+			new THREE.Color(0xffffff);
+		const transparent = (firstOrig as THREE.Material).transparent ?? false;
+		const opacity = (firstOrig as THREE.Material).opacity ?? 1;
+		const key = [
+			'p' + String(pageIndex),
+			origMap ? origMap.uuid : '-',
+			origColor.getHexString(),
+			transparent ? '1' : '0',
+			String(opacity),
+			String((firstOrig as THREE.Material & { alphaTest?: number }).alphaTest ?? 0),
+			String((firstOrig as THREE.Material & { side?: number }).side ?? 0),
+			String((firstOrig as THREE.Material & { depthWrite?: boolean }).depthWrite ?? true),
+			String((firstOrig as THREE.Material & { blending?: number }).blending ?? THREE.NormalBlending),
+			(firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap
+				? ((firstOrig as THREE.Material & { alphaMap?: THREE.Texture | null }).alphaMap as THREE.Texture).uuid
+				: '-',
+			(firstOrig.userData as { vbsp_wireframe?: boolean } | undefined)?.vbsp_wireframe ? 'wf' : '-',
+			JSON.stringify(firstOrig.userData ?? {}),
+		].join('|');
+		let mat = propLightmapCache.get(key);
+		if (!mat) {
+			mat = new THREE.MeshBasicMaterial({ map: origMap, color: origColor });
+			mat.name = firstOrig.name;
+			copyMaterialRenderState(firstOrig, mat);
+			applyPropLightmapShader(mat, propAtlas);
+			propLightmapCache.set(key, mat);
 		}
 		return mat;
 	};
@@ -803,6 +906,8 @@ function applyVertexLightingShader(mat: THREE.MeshBasicMaterial): void {
 
 export interface AmbientCubeUniform {
 	value: THREE.Vector3[];
+	/** 创建 uniform 时已乘入 value 的量级补偿；动态重采样写回时须再次乘入。 */
+	gain: number;
 }
 
 /**
@@ -817,8 +922,8 @@ export function getAmbientCubeUniform(mat: THREE.Material): AmbientCubeUniform |
 	return ambCubeUniformByMat.get(mat);
 }
 
-/** prop 静态光照：leaf ambient cube（6 面线性 RGB）按法线平方加权乘入 fullbright 材质。 */
-function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial): void {
+/** prop 静态光照：leaf ambient cube（6 面线性 RGB）按法线平方加权乘入 fullbright 材质；`ambientGain` 是 cube 路径共享的量级补偿。 */
+function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial, ambientGain = 1): void {
 	// cube 写在 node extras 上（`src/wasm-core/model_integrator/mod.rs` 里把 `ambient_cube` 写成 `extras.ambientCube` 的那一段），而 mul
 	const cube = resolveAmbientCube(mesh);
 	// 命中统计（首帧后由 renderer-main 的 reportInjectStatsOnce 打日志）：
@@ -831,10 +936,12 @@ function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial): 
 	}
 	st.hit++;
 	st.nodes.add(cube);
-	const uniformValue = {
+	const gain = Number.isFinite(ambientGain) && ambientGain > 0 ? ambientGain : 1;
+	const uniformValue: AmbientCubeUniform = {
 		value: Array.from({ length: 6 }, (_, i) =>
-			new THREE.Vector3(cube[i * 3], cube[i * 3 + 1], cube[i * 3 + 2]),
+			new THREE.Vector3(cube[i * 3] * gain, cube[i * 3 + 1] * gain, cube[i * 3 + 2] * gain),
 		),
+		gain,
 	};
 	// 暴露可变 uniform 向量数组：动态实体移出室内后由 DynamicAmbientTracker 平滑原地更新，免重编译。
 	ambCubeUniformByMat.set(mat, uniformValue);
@@ -1009,6 +1116,119 @@ function applyInstancedAmbientCube(mesh: THREE.Mesh, rawCubes: Float32Array): vo
 		const fsChanged = fsA !== fs;
 		if (!vsChanged || !fsChanged) {
 			console.error('[instanced-ambient-cube] 注入未生效：vs=' + vsChanged + ' fs=' + fsChanged);
+			return;
+		}
+		shader.vertexShader = vsB;
+		shader.fragmentShader = fogMaxDensityDefine() + fsA;
+	};
+	mat.needsUpdate = true;
+}
+
+/** 从 Mesh 自身向上找 propLightmapRect 与 propLightmapPage（静态道具 `.ppl` 多页图集归一化子矩形）。 */
+function resolvePropLightmapRect(
+	mesh: THREE.Mesh,
+): { rect: readonly [number, number, number, number]; page: number } | undefined {
+	let obj: THREE.Object3D | null = mesh;
+	for (let depth = 0; depth < 16 && obj; depth++) {
+		const ud = obj.userData as { propLightmapRect?: unknown; propLightmapPage?: unknown };
+		const r = ud.propLightmapRect;
+		if (Array.isArray(r) && r.length === 4) {
+			const rawPage = Number(ud.propLightmapPage ?? 0);
+			const page = Number.isInteger(rawPage) && rawPage >= 0 ? rawPage : 0;
+			return { rect: [Number(r[0]), Number(r[1]), Number(r[2]), Number(r[3])], page };
+		}
+		obj = obj.parent;
+	}
+	return undefined;
+}
+
+/** 浅克隆几何并挂载映射到图集子矩形的 `_vbsp_proplm_uv` 属性，避免同模型多实例互覆。 */
+function attachPropLightmapUv(
+	mesh: THREE.Mesh,
+	rect: readonly [number, number, number, number],
+): boolean {
+	const geom = mesh.geometry as THREE.BufferGeometry | undefined;
+	const uv = geom?.getAttribute('uv');
+	if (!geom || !uv) return false;
+	const cloned = geom.clone();
+	const out = new Float32Array(uv.count * 2);
+	const [u0, v0, du, dv] = rect;
+	for (let i = 0; i < uv.count; i++) {
+		const u = Math.min(1, Math.max(0, uv.getX(i)));
+		const v = Math.min(1, Math.max(0, uv.getY(i)));
+		out[i * 2] = u0 + u * du;
+		out[i * 2 + 1] = v0 + v * dv;
+	}
+	cloned.setAttribute(PROP_LIGHTMAP_UV_ATTR, new THREE.BufferAttribute(out, 2));
+	mesh.geometry = cloned;
+	return true;
+}
+
+/** 第 0 级 prop 光照：逐 texel 预烘焙图集（`texelslighting_<idx>.ppl`）。 */
+function applyPropLightmapShader(mat: THREE.MeshBasicMaterial, propAtlas: THREE.Texture): void {
+	const propAtlasUniform = { value: propAtlas };
+	mat.onBeforeCompile = (shader) => {
+		shader.uniforms.vbspPropLightmap = propAtlasUniform;
+		shader.uniforms.vbspExposure = exposureUniform;
+		shader.uniforms.vbspLightGamma = lightGammaUniform;
+		registerInjectedMaterial(mat);
+		registerInjection(mat, 'prop-lightmap', String(fogMaxDensity));
+		shader.uniforms.vbspBakedMix = bakedMixUniform;
+		shader.uniforms.vbspLightFloor = lightFloorUniform;
+		shader.uniforms.vbspAmbientScale = ambientScaleUniform;
+		shader.uniforms.vbspVhvGain = vhvGainUniform;
+		shader.uniforms.vbspVhvLinear = vhvLinearUniform;
+		shader.uniforms.vbspFogMaxDensity = fogMaxDensityUniform;
+		shader.uniforms = Object.assign(shader.uniforms, spotUniforms);
+		const decls = [
+			...VBSP_LIGHTMAP_UNIFORM_DECLS,
+			'uniform float vbspAmbientScale;',
+			'uniform float vbspVhvGain;',
+			'uniform float vbspVhvLinear;',
+			'uniform sampler2D vbspPropLightmap;',
+		].join('\n');
+		const fn = [
+			'varying vec2 vbspPropLmUv;',
+			'vec3 vbspPropLightmapTerm() {',
+			'	if (vbspBakedMix < 0.5) { return vec3(1.0); }',
+			'	float g = max(vbspLightGamma, 0.001);',
+			'	vec3 raw = texture2D(vbspPropLightmap, vbspPropLmUv).rgb * 2.0;',
+			'	float ex = mix(2.2 / g, 1.0, clamp(vbspVhvLinear, 0.0, 1.0));',
+			'	return pow(max(raw, vec3(vbspLightFloor)), vec3(ex)) * vbspVhvGain * vbspExposure;',
+			'}',
+		].join('\n');
+		const vs = shader.vertexShader;
+		const vsA = vs.replace(
+			'#include <common>',
+			SPOT_VERT_DECL + 'attribute vec2 ' + PROP_LIGHTMAP_UV_ATTR + ';\nvarying vec2 vbspPropLmUv;\n#include <common>',
+		);
+		const vsB0 =
+			vsA !== vs
+				? vsA.replace(
+						'#include <begin_vertex>',
+						'#include <begin_vertex>\n\tvbspPropLmUv = ' + PROP_LIGHTMAP_UV_ATTR + ';',
+					)
+				: vsA;
+		const vsB =
+			vsB0 !== vsA
+				? vsB0.replace(
+						'#include <project_vertex>',
+						'#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+					)
+				: vsB0;
+		const vsChanged = vsB !== vs;
+		const fs = shader.fragmentShader;
+		const mulSrc = 'reflectedLight.indirectDiffuse *= diffuseColor.rgb;';
+		const fsA = fs
+			.replace('#include <common>', SPOT_FRAG_DECLS + '\n' + decls + '\n' + fn + '\n#include <common>')
+			.replace(
+				mulSrc,
+				mulSrc.slice(0, -1) + ' * vbspPropLightmapTerm();\n\treflectedLight.indirectDiffuse += vbspSpotLight(vbspSpotWPos) * (diffuseColor.rgb + vec3(0.12));',
+			)
+			.replace(ENVMAP_INCLUDE_SRC, ENVMAP_MODULATED('vbspPropLightmapTerm()'));
+		const fsChanged = fsA !== fs;
+		if (!vsChanged || !fsChanged) {
+			console.error('[prop-lightmap] 注入未生效：vs=' + vsChanged + ' fs=' + fsChanged);
 			return;
 		}
 		shader.vertexShader = vsB;

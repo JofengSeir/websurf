@@ -1,10 +1,125 @@
-/** Source 实体系统 —— 公共类型与宿主接口。 */
+/** Source 实体系统 —— 叶层数据结构、引擎全局量、公共类型与宿主接口（零内部 import，确保实体层无环）。 */
 
-import type { Variant } from './variant.js';
-import type { Color32, EntityRef, Vec3 } from './primitives.js';
+export type Vec3 = [number, number, number];
 
-/** 此处转出叶层结构类型（定义见 `primitives.ts`），供既有导入方使用。 */
-export type { Color32, EntityRef, Vec3 };
+export interface Color32 {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+/** `variant_t` 里 `FIELD_EHANDLE` 值的可携带部分（避免与 Entity 类循环依赖）。 */
+export interface EntityRef {
+  readonly targetname: string;
+  readonly classname: string;
+  /** 运行期实体下标；仅脚本上下文等需要按实例定位的引用携带。 */
+  readonly index?: number;
+}
+
+/** `CGlobalEntityList` 的最小接口（`entitylist.cpp:482-623`）。 */
+export interface IEntityList<E extends EntityRef = EntityRef> {
+  findEntityByName(
+    startEntity: E | null,
+    name: string,
+    searchingEntity: E | null,
+    activator: E | null,
+    caller: E | null,
+  ): E | null;
+  findEntityByClassname(startEntity: E | null, name: string): E | null;
+  findFirstByName(name: string): E | null;
+}
+
+/** `CEventQueue` 的最小接口（`eventqueue.h:19-79`）。`value` 是调用点 clone 后透传的 `Variant`。 */
+export interface IEventQueue {
+  addEventByName(
+    target: string,
+    input: string,
+    value: unknown,
+    fireDelay: number,
+    activator: EntityRef | null,
+    caller: EntityRef | null,
+    outputID?: number,
+  ): void;
+  addEventForEntityVoid(
+    target: EntityRef,
+    input: string,
+    fireDelay: number,
+    activator: EntityRef | null,
+    caller: EntityRef | null,
+    outputID?: number,
+  ): void;
+  cancelEvents(caller: EntityRef | null): void;
+}
+
+/** 引擎全局量。对应 SDK 里的 `g_EventQueue`、`gEntList`、`gpGlobals->curtime`、`UTIL_PlayerByIndex(1)`。 */
+export interface RuntimeGlobals {
+  eventQueue: IEventQueue | null;
+  entList: IEntityList | null;
+  /** `!player` / `!picker` 的解析结果；viewer 这类无玩家端可为 null。 */
+  player: EntityRef | null;
+  /** `gpGlobals->curtime`（秒）。由 `EntitySystem.frame` 推进。 */
+  time: number;
+  /** `STRING` → 实体；`variant_t::Convert(FIELD_EHANDLE)` 用。 */
+  resolveEntityByName: ((name: string) => EntityRef | null) | null;
+}
+
+export const g_Runtime: RuntimeGlobals = {
+  eventQueue: null,
+  entList: null,
+  player: null,
+  time: 0,
+  resolveEntityByName: null,
+};
+
+/** 测试/重置用：把全局量恢复成未装配状态。 */
+export function resetRuntime(): void {
+  g_Runtime.eventQueue = null;
+  g_Runtime.entList = null;
+  g_Runtime.player = null;
+  g_Runtime.time = 0;
+  g_Runtime.resolveEntityByName = null;
+}
+
+export type FieldType =
+  | 'void'
+  | 'float'
+  | 'string'
+  | 'vector'
+  | 'position_vector'
+  | 'integer'
+  | 'boolean'
+  | 'short'
+  | 'character'
+  | 'color32'
+  | 'ehandle'
+  | 'input';
+
+/** `Variant` 的结构接口，供类型层引用而无需反向 import `variant.ts`。 */
+export interface VariantLike {
+  fieldType(): FieldType;
+  bool(): boolean;
+  int(): number;
+  float(): number;
+  stringID(): string | null;
+  string(): string;
+  vector3D(): Vec3;
+  color32(): Color32;
+  entity(): EntityRef | null;
+  setVoid(): this;
+  setBool(v: boolean): this;
+  setString(v: string | null): this;
+  setInt(v: number): this;
+  setFloat(v: number): this;
+  setEntity(v: EntityRef | null): this;
+  setVector3D(v: Vec3): this;
+  setPositionVector3D(v: Vec3): this;
+  setColor32(r: number, g: number, b: number, a?: number): this;
+  setFromField(ftype: FieldType, data: unknown): this;
+  clone(): VariantLike;
+  convert(newType: FieldType): boolean;
+  toString(): string;
+}
 
 /** 引擎 `CBaseEntity` 的最小接口，供 I/O 层引用，不依赖具体类实现。 */
 export interface EntityLike extends EntityRef {
@@ -12,7 +127,7 @@ export interface EntityLike extends EntityRef {
     name: string,
     activator: EntityLike | null,
     caller: EntityLike | null,
-    value: Variant,
+    value: VariantLike,
     outputID: number,
   ): boolean;
 }
@@ -24,7 +139,7 @@ export interface InputData {
   /** 直接发出这条输入的实体（通常是上一个实体）。 */
   caller: EntityLike | null;
   /** 参数；`AcceptInput` 已按输入声明类型转换好。 */
-  value: Variant;
+  value: VariantLike;
   /** `CEventAction::m_iIDStamp`；`Use` 输入会把它当 USE_TYPE 用。 */
   outputID: number;
 }
@@ -61,6 +176,25 @@ export interface ThrusterState {
   angles: Vec3;
   /** Source `spawnflags`：决定线性力/扭矩、局部朝向与偏移。 */
   flags?: number;
+}
+
+/** `color_correction` 的输入动作。 */
+export type ColorCorrectionAction = 'enable' | 'disable' | 'setweight';
+
+/** `color_correction` 运行期变化：`weight` 仅 `setweight` 携带（新的 maxweight）。 */
+export interface ColorCorrectionChange {
+  entity: number;
+  action: ColorCorrectionAction;
+  weight?: number;
+}
+
+/** `env_tonemap_controller` 运行期曝光/泛光变化。 */
+export interface TonemapChange {
+  minExposure?: number | null;
+  maxExposure?: number | null;
+  bloomScale?: number | null;
+  resetExposure?: boolean;
+  resetBloom?: boolean;
 }
 
 /** 宿主必须提供的世界副作用。缺省方法表示「该端不实现这类表现」，实体逻辑照常走到调用点，只是没有可见效果（与 SDK 里 server-only 端的降级一致）。 */
@@ -117,6 +251,8 @@ export interface EntityHost {
   setSpriteVisible?(entityIndex: number, visible: boolean): void;
   /** `env_beam` 的 TurnOn / TurnOff / Toggle。 */
   setBeamVisible?(entityIndex: number, visible: boolean): void;
+  /** `light_dynamic` 的 TurnOn / TurnOff / Toggle。 */
+  setDynamicLightActive?(entityIndex: number, active: boolean): void;
   /** `info_particle_system` 的 Start / Stop（`particle_system.cpp:117-118`）。 */
   setParticleActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（`props.cpp:1927-1930` 的 `EF_NODRAW`）。 */
@@ -125,6 +261,10 @@ export interface EntityHost {
   setWorldText?(entityIndex: number, update: WorldTextUpdate): void;
   /** `phys_thruster` 运行期有效推力变化；由宿主把它施加到所附着实体。 */
   setThruster?(entityIndex: number, state: ThrusterState): void;
+  /** `color_correction` 的 Enable / Disable / SetWeight（`weight` 为 SetWeight 的新 maxweight）。 */
+  setColorCorrection?(entityIndex: number, action: ColorCorrectionAction, weight?: number): void;
+  /** `env_tonemap_controller` 的运行期曝光与泛光变更。 */
+  setTonemap?(change: TonemapChange): void;
   /** `game_round_win` / `game_end` 触发回合结束，进入结束延时后重开下一回合。 */
   endRound?(delay?: number): void;
   /** 诊断日志（默认丢弃）。 */
@@ -177,6 +317,9 @@ export interface EntityEventData {
   entityRef?: EntityRef;
   activator?: EntityRef | null;
   caller?: EntityRef | null;
+  /** `color_correction` 事件的动作与 SetWeight 权重。 */
+  action?: ColorCorrectionAction;
+  weight?: number;
 }
 
 /** 一个实体被宿主观测到的事件，用于 debug HUD / 回放 / 计时状态机。 */

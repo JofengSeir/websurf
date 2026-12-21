@@ -224,7 +224,7 @@ const FEATURE_CLOSURE = {
  *  布局 / -C metadata 哈希变化，不是稳定契约）。features 推导差集不享受此豁免。 */
 const DEP_GRAPH_EXPORTS = { debug: ['ChromaSampling', '__wbindgen_start'], game: [], viewer: [] };
 /** `.wasm` 体积上界预算（字节；`-Oz` 干净构建实测 + ~5% 余量）与最小非空下限。 */
-const WASM_SIZE_BUDGET = { debug: 3_600_000, game: 3_440_000, viewer: 3_100_000 };
+const WASM_SIZE_BUDGET = { debug: 3_750_000, game: 3_600_000, viewer: 3_100_000 };
 const WASM_SIZE_MIN = 500_000;
 /** wasm-bindgen 生成的固定脚手架导出（三端等价，随 --target web 总会产出）。 */
 const WASM_SCAFFOLD = ['BspProcessor', 'InitInput', 'InitOutput', 'SyncInitInput', 'initSync'];

@@ -618,6 +618,7 @@ impl BspProcessor {
                 texture_flags: std::collections::HashMap::new(),
                 material_animated_textures: std::collections::HashMap::new(),
                 light_entities: Vec::new(),
+                prop_lightmap_atlas: pak.prop_lightmap_atlas.clone(),
             };
 
             let integrator = ModelIntegrator::from_in_memory(resources, ExportOptions::default());

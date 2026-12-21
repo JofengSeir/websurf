@@ -3,7 +3,7 @@ import { Entity, TICK_NEVER_THINK, type CloneEntitySpec, type EntityRuntime } fr
 import { EventQueue, DEFAULT_MAX_EVENTS_PER_SERVICE } from './event-queue.js';
 import { makeOutput } from './entity-io.js';
 import { EntityList } from './entity-list.js';
-import { g_Runtime, resetRuntime } from './runtime.js';
+import { g_Runtime, resetRuntime } from './types.js';
 import { firstProp, parseEntityBlocks, stripHammerDuplicateSuffix, type KeyValuePair } from './map-data.js';
 import { entityStartsNonSolid } from './start-solid.js';
 import { Variant } from './variant.js';
@@ -155,6 +155,7 @@ export class EntitySystem implements EntityRuntime {
   private mapScripts: Readonly<Record<string, string>> = {};
   private readonly deletion = new Set<Entity>();
   private playerEntity: Entity;
+  private readonly botActors: Entity[] = [];
   private touchCandidates: Entity[] = [];
   private useCandidates: Entity[] = [];
   private readonly activeThinkers = new Set<Entity>();
@@ -239,6 +240,7 @@ export class EntitySystem implements EntityRuntime {
 
   suppressTemplateSource(entity: Entity): void {
     entity.clearThink();
+    entity.clearContextThinks();
     this.eventQueue.cancelEvents(entity);
     for (const other of [...entity.touchLinks.keys()]) {
       entity.touchLinks.delete(other);
@@ -302,7 +304,7 @@ export class EntitySystem implements EntityRuntime {
       const spec = specs[i];
       if (spec.hasVisualOrPhys) {
         const cls = entity.classname.toLowerCase();
-        if (cls.startsWith('prop_dynamic')) {
+        if (cls.startsWith('prop_dynamic') || cls.startsWith('prop_physics')) {
           if (entity.getBool('startdisabled', false)) {
             this.host.setPropVisible?.(entity.index, false);
           }
@@ -493,6 +495,7 @@ export class EntitySystem implements EntityRuntime {
     this.eventQueue.clear();
     this.activeThinkers.clear();
     this.dueThinkers.length = 0;
+    this.botActors.length = 0;
     this.touchCandidates = [];
     this.useCandidates = [];
     this.touchStamp = 0;
@@ -525,6 +528,7 @@ export class EntitySystem implements EntityRuntime {
     player.triggerSolidFlag = true;
     player.nextThink = TICK_NEVER_THINK;
     player.thinkFn = null;
+    player.clearContextThinks();
     player.touchingEntities.length = 0;
     player.touchLinks.clear();
     player.touchStamp = 0;
@@ -571,7 +575,7 @@ export class EntitySystem implements EntityRuntime {
     if (this.activeThinkers.size > 0) {
       this.dueThinkers.length = 0;
       for (const entity of this.activeThinkers) {
-        if (entity.thinkFn !== null && entity.nextThink !== TICK_NEVER_THINK && entity.nextThink <= now) {
+        if (entity.hasDueThink(now)) {
           this.dueThinkers.push(entity);
         }
       }
@@ -661,7 +665,13 @@ export class EntitySystem implements EntityRuntime {
     this.touchGridNz = nz;
     const grid = new Map<number, number[]>();
     for (let order = 0; order < count; order++) {
-      if (candidates[order].volumes.length === 0) continue;
+      const cand = candidates[order];
+      if (cand.volumes.length === 0) continue;
+      // 带 parentname 的动态触发器（如 Boss 伤害区、移动激光、旋转机关）会离开出生格，直接常驻 unindexed 避免漏检。
+      if (cand.getString('parentname', '').trim().length > 0) {
+        this.touchUnindexed.push(order);
+        continue;
+      }
       const base = order * 6;
       if (boxes[base] === Infinity) continue;
       const cx0 = Math.floor((boxes[base] - minX) / cell);
@@ -749,12 +759,25 @@ export class EntitySystem implements EntityRuntime {
       this.entityByIndex.delete(entity.index);
       if (entity.index >= this.staticEntityCount) {
         this.host.removeBrushEntity?.(entity.index);
-      } else if (
-        entity.volumes.length > 0
-        && !entity.classChain.some((cls) => cls.name === 'trigger')
-      ) {
-        // 静态 brush 没有可移除的克隆组；只摘逻辑会让母版继续挡路，必须同时关闭碰撞与显隐。
-        this.host.setBrushEnabled?.(entity.index, false);
+      } else {
+        const cls = entity.classname.toLowerCase();
+        if (
+          entity.volumes.length > 0
+          && !entity.classChain.some((c) => c.name === 'trigger')
+        ) {
+          // 静态 brush 没有可移除的克隆组；只摘逻辑会让母版继续挡路，必须同时关闭碰撞与显隐。
+          this.host.setBrushEnabled?.(entity.index, false);
+        } else if (cls.startsWith('prop_dynamic') || cls.startsWith('prop_physics')) {
+          this.host.setPropVisible?.(entity.index, false);
+        } else if (cls.startsWith('env_sprite')) {
+          this.host.setSpriteVisible?.(entity.index, false);
+        } else if (cls === 'info_particle_system') {
+          this.host.setParticleActive?.(entity.index, false);
+        } else if (cls === 'env_beam' || cls === 'env_laser') {
+          this.host.setBeamVisible?.(entity.index, false);
+        } else if (cls === 'light_dynamic') {
+          this.host.setDynamicLightActive?.(entity.index, false);
+        }
       }
     }
     // 批量删链表：一次重建代替 D 次 `splice` 搬移；名字索引同步摘除。
@@ -771,6 +794,108 @@ export class EntitySystem implements EntityRuntime {
     this.buildTouchIndex();
   }
 
+  /** 注册一个轻量测试人物实体（如 debug T 人物），使其参与 trigger_* 与 filter_activator_team 判定。 */
+  addBotActor(team: number, origin: Vec3, health = 100, targetname = ''): Entity {
+    const idx = this.nextDynamicIndex++;
+    const chain = resolveClassChain('player', (m) => this.log(m));
+    const actor = new Entity(idx, 'player', [], chain, this);
+    actor.targetname = targetname;
+    actor.origin = [origin[0], origin[1], origin[2]];
+    actor.set('teamnum', team);
+    actor.set('health', health);
+    this.entList.add(actor);
+    this.entityByIndex.set(actor.index, actor);
+    this.botActors.push(actor);
+    this.statsStructDirty = true;
+    return actor;
+  }
+
+  /** 把运行期发生位移的 trigger（如动态 SetParent / Boss 推进器带动的伤害区）纳入常驻检测，防止离开静态网格后失效。 */
+  markTouchEntityDynamic(entityIndex: number): void {
+    if (!this.touchGrid) return;
+    const order = this.touchCandidates.findIndex((e) => e.index === entityIndex);
+    if (order < 0) return;
+    if (!this.touchUnindexed.includes(order)) this.touchUnindexed.push(order);
+  }
+
+  setBotActorHealth(entityIndex: number, health: number): void {
+    const actor = this.entityByIndex.get(entityIndex);
+    if (!actor || actor === this.playerEntity) return;
+    actor.set('health', Math.max(0, health));
+  }
+
+  setBotActorOrigin(entityIndex: number, origin: Vec3): void {
+    const actor = this.entityByIndex.get(entityIndex);
+    if (!actor || actor === this.playerEntity) return;
+    actor.origin[0] = origin[0];
+    actor.origin[1] = origin[1];
+    actor.origin[2] = origin[2];
+  }
+
+  getBotActorHealth(entityIndex: number): number | null {
+    const actor = this.entityByIndex.get(entityIndex);
+    if (!actor || actor === this.playerEntity) return null;
+    return actor.getNumber('health', 0);
+  }
+
+  getBotActorState(entityIndex: number): { health: number; origin: [number, number, number] } | null {
+    const actor = this.entityByIndex.get(entityIndex);
+    if (!actor || actor === this.playerEntity) return null;
+    return {
+      health: actor.getNumber('health', 0),
+      origin: [actor.origin[0], actor.origin[1], actor.origin[2]],
+    };
+  }
+
+  clearBotActors(): number {
+    const count = this.botActors.length;
+    if (count === 0) return 0;
+    for (const actor of this.botActors) {
+      for (const candidate of this.touchCandidates) {
+        if (candidate.touchLinks.delete(actor)) invokeEndTouch(candidate, actor);
+      }
+      actor.markedForDeletion = true;
+      this.entityByIndex.delete(actor.index);
+      this.entList.remove(actor);
+    }
+    this.botActors.length = 0;
+    this.statsStructDirty = true;
+    return count;
+  }
+
+  private serviceActorTouch(actor: Entity, alive: boolean, mins: Vec3, maxs: Vec3): void {
+    this.touchStamp++;
+    this.markTouchCandidates(mins, maxs);
+    const marks = this.touchMarks;
+    const stamp = this.touchStamp;
+    for (let order = 0; order < this.touchCandidates.length; order++) {
+      const entity = this.touchCandidates[order];
+      if (entity.markedForDeletion) continue;
+      const link = entity.touchLinks.get(actor);
+      if (marks !== null && marks[order] !== stamp && !link) continue;
+      const solid = entity.triggerSolidFlag && !entity.disabled;
+      let touching = false;
+      if (solid && alive) {
+        for (const brush of entity.volumes) {
+          if (brushIntersectsAabb(brush, mins, maxs)) { touching = true; break; }
+        }
+      }
+      if (touching) {
+        if (!link) {
+          entity.touchLinks.set(actor, { stamp: this.touchStamp, startTouch: true });
+          invokeStartTouch(entity, actor);
+        } else {
+          link.stamp = this.touchStamp;
+          link.startTouch = false;
+        }
+        invokeTouch(entity, actor);
+      } else if (link) {
+        entity.touchLinks.delete(actor);
+        invokeEndTouch(entity, actor);
+      }
+    }
+  }
+
   /** `PhysicsTouchTriggers` 的宿主等价物：用 touchStamp 帧心跳维护 touchlink。 */
   private serviceTouch(touchState?: PlayerState): void {
     const state = touchState ?? this.host.getPlayerState();
@@ -785,40 +910,13 @@ export class EntitySystem implements EntityRuntime {
     maxs[0] = state.origin[0] + state.hullMaxs[0];
     maxs[1] = state.origin[1] + state.hullMaxs[1];
     maxs[2] = state.origin[2] + state.hullMaxs[2];
-    this.touchStamp++;
-    this.markTouchCandidates(mins, maxs);
-    const marks = this.touchMarks;
-    const stamp = this.touchStamp;
-
-    for (let order = 0; order < this.touchCandidates.length; order++) {
-      const entity = this.touchCandidates[order];
-      if (entity.markedForDeletion) continue;
-      const link = entity.touchLinks.get(this.playerEntity);
-      // broadphase 早退：AABB 网格没扫到、也没有遗留 link ⇒ 不可能接触（link 存在时必须
-      // 走完整判定，才能按下面的规则补 EndTouch）。
-      if (marks !== null && marks[order] !== stamp && !link) continue;
-      // FSOLID_TRIGGER 被摘掉（StartDisabled / Toggle / Impact 关闭）⇒ 不参与几何扫描，
-      // 但已建立的 link 必须补 EndTouch，与 SDK 的 PhysicsTouchTriggers 一致。
-      const solid = entity.triggerSolidFlag && !entity.disabled;
-      let touching = false;
-      if (solid && state.alive) {
-        for (const brush of entity.volumes) {
-          if (brushIntersectsAabb(brush, mins, maxs)) { touching = true; break; }
-        }
-      }
-
-      if (touching) {
-        if (!link) {
-          entity.touchLinks.set(this.playerEntity, { stamp: this.touchStamp, startTouch: true });
-          invokeStartTouch(entity, this.playerEntity);
-        } else {
-          link.stamp = this.touchStamp;
-          link.startTouch = false;
-        }
-        invokeTouch(entity, this.playerEntity);
-      } else if (link) {
-        entity.touchLinks.delete(this.playerEntity);
-        invokeEndTouch(entity, this.playerEntity);
+    this.serviceActorTouch(this.playerEntity, state.alive, mins, maxs);
+    if (this.botActors.length > 0) {
+      for (const actor of this.botActors) {
+        if (actor.markedForDeletion) continue;
+        const bMins: Vec3 = [actor.origin[0] - 16, actor.origin[1], actor.origin[2] - 16];
+        const bMaxs: Vec3 = [actor.origin[0] + 16, actor.origin[1] + 72, actor.origin[2] + 16];
+        this.serviceActorTouch(actor, actor.isAlive(), bMins, bMaxs);
       }
     }
     // 接触判定使用 tick 前 AABB；随后同帧事件与脚本读玩家 origin 时必须看到 post-tick 状态。
@@ -922,9 +1020,22 @@ export class EntitySystem implements EntityRuntime {
       if (entity.volumes.length === 0 || entity.getBool('broken', false)) continue;
       const isDamageButton = entity.classname === 'func_button' && entity.hasSpawnFlags(512);
       if (!isDamageableBreakable(entity) && !isDamageButton) continue;
+      const yaw = entity.getNumber('visualYawRad', 0);
+      let rayEye = eye;
+      let rayDir = d;
+      if (Math.abs(yaw) > 1e-4) {
+        const c = Math.cos(yaw);
+        const s = Math.sin(yaw);
+        const ox = entity.origin[0];
+        const oz = entity.origin[2];
+        const rx = eye[0] - ox;
+        const rz = eye[2] - oz;
+        rayEye = [ox + rx * c - rz * s, eye[1], oz + rx * s + rz * c];
+        rayDir = [d[0] * c - d[2] * s, d[1], d[0] * s + d[2] * c];
+      }
       for (let j = 0; j < entity.volumes.length; j++) {
         const brush = entity.volumes[j];
-        const hit = rayAabbHit(eye, d, brush.mins, brush.maxs, reach);
+        const hit = rayAabbHit(rayEye, rayDir, brush.mins, brush.maxs, reach);
         if (hit !== null && hit < bestDist) {
           bestDist = hit;
           best = entity;
@@ -975,6 +1086,11 @@ export class EntitySystem implements EntityRuntime {
   /** 本图被单实例接管的模板成员是否仍处于摘除态（EntityGameplay 装载期同步镜像用）。 */
   suppressedBrushIndices(): number[] {
     return registryFor(this).suppressedBrushIndices();
+  }
+
+  /** 诊断用：导出当前地图已接管的 `point_template` 蓝图与成员清单。 */
+  inspectTemplates() {
+    return registryFor(this).inspectTemplates();
   }
 
   /** 模板接管概况（诊断 / 测试）：managed 与多站点未接管清单。 */

@@ -46,10 +46,14 @@ const fail = (msg) => violations.push(msg);
 const warn = (msg) => warnings.push(msg);
 
 /**
- * esbuild 为避免顶层重名会给标识符加数字后缀（px2/scene2/renderSession2）。
- * 跨端文本比对时默认归一化此类数字后缀，只拦截真正的语义/内容分叉。
+ * esbuild 为避免顶层重名会给标识符加数字后缀（px2/scene2/renderSession2），并在解构/对象简写处
+ * 展开为 `{ fill: fill2 }`。跨端文本比对时默认归一化数字后缀与同名简写展开，只拦截真正的语义/内容分叉。
  */
-const normNumeric = (lines) => lines.map((l) => l.replace(/([A-Za-z_$][\w$]*?)(\d+)\b/g, '$1')).join('\n');
+const normNumeric = (lines) => lines
+  .map((l) => l
+    .replace(/([A-Za-z_$][\w$]*?)(\d+)\b/g, '$1')
+    .replace(/(^|[{,])(\s*)([A-Za-z_$][\w$]*)\s*:\s*\3(?=\s*[,}=]|$)/g, '$1$2$3'))
+  .join('\n');
 const rawText = (lines) => lines.join('\n');
 
 /**
@@ -197,11 +201,16 @@ const KNOWN_CONTENT_DIFF_ALLOW = new Map([
   ['src/ts-shared/app/profile.ts', 'debug 引用 mode/observing/simulating，game 仅引用 preferences（esbuild 摇树裁剪差异）'],
   ['src/ts-shared/wasm/loader.ts', 'debug 走内嵌 wasm（__VBSP_WASM_B64__）分支，产物级条件差异'],
   ['src/renderer-shared/camera/pose-entry.ts', 'debug 多 poseHold 注入点（回放/飞行相机）'],
+  ['src/ts-shared/app/dom-helpers.ts', 'debug 经 replay 引用通用 DOM 构造器，game 引用 optDom（esbuild 摇树裁剪差异）'],
+  ['src/ts-shared/app/play-session.ts', 'game 额外引用 createAttackFeedback / createKeyHudController / createSpeedHudController（esbuild 摇树裁剪差异）'],
 ]);
 
 /** 允许只出现在个别端 app.js 的共享模块（白名单，出现新的独有模块即分叉）。 */
 const APP_ONLY_ALLOW = {
   'src/renderer-shared/render/render-sab.ts': ['game'],
+  'src/renderer-shared/worker/render-worker-client.ts': ['game'],
+  'src/ts-shared/app/perf-diag.ts': ['game'],
+  'src/ts-shared/app/control-prefs.ts': ['game'],
   'src/ts-shared/input/input-layer.ts': ['debug', 'game'],
   'src/ts-shared/input/mouse-buffer.ts': ['debug', 'game'],
   'src/ts-shared/input/pointer-lock.ts': ['debug', 'game'],
@@ -214,6 +223,11 @@ const APP_ONLY_ALLOW = {
   'src/ts-shared/phys/param-prefs.ts': ['debug'],
   // 极简 Source AABB 玩家状态模型：viewer 与 debug 录制路线共用，game 不展示路线幽灵。
   'src/renderer-shared/scene/player-hull-ghost.ts': ['debug'],
+  // 武器原型（控制器、第一人称 92FS 枪模与弹药状态）：当前暂留 debug 阶段验证，待定型后再决定是否下放 game / viewer。
+  'src/renderer-shared/weapon/weapon-controller.ts': ['debug'],
+  'src/renderer-shared/weapon/weapon-visuals.ts': ['debug'],
+  'src/renderer-shared/weapon/world-weapon-visuals.ts': ['debug'],
+  'src/ts-shared/gameplay/weapon-state.ts': ['debug'],
 };
 
 /** viewer 不得包含的物理/权威实现（viewer 无物理是架构约定）。 */
@@ -229,6 +243,8 @@ const FORBIDDEN_IN_VIEWER = [
  */
 const LINE_COUNT_ALLOW = new Map([
   ['src/ts-shared/wasm/loader.ts', { maxRatio: 1.4, reason: 'debug 内嵌 wasm 分支只在 debug 产物展开' }],
+  ['src/ts-shared/app/play-session.ts', { maxRatio: 3.2, reason: 'game 额外引用 HUD/开火反馈控制器，debug 摇树裁剪后仅保留拖放/出生点/QE/帧循环' }],
+  ['src/ts-shared/app/dom-helpers.ts', { maxRatio: 4.5, reason: 'debug/viewer 引用通用 DOM 构造器，game 摇树裁剪后仅保留 optDom/状态栏/准星辅助' }],
 ]);
 const LINE_WARN_RATIO = 1.15;
 const LINE_FAIL_RATIO = 2.0;

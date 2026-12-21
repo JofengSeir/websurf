@@ -1,6 +1,6 @@
 /** 时间轴（底部控制条）：进度条、播放控制、显示开关。 */
 
-import { el } from './support/dom.js';
+import { el } from '../ts-shared/app/dom-helpers.js';
 import type { PlayMode, ReplayPlayer } from './player.js';
 import type { ReplayVisuals } from './visuals.js';
 

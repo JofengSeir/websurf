@@ -1,6 +1,6 @@
 /** 录像信息条（底部 dock 上层的录像会话专属展示位）：`.dem` 里那些只有 Source 录像才有的事实——服务器身份 / 天空盒 / 协议号 / 事件与自定义消息 / 实体流规模 / 字符串表 / 包走读。 */
 
-import { el } from '../../support/dom.js';
+import { el } from '../../../ts-shared/app/dom-helpers.js';
 import type { DemoParseResult } from '../../demo/demo.js';
 import { NetMsgType } from '../../demo/net.js';
 

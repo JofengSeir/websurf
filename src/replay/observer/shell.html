@@ -112,7 +112,7 @@
 
   <!-- 画面左下角的**对话浮层** `#chatOverlay`：只显示当前时间点附近的几条聊天 —— 出现 15 秒后淡出、
        同屏最多 5 条、短时间内超过 5 条就把最早那条快速丢出去；顺序自早到晚、**最底下是最晚的**
-       （容器贴着左下角按底边定位，新的一条从底部顶上来）。由 `src/replay/observer/ui/chatoverlay.ts`
+       （容器贴着左下角按底边定位，新的一条从底部顶上来）。由 `src/ts-shared/dom/chat-overlay.ts`
        的 `ChatOverlay` 填充，数据源 = 录像解析出的 `DemoParseResult.chat`（每条带 tick）；
        `bottom` 由它按 dock 高度动态让位（否则会被底部那条时间轴压住）。 -->
   <div id="chatOverlay" class="chat-overlay" aria-live="polite"></div>

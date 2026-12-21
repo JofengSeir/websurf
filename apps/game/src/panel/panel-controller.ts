@@ -3,65 +3,33 @@ import type { RendererMain } from '../renderer/renderer-main.js';
 import type { InputBridge } from '../input/input-bridge.js';
 import {
   COMPUTE_CAP_DEFAULT,
-  COMPUTE_CAP_MAX,
-  COMPUTE_CAP_MIN,
   formatComputeHudText,
 } from '../../../../src/ts-shared/app/compute-cap.js';
-import { applyCrosshairDom } from '../../../../src/ts-shared/app/dom-helpers.js';
 import {
-  bindComputeCapControls,
-  bindCrosshairControls,
-  bindOptimizeControls,
-} from '../../../../src/ts-shared/app/control-panel-bindings.js';
-import { SPEED_MODES } from '../../../../src/ts-shared/gameplay/practice.js';
+  mountFeaturePanels,
+  type MountedFeaturePanels,
+} from '../../../../src/ts-shared/app/feature-panels.js';
+import {
+  HUD_KEYS,
+  restoreControlPrefs,
+} from '../../../../src/ts-shared/app/control-prefs.js';
 import { readRenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
 import { bindTwoStepReset } from '../../../../src/renderer-shared/config/render-panel-ui.js';
 import {
-  matchOptimizePreset,
-  mergeOptimizeFlags,
-  OPTIMIZE_KEYS,
   productOptimize,
 } from '../../../../src/renderer-shared/config/optimize-flags.js';
 
 const PREFS = 'vbsp:gameControls:v1';
-const HUD_KEYS = ['showCrosshair', 'showSpeed', 'showKeys', 'showFps'] as const;
 
-/** 还原面板偏好（hud、input、physics.computeRateCap、optimize）。也用于旧面板偏好档（`vbsp:panelPrefs`，仅 `__version === 2`）：只恢复仍开放的个人偏好，物理与体型参数由引擎和地图提供。 */
+/** 还原面板偏好（委托共享 `restoreControlPrefs`）。 */
 export function restoreControls(config: RuntimeConfig, raw: unknown): void {
-  if (!raw || typeof raw !== 'object') return;
-  const data = raw as Partial<RuntimeConfig>;
-  for (const key of HUD_KEYS) {
-    const value = data.hud?.[key];
-    if (typeof value === 'boolean') config.hud[key] = value;
-  }
-  const speedMode = data.hud?.speedMode;
-  if (speedMode && Object.hasOwn(SPEED_MODES, speedMode)) config.hud.speedMode = speedMode;
-  const ch = data.hud?.crosshair;
-  if (ch && typeof ch === 'object') {
-    if (typeof ch.color === 'string' && /^#[0-9a-fA-F]{6}$/.test(ch.color)) config.hud.crosshair.color = ch.color;
-    for (const [key, min, max] of [['size', 1, 20], ['thickness', 1, 8], ['gap', 0, 16]] as const) {
-      const value = ch[key];
-      if (typeof value === 'number' && Number.isFinite(value)) {
-        config.hud.crosshair[key] = Math.round(Math.max(min, Math.min(max, value)));
-      }
-    }
-    if (typeof ch.outline === 'boolean') config.hud.crosshair.outline = ch.outline;
-    if (typeof ch.dot === 'boolean') config.hud.crosshair.dot = ch.dot;
-  }
-  for (const [key, min, max] of [['sensitivity', 0.1, 5], ['yawBindSpeed', 0, 720], ['noclipSpeed', 200, 3000]] as const) {
-    const value = data.input?.[key];
-    if (typeof value === 'number' && Number.isFinite(value)) config.input[key] = Math.max(min, Math.min(max, value));
-  }
-  const cap = data.physics?.computeRateCap;
-  if (typeof cap === 'number' && Number.isFinite(cap)) {
-    config.physics.computeRateCap = Math.round(Math.max(COMPUTE_CAP_MIN, Math.min(COMPUTE_CAP_MAX, cap)));
-  }
-  config.optimize = mergeOptimizeFlags(productOptimize('game'), data.optimize);
+  restoreControlPrefs(config, raw, 'game');
 }
 
 export class PanelController {
   private readonly root = document.getElementById('panel')!;
   private readonly compute = document.getElementById('computeStats');
+  private readonly featurePanels: MountedFeaturePanels;
   private frames = 0;
   private lastAt = performance.now();
   private sceneReady = false;
@@ -89,10 +57,63 @@ export class PanelController {
     renderer.setComputeRateCap(config.physics.computeRateCap);
     this.bridge.sendConfig('input', { ...config.input });
     this.bindNav();
-    this.bindInput('sensitivity');
-    this.bindInput('yawBindSpeed');
-    this.bindCrosshair();
-    this.bindOptimize();
+    this.featurePanels = mountFeaturePanels({
+      app: 'game',
+      root: this.root,
+      contexts: {
+        look: {
+          getState: () => ({
+            sensitivity: this.config.input.sensitivity,
+            yawBindSpeed: this.config.input.yawBindSpeed,
+          }),
+          onSensitivityChange: (value) => {
+            this.bridge.sendConfig('input', { sensitivity: value });
+            this.save();
+          },
+          onYawBindSpeedChange: (value) => {
+            this.bridge.sendConfig('input', { yawBindSpeed: value });
+            this.save();
+          },
+        },
+        noclip: {},
+        savepoint: {},
+        practiceHud: {
+          getState: () => ({
+            speedMode: this.config.hud.speedMode,
+            showSpeed: this.config.hud.showSpeed,
+            showKeys: this.config.hud.showKeys,
+            showFps: this.config.hud.showFps,
+          }),
+        },
+        keybinds: {},
+        crosshair: {
+          getState: () => ({ showCrosshair: this.config.hud.showCrosshair, crosshair: this.config.hud.crosshair }),
+          onShowChange: (visible) => { this.config.hud.showCrosshair = visible; this.save(); },
+          onStylePatch: (patch) => { Object.assign(this.config.hud.crosshair, patch); this.save(); },
+          onInvalidInput: () => this.sync(),
+          screenCrosshair: () => document.getElementById('crosshair'),
+        },
+        optimize: {
+          getState: () => ({ optimize: this.config.optimize, computeRateCap: this.config.physics.computeRateCap }),
+          onApplyPreset: (flags) => {
+            this.config.optimize = flags;
+            this.renderer.setOptimizeFlags(this.config.optimize);
+            this.save();
+          },
+          onToggleFlag: (key, enabled) => {
+            this.config.optimize[key] = enabled;
+            this.renderer.setOptimizeFlags(this.config.optimize);
+            this.save();
+          },
+          onComputeCapChange: (val) => {
+            this.config.physics.computeRateCap = val;
+            this.renderer.setComputeRateCap(val);
+            this.save();
+          },
+          onInvalidInput: () => this.sync(),
+        },
+      },
+    });
     this.bindResets();
     this.sync();
   }
@@ -121,84 +142,7 @@ export class PanelController {
     });
   }
 
-  private bindInput(key: 'sensitivity' | 'yawBindSpeed'): void {
-    const slider = document.getElementById(key) as HTMLInputElement;
-    const num = document.getElementById(key + 'Num') as HTMLInputElement;
-    const sync = () => { slider.value = num.value = String(this.config.input[key]); };
-    const commit = (value: number) => {
-      if (Number.isFinite(value)) {
-        slider.value = String(value);
-        this.bridge.sendConfig('input', { [key]: slider.valueAsNumber });
-        this.save();
-      }
-      sync();
-    };
-    slider.oninput = () => commit(slider.valueAsNumber);
-    num.onchange = () => commit(num.valueAsNumber);
-    sync();
-  }
 
-  private bindCrosshair(): void {
-    const byId = (id: string) => document.getElementById(id) as HTMLInputElement | null;
-    bindCrosshairControls(
-      {
-        showCrosshair: byId('showCrosshair'),
-        color: byId('chColor'),
-        sizeRange: byId('chSize'),
-        sizeNum: byId('chSizeNum'),
-        thicknessRange: byId('chThickness'),
-        thicknessNum: byId('chThicknessNum'),
-        gapRange: byId('chGap'),
-        gapNum: byId('chGapNum'),
-        outline: byId('chOutline'),
-        dot: byId('chDot'),
-      },
-      {
-        onShowChange: (visible) => { this.config.hud.showCrosshair = visible; this.save(); },
-        onStylePatch: (patch) => { Object.assign(this.config.hud.crosshair, patch); this.save(); },
-        onInvalidInput: () => this.sync(),
-      },
-    );
-  }
-
-  private bindOptimize(): void {
-    const byId = (id: string) => document.getElementById(id) as HTMLInputElement | null;
-    bindOptimizeControls(
-      {
-        presetsHost: document.getElementById('optimizePresets'),
-        checkboxes: {
-          skipWaterRt: byId('skipWaterRt'),
-          skipBloom: byId('skipBloom'),
-          skip3dSkybox: byId('skip3dSkybox'),
-          skipDecorEffects: byId('skipDecorEffects'),
-          predictiveBudget: byId('predictiveBudget'),
-        },
-      },
-      {
-        onApplyPreset: (flags) => {
-          this.config.optimize = flags;
-          this.renderer.setOptimizeFlags(this.config.optimize);
-          this.save();
-        },
-        onToggleFlag: (key, enabled) => {
-          this.config.optimize[key] = enabled;
-          this.renderer.setOptimizeFlags(this.config.optimize);
-          this.save();
-        },
-      },
-    );
-    bindComputeCapControls(
-      { range: byId('computeRateCap'), num: byId('computeRateCapNum') },
-      {
-        onChange: (val) => {
-          this.config.physics.computeRateCap = val;
-          this.renderer.setComputeRateCap(val);
-          this.save();
-        },
-        onInvalidInput: () => this.sync(),
-      },
-    );
-  }
 
   private bindResets(): void {
     const lookReset = document.getElementById('lookReset');
@@ -267,65 +211,11 @@ export class PanelController {
   }
 
   private sync(): void {
-    const { hud, input, optimize, physics } = this.config;
-    const active = document.activeElement;
-    for (const key of ['sensitivity', 'yawBindSpeed'] as const) {
-      const slider = document.getElementById(key) as HTMLInputElement | null;
-      const num = document.getElementById(key + 'Num') as HTMLInputElement | null;
-      if (slider) slider.value = String(input[key]);
-      if (num && num !== active) num.value = String(input[key]);
-    }
-    const preset = matchOptimizePreset(optimize);
-    for (const el of this.root.querySelectorAll<HTMLElement>('[data-preset]')) {
-      el.classList.toggle('active', el.dataset.preset === preset);
-      el.setAttribute('aria-pressed', String(el.dataset.preset === preset));
-    }
-    for (const key of OPTIMIZE_KEYS) {
-      const chk = document.getElementById(key) as HTMLInputElement | null;
-      if (chk) chk.checked = optimize[key];
-    }
-    const capSlider = document.getElementById('computeRateCap') as HTMLInputElement | null;
-    const capNum = document.getElementById('computeRateCapNum') as HTMLInputElement | null;
-    if (capSlider) capSlider.value = String(physics.computeRateCap);
-    if (capNum && capNum !== active) capNum.value = String(physics.computeRateCap);
-
-    const speedMode = document.getElementById('speedMode') as HTMLSelectElement | null;
-    if (speedMode) speedMode.value = hud.speedMode;
-    for (const [id, checked] of Object.entries({
-      showCrosshair: hud.showCrosshair,
-      showSpeed: hud.showSpeed,
-      showKeys: hud.showKeys,
-      showFps: hud.showFps,
-    })) {
-      const chk = document.getElementById(id) as HTMLInputElement | null;
-      if (chk) chk.checked = checked;
-    }
-
-    for (const [id, show] of Object.entries({ hud: hud.showSpeed, keys: hud.showKeys, fps: hud.showFps, crosshair: hud.showCrosshair })) {
+    const { hud } = this.config;
+    for (const [id, show] of Object.entries({ hud: hud.showSpeed, keys: hud.showKeys, fps: hud.showFps })) {
       document.getElementById(id)?.classList.toggle('hidden', !show);
     }
-    const style = hud.crosshair;
-    const chColor = document.getElementById('chColor') as HTMLInputElement | null;
-    if (chColor) chColor.value = style.color;
-    for (const key of ['size', 'thickness', 'gap'] as const) {
-      const id = 'ch' + key[0].toUpperCase() + key.slice(1);
-      const slider = document.getElementById(id) as HTMLInputElement | null;
-      const num = document.getElementById(id + 'Num') as HTMLInputElement | null;
-      if (slider) slider.value = String(style[key]);
-      if (num && num !== active) num.value = String(style[key]);
-    }
-    const chOutline = document.getElementById('chOutline') as HTMLInputElement | null;
-    if (chOutline) chOutline.checked = style.outline;
-    const chDot = document.getElementById('chDot') as HTMLInputElement | null;
-    if (chDot) chDot.checked = style.dot;
-
-    document.getElementById('crosshairStage')?.classList.toggle('disabled-preview', !hud.showCrosshair);
-    for (const id of ['crosshair', 'crosshairPreview']) {
-      const ch = document.getElementById(id);
-      if (!ch) continue;
-      ch.classList.toggle('no-dot', !style.dot);
-      applyCrosshairDom(ch, style);
-    }
+    this.featurePanels.sync();
   }
 
   save(): void {

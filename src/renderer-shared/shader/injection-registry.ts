@@ -4,6 +4,7 @@ import type * as THREE from 'three';
 /** 注入 tag（稳定字符串，进缓存键，改名即视作新程序）。 */
 export type InjectionTag =
 	| 'lightmap'
+	| 'prop-lightmap'
 	| 'vertex-lighting'
 	| 'ambient-cube'
 	| 'world-transition'

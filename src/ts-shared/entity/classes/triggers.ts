@@ -1,6 +1,6 @@
 /** 触发器家族。对照 `game/server/triggers.cpp`： */
 import type { Entity, EntityClass } from '../base-entity.js';
-import { FIELD_FLOAT, FIELD_VOID } from '../variant.js';
+import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { fire, findByName, fireValue, input, scheduleRemove } from './common.js';
 import {
   SF_TRIGGER,
@@ -73,8 +73,12 @@ const TRIGGER_HURT_FORGIVE_TIME = 3.0;
 
 function hurtEntity(entity: Entity, other: Entity, damage: number): boolean {
   if (!other.isAlive() || !passesTriggerFilters(entity, other)) return false;
-  const host = entity.runtime.host;
-  host.damagePlayer(damage, entity.getNumber('damagetype', 0));
+  if (other === entity.runtime.getPlayer()) {
+    entity.runtime.host.damagePlayer(damage, entity.getNumber('damagetype', 0));
+  } else if (other.classname === 'player') {
+    const nextHp = Math.max(0, other.getNumber('health', 100) - damage);
+    other.set('health', nextHp);
+  }
   if (other.isPlayer()) fire(entity, 'OnHurtPlayer', other);
   else fire(entity, 'OnHurt', other);
   const hurt = entity.get<Set<Entity>>('__hurtEntities') ?? new Set<Entity>();
@@ -163,17 +167,26 @@ function teleportTouch(entity: Entity, other: Entity): void {
   const landmarkName = entity.getString('landmark', '') || entity.getRaw('landmark') || '';
   const landmark = landmarkName ? findByName(landmarkName) : null;
 
+  const isLocalPlayer = other === entity.runtime.getPlayer();
   const state = entity.runtime.host.getPlayerState();
   const pos: Vec3 = [target.origin[0], target.origin[1], target.origin[2]];
 
   if (landmark) {
+    const srcOrigin = isLocalPlayer ? state.origin : other.origin;
     // 保持相对 landmark 的偏移，角度与速度都不改
-    pos[0] += state.origin[0] - landmark.origin[0];
-    pos[1] += state.origin[1] - landmark.origin[1];
-    pos[2] += state.origin[2] - landmark.origin[2];
-  } else {
+    pos[0] += srcOrigin[0] - landmark.origin[0];
+    pos[1] += srcOrigin[1] - landmark.origin[1];
+    pos[2] += srcOrigin[2] - landmark.origin[2];
+  } else if (isLocalPlayer) {
     // "origin in center, not at feet": tmp.z -= WorldAlignMins.z（Y-up 用 hullMins[1]）
     pos[1] -= state.hullMins[1];
+  }
+
+  if (!isLocalPlayer) {
+    other.origin[0] = pos[0];
+    other.origin[1] = pos[1];
+    other.origin[2] = pos[2];
+    return;
   }
 
   const preserve = !landmark && entity.hasSpawnFlags(SF_TELEPORT_PRESERVE_ANGLES);
@@ -193,6 +206,11 @@ export const TriggerTeleportClass: EntityClass = {
   keyfields: [
     { name: 'landmark', type: 'string', defaultValue: '' },
     { name: 'teleportoffset', type: 'vec3', defaultValue: [0, 0, 0] as Vec3 },
+  ],
+  inputs: [
+    input('SetRemoteDestination', FIELD_STRING, (e, d) => {
+      e.set('target', d.value.string());
+    }),
   ],
   // SDK 里 CTriggerTeleport::Spawn 只调 InitTrigger，不调 BaseClass::Spawn
   touch: teleportTouch,
@@ -221,37 +239,60 @@ export const TriggerPushClass: EntityClass = {
     const dir = e.get<Vec3>('pushdir') ?? [0, 0, 0];
     e.set('__pushDir', pushDirToYup(dir));
   },
-  // 接触「回合」开始：先走基类登记 touchingEntities 并 fire OnStartTouch/OnStartTouchAll，再清掉上一次接触留下的已施加标记（离开后再进板会重新给一次）。
+  // 接触「回合」开始：先走基类登记 touchingEntities 并 fire OnStartTouch/OnStartTouchAll，再清掉该实体上一次接触留下的已施加标记。
   startTouch: (e, other) => {
     baseTriggerStartTouch(e, other);
-    e.set('__pushApplied', false);
+    e.get<Set<Entity>>('__pushedEntities')?.delete(other);
+    if (other === e.runtime.getPlayer()) e.set('__pushApplied', false);
   },
   touch: (e, other) => {
     if (e.getBool('touchDisabled', false)) return;
     if (!passesTriggerFilters(e, other)) return;
     if (!other.isPlayer()) return;
     const dir = e.get<Vec3>('__pushDir') ?? [0, 0, 0];
-    // `alternateticksfix` 只在 `sv_alternateticks` 开启时才是缩放系数（Source SDK `triggers.cpp:2230-2242` `CTriggerPush::Activate`：否则 `m_flPushSpeed = m_flSpeed`）。
     const speed = e.getNumber('speed', 100);
-    const v: Vec3 = [dir[0] * speed, dir[1] * speed, dir[2] * speed];
+    const isLocalPlayer = other === e.runtime.getPlayer();
+    const applyInitialPush = (): void => {
+      if (isLocalPlayer) {
+        e.runtime.host.addPlayerVelocity([dir[0] * speed, dir[1] * speed, dir[2] * speed]);
+      } else {
+        const step = Math.min(180, Math.max(24, speed * 0.18));
+        other.origin[0] += dir[0] * step;
+        other.origin[1] += Math.max(0, dir[1] * step * 0.35);
+        other.origin[2] += dir[2] * step;
+      }
+    };
     if (e.hasSpawnFlags(SF_TRIGGER.PUSH_ONCE)) {
-      e.runtime.host.addPlayerVelocity(v);
-      // Source 在 Touch 内直接 `UTIL_Remove(this)`（triggers.cpp:2277）；本实现不在 touch 回调里
-      // 直接删自己，等价做法是先断 touch（`touchDisabled`）再 0.1s 后移除——否则这 0.1s 内
-      // 每帧 Touch 都会再叠一次 3000 HU/s（连叠数帧会直接飞出地图）。
+      applyInitialPush();
       e.set('touchDisabled', true);
       removeSoon(e);
       return;
     }
-    // 非 ONCE：按 Source 的口径——**接触触发区当下就立刻叠加一次
-    // `pushdir*speed` 冲量**（Source 的 `ApplyAbsVelocityImpulse` 语义：纯叠加，保留进板动量与
-    // 方向，不把速度定死），同一次接触里不再重复施加；离开后再次接触会重新给一次。
-    if (e.getBool('__pushApplied', false)) return;
-    e.set('__pushApplied', true);
-    e.runtime.host.addPlayerVelocity(v);
+    let pushed = e.get<Set<Entity>>('__pushedEntities');
+    if (!pushed) {
+      pushed = new Set<Entity>();
+      e.set('__pushedEntities', pushed);
+    }
+    if (!pushed.has(other)) {
+      pushed.add(other);
+      if (isLocalPlayer) e.set('__pushApplied', true);
+      applyInitialPush();
+      return;
+    }
+    // 持续停留在非 PUSH_ONCE 加速带/风道内时，若地面摩擦或逆向移动使沿推力方向速度低于 speed，
+    // 持续补足至 speed，避免加速带只生效一次；若已在 speed 及以上则不额外叠加速度。
+    if (isLocalPlayer) {
+      const vel = e.runtime.host.getPlayerState().velocity;
+      const curProj = vel[0] * dir[0] + vel[1] * dir[1] + vel[2] * dir[2];
+      if (curProj < speed - 1e-3) {
+        const boost = Math.min(speed - curProj, Math.max(10, speed * 0.15));
+        e.runtime.host.addPlayerVelocity([dir[0] * boost, dir[1] * boost, dir[2] * boost]);
+      }
+    }
   },
   endTouch: (e, other) => {
-    e.set('__pushApplied', null);
+    e.get<Set<Entity>>('__pushedEntities')?.delete(other);
+    if (other === e.runtime.getPlayer()) e.set('__pushApplied', null);
     baseTriggerEndTouch(e, other);
   },
 };
@@ -264,7 +305,8 @@ export const TriggerRemoveClass: EntityClass = {
   outputs: [{ name: 'OnRemove', kind: 'event' }],
   touch: (e, other) => {
     if (!passesTriggerFilters(e, other)) return;
-    if (other.isPlayer()) e.runtime.host.removePlayer?.();
+    if (other === e.runtime.getPlayer()) e.runtime.host.removePlayer?.();
+    else if (other.classname === 'player') other.set('health', 0);
     else other.remove();
   },
 };
@@ -273,7 +315,7 @@ export const TriggerGravityClass: EntityClass = {
   name: 'trigger_gravity',
   base: 'trigger',
   touch: (e, other) => {
-    if (!other.isPlayer()) return;
+    if (other !== e.runtime.getPlayer()) return;
     const g = e.getNumber('gravity', 1);
     e.runtime.host.setPlayerBaseVelocity?.(null);
     e.runtime.host.log?.(`gravity=${g}`);

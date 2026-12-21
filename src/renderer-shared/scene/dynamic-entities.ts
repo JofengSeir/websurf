@@ -105,14 +105,16 @@ function pivotOf(mesh: THREE.Mesh | undefined): [number, number, number] {
   return [finiteComponent(raw[0]), finiteComponent(raw[1]), finiteComponent(raw[2])];
 }
 
-/** 沿父链找 mesh 所属的 brush 实体节点（`vbsp_model` 只在实体节点上，`tagBrushEntityOwners` 不会往下复制），并核对实体下标，避免多 primitive 时错拿到父实体的原点。 */
+/** 沿父链找 mesh 所属的实体节点（brush 优先取带 `vbsp_model` 的节点；prop_dynamic 等无 `vbsp_model` 则取同 `vbsp_entity_index` 的最外层放置节点），确保旋转枢轴对齐实体 origin 而非世界原点。 */
 function findBrushEntityNode(mesh: THREE.Object3D, entityIndex: number): THREE.Object3D | null {
+  let fallback: THREE.Object3D | null = null;
   for (let node: THREE.Object3D | null = mesh; node; node = node.parent) {
     const userData = node.userData as Record<string, unknown>;
     if (userData.vbsp_entity_index !== entityIndex) continue;
     if (typeof userData.vbsp_model === 'string' && userData.vbsp_model !== '') return node;
+    fallback = node;
   }
-  return null;
+  return fallback;
 }
 
 /** 给动态实体下的 mesh 打标，必须在合并步骤前调用（合并后模型身份就没了）。 */
@@ -121,6 +123,7 @@ export function markDynamicEntities(
   dynamicEntityIndices: ReadonlySet<number>,
 ): number {
   if (dynamicEntityIndices.size === 0) return 0;
+  root.updateMatrixWorld(true);
   let marked = 0;
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
@@ -130,7 +133,7 @@ export function markDynamicEntities(
     const entityIndex = userData.vbsp_entity_index;
     if (typeof entityIndex !== 'number' || !dynamicEntityIndices.has(entityIndex)) return;
     if (typeof userData[DYNAMIC_ENTITY_MESH_KEY] === 'number') return;
-    // 枢轴 = 实体节点（GLB 里 `brush_<下标>`，其 translation 就是 BSP origin）的世界坐标。
+    // 枢轴 = 实体节点（`brush_<下标>` 或 `prop_<下标>` 放置节点，其 translation 即 BSP origin）的世界坐标。
     const entityNode = findBrushEntityNode(mesh, entityIndex);
     const pivot = entityNode ? entityNode.getWorldPosition(new THREE.Vector3()) : null;
     userData[DYNAMIC_ENTITY_MESH_KEY] = entityIndex;
@@ -162,6 +165,8 @@ export function collectDynamicEntityGroups(root: THREE.Object3D): Map<number, TH
   // 世界坐标要现取：合并路径下 mesh 已被清成单位变换，未合并路径下还要算上父链平移。
   root.updateMatrixWorld(true);
   const world = new THREE.Vector3();
+  const worldQuat = new THREE.Quaternion();
+  const worldScale = new THREE.Vector3();
   for (const [entityIndex, meshes] of meshesByEntity) {
     const group = new THREE.Group();
     group.name = `vbsp_dyn_ent_${entityIndex}`;
@@ -171,11 +176,15 @@ export function collectDynamicEntityGroups(root: THREE.Object3D): Map<number, TH
     const placement = dynamicEntityGroupPlacement(pivot);
     group.position.set(placement.position[0], placement.position[1], placement.position[2]);
     for (const mesh of meshes) {
-      // 世界坐标必须在 reparent 前取（挂进组之后父链就变了）。合并路径下它是 0（顶点已世界
-      // 烘焙），未合并路径下它是实体 origin + 局部偏移 —— 两种情况都由「世界坐标 − 枢轴」覆盖。
+      // 世界变换必须在 reparent 前取（挂进组之后父链就变了）。合并路径下旋转/缩放为单位阵，
+      // 未合并路径下（如 prop_dynamic 放置节点）需要把父节点的旋转与缩放一并保住。
       mesh.getWorldPosition(world);
+      mesh.getWorldQuaternion(worldQuat);
+      mesh.getWorldScale(worldScale);
       const offset = dynamicEntityGroupPlacement(pivot, [world.x, world.y, world.z]).meshOffset;
       mesh.position.set(offset[0], offset[1], offset[2]);
+      mesh.quaternion.copy(worldQuat);
+      mesh.scale.copy(worldScale);
       group.add(mesh);
     }
     root.add(group);

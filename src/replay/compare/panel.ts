@@ -4,7 +4,7 @@
  * 槽位完全独立于「记录」页：支持直接导入 `.replay` / `.rec`、从「记录」页已载入轨道拷贝、
  * 互换 A↔B、单独显隐/改色/清空，以及一键将相机飞到当前帧附近。
  */
-import type { Pose } from '../support/pose.js';
+import type { Pose } from '../types.js';
 import type { Track } from '../types.js';
 import {
   type CompareAlignMode,

@@ -1,6 +1,5 @@
 /** `CEventAction` / `CBaseEntityOutput` / `COutput*` 家族的 1:1 复刻。 */
-import { g_Runtime } from './runtime.js';
-import type { EntityLike } from './types.js';
+import { g_Runtime, type EntityLike, type VariantLike } from './types.js';
 import {
   FIELD_BOOLEAN,
   FIELD_COLOR32,
@@ -124,7 +123,7 @@ export class EntityOutput {
 
   /** `CBaseEntityOutput::FireOutput`（cbase.cpp:306-418）。遍历时按 `m_nTimesToFire` 递减，归零即当场从链表删除（没有 mark-for-delete）。 */
   fireOutput(
-    value: Variant,
+    value: VariantLike,
     activator: EntityLike | null,
     caller: EntityLike | null,
     fDelay = 0,

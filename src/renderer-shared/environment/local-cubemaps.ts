@@ -1,6 +1,6 @@
 /** BSP 内嵌局部 `env_cubemap` 加载与最近邻查询（数据来自 `gltf.asset.extras.vbsp_cubemaps`）。 */
 import * as THREE from 'three';
-import { create2dCanvas } from '../render/canvas-compat.js';
+import { create2dCanvas } from '../render/create-renderer.js';
 
 interface CubemapEntryJson {
 	pos?: [number, number, number] | null;

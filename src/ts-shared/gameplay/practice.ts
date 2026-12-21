@@ -182,7 +182,7 @@ export function bindPractice(opts: PracticeOptions) {
       }
     } else if (e.code === 'KeyC') {
       if (!practice.hold()) status('无存点，按 X 存点', 'error');
-    } else if (e.code === 'KeyZ') {
+    } else if (e.code === 'KeyT') {
       const point = practice.points.latest();
       if (point) { practice.release(); host.loadSavepoint(point); status('已读最近存点', 'success'); }
       else status('无存点，按 X 存点', 'error');

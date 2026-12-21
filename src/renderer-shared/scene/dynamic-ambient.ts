@@ -9,6 +9,8 @@ interface TrackedEntityAmbient {
 	entityIndex: number;
 	group: THREE.Group;
 	uniforms: AmbCubeUniform[];
+	/** uniform 初值已乘入的 cube 量级；重采样写回时保持一致。 */
+	gain: number;
 	baseCenter: THREE.Vector3;
 	baseGroupPos: THREE.Vector3;
 	lastSampleGroupPos: THREE.Vector3;
@@ -60,6 +62,7 @@ export class DynamicAmbientTracker {
 
 			const uniforms = [...uniformSet];
 			const first = uniforms[0].value;
+			const gain = Number.isFinite(uniforms[0].gain) && uniforms[0].gain > 0 ? uniforms[0].gain : 1;
 			const current = new Float32Array(18);
 			const target = new Float32Array(18);
 			for (let j = 0; j < 6; j++) {
@@ -78,6 +81,7 @@ export class DynamicAmbientTracker {
 				entityIndex,
 				group,
 				uniforms,
+				gain,
 				baseCenter: center.clone(),
 				baseGroupPos: group.position.clone(),
 				lastSampleGroupPos: group.position.clone(),
@@ -121,13 +125,13 @@ export class DynamicAmbientTracker {
 				this.probePos.y = entry.baseCenter.y + (gp.y - entry.baseGroupPos.y);
 				this.probePos.z = entry.baseCenter.z + (gp.z - entry.baseGroupPos.z);
 
-				let ok = pvs.getAmbientCubeAt(this.probePos, this.probeBuf);
+				let ok = pvs.getLitAmbientCubeAt(this.probePos, this.probeBuf);
 				if (!ok) {
 					this.probePos.y += 24;
-					ok = pvs.getAmbientCubeAt(this.probePos, this.probeBuf);
+					ok = pvs.getLitAmbientCubeAt(this.probePos, this.probeBuf);
 				}
 				if (ok) {
-					entry.target.set(this.probeBuf);
+					for (let k = 0; k < 18; k++) entry.target[k] = this.probeBuf[k] * entry.gain;
 					entry.converging = true;
 				}
 			}

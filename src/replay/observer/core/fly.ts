@@ -9,7 +9,7 @@ import {
   MOUSE_SENS,
   PITCH_LIMIT,
 } from '../../support/constants.js';
-import type { Pose } from '../../support/pose.js';
+import type { Pose } from '../../types.js';
 
 /** requestPointerLock 运行时签名（现代 Chromium 支持 options 并返回 Promise）。 */
 type RequestPointerLockFn = (options?: { unadjustedMovement?: boolean }) => Promise<void> | void;

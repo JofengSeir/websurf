@@ -108,17 +108,33 @@ interface SpriteBatchGroup {
   entityIndices: number[];
 }
 
+interface DynamicSpriteEntry {
+  sprite: THREE.Sprite;
+  material: THREE.SpriteMaterial;
+  baseOrigin: [number, number, number];
+  origin: [number, number, number];
+  width: number;
+  height: number;
+  rendermode: number;
+  visible: boolean;
+}
+
 /** 一整类 `env_sprite`：通用光晕合 1 个加法 quad batch，每种自定义 VMT 贴图各自合 1 个 quad batch。 */
 export class SpriteGlows {
   readonly root = new THREE.Group();
   /** 采到的实体数（含尺寸为 0 的，仍算「已覆盖」）。 */
   readonly count: number;
   private readonly entities: SpriteEntity[];
+  private readonly baseOrigins: [number, number, number][];
+  private readonly customMaterials?: Map<string, RopeTextureSpec>;
   /** 每个实体的当前可见性（初值来自 `startVisible`，之后由 I/O 改）。 */
   private readonly visible: boolean[];
   /** `entityIndex → entities 数组下标`；运行期 ShowSprite/HideSprite 用。 */
   private readonly slotByEntity = new Map<number, number>();
-  private readonly glowTexture: THREE.Texture | null;
+  private readonly dynamicSprites = new Map<number, DynamicSpriteEntry>();
+  private readonly movedSlots = new Set<number>();
+  private positionsDirty = false;
+  private glowTexture: THREE.Texture | null;
   private readonly groups: SpriteBatchGroup[] = [];
   private readonly basis: BillboardBasis = { rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
   private readonly lastBasis: BillboardBasis = { rx: Number.NaN, ry: Number.NaN, rz: Number.NaN, ux: Number.NaN, uy: Number.NaN, uz: Number.NaN };
@@ -128,6 +144,8 @@ export class SpriteGlows {
 
   constructor(entities: SpriteEntity[], customMaterials?: Map<string, RopeTextureSpec>) {
     this.entities = entities;
+    this.baseOrigins = entities.map((e) => [e.origin[0], e.origin[1], e.origin[2]]);
+    this.customMaterials = customMaterials;
     this.count = entities.length;
     this.visible = entities.map((e) => e.startVisible);
     for (let i = 0; i < entities.length; i++) this.slotByEntity.set(entities[i].entityIndex, i);
@@ -187,6 +205,7 @@ export class SpriteGlows {
   get draws(): number {
     let total = 0;
     for (const g of this.groups) total += g.batch.draws;
+    for (const dyn of this.dynamicSprites.values()) if (dyn.sprite.visible) total++;
     return total;
   }
 
@@ -194,20 +213,113 @@ export class SpriteGlows {
   get visibleCount(): number {
     let n = 0;
     for (const on of this.visible) if (on) n++;
+    for (const dyn of this.dynamicSprites.values()) if (dyn.visible) n++;
     return n;
+  }
+
+  private ensureGlowTexture(): THREE.Texture {
+    if (!this.glowTexture) this.glowTexture = makeGlowTexture();
+    return this.glowTexture;
   }
 
   /** 运行期 `ShowSprite` / `HideSprite` / `ToggleSprite`；未知下标返回 false。 */
   setEntityVisible(entityIndex: number, visible: boolean): boolean {
     const slot = this.slotByEntity.get(entityIndex);
-    if (slot === undefined) return false;
-    this.visible[slot] = visible;
-    return true;
+    if (slot !== undefined) {
+      this.visible[slot] = visible;
+      return true;
+    }
+    const dyn = this.dynamicSprites.get(entityIndex);
+    if (dyn) {
+      dyn.visible = visible;
+      dyn.sprite.visible = visible;
+      return true;
+    }
+    return false;
   }
 
   isEntityVisible(entityIndex: number): boolean | null {
     const slot = this.slotByEntity.get(entityIndex);
-    return slot === undefined ? null : this.visible[slot];
+    if (slot !== undefined) return this.visible[slot];
+    const dyn = this.dynamicSprites.get(entityIndex);
+    return dyn ? dyn.visible : null;
+  }
+
+  setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
+    const slot = this.slotByEntity.get(entityIndex);
+    if (slot !== undefined) {
+      const base = this.baseOrigins[slot];
+      const entity = this.entities[slot];
+      entity.origin[0] = base[0] + offset[0];
+      entity.origin[1] = base[1] + offset[1];
+      entity.origin[2] = base[2] + offset[2];
+      this.movedSlots.add(slot);
+      this.positionsDirty = true;
+      return;
+    }
+    const dyn = this.dynamicSprites.get(entityIndex);
+    if (dyn) {
+      dyn.origin[0] = dyn.baseOrigin[0] + offset[0];
+      dyn.origin[1] = dyn.baseOrigin[1] + offset[1];
+      dyn.origin[2] = dyn.baseOrigin[2] + offset[2];
+      dyn.sprite.position.set(dyn.origin[0], dyn.origin[1], dyn.origin[2]);
+    }
+  }
+
+  cloneEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
+    const srcSlot = this.slotByEntity.get(srcIndex);
+    if (srcSlot === undefined) return false;
+    if (this.dynamicSprites.has(dstIndex)) this.removeEntity(dstIndex);
+    const src = this.entities[srcSlot];
+    const srcBase = this.baseOrigins[srcSlot];
+    const spec = this.customMaterials?.get(src.normalizedModel);
+    const isAdditive = !spec || spec.additive || src.rendermode === 5 || src.rendermode === 9;
+    const alphaTest = spec && !isAdditive && (spec.alphaTest > 0 || src.rendermode === 4)
+      ? (spec.alphaTest > 0 ? spec.alphaTest : 0.5)
+      : 0;
+    const map = spec ? spec.texture : this.ensureGlowTexture();
+    const material = new THREE.SpriteMaterial({
+      map,
+      color: src.color.clone(),
+      blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
+      transparent: true,
+      depthWrite: false,
+      toneMapped: false,
+      alphaTest,
+    });
+    const sprite = new THREE.Sprite(material);
+    sprite.renderOrder = SPRITE_RENDER_ORDER;
+    sprite.userData.vbspNoCull = true;
+    sprite.visible = src.startVisible;
+    const baseOrigin: [number, number, number] = [
+      srcBase[0] + offset[0],
+      srcBase[1] + offset[1],
+      srcBase[2] + offset[2],
+    ];
+    const origin: [number, number, number] = [baseOrigin[0], baseOrigin[1], baseOrigin[2]];
+    sprite.position.set(origin[0], origin[1], origin[2]);
+    sprite.scale.set(Math.max(0, src.width), Math.max(0, src.height), 1);
+    this.root.add(sprite);
+    this.dynamicSprites.set(dstIndex, {
+      sprite,
+      material,
+      baseOrigin,
+      origin,
+      width: src.width,
+      height: src.height,
+      rendermode: src.rendermode,
+      visible: src.startVisible,
+    });
+    return true;
+  }
+
+  removeEntity(entityIndex: number): boolean {
+    const dyn = this.dynamicSprites.get(entityIndex);
+    if (!dyn) return false;
+    this.root.remove(dyn.sprite);
+    dyn.material.dispose();
+    this.dynamicSprites.delete(entityIndex);
+    return true;
   }
 
   update(
@@ -219,6 +331,33 @@ export class SpriteGlows {
       for (let i = 0; i < this.entities.length; i++) {
         const o = this.entities[i].origin;
         this.clusters[i] = pvs.getClusterAt({ x: o[0], y: o[1], z: o[2] });
+      }
+      this.movedSlots.clear();
+    } else if (pvs && this.clusters && this.movedSlots.size > 0) {
+      for (const slot of this.movedSlots) {
+        const o = this.entities[slot].origin;
+        this.clusters[slot] = pvs.getClusterAt({ x: o[0], y: o[1], z: o[2] });
+      }
+      this.movedSlots.clear();
+    }
+    const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
+    if (this.dynamicSprites.size > 0) {
+      for (const dyn of this.dynamicSprites.values()) {
+        const pvsCulled = pvs !== null && (() => {
+          const cluster = pvs.getClusterAt({ x: dyn.origin[0], y: dyn.origin[1], z: dyn.origin[2] });
+          return cluster >= 0 && !pvs.isVisible(cluster);
+        })();
+        dyn.sprite.visible = dyn.visible && !pvsCulled;
+        if (!dyn.sprite.visible) continue;
+        let w = Math.max(0, dyn.width);
+        let h = Math.max(0, dyn.height);
+        if (dyn.rendermode === 3 || dyn.rendermode === 9) {
+          const dist = Math.hypot(dyn.origin[0] - camPos.x, dyn.origin[1] - camPos.y, dyn.origin[2] - camPos.z);
+          const distBoost = 1 + Math.min(1.6, dist / 900);
+          w *= distBoost;
+          h *= distBoost;
+        }
+        dyn.sprite.scale.set(w, h, 1);
       }
     }
     billboardBasisOf(camera, this.basis);
@@ -240,12 +379,12 @@ export class SpriteGlows {
       && Math.abs(b.ux - lb.ux) < 1e-6
       && Math.abs(b.uy - lb.uy) < 1e-6
       && Math.abs(b.uz - lb.uz) < 1e-6;
-    if (visHash === this.lastVisHash && visCount === this.lastVisibleSprites && (visCount === 0 || basisSame)) {
+    if (!this.positionsDirty && visHash === this.lastVisHash && visCount === this.lastVisibleSprites && (visCount === 0 || basisSame)) {
       return;
     }
 
-    const camPos = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
-    const visChanged = visHash !== this.lastVisHash;
+    const visChanged = this.positionsDirty || visHash !== this.lastVisHash;
+    this.positionsDirty = false;
     for (const group of this.groups) {
       group.batch.begin();
       for (let slot = 0; slot < group.entityIndices.length; slot++) {
@@ -294,6 +433,8 @@ export class SpriteGlows {
 
   dispose(): void {
     for (const g of this.groups) g.batch.dispose();
+    for (const dyn of this.dynamicSprites.values()) dyn.material.dispose();
+    this.dynamicSprites.clear();
     this.glowTexture?.dispose();
     this.root.clear();
   }

@@ -1,7 +1,7 @@
 import { preferences } from '../ts-shared/app/profile.js';
 /** 记录面板（右侧「记录」标签页）：导入、坐标映射切换、轨迹列表、调整工具四段。 */
 
-import { buttonRow, checkField, el, foldBox, noteLine, numField, section } from './support/dom.js';
+import { buttonRow, checkField, el, foldBox, noteLine, numField, section } from '../ts-shared/app/dom-helpers.js';
 import { FILE_KIND_LABEL, sniffFileKind } from './support/filekind.js';
 import { TrackPanel } from './trackpanel.js';
 import type { ReplayImporter } from './importer.js';

@@ -1,5 +1,5 @@
 /** `CBaseEntity` 的 1:1 复刻：datamap 分派、`KeyValue`、`AcceptInput`、think。 */
-import type { EntityBrushVolume, EntityHost, EntityLike, InputData, Vec3 } from './types.js';
+import type { EntityBrushVolume, EntityHost, EntityLike, InputData, VariantLike, Vec3 } from './types.js';
 import type { KeyValuePair } from './map-data.js';
 import { bspVec3ToYup, parseVec3, stripHammerDuplicateSuffix } from './map-data.js';
 import { makeOutput, type EntityOutput, type OutputKind } from './entity-io.js';
@@ -102,6 +102,8 @@ export interface EntityRuntime {
   suppressTemplateSource?(entity: Entity): void;
   /** 批量克隆模板成员并执行 Spawn → Activate → 同步索引。 */
   spawnClonedEntities?(specs: readonly CloneEntitySpec[]): Entity[];
+  /** 可选：访问当前全部实体列表（供爆炸/范围伤害结算非本地玩家实体）。 */
+  readonly entList?: { readonly entities: readonly Entity[] };
 }
 
 /** `TICK_NEVER_THINK`：没有待执行的 think。 */
@@ -163,6 +165,7 @@ export class Entity implements EntityLike {
   triggerSolidFlag = true;
   nextThink: number = TICK_NEVER_THINK;
   thinkFn: ((entity: Entity) => void) | null = null;
+  private contextThinks: Map<string, { fn: (entity: Entity) => void; nextThink: number }> | null = null;
   /** `m_hTouchingEntities`：只记录通过 `PassesTriggerFilters` 的实体。 */
   readonly touchingEntities: Entity[] = [];
   /** 几何层 touchlink（所有接触对，不看 filter）；touchStamp 帧心跳用。 */
@@ -260,7 +263,8 @@ export class Entity implements EntityLike {
     return this.classname === 'player' || this === this.runtime.getPlayer();
   }
   isAlive(): boolean {
-    if (this.isPlayer()) return this.runtime.host.getPlayerState().alive;
+    if (this === this.runtime.getPlayer()) return this.runtime.host.getPlayerState().alive;
+    if (this.classname === 'player') return !this.markedForDeletion && this.getNumber('health', 100) > 0;
     return !this.markedForDeletion;
   }
 
@@ -291,7 +295,18 @@ export class Entity implements EntityLike {
     }
     if (lower === 'origin') {
       // entities lump 里是 BSP Z-up；本层统一用项目物理的 Y-up（见 map-data.ts 注释）。
-      this.origin = bspVec3ToYup(parseVec3(rawValue));
+      const next = bspVec3ToYup(parseVec3(rawValue));
+      this.origin = next;
+      // Source 地图常用 `!activator,AddOutput,origin x y z` 直接瞬移玩家（如 ze_gris_css），必须立即推送到物理宿主。
+      if (this === this.runtime.getPlayer()) {
+        this.runtime.host.teleportPlayer(next, null, null);
+      } else if (this.spawnOrigin !== null) {
+        this.runtime.host.setBrushOffset?.(this.index, [
+          next[0] - this.spawnOrigin[0],
+          next[1] - this.spawnOrigin[1],
+          next[2] - this.spawnOrigin[2],
+        ]);
+      }
       return true;
     }
     if (lower === 'angles') {
@@ -406,7 +421,7 @@ export class Entity implements EntityLike {
     }
   }
   /** 带参数输出：`CEntityOutputTemplate::Set` → `FireOutput(m_Value, ...)`。 */
-  fireValue(name: string, value: Variant, activator: EntityLike | null, caller: EntityLike | null): void {
+  fireValue(name: string, value: VariantLike, activator: EntityLike | null, caller: EntityLike | null): void {
     const out = this.output(name);
     if (!out) return;
     if ('set' in out && typeof (out as { set?: unknown }).set === 'function') {
@@ -430,17 +445,61 @@ export class Entity implements EntityLike {
     const had = this.thinkFn !== null;
     this.thinkFn = null;
     this.nextThink = TICK_NEVER_THINK;
-    if (had) this.runtime.onThinkChanged?.(this, false);
+    if (had && !this.hasAnyThink()) this.runtime.onThinkChanged?.(this, false);
+  }
+  /** 命名 think 槽位（对应 SDK `SetContextThink`），与主 `thinkFn` 隔离，避免系统轮询与脚本 think 互相覆盖。 */
+  setContextThink(context: string, fn: ((entity: Entity) => void) | null, delay = 0): void {
+    if (!fn) {
+      if (!this.contextThinks) return;
+      const removed = this.contextThinks.delete(context);
+      if (this.contextThinks.size === 0) this.contextThinks = null;
+      if (removed && !this.hasAnyThink()) this.runtime.onThinkChanged?.(this, false);
+      return;
+    }
+    if (!this.contextThinks) this.contextThinks = new Map();
+    this.contextThinks.set(context, { fn, nextThink: this.runtime.now() + delay });
+    this.runtime.onThinkChanged?.(this, true);
+  }
+  clearContextThinks(): void {
+    if (!this.contextThinks) return;
+    this.contextThinks.clear();
+    this.contextThinks = null;
+    if (!this.hasAnyThink()) this.runtime.onThinkChanged?.(this, false);
+  }
+  hasAnyThink(): boolean {
+    return this.thinkFn !== null || (this.contextThinks !== null && this.contextThinks.size > 0);
+  }
+  hasDueThink(now: number): boolean {
+    if (this.thinkFn !== null && this.nextThink !== TICK_NEVER_THINK && this.nextThink <= now) return true;
+    if (this.contextThinks) {
+      for (const entry of this.contextThinks.values()) {
+        if (entry.nextThink !== TICK_NEVER_THINK && entry.nextThink <= now) return true;
+      }
+    }
+    return false;
   }
   /** `GetNextThink > curtime` —— trigger_multiple 的冷却判据。 */
   hasPendingThink(): boolean {
     return this.nextThink > this.runtime.now();
   }
   serviceThink(now: number): void {
-    if (this.thinkFn === null || this.nextThink > now || this.nextThink === TICK_NEVER_THINK) return;
-    const fn = this.thinkFn;
-    this.clearThink();
-    fn(this);
+    if (this.thinkFn !== null && this.nextThink !== TICK_NEVER_THINK && this.nextThink <= now) {
+      const fn = this.thinkFn;
+      this.clearThink();
+      fn(this);
+    }
+    if (this.contextThinks && this.contextThinks.size > 0) {
+      const due: [string, (entity: Entity) => void][] = [];
+      for (const [ctx, entry] of this.contextThinks) {
+        if (entry.nextThink !== TICK_NEVER_THINK && entry.nextThink <= now) {
+          due.push([ctx, entry.fn]);
+        }
+      }
+      for (const [ctx, fn] of due) {
+        this.setContextThink(ctx, null);
+        fn(this);
+      }
+    }
   }
 
   // 生命周期
@@ -493,7 +552,7 @@ function scriptInput(
   });
 }
 
-function variantToFieldValue(v: Variant): unknown {
+function variantToFieldValue(v: VariantLike): unknown {
   switch (v.fieldType()) {
     case FIELD_VOID:
       return null;
@@ -516,6 +575,30 @@ function variantToFieldValue(v: Variant): unknown {
 let nameMatchesImpl: (query: string, name: string | null) => boolean = () => false;
 export function setNameMatcher(fn: (query: string, name: string | null) => boolean): void {
   nameMatchesImpl = fn;
+}
+
+/** 删除实体及其 `children` / `parentname` 挂接的子树（对齐 Source `UpdateOnRemove` 级联移除 move-children）。 */
+function killEntitySubtree(root: Entity): void {
+  const visited = new Set<Entity>();
+  const visit = (node: Entity): void => {
+    if (visited.has(node) || node.isPlayer()) return;
+    visited.add(node);
+    for (const child of [...(node.get<Entity[]>('children') ?? [])]) {
+      visit(child);
+    }
+    if (node.targetname) {
+      const parentKey = node.targetname.toLowerCase();
+      for (const candidate of [...(node.runtime.entList?.entities ?? [])]) {
+        if (candidate === node || candidate.markedForDeletion || candidate.isPlayer()) continue;
+        const pname = candidate.getString('parentname', '').trim().toLowerCase();
+        if (pname && pname === parentKey) {
+          visit(candidate);
+        }
+      }
+    }
+    node.kill();
+  };
+  visit(root);
 }
 
 // CBaseEntity 的 datamap（baseentity.cpp:2162-2205）
@@ -631,16 +714,12 @@ export const BaseEntityClass: EntityClass = {
     {
       name: 'Kill',
       type: FIELD_VOID,
-      handler: (e) => e.kill(),
+      handler: (e) => killEntitySubtree(e),
     },
     {
       name: 'KillHierarchy',
       type: FIELD_VOID,
-      handler: (e) => {
-        // 子实体先删，再删自己（baseentity.cpp:4637-4655）。
-        for (const child of [...(e.get<Entity[]>('children') ?? [])]) child.kill();
-        e.kill();
-      },
+      handler: (e) => killEntitySubtree(e),
     },
     {
       name: 'Use',

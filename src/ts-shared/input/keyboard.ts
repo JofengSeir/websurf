@@ -31,7 +31,7 @@ const DEBUG_DEFAULT_KEYMAP: Record<BindableAction, string[]> = {
   jump: ['Space'],
   duck: ['ControlLeft', 'ControlRight'],
   sprint: ['ShiftLeft', 'ShiftRight'],
-  reset: ['KeyR'],
+  reset: ['KeyZ'],
   yawLeft: ['KeyQ'],
   yawRight: ['KeyE'],
 };

@@ -63,6 +63,9 @@ export const VBSP_AMBIENT_UNIFORM_DECLS = [
 /** 第 1 级 prop 光照（逐顶点预烘焙）的几何属性名，取的是运行期键名。 */
 export const VERTEX_LIGHTING_ATTR = '_vbsp_vlight';
 
+/** 静态道具逐 texel 光照图集（`.ppl`）的几何 UV 属性名。 */
+export const PROP_LIGHTMAP_UV_ATTR = '_vbsp_proplm_uv';
+
 /** three `envmap_fragment` chunk 的原始 include 锚点（r170+ 已把 cube X 轴翻转并入 envMapRotation，无 flipEnvMap）。 */
 const ENVMAP_INCLUDE_SRC = '#include <envmap_fragment>';
 
@@ -112,7 +115,7 @@ vec3 vbspSpotLight(vec3 P) {
 	float ndv = max(0.0, dot(N, V));
 	// Schlick 菲涅尔掠射增强：贴近掠射角时在地面、金属和木箱边缘自然形成物理光泽反光。
 	float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 4.0);
-	vec3 sum = vec3(0.0);
+	vec3 spotSum = vec3(0.0);
 	for (int i = 0; i < ${SPOT_MAX}; i++) {
 		if (i >= vbspSpotCount) break;
 		vec3 toL = vbspSpotPos[i] - P;
@@ -139,8 +142,9 @@ vec3 vbspSpotLight(vec3 P) {
 		// 双瓣物理微表面高光：宽柔粗糙光泽 + 菲涅尔调制的锐利高光芯。
 		float broadSpec = nh4 * 0.16;
 		float tightSpec = nh4 * nh4 * nh4 * nh4 * (0.28 + 0.65 * fresnel);
-		sum += vbspSpotColor[i] * (contrib * (1.0 + broadSpec + tightSpec));
+		spotSum += vbspSpotColor[i] * (contrib * (1.0 + broadSpec + tightSpec));
 	}
+	vec3 dlightSum = vec3(0.0);
 	for (int i = 0; i < ${DLIGHT_MAX}; i++) {
 		if (i >= vbspDLightCount) break;
 		vec3 toL = vbspDLightPos[i] - P;
@@ -154,11 +158,10 @@ vec3 vbspSpotLight(vec3 P) {
 		float nh = max(0.0, dot(N, H));
 		float nh4 = nh * nh * nh * nh;
 		float dSpec = nh4 * nh4 * (0.15 + 0.45 * fresnel);
-		sum += vbspDLightColor[i] * (att * att * ndl * (1.0 + dSpec) * vbspDLightScale);
+		dlightSum += vbspDLightColor[i] * (att * att * ndl * (1.0 + dSpec) * vbspDLightScale);
 	}
-	// 软上限：spot 是加法光，白贴图上直接叠很容易过曝成纯白（观感像闪光灯）。
-	// 这里限幅到 0.60，保留亮斑又不会把材质细节烧掉。
-	return min(sum * vbspSpotScale, vec3(0.60));
+	// spot 限幅到 0.60 防贴图过曝；HDR 动态点光保留独立上限 4.5 以支持深坑光球照亮与泛光。
+	return min(spotSum * vbspSpotScale, vec3(0.60)) + min(dlightSum, vec3(4.5));
 }
 `;
 
@@ -178,18 +181,12 @@ const CHUNK_LIGHTMAP_REPLACEMENT =
 
 /** 输出编码的替换目标与替换文本（`COLORSPACE_CHUNK_NAME` / `GAMMA22_OUTPUT`）。 */
 const COLORSPACE_CHUNK_NAME = 'colorspace_fragment';
-// HDR 柔和肩部压缩 + γ2.2 输出：暗部与中间调（<= 0.78）严格 1:1 透传，高光（> 0.78，如室外 HDR 雪地）按 C1 连续有理肩部平滑压缩至 1.0，避免过曝死白。
+/**
+ * 纯 γ2.2 输出：仅把负值夹到 0，不设上限；>1 的线性高光经 γ2.2 后仍 >1，
+ * 留给 HDR 后处理（曝光 / Bloom / 色调映射）处理。
+ */
 const GAMMA22_OUTPUT = [
-	'vec3 vbspLin = max(gl_FragColor.rgb, vec3(0.0));',
-	'float vbspPeak = max(vbspLin.r, max(vbspLin.g, vbspLin.b));',
-	'if (vbspPeak > 0.78) {',
-	'\tfloat vbspOver = vbspPeak - 0.78;',
-	'\tfloat vbspComp = 0.78 + vbspOver / (1.0 + vbspOver / 0.22);',
-	'\tvec3 vbspScaled = vbspLin * (vbspComp / vbspPeak);',
-	'\tfloat vbspDesat = clamp((vbspPeak - 0.78) * 0.14, 0.0, 0.35);',
-	'\tvbspLin = mix(vbspScaled, vec3(vbspComp), vbspDesat);',
-	'}',
-	'gl_FragColor.rgb = pow(max(vbspLin, vec3(0.0)), vec3(1.0/2.2));',
+	'gl_FragColor.rgb = pow(max(gl_FragColor.rgb, vec3(0.0)), vec3(1.0 / 2.2));',
 ].join('\n');
 /** 与 `BASIC_INLINE_LIGHTMAP_SRC` 对应的失配字面量：把 three 源码里分行的两行拼成一行（去掉了中间的换行与两个制表符）⇒ `String.prototype.replace` 命中 0 次 ⇒ 注入静默失效。 */
 const BASIC_INLINE_LIGHTMAP_SRC_LEGACY_MISMATCH =

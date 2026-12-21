@@ -167,6 +167,10 @@ export class TemplateRegistry {
         const cls = entity.classname.toLowerCase();
         if (cls.startsWith('env_sprite')) {
           this.runtime.host.setSpriteVisible?.(entity.index, false);
+        } else if (cls === 'env_beam') {
+          this.runtime.host.setBeamVisible?.(entity.index, false);
+        } else if (cls === 'light_dynamic') {
+          this.runtime.host.setDynamicLightActive?.(entity.index, false);
         } else if (cls === 'info_particle_system') {
           this.runtime.host.setParticleActive?.(entity.index, false);
         }
@@ -246,6 +250,50 @@ export class TemplateRegistry {
       suppressedBrushes: this.suppressedBrushes.size,
       spawnedInstances: this.spawnedInstances,
     };
+  }
+
+  /** 诊断用：导出已登记的 `point_template` 蓝图及成员清单（供 debug 控制台排查未生成神器/实体）。 */
+  inspectTemplates(): Array<{
+    templateName: string;
+    templateOrigin: Vec3;
+    preserveNames: boolean;
+    members: Array<{
+      srcIndex: number;
+      classname: string;
+      targetname: string;
+      origin: Vec3;
+      kind: TemplateMemberKind;
+      model: string;
+      parent: string;
+    }>;
+  }> {
+    const out = [];
+    for (const entry of this.blueprints.values()) {
+      out.push({
+        templateName: entry.templateName,
+        templateOrigin: [entry.templateOrigin[0], entry.templateOrigin[1], entry.templateOrigin[2]] as Vec3,
+        preserveNames: entry.preserveNames,
+        members: entry.members.map((m) => {
+          let model = '';
+          let parent = '';
+          for (const p of m.props) {
+            const k = p.key.toLowerCase();
+            if (!model && k === 'model') model = p.value;
+            else if (!parent && k === 'parentname') parent = p.value;
+          }
+          return {
+            srcIndex: m.srcIndex,
+            classname: m.classname,
+            targetname: m.targetname,
+            origin: [m.origin[0], m.origin[1], m.origin[2]] as Vec3,
+            kind: m.kind,
+            model,
+            parent,
+          };
+        }),
+      });
+    }
+    return out;
   }
 
   private lookupBlueprint(template: Entity): ManagedTemplate | undefined {
@@ -338,7 +386,8 @@ function memberKind(entity: Entity): TemplateMemberKind {
   const classname = entity.classname.toLowerCase();
   if (
     classname.startsWith('func_') || classname.startsWith('prop_') || classname.startsWith('weapon_') ||
-    classname === 'env_sprite' || classname === 'env_beam'
+    classname === 'env_sprite' || classname === 'env_sprite_clientside' ||
+    classname === 'env_beam' || classname === 'light_dynamic'
   ) {
     return 'brush';
   }

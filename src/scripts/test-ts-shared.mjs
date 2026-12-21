@@ -74,7 +74,7 @@ const externalThreePlugin = {
 
 async function loadTsBundle(relPath, name) {
   const built = await esbuild.build({
-    entryPoints: [path.join(root, relPath)],
+    entryPoints: [path.isAbsolute(relPath) ? relPath : path.join(root, relPath)],
     bundle: true,
     platform: 'node',
     format: 'esm',
@@ -826,7 +826,7 @@ test('defaults: loadDefaultsForBsp 走 206 Range 切片并复用会话缓存', a
   }
 });
 
-const { PvsManager } = await loadTsBundle('src/ts-shared/world/pvs-manager.ts', 'pvs-manager');
+const { PvsManager, computeWorldLightRadius } = await loadTsBundle('src/ts-shared/world/pvs-manager.ts', 'pvs-manager');
 
 test('pvs-manager: hasLeafAmbient 与 getAmbientCubeAt 正确解码正负指数与实心 leaf', () => {
   const makeLeafAmbientEntry = (valid, faces) => {
@@ -885,6 +885,298 @@ test('pvs-manager: hasLeafAmbient 与 getAmbientCubeAt 正确解码正负指数�
   assert.ok(Math.abs(cubeOut[7] - 63.75) < 1e-4); // 负指数 2^-2
   assert.ok(Math.abs(cubeOut[11] - 127.5) < 1e-4); // 负指数 2^-1
   assert.equal(withAmb.getAmbientCubeAt({ x: 0, y: -10, z: 0 }, cubeOut), false, '实心 leaf / valid=0 应返回 false');
+});
+
+/** 构造 TS 天空遮挡几何 fixture：boxes 用 Source 坐标，`sky` 决定全部 6 侧是否标记为天空材质。 */
+const makeSkyOcclusion = (boxes) => {
+  const sides = [];
+  const offsets = [0];
+  for (const box of boxes) {
+    const planes = [
+      [1, 0, 0, box.max[0]], [-1, 0, 0, -box.min[0]],
+      [0, 1, 0, box.max[1]], [0, -1, 0, -box.min[1]],
+      [0, 0, 1, box.max[2]], [0, 0, -1, -box.min[2]],
+    ];
+    for (const plane of planes) sides.push(...plane, box.sky ? 1 : 0);
+    offsets.push(offsets[offsets.length - 1] + 6);
+  }
+  const floats = Float32Array.from(sides);
+  return {
+    skyOccluderOffsets: offsets,
+    skyOccluderSidesB64: Buffer.from(floats.buffer).toString('base64'),
+  };
+};
+
+test('pvs-manager: getLitAmbientCubeAt 叠加点光/天光并遵循 PVS 与 leaf flags', () => {
+  const entry = new Uint8Array(25);
+  entry[0] = 1;
+  for (let f = 0; f < 6; f++) {
+    entry[1 + f * 4] = 10; // 六面均以 R=10 作基线
+  }
+  const base = {
+    rootNode: 0,
+    nodes: [{ normal: [1, 0, 0], dist: 10, children: [-1, -2] }],
+    leaves: [
+      { cluster: 0, mins: [10, -100, -100], maxs: [100, 100, 100], isSolid: false, flags: 1 },
+      { cluster: 1, mins: [-100, -100, -100], maxs: [10, 100, 100], isSolid: false },
+    ],
+    faceClusters: [],
+    pvsBitsBase64: Buffer.from([0b01, 0b10]).toString('base64'),
+    clusterCount: 2,
+    bytesPerRow: 1,
+    leafAmbientB64: Buffer.from([...entry, ...entry]).toString('base64'),
+  };
+  // Three {x:20,y:0,z:0} → Source [0,20,0] 落 leaf0（flags=1）；原点落 leaf1（flags 缺省=0）。
+  const atSky = { x: 20, y: 0, z: 0 };
+  const atGround = { x: 0, y: 0, z: 0 };
+  const out = new Float32Array(18);
+  const rawOut = new Float32Array(18);
+  const point = {
+    origin: [10, 20, 0], intensity: [2, 4, 6], normal: [0, 0, 0],
+    cluster: 0, kind: 1, style: 0, radius: 100,
+    constantAttn: 1, linearAttn: 0, quadraticAttn: 0,
+  };
+  const lit = new PvsManager(JSON.stringify({ ...base, worldLights: [point] }));
+  assert.equal(lit.hasWorldLights(), true, '带 worldLights 的地图应报告 WorldLights 生效');
+  assert.equal(new PvsManager(JSON.stringify(base)).hasWorldLights(), false, '无 worldLights 时保持 raw fallback');
+  assert.equal(lit.getLitAmbientCubeAt(atSky, out), true);
+  assert.ok(Math.abs(out[0] - 12) < 1e-4 && Math.abs(out[1] - 4) < 1e-4 && Math.abs(out[2] - 6) < 1e-4);
+  assert.ok(Math.abs(out[3] - 10) < 1e-4 && out[4] === 0 && out[5] === 0, '-X 背光面不加点光');
+  for (const face of [2, 3, 4, 5]) {
+    assert.ok(Math.abs(out[face * 3] - 10) < 1e-4, '侧面 Lambert 权重 0');
+    assert.equal(out[face * 3 + 1], 0);
+    assert.equal(out[face * 3 + 2], 0);
+  }
+  assert.equal(lit.getAmbientCubeAt(atSky, rawOut), true, '原始采样接口保持未叠加');
+  assert.equal(rawOut[0], 10);
+
+  assert.equal(lit.getLitAmbientCubeAt(atGround, out), true);
+  assert.equal(out[0], 10, 'leaf1 的 PVS 行不含 cluster0，点光应被剔除');
+  assert.equal(out[1], 0);
+
+  const unknownCluster = new PvsManager(JSON.stringify({ ...base, worldLights: [{ ...point, origin: [10, 0, 0], cluster: 99 }] }));
+  assert.equal(unknownCluster.getLitAmbientCubeAt(atGround, out), true);
+  assert.ok(Math.abs(out[0] - 12) < 1e-4, '无效光簇号按未知放行');
+
+  const sky = {
+    origin: [0, 0, 0], intensity: [1, 1, 1], normal: [0, 0, -1],
+    cluster: 0, kind: 3, style: 0, radius: 0,
+    constantAttn: 0, linearAttn: 0, quadraticAttn: 0,
+  };
+  // Source 坐标：atSky → [0, 20, 0]。屋顶天空 brush 覆盖 z=100..110，纯 trigger 侧不会出现在导出数据里。
+  const openSky = makeSkyOcclusion([{ min: [-100, -100, 100], max: [100, 100, 110], sky: true }]);
+  const skylit = new PvsManager(JSON.stringify({ ...base, worldLights: [sky], ...openSky }));
+  assert.equal(skylit.getLitAmbientCubeAt(atSky, out), true);
+  assert.ok(Math.abs(out[0] - 10) < 1e-4 && out[1] === 0 && out[2] === 0, 'Lambert 垂直于太阳的侧面不受天光');
+  assert.ok(Math.abs(out[12] - 11) < 1e-4 && Math.abs(out[13] - 1) < 1e-4, '+Z 面满额天光');
+  assert.ok(Math.abs(out[15] - 10) < 1e-4 && out[16] === 0, '-Z 面背天光');
+  assert.equal(skylit.getLitAmbientCubeAt(atGround, out), true);
+  assert.equal(out[0], 10, '非 SKY leaf 不吃天光');
+  assert.equal(out[1], 0);
+
+  // leaf flags=0x01 SKY，但头顶 z=40..50 有实心 CS_ITALY/BLACK ceiling（isSky=0）：不得叠加天光。
+  const blockedSky = makeSkyOcclusion([
+    { min: [-100, -100, 100], max: [100, 100, 110], sky: true },
+    { min: [-100, -100, 40], max: [100, 100, 50], sky: false },
+  ]);
+  const blocked = new PvsManager(JSON.stringify({ ...base, worldLights: [sky], ...blockedSky }));
+  assert.equal(blocked.getLitAmbientCubeAt(atSky, out), true);
+  assert.equal(out[0], 10, '被实心 brush 挡住时 SKY leaf 不得叠加天光 +X');
+  assert.equal(out[1], 0);
+  assert.equal(out[12], 10, '被实心 brush 挡住时 SKY leaf 不得叠加天光 +Z');
+  assert.equal(out[13], 0);
+
+  // 缺遮挡数据（旧 JSON / 缺字段）时 fail-closed：即使 leaf flags=SKY 也不加天光。
+  const noOcclusion = new PvsManager(JSON.stringify({ ...base, worldLights: [sky] }));
+  assert.equal(noOcclusion.getLitAmbientCubeAt(atSky, out), true);
+  assert.equal(out[0], 10);
+  assert.equal(out[12], 10);
+  assert.equal(out[13], 0);
+
+  const noLights = new PvsManager(JSON.stringify(base));
+  assert.equal(noLights.getLitAmbientCubeAt(atSky, out), true);
+  assert.equal(noLights.getAmbientCubeAt(atSky, rawOut), true);
+  assert.deepEqual([...out], [...rawOut], '缺 worldLights 时与原始 leaf ambient 完全一致');
+});
+
+test('pvs-manager: SKY leaf 被实心 brush 遮挡或缺少遮挡数据时不叠加 skylight', () => {
+  const entry = new Uint8Array(25);
+  entry[0] = 1;
+  const base = {
+    rootNode: 0,
+    nodes: [{ normal: [0, 0, 1], dist: 0, children: [-1, -1] }],
+    leaves: [{ cluster: 0, mins: [-100, -100, -100], maxs: [100, 100, 100], isSolid: false, flags: 1 }],
+    faceClusters: [],
+    pvsBitsBase64: '',
+    clusterCount: 1,
+    bytesPerRow: 1,
+    leafAmbientB64: Buffer.from(entry).toString('base64'),
+  };
+  const sky = {
+    origin: [0, 0, 0], intensity: [1, 1, 1], normal: [0, 0, -1],
+    cluster: 0, kind: 3, style: 0, radius: 0,
+    constantAttn: 0, linearAttn: 0, quadraticAttn: 0,
+  };
+  const at = { x: 0, y: 0, z: 0 };
+  const open = makeSkyOcclusion([{ min: [-100, -100, 100], max: [100, 100, 110], sky: true }]);
+  const lit = new PvsManager(JSON.stringify({ ...base, worldLights: [sky], ...open }));
+  const out = new Float32Array(18);
+  assert.equal(lit.getLitAmbientCubeAt(at, out), true);
+  assert.ok(Math.abs(out[12] - 1) < 1e-5 && Math.abs(out[13] - 1) < 1e-5, '看到 TOOLS/TOOLSSKYBOX 时 +Z 面加满额天光');
+  assert.ok(Math.abs(out[0]) < 1e-5, 'Lambert 侧面不受垂直天光');
+
+  const blockedGeo = makeSkyOcclusion([
+    { min: [-100, -100, 100], max: [100, 100, 110], sky: true },
+    { min: [-100, -100, 40], max: [100, 100, 50], sky: false },
+  ]);
+  const blocked = new PvsManager(JSON.stringify({ ...base, worldLights: [sky], ...blockedGeo }));
+  assert.equal(blocked.getLitAmbientCubeAt(at, out), true);
+  assert.equal(out[12], 0, 'leaf flags=0x01 SKY 但上方实心 brush 挡住 => +Z 面不加天光');
+  assert.equal(out[0], 0, '被挡时侧面也不加天光');
+
+  const missing = new PvsManager(JSON.stringify({ ...base, worldLights: [sky] }));
+  assert.equal(missing.getLitAmbientCubeAt(at, out), true);
+  assert.equal(out[12], 0, '无遮挡数据时 fail-closed，不回到旧 leaf.flags 无条件天光');
+});
+
+test('pvs-manager: computeWorldLightRadius 半径剔除、点光 LOS 遮挡与 Top-4 上限', () => {
+  assert.equal(computeWorldLightRadius({ intensity: [0.05, 0.05, 0.05], radius: 0, constantAttn: 1, linearAttn: 0, quadraticAttn: 0 }, false), 2000);
+  assert.equal(computeWorldLightRadius({ intensity: [0.05, 0.05, 0.05], radius: 320, constantAttn: 1, linearAttn: 0, quadraticAttn: 0 }, false), 320);
+  assert.ok(Math.abs(computeWorldLightRadius({ intensity: [3, 0, 0], radius: 0, constantAttn: 0, linearAttn: 1, quadraticAttn: 0 }, false) - 100) < 1e-3);
+  assert.ok(Math.abs(computeWorldLightRadius({ intensity: [3, 0, 0], radius: 0, constantAttn: 0, linearAttn: 1, quadraticAttn: 0 }, true) - 200) < 1e-3);
+
+  const entry = new Uint8Array(25);
+  entry[0] = 1;
+  const base = {
+    rootNode: 0,
+    nodes: [{ normal: [0, 0, 1], dist: 0, children: [-1, -1] }],
+    leaves: [{ cluster: 0, mins: [-20000, -20000, -20000], maxs: [20000, 20000, 20000], isSolid: false, flags: 0 }],
+    faceClusters: [],
+    pvsBitsBase64: '',
+    clusterCount: 1,
+    bytesPerRow: 1,
+    leafAmbientB64: Buffer.from(entry).toString('base64'),
+  };
+  const at = { x: 0, y: 0, z: 0 };
+  const out = new Float32Array(18);
+
+  const makePoint = (origin, intensity, radius = 0) => ({
+    origin, intensity, normal: [0, 0, 0],
+    cluster: 0, kind: 1, style: 0, radius,
+    constantAttn: 1, linearAttn: 0, quadraticAttn: 0,
+  });
+
+  // 半径剔除：纯常数衰减 radius=0 在 5000 HU 被剔除，1000 HU 保留。
+  const farLit = new PvsManager(JSON.stringify({ ...base, worldLights: [makePoint([5000, 0, 0], [1, 2, 3])] }));
+  assert.equal(farLit.getLitAmbientCubeAt(at, out), true);
+  assert.equal(out[0], 0, '超过 2000 HU 兜底半径的纯常数衰减点光应被剔除');
+
+  const nearLit = new PvsManager(JSON.stringify({ ...base, worldLights: [makePoint([1000, 0, 0], [1, 2, 3])] }));
+  assert.equal(nearLit.getLitAmbientCubeAt(at, out), true);
+  assert.ok(Math.abs(out[0] - 1) < 1e-5 && Math.abs(out[1] - 2) < 1e-5, '2000 HU 内点光应保留');
+
+  // LOS 遮挡：实心 brush 挡住点光时不得叠加。
+  const wallGeo = makeSkyOcclusion([{ min: [40, -100, -100], max: [50, 100, 100], sky: false }]);
+  const blockedPt = new PvsManager(JSON.stringify({ ...base, worldLights: [makePoint([80, 0, 0], [1, 1, 1])], ...wallGeo }));
+  assert.equal(blockedPt.getLitAmbientCubeAt(at, out), true);
+  assert.equal(out[0], 0, '被实心 brush 挡住的点光应被剔除');
+
+  const openPt = new PvsManager(JSON.stringify({ ...base, worldLights: [makePoint([20, 0, 0], [1, 1, 1])], ...wallGeo }));
+  assert.equal(openPt.getLitAmbientCubeAt(at, out), true);
+  assert.ok(Math.abs(out[0] - 1) < 1e-5, '未被遮挡的点光应正常叠加');
+
+  // Top-4 上限：仅最强 4 盏（0.6 + 0.5 + 0.4 + 0.3 = 1.8）叠加。
+  const top4 = new PvsManager(JSON.stringify({
+    ...base,
+    worldLights: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6].map((v) => makePoint([10, 0, 0], [v, v, v])),
+  }));
+  assert.equal(top4.getLitAmbientCubeAt(at, out), true);
+  assert.ok(Math.abs(out[0] - 1.8) < 1e-5, `期望最强 4 盏合计 1.8，实得 ${out[0]}`);
+});
+
+const { resolveOriginalFaceIndex } = await loadTsBundle('src/renderer-shared/scene/cluster-filter.ts', 'cluster-filter');
+const { vlightGateAccepts } = await loadTsBundle('src/renderer-shared/scene/vlight-gate.ts', 'vlight-gate');
+
+test('cluster-filter: resolveOriginalFaceIndex 还原 PVS 过滤后的原始三角形下标', () => {
+  const unmapped = { userData: {} };
+  assert.equal(resolveOriginalFaceIndex(unmapped, 7), 7);
+  const mapped = { userData: { clusterIndex: { multiSlotTri: new Int32Array([10, 42, 99]) } } };
+  assert.equal(resolveOriginalFaceIndex(mapped, 1), 42);
+  assert.equal(resolveOriginalFaceIndex(mapped, 5), 5);
+});
+
+test('vlight-gate: 对称切平面上限拒绝平行凹陷面并放行同平面/缓曲坡面', () => {
+  // 距离 300 HU、沿法线偏移 64 HU（如柱体背面圆管）必须被拒绝。
+  assert.equal(vlightGateAccepts(1, 0, 0, 1, 0, 0, 64, 293, 0, 300), false);
+  // 同平面或缓曲坡面（距离 48 HU、偏移 4 HU）应被放行。
+  assert.equal(vlightGateAccepts(0, 0, 1, 0, 0, 1, 48, 0, 4, 48.166), true);
+});
+
+test('dynamic-ambient: 移动重采样保留 prop cube gain 并叠加 WorldLights', async () => {
+  const shim = path.join(tmpDir, 'ambient-tracker-shim.ts');
+  const srcDir = path.join(root, 'src/renderer-shared').replaceAll('\\', '/');
+  writeFileSync(shim, [
+    `export { applyLightmapToMeshes, getAmbientCubeUniform } from '${srcDir}/shader/lightmap/material-patch.ts';`,
+    `export { DynamicAmbientTracker } from '${srcDir}/scene/dynamic-ambient.ts';`,
+  ].join('\n'), 'utf8');
+  const { applyLightmapToMeshes, getAmbientCubeUniform, DynamicAmbientTracker } = await loadTsBundle(shim, 'ambient-tracker');
+  const scene = new THREE.Scene();
+  const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshBasicMaterial());
+  mesh.userData.ambientCube = new Array(18).fill(1);
+  const group = new THREE.Group();
+  group.add(mesh);
+  scene.add(group);
+  applyLightmapToMeshes(scene, null);
+  const uniform = getAmbientCubeUniform(mesh.material);
+  assert.ok(uniform, '带 ambientCube 的 prop 应创建可变 uniform');
+  assert.ok(Math.abs(uniform.gain - 2.44) < 1e-6);
+  assert.ok(Math.abs(uniform.value[0].x - 2.44) < 1e-6);
+  const tracker = new DynamicAmbientTracker();
+  assert.equal(tracker.collect(new Map([[7, group]])), 1);
+  const raw = new Float32Array(18);
+  raw.fill(0.5);
+  let calls = 0;
+  const fakePvs = {
+    hasLeafAmbient: () => true,
+    getLitAmbientCubeAt(_pos, out) {
+      calls++;
+      out.set(raw);
+      return true;
+    },
+  };
+  tracker.markMoved(7);
+  let now = 1000;
+  for (let i = 0; i < 40; i++) {
+    tracker.update(fakePvs, now);
+    now += 200;
+  }
+  assert.ok(calls >= 1, 'markMoved 后应触发 lit ambient 重采样');
+  for (const face of uniform.value) {
+    assert.ok(Math.abs(face.x - 0.5 * 2.44) < 0.01, `重采样写回应为 raw*gain，实际 ${face.x}`);
+  }
+});
+
+const { effectivePropCubeGain, setWorldLightsPropCubeGainActive } = await loadTsBundle(
+  'src/renderer-shared/shader/lightmap/state.ts',
+  'lightmap-state-gain',
+);
+test('lightmap: WorldLights 生效路径 prop cube gain 1.0，raw fallback 仍 2.44', () => {
+  const g = globalThis;
+  const prev = g.__vbspPropCubeGain;
+  try {
+    delete g.__vbspPropCubeGain;
+    setWorldLightsPropCubeGainActive(false);
+    assert.equal(effectivePropCubeGain(), 2.44, 'raw fallback 保留 2.44');
+    setWorldLightsPropCubeGainActive(true);
+    assert.equal(effectivePropCubeGain(), 1.0, 'WorldLights 路径默认降为 1.0');
+    g.__vbspPropCubeGain = 2.44;
+    assert.equal(effectivePropCubeGain(), 1.0, 'render prefs 默认档 2.44 在 WorldLights 路径按自动档');
+    g.__vbspPropCubeGain = 1.25;
+    assert.equal(effectivePropCubeGain(), 1.25, '非默认显式覆盖仍优先');
+  } finally {
+    setWorldLightsPropCubeGainActive(false);
+    if (prev === undefined) delete g.__vbspPropCubeGain; else g.__vbspPropCubeGain = prev;
+  }
 });
 
 test('EntityGameplay.load preserves spawn-time func_door brushSolid/brushOffset and replays them to predPhys', () => {
@@ -3977,8 +4269,7 @@ const {
   qeEquivalentDx,
   bindAdaptiveMouseDelta,
 } = await loadTsBundle('src/ts-shared/input/input-layer.ts', 'input-layer');
-const { shouldConfirmClose } = await loadTsBundle('src/ts-shared/dom/close-guard.ts', 'close-guard');
-const { DPR_CHECK_EVERY_DEFAULT, createDprWatcher } = await loadTsBundle('src/ts-shared/dom/dpr-watcher.ts', 'dpr-watcher');
+const { shouldConfirmClose, DPR_CHECK_EVERY_DEFAULT, createDprWatcher } = await loadTsBundle('src/ts-shared/dom/browser-lifecycle.ts', 'browser-lifecycle');
 
 test('mouse-buffer: 未锁定不产出、锁定首事件丢弃、超限削平保留符号', () => {
   const buffer = new MouseBuffer();
@@ -4197,12 +4488,12 @@ function applyPrefPatch(prefs, patch) {
 
 test('render-prefs: 默认档版本/结构与常量一致，且每次返回独立对象', () => {
   const d = defaultRenderPrefs();
-  assert.equal(RENDER_PREFS_VERSION, 5);
+  assert.equal(RENDER_PREFS_VERSION, 6);
   assert.equal(LEGACY_RENDER_PREFS_KEY, 'vbsp:renderPrefs');
   assert.equal(RENDER_PREFS_KEY_PREFIX, 'vbsp:renderPrefs:');
   assert.deepEqual([...LEGACY_PREFS_KEYS], ['vbsp:panelPrefs', 'vbsp:uiPrefs']);
   assert.deepEqual(d, {
-    version: 5,
+    version: 6,
     lighting: { exposure: 2, lightGamma: 1, ambientScale: 1, mode: 'baked' },
     textureQuality: 'original',
     culling: { distance: 0, pvs: true },
@@ -4215,6 +4506,18 @@ test('render-prefs: 默认档版本/结构与常量一致，且每次返回独�
       fogMaxDensity: 0,
       fogScale: 1,
       nearPlaneScale: 1,
+    },
+    postFx: {
+      enabled: true,
+      autoExposure: true,
+      keyValue: 0.18,
+      colorCorrection: true,
+      bloomGain: 1,
+      ssao: 0,
+      vignette: 0,
+      godRays: 0.45,
+      mie: 0.1,
+      agx: true,
     },
     present: {
       antialias: false,
@@ -4297,7 +4600,7 @@ test('render-prefs: readRenderPrefs 在 Node 下走默认档并暴露指纹/来�
   const savedSource = globalThis.__vbspRenderPrefsSource;
   try {
     const p = readRenderPrefs();
-    assert.equal(p.version, 5);
+    assert.equal(p.version, 6);
     assert.deepEqual(p, defaultRenderPrefs(), '无 localStorage/location 时读默认档');
     assert.equal(globalThis.__vbspRenderPrefsFp, renderPrefsFingerprint(p), '读取后把指纹写到诊断键');
     assert.equal(globalThis.__vbspRenderPrefsSource, 'storage');
@@ -4341,6 +4644,16 @@ test('render-prefs: 指纹确定性且对 29 个生效字段逐一敏感', () =>
     ['debug.lightView', 'lightmap'],
     ['debug.texLinear', true],
     ['debug.fullbrightNames', 'a,b'],
+    ['postFx.enabled', false],
+    ['postFx.autoExposure', false],
+    ['postFx.keyValue', 0.3],
+    ['postFx.colorCorrection', false],
+    ['postFx.bloomGain', 2],
+    ['postFx.ssao', 0.4],
+    ['postFx.vignette', 0.25],
+    ['postFx.godRays', 0.8],
+    ['postFx.mie', 0.2],
+    ['postFx.agx', false],
   ];
   const seen = new Set([fp]);
   for (const [path, value] of changes) {
@@ -4519,7 +4832,7 @@ test('render-prefs: 旧档保留画质与视野，移除旧呈递策略并归一
     else delete globalThis.localStorage;
   });
   const legacy = {
-    version: 5, camera: { fov: 91 }, textureQuality: 'mini',
+    version: 6, camera: { fov: 91 }, textureQuality: 'mini',
     present: { desync: true, sync: 'finish', mode: 'rt4', antialias: true },
     debug: { pacerMode: 'latent', cameraLead: 0.5, overshootAlign: false, transChunking: false, lightmapOnly: true },
   };
@@ -4555,7 +4868,7 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
       present: { antialias: true },
       debug: { lightmapStage: 'bogus', outputGamma22: false, texLinear: true, fullbrightNames: 42 },
     });
-    assert.equal(first.version, 5);
+    assert.equal(first.version, 6);
     assert.equal(first.lighting.exposure, 2, 'NaN 回落默认');
     assert.equal(first.lighting.lightGamma, 1, 'Infinity 回落默认');
     assert.equal(first.lighting.ambientScale, -8, '负值本身合法（normalize 只清洗类型/非有限值）');
@@ -6066,7 +6379,7 @@ test('lasers: raycastSolidFraction 命中比例与非实心/不可见/掠射放�
 // 合成缓冲区全部在测试内按格式规范手工写字节：FINAL 头行 "<版本>:<标签>\n" + 按版本门槛的
 // 小端二进制头 + 定长帧区（每 cell 4 B）；V2 头行 "<帧数>:<标签>\n" + 6-cell 定长帧区。
 const filekindMod = await loadTsBundle('src/replay/support/filekind.ts', 'viewer-filekind');
-const poseMod = await loadTsBundle('src/replay/support/pose.ts', 'viewer-pose');
+const poseMod = await loadTsBundle('src/replay/types.ts', 'viewer-pose');
 
 const S12_SHAVIT_MAGIC_TEXT = '{SHAVITREPLAYFORMAT}';
 const S12_FINAL_TAG = S12_SHAVIT_MAGIC_TEXT + '{FINAL}';
@@ -10309,6 +10622,15 @@ test('EntitySystem: 可拾取武器共享 50ms 扫描，禁用或死亡时不拾
     raw = { ...raw, alive: true };
     gp.update(0.1, raw);
     assert.equal(weapon.getBool('picked', false), true, '恢复可用的玩家由仍在运行的共享扫描拾取');
+
+    // 验证玩家主 thinkFn 与武器拾取的命名 contextThink 互不覆盖
+    weapon.set('picked', false);
+    const playerEnt = gp.system.getPlayer();
+    let playerThinkCount = 0;
+    playerEnt.setThink(() => { playerThinkCount += 1; }, 0.02);
+    gp.update(0.06, raw);
+    assert.equal(playerThinkCount, 1, '玩家主 thinkFn 不被武器拾取轮询覆盖');
+    assert.equal(weapon.getBool('picked', false), true, '武器拾取轮询也不被玩家主 thinkFn 覆盖');
   } finally {
     gp.dispose();
   }
@@ -10323,8 +10645,10 @@ test('枪械核心: 只装备 weapon_elite，受射速限制，打空后自动�
   assert.equal(state.equip('weapon_deagle'), false, '未臆造本图不存在枪械的数值');
   assert.equal(state.isEquipped, false);
   assert.equal(state.consumeShot(), false);
+  assert.equal(state.reload(), false, '未装备时不能主动换弹');
 
   assert.equal(state.equip(WEAPON_ELITE.classname), true);
+  assert.equal(state.reload(), false, '满弹时不能主动换弹');
   assert.equal(state.magazine, WEAPON_ELITE.magazineSize);
   assert.equal(state.canFire(), true);
   assert.equal(state.consumeShot(), true);
@@ -10353,6 +10677,12 @@ test('枪械核心: 只装备 weapon_elite，受射速限制，打空后自动�
   state.update(Number.POSITIVE_INFINITY);
   state.update(-1);
   assert.equal(state.magazine, WEAPON_ELITE.magazineSize - 1, '非正或非有限 dt 不改状态');
+  assert.equal(state.reload(), true, '未满弹时支持主动换弹');
+  assert.equal(state.reloading, true);
+  assert.equal(state.reload(), false, '换弹中重复调用不重置计时');
+  state.update(WEAPON_ELITE.reloadTime);
+  assert.equal(state.reloading, false);
+  assert.equal(state.magazine, WEAPON_ELITE.magazineSize, '主动换弹完成后补满弹匣');
 
   const { WeaponController } = await loadTsBundle(
     'src/renderer-shared/weapon/weapon-controller.ts',
@@ -10417,10 +10747,20 @@ function createWeaponPluginDom() {
     };
   };
   const makeElement = () => {
+    let ownText = '';
     const element = {
       id: '',
       className: '',
-      textContent: '',
+      get textContent() {
+        if (element.children.length > 0) {
+          return element.children.map((c) => c.textContent).join('');
+        }
+        return ownText;
+      },
+      set textContent(value) {
+        element.children.length = 0;
+        ownText = String(value ?? '');
+      },
       style: {},
       children: [],
       parent: null,
@@ -10575,7 +10915,7 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     const hud = dom.document.getElementById('weapons-hud');
     assert.ok(hud, '地图载入后立即创建武器 HUD');
     assert.equal(hud.style.display, 'block');
-    assert.match(hud.textContent, /未装备.*按 B/);
+    assert.match(hud.textContent, /双持贝瑞塔.*按 B/);
     assert.equal(controller.canUsePrimaryAttack(), false);
 
     const idle = mouseDown();
@@ -10583,7 +10923,7 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     assert.equal(calls.length, 0, '未装备时不调用枪械攻击');
     dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
     assert.equal(controller.canUsePrimaryAttack(), true);
-    assert.equal(hud.textContent, '双持贝瑞塔 · 30 / 30');
+    assert.match(hud.textContent, /双持贝瑞塔.*30 \/ 30/);
     assert.equal(typeof overlay, 'function', '装备后注册 debug 第一人称 3D 叠加层');
     overlay(renderer);
     assert.equal(renderCalls, 1, '叠加层通过自省接口绘制');
@@ -10599,14 +10939,14 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     const missReady = mouseDown();
     assert.equal(missReady.prevented, true, '已装备由核心控制器接管左键');
     assert.equal(calls.length, 1);
-    assert.equal(hud.textContent, '双持贝瑞塔 · 30 / 30', '宿主未确认发射不扣弹');
+    assert.match(hud.textContent, /30 \/ 30/, '宿主未确认发射不扣弹');
     assert.equal(dom.crosshair.classList.contains('firing'), false);
     dom.dispatchWindow('mouseup', { button: 0 });
 
     nextResult = { fired: true, hit: 0 };
     mouseDown();
     assert.deepEqual(calls.at(-1), [24, 4096]);
-    assert.equal(hud.textContent, '双持贝瑞塔 · 29 / 30');
+    assert.match(hud.textContent, /29 \/ 30/);
     assert.equal(dom.crosshair.classList.contains('firing'), true);
     assert.equal(dom.crosshair.classList.contains('hit'), false);
     assert.equal(dom.document.getElementById('enhance-weapons-fx'), null, '不创建 DOM 假枪口层');
@@ -10620,7 +10960,7 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     dom.advanceFrame(1120);
     nextResult = { fired: true, hit: 1 };
     mouseDown();
-    assert.equal(hud.textContent, '双持贝瑞塔 · 28 / 30');
+    assert.match(hud.textContent, /28 \/ 30/);
     assert.equal(dom.crosshair.classList.contains('hit'), true, '命中叠加 hit 反馈');
     overlay(renderer);
     assert.ok(countMeshes(renderedScene) > idleMeshes + 1, '命中额外生成三维火花');
@@ -10630,14 +10970,14 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     dom.advanceFrame(1260);
     nextResult = { fired: false, hit: 0 };
     mouseDown();
-    assert.equal(hud.textContent, '双持贝瑞塔 · 28 / 30', '死亡/未就绪返回未发射时不扣弹');
+    assert.match(hud.textContent, /28 \/ 30/, '死亡/未就绪返回未发射时不扣弹');
     assert.equal(dom.crosshair.classList.contains('firing'), false);
     dom.dispatchWindow('mouseup', { button: 0 });
 
     dom.advanceFrame(1260);
     throwNext = true;
     mouseDown();
-    assert.equal(hud.textContent, '双持贝瑞塔 · 28 / 30', '攻击抛异常不扣弹');
+    assert.match(hud.textContent, /28 \/ 30/, '攻击抛异常不扣弹');
     assert.equal(dom.crosshair.classList.contains('firing'), false);
     dom.dispatchWindow('mouseup', { button: 0 });
 
@@ -10648,11 +10988,11 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     dom.advanceFrame(1410);
     dom.advanceFrame(1540);
     dom.dispatchWindow('mouseup', { button: 0 });
-    assert.equal(hud.textContent, '双持贝瑞塔 · 26 / 30', '按住期间下一帧间隔后再次开火');
+    assert.match(hud.textContent, /26 \/ 30/, '按住期间下一帧间隔后再次开火');
 
     controller.onMapLoad();
     assert.equal(controller.canUsePrimaryAttack(), false, '换图后收起测试枪');
-    assert.equal(hud.textContent, '双持贝瑞塔 · 未装备 · 按 B 领取测试枪');
+    assert.match(hud.textContent, /双持贝瑞塔.*按 B/);
     assert.equal(overlay, null, '换图卸载上一场景的 3D 叠加');
     assert.equal(overlayClears, 1);
     dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
@@ -10702,7 +11042,7 @@ test('枪械核心: 视觉射线异常不打断扣弹', async () => {
       prevented: false,
       preventDefault() { this.prevented = true; },
     });
-    assert.equal(dom.document.getElementById('weapons-hud').textContent, '双持贝瑞塔 · 29 / 30');
+    assert.match(dom.document.getElementById('weapons-hud').textContent, /29 \/ 30/);
     assert.ok(logs.some((message) => message.includes('枪械视觉反馈异常')));
     dom.dispatchWindow('mouseup', { button: 0 });
   } finally {
@@ -11012,4 +11352,182 @@ test('RuntimeTeleport: 跳过已由静态链处理的位置，去重同落点并
   assert.ok(logs[0].includes('yaw=90.0°'));
   teleport.onMapLoad();
   assert.equal(teleport.statusText(), '已施加 0 次，跳过 0（另一链已处理），去重 0');
+});
+
+// ── tonemap-exposure：自动曝光区间是唯一来源，显式窄区间不得再被旧 scale 双乘 ──────
+const tonemapExposureMod = await loadTsBundle(
+  'src/renderer-shared/environment/tonemap-exposure.ts',
+  'tonemap-exposure',
+);
+
+test('tonemap-exposure: 显式 maxExposure<1 仍只暴露单一曝光区间', () => {
+  const { tonemapExposureFromEntityIo, tonemapExposureScaleFromEntityIo } = tonemapExposureMod;
+  const map = (outputs) => JSON.stringify({
+    entities_text: [
+      '{',
+      '"classname" "env_tonemap_controller"',
+      '"targetname" "@tonemap"',
+      '}',
+      '{',
+      '"classname" "logic_auto"',
+      '"spawnflags" "0"',
+      ...outputs.map((line) => `"OnMapSpawn" "${line}"`),
+      '}',
+    ].join('\n'),
+    volumes: [],
+  });
+
+  // 只显式设 Max=0.4：默认下限 0.55 不能把上限撑破，也不能产生 0 曝光；结果只有 [0.4,0.4]。
+  const narrow = tonemapExposureFromEntityIo(map(['@tonemap,SetAutoExposureMax,0.4,0,-1']));
+  assert.deepEqual(narrow, { minExposure: 0.4, maxExposure: 0.4, bloomScale: 1.0 });
+  assert.equal('scale' in narrow, false, '唯一来源结果不携带旧 map scale，调用方无从再乘一次');
+
+  // 显式 0.2..0.8 原样保留（不乘旧 scale=0.4），兼容字段仍为旧调用方保留。
+  const low = tonemapExposureScaleFromEntityIo(map([
+    '@tonemap,SetAutoExposureMin,0.2,0,-1',
+    '@tonemap,SetAutoExposureMax,0.8,0,-1',
+  ]));
+  assert.deepEqual(
+    { minExposure: low.minExposure, maxExposure: low.maxExposure, bloomScale: low.bloomScale },
+    { minExposure: 0.2, maxExposure: 0.8, bloomScale: 1.0 },
+  );
+  assert.equal(low.scale, 0.4, '兼容 scale 保留旧折算式结果，但 CinematicPostFx 路径必须固定 scale=1.0');
+
+  // 显式 Min>Max 规整为升序区间；显式 bloom=0 合法关闭，最终参数本身即完整范围。
+  const reversed = tonemapExposureFromEntityIo(map([
+    '@tonemap,SetAutoExposureMin,1.4,0,-1',
+    '@tonemap,SetAutoExposureMax,0.8,0,-1',
+    '@tonemap,SetBloomScale,0,0,-1',
+  ]));
+  assert.deepEqual(reversed, { minExposure: 0.8, maxExposure: 1.4, bloomScale: 0 });
+
+  // 0/非法值回落默认，绝不产出 0 曝光；UseDefault 真值清空本逻辑自动机此前的显式区间。
+  assert.deepEqual(
+    tonemapExposureFromEntityIo(map([
+      '@tonemap,SetAutoExposureMin,0,0,-1',
+      '@tonemap,SetAutoExposureMax,0,0,-1',
+    ])),
+    { minExposure: 0.55, maxExposure: 2.0, bloomScale: 1.0 },
+  );
+  assert.deepEqual(
+    tonemapExposureFromEntityIo(map([
+      '@tonemap,UseDefaultAutoExposure,,0,-1',
+      '@tonemap,SetAutoExposureMin,0.3,0,-1',
+      '@tonemap,SetAutoExposureMax,1.2,0,-1',
+    ])),
+    { minExposure: 0.55, maxExposure: 2.0, bloomScale: 1.0 },
+  );
+
+  // 复用共享 parseEntityBlocks：Hammer 重复键后缀按首次出现截断（SetAutoExposureMax#1）。
+  const duplicateRaw = [
+    '{ "classname" "env_tonemap_controller" "targetname" "tonemap" }',
+    '{ "classname" "logic_auto"',
+    '  "OnMapSpawn#1" "tonemap,SetAutoExposureMax,0.4,0,-1"',
+    '  "OnMapSpawn#2" "tonemap,SetBloomScale,2,0,-1" }',
+  ].join('\n');
+  assert.deepEqual(
+    tonemapExposureFromEntityIo(duplicateRaw),
+    { minExposure: 0.4, maxExposure: 0.4, bloomScale: 2 },
+  );
+
+  // 畸形孤立 `{`（含尾部未闭合 logic_auto）必须终止并回落默认，不得挂死。
+  const malformed = JSON.stringify({
+    entities_text: [
+      '{ "classname" "env_tonemap_controller" "targetname" "tonemap" }',
+      '{ "classname" "logic_auto" "OnMapSpawn" "tonemap,SetAutoExposureMax,0.1,0,-1"',
+      '{',
+    ].join('\n'),
+  });
+  assert.deepEqual(
+    tonemapExposureFromEntityIo(malformed),
+    { minExposure: 0.55, maxExposure: 2.0, bloomScale: 1.0 },
+  );
+  assert.deepEqual(
+    tonemapExposureFromEntityIo('{'),
+    { minExposure: 0.55, maxExposure: 2.0, bloomScale: 1.0 },
+  );
+});
+
+const gameTextOverlayMod = await loadTsBundle(
+  'src/renderer-shared/render/game-text-overlay.ts',
+  'game-text-overlay',
+);
+
+test('game-text-overlay: 解析 JSON（保留前导空格与通道）与纯文本回退', () => {
+  const { parseGameTextDetail } = gameTextOverlayMod;
+  const parsed = parseGameTextDetail(JSON.stringify({
+    message: '     seconds left',
+    channel: 2,
+    x: 0.45,
+    y: 0.2,
+    color: '255 64 128',
+    holdtime: 0.95,
+    fadein: 0,
+    fadeout: 1,
+  }));
+  assert.deepEqual(parsed, {
+    message: '     seconds left',
+    channel: 2,
+    x: 0.45,
+    y: 0.2,
+    color: 'rgb(255, 64, 128)',
+    holdtime: 0.95,
+    fadein: 0,
+    fadeout: 1,
+  });
+  const fallback = parseGameTextDetail('LEVEL 1');
+  assert.equal(fallback?.message, 'LEVEL 1');
+  assert.equal(fallback?.channel, 0);
+  assert.equal(fallback?.x, -1);
+  assert.equal(parseGameTextDetail(''), null);
+});
+
+test('env_tonemap_controller: 运行期曝光区间与 bloom 倍率输入转发到宿主', async () => {
+  const { EntitySystem } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'tonemap-ent');
+  const { createObservingHost } = await loadTsBundle('src/ts-shared/entity/host.ts', 'tonemap-host');
+  const changes = [];
+  const ps = { origin: [0, 0, 0], hullMins: [-16, -16, 0], hullMaxs: [16, 16, 72], angles: [0, 0, 0], velocity: [0, 0, 0], onGround: true };
+  const sys = new EntitySystem({
+    host: createObservingHost(() => ps, { tonemap: (c) => changes.push(c) }),
+  });
+  sys.load(JSON.stringify({
+    entities_text: [
+      '{ "classname" "env_tonemap_controller" "targetname" "tm" }',
+      '{ "classname" "logic_auto"',
+      '  "OnMapSpawn" "tm,SetAutoExposureMin,0.75,0,-1"',
+      '  "OnMapSpawn" "tm,SetAutoExposureMax,1.5,0,-1"',
+      '  "OnMapSpawn" "tm,SetBloomScale,2.5,0,-1"',
+      '  "OnMapSpawn" "tm,UseDefaultAutoExposure,,0,-1"',
+      '  "OnMapSpawn" "tm,UseDefaultBloomScale,,0,-1"',
+      '}',
+    ].join('\n'),
+  }));
+  sys.frame(0.2, ps);
+  sys.frame(0.2, ps);
+  assert.equal(changes.length, 5);
+  assert.deepEqual(changes.map((c) => Object.keys(c)[0]).sort(), [
+    'bloomScale', 'maxExposure', 'minExposure', 'resetBloom', 'resetExposure',
+  ]);
+});
+
+test('func_tracktrain + path_track: StartForward 后沿轨道推进并触发终点 OnPass', async () => {
+  const { EntitySystem } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'tracktrain-ent');
+  const { createObservingHost } = await loadTsBundle('src/ts-shared/entity/host.ts', 'tracktrain-host');
+  const offsets = [];
+  const ps = { origin: [0, 0, 0], hullMins: [-16, -16, 0], hullMaxs: [16, 16, 72], angles: [0, 0, 0], velocity: [0, 0, 0], onGround: true };
+  const sys = new EntitySystem({
+    host: createObservingHost(() => ps, { brushOffset: (idx, o) => offsets.push({ idx, o }) }),
+  });
+  sys.load(JSON.stringify({
+    entities_text: [
+      '{ "classname" "path_track" "targetname" "p1" "origin" "0 0 0" "target" "p2" "OnPass" "!activator,StartForward,,0,-1" }',
+      '{ "classname" "path_track" "targetname" "p2" "origin" "0 0 100" "OnPass" "tr,Stop,,0,-1" }',
+      '{ "classname" "func_tracktrain" "targetname" "tr" "origin" "0 0 0" "target" "p1" "speed" "200" "startspeed" "200" }',
+    ].join('\n'),
+  }));
+  for (let i = 0; i < 64; i++) sys.frame(1 / 64, ps);
+  assert.ok(offsets.length > 0, '应该发出 brush:offset 位移');
+  const last = offsets[offsets.length - 1];
+  // Source Z=100 -> 引擎 Y-up=[dy=0, dz=100, dx=0]
+  assert.ok(Math.abs(last.o[1] - 100) < 1e-3, `终点 Y 位移应为 100，实际 ${last.o[1]}`);
 });

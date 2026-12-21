@@ -219,6 +219,69 @@ export function installGameFrameProbe(host: FrameProbeHost): void {
       });
       return { count: found.length, samples: found };
     },
+    /** 列出所有带 uv1 但未挂 lightMap 的笔刷 mesh 材质汇总，并对画面中心做一次射线采样，用于定位异常未受光面。 */
+    inspectNoLightmap(): unknown {
+      const scene = host.scene();
+      const cam = host.camera();
+      if (!scene) return { note: 'no scene' };
+      const groups = new Map<string, { mat: string; color: string; unlit: boolean; hasLm: unknown; hasMap: boolean; hasAmb: boolean; cls: string; count: number }>();
+      const findCls = (o: THREE.Object3D): string => {
+        for (let cur: THREE.Object3D | null = o; cur; cur = cur.parent) {
+          const c = (cur.userData as { vbsp_classname?: unknown } | undefined)?.vbsp_classname;
+          if (typeof c === 'string' && c) return c;
+        }
+        return 'world';
+      };
+      scene.traverse((obj) => {
+        const m = obj as THREE.Mesh;
+        if (!m.isMesh || !m.geometry?.getAttribute('uv1')) return;
+        const mats = Array.isArray(m.material) ? m.material : [m.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          const b = mat as THREE.MeshBasicMaterial & { __vbspAmbientInject?: unknown };
+          if (b.lightMap) continue;
+          const hl = (m.geometry.userData as { hasLightmap?: unknown } | undefined)?.hasLightmap
+            ?? (m.userData as { hasLightmap?: unknown }).hasLightmap;
+          const unlit = Boolean((mat.userData as { unlit?: unknown } | undefined)?.unlit);
+          const color = b.color ? '#' + b.color.getHexString() : '-';
+          const hasMap = Boolean(b.map);
+          const hasAmb = Boolean(b.__vbspAmbientInject);
+          const cls = findCls(m);
+          const key = `${mat.name}|${color}|${unlit}|${String(hl)}|${hasMap}|${hasAmb}|${cls}`;
+          const prev = groups.get(key);
+          if (prev) prev.count++;
+          else groups.set(key, { mat: mat.name || '(anon)', color, unlit, hasLm: hl ?? 'merged', hasMap, hasAmb, cls, count: 1 });
+        }
+      });
+      let centerHit: unknown = null;
+      if (cam) {
+        const rc = new THREE.Raycaster();
+        rc.setFromCamera(new THREE.Vector2(0, 0), cam);
+        const hits = rc.intersectObjects(scene.children, true);
+        const hit = hits.find((h) => (h.object as THREE.Mesh).isMesh && h.object.visible);
+        if (hit) {
+          const m = hit.object as THREE.Mesh;
+          const mat = (Array.isArray(m.material) ? m.material[0] : m.material) as THREE.MeshBasicMaterial & { __vbspAmbientInject?: unknown };
+          centerHit = {
+            mesh: m.name || '(anon)',
+            cls: findCls(m),
+            mat: mat?.name || '(anon)',
+            type: mat?.type,
+            color: mat?.color ? '#' + mat.color.getHexString() : '-',
+            hasLightMap: Boolean(mat?.lightMap),
+            hasMap: Boolean(mat?.map),
+            hasUv1: Boolean(m.geometry?.getAttribute('uv1')),
+            hasLightmapFlag: (m.geometry?.userData as { hasLightmap?: unknown } | undefined)?.hasLightmap
+              ?? (m.userData as { hasLightmap?: unknown }).hasLightmap,
+            matUserData: mat?.userData,
+          };
+        }
+      }
+      return {
+        centerHit,
+        noLmUv1: [...groups.values()].sort((a, b) => b.count - a.count).slice(0, 25),
+      };
+    },
     /** 应用确定性位姿并冻结物理（冻结机制见 `FrameProbeHost.setHoldPoint`）。 */
     async applyPose(
       preset: string,

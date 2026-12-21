@@ -127,3 +127,25 @@ export async function handleBspLoadMessage(
     });
   }
 }
+
+/** 通用 BSP 解析 Worker 入口装配器：绑定 `self.onmessage`，可选扩展其他消息分支（如回放导入）。 */
+export function installBspWorker(
+  deps: BspWorkerHandlerDeps,
+  onExtraMessage?: (data: unknown) => boolean,
+): void {
+  const scope = globalThis as unknown as {
+    onmessage: ((e: MessageEvent) => void) | null;
+    postMessage: (msg: unknown, transfer?: Transferable[]) => void;
+  };
+  scope.onmessage = (e: MessageEvent) => {
+    if (onExtraMessage?.(e.data)) return;
+    const data = e.data as { type?: string } | null;
+    if (data?.type === 'bsp-load') {
+      void handleBspLoadMessage(
+        data as BspLoadWorkerRequest,
+        deps,
+        (msg, transfer) => (transfer ? scope.postMessage(msg, transfer) : scope.postMessage(msg)),
+      );
+    }
+  };
+}

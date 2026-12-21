@@ -6,7 +6,7 @@
  * 排除生成物、src/vendor、夹具与构建目录。
  * 拦截项：日期；任务/决定/阶段编号；任务面板与决策文件引用；个人裁定记录；commit/checkpoint 哈希；
  * 仓内 file:line 锚点；Windows 或用户目录绝对路径。
- * 语义类问题（旧实现演变、排障经过、注释掉的代码、过期符号）无法机械判断，按 AGENTS.md §4.1 自查。
+ * 语义类问题（旧实现演变、排障经过、注释掉的代码、过期符号）无法机械判断，按 AGENTS.md §3.2 自查。
  * 用法：node src/scripts/check-comment-hygiene.mjs [--file <path>]
  *   --file 仅检查指定文件（可重复，用于排查和验证规则）。
  * 退出码：0=通过；1=发现违规；2=参数或读取错误。
@@ -245,7 +245,7 @@ if (violations.length > 0) {
     console.log('[comment-hygiene] ' + v.file + ':' + v.line + ' [' + v.rule + '] ' + excerpt);
     console.log('  修复: ' + v.hint);
   }
-  console.log('[comment-hygiene] FAIL：发现 ' + violations.length + ' 处注释违规（涉及 ' + fileCount + ' 个文件）。规范见 AGENTS.md §4.1。' + '\n');
+  console.log('[comment-hygiene] FAIL：发现 ' + violations.length + ' 处注释违规（涉及 ' + fileCount + ' 个文件）。规范见 AGENTS.md §3.2。' + '\n');
   process.exit(1);
 }
 

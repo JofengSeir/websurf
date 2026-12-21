@@ -1,6 +1,6 @@
 /** 装饰 / 特效实体：`env_sprite`、`prop_dynamic`、`info_particle_system`、`point_worldtext`。 */
 import type { Entity, EntityClass } from '../base-entity.js';
-import type { WorldTextUpdate } from '../types.js';
+import type { ColorCorrectionAction, WorldTextUpdate } from '../types.js';
 import { FIELD_COLOR32, FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { input } from './common.js';
 import { registerClass } from './registry.js';
@@ -78,6 +78,7 @@ export const PropDynamicClass: EntityClass = {
     // props.cpp:1838-1843：Enable → InputTurnOn，Disable → InputTurnOff。
     { name: 'Enable', type: FIELD_VOID, handler: (e) => setPropDynamicVisible(e, true) },
     { name: 'Disable', type: FIELD_VOID, handler: (e) => setPropDynamicVisible(e, false) },
+    { name: 'Break', type: FIELD_VOID, handler: (e) => { setPropDynamicVisible(e, false); e.kill(); } },
     { name: 'EnableCollision', type: FIELD_VOID, handler: (e) => e.set('collisionEnabled', true) },
     { name: 'DisableCollision', type: FIELD_VOID, handler: (e) => e.set('collisionEnabled', false) },
   ],
@@ -86,6 +87,31 @@ export const PropDynamicClass: EntityClass = {
     // EntityGameplay 复用 brush 事件链交给宿主（BrushEntityVisibility 支持 `prop_<i>`）。
     e.set('propvisible', !e.getBool('startdisabled', false));
   },
+};
+
+export const PropDynamicOverrideClass: EntityClass = {
+  name: 'prop_dynamic_override',
+  base: 'prop_dynamic',
+};
+
+export const PropDynamicGlowClass: EntityClass = {
+  name: 'prop_dynamic_glow',
+  base: 'prop_dynamic',
+};
+
+export const PropPhysicsClass: EntityClass = {
+  name: 'prop_physics',
+  base: 'prop_dynamic',
+};
+
+export const PropPhysicsMultiplayerClass: EntityClass = {
+  name: 'prop_physics_multiplayer',
+  base: 'prop_dynamic',
+};
+
+export const PropPhysicsOverrideClass: EntityClass = {
+  name: 'prop_physics_override',
+  base: 'prop_dynamic',
 };
 
 /** `particle_system.cpp:36` 的键名是小写 `start_active`，不是 `StartActive`。 */
@@ -180,11 +206,191 @@ export const PointWorldTextClass: EntityClass = {
   // Spawn 只依赖地图键的初态，布告板初始化前没有可通知的会话；运行期只由 Set* 输入推送。
 };
 
-/** 注册四类装饰/特效实体；由 `classes/index.ts` 在 Misc 之后调用（Misc 不注册同名类）。 */
+const SF_ENVEXPLOSION_REPEATABLE = 0x00000002;
+
+/** `env_explosion`：支持 `Explode` 范围伤害（作用于范围内测试人物）与爆炸事件广播。 */
+export const EnvExplosionClass: EntityClass = {
+  name: 'env_explosion',
+  base: 'base',
+  keyfields: [
+    { name: 'iMagnitude', type: 'int', defaultValue: 100 },
+    { name: 'iRadiusOverride', type: 'int', defaultValue: 0 },
+  ],
+  inputs: [
+    input('Explode', FIELD_VOID, (e) => {
+      const magnitude = Math.max(1, e.getNumber('imagnitude', 100));
+      const radOverride = e.getNumber('iradiusoverride', 0);
+      const radius = radOverride > 0 ? radOverride : Math.max(64, magnitude * 2.5);
+      const localPlayer = e.runtime.getPlayer();
+      for (const actor of e.runtime.entList?.entities ?? []) {
+        if (actor === localPlayer || actor.classname !== 'player' || !actor.isAlive()) continue;
+        const dx = actor.origin[0] - e.origin[0];
+        const dy = (actor.origin[1] + 36) - e.origin[1];
+        const dz = actor.origin[2] - e.origin[2];
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist <= radius) {
+          const nextHp = Math.max(0, actor.getNumber('health', 100) - magnitude);
+          actor.set('health', nextHp);
+        }
+      }
+      e.runtime.emit({
+        kind: 'entity:explosion',
+        entityIndex: e.index,
+        classname: e.classname,
+        targetname: e.targetname,
+        detail: JSON.stringify({
+          origin: [e.origin[0], e.origin[1], e.origin[2]],
+          radius,
+          magnitude,
+        }),
+      });
+      if ((e.spawnflags & SF_ENVEXPLOSION_REPEATABLE) === 0) {
+        e.runtime.removeEntity(e);
+      }
+    }),
+  ],
+};
+
+/** `env_physexplosion`：响应 `Explode` 径向击退范围内测试人物并广播冲击波事件。 */
+export const EnvPhysExplosionClass: EntityClass = {
+  name: 'env_physexplosion',
+  base: 'base',
+  keyfields: [
+    { name: 'magnitude', type: 'float', defaultValue: 100 },
+    { name: 'radius', type: 'float', defaultValue: 0 },
+  ],
+  inputs: [
+    input('Explode', FIELD_VOID, (e) => {
+      const magnitude = Math.max(1, e.getNumber('magnitude', 100));
+      const rawRadius = e.getNumber('radius', 0);
+      const radius = rawRadius > 0 ? rawRadius : Math.max(96, magnitude * 2.5);
+      const localPlayer = e.runtime.getPlayer();
+      for (const actor of e.runtime.entList?.entities ?? []) {
+        if (actor === localPlayer || actor.classname !== 'player' || !actor.isAlive()) continue;
+        const dx = actor.origin[0] - e.origin[0];
+        const dy = (actor.origin[1] + 36) - e.origin[1];
+        const dz = actor.origin[2] - e.origin[2];
+        const dist = Math.hypot(dx, dy, dz);
+        if (dist <= radius) {
+          const hLen = Math.hypot(dx, dz) || 1;
+          const push = Math.min(200, Math.max(36, magnitude * 0.6));
+          actor.origin[0] += (dx / hLen) * push;
+          actor.origin[2] += (dz / hLen) * push;
+        }
+      }
+      e.runtime.emit({
+        kind: 'entity:explosion',
+        entityIndex: e.index,
+        classname: e.classname,
+        targetname: e.targetname,
+        detail: JSON.stringify({
+          origin: [e.origin[0], e.origin[1], e.origin[2]],
+          radius,
+          magnitude,
+        }),
+      });
+    }),
+  ],
+};
+
+/** `color_correction` 的输入 → 宿主 sink：状态字段同步 + 把动作转发给渲染端 LUT 权重管理器。 */
+function pushColorCorrection(entity: Entity, action: ColorCorrectionAction, weight?: number): void {
+  if (action === 'setweight') {
+    if (typeof weight !== 'number' || !Number.isFinite(weight)) return;
+    const clamped = Math.max(0, Math.min(1, weight));
+    entity.set('maxweight', clamped);
+    entity.runtime.host.setColorCorrection?.(entity.index, action, clamped);
+    return;
+  }
+  entity.set('colorcorrectionenabled', action === 'enable');
+  entity.runtime.host.setColorCorrection?.(entity.index, action);
+}
+
+/** `color_correction`：Source 32³ `.raw` LUT 的启停与权重；渲染端按实体下标匹配 `export_color_corrections()` 载荷。 */
+export const ColorCorrectionClass: EntityClass = {
+  name: 'color_correction',
+  base: 'point',
+  keyfields: [
+    { name: 'filename', type: 'string', defaultValue: '' },
+    { name: 'maxweight', type: 'float', defaultValue: 1 },
+    { name: 'fadeInDuration', type: 'float', defaultValue: 0 },
+    { name: 'fadeOutDuration', type: 'float', defaultValue: 0 },
+    { name: 'minfalloff', type: 'float', defaultValue: 0 },
+    { name: 'maxfalloff', type: 'float', defaultValue: 1000 },
+    { name: 'StartDisabled', type: 'bool', defaultValue: false },
+  ],
+  inputs: [
+    { name: 'Enable', type: FIELD_VOID, handler: (e) => pushColorCorrection(e, 'enable') },
+    { name: 'Disable', type: FIELD_VOID, handler: (e) => pushColorCorrection(e, 'disable') },
+    input('SetWeight', FIELD_FLOAT, (e, d) => pushColorCorrection(e, 'setweight', d.value.float())),
+  ],
+  spawn: (e) => {
+    // 初态权重由 wasm 导出的 startDisabled 载荷直接给定，渲染侧无需出生事件；这里只镜像实体字段。
+    e.set('colorcorrectionenabled', !e.getBool('startdisabled', false));
+  },
+};
+
+/** `env_tonemap_controller`：运行期曝光区间与泛光倍率调整。 */
+export const EnvTonemapControllerClass: EntityClass = {
+  name: 'env_tonemap_controller',
+  base: 'point',
+  inputs: [
+    input('SetAutoExposureMin', FIELD_FLOAT, (e, d) => {
+      const v = d.value.float();
+      e.runtime.host.setTonemap?.(Number.isFinite(v) && v > 0 ? { minExposure: v } : { minExposure: null });
+    }),
+    input('SetAutoExposureMax', FIELD_FLOAT, (e, d) => {
+      const v = d.value.float();
+      e.runtime.host.setTonemap?.(Number.isFinite(v) && v > 0 ? { maxExposure: v } : { maxExposure: null });
+    }),
+    input('UseDefaultAutoExposure', FIELD_VOID, (e) => {
+      e.runtime.host.setTonemap?.({ resetExposure: true });
+    }),
+    input('SetBloomScale', FIELD_FLOAT, (e, d) => {
+      const v = d.value.float();
+      e.runtime.host.setTonemap?.(Number.isFinite(v) && v >= 0 ? { bloomScale: v } : { bloomScale: null });
+    }),
+    input('UseDefaultBloomScale', FIELD_VOID, (e) => {
+      e.runtime.host.setTonemap?.({ resetBloom: true });
+    }),
+  ],
+};
+
+/** `light_dynamic`：运行期动态点光源的 TurnOn / TurnOff / Toggle。 */
+function setDynamicLightActive(entity: Entity, active: boolean): void {
+  if (entity.getBool('dlightactive', true) === active) return;
+  entity.set('dlightactive', active);
+  entity.runtime.host.setDynamicLightActive?.(entity.index, active);
+}
+
+export const LightDynamicClass: EntityClass = {
+  name: 'light_dynamic',
+  base: 'point',
+  inputs: [
+    { name: 'TurnOn', type: FIELD_VOID, handler: (e) => setDynamicLightActive(e, true) },
+    { name: 'TurnOff', type: FIELD_VOID, handler: (e) => setDynamicLightActive(e, false) },
+    input('Toggle', FIELD_VOID, (e) => setDynamicLightActive(e, !e.getBool('dlightactive', true))),
+  ],
+  spawn: (e) => {
+    e.set('dlightactive', true);
+  },
+};
+
+/** 注册装饰/特效实体；由 `classes/index.ts` 在 Misc 之后调用（Misc 不注册同名类）。 */
 export function registerExtrasClasses(): void {
   registerClass(EnvSpriteClass);
   registerClass(EnvSpriteClientsideClass);
   registerClass(PropDynamicClass);
+  registerClass(PropDynamicOverrideClass);
+  registerClass(PropDynamicGlowClass);
+  registerClass(PropPhysicsClass);
+  registerClass(PropPhysicsMultiplayerClass);
+  registerClass(PropPhysicsOverrideClass);
   registerClass(InfoParticleSystemClass);
   registerClass(PointWorldTextClass);
+  registerClass(EnvExplosionClass);
+  registerClass(EnvPhysExplosionClass);
+  registerClass(ColorCorrectionClass);
+  registerClass(EnvTonemapControllerClass);
+  registerClass(LightDynamicClass);
 }

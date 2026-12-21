@@ -27,6 +27,8 @@ export interface BspProcessorLike {
   export_missing_textures(): string;
   /** Source 实体 I/O 无损数据（`render_bundle::EntityIoData` 的 JSON）。 */
   export_entity_io?(): string;
+  /** `color_correction` 实体与其 32³ `.raw` LUT（JSON 数组文本）；只有新版 wasm 提供。 */
+  export_color_corrections?(): string;
   export_glb_with_pakfile_models_with_defaults(defaultsJson: string): Uint8Array;
   export_glb_with_pakfile_models_with_defaults_and_lights(defaultsJson: string): Uint8Array;
   export_glb_with_pakfile_models(): Uint8Array;
@@ -74,6 +76,8 @@ export interface WorldBundle {
   missingTextures?: string[];
   /** Source 实体 I/O 原文 + 全部 `model="*N"` 实体体积（`export_entity_io` 的 JSON 文本）。 */
   entityIoJson?: string;
+  /** `color_correction` LUT 列表（`export_color_corrections()` 的 JSON 文本）；缺省 = 本图无可用 LUT。 */
+  colorCorrectionsJson?: string;
   /** 初始出生点（Y-up 坐标 + cs-movement yaw）。 */
   spawn: { x: number; y: number; z: number; yawDeg: number };
   /** 全部出生点列表（spawn 下拉切换用；[[x,y,z,yaw], ...]）。 */
@@ -160,6 +164,16 @@ export async function buildWorldBundle(
       entityIoJson = proc.export_entity_io();
     } catch (e) {
       console.warn('[load-bsp] 实体 I/O 导出失败，本图不启用 Source 实体运行期:', e);
+    }
+  }
+  // 颜色校正 LUT 同样在 export_glb* 前取：导出会消费 BSP 数据（共用的 pakfile 读取路径）。
+  // 旧 wasm 没有该方法时保持 undefined，渲染端按「本图无 LUT」降级。
+  let colorCorrectionsJson: string | undefined;
+  if (typeof proc.export_color_corrections === 'function') {
+    try {
+      colorCorrectionsJson = proc.export_color_corrections();
+    } catch (e) {
+      console.warn('[load-bsp] color_correction LUT 导出失败，本图不启用颜色校正:', e);
     }
   }
 
@@ -356,6 +370,7 @@ export async function buildWorldBundle(
     mosaicManifest,
     missingTextures,
     entityIoJson,
+    colorCorrectionsJson,
     spawn,
     spawnList,
   };

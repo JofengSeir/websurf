@@ -2,7 +2,7 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { loadLightmapAtlas, applyLightmapToMeshes, getLightingMode } from '../shader/lightmap-shader.js';
+import { loadLightmapAtlas, loadPropLightmapAtlases, applyLightmapToMeshes, getLightingMode } from '../shader/lightmap-shader.js';
 import { collectPunctualSpots } from './spot-beams.js';
 import { tagBrushEntityOwners } from './scene-optimizer.js';
 import { registerVbspDxtPlugin, type DxtCapabilities } from './dxt-texture.js';
@@ -82,13 +82,14 @@ export async function applyLightmap(scene: THREE.Scene, gltf: GLTF): Promise<boo
     const __m = (globalThis as { __vbspLoadTimings?: Record<string, number> }).__vbspLoadTimings;
     const __t = performance.now();
     const atlas = await loadLightmapAtlas(gltf.parser, gltf);
+    const propAtlases = await loadPropLightmapAtlases(gltf.parser, gltf);
     if (__m) __m.atlasLoad = +(performance.now() - __t).toFixed(1);
     if (!atlas) {
       console.info('[lightmap] GLB 未携带 atlas（asset.extras.lightmap 缺失），跳过静态光照');
       return false;
     }
     const __t2 = performance.now();
-    const applied = applyLightmapToMeshes(scene, atlas);
+    const applied = applyLightmapToMeshes(scene, atlas, propAtlases);
     if (__m) __m.applyToMeshes = +(performance.now() - __t2).toFixed(1);
     const image = atlas?.image as { width?: number; height?: number } | undefined;
     // 这里不做注入生效性统计：本函数在建场景时调用，three 还没编译材质，onBeforeCompile 尚未

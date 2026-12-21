@@ -2,14 +2,17 @@
 
 import { OPTIMIZE_DEFAULTS, productOptimize } from '../../../src/renderer-shared/config/optimize-flags.js';
 import { mode } from '../../../src/ts-shared/app/profile.js';
-import { HUD_DEFAULTS, type SpeedMode } from '../../../src/ts-shared/gameplay/practice.js';
 import {
   applyConfigPatch as sharedApplyConfigPatch,
+  DEFAULT_BASE_HUD,
   DEFAULT_BASE_INPUT,
   DEFAULT_BASE_PHYSICS,
+  DEFAULT_BASE_PLAYER,
   DEFAULT_CROSSHAIR,
+  type BaseHudConfig,
   type BaseInputConfig,
   type BasePhysicsConfig,
+  type BasePlayerConfig,
   type CrosshairConfig,
   type OptimizeConfig,
   type TextureConfig,
@@ -23,10 +26,8 @@ export interface PhysicsConfig extends BasePhysicsConfig {
   slideAngle: number;
 }
 
-export interface PlayerConfig {
+export interface PlayerConfig extends BasePlayerConfig {
   radius: number;
-  standHeight: number;
-  duckHeight: number;
   eyeOffset: number;
 }
 
@@ -52,14 +53,8 @@ export interface InputConfig extends BaseInputConfig {
   pitchLimit: number;
 }
 
-export interface HudConfig {
-  speedMode: SpeedMode;
-  showSpeed: boolean;
-  showKeys: boolean;
-  showFps: boolean;
+export interface HudConfig extends BaseHudConfig {
   visible: boolean;
-  showCrosshair: boolean;
-  crosshair: CrosshairConfig;
 }
 
 export interface DebugConfig {
@@ -96,7 +91,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     groundAngle: (30 * Math.PI) / 180,
     slideAngle: (70 * Math.PI) / 180,
   },
-  player: { radius: 16, standHeight: 72, duckHeight: 55, eyeOffset: 8 },
+  player: { ...DEFAULT_BASE_PLAYER, radius: DEFAULT_BASE_PLAYER.halfWidth, eyeOffset: 8 },
   lod: { cullDistance: 0 },
   lighting: {
     ambientColor: 0xffffff,
@@ -113,10 +108,9 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
   },
   input: { ...DEFAULT_BASE_INPUT, pitchLimit: 89 },
   hud: {
-    ...HUD_DEFAULTS,
+    ...DEFAULT_BASE_HUD,
     showKeys: mode === 'game',
     visible: true,
-    showCrosshair: true,
     crosshair: { ...DEFAULT_CROSSHAIR },
   },
   debug: {

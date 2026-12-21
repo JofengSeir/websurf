@@ -149,6 +149,7 @@ pub(crate) fn model_colliders_bin(
             // 该出口只读这两个字段；entry_names 不参与，留空即可。
             static_props: pak.static_props.clone(),
             entry_names: Vec::new(),
+            prop_lightmap_atlas: None,
         };
         export_model_tri_colliders_data(bsp, &scoped)?
     };

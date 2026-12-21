@@ -1,20 +1,7 @@
 /** `variant_t` 的 1:1 复刻。 */
-import { g_Runtime } from './runtime.js';
-import type { Color32, EntityRef, Vec3 } from './primitives.js';
+import { g_Runtime, type Color32, type EntityRef, type FieldType, type VariantLike, type Vec3 } from './types.js';
 
-export type FieldType =
-  | 'void'
-  | 'float'
-  | 'string'
-  | 'vector'
-  | 'position_vector'
-  | 'integer'
-  | 'boolean'
-  | 'short'
-  | 'character'
-  | 'color32'
-  | 'ehandle'
-  | 'input';
+export type { FieldType };
 
 export const FIELD_VOID: FieldType = 'void';
 export const FIELD_FLOAT: FieldType = 'float';
@@ -48,7 +35,7 @@ export function atof(s: string): number {
   return Number.isFinite(n) ? n : 0;
 }
 
-export class Variant {
+export class Variant implements VariantLike {
   private type: FieldType = FIELD_VOID;
   private iVal = 0;
   private flVal = 0;

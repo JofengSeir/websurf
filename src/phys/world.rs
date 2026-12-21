@@ -1994,14 +1994,49 @@ impl World {
                 {
                     continue;
                 }
-                let mut cand = TraceResult::new(*end);
-                clip_box_to_triangle(
-                    &e.mesh, e.a, e.b, e.c, start, end, &zero, &zero, &mut cand,
-                );
-                if cand.fraction < best.fraction
-                    && cand.normal.map_or(false, |n| dot(&dir, &n) <= LINE_GRAZING_DOT)
-                {
-                    best = cand;
+                // 零体积线段对零厚度三角形不能走 Minkowski 盒扫（enter_frac == leave_frac 会恒判未命中），
+                // 直接用 Möller–Trumbore 线段-三角形求交，支持雪地/地形置换面精确落地与射线截断。
+                let va = e.mesh.vertices[e.a as usize];
+                let vb = e.mesh.vertices[e.b as usize];
+                let vc = e.mesh.vertices[e.c as usize];
+                let e1 = sub(&vb, &va);
+                let e2 = sub(&vc, &va);
+                let raw_n = cross(&e1, &e2);
+                let n_len = dot(&raw_n, &raw_n).sqrt();
+                if !n_len.is_finite() || n_len < 1e-8 {
+                    continue;
+                }
+                let n = [raw_n[0] / n_len, raw_n[1] / n_len, raw_n[2] / n_len];
+                let denom = dot(&dir, &n);
+                if denom.abs() < -LINE_GRAZING_DOT {
+                    continue;
+                }
+                let h = cross(&dir, &e2);
+                let det = dot(&e1, &h);
+                if det.abs() < 1e-10 {
+                    continue;
+                }
+                let inv_det = 1.0 / det;
+                let s = sub(start, &va);
+                let u = inv_det * dot(&s, &h);
+                if u < -1e-6 || u > 1.0 + 1e-6 {
+                    continue;
+                }
+                let q = cross(&s, &e1);
+                let v = inv_det * dot(&dir, &q);
+                if v < -1e-6 || u + v > 1.0 + 1e-6 {
+                    continue;
+                }
+                let t = inv_det * dot(&e2, &q);
+                if t < 0.0 || t > len {
+                    continue;
+                }
+                let frac = ((t - DIST_EPSILON).max(0.0)) / len;
+                if frac < best.fraction {
+                    let hit_n = if denom < 0.0 { n } else { [-n[0], -n[1], -n[2]] };
+                    best.fraction = frac;
+                    best.normal = Some(hit_n);
+                    best.steepest_normal = Some(hit_n);
                 }
             }
             self.scratch_tri_ids = tri_ids;

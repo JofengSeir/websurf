@@ -1,7 +1,6 @@
 /** `CGlobalEntityList` 的 1:1 复刻（引擎侧全局实体链表 + 名字查找）。 */
-import { g_Runtime } from './runtime.js';
 import type { Entity } from './base-entity.js';
-import type { EntityLike } from './types.js';
+import { g_Runtime, type EntityLike } from './types.js';
 
 function asciiFoldUp(c: number): number {
   return c >= 97 && c <= 122 ? c - 32 : -1;

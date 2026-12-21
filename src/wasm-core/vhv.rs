@@ -175,11 +175,13 @@ pub fn parse_vhv_with_mode(bytes: &[u8], is_hdr: bool) -> Option<PropVertexLight
                 };
                 (avg(2), avg(1), avg(0))
             };
-            // LDR（`sp_<idx>.vhv`）经 `pow(v, 2.2)` 后线性倍率为 `2^1.2 ≈ 2.2974`；
-            // HDR（`sp_hdr_<idx>.vhv`）按 16.0 量程经 gamma 2.2 写入，对齐同一线性基线即 `(16 * 2^1.2)^(1/2.2) / 255`。
+            // LDR（`sp_<idx>.vhv`）与单流 1-stream HDR（`sp_hdr_<idx>.vhv`，`vert_flags == 4` / `rec == 4`）
+            // 均采用 Source 2.0 overbright 伽马编码，经 `pow(v, 2.2)` 后线性倍率为 `2^1.2 ≈ 2.2974`；
+            // 仅三流 3-stream HDR（`vert_flags == 2` / `rec == 12`）按 16.0 量程经 gamma 2.2 写入，
+            // 对齐同一线性基线即 `(16 * 2^1.2)^(1/2.2) / 255`。
             const K_LDR: f32 = 2.0 / 255.0;
             const K_HDR: f32 = 5.147644 / 255.0;
-            let k = if is_hdr { K_HDR } else { K_LDR };
+            let k = if is_hdr && rec == 12 { K_HDR } else { K_LDR };
             colors.push([r as f32 * k, g as f32 * k, b as f32 * k]);
         }
     }
@@ -310,5 +312,12 @@ mod tests {
         let p = parse_vhv_with_mode(&v, true).expect("应能解析 HDR 3-stream");
         let expected = 12.0f32 * 5.147644 / 255.0;
         assert!((p.colors[0][0] - expected).abs() < 1e-5);
+    }
+
+    #[test]
+    fn hdr_single_stream_uses_ldr_scale() {
+        let p = parse_vhv_with_mode(&sample(), true).expect("应能解析单流 sp_hdr");
+        assert!((p.colors[0][0] - 128.0 * 2.0 / 255.0).abs() < 1e-6);
+        assert!((p.colors[2][0] - 255.0 * 2.0 / 255.0).abs() < 1e-6);
     }
 }

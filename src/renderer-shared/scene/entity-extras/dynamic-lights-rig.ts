@@ -27,8 +27,10 @@ interface DynamicLightEntry {
   baseColor: [number, number, number];
   range: number;
   style: number;
+  startActive: boolean;
   active: boolean;
   ancestors: number[];
+  directOffset: [number, number, number] | null;
   out: DLightInput;
 }
 
@@ -110,8 +112,10 @@ export class DynamicPointLights {
         baseColor,
         range,
         style,
+        startActive: true,
         active: true,
         ancestors,
+        directOffset: null,
         out: {
           position: [baseOrigin.x, baseOrigin.y, baseOrigin.z],
           color: [baseColor[0], baseColor[1], baseColor[2]],
@@ -144,7 +148,58 @@ export class DynamicPointLights {
     return entry ? entry.active : null;
   }
 
+  cloneEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
+    const src = this.byEntity.get(srcIndex);
+    if (!src) return false;
+    if (this.byEntity.has(dstIndex)) this.removeEntity(dstIndex);
+    const baseOrigin = src.baseOrigin.clone().add(new THREE.Vector3(offset[0], offset[1], offset[2]));
+    const entry: DynamicLightEntry = {
+      entityIndex: dstIndex,
+      baseOrigin,
+      baseColor: [src.baseColor[0], src.baseColor[1], src.baseColor[2]],
+      range: src.range,
+      style: src.style,
+      startActive: src.startActive,
+      active: src.startActive,
+      ancestors: [],
+      directOffset: null,
+      out: {
+        position: [baseOrigin.x, baseOrigin.y, baseOrigin.z],
+        color: [src.baseColor[0], src.baseColor[1], src.baseColor[2]],
+        range: src.range,
+      },
+    };
+    this.entries.push(entry);
+    this.byEntity.set(dstIndex, entry);
+    return true;
+  }
+
+  removeEntity(entityIndex: number): boolean {
+    const entry = this.byEntity.get(entityIndex);
+    if (!entry) return false;
+    this.byEntity.delete(entityIndex);
+    const idx = this.entries.indexOf(entry);
+    if (idx >= 0) this.entries.splice(idx, 1);
+    for (const ancIdx of entry.ancestors) {
+      const list = this.byAncestor.get(ancIdx);
+      if (!list) continue;
+      const pos = list.indexOf(entry);
+      if (pos >= 0) list.splice(pos, 1);
+      if (list.length === 0) this.byAncestor.delete(ancIdx);
+    }
+    this.offsets.delete(entityIndex);
+    this.rotations.delete(entityIndex);
+    return true;
+  }
+
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
+    const direct = this.byEntity.get(entityIndex);
+    if (direct && direct.ancestors.length === 0) {
+      direct.directOffset = [offset[0], offset[1], offset[2]];
+      direct.out.position[0] = direct.baseOrigin.x + offset[0];
+      direct.out.position[1] = direct.baseOrigin.y + offset[1];
+      direct.out.position[2] = direct.baseOrigin.z + offset[2];
+    }
     const affected = this.byAncestor.get(entityIndex);
     if (!affected) return;
     this.offsets.set(entityIndex, [offset[0], offset[1], offset[2]]);

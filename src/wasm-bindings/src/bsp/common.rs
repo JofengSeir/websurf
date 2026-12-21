@@ -36,7 +36,27 @@ impl BspProcessor {
                 .map_err(|e| JsValue::from_str(&format!("序列化失败: {e}")))
         }
 
-    /// 装入**回退 VMT 文本表**（`{ "<材质名小写>": "<VMT 原文>" }`）。
+    /// 导出地图里所有 `color_correction` 实体及其 32³ `.raw` LUT（JSON 顶层数组）。
+        ///
+        /// 每项字段：`entityIndex`（`Entities::iter()` 的 0 基下标）、`targetname`、`filename`
+        /// （原文大小写；pak 查找走 `pack.get`，精确失败后大小写不敏感回退）、`maxweight`、
+        /// `fadeInDuration`、`fadeOutDuration`、`minfalloff`、`maxfalloff`、`startDisabled`、
+        /// `lutBase64`（98,304 字节 raw 的标准 base64）。缺 LUT / pak 读取失败 / 长度不符的实体
+        /// 跳过并打警告，不占位、不改其它实体的 `entityIndex`。
+        ///
+        /// 只借用 `self.bsp`；消费 BSP 的 `export_glb_with_pakfile_models*` 会把 `bsp` 取走，
+        /// 因此须在它们之前调用。
+        pub fn export_color_corrections(&self) -> Result<String, JsValue> {
+            let bsp = self
+                .bsp
+                .as_ref()
+                .ok_or_else(|| JsValue::from_str("BSP 未解析"))?;
+            let data = websurf_wasm_core::color_correction::collect_color_corrections(bsp);
+            serde_json::to_string(&data)
+                .map_err(|e| JsValue::from_str(&format!("序列化 color_correction 失败: {e}")))
+        }
+
+        /// 装入**回退 VMT 文本表**（`{ "<材质名小写>": "<VMT 原文>" }`）。
         ///
         /// 地图 pakfile 里没有、但**游戏本体自带**的材质（如 `dev/dev_water2`）靠它拿到真实
         /// `$fogcolor` / `$translucent` 等参数；来源必须能与游戏安装目录的 VPK 逐字节对上

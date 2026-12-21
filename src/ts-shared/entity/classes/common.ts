@@ -1,13 +1,11 @@
 /** 实体类实现的公共辅助（对应 SDK 的 `gEntList.FindEntityByName`、`CBaseFilter::PassesFilter`、 `UTIL_Remove`、常见的 Enable/Disable/Toggle 输入样板）。 */
-import { g_Runtime } from '../runtime.js';
 import type { Entity, InputDef } from '../base-entity.js';
 import { OutputTyped } from '../entity-io.js';
 import { FIELD_VOID } from '../variant.js';
 import type { FieldType } from '../variant.js';
-import type { InputData } from '../types.js';
-import type { IEntityList } from '../interfaces.js';
+import { g_Runtime, type IEntityList, type InputData } from '../types.js';
 
-/** `g_Runtime.entList` 的结构类型只约束到 `EntityRef`（原因见 `interfaces.ts`）；运行时它由 `EntitySystem` 装配，槽里始终是具体 `Entity`，这里按具体类型收窄一次。 */
+/** `g_Runtime.entList` 的结构类型只约束到 `EntityRef`（定义见 `types.ts`）；运行时它由 `EntitySystem` 装配，槽里始终是具体 `Entity`，这里按具体类型收窄一次。 */
 function concreteEntityList(): IEntityList<Entity> | null {
   return g_Runtime.entList as IEntityList<Entity> | null;
 }

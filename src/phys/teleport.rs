@@ -400,6 +400,50 @@ impl TeleportManager {
             .any(|t| t.index as i64 == entity as i64 && t.enabled)
     }
 
+    /// 运行期更新 `info_teleport_destination` 落点世界坐标（Y-up，响应 `AddOutput origin`）。
+    pub fn set_destination_origin(&mut self, entity: i32, x: f64, y: f64, z: f64) -> usize {
+        if entity < 0 || !x.is_finite() || !y.is_finite() || !z.is_finite() {
+            return 0;
+        }
+        let mut changed = 0;
+        for d in &mut self.destinations {
+            if d.index as i64 == entity as i64 {
+                if (d.origin[0] - x).abs() > 1e-6
+                    || (d.origin[1] - y).abs() > 1e-6
+                    || (d.origin[2] - z).abs() > 1e-6
+                {
+                    d.origin = [x, y, z];
+                    changed += 1;
+                }
+            }
+        }
+        changed
+    }
+
+    /// 运行期更新 `trigger_teleport` 的目标落点名（响应 `AddOutput target` / `SetRemoteDestination`）。
+    pub fn set_trigger_target(&mut self, entity: i32, target: &str) -> usize {
+        if entity < 0 {
+            return 0;
+        }
+        let new_dest = self
+            .destinations
+            .iter()
+            .position(|d| d.targetname.eq_ignore_ascii_case(target))
+            .map(|i| i as i32)
+            .unwrap_or(-1);
+        let mut changed = 0;
+        for t in &mut self.triggers {
+            if t.index as i64 == entity as i64
+                && (t.dest_index != new_dest || !t.target.eq_ignore_ascii_case(target))
+            {
+                t.target = target.to_string();
+                t.dest_index = new_dest;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// 单步检测：命中就返回目标点（克隆），否则 `None`。**本函数不移动玩家**。
     ///
     /// 三道早退按固定顺序发生，顺序本身会影响可观测行为：

@@ -1,7 +1,7 @@
 /** Source `WindowImposter` 假天空盒着色器：单次 cubemap 视线方向采样，零额外 Pass。 */
 import * as THREE from 'three';
 import { decodeGltfImageBitmap, type GltfImageParserLike } from '../environment/local-cubemaps.js';
-import { create2dCanvas } from '../render/canvas-compat.js';
+import { create2dCanvas } from '../render/create-renderer.js';
 
 interface WindowImposterMeta {
   img: number;

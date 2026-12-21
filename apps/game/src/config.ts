@@ -4,14 +4,17 @@ import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../src/renderer-shared/sha
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../src/ts-shared/phys/params.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { productOptimize } from '../../../src/renderer-shared/config/optimize-flags.js';
-import { HUD_DEFAULTS } from '../../../src/ts-shared/gameplay/practice.js';
 import {
   applyConfigPatch as sharedApplyConfigPatch,
+  DEFAULT_BASE_HUD,
   DEFAULT_BASE_INPUT,
   DEFAULT_BASE_PHYSICS,
+  DEFAULT_BASE_PLAYER,
   DEFAULT_CROSSHAIR,
+  type BaseHudConfig,
   type BaseInputConfig,
   type BasePhysicsConfig,
+  type BasePlayerConfig,
   type CrosshairConfig,
   type OptimizeConfig,
   type TextureConfig,
@@ -26,19 +29,9 @@ export interface PhysicsConfig extends BasePhysicsConfig {
 
 export interface InputConfig extends BaseInputConfig {}
 
-export interface PlayerConfig {
-  halfWidth: number;
-  standHeight: number;
-  duckHeight: number;
-}
+export interface PlayerConfig extends BasePlayerConfig {}
 
-export interface HudConfig {
-  showCrosshair: boolean;
-  showSpeed: boolean;
-  showKeys: boolean;
-  showFps: boolean;
-  speedMode: 'lateral' | 'lateral-vertical' | 'total';
-  crosshair: CrosshairConfig;
+export interface HudConfig extends BaseHudConfig {
   fov: number;
   renderDistance: number;
 }
@@ -72,13 +65,12 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     pushOutOnlyWhenSolid: PHYSICS_PARAM_DEFAULTS.pushOutOnlyWhenSolid,
   },
   input: { ...DEFAULT_BASE_INPUT },
-  player: { halfWidth: 16, standHeight: 72, duckHeight: 55 },
+  player: { ...DEFAULT_BASE_PLAYER },
   hud: {
-    showCrosshair: true,
-    ...HUD_DEFAULTS,
+    ...DEFAULT_BASE_HUD,
+    crosshair: { ...DEFAULT_CROSSHAIR },
     fov: 73.74,
     renderDistance: 0,
-    crosshair: { ...DEFAULT_CROSSHAIR },
   },
   texture: { quality: 'original' },
   lighting: {

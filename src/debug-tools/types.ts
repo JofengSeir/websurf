@@ -73,3 +73,17 @@ export interface DebugPlaneInfo {
   triggerSpawnflags?: number;
   triggerStartDisabled?: boolean;
 }
+
+/** 物理参数快照（参数/碰撞箱变更后由 InputBridge 回传，面板渲染用）。 */
+export interface PhysicsSnapshotMessage {
+  type: 'physics-snapshot';
+  params: Array<{ name: string; value: number | boolean; source: string }>;
+  hull: {
+    halfWidth: number;
+    standHeight: number;
+    duckHeight: number;
+    source: string;
+    isDefault: boolean;
+  };
+  autoRestoreHull: boolean;
+}

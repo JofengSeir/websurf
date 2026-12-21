@@ -1,6 +1,6 @@
 /** 轨迹列表面板：一条轨道一张卡（上行 = 配色点 / 名字 / 帧数与时长，下行 = 显隐 / 偏移 / 跟随 / 移除），外加一行批量操作（全部显示 / 全部隐藏 / 偏移归零 / 清空全部）。 */
 
-import { buttonRow, el, noteLine, section } from './support/dom.js';
+import { buttonRow, el, noteLine, section } from '../ts-shared/app/dom-helpers.js';
 import type { ReplayPlayer } from './player.js';
 import type { Track } from './types.js';
 
@@ -13,7 +13,7 @@ export interface TrackPanelOptions {
   onCleared?: () => void;
 }
 
-/** 状态提示行的写入函数签名（`src/replay/support/dom.ts` 的 `noteLine` 返回值的形状）。 */
+/** 状态提示行的写入函数签名（`src/ts-shared/app/dom-helpers.ts` 的 `noteLine` 返回值的形状）。 */
 type Note = (text: string, kind?: 'info' | 'warn' | 'error') => void;
 
 export class TrackPanel {

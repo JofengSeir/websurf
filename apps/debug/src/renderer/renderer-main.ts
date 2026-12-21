@@ -1,4 +1,4 @@
-import { preferences } from '../../../../src/ts-shared/app/profile.js';
+import { preferences, simulating } from '../../../../src/ts-shared/app/profile.js';
 /** WebSurf debug 工程的主线程渲染器 `RendererMain`：一帧内做的事固定为「推进本地物理 → 相机同步 → LOD/可见性剔除 → 雾与可视化（碰撞箱、触发器、准星射线）→ draw call」。 */
 
 import { installPoseEntry, cameraPoseOf, yawPitchRadOf } from '../../../../src/renderer-shared/camera/pose-entry.js';
@@ -9,17 +9,21 @@ import { ensureMainWasm, mosaic_decode } from '../main-wasm.js';
 // 主线程唯一物理线：PhysWorld 与 BspProcessor 同模块（main-wasm 已 initSync）
 import { PhysWorld } from '../../pkg/websurf_wasm.js';
 import type { RuntimeConfig } from '../config.js';
-import type { PlaneInfo, SceneDataMessage } from '../worker/worker-types.js';
+import type { DebugPlaneInfo as PlaneInfo } from '../../../../src/debug-tools/types.js';
+import type { SceneDataMessage } from '../../../../src/ts-shared/world/scene-data.js';
 
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import { KEY_MASK } from '../../../../src/ts-shared/input/key-mask.js';
 import type { Brush } from '../../../../src/ts-shared/world/collision-types.js';
-import type { TeleportTrigger } from '../world/teleport-manager.js';
-import { TeleportManager } from '../world/teleport-manager.js';
-import { adaptBrushes } from '../world/collider-adapter.js';
+import type { TeleportTrigger } from '../../../../src/debug-tools/world/teleport-manager.js';
+import { TeleportManager } from '../../../../src/debug-tools/world/teleport-manager.js';
+import { adaptBrushes } from '../../../../src/debug-tools/world/collider-adapter.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
-import type { AttackResult, FrameOverlay, ViewHit, ViewRay } from '../../../../src/renderer-shared/weapon/types.js';
+import type { AttackResult, FrameOverlay, ViewHit, ViewRay, WeaponControllerLike } from '../../../../src/renderer-shared/weapon/types.js';
+import { WeaponController } from '../../../../src/renderer-shared/weapon/weapon-controller.js';
 import { WeaponVisuals } from '../../../../src/renderer-shared/weapon/weapon-visuals.js';
+import { WorldWeaponVisuals } from '../../../../src/renderer-shared/weapon/world-weapon-visuals.js';
+import { TDummyManager, type TDummySnapshot } from '../../../../src/debug-tools/t-dummy-manager.js';
 import {
   createPlayerPresentation,
   type PlayerPresentation,
@@ -38,13 +42,13 @@ import { installDropRecorder, dropRecorderTick } from '../../../../src/debug-too
 import type { MapZone, MapZoneLayout } from '../../../../src/ts-shared/gameplay/map-zones.js';
 import type { MapZoneBoxView, PhyBevelPiece } from '../../../../src/debug-tools/collider-debug.js';
 import { PathRecorder } from '../../../../src/debug-tools/path-recorder.js';
-import type { DistStats, PathGhostSample } from '../../../../src/debug-tools/path-recorder.js';
-import { FlightPathRecorder } from '../../../../src/debug-tools/flight-path.js';
+import type { DistStats } from '../../../../src/debug-tools/path-recorder.js';
+import { PathGhostSession, type PathGhostStatus } from '../../../../src/debug-tools/path-ghost-session.js';
 import type { FlightFileMeta, FlightLoadResult, FlightPathStatus } from '../../../../src/debug-tools/flight-path.js';
-import { FlightPathVisuals } from '../../../../src/debug-tools/flight-path-visuals.js';
-import { formatFlightTrailLabel, type FlightStatusSnapshot } from '../../../../src/debug-tools/flight-status.js';
+import type { FlightStatusSnapshot } from '../../../../src/debug-tools/flight-status.js';
+import { FlightSessionController, type FlightPlaybackSnapshot } from '../../../../src/debug-tools/flight-session.js';
 import type { InputReplayInitialState, InputReplayHull } from '../../../../src/debug-tools/input-recorder.js';
-import { buildDebugPredictionParams } from '../physics/prediction-params.js';
+import { buildDebugPredictionParams } from '../../../../src/debug-tools/physics/prediction-params.js';
 import { PlaneInspector } from '../../../../src/debug-tools/plane-inspector.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
@@ -119,6 +123,10 @@ export class RendererMain extends RendererMainBase {
   private camera: THREE.PerspectiveCamera | null = null;
   /** 核心武器在场景主渲染之后追加的第一人称叠加层（例如枪模）；null 表示零成本。 */
   private frameOverlay: FrameOverlay | null = null;
+  /** 地上未拾取 `weapon_*` 的三维世界枪模管理器（仅 debug 模式启用）。 */
+  private worldWeapons: WorldWeaponVisuals | null = null;
+  /** 仅 debug 使用的 T 阵营测试人物管理器。 */
+  private readonly tDummies = new TDummyManager();
   private cameraController: CameraController | null = null; /** 位姿冻结（共享位姿入口写入；每帧相机同步消费，见 `tick`）。 */ poseHold: { x: number; y: number; z: number; yawRad: number; pitchRad: number } | null = null;
   private teleportManager: { getTriggers(): readonly TeleportTrigger[] } | null = null;
   /** 实体碰撞体列表 = `solids` + `ladders`（`ColliderDebug` 的碰撞箱可视化数据源）。 */
@@ -136,34 +144,19 @@ export class RendererMain extends RendererMainBase {
 
   /** 物理轨迹记录器：渲染物理线与 tick 物理线都按本地物理步采样，采样点均为脚底中心。 */
   private readonly pathRecorder = new PathRecorder();
-  private pathGhostTMs: number | null = null;
-  private pathGhostPlaying = false;
-  private pathGhostLastMs = 0;
-  private pathGhostSpeed = 1;
-  private pathGhostLoop = true;
-  private pathGhostRangeA: number | null = null;
-  private pathGhostRangeB: number | null = null;
-  /** 飞行轨迹（相机位姿）录制/复播：noclip 自由飞一遍再原样重放，用于复现「说不清坐标」的场景。与 `pathRecorder` 的区别见 `flight-path.ts` 文件头：这个是相机、那个是物理节点。 */
-  private readonly flightPath = new FlightPathRecorder();
-  private readonly flightVisuals = new FlightPathVisuals();
-  private flightPreviewRatio = 1;
-  /** 当前地图名（导出轨迹时写进 meta，换图后一眼能看出轨迹属于哪张图）。 */
-  private flightMapName = '';
-  /** 复播状态；`null` = 没在复播。复播不驱动物理，只把样本位姿写进 `poseHold`（与 `__vbspPose.setPose` 同一条路），因此 noclip 穿过几何也能重放，且可反复 seek 截图。 */
-  private flightPlayback: {
-    /** 已播放到的轨迹时间（毫秒）。 */
-    tMs: number;
-    /** 播放速率（1 = 原速）。 */
-    speed: number;
-    /** 播到末尾是否回绕。 */
-    loop: boolean;
-    /** 暂停时只重摆位姿、不推进时钟。 */
-    paused: boolean;
-    /** 上一帧墙钟（毫秒）：每帧用它算增量，暂停/seek 后重设以丢弃间隙。 */
-    lastWallMs: number;
-    /** 复播前用户原本的位姿冻结（结束时还原，避免把 `__vbspPose.setPose` 的钉点弄丢）。 */
-    holdBackup: { x: number; y: number; z: number; yawRad: number; pitchRad: number } | null;
-  } | null = null;
+  private readonly pathGhost = new PathGhostSession(this.pathRecorder, () => { this.needsRender = true; });
+  /** 飞行轨迹（相机位姿）录制/复播控制器（实现见 src/debug-tools/flight-session.ts）。 */
+  private readonly flightSession = new FlightSessionController({
+    getPoseHold: () => this.poseHold,
+    setPoseHold: (hold) => { this.poseHold = hold; },
+    clearPendingInput: () => {
+      this.pendingDx = 0;
+      this.pendingDy = 0;
+      this.pendingKeys = 0;
+    },
+    markNeedsRender: () => { this.needsRender = true; },
+    showFlightStatus: () => this.config.debug.showFlightStatus,
+  });
   /** 碰撞体/触发器/三角面可视化；`hasDebugWork` 为假时 `tick` 跳过它的 `update`。 */
   private readonly colliderDebug = new ColliderDebug();
   /** 准星射线检测器：从相机前方发射，与 mesh/碰撞体/触发器求交，结果经 `getPlaneInfo` 给 HUD。 */
@@ -469,7 +462,9 @@ export class RendererMain extends RendererMainBase {
       initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
       teleportJson,
       mapName,
-      onEntityEvent: (event) => this.onEntityEvent?.(event),
+      onEntityEvent: (event) => {
+        this.onEntityEvent?.(event);
+      },
       onChatMessage: (text) => this.onChatMessage?.(text),
       onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),
       onZonesLoaded: (layout) => {
@@ -595,9 +590,9 @@ export class RendererMain extends RendererMainBase {
     // 物理路径可视化挂在根场景而不是 bspModelScene 下：后者每次换图重建，而路径要跨图保留；
     // 该 group 自身 frustumCulled=false，不受剔除影响
     this.pathRecorder.setHull(this.config.player.radius, this.config.player.standHeight, this.config.player.duckHeight);
-    this.flightVisuals.setHull(this.config.player.radius, this.config.player.standHeight, this.config.player.duckHeight);
+    this.flightSession.visuals.setHull(this.config.player.radius, this.config.player.standHeight, this.config.player.duckHeight);
     this.scene.add(this.pathRecorder.group);
-    this.scene.add(this.flightVisuals.group);
+    this.scene.add(this.flightSession.visuals.group);
 
     (globalThis as unknown as { __vbspPath?: unknown }).__vbspPath = {
       start: (): void => this.startPathRecording(),
@@ -641,8 +636,8 @@ export class RendererMain extends RendererMainBase {
       start: (): void => this.startFlightRecording(),
       stop: (): void => this.stopFlightRecording(),
       clear: (): void => this.clearFlightPath(),
-      status: (): FlightPathStatus & { playback: ReturnType<RendererMain['getFlightPlayback']> } => ({
-        ...this.flightPath.status(),
+      status: (): FlightPathStatus & { playback: FlightPlaybackSnapshot | null } => ({
+        ...this.flightSession.getStatus(),
         playback: this.getFlightPlayback(),
       }),
       export: (meta?: FlightFileMeta): string => this.exportFlightJson(meta),
@@ -652,7 +647,7 @@ export class RendererMain extends RendererMainBase {
       resume: (): void => this.resumeFlight(),
       seek: (tMs: number): void => this.seekFlight(tMs),
       stopPlay: (): void => this.stopFlightPlayback(),
-      map: (name?: string): string => (name === undefined ? this.flightMapName : this.setFlightMapName(name)),
+      map: (name?: string): string => (name === undefined ? this.flightSession.getMapName() : this.setFlightMapName(name)),
     };
 
     this.colliderDebug.init(this.scene);
@@ -696,6 +691,7 @@ export class RendererMain extends RendererMainBase {
     this.interactVisualizer?.dispose();
     this.interactVisualizer = null;
     this.interactUi?.reset();
+    this.tDummies.clear();
     this.bspModelScene = null;
     this.frameOverlay = null;
 
@@ -769,6 +765,7 @@ export class RendererMain extends RendererMainBase {
       // 实体 lump 原文：共享会话在载图期装配 PCF 粒子（`info_particle_system`）与
       // `env_laser` 光束并预编译它们，三端同一份实现。
       entityIoJson: data.entityIoJson ?? null,
+      colorCorrectionsJson: data.colorCorrectionsJson ?? null,
       onRootReady: (root) => this.collectMetadata(root),
     });
 
@@ -937,34 +934,12 @@ export class RendererMain extends RendererMainBase {
 
     // ⓪-2 飞行轨迹录制：记相机位姿（不是脚底），所以放在相机摆放后、渲染前；
     // 复播中也照记（可以把一条轨迹的某一段再录成新轨迹）。
-    if (this.flightPath.isRecording) {
-      const pose = cameraPoseOf(this.camera);
-      if (pose) this.flightPath.add(now, pose.pos[0], pose.pos[1], pose.pos[2], pose.yawDeg, pose.pitchDeg);
+    if (this.flightSession.isRecording()) {
+      this.flightSession.sampleIfRecording(now, cameraPoseOf(this.camera));
     }
 
-    if (this.pathGhostPlaying) {
-      const range = this.pathRecorder.timeRange();
-      if (!range || range.durationMs <= 0 || this.pathRecorder.isRecording) {
-        this.pathGhostPlaying = false;
-      } else {
-        const dtMs = Math.max(0, Math.min(100, now - this.pathGhostLastMs));
-        this.pathGhostLastMs = now;
-        const { minMs, maxMs } = this.pathGhostBounds(range);
-        let nextT = this.currentPathGhostTMs(range) + dtMs * this.pathGhostSpeed;
-        if (nextT >= maxMs) {
-          if (this.pathGhostLoop && maxMs > minMs) {
-            nextT = minMs + ((nextT - minMs) % (maxMs - minMs));
-          } else {
-            nextT = maxMs;
-            this.pathGhostPlaying = false;
-          }
-        } else if (nextT < minMs) {
-          nextT = minMs;
-        }
-        this.pathGhostTMs = nextT;
-        this.syncPathGhosts();
-        this.needsRender = true;
-      }
+    if (this.pathGhost.stepFrame(now)) {
+      this.needsRender = true;
     }
 
     const camPos = this.camera.position;
@@ -1022,6 +997,13 @@ export class RendererMain extends RendererMainBase {
 
     // ⑤ 渲染：物理就绪后每帧都渲染；needsRender 只用于物理未就绪时的强制刷新。
     // 近平面在 noclip 下跳过（位置不受碰撞约束）。
+    if (this.worldWeapons && this.scene && this.gameplay) {
+      this.worldWeapons.attach(this.scene);
+      this.worldWeapons.sync(this.gameplay.inspectWorldWeapons(), now);
+    }
+    if (this.gameplay && this.tDummies.syncFromEntities((idx) => this.gameplay?.getBotActorState(idx) ?? null)) {
+      this.needsRender = true;
+    }
     const shouldRender = this.predReady || this.needsRender || this.frameOverlay !== null;
     if (shouldRender) {
       this.needsRender = false;
@@ -1141,19 +1123,66 @@ export class RendererMain extends RendererMainBase {
     this._fwdDir.set(0, 0, -1).applyQuaternion(this.camera.quaternion);
     const eye: [number, number, number] = [this.camera.position.x, this.camera.position.y, this.camera.position.z];
     const dir: [number, number, number] = [this._fwdDir.x, this._fwdDir.y, this._fwdDir.z];
-    const hit = this.gameplay.damageFromView(eye, dir, damage, reach);
+    let hit = this.gameplay.damageFromView(eye, dir, damage, reach);
+    const dummyHit = this.tDummies.damageFromRay(eye, dir, damage, reach);
+    if (dummyHit) {
+      hit += 1;
+      if (dummyHit.entityIndex !== null) {
+        this.gameplay.setBotActorHealth(dummyHit.entityIndex, dummyHit.hp);
+        this.gameplay.setBotActorOrigin(dummyHit.entityIndex, dummyHit.pos);
+      }
+    }
     if (hit > 0) this.needsRender = true;
     return { fired: true, hit };
   }
 
-  /** debug 保留主线程 Three，用于第一人称枪模叠加层。 */
-  protected createWeaponVisuals(): WeaponVisuals | null {
-    return this.renderer ? new WeaponVisuals() : null;
+  /** 仅 debug：在玩家正前方指定距离（默认 96 HU）生成一个 T 阵营测试人物，并同步注册进实体系统以触发地图地雷/机关。 */
+  spawnTDummy(distance = 96): TDummySnapshot | null {
+    if (!this.scene) return null;
+    const st = this.getCurrentState();
+    if (!st) return null;
+    this.tDummies.attach(this.scene);
+    const snap = this.tDummies.spawnInFrontOf(st.pos, st.yaw, distance, 100, (pos, maxHp, name) =>
+      this.gameplay?.addBotActor(2, pos, maxHp, name) ?? null,
+    );
+    this.needsRender = true;
+    return snap;
   }
 
-  /** 仅 debug 提供 B 键测试领取入口；正式玩法只认地图武器拾取。 */
-  protected override weaponDebugGrant(): boolean {
-    return true;
+  /** 仅 debug：清空场景中所有手动添加的 T 测试人物。 */
+  clearTDummies(): number {
+    this.gameplay?.clearBotActors();
+    const removed = this.tDummies.clear();
+    if (removed > 0) this.needsRender = true;
+    return removed;
+  }
+
+  /** 仅 debug：列出当前场景中的 T 测试人物状态。 */
+  listTDummies(): TDummySnapshot[] {
+    return this.tDummies.list();
+  }
+
+  /** 仅 debug：读取当前玩家生命值（供面板直观观察奶杖/扣血效果）。 */
+  getPlayerHealth(): number {
+    return Math.round(this.gameplay?.playerHealth ?? 100);
+  }
+
+  /** 仅 debug 完整调试模式挂载武器控制器、第一人称 92FS 枪模与地上 3D 枪模；模拟 game 模式不启用。 */
+  protected override createWeaponController(): WeaponControllerLike | null {
+    if (simulating) return null;
+    if (!this.worldWeapons) this.worldWeapons = new WorldWeaponVisuals();
+    return new WeaponController({
+      host: {
+        attack: (damage, reach) => this.attackAttempt(damage, reach),
+        viewRay: () => this.getViewRay(),
+        raycastView: (maxDistance) => this.raycastView(maxDistance),
+        setFrameOverlay: (overlay) => this.setFrameOverlay(overlay),
+        dropWeapon: () => this.gameplay?.dropHeldWeapons() ?? 0,
+        log: (message) => console.info(`[weapon] ${message}`),
+      },
+      visuals: this.renderer ? new WeaponVisuals() : null,
+      debugGrant: true,
+    });
   }
 
   /** 玩家按 G（关联）：对视线命中的可交互实体展开右侧关联浮层（常驻、可折叠/删除条目），连锁连线同时常驻；对同一实体再按 G 关闭（连线一起收起）；视线内没有可交互物时，若浮层开着也按 G 收起（根实体失效后的冻结态也能关掉）。 */
@@ -1254,20 +1283,16 @@ export class RendererMain extends RendererMainBase {
 
   /** 让记录器开始收点（之后每个物理步都会在两条线上各落一点）。 */
   startPathRecording(): void {
-    this.pathGhostPlaying = false;
     this.lastRenderRecordAtMs = 0;
     this.pathRecorder.start();
-    this.syncPathGhosts();
+    this.pathGhost.onRecordStart();
     this.needsRender = true;
   }
 
   /** 停止收点，已落的点保留在记录器里。 */
   stopPathRecording(): void {
     this.pathRecorder.stop();
-    const range = this.pathRecorder.timeRange();
-    this.pathGhostTMs = range ? range.endMs : null;
-    this.pathGhostPlaying = false;
-    this.syncPathGhosts();
+    this.pathGhost.onRecordStop();
     this.needsRender = true;
   }
 
@@ -1278,10 +1303,7 @@ export class RendererMain extends RendererMainBase {
 
   /** 清空已落的点与序号空间，但不改变当前的记录状态。 */
   clearPath(): void {
-    this.pathGhostPlaying = false;
-    this.pathGhostTMs = null;
-    this.pathGhostRangeA = null;
-    this.pathGhostRangeB = null;
+    this.pathGhost.reset();
     this.lastRenderRecordAtMs = 0;
     this.pathRecorder.clear();
     this.needsRender = true;
@@ -1290,14 +1312,14 @@ export class RendererMain extends RendererMainBase {
   /** 单独显隐渲染物理线（两条线对比时可只留 tick 线）。 */
   setPathRenderVisible(visible: boolean): void {
     this.pathRecorder.setRenderVisible(visible);
-    this.syncPathGhosts();
+    this.pathGhost.sync();
     this.needsRender = true;
   }
 
   /** 单独显隐 tick 物理线（其节点方点标记随该线一起显隐）。 */
   setPathTickVisible(visible: boolean): void {
     this.pathRecorder.setTickVisible(visible);
-    this.syncPathGhosts();
+    this.pathGhost.sync();
     this.needsRender = true;
   }
 
@@ -1313,186 +1335,19 @@ export class RendererMain extends RendererMainBase {
     this.needsRender = true;
   }
 
-  private pathGhostBounds(range: { startMs: number; endMs: number }): { minMs: number; maxMs: number } {
-    const minMs = this.pathGhostRangeA !== null
-      ? Math.max(range.startMs, Math.min(range.endMs, this.pathGhostRangeA))
-      : range.startMs;
-    const rawMax = this.pathGhostRangeB !== null
-      ? Math.max(range.startMs, Math.min(range.endMs, this.pathGhostRangeB))
-      : range.endMs;
-    const maxMs = rawMax > minMs ? rawMax : range.endMs;
-    return { minMs, maxMs };
-  }
-
-  private currentPathGhostTMs(range: { startMs: number; endMs: number }): number {
-    if (this.pathGhostTMs === null) return range.endMs;
-    return Math.max(range.startMs, Math.min(range.endMs, this.pathGhostTMs));
-  }
-
-  private syncPathGhosts(): { render: PathGhostSample | null; tick: PathGhostSample | null } {
-    const range = this.pathRecorder.timeRange();
-    if (!range) return this.pathRecorder.updateGhostsAt(null, { hideWhileRecording: true });
-    const tMs = this.currentPathGhostTMs(range);
-    return this.pathRecorder.updateGhostsAt(tMs, { hideWhileRecording: true });
-  }
-
-  setPathGhostVisible(visible: boolean): void {
-    this.pathRecorder.setGhostVisible(visible);
-    this.syncPathGhosts();
-    this.needsRender = true;
-  }
-
-  setPathGhostRatio(ratio: number): void {
-    this.pathGhostPlaying = false;
-    const range = this.pathRecorder.timeRange();
-    if (range) {
-      const clamped = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 1));
-      this.pathGhostTMs = range.startMs + range.durationMs * clamped;
-    }
-    this.syncPathGhosts();
-    this.needsRender = true;
-  }
-
-  setPathGhostElapsedMs(elapsedMs: number): void {
-    this.pathGhostPlaying = false;
-    const range = this.pathRecorder.timeRange();
-    if (range) {
-      const clamped = Math.max(0, Math.min(range.durationMs, Number.isFinite(elapsedMs) ? elapsedMs : range.durationMs));
-      this.pathGhostTMs = range.startMs + clamped;
-    }
-    this.syncPathGhosts();
-    this.needsRender = true;
-  }
-
-  stepPathGhost(line: 'render' | 'tick', delta: number): boolean {
-    this.pathGhostPlaying = false;
-    const range = this.pathRecorder.timeRange();
-    if (!range) return false;
-    const nextT = this.pathRecorder.stepTimeFrom(line, this.currentPathGhostTMs(range), delta);
-    if (nextT === null) return false;
-    this.pathGhostTMs = nextT;
-    this.syncPathGhosts();
-    this.needsRender = true;
-    return true;
-  }
-
-  seekPathGhostEdge(edge: 'start' | 'end'): void {
-    this.pathGhostPlaying = false;
-    const range = this.pathRecorder.timeRange();
-    if (!range) return;
-    const { minMs, maxMs } = this.pathGhostBounds(range);
-    this.pathGhostTMs = edge === 'start' ? minMs : maxMs;
-    this.syncPathGhosts();
-    this.needsRender = true;
-  }
-
-  setPathGhostSpeed(speed: number): void {
-    if (!Number.isFinite(speed)) return;
-    this.pathGhostSpeed = Math.max(0.05, Math.min(4, speed));
-  }
-
-  setPathGhostLoop(loop: boolean): void {
-    this.pathGhostLoop = loop;
-  }
-
-  setPathGhostRangeA(): void {
-    const range = this.pathRecorder.timeRange();
-    if (!range) return;
-    const cur = this.currentPathGhostTMs(range);
-    this.pathGhostRangeA = cur;
-    if (this.pathGhostRangeB !== null && this.pathGhostRangeB <= cur) this.pathGhostRangeB = null;
-  }
-
-  setPathGhostRangeB(): void {
-    const range = this.pathRecorder.timeRange();
-    if (!range) return;
-    const cur = this.currentPathGhostTMs(range);
-    this.pathGhostRangeB = cur;
-    if (this.pathGhostRangeA !== null && this.pathGhostRangeA >= cur) this.pathGhostRangeA = null;
-  }
-
-  clearPathGhostRange(): void {
-    this.pathGhostRangeA = null;
-    this.pathGhostRangeB = null;
-  }
-
-  isPathGhostPlaying(): boolean {
-    return this.pathGhostPlaying;
-  }
-
-  togglePathGhostPlay(): boolean {
-    const range = this.pathRecorder.timeRange();
-    if (!range || range.durationMs <= 0 || this.pathRecorder.isRecording) {
-      this.pathGhostPlaying = false;
-      return false;
-    }
-    if (this.pathGhostPlaying) {
-      this.pathGhostPlaying = false;
-      return false;
-    }
-    const { minMs, maxMs } = this.pathGhostBounds(range);
-    const cur = this.currentPathGhostTMs(range);
-    if (cur >= maxMs - 0.5 || cur < minMs) this.pathGhostTMs = minMs;
-    else this.pathGhostTMs = cur;
-    this.pathGhostPlaying = true;
-    this.pathGhostLastMs = performance.now();
-    this.syncPathGhosts();
-    this.needsRender = true;
-    return true;
-  }
-
-  getPathGhostStatus(): {
-    visible: boolean;
-    playing: boolean;
-    speed: number;
-    loop: boolean;
-    ratio: number;
-    elapsedMs: number;
-    durationMs: number;
-    renderIndex: number;
-    renderCount: number;
-    tickIndex: number;
-    tickCount: number;
-    renderPosture: string;
-    tickPosture: string;
-    gapHu: number | null;
-    rangeStartMs: number | null;
-    rangeEndMs: number | null;
-  } {
-    const range = this.pathRecorder.timeRange();
-    const durationMs = range?.durationMs ?? 0;
-    const tMs = range ? this.currentPathGhostTMs(range) : null;
-    const elapsedMs = range && tMs !== null ? Math.max(0, tMs - range.startMs) : 0;
-    const ratio = durationMs > 0 ? Math.max(0, Math.min(1, elapsedMs / durationMs)) : 1;
-    const samples = this.syncPathGhosts();
-    const fmt = (s: PathGhostSample | null): string =>
-      !s ? '无' : s.ducked ? (s.onGround ? '地面蹲' : '空中蹲') : s.onGround ? '地面站' : '空中站';
-    const gapHu = samples.render && samples.tick
-      ? Math.hypot(
-          samples.render.pos[0] - samples.tick.pos[0],
-          samples.render.pos[1] - samples.tick.pos[1],
-          samples.render.pos[2] - samples.tick.pos[2],
-        )
-      : null;
-    return {
-      visible: this.pathRecorder.isGhostVisible(),
-      playing: this.pathGhostPlaying,
-      speed: this.pathGhostSpeed,
-      loop: this.pathGhostLoop,
-      ratio,
-      elapsedMs,
-      durationMs,
-      renderIndex: tMs !== null ? this.pathRecorder.nodeIndexAt('render', tMs) : -1,
-      renderCount: this.pathRecorder.nodeCount('render'),
-      tickIndex: tMs !== null ? this.pathRecorder.nodeIndexAt('tick', tMs) : -1,
-      tickCount: this.pathRecorder.nodeCount('tick'),
-      renderPosture: fmt(samples.render),
-      tickPosture: fmt(samples.tick),
-      gapHu,
-      rangeStartMs: range && this.pathGhostRangeA !== null ? Math.max(0, this.pathGhostRangeA - range.startMs) : null,
-      rangeEndMs: range && this.pathGhostRangeB !== null ? Math.max(0, this.pathGhostRangeB - range.startMs) : null,
-    };
-  }
+  setPathGhostVisible(visible: boolean): void { this.pathGhost.setVisible(visible); }
+  setPathGhostRatio(ratio: number): void { this.pathGhost.setRatio(ratio); }
+  setPathGhostElapsedMs(elapsedMs: number): void { this.pathGhost.setElapsedMs(elapsedMs); }
+  stepPathGhost(line: 'render' | 'tick', delta: number): boolean { return this.pathGhost.step(line, delta); }
+  seekPathGhostEdge(edge: 'start' | 'end'): void { this.pathGhost.seekEdge(edge); }
+  setPathGhostSpeed(speed: number): void { this.pathGhost.setSpeed(speed); }
+  setPathGhostLoop(loop: boolean): void { this.pathGhost.setLoop(loop); }
+  setPathGhostRangeA(): void { this.pathGhost.setRangeA(); }
+  setPathGhostRangeB(): void { this.pathGhost.setRangeB(); }
+  clearPathGhostRange(): void { this.pathGhost.clearRange(); }
+  isPathGhostPlaying(): boolean { return this.pathGhost.isPlaying(); }
+  togglePathGhostPlay(): boolean { return this.pathGhost.togglePlay(); }
+  getPathGhostStatus(): PathGhostStatus { return this.pathGhost.getStatus(); }
 
   /** 折线形状统计：段数、轴对齐段数、折角超过 45° 的段数、绘制长度、节点间直线长度与两者比值。 */
   getPathShapeStats(): {
@@ -1536,236 +1391,30 @@ export class RendererMain extends RendererMainBase {
   }
 
   // 飞行轨迹录制 / 复播（面板「飞行轨迹」与 `__vbspFlight` 共用）
-  // 与上面的物理路径记录是两件事：这里采的是相机位姿，复播直接把相机钉到样本上，
-  // 不推进物理、不吃输入，所以 noclip 穿过几何、反复 seek 到同一时刻，画面都一致。
-
-  private syncFlightVisuals(): void {
-    const hideActive = this.flightPath.isRecording || this.flightPlayback !== null;
-    const label = this.config.debug.showFlightStatus ? formatFlightTrailLabel(this.getFlightStatusSnapshot()) : null;
-    this.flightVisuals.update(this.flightPath, this.flightPreviewRatio, hideActive, label);
-  }
-
-  /** 开始录制飞行轨迹（清空已有轨迹；复播中调用会先停掉复播，避免把复播位姿录进去）。 */
-  startFlightRecording(): void {
-    this.stopFlightPlayback();
-    this.flightPath.start(performance.now());
-    this.flightVisuals.rebuildTrail(this.flightPath);
-    this.syncFlightVisuals();
-    this.needsRender = true;
-  }
-
-  /** 停止录制：已落的点保留，可继续导出 / 复播。 */
-  stopFlightRecording(): void {
-    this.flightPath.stop();
-    this.flightPreviewRatio = 1;
-    this.flightVisuals.rebuildTrail(this.flightPath);
-    this.syncFlightVisuals();
-    this.needsRender = true;
-  }
-
-  /** 是否正在录制飞行轨迹。 */
-  isFlightRecording(): boolean {
-    return this.flightPath.isRecording;
-  }
-
-  /** 清空飞行轨迹（不改录制状态；复播中调用会先停掉复播）。 */
-  clearFlightPath(): void {
-    this.stopFlightPlayback();
-    this.flightPath.clear();
-    this.flightPreviewRatio = 1;
-    this.flightVisuals.rebuildTrail(this.flightPath);
-    this.syncFlightVisuals();
-    this.needsRender = true;
-  }
-
-  /** 记录当前地图名（导出轨迹时写进 meta；`loadScene` 成功后由 app.ts 调用）。 */
-  setFlightMapName(name: string): string {
-    this.flightMapName = name;
-    return this.flightMapName;
-  }
-
-  /** 轨迹状态：点数、时长、是否在录（复播状态另见 `getFlightPlayback`）。 */
-  getFlightStatus(): FlightPathStatus {
-    return this.flightPath.status();
-  }
-
-  /** 准星旁状态条与轨迹旁标签共用的完整状态快照（录制/复播/预览）。 */
-  getFlightStatusSnapshot(): FlightStatusSnapshot {
-    const status = this.flightPath.status();
-    const preview = this.getFlightPreviewStatus();
-    return {
-      recording: status.recording,
-      count: status.count,
-      durationMs: status.durationMs,
-      playback: this.getFlightPlayback(),
-      preview: { ratio: preview.ratio, tMs: preview.tMs, durationMs: preview.durationMs },
-    };
-  }
-
-  /** 导出轨迹 JSON：`meta.map` 缺省填当前地图名。 */
-  exportFlightJson(meta: FlightFileMeta = {}): string {
-    return this.flightPath.toJson({ map: this.flightMapName, ...meta });
-  }
-
-  /** 载入轨迹 JSON（替换当前轨迹，不开始录制）；格式错时抛错，由 UI/脚本显示。 */
-  loadFlightJson(text: string): FlightLoadResult {
-    const result = this.flightPath.loadJson(text);
-    this.flightPreviewRatio = 1;
-    this.flightVisuals.rebuildTrail(this.flightPath);
-    this.syncFlightVisuals();
-    this.needsRender = true;
-    return result;
-  }
-
-  /** 从头复播（需要已载入轨迹）。`speed` 夹到 [0.05, 16]，`loop` 为真时播到末尾回绕。复播期间输入被清零（否则物理会把角色推走），相机完全由轨迹决定。 */
-  playFlight(opts: { speed?: number; loop?: boolean } = {}): boolean {
-    if (this.flightPath.count === 0) return false;
-    this.flightPlayback = {
-      tMs: 0,
-      speed: Math.max(0.05, Math.min(opts.speed ?? 1, 16)),
-      loop: opts.loop === true,
-      paused: false,
-      lastWallMs: performance.now(),
-      holdBackup: this.poseHold,
-    };
-    this.pendingDx = 0;
-    this.pendingDy = 0;
-    this.pendingKeys = 0;
-    this.syncFlightVisuals();
-    this.needsRender = true;
-    return true;
-  }
-
-  /** 暂停复播：停住时钟，但仍每帧把当前样本摆到相机上。 */
-  pauseFlight(): void {
-    if (this.flightPlayback) this.flightPlayback.paused = true;
-  }
-
-  /** 继续复播（丢弃暂停期间的时间间隙）。 */
-  resumeFlight(): void {
-    const pb = this.flightPlayback;
-    if (!pb) return;
-    pb.paused = false;
-    pb.lastWallMs = performance.now();
-  }
-
-  /** 定位到轨迹 `tMs` 并停在当前样本（复播中调用则暂停在该时刻）。截图脚本用它：`load` → `seek(t)` → 等两帧 → 截图。 */
-  seekFlight(tMs: number): void {
-    const duration = this.flightPath.durationMs;
-    const t = Math.max(0, Math.min(Number.isFinite(tMs) ? tMs : 0, duration));
-    const now = performance.now();
-    const pb = this.flightPlayback;
-    if (pb) {
-      pb.tMs = t;
-      pb.paused = true;
-      pb.lastWallMs = now;
-    } else {
-      this.flightPlayback = {
-        tMs: t,
-        speed: 1,
-        loop: false,
-        paused: true,
-        lastWallMs: now,
-        holdBackup: this.poseHold,
-      };
-    }
-    this.pendingDx = 0;
-    this.pendingDy = 0;
-    this.pendingKeys = 0;
-    this.syncFlightVisuals();
-    this.needsRender = true;
-  }
-
-  /** 结束复播并把位姿冻结还原成复播前的状态（相机随即回到物理/用户钉点）。 */
-  stopFlightPlayback(): void {
-    const pb = this.flightPlayback;
-    if (!pb) return;
-    this.flightPlayback = null;
-    this.poseHold = pb.holdBackup;
-    this.syncFlightVisuals();
-    this.needsRender = true;
-  }
-
-  setFlightVisualVisible(visible: boolean): void {
-    this.flightVisuals.setVisible(visible);
-    this.syncFlightVisuals();
-    this.needsRender = true;
-  }
-
-  setFlightPreviewRatio(ratio: number): void {
-    this.flightPreviewRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 1));
-    this.syncFlightVisuals();
-    this.needsRender = true;
-  }
-
-  getFlightPreviewStatus(): { visible: boolean; ratio: number; tMs: number; durationMs: number } {
-    const durationMs = this.flightPath.durationMs;
-    return {
-      visible: this.flightVisuals.isVisible(),
-      ratio: this.flightPreviewRatio,
-      tMs: durationMs * this.flightPreviewRatio,
-      durationMs,
-    };
-  }
-
-  /** 是否处于复播（含暂停）。 */
-  isFlightPlaying(): boolean {
-    return this.flightPlayback !== null;
-  }
-
-  /** 运行期改复播速率（面板下拉即时生效，不必重播）。 */
-  setFlightSpeed(speed: number): void {
-    const pb = this.flightPlayback;
-    if (!pb || !Number.isFinite(speed)) return;
-    pb.speed = Math.max(0.05, Math.min(speed, 16));
-  }
-
-  /** 运行期改循环开关（播到末尾时才用得上）。 */
-  setFlightLoop(loop: boolean): void {
-    if (this.flightPlayback) this.flightPlayback.loop = loop;
-  }
-
-  /** 复播进度快照（面板状态行/脚本用）；未复播返回 null。 */
-  getFlightPlayback(): { tMs: number; durationMs: number; speed: number; loop: boolean; paused: boolean } | null {
-    const pb = this.flightPlayback;
-    if (!pb) return null;
-    return { tMs: pb.tMs, durationMs: this.flightPath.durationMs, speed: pb.speed, loop: pb.loop, paused: pb.paused };
-  }
-
-  /** 每帧推进复播：按墙钟前进 `tMs`，取插值样本写进 `poseHold`。播到末尾时 `loop` 回绕，否则停在末尾（保持画面，不弹回玩家位置）。 */
-  private advanceFlightPlayback(nowMs: number): void {
-    const pb = this.flightPlayback;
-    if (!pb) return;
-    const duration = this.flightPath.durationMs;
-    if (!pb.paused) {
-      pb.tMs += Math.max(0, nowMs - pb.lastWallMs) * pb.speed;
-      pb.lastWallMs = nowMs;
-      if (pb.tMs >= duration) {
-        if (pb.loop && duration > 0) pb.tMs = pb.tMs % duration;
-        else {
-          pb.tMs = duration;
-          pb.paused = true;
-        }
-      }
-    }
-    // 复播期不让输入影响物理：相机由轨迹决定，但角色乱跑会把实体/触发器带偏
-    this.pendingDx = 0;
-    this.pendingDy = 0;
-    this.pendingKeys = 0;
-    const sample = this.flightPath.sampleAt(pb.tMs);
-    if (!sample) {
-      this.stopFlightPlayback();
-      return;
-    }
-    this.poseHold = {
-      x: sample.x,
-      y: sample.y,
-      z: sample.z,
-      yawRad: sample.yaw * DEG2RAD,
-      pitchRad: sample.pitch * DEG2RAD,
-    };
-    this.needsRender = true;
-  }
+  // 飞行轨迹录制 / 复播 / 预览委托给共享控制器 src/debug-tools/flight-session.ts。
+  private syncFlightVisuals(): void { this.flightSession.syncVisuals(); }
+  startFlightRecording(): void { this.flightSession.startRecording(); }
+  stopFlightRecording(): void { this.flightSession.stopRecording(); }
+  isFlightRecording(): boolean { return this.flightSession.isRecording(); }
+  clearFlightPath(): void { this.flightSession.clear(); }
+  setFlightMapName(name: string): string { return this.flightSession.setMapName(name); }
+  getFlightStatus(): FlightPathStatus { return this.flightSession.getStatus(); }
+  getFlightStatusSnapshot(): FlightStatusSnapshot { return this.flightSession.getStatusSnapshot(); }
+  exportFlightJson(meta: FlightFileMeta = {}): string { return this.flightSession.exportJson(meta); }
+  loadFlightJson(text: string): FlightLoadResult { return this.flightSession.loadJson(text); }
+  playFlight(opts: { speed?: number; loop?: boolean } = {}): boolean { return this.flightSession.play(opts); }
+  pauseFlight(): void { this.flightSession.pause(); }
+  resumeFlight(): void { this.flightSession.resume(); }
+  seekFlight(tMs: number): void { this.flightSession.seek(tMs); }
+  stopFlightPlayback(): void { this.flightSession.stopPlayback(); }
+  setFlightVisualVisible(visible: boolean): void { this.flightSession.setVisualVisible(visible); }
+  setFlightPreviewRatio(ratio: number): void { this.flightSession.setPreviewRatio(ratio); }
+  getFlightPreviewStatus(): { visible: boolean; ratio: number; tMs: number; durationMs: number } { return this.flightSession.getPreviewStatus(); }
+  isFlightPlaying(): boolean { return this.flightSession.isPlaying(); }
+  setFlightSpeed(speed: number): void { this.flightSession.setSpeed(speed); }
+  setFlightLoop(loop: boolean): void { this.flightSession.setLoop(loop); }
+  getFlightPlayback(): FlightPlaybackSnapshot | null { return this.flightSession.getPlayback(); }
+  private advanceFlightPlayback(nowMs: number): void { this.flightSession.advancePlayback(nowMs); }
 
   /** 应用配置 patch：先按 `section` 把字段并进 `config[section]`，再做该段的联动—— `lighting` 只标脏重渲（基础灯未装配，见字段区注释）、`debug` 重灌三组可视化开关与准星开关、`input` 交给相机控制器、`texture` 触发一次画质应用、`lod` 只需重渲一帧。 */
   applyConfigPatch(section: keyof RuntimeConfig, patch: Record<string, unknown>): void {
@@ -1968,9 +1617,9 @@ export class RendererMain extends RendererMainBase {
   override setPredictionHull(halfWidth: number, standHeight: number, duckHeight: number): void {
     super.setPredictionHull(halfWidth, standHeight, duckHeight);
     this.pathRecorder.setHull(halfWidth, standHeight, duckHeight);
-    this.flightVisuals.setHull(halfWidth, standHeight, duckHeight);
-    this.flightVisuals.rebuildTrail(this.flightPath);
-    this.syncPathGhosts();
+    this.flightSession.visuals.setHull(halfWidth, standHeight, duckHeight);
+    this.flightSession.rebuildTrail();
+    this.pathGhost.sync();
     this.syncFlightVisuals();
   }
 
@@ -2175,5 +1824,3 @@ export class RendererMain extends RendererMainBase {
   }
 
 }
-
-const DEG2RAD = Math.PI / 180;

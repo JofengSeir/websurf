@@ -1,24 +1,32 @@
 /** WebSurf-game — 主线程入口（`main` 装配全流程，文件末 `void main` 触发）。 */
 
-import { createConfig, LOCKED_TICK_RATE, applyConfigPatch } from './config.js'; import { optDom } from './dom-optional.js';
+import { createConfig, LOCKED_TICK_RATE, applyConfigPatch } from './config.js';
 import type { RuntimeConfig } from './config.js';
 import { BspProcessor, decode_vtf_to_png, decompress_mtz } from '../pkg/websurf_wasm.js';
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
-import { ACTION_LABELS, codeLabel, loadKeymap, type BindableAction } from '../../../src/ts-shared/input/keymap.js';
-import type { KeyState } from '../../../src/ts-shared/input/key-mask.js';
-import { installCloseGuard } from '../../../src/ts-shared/dom/close-guard.js';
-import { createMapReloadScheduler } from '../../../src/ts-shared/app/map-reload.js';
-import { bindBuildRevCopy, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import { loadKeymap, type BindableAction } from '../../../src/ts-shared/input/keymap.js';
+import { createDprWatcher, createMapReloadScheduler, installCloseGuard } from '../../../src/ts-shared/dom/browser-lifecycle.js';
+import { bindBuildRevCopy, optDom, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import {
+  bindBspDropTarget,
+  bindRenderFrameLoop,
+  bindSpawnSelector,
+  createAttackFeedback,
+  createKeyHudController,
+  createQeStepper,
+  createSpeedHudController,
+} from '../../../src/ts-shared/app/play-session.js';
 import { createLoadingOverlay } from '../../../src/ts-shared/dom/loading-overlay.js';
 import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { roundEndNotice, type RoundPhase } from '../../../src/ts-shared/gameplay/round-controller.js';
-import { createDprWatcher } from '../../../src/ts-shared/dom/dpr-watcher.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
-import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
-import { buildWorldBundle } from '../../../src/ts-shared/phys/world-builder.js'; import { loadBspInWorker } from '../../../src/ts-shared/app/bsp-worker-client.js'; import { buildSkyboxCubeTexture, collectSkyboxFaces, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js'; import { fogParamsFromEntities } from '../../../src/renderer-shared/environment/fog-controller.js'; import { skyCameraFromEntities, type SkyCameraParams } from '../../../src/renderer-shared/environment/miniature-sky.js';
+import { bindAdaptiveMouseDelta, layerMouseDelta } from '../../../src/ts-shared/input/input-layer.js';
+import { populateSpawnSelect, runBspLoadPipeline } from '../../../src/ts-shared/app/bsp-load-pipeline.js';
+import { createLowFpsMonitor } from '../../../src/ts-shared/app/perf-diag.js';
+import { buildSkyboxCubeTexture, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js';
 import { RendererMain } from './renderer/renderer-main.js';
 import { PanelController } from './panel/panel-controller.js';
 import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
@@ -64,8 +72,10 @@ const dom = {
 } as const;
 
 const keyboard = new KeyboardInput(loadKeymap());
+const keyHud = createKeyHudController(dom.keys);
+const speedHud = createSpeedHudController(dom.statsEl);
 // 键位表变更 → 立即刷新左下角按键簇标签；HUD 与面板读同一份 loadKeymap
-keyboard.onKeymapChange(() => syncKeyHudLabels());
+keyboard.onKeymapChange(() => keyHud.syncLabels());
 const mouseBuffer = new MouseBuffer();
 const pointerLock = new PointerLockController();
 
@@ -173,7 +183,7 @@ async function main(): Promise<void> {
   renderer.setOptimizeFlags(config.optimize);
 
   // 5. 输入绑定（按键簇标签先就位，避免首帧显示 HTML 里的默认键名）
-  initKeyHud();
+  keyHud.init();
   bindInput();
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
@@ -231,24 +241,7 @@ function createGameHooks(
 function bindInput(): void {
   if (!dom.canvas) return;
   keyboard.bind(window);
-  let shotFeedbackTimer = 0;
-  let hitFeedbackTimer = 0;
-  /** 左键开火反馈：miss 也闪一下准星，命中才显示中心交叉标记。 */
-  const showAttackFeedback = (hit: number): void => {
-    const crosshair = document.getElementById('crosshair');
-    if (!crosshair) return;
-    crosshair.classList.remove('firing');
-    void crosshair.offsetWidth;
-    crosshair.classList.add('firing');
-    window.clearTimeout(shotFeedbackTimer);
-    shotFeedbackTimer = window.setTimeout(() => crosshair.classList.remove('firing'), 90);
-    if (hit <= 0) return;
-    crosshair.classList.remove('hit');
-    void crosshair.offsetWidth;
-    crosshair.classList.add('hit');
-    window.clearTimeout(hitFeedbackTimer);
-    hitFeedbackTimer = window.setTimeout(() => crosshair.classList.remove('hit'), 180);
-  };
+  const showAttackFeedback = createAttackFeedback(() => document.getElementById('crosshair'));
 
   // +use：F 键（按住不重复触发）。与 WASD 同口径，只在 Pointer Lock 锁定时生效；
   // 选靶由渲染器按相机视线完成，按钮/门走地图既有实体 I/O。
@@ -355,101 +348,28 @@ function bindInput(): void {
   });
 
   // 拖放 .bsp 载图。
-  window.addEventListener('dragover', (e) => {
-    if (e.dataTransfer?.types?.includes('Files')) e.preventDefault();
-  });
-  window.addEventListener('drop', (e) => {
-    const file = e.dataTransfer?.files?.[0];
-    if (!file) return;
-    e.preventDefault();
-    if (!/\.bsp$/i.test(file.name)) return;
+  bindBspDropTarget((file) => {
     void loadMapFile(file);
   });
 
   dom.respawnBtn?.addEventListener('click', () => bridge?.sendRespawn());
 
-  // Spawn 选择（input + change 双监听：重选当前值/部分浏览器只触发 input 时也能响应；去重防重复传送）。统一走 bridge.sendTeleport
-  let lastTeleportIdx = -1;
-  const onSpawnPick = (idx: number): void => {
-    if (idx === lastTeleportIdx || Number.isNaN(idx)) return;
-    lastTeleportIdx = idx;
-    bridge?.sendTeleport(idx);
-  };
-  dom.spawnSelect?.addEventListener('change', (e) => {
-    onSpawnPick(parseInt((e.target as HTMLSelectElement).value, 10));
-  });
-  dom.spawnSelect?.addEventListener('input', (e) => {
-    onSpawnPick(parseInt((e.target as HTMLSelectElement).value, 10));
-  });
+  // Spawn 选择（input + change 双监听，去重防重复传送）。统一走 bridge.sendTeleport
+  bindSpawnSelector(dom.spawnSelect, (idx) => bridge?.sendTeleport(idx));
 }
 
-/** 低帧自检：把「为什么这台机器只有 N FPS」一次性打出来（GPU/焦点/视口），避免用户只能报「帧率不行」而无定位信息。仅在低帧时打印，正常机器零噪音。 */
-let lowFpsWarnedAt = 0;
-let lowFpsStreak = 0;
-/** 最近 120 帧帧间隔环形缓冲：热路径只写槽位，不再 push/shift（长会话零数组搬移）。 */
-const frameDeltas = new Float64Array(120);
-let frameDeltaAt = 0;
-let frameDeltaCount = 0;
-/** 低帧自检排序缓冲：复用模块级数组，避免每次告警都新分配 + GC（只在低频告警路径写）。 */
-const sortedFrameDeltas = new Float64Array(frameDeltas.length);
-function reportLowFps(fps: number, now: number): void {
-  if (!sceneReady) return; // 加载/合并期本来就会掉帧，不算问题
-  lowFpsStreak++;
-  if (lowFpsStreak < 3 || now - lowFpsWarnedAt < 8000) return;
-  lowFpsWarnedAt = now;
-  lowFpsStreak = 0;
-  // 仅在低频自检（≥8s 一次）时按有效样本排序；复用模块级 scratch（零分配），
-  // 环形缓冲未回绕时 tail 槽是初始 0，只取前 `count` 个有效样本。
-  const count = frameDeltaCount;
-  const sorted = sortedFrameDeltas.subarray(0, count);
-  sorted.set(frameDeltas.subarray(0, count));
-  sorted.sort();
-  const median = count ? sorted[Math.floor(count / 2)] : 0;
-  let gpu = '?';
-  try {
-    const canvas = document.querySelector('canvas');
-    const gl = canvas?.getContext('webgl2') as WebGL2RenderingContext | null;
-    const dbg = gl?.getExtension('WEBGL_debug_renderer_info');
-    gpu = dbg ? String(gl!.getParameter(dbg.UNMASKED_RENDERER_WEBGL)) : 'unmasked-unavailable';
-  } catch {
-    /* 取不到就不写 */
-  }
-  const canvas = document.querySelector('canvas');
-  const mem = (performance as unknown as { memory?: { usedJSHeapSize: number; jsHeapSizeLimit: number } }).memory;
-  const info = {
-    fps,
-    frameMs: +median.toFixed(2),
-    gpu,
-    canvas: canvas ? `${canvas.width}x${canvas.height}` : 'none',
-    cssSize: `${innerWidth}x${innerHeight}`,
-    dpr: devicePixelRatio,
-    visible: document.visibilityState,
-    focused: document.hasFocus(),
-    heapMB: mem ? +(mem.usedJSHeapSize / 1048576).toFixed(0) : undefined,
-  };
-  console.warn('[perf] 低帧自检', info);
-  if (dom.fpsEl) {
-    const hint = /swiftshader|software|basic render/i.test(info.gpu)
-      ? '软件渲染（浏览器没启用 GPU：设置 → 系统和性能 → 使用硬件加速 → 重启浏览器）'
-      : /intel/i.test(info.gpu)
-        ? '核显渲染'
-        : info.visible !== 'visible'
-          ? '页面在后台被限帧'
-          : !info.focused
-            ? '窗口未聚焦（浏览器可能限帧）'
-            : `GPU: ${info.gpu}`;
-    dom.fpsEl.title = `${JSON.stringify(info, null, 2)}\n${hint}`;
-    dom.fpsEl.textContent = `${fps} FPS ⚠`;
-  }
-}
+const lowFpsMonitor = createLowFpsMonitor({
+  isSceneReady: () => sceneReady,
+  getFpsEl: () => dom.fpsEl,
+});
 
 /** 主线程渲染前采样：按键/滚轮 → 主线程物理输入（与渲染同帧同拍，消除独立 rAF 顺序错位带来的 1 帧延迟）。 */
 function startInputLoop(): void {
   let fpsFrames = 0;
   let fpsTime = 0;
-  let lastQeMs = 0;
   let lastFrameAt = 0;
   let lastWorkerFrames = renderer?.getRenderedFrameCount() ?? null;
+  const stepQeDx = createQeStepper();
   // 跨屏 DPR 变化（浏览器不派发 resize）：共享轮询器每 30 帧读一次，变了按新 dpr 重设尺寸。
   const dprWatcher = createDprWatcher((dpr) => {
     if (dom.canvas) renderer?.resize(dom.canvas.clientWidth, dom.canvas.clientHeight, dpr);
@@ -460,11 +380,7 @@ function startInputLoop(): void {
     panel?.tickComputeHud(now);
     // FPS 显示（左上角，每秒刷新；不依赖场景就绪）
     fpsFrames++;
-    if (lastFrameAt !== 0) {
-      frameDeltas[frameDeltaAt] = now - lastFrameAt;
-      frameDeltaAt = (frameDeltaAt + 1) % frameDeltas.length;
-      if (frameDeltaCount < frameDeltas.length) frameDeltaCount++;
-    }
+    if (lastFrameAt !== 0) lowFpsMonitor.recordFrameDelta(now - lastFrameAt);
     lastFrameAt = now;
     if (now - fpsTime >= 1000) {
       const workerFrames = renderer?.getRenderedFrameCount() ?? null;
@@ -475,8 +391,7 @@ function startInputLoop(): void {
       }
       lastWorkerFrames = workerFrames;
       if (dom.fpsEl) dom.fpsEl.textContent = displayFps < 50 ? `${displayFps} FPS ⚠` : `${displayFps} FPS`;
-      if (displayFps < 50) reportLowFps(displayFps, now);
-      else lowFpsStreak = 0;
+      lowFpsMonitor.reportSample(displayFps, now);
       fpsFrames = 0;
       fpsTime = now;
     }
@@ -485,120 +400,24 @@ function startInputLoop(): void {
     // 这里双保险防 ESC 前后按键状态残留）
     const keyState = keyboard.getStateRef();
     const mask = pointerLock.isLocked() ? keysToMask(keyState) : 0;
-    updateKeyHud(keyState); // 左下角按键簇高亮（仅状态变化时写 DOM）
+    keyHud.update(keyState); // 左下角按键簇高亮（仅状态变化时写 DOM）
     // 滚轮跳：仅锁定时并入本帧输入（消费一次即清；renderer.feedInput 内对 wheelJump 做锁存，防被高刷覆盖）
     const maskWithWheel = pointerLock.isLocked() && wheelJumpPending ? mask | KEY_MASK.wheelJump : mask;
     wheelJumpPending = false;
-    // Q/E 转向 → 等效鼠标增量：按住时折算到鼠标的量上，但作为独立增量；与真实鼠标同一输入通道（feedInput 入队、计算步消费同源输入 → 角度天然一致）。
-    const dtF = lastQeMs === 0 ? 1 / 144 : Math.min((now - lastQeMs) / 1000, 0.1);
-    lastQeMs = now;
-    const qe = qeEquivalentDx(config.input.yawBindSpeed, dtF);
-    const qeDx = (maskWithWheel & KEY_MASK.yawRight ? qe : 0) - (maskWithWheel & KEY_MASK.yawLeft ? qe : 0);
+    // Q/E 转向 → 等效鼠标增量：与真实鼠标同一输入通道。
+    const qeDx = stepQeDx(now, maskWithWheel, config.input.yawBindSpeed);
     renderer?.feedInput(qeDx, 0, maskWithWheel); // 主线程物理按键 + Q/E 等效鼠标量
     // 速度面板 8Hz（0.125s）
     if (now - speedUpdateAt >= 125) {
       speedUpdateAt = now;
-      updateSpeedHud();
+      if (renderer) {
+        const mode = config.hud.speedMode;
+        const { main: mainText, second: secondText } = speedReadout(renderer.getCurrentVel(), mode);
+        speedHud.update(mode, mainText, secondText);
+      }
     }
   };
-  if (renderer) {
-    renderer.onBeforeRender = sampleFrame;
-  } else {
-    const tick = (now: number): void => {
-      requestAnimationFrame(tick);
-      sampleFrame(now);
-    };
-    requestAnimationFrame(tick);
-  }
-}
-
-/** 速度面板的持久子节点：数字用 Text、分隔符/单位用 span，首版建好后只改 nodeValue/display。 */
-interface SpeedHudNodes {
-  main: Text;
-  sep: HTMLSpanElement;
-  second: Text;
-  unit: HTMLSpanElement;
-}
-let speedHudNodes: SpeedHudNodes | null = null;
-/** 上一次渲染内容键（mode|主数字|次数字）：未变化时零 DOM 写。 */
-let lastSpeedKey = '';
-
-/** 首次创建持久子节点（后续只更新文本节点）。 */
-function ensureSpeedHudNodes(el: HTMLElement): SpeedHudNodes {
-  if (speedHudNodes) return speedHudNodes;
-  el.textContent = '';
-  const main = document.createTextNode('');
-  const sep = document.createElement('span');
-  sep.className = 'vsep';
-  sep.textContent = '｜';
-  sep.style.display = 'none';
-  const second = document.createTextNode('');
-  const unit = document.createElement('span');
-  unit.className = 'unit';
-  unit.textContent = ' u/s';
-  el.append(main, sep, second, unit);
-  speedHudNodes = { main, sep, second, unit };
-  return speedHudNodes;
-}
-
-/** 速度面板：从主线程唯一物理线采样，8Hz 低频。纯数字无文字；文本未变时不触碰 DOM。 */
-function updateSpeedHud(): void {
-  if (!renderer || !dom.statsEl) return;
-  const v = renderer.getCurrentVel();
-  const mode = config.hud.speedMode;
-  const { main: mainText, second: secondText } = speedReadout(v, mode);
-  const key = `${mode}|${mainText}|${secondText}`;
-  if (key === lastSpeedKey) return;
-  lastSpeedKey = key;
-  const nodes = ensureSpeedHudNodes(dom.statsEl);
-  nodes.main.nodeValue = mainText;
-  nodes.second.nodeValue = secondText;
-  nodes.sep.style.display = secondText === '' ? 'none' : '';
-}
-
-// 左下角按键簇（#keys）：标签取自当前键位、高亮取实时输入
-/** 键簇覆盖的动作（与 index.html 的 data-action 一一对应）。 */
-const KEY_HUD_ACTIONS: readonly BindableAction[] = [
-  'yawLeft', 'forward', 'yawRight', 'left', 'backward', 'right', 'duck', 'jump',
-];
-const keyHudEls = new Map<BindableAction, HTMLElement>();
-
-/** 初始化：按 data-action 收集 8 个键位元素并写入首版标签。 */
-function initKeyHud(): void {
-  if (!dom.keys) return;
-  for (const el of Array.from(dom.keys.querySelectorAll<HTMLElement>('[data-action]'))) {
-    const action = el.dataset.action as BindableAction | undefined;
-    if (action && KEY_HUD_ACTIONS.includes(action)) keyHudEls.set(action, el);
-  }
-  syncKeyHudLabels();
-}
-
-/** 写入标签：取该动作第一个绑定键的显示名（与面板「按键」模块同源：`loadKeymap` + `codeLabel`），随面板改键更新。 */
-function syncKeyHudLabels(): void {
-  if (keyHudEls.size === 0) return;
-  const keymap = loadKeymap();
-  for (const [action, el] of keyHudEls) {
-    const codes = keymap[action] ?? [];
-    if (codes.length === 0) {
-      el.textContent = '—';
-      el.classList.add('off');
-      el.title = `${ACTION_LABELS[action]}：未绑定（已禁用）`;
-    } else {
-      el.textContent = codeLabel(codes[0]);
-      el.classList.remove('off');
-      el.title = `${ACTION_LABELS[action]}（${codes.map(codeLabel).join(' / ')}）`;
-    }
-  }
-}
-
-/** 高亮：逐帧调用，但仅在状态变化时写 DOM（静止时零开销）。 */
-let keyHudMask = -1;
-function updateKeyHud(state: KeyState): void {
-  if (keyHudEls.size === 0 || !dom.keys) return;
-  const mask = keysToMask(state);
-  if (mask === keyHudMask) return;
-  keyHudMask = mask;
-  for (const [action, el] of keyHudEls) el.classList.toggle('on', action !== 'noclip' && state[action] === true);
+  bindRenderFrameLoop(renderer, sampleFrame);
 }
 
 /** 最近一次载入的地图文件引用（面板重载类项改完要重建它；File 引用不占内存）。 */
@@ -641,7 +460,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
   showLoading(fileName);
   await new Promise((r) => setTimeout(r, 0)); // 让 UI 先更新（解析耗时较长）
   try {
-    const workerRes = await loadBspInWorker({
+    const { bundle, skyboxFaces, fogParams, skyCamera } = await runBspLoadPipeline({
       worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
       wasm: {
         inlineB64: readEmbedded('__VBSP_WASM_B64__'),
@@ -651,33 +470,10 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       bspBytes: bytes,
       colliderEncoding: 'bin',
       onProgress: (stage) => advanceLoading(stage),
+      createMainProcessor: (b) => new BspProcessor(b) as BspProcessor & SkyboxProcessorLike,
+      decodeVtfToPng: (v) => decode_vtf_to_png(v),
+      decompressMtz: decompress_mtz,
     });
-    let skyboxFaces: ReturnType<typeof collectSkyboxFaces>;
-    let entitiesJson: string;
-    let bundle: Awaited<ReturnType<typeof buildWorldBundle>>;
-    if (workerRes) {
-      console.info(`[load-bsp] Worker 解析完成 (${workerRes.elapsedMs.toFixed(0)}ms)`);
-      skyboxFaces = workerRes.skyboxFaces;
-      entitiesJson = workerRes.entitiesJson;
-      bundle = workerRes.bundle;
-    } else {
-      const proc = new BspProcessor(new Uint8Array(bytes)) as BspProcessor & SkyboxProcessorLike;
-      try {
-        skyboxFaces = collectSkyboxFaces(proc, (v) => decode_vtf_to_png(v));
-        entitiesJson = proc.parse_entities();
-        bundle = await buildWorldBundle(proc, {
-          // 主线程物理与 BSP Loader Worker 只接收 WSBW 二进制（colliderEncoding: 'bin'），避免序列化两份大 JSON。
-          colliderEncoding: 'bin',
-          decompressMtz: decompress_mtz,
-          onProgress: (stage) => advanceLoading(stage),
-        });
-      } finally {
-        // 借用结束（含异常）后显式释放 wasm 句柄；bundle 里的字节/JSON 都已拷贝出来。
-        proc.free();
-      }
-    }
-    const fogParams = fogParamsFromEntities(entitiesJson);
-    const skyCamera: SkyCameraParams | null = skyCameraFromEntities(entitiesJson);
 
     // 渲染场景（GLB + PVS + spawn）
     advanceLoading('构建渲染场景 (GLB)');
@@ -700,6 +496,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       fogParams,
       skyCamera,
       entityIoJson: bundle.entityIoJson,
+      colorCorrectionsJson: bundle.colorCorrectionsJson,
     });
 
     // 主线程物理世界（唯一物理世界）
@@ -734,17 +531,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
     );
     // 出生点下拉
     if (dom.spawnSelect) {
-      const spawnPoints = (JSON.parse(bundle.spawnJson) as {
-        spawn_points?: Array<{ classname: string; origin: number[] }>;
-      }).spawn_points ?? [];
-      const escHtml = (s: string): string =>
-        s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-      dom.spawnSelect.innerHTML = spawnPoints
-        .map(
-          (sp, i) =>
-            `<option value="${i}">${i}: ${escHtml(sp.classname)} (${sp.origin.map((n) => n.toFixed(0)).join(',')})</option>`,
-        )
-        .join('');
+      populateSpawnSelect(dom.spawnSelect, bundle.spawnJson);
       dom.spawnSelect.disabled = false;
     }
     if (dom.respawnBtn) dom.respawnBtn.disabled = false;

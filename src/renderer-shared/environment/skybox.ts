@@ -1,6 +1,6 @@
 /** 天空盒（2D cubemap）：把 BSP 的 worldspawn.skyname 与 pakfile 内 6 面 skybox 素材解析成一组 PNG，并装配成 Three.js 的 CubeTexture 作为 scene.background。 */
 import * as THREE from 'three';
-import { create2dCanvas } from '../render/canvas-compat.js';
+import { create2dCanvas } from '../render/create-renderer.js';
 import {
   collectSkyboxFaces,
   skynameFromEntities,

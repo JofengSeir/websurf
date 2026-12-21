@@ -106,6 +106,7 @@ pub struct PakfileModels {
     pub models: Vec<InMemoryModel>,
     pub static_props: Vec<StaticProp>,
     pub entry_names: Vec<String>,
+    pub prop_lightmap_atlas: Option<crate::ppl::PropLightmapAtlas>,
 }
 
 /// [`collect_pakfile_models`] 的命名结构体版本；调用方用 `Rc<PakfileModels>` 缓存后即可
@@ -114,8 +115,7 @@ pub fn collect_pakfile_models_bundle(
     bsp: &vbsp::Bsp,
     vhv_log: VhvLog,
 ) -> Result<PakfileModels, String> {
-    let (models, static_props, entry_names) = collect_pakfile_models(bsp, vhv_log)?;
-    Ok(PakfileModels { models, static_props, entry_names })
+    collect_pakfile_models_inner(bsp, vhv_log)
 }
 
 /// 提取被静态道具或带模型实体引用、且 `.mdl` / `.vvd` / `.dx90.vtx` 三件齐全的模型。
@@ -132,6 +132,14 @@ pub fn collect_pakfile_models(
     bsp: &vbsp::Bsp,
     vhv_log: VhvLog,
 ) -> Result<(Vec<InMemoryModel>, Vec<StaticProp>, Vec<String>), String> {
+    let bundle = collect_pakfile_models_inner(bsp, vhv_log)?;
+    Ok((bundle.models, bundle.static_props, bundle.entry_names))
+}
+
+fn collect_pakfile_models_inner(
+    bsp: &vbsp::Bsp,
+    vhv_log: VhvLog,
+) -> Result<PakfileModels, String> {
     // 1. 被静态道具**或带模型实体**（`prop_dynamic` 等）引用的模型路径集合
     let mut referenced: HashSet<String> = HashSet::new();
     let prop_models = bsp.static_props().map(|p| p.model().to_string());
@@ -149,6 +157,7 @@ pub fn collect_pakfile_models(
     let mut zip_guard = zip.lock().map_err(|e| format!("pakfile 锁定失败: {e}"))?;
     let mut entry_names: Vec<String> = Vec::with_capacity(zip_guard.len());
     let mut vhv_blobs: HashMap<usize, (Vec<u8>, bool)> = HashMap::new();
+    let mut ppl_blobs: HashMap<usize, Vec<u8>> = HashMap::new();
     for i in 0..zip_guard.len() {
         if let Ok(mut entry) = zip_guard.by_index(i) {
             let name = entry.name().to_string();
@@ -168,6 +177,14 @@ pub fn collect_pakfile_models(
                         if is_hdr || !vhv_blobs.contains_key(&idx) {
                             vhv_blobs.insert(idx, (buf, is_hdr));
                         }
+                    }
+                }
+            } else if lower.starts_with("texelslighting_") && lower.ends_with(".ppl") {
+                let idx_part = &lower["texelslighting_".len()..lower.len() - 4];
+                if let Ok(idx) = idx_part.parse::<usize>() {
+                    let mut buf = Vec::with_capacity(entry.size() as usize);
+                    if std::io::Read::read_to_end(&mut entry, &mut buf).is_ok() && !buf.is_empty() {
+                        ppl_blobs.insert(idx, buf);
                     }
                 }
             }
@@ -206,29 +223,76 @@ pub fn collect_pakfile_models(
         });
     }
 
-    // 4. 静态道具放置表：GLB 节点与碰撞体共用同一份派生，逐实例挂两级光照——第 1 级是
-    //    `vhv_blobs` 里的逐顶点预烘焙光照（解析出 `colors` 才计成功），第 2 级是
-    //    `bsp.prop_ambient_cube(i)` 的 leaf ambient cube；两者都取不到时字段为 `None`，
-    //    由集成层 / 渲染端自行回退。`solid` 直接透传实体的 solid 数值（`as u8`）。
+    // 4. 解析并打包静态道具逐 texel 光照图（`texelslighting_<idx>.ppl`）。
+    let mdl_checksums: HashMap<&str, u32> = models
+        .iter()
+        .filter_map(|m| {
+            if m.mdl.len() < 12 {
+                return None;
+            }
+            let csum = u32::from_le_bytes([m.mdl[8], m.mdl[9], m.mdl[10], m.mdl[11]]);
+            Some((m.name.as_str(), csum))
+        })
+        .collect();
+    let mut ppl_entries: Vec<(usize, crate::ppl::PropTexelLightmap)> = Vec::new();
+    for (i, prop) in bsp.static_props().enumerate() {
+        if prop
+            .flags
+            .contains(vbsp::StaticPropLumpFlags::NO_PER_TEXEL_LIGHTING)
+        {
+            continue;
+        }
+        let Some(raw) = ppl_blobs.get(&i) else {
+            continue;
+        };
+        let Some(lm) = crate::ppl::parse_ppl(raw) else {
+            continue;
+        };
+        if let Some(&expected) = mdl_checksums.get(prop.model()) {
+            if lm.checksum != expected {
+                continue;
+            }
+        }
+        ppl_entries.push((i, lm));
+    }
+    let (prop_lightmap_atlas, ppl_rects) = match crate::ppl::pack_prop_lightmaps(&ppl_entries) {
+        Some((atlas, rects)) => (Some(atlas), rects),
+        None => (None, HashMap::new()),
+    };
+
+    // 5. 静态道具放置表：GLB 节点与碰撞体共用同一份派生，逐实例按优先级挂光照——
+    //    第 0 级是 `.ppl` 逐 texel 光照图集（`lightmap_rect`），第 1 级是 `vhv_blobs`
+    //    逐顶点预烘焙光照，第 2 级是 `bsp.prop_ambient_cube(i)` 的 leaf ambient cube。
     let mut vhv_ok = 0usize;
     let mut vhv_bad = 0usize;
     let static_props: Vec<StaticProp> = bsp
         .static_props()
         .enumerate()
         .map(|(i, prop)| {
-            let vertex_lighting = match vhv_blobs
-                .get(&i)
-                .and_then(|(b, is_hdr)| crate::vhv::parse_vhv_with_mode(b, *is_hdr))
+            let lightmap_placement = ppl_rects.get(&i).copied();
+            let lightmap_rect = lightmap_placement.map(|p| p.rect);
+            let lightmap_page = lightmap_placement.map(|p| p.page).unwrap_or(0);
+            let vertex_lighting = if lightmap_rect.is_some()
+                || prop
+                    .flags
+                    .contains(vbsp::StaticPropLumpFlags::NO_PER_VERTEX_LIGHTING)
             {
-                Some(v) => {
-                    vhv_ok += 1;
-                    Some(v.colors)
-                }
-                None => {
-                    if vhv_blobs.contains_key(&i) {
-                        vhv_bad += 1;
+                None
+            } else {
+                match vhv_blobs
+                    .get(&i)
+                    .and_then(|(b, is_hdr)| crate::vhv::parse_vhv_with_mode(b, *is_hdr))
+                {
+                    Some(v) => {
+                        vhv_ok += 1;
+                        Some(v.colors)
                     }
-                    None
+                    None => {
+                        if vhv_blobs.contains_key(&i) {
+                            vhv_bad += 1;
+                        }
+                        None
+                    }
                 }
             };
             StaticProp {
@@ -239,6 +303,8 @@ pub fn collect_pakfile_models(
                 skin: prop.skin,
                 ambient_cube: bsp.prop_ambient_cube(i),
                 vertex_lighting,
+                lightmap_rect,
+                lightmap_page,
             }
         })
         .collect();
@@ -246,11 +312,15 @@ pub fn collect_pakfile_models(
     let log = match vhv_log {
         VhvLog::Never => false,
         VhvLog::Always => true,
-        VhvLog::IfAnyProp => !vhv_blobs.is_empty() || !static_props.is_empty(),
+        VhvLog::IfAnyProp => !vhv_blobs.is_empty() || !ppl_blobs.is_empty() || !static_props.is_empty(),
     };
     if log {
+        let page_count = prop_lightmap_atlas.as_ref().map(|a| a.pages.len()).unwrap_or(0);
         eprintln!(
-            "[vhv] prop 逐顶点预烘焙光照：pakfile 命中 {} 个文件，解析成功 {} 个，解析失败 {} 个，共 {} 个 prop",
+            "[vhv] prop 光照：ppl 命中 {} / 打包 {}（{} 页），vhv 命中 {} / 成功 {} / 失败 {}，共 {} 个 prop",
+            ppl_blobs.len(),
+            ppl_rects.len(),
+            page_count,
             vhv_blobs.len(),
             vhv_ok,
             vhv_bad,
@@ -258,7 +328,12 @@ pub fn collect_pakfile_models(
         );
     }
 
-    Ok((models, static_props, entry_names))
+    Ok(PakfileModels {
+        models,
+        static_props,
+        entry_names,
+        prop_lightmap_atlas,
+    })
 }
 
 /// 从 BSP 实体里挑出**真光源**（`light` / `light_spot` / `light_environment`），

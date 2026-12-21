@@ -19,13 +19,13 @@ import type { RenderSession } from '../../renderer-shared/scene/render-session.j
 import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
 import type { RenderEntityCmd } from '../../renderer-shared/render/render-sab.js';
 import { createScreenFade, type CoreScreenFade } from '../../renderer-shared/render/screen-fade.js';
-import { WeaponController } from '../../renderer-shared/weapon/weapon-controller.js';
+import { createGameTextOverlay, type CoreGameTextOverlay } from '../../renderer-shared/render/game-text-overlay.js';
 import type {
   AttackResult,
   FrameOverlay,
   ViewHit,
   ViewRay,
-  WeaponVisualsLike,
+  WeaponControllerLike,
 } from '../../renderer-shared/weapon/types.js';
 import { RuntimeTeleport } from '../gameplay/runtime-teleport.js';
 
@@ -86,6 +86,7 @@ export interface PredictionPhysApi {
   set_death_y(y: number): void;
   set_hull(halfWidth: number, standHeight: number, duckHeight: number): void;
   set_noclip(active: boolean): void;
+  set_velocity?(vx: number, vy: number, vz: number): void;
   set_params(json: string): void;
   set_state(
     x: number, y: number, z: number,
@@ -200,6 +201,25 @@ export abstract class RendererMainBase {
   protected defaultBhopSpeedClamp = false;
   protected defaultGravity = 800;
 
+  /** 移动刷子/旋转实体的三槽插值轨迹：与相机共用同一固定步长相位，适配 60Hz/144Hz/240Hz 等所有刷新率。 */
+  private readonly brushOffsetTracks = new Map<number, {
+    prev2: [number, number, number];
+    prev: [number, number, number];
+    cur: [number, number, number];
+    pending: [number, number, number] | null;
+    lastApplied: [number, number, number];
+    active: boolean;
+  }>();
+  private readonly brushRotTracks = new Map<number, {
+    prev2: [number, number, number];
+    prev: [number, number, number];
+    cur: [number, number, number];
+    pending: [number, number, number] | null;
+    lastApplied: [number, number, number];
+    active: boolean;
+  }>();
+  private emitRenderEntityCmd: ((cmd: RenderEntityCmd) => void) | undefined;
+
   /** 共享渲染会话与动态实体显隐/位移控制器。 */
   protected session: RenderSession | null = null;
   protected brushVisibility: BrushEntityVisibility | null = null;
@@ -207,8 +227,9 @@ export abstract class RendererMainBase {
   protected gameplay: EntityGameplay | null = null;
   /** 核心运行时功能（地图/玩家语义，不再依赖插件宿主）。 */
   private screenFade: CoreScreenFade | null = null;
+  private gameTextOverlay: CoreGameTextOverlay | null = null;
   private runtimeTeleport: RuntimeTeleport | null = null;
-  private weapons: WeaponController | null = null;
+  private weapons: WeaponControllerLike | null = null;
   /** 回合状态变化回调（端入口接聊天提示等）。 */
   onRoundStateChange: ((state: RoundState) => void) | null = null;
 
@@ -226,11 +247,9 @@ export abstract class RendererMainBase {
   protected abstract raycastView(maxDistance: number): ViewHit | null;
   /** 子类实现：注册/注销主场景渲染后的第一人称叠加回调。 */
   protected abstract setFrameOverlay(overlay: FrameOverlay | null): void;
-  /** 子类实现：按端是否拥有主线程渲染器来创建枪模叠加层；无 Three 时返回 null。 */
-  protected abstract createWeaponVisuals(): WeaponVisualsLike | null;
-  /** debug 允许 B 键领取测试枪；game 默认关闭，只认地图拾取。 */
-  protected weaponDebugGrant(): boolean {
-    return false;
+  /** 仅启用武器调试的端覆写返回控制器；未开放武器的端（如 game）默认返回 null，不打包武器逻辑与枪模。 */
+  protected createWeaponController(): WeaponControllerLike | null {
+    return null;
   }
 
   protected holdPoint: Omit<PlayerFullState, 'vx' | 'vy' | 'vz'> | null = null;
@@ -287,6 +306,7 @@ export abstract class RendererMainBase {
     this.cameraPrev = snap ? next : prev;
     this.cameraCur = next;
     this.cameraCurAtMs = now;
+    this.commitBrushInterpStep(snap);
     if (snap || this.isPoseHeld()) {
       this.viewYaw = next.yaw;
       this.viewPitch = next.pitch;
@@ -294,13 +314,113 @@ export abstract class RendererMainBase {
     }
   }
 
-  /** 仅对位置插值。相位早于上一步时回溯一个区间，转向始终用最新视觉角度。 */
+  /** 每次固定物理步结束时轮转移动刷子的三槽样本，静止超过两拍自动退出插值循环。 */
+  private commitBrushInterpStep(snap: boolean): void {
+    for (const [entity, track] of this.brushOffsetTracks) {
+      if (!track.active && !track.pending) continue;
+      const next = track.pending ?? track.cur;
+      track.pending = null;
+      const dx = next[0] - track.cur[0];
+      const dy = next[1] - track.cur[1];
+      const dz = next[2] - track.cur[2];
+      const jumpSnap = snap || (dx * dx + dy * dy + dz * dz > 256 * 256);
+      if (jumpSnap) {
+        track.prev2 = [next[0], next[1], next[2]];
+        track.prev = [next[0], next[1], next[2]];
+        track.cur = [next[0], next[1], next[2]];
+      } else {
+        track.prev2 = track.prev;
+        track.prev = track.cur;
+        track.cur = [next[0], next[1], next[2]];
+      }
+      const still = track.prev2[0] === track.prev[0] && track.prev2[1] === track.prev[1] && track.prev2[2] === track.prev[2]
+        && track.prev[0] === track.cur[0] && track.prev[1] === track.cur[1] && track.prev[2] === track.cur[2];
+      if (still) {
+        track.active = false;
+        this.pushBrushOffsetToRender(entity, track.cur, track.lastApplied);
+      } else {
+        track.active = true;
+      }
+    }
+    for (const [entity, track] of this.brushRotTracks) {
+      if (!track.active && !track.pending) continue;
+      const next = track.pending ?? track.cur;
+      track.pending = null;
+      if (snap) {
+        track.prev2 = [next[0], next[1], next[2]];
+        track.prev = [next[0], next[1], next[2]];
+        track.cur = [next[0], next[1], next[2]];
+      } else {
+        track.prev2 = track.prev;
+        track.prev = track.cur;
+        track.cur = [next[0], next[1], next[2]];
+      }
+      const still = track.prev2[0] === track.prev[0] && track.prev2[1] === track.prev[1] && track.prev2[2] === track.prev[2]
+        && track.prev[0] === track.cur[0] && track.prev[1] === track.cur[1] && track.prev[2] === track.cur[2];
+      if (still) {
+        track.active = false;
+        this.pushBrushRotToRender(entity, track.cur, track.lastApplied);
+      } else {
+        track.active = true;
+      }
+    }
+  }
+
+  private pushBrushOffsetToRender(entity: number, offset: [number, number, number], last: [number, number, number]): boolean {
+    if (last[0] === offset[0] && last[1] === offset[1] && last[2] === offset[2]) return false;
+    last[0] = offset[0];
+    last[1] = offset[1];
+    last[2] = offset[2];
+    this.brushVisibility?.setEntityOffset(entity, offset);
+    this.session?.setEntityOffset(entity, offset);
+    this.emitRenderEntityCmd?.({ kind: 'brush-offset', entity, offset: [offset[0], offset[1], offset[2]] });
+    return true;
+  }
+
+  private pushBrushRotToRender(entity: number, angles: [number, number, number], last: [number, number, number]): boolean {
+    if (last[0] === angles[0] && last[1] === angles[1] && last[2] === angles[2]) return false;
+    last[0] = angles[0];
+    last[1] = angles[1];
+    last[2] = angles[2];
+    this.brushVisibility?.setEntityRotation(entity, angles);
+    this.session?.setEntityRotation(entity, angles);
+    this.emitRenderEntityCmd?.({ kind: 'brush-rotation', entity, angles: [angles[0], angles[1], angles[2]] });
+    return true;
+  }
+
+  /** 按与相机完全一致的插值相位刷新所有活跃移动/旋转刷子，消除跨刷新率拍频抖动。 */
+  private interpolateBrushTransforms(signed: number): boolean {
+    let changed = false;
+    const alpha = signed < 0 ? 1 + signed : signed;
+    for (const [entity, track] of this.brushOffsetTracks) {
+      if (!track.active) continue;
+      const from = signed < 0 ? track.prev2 : track.prev;
+      const to = signed < 0 ? track.prev : track.cur;
+      const ox = alpha === 1 ? to[0] : from[0] + (to[0] - from[0]) * alpha;
+      const oy = alpha === 1 ? to[1] : from[1] + (to[1] - from[1]) * alpha;
+      const oz = alpha === 1 ? to[2] : from[2] + (to[2] - from[2]) * alpha;
+      if (this.pushBrushOffsetToRender(entity, [ox, oy, oz], track.lastApplied)) changed = true;
+    }
+    for (const [entity, track] of this.brushRotTracks) {
+      if (!track.active) continue;
+      const from = signed < 0 ? track.prev2 : track.prev;
+      const to = signed < 0 ? track.prev : track.cur;
+      const rx = alpha === 1 ? to[0] : from[0] + (to[0] - from[0]) * alpha;
+      const ry = alpha === 1 ? to[1] : from[1] + (to[1] - from[1]) * alpha;
+      const rz = alpha === 1 ? to[2] : from[2] + (to[2] - from[2]) * alpha;
+      if (this.pushBrushRotToRender(entity, [rx, ry, rz], track.lastApplied)) changed = true;
+    }
+    return changed;
+  }
+
+  /** 仅对位置插值。相位早于上一步时回溯一个区间，转向始终用最新视觉角度；同时以同相位插值移动刷子。 */
   protected sampleCameraPose(tickHz: number, overshootSec: number): boolean {
     const cur = this.cameraCur;
     if (!cur) return false;
     const prev = this.cameraPrev;
     let x = cur.x, y = cur.y, z = cur.z;
     let eyeHeight = cur.eyeHeight;
+    let brushesChanged = false;
     if (prev && this.simClock?.running) {
       const step = 1 / tickHz;
       const phase = this.physicsAccumulator + this.simClock.pendingMs / 1000 - overshootSec;
@@ -313,13 +433,15 @@ export abstract class RendererMainBase {
         y = alpha === 1 ? to.y : from.y + (to.y - from.y) * alpha;
         z = alpha === 1 ? to.z : from.z + (to.z - from.z) * alpha;
         eyeHeight = alpha === 1 ? to.eyeHeight : from.eyeHeight + (to.eyeHeight - from.eyeHeight) * alpha;
+        brushesChanged = this.interpolateBrushTransforms(signed);
       }
     }
     this.lastCamEyeHeight = eyeHeight;
     const yaw = (this.viewInitialized ? this.viewYaw : cur.yaw) * DEG2RAD;
     const pitch = (this.viewInitialized ? this.viewPitch : cur.pitch) * DEG2RAD;
     const last = this.lastCamPose;
-    if (last.x === x && last.y === y && last.z === z && last.yaw === yaw && last.pitch === pitch) return false;
+    const camChanged = last.x !== x || last.y !== y || last.z !== z || last.yaw !== yaw || last.pitch !== pitch;
+    if (!camChanged && !brushesChanged) return false;
     last.x = x;
     last.y = y;
     last.z = z;
@@ -405,7 +527,7 @@ export abstract class RendererMainBase {
     this.getPredictionPhys()?.set_hull(halfWidth, standHeight, duckHeight);
   }
 
-  /** noclip 开关同步到物理实例，并清空待喂输入。 */
+  /** noclip 开关同步到物理实例并清空待喂输入；飞行速度由 Rust noclip_step 实时写入，关闭时保留飞行惯性。 */
   setPredictionNoclip(active: boolean): void {
     try {
       this.getPredictionPhys()?.set_noclip(active);
@@ -489,9 +611,24 @@ export abstract class RendererMainBase {
     return this.weapons?.canUsePrimaryAttack() ?? false;
   }
 
-  /** 当前核心武器状态行（诊断/测试用）。 */
+  /** 当前武器控制器（仅 debug 完整模式非空，供调试面板读取与操作）。 */
+  getWeaponController(): WeaponControllerLike | null {
+    return this.weapons;
+  }
+
+  /** 当前武器状态行（诊断/测试用）。 */
   weaponStatusText(): string {
     return this.weapons?.statusText() ?? '';
+  }
+
+  /** 调试端面板按钮领取测试枪。 */
+  grantDebugWeapon(): boolean {
+    return this.weapons?.grantDebugWeapon() ?? false;
+  }
+
+  /** 面板按钮触发主动换弹。 */
+  reloadWeapon(): boolean {
+    return this.weapons?.reloadWeapon() ?? false;
   }
 
   /** 释放核心运行时功能（两端换图/卸载时由子类调用）。 */
@@ -502,6 +639,8 @@ export abstract class RendererMainBase {
     this.runtimeTeleport = null;
     this.screenFade?.dispose();
     this.screenFade = null;
+    this.gameTextOverlay?.dispose();
+    this.gameTextOverlay = null;
   }
 
   /** 装配共享 `EntityGameplay` 宿主（debug/game 同构的 6 条实体→渲染同步通道）。 */
@@ -510,6 +649,8 @@ export abstract class RendererMainBase {
     this.disposeCoreFeatures();
     this.screenFade = createScreenFade();
     this.screenFade.onMapLoad();
+    this.gameTextOverlay = createGameTextOverlay();
+    this.gameTextOverlay.onMapLoad();
     this.runtimeTeleport = new RuntimeTeleport({
       getPlayerState: () => {
         const st = this.getPredictionPhys()?.state() as
@@ -531,18 +672,8 @@ export abstract class RendererMainBase {
       log: (message) => console.info(`[runtime-teleport] ${message}`),
     });
     this.runtimeTeleport.onMapLoad();
-    this.weapons = new WeaponController({
-      host: {
-        attack: (damage, reach) => this.attackAttempt(damage, reach),
-        viewRay: () => this.getViewRay(),
-        raycastView: (maxDistance) => this.raycastView(maxDistance),
-        setFrameOverlay: (overlay) => this.setFrameOverlay(overlay),
-        log: (message) => console.info(`[weapon] ${message}`),
-      },
-      visuals: this.createWeaponVisuals(),
-      debugGrant: this.weaponDebugGrant(),
-    });
-    this.weapons.onMapLoad();
+    this.weapons = this.createWeaponController();
+    this.weapons?.onMapLoad();
     this.brushVisibility?.setCloneObserver((entityIndex, group) => {
       this.session?.registerDynamicEntityGroup(
         entityIndex,
@@ -550,6 +681,9 @@ export abstract class RendererMainBase {
       );
     });
     const emitCmd = opts.onRenderEntityCmd;
+    this.emitRenderEntityCmd = emitCmd;
+    this.brushOffsetTracks.clear();
+    this.brushRotTracks.clear();
     this.gameplay = new EntityGameplay({
       getPlayerState: () =>
         ((this.getPredictionPhys()?.state() as RawPlayerState | undefined) ?? { posX: 0, posY: 0, posZ: 0 }),
@@ -561,6 +695,7 @@ export abstract class RendererMainBase {
       initialUserSpeedCap: opts.initialUserSpeedCap,
       onEntityEvent: (event) => {
         this.screenFade?.onEvent(event);
+        this.gameTextOverlay?.onEvent(event);
         this.runtimeTeleport?.onEntityEvent(event);
         this.weapons?.onEntityEvent(event);
         opts.onEntityEvent?.(event);
@@ -579,6 +714,9 @@ export abstract class RendererMainBase {
         opts.onRoundStateChange?.(state);
         this.onRoundStateChange?.(state);
       },
+      onRoundTransition: (kind, info) => {
+        this.weapons?.onRoundTransition?.(kind, info.playerAlive);
+      },
       onWorldTextChange: (entity, update) => {
         this.session?.setWorldText(entity, update);
         emitCmd?.({ kind: 'worldtext', entity, update });
@@ -589,19 +727,66 @@ export abstract class RendererMainBase {
         session?.setThruster?.(entity, state);
         opts.onThrusterChange?.(entity, state);
       },
+      onColorCorrectionChange: (change) => {
+        this.session?.applyColorCorrectionChange(change);
+        emitCmd?.({ kind: 'color-correction', change });
+      },
+      onTonemapChange: (change) => {
+        this.session?.applyTonemapChange(change);
+      },
       onBrushSolidChange: (entity, solid) => {
         this.brushVisibility?.setEntityHidden(entity, !solid);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !solid });
       },
       onBrushOffsetChange: (entity, offset) => {
-        this.brushVisibility?.setEntityOffset(entity, offset);
-        this.session?.setEntityOffset(entity, offset);
-        emitCmd?.({ kind: 'brush-offset', entity, offset: [offset[0], offset[1], offset[2]] });
+        const copy: [number, number, number] = [offset[0], offset[1], offset[2]];
+        if (!this.simClock?.running) {
+          this.brushOffsetTracks.delete(entity);
+          this.brushVisibility?.setEntityOffset(entity, copy);
+          this.session?.setEntityOffset(entity, copy);
+          emitCmd?.({ kind: 'brush-offset', entity, offset: [copy[0], copy[1], copy[2]] });
+          return;
+        }
+        let track = this.brushOffsetTracks.get(entity);
+        if (!track) {
+          track = {
+            prev2: [copy[0], copy[1], copy[2]],
+            prev: [copy[0], copy[1], copy[2]],
+            cur: [copy[0], copy[1], copy[2]],
+            pending: null,
+            lastApplied: [NaN, NaN, NaN],
+            active: false,
+          };
+          this.brushOffsetTracks.set(entity, track);
+          this.pushBrushOffsetToRender(entity, copy, track.lastApplied);
+          return;
+        }
+        track.pending = copy;
       },
       onBrushRotationChange: (entity, angles) => {
-        this.brushVisibility?.setEntityRotation(entity, angles);
-        this.session?.setEntityRotation(entity, angles);
-        emitCmd?.({ kind: 'brush-rotation', entity, angles: [angles[0], angles[1], angles[2]] });
+        const copy: [number, number, number] = [angles[0], angles[1], angles[2]];
+        if (!this.simClock?.running) {
+          this.brushRotTracks.delete(entity);
+          this.brushVisibility?.setEntityRotation(entity, copy);
+          this.session?.setEntityRotation(entity, copy);
+          emitCmd?.({ kind: 'brush-rotation', entity, angles: [copy[0], copy[1], copy[2]] });
+          return;
+        }
+        let track = this.brushRotTracks.get(entity);
+        if (!track) {
+          track = {
+            prev2: [copy[0], copy[1], copy[2]],
+            prev: [copy[0], copy[1], copy[2]],
+            cur: [copy[0], copy[1], copy[2]],
+            pending: null,
+            lastApplied: [NaN, NaN, NaN],
+            active: false,
+          };
+          this.brushRotTracks.set(entity, track);
+          this.pushBrushRotToRender(entity, copy, track.lastApplied);
+          return;
+        }
+        track.pending = copy;
       },
       onPropVisibleChange: (entity, visible) => {
         this.brushVisibility?.setEntityHidden(entity, !visible);
@@ -612,6 +797,7 @@ export abstract class RendererMainBase {
         if (cloned) {
           this.session?.registerDynamicEntityGroup(dstEntity, cloned as Parameters<RenderSession['registerDynamicEntityGroup']>[1]);
         }
+        this.session?.cloneExtraEntity(srcEntity, dstEntity, offset);
         emitCmd?.({
           kind: 'brush-clone',
           srcEntity,
@@ -620,8 +806,11 @@ export abstract class RendererMainBase {
         });
       },
       onBrushRemove: (entity) => {
+        this.brushOffsetTracks.delete(entity);
+        this.brushRotTracks.delete(entity);
         this.brushVisibility?.removeEntityGroup(entity);
         this.session?.unregisterDynamicEntityGroup(entity);
+        this.session?.removeExtraEntity(entity);
         emitCmd?.({ kind: 'brush-remove', entity });
       },
       onSpriteVisibleChange: (entity, visible) => {
@@ -631,6 +820,10 @@ export abstract class RendererMainBase {
       onBeamVisibleChange: (entity, visible) => {
         this.session?.setBeamVisible(entity, visible);
         emitCmd?.({ kind: 'beam-visible', entity, visible });
+      },
+      onDynamicLightActiveChange: (entity, active) => {
+        this.session?.setDynamicLightActive(entity, active);
+        emitCmd?.({ kind: 'dlight-active', entity, active });
       },
       onParticleActiveChange: (entity, active) => {
         this.session?.setParticleActive(entity, active);
@@ -643,6 +836,60 @@ export abstract class RendererMainBase {
     });
     this.gameplay.setBaseGravity(this.defaultGravity);
     this.gameplay.load(entityIoJson, opts.teleportJson, opts.mapName);
+  }
+
+  /** 主动切入下一回合（保留关卡计数器与跨关状态）。 */
+  startNextRound(): boolean {
+    return this.gameplay?.startNextRound() ?? false;
+  }
+
+  /** 复原当前关卡（回合号与跨关进度不变，仅复位本关动态场景与本关内拾取）。 */
+  resetCurrentStage(): boolean {
+    return this.gameplay?.resetCurrentStage() ?? false;
+  }
+
+  /** 原地重载地图（归零回合数，不重解析 BSP/GLB）。 */
+  restartMap(): boolean {
+    return this.gameplay?.restartMap() ?? false;
+  }
+
+  /** 当前回合与关卡计数器只读快照（供 debug 回合面板展示）。 */
+  getRoundSnapshot(): { state: RoundState; levelCounter: number | null } | null {
+    if (!this.gameplay) return null;
+    return {
+      state: this.gameplay.roundState,
+      levelCounter: this.gameplay.levelCounterValue(),
+    };
+  }
+
+  /** 诊断用：导出当前存活实体清单（供 debug F12 控制台查询）。 */
+  inspectEntities() {
+    return this.gameplay?.inspectEntities() ?? [];
+  }
+
+  /** 诊断用：导出当前地图全部 `point_template` 蓝图及成员（仅 debug 控制台使用）。 */
+  inspectTemplates() {
+    return this.gameplay?.inspectTemplates() ?? [];
+  }
+
+  /** 诊断用：查询实体 I/O 触发链（仅 debug 控制台使用）。 */
+  inspectIO(keyword: string) {
+    return this.gameplay?.inspectIO(keyword) ?? [];
+  }
+
+  /** 诊断用：等价于 `ent_fire` 手动触发实体输入（仅 debug 控制台使用）。 */
+  fireEntityInput(target: string, inputName: string, param = ''): number {
+    return this.gameplay?.fireEntityInput(target, inputName, param) ?? 0;
+  }
+
+  /** 玩家当前阵营（2=T 僵尸，3=CT 人类）。 */
+  getPlayerTeam(): number {
+    return this.gameplay?.getPlayerTeam() ?? 3;
+  }
+
+  /** 手动切换玩家阵营（仅 debug 调试面板 / F12 使用）。 */
+  setPlayerTeam(team: number): boolean {
+    return this.gameplay?.setPlayerTeam(team) ?? false;
   }
 }
 

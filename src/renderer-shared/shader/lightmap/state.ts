@@ -63,8 +63,17 @@ const lightFloorUniform = { value: readLightFloorOverride() ?? 0 };
 const vhvGainUniform = { value: readVhvGainOverride() ?? 1 };
 
 /** prop 光照基线倍率 = `2^2.2 = 4.5948`（外部参照实现平价）。 */
-/** 量级补偿（cube 路径）。 */
+/** 量级补偿（cube 路径，raw fallback 默认）。 */
 const PROP_CUBE_GAIN = 2.44;
+/** WorldLights 已烘焙进 prop ambient cube 的路径：实测 max auto exposure 2.0 + cc1 下 2.44 仍偏亮，校准为 1.0。 */
+const WORLD_LIGHTS_PROP_CUBE_GAIN = 1.0;
+/** 由 RenderSession 按当前地图是否带 WorldLights 在装配前切换；raw fallback 不降档。 */
+let worldLightsPropCubeGainActive = false;
+
+/** 装配前告知当前地图的 WorldLights 是否生效（由 RenderSession 在建立 PvsManager 后调用）。 */
+export function setWorldLightsPropCubeGainActive(active: boolean): void {
+	worldLightsPropCubeGainActive = active;
+}
 
 /** 运行期覆盖 prop 量级补偿：`window.__vbspPropCubeGain = 4`（需在加载前注入，因为补偿烘在 cube 上、材质编译时读取）。用于免重建的 A/B。 */
 function readPropCubeGainOverride(): number | null {
@@ -73,9 +82,13 @@ function readPropCubeGainOverride(): number | null {
 	return typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : null;
 }
 
-/** 实际生效的 prop 量级补偿（覆盖优先）。 */
+/** 实际生效的 prop 量级补偿：显式覆盖优先；WorldLights 路径默认 1.0，raw fallback 仍 2.44。 */
 function effectivePropCubeGain(): number {
-	return readPropCubeGainOverride() ?? PROP_CUBE_GAIN;
+	const override = readPropCubeGainOverride();
+	// 2.44 是 render prefs 默认档写入的旧默认值；在 WorldLights 路径它表示「未显式改档」，
+	// 自动切到实测校准的 1.0；其它显式值（如 A/B 的 1.0）仍直接覆盖。
+	if (override != null && !(worldLightsPropCubeGainActive && override === PROP_CUBE_GAIN)) return override;
+	return worldLightsPropCubeGainActive ? WORLD_LIGHTS_PROP_CUBE_GAIN : PROP_CUBE_GAIN;
 }
 
 /** 应用共享层默认档（三端 init 的唯一调用点；不要在 apps/ 里逐项写死）。 */

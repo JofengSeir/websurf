@@ -1,8 +1,6 @@
 /** WebSurf-viewer — BSP 地图预览 + Shavit `.replay` 记录回放 + Source `.dem` 录像回放。 */
 
-import { installCloseGuard } from '../../ts-shared/dom/close-guard.js';
-import { createMapReloadScheduler } from '../../ts-shared/app/map-reload.js';
-import { createDprWatcher } from '../../ts-shared/dom/dpr-watcher.js';
+import { createDprWatcher, createMapReloadScheduler, installCloseGuard } from '../../ts-shared/dom/browser-lifecycle.js';
 import { createLoadingOverlay } from '../../ts-shared/dom/loading-overlay.js';
 import { RENDER_REV } from '../../renderer-shared/scene/render-session.js';
 import { DEG2RAD, FLY_SPEED } from '../support/constants.js'; import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../renderer-shared/camera/pose-entry.js';
@@ -10,7 +8,7 @@ import { ViewerScene } from './core/scene.js';
 import { FlyCam } from './core/fly.js';
 import { resolveInitialSpawn } from './core/spawn.js';
 import type { ResolvedSpawn, SpawnSource } from './core/spawn.js';
-import type { Pose } from '../support/pose.js';
+import type { Pose } from '../types.js';
 import { humanizeBspError, loadBspFile } from './core/bsp.js';
 import type { ObserverBindings, BspLoadResult } from './core/bsp.js';
 import type { EntitySystem } from '../../ts-shared/entity/entity-system.js';
@@ -18,13 +16,13 @@ import type { PlayerState, Vec3 } from '../../ts-shared/entity/types.js';
 import { attachEntitySystem } from '../../ts-shared/entity/attach.js';
 import { DEFAULT_HULL_MAXS, DEFAULT_HULL_MINS, type RawPlayerState } from '../../ts-shared/entity/host.js';
 import { sniffFileKind } from '../support/filekind.js';
-import { checkField, el, qs, section } from '../support/dom.js';
+import { checkField, el, qs, section } from '../../ts-shared/app/dom-helpers.js';
 import { Hud } from './ui/hud.js';
 import { MapPanel } from './ui/mapinfo.js';
 import type { WorldBox } from './ui/mapinfo.js';
 import { TelemetryHud } from './ui/telemetry.js';
 import { DemoMetaStrip } from './ui/demometa.js';
-import { ChatOverlay } from './ui/chatoverlay.js';
+import { ChatOverlay } from '../../ts-shared/dom/chat-overlay.js';
 import { ReplayImporter } from '../importer.js';
 import { ReplayPanel } from '../panel.js';
 import { DemoPanel } from '../demopanel.js';
@@ -210,7 +208,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   // 画面左下角的对话浮层（`#chatOverlay`）：只显示录像「当前这一刻」附近的几条聊天
   // （15 秒淡出 / 同屏最多 5 条 / 超出丢最早那条 / 最底下是最晚的）。数据由 `onParsed` 一次性推入，
   // 时间由帧循环推进（见 `frame`）；`bottom` 由它按 `#dock` 高度动态让位。
-  const chatOverlay = new ChatOverlay(qs('chatOverlay') ?? dockFallback('chatOverlay'), qs('dock'));
+  const chatOverlay = new ChatOverlay({ root: qs('chatOverlay') ?? dockFallback('chatOverlay'), dock: qs('dock') });
 
   /** 速度读数的显隐跟随当前上场会话有没有内容（比对会话使用底部比对栏与当前帧表，不显示单轨速度）。 */
   function syncTelemetry(): void {

@@ -1,6 +1,6 @@
 /** 记录信息条（底部 dock 上层）：`.replay` 头部元信息的常驻展示位。 */
 
-import { el } from './dom.js';
+import { el } from '../../ts-shared/app/dom-helpers.js';
 import type { ReplayHeaderMeta, Track } from '../types.js';
 
 export class ReplayMetaPanel {

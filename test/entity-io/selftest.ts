@@ -14,7 +14,7 @@ import {
   FIELD_BOOLEAN, FIELD_COLOR32, FIELD_FLOAT, FIELD_INPUT, FIELD_INTEGER,
   FIELD_STRING, FIELD_VECTOR, FIELD_VOID, Variant,
 } from '../../src/ts-shared/entity/variant.js';
-import { g_Runtime } from '../../src/ts-shared/entity/runtime.js';
+import { g_Runtime } from '../../src/ts-shared/entity/types.js';
 import {
   EntitySystem, brushIntersectsAabb, createRecordingHost,
   type EntitySystemOptions,

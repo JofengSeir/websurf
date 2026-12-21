@@ -1,45 +1,30 @@
 /** 物理参数定义表：面板渲染与物理参数管理共用同一份，本文件不 import 任何物理实现。 */
-import { PHYSICS_PARAM_DEFAULTS } from '../../../../src/ts-shared/phys/param-defaults.js';
+import { PHYSICS_PARAM_DEFAULTS } from '../../ts-shared/phys/param-defaults.js';
 import {
   COMPUTE_CAP_DEFAULT,
   COMPUTE_CAP_MAX,
   COMPUTE_CAP_MIN,
-} from '../../../../src/ts-shared/app/compute-cap.js';
+} from '../../ts-shared/app/compute-cap.js';
 
-/** 参数来源：定义默认值 / 面板手动 / 地图设置（面板标签见 `apps/debug/src/app.ts` 的 `SOURCE_LABEL`）。 */
 export type ParamSource = 'mode-default' | 'manual' | 'map';
 
-/** 单个参数的定义（不含当前值）。 */
 export interface ParamDef {
-  /** 参数名：面板 `data-param` 键，同时是 `PhysicsParams.overrides` 的键。 */
   name: string;
-  /** 面板显示名。 */
   label: string;
-  /** 单位后缀；布尔项与无量纲项不填。 */
   unit?: string;
-  /** 控件类型：boolean 渲染复选框，number 渲染 range 与 number 输入联动。 */
   kind: 'number' | 'boolean';
-  /** 默认值；未被覆盖时由 `PhysicsParams.snapshot` 上报。 */
   default: number | boolean;
-  /** 数值下限（number 型使用；同时写进 range 与 number 输入的 min 属性）。 */
   min?: number;
-  /** 数值上限（同上，写 max 属性）。 */
   max?: number;
-  /** range 控件的步长。 */
   step?: number;
-  /** 作用说明：渲染成参数行的 title 属性（tooltip）。 */
   description: string;
 }
 
-/** 参数定义 + 当前值 + 来源（`physics-snapshot` 的回传项）。 */
 export interface ParamState extends ParamDef {
-  /** 当前值（覆盖值或定义默认值）。 */
   value: number | boolean;
-  /** 当前来源。 */
   source: ParamSource;
 }
 
-/** 全部参数定义（16 项）；面板行与快照都按本数组顺序。 */
 export const PARAM_DEFS: ParamDef[] = [
   {
     name: 'maxSpeed', label: '地速上限', unit: 'u/s',
@@ -123,10 +108,8 @@ export const PARAM_DEFS: ParamDef[] = [
   },
 ];
 
-/** 参数名白名单（持久化 `allowedNames` 用；顺序同 `PARAM_DEFS`，杜绝面板与存储两张表漂移）。 */
 export const PARAM_NAMES: readonly string[] = PARAM_DEFS.map((def) => def.name);
 
-/** 按 `name` 线性查找定义；未命中返回 undefined。 */
 export function findParamDef(name: string): ParamDef | undefined {
   return PARAM_DEFS.find((p) => p.name === name);
 }

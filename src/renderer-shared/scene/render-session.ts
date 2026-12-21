@@ -23,6 +23,10 @@ import {
 import { lastSkyPassTiming, renderSkyPass, type MapFogParams } from '../environment/render-sky-pass.js';
 import { BloomPostFx, DEFAULT_BLOOM_PARAMS, buildDepthProxy, markGlowMeshes, type BloomParams } from '../environment/post-fx.js';
 import { CinematicPostFx, DEFAULT_MAP_ATMOSPHERE, extractMapAtmosphere, type MapAtmosphereParams } from '../environment/cinematic-post-fx.js';
+import {
+  emptyColorCorrectionState,
+  type ColorCorrectionDebugState,
+} from '../environment/color-correction.js';
 import { ScreenOverlayFx } from '../environment/screen-overlay-fx.js';
 import { createSkyCamera, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import {
@@ -54,6 +58,7 @@ import {
 	setLightingMode as setLightingModeInShader,
 	setVhvLinear as setVhvLinearInShader,
 	getVhvLinear,
+	setWorldLightsPropCubeGainActive,
 	setSpotLights,
 	setDLights,
 	type LightingMode,
@@ -90,7 +95,7 @@ import {
 import { parseEntityIoBlocks, type EntityBlockRecords } from './particles.js';
 import { createPropAppearance, type PropAppearanceController } from './prop-appearance.js';
 import type { ViewHit } from '../weapon/types.js';
-import type { WorldTextUpdate } from '../../ts-shared/entity/types.js';
+import type { ColorCorrectionChange, TonemapChange, WorldTextUpdate } from '../../ts-shared/entity/types.js';
 import {
   parseEntityVolumeBoxes,
   type DustVolumeBox,
@@ -98,7 +103,13 @@ import {
   type RopeTextureSpec,
 } from './entity-extras/index.js';
 import { SceneExtrasManager } from './scene-extras.js';
-import { tonemapExposureScaleFromEntityIo } from '../environment/tonemap-exposure.js';
+import {
+  DEFAULT_TONEMAP_BLOOM_SCALE,
+  DEFAULT_TONEMAP_MAX_EXPOSURE,
+  DEFAULT_TONEMAP_MIN_EXPOSURE,
+  tonemapExposureFromEntityIo,
+  tonemapExposureScaleFromEntityIo,
+} from '../environment/tonemap-exposure.js';
 import {
   installSessionDiagnostics,
   recordFrameDebugTimings,
@@ -162,6 +173,8 @@ export interface RenderSceneInput {
   merge?: boolean;
   /** 实体 lump 原文（`export_entity_io` 的 `entities_text`）：`env_laser` 光束与 Source 粒子（PCF）等「实体副产物」图元的数据源，由本会话统一装配（三端同一份）。 */
   entityIoJson?: string | null;
+  /** `export_color_corrections()` 的 JSON 文本（`WorldBundle.colorCorrectionsJson`）；缺省 = 本图无 LUT。 */
+  colorCorrectionsJson?: string | null;
   /** 装配核在 lightmap 前回调（debug 的 `collectMetadata` 用它）。 */
   onRootReady?: (root: THREE.Scene, gltf: GLTF) => void;
 }
@@ -250,6 +263,8 @@ export class RenderSession {
   private clusterRebuiltHeavy = false;
   /** debug 在 frame 外单独调用 updateVisibility 时的耗时（ms），用于填充 __vbspFrameLog.vis。 */
   private lastVisMs = 0;
+  /** 全局 `__vbspColorCorrectionState()` 的状态读取闭包；dispose 时只移除自己挂的那个。 */
+  private readonly colorCorrectionStateGetter = (): ColorCorrectionDebugState => this.getColorCorrectionState();
   /** 主模型根（`mergeIntoNewRoot` 的产物；未合并时是 `assembleScene` 的 mapRoot）。 */
   private root: THREE.Object3D | null = null;
   /** `shrinkNearPlane` 的根列表：预分配后原地复用，避免每帧 `[this.root]` 分配。 */
@@ -258,6 +273,8 @@ export class RenderSession {
   private textureScrolls: TextureScrollEntry[] = [];
   /** 上一帧时间戳（毫秒）：给 `TextureScroll` 算 `dt`。 */
   private lastFrameAt = 0;
+  /** 颜色校正渐变的上一次帧时刻（ms）；换图/卸载清零，避免把上一张图的间隔带进新图。 */
+  private lastColorCorrectionFrameAt = 0;
   /** `momentary_rot_button` 实体（符文盘等）的 pivot；空 = 本图没有旋转实体。 */
   private rotButtons: RotButtonPivot[] = [];
   /** 动态实体组（`dynamic-entities.ts` 收集）；`__vbspDynamicEntityGroups === false` 时恒为空 Map。 */
@@ -292,6 +309,12 @@ export class RenderSession {
   /** 地图参数驱动的电影级全链路光影后处理（SSAO + 太阳丁达尔 + 多级 HDR 泛光 + 米氏散射）。 */
   private cinematicFx: CinematicPostFx | null = null;
   private mapAtmosphere: MapAtmosphereParams = { ...DEFAULT_MAP_ATMOSPHERE };
+  /** 地图 env_tonemap_controller 的自动曝光范围与 bloom 倍率；换图时由 loadScene 重填。 */
+  private mapTonemap = {
+    minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
+    maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
+    bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
+  };
   private screenOverlayFx: ScreenOverlayFx | null = null;
   /** 上一次标记到 `GLOW_LAYER` 的加色光效 mesh 数（变化时打日志，便于核对）。 */
   private glowMarked = 0;
@@ -377,6 +400,8 @@ export class RenderSession {
     this.camera.layers.disable(SKY_LAYER);
 
     this.spikes.installGlobals();
+    (globalThis as { __vbspColorCorrectionState?: () => ColorCorrectionDebugState }).__vbspColorCorrectionState =
+      this.colorCorrectionStateGetter;
 
     if (opts.probe !== false) {
       installRenderProbe({
@@ -462,11 +487,26 @@ export class RenderSession {
     // 只在 loadScene 入口解析一次 entityIoJson，同时喂给动态实体筛查与 setupSceneExtras。
     const entityBlocks = input.entityIoJson ? parseEntityIoBlocks(input.entityIoJson) : null;
     const entityVolumeBoxes = input.entityIoJson ? parseEntityVolumeBoxes(input.entityIoJson) : undefined;
-    const tonemap = tonemapExposureScaleFromEntityIo(input.entityIoJson);
-    setMapExposureScale(tonemap.scale);
-    if (tonemap.scale !== 1.0) {
+    const tonemap = tonemapExposureFromEntityIo(input.entityIoJson);
+    // 旧直画回退路径才消费折算式曝光倍率；CinematicPostFx 生效时固定 1.0，只由
+    // min/max 自动曝光与 AgX 决定最终亮度，避免修复 maxExposure<1 后被二次压暗。
+    const legacyScale = tonemapExposureScaleFromEntityIo(input.entityIoJson).scale;
+    this.mapTonemap = tonemap;
+    // 即使性能预设关掉 Bloom，也先建 CinematicPostFx（随后由帧循环切到轻量模式），
+    // 让自动曝光 / 色调映射始终走同一条路径。
+    const cinematicReady = this.ensureCinematicFx() !== null;
+    setMapExposureScale(cinematicReady ? 1.0 : legacyScale);
+    this.cinematicFx?.setTonemapParams(this.mapTonemap);
+    this.cinematicFx?.loadColorCorrections(input.colorCorrectionsJson ?? null);
+    if (
+      (!cinematicReady && legacyScale !== 1.0) ||
+      tonemap.minExposure !== DEFAULT_TONEMAP_MIN_EXPOSURE ||
+      tonemap.maxExposure !== DEFAULT_TONEMAP_MAX_EXPOSURE ||
+      tonemap.bloomScale !== DEFAULT_TONEMAP_BLOOM_SCALE
+    ) {
       console.info(
-        `[${this.app}][tonemap] env_tonemap_controller AutoExposure [${tonemap.min ?? '-'}, ${tonemap.max ?? '-'}] → 地图曝光倍率 ${tonemap.scale.toFixed(2)}x`,
+        `[${this.app}][tonemap] env_tonemap_controller 自动曝光 [${tonemap.minExposure}, ${tonemap.maxExposure}]，bloom 倍率 ${tonemap.bloomScale}×`
+          + (!cinematicReady && legacyScale !== 1.0 ? `，旧直画曝光倍率 ${legacyScale.toFixed(2)}x` : ''),
       );
     }
     const dynamicGroupsOn = (globalThis as Record<string, unknown>).__vbspDynamicEntityGroups !== false;
@@ -475,6 +515,7 @@ export class RenderSession {
       : null;
     const rp = readRenderPrefs();
     this.pvs = input.pvsJson ? new PvsManager(input.pvsJson) : null;
+    setWorldLightsPropCubeGainActive(this.pvs?.hasWorldLights() ?? false);
 
     const dxtCaps = detectDxtCapabilities(this.renderer);
     const asm = await assembleScene({
@@ -751,6 +792,14 @@ export class RenderSession {
     this.propAppearance?.dispose();
     this.propAppearance = null;
     setMapExposureScale(1.0);
+    this.cinematicFx?.resetColorCorrection();
+    this.lastColorCorrectionFrameAt = 0;
+    this.mapTonemap = {
+      minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
+      maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
+      bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
+    };
+    this.cinematicFx?.setTonemapParams(this.mapTonemap);
     resetWindowImposterTextures();
     // 滚动贴图属于被换下的根，disposeScene 后不能再推进（会写已释放的贴图）。
     this.textureScrolls = [];
@@ -796,6 +845,7 @@ export class RenderSession {
     clearSceneEnvironment(this.scene, { disposeBackground: true });
     this.renderer.renderLists.dispose();
     this.pvs = null;
+    setWorldLightsPropCubeGainActive(false);
     this.clusterIndex = null;
     this.clusterIndexReady = false;
     this.clusterLoadTable = null;
@@ -855,6 +905,21 @@ export class RenderSession {
     return this.extras.setBeamVisible(entityIndex, visible);
   }
 
+  /** 运行期 `light_dynamic` 开关；未知下标返回 false。 */
+  setDynamicLightActive(entityIndex: number, active: boolean): boolean {
+    return this.extras.setDynamicLightActive(entityIndex, active);
+  }
+
+  /** 运行期克隆 `light_dynamic` / `env_sprite` / `env_beam` 模板成员。 */
+  cloneExtraEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
+    return this.extras.cloneExtraEntity(srcIndex, dstIndex, offset);
+  }
+
+  /** 运行期移除动态克隆的 `light_dynamic` / `env_sprite` / `env_beam`。 */
+  removeExtraEntity(entityIndex: number): boolean {
+    return this.extras.removeExtraEntity(entityIndex);
+  }
+
   /** 运行期 `Start` / `Stop`；未知/未覆盖的 effect 返回 false。 */
   setParticleActive(entityIndex: number, active: boolean): boolean {
     return this.extras.setParticleActive(entityIndex, active);
@@ -868,6 +933,46 @@ export class RenderSession {
   /** 运行期 point_worldtext 文本/样式更新；实体不存在或不是文字实体时返回 false 且不抛错。 */
   setWorldText(entityIndex: number, update: Partial<WorldTextUpdate>): boolean {
     return this.extras.setWorldText(entityIndex, update);
+  }
+
+  /** `color_correction` 实体 I/O 的 Enable / Disable / SetWeight（按 entityIndex 匹配本图导出的 LUT）。 */
+  applyColorCorrectionChange(change: ColorCorrectionChange): boolean {
+    return this.cinematicFx?.applyColorCorrectionChange(change) ?? false;
+  }
+
+  /** `env_tonemap_controller` 实体 I/O 的运行期曝光与泛光变更。 */
+  applyTonemapChange(change: TonemapChange): void {
+    const next = { ...this.mapTonemap };
+    if (change.resetExposure) {
+      next.minExposure = DEFAULT_TONEMAP_MIN_EXPOSURE;
+      next.maxExposure = DEFAULT_TONEMAP_MAX_EXPOSURE;
+    } else {
+      if (change.minExposure === null) next.minExposure = DEFAULT_TONEMAP_MIN_EXPOSURE;
+      else if (typeof change.minExposure === 'number' && Number.isFinite(change.minExposure) && change.minExposure > 0) {
+        next.minExposure = change.minExposure;
+      }
+      if (change.maxExposure === null) next.maxExposure = DEFAULT_TONEMAP_MAX_EXPOSURE;
+      else if (typeof change.maxExposure === 'number' && Number.isFinite(change.maxExposure) && change.maxExposure > 0) {
+        next.maxExposure = change.maxExposure;
+      }
+    }
+    if (next.minExposure > next.maxExposure) {
+      const swap = next.minExposure;
+      next.minExposure = next.maxExposure;
+      next.maxExposure = swap;
+    }
+    if (change.resetBloom || change.bloomScale === null) {
+      next.bloomScale = DEFAULT_TONEMAP_BLOOM_SCALE;
+    } else if (typeof change.bloomScale === 'number' && Number.isFinite(change.bloomScale) && change.bloomScale >= 0) {
+      next.bloomScale = change.bloomScale;
+    }
+    this.mapTonemap = next;
+    this.cinematicFx?.setTonemapParams(this.mapTonemap);
+  }
+
+  /** 颜色校正状态快照（验收/调试）；无 LUT 或未载图时返回同形空状态。 */
+  getColorCorrectionState(): ColorCorrectionDebugState {
+    return this.cinematicFx?.getColorCorrectionState() ?? emptyColorCorrectionState();
   }
 
   /** 把一条源实体输入事件（`EntityEvent.kind === 'input'` 的 `detail` = `classname.InputName`）映射到图元显隐/启停。 */
@@ -1132,6 +1237,7 @@ export class RenderSession {
       try {
         this.cinematicFx = new CinematicPostFx(this.renderer);
         this.cinematicFx.setAtmosphere(this.mapAtmosphere);
+        this.cinematicFx.setTonemapParams(this.mapTonemap);
       } catch (err) {
         console.warn('[render] 电影级光影后处理初始化失败，回退直画：', err);
         this.cinematicFx = null;
@@ -1186,6 +1292,11 @@ export class RenderSession {
         }
       : NOOP_MARK;
     const frameNow = performance.now();
+    const ccDt = this.lastColorCorrectionFrameAt > 0
+      ? Math.min(0.1, (frameNow - this.lastColorCorrectionFrameAt) / 1000)
+      : 0;
+    this.lastColorCorrectionFrameAt = frameNow;
+    this.cinematicFx?.updateColorCorrection(ccDt);
     const cullAll = (globalThis as { __vbspPvsCullAll?: boolean }).__vbspPvsCullAll === true;
     const activePvs =
       this.visibility.enablePvs && this.pvs && this.pvs.enabled && (cullAll || this.lastVisibility?.pvsClusterValid !== false)
@@ -1313,7 +1424,10 @@ export class RenderSession {
     const tWaterEnd = performance.now();
     mark('water');
     const chromaActive = Boolean(this.screenOverlayFx?.active);
-    const cinematicFx = optimizeFlag('skipBloom') ? null : this.ensureCinematicFx();
+    // skipBloom 只关闭附加光效 pass，不关闭曝光与色调映射：否则 competitive 会退回
+    // 没有 AgX 肩部保护的直画路径，亮部直接硬裁白。
+    const cinematicFx = this.ensureCinematicFx();
+    cinematicFx?.setLightweight(optimizeFlag('skipBloom'));
     const overlayFx = !cinematicFx && chromaActive ? this.screenOverlayFx : null;
     const prevOutTarget = cinematicFx || overlayFx ? this.renderer.getRenderTarget() : null;
     const sceneRt = cinematicFx ? cinematicFx.beginScenePass() : overlayFx ? overlayFx.beginScenePass() : null;
@@ -1612,6 +1726,8 @@ export class RenderSession {
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
     }
+    const g = globalThis as { __vbspColorCorrectionState?: () => ColorCorrectionDebugState };
+    if (g.__vbspColorCorrectionState === this.colorCorrectionStateGetter) delete g.__vbspColorCorrectionState;
     this.disposeScene();
     this.bloomFx?.dispose();
     this.bloomFx = null;

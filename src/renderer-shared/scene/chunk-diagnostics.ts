@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 import type { VisibilityItem } from './visibility-controller.js';
 import { lookupMergeSource } from './scene-optimizer.js';
+import { resolveOriginalFaceIndex } from './cluster-filter.js';
 
 /** 沿面法线外推的距离（HU）：面本身是边界，重心必然贴着 brush。 */
 const CLUSTER_LEAK_PROBE_PUSH = [4, 16, 64, 192] as const;
@@ -279,9 +280,10 @@ export function pickChunkAt(host: ChunkDiagnosticsHost, ndcX = 0, ndcY = 0): { i
   const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
   const g = first.face?.materialIndex ?? 0;
   const mat = mats[Math.min(g, mats.length - 1)] as THREE.Material | undefined;
-  // 来源面：合并块本身无名，按 faceIndex 反查区间表 → 来源 glTF 网格名 + BSP 面号（extras.faceIndex）。
-  const src = lookupMergeSource(obj.geometry, first.faceIndex);
-  const srcTri = src && first.faceIndex != null ? Math.floor((first.faceIndex * 3 - src.start) / 3) : -1;
+  // 来源面：合并块本身无名，先将 PVS 过滤重排后的 faceIndex 还原为原始三角形下标，再反查区间表。
+  const origFace = resolveOriginalFaceIndex(obj, first.faceIndex);
+  const src = lookupMergeSource(obj.geometry, origFace);
+  const srcTri = src && origFace != null ? Math.floor((origFace * 3 - src.start) / 3) : -1;
   return {
     idx,
     name: obj.name || '(anon)',

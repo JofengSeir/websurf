@@ -271,10 +271,26 @@ export class EntityExtras {
 
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     this.dynamicLights?.setEntityOffset(entityIndex, offset);
+    this.sprites?.setEntityOffset(entityIndex, offset);
+    this.beams?.setEntityOffset(entityIndex, offset);
   }
 
   setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
     this.dynamicLights?.setEntityRotation(entityIndex, angles);
+  }
+
+  cloneEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
+    const a = this.dynamicLights?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
+    const b = this.sprites?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
+    const c = this.beams?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
+    return a || b || c;
+  }
+
+  removeEntity(entityIndex: number): boolean {
+    const a = this.dynamicLights?.removeEntity(entityIndex) ?? false;
+    const b = this.sprites?.removeEntity(entityIndex) ?? false;
+    const c = this.beams?.removeEntity(entityIndex) ?? false;
+    return a || b || c;
   }
 
   /** 返回当前帧活跃的 `light_dynamic` 列表供 `SpotLightSelector` 合并写入着色器。 */

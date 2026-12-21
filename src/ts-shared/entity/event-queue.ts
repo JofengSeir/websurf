@@ -1,7 +1,5 @@
 /** `CEventQueue` 的 1:1 复刻（二叉最小堆实现）。 */
-import { g_Runtime } from './runtime.js';
-import type { EntityLike } from './types.js';
-import type { IEntityList } from './interfaces.js';
+import { g_Runtime, type EntityLike, type IEntityList } from './types.js';
 import { Variant } from './variant.js';
 
 export interface QueuedEvent {

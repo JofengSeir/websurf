@@ -1,50 +1,40 @@
 /** 物理参数管理器：物理控制面板的数据源与执行层。 */
 
 import { findParamDef, PARAM_DEFS, type ParamSource, type ParamState } from './param-defs.js';
-import { PANEL_TO_RUST } from '../../../../src/ts-shared/phys/param-names.js';
-import type { PhysWorld } from '../../pkg/websurf_wasm.js';
+import { PANEL_TO_RUST } from '../../ts-shared/phys/param-names.js';
 
-/** 面板参数名 → Rust `set_params` 的 snake_case 键名（13 项）。 */
 export const PARAM_TO_RUST: Record<string, string> = PANEL_TO_RUST;
 
-/** 碰撞箱三围（HU）。 */
 export interface HullSize { halfWidth: number; standHeight: number; duckHeight: number }
 
-/** 碰撞箱面板状态（`getHullState` 的返回结构）。 */
 export interface HullState {
   hull: HullSize;
   source: ParamSource;
-  /** 当前三围是否与构造时传入的默认值逐项相等。 */
   isDefault: boolean;
 }
 
-/** 面板参数与碰撞箱的唯一持有者（每实例一份覆盖表 + 一份箱体）。 */
+/** 物理实例结构约束（避免反向依赖 apps/debug/pkg）。 */
+export interface PhysParamTarget {
+  set_params(json: string): void;
+  set_hull(halfWidth: number, standHeight: number, duckHeight: number): void;
+  set_auto_restore_hull(enabled: boolean): void;
+}
+
 export class PhysicsParams {
-  /** 覆盖表：参数名 → {值, 来源}；表内没有的项按 `PARAM_DEFS` 的默认值与 `mode-default` 上报。 */
   private readonly overrides = new Map<string, { value: number | boolean; source: ParamSource }>();
-  /** 构造时传入的默认三围（`resetHull` / `isDefault` 用；由装配方传入 `config.player`）。 */
   private readonly defaultHull: HullSize;
-  /** 当前箱体三围（`setHull` / `resetHull` 写入，`getHullState` 读）。 */
   private hull: HullSize;
-  /** 箱体来源（`setHull` 置 manual，`resetHull` 置 mode-default）。 */
   private hullSource: ParamSource = 'mode-default';
-  /** 碰撞箱自动恢复开关（初值 true，与面板默认勾选一致）。由 `attach` 写入 Rust `set_auto_restore_hull`；读路径只进 `physics-snapshot`。 */
   autoRestoreHull = true;
-
-  /** 绑定的权威 `PhysWorld`；未 `attach` 或显式传 null 时为 null。 */
-  private phys: PhysWorld | null = null;
-
-  /** tickRate 变更回调（InputBridge 接到渲染器的固定步长）。未装配时 `applyOverride` 与 `attach` 都不产生副作用。 */
+  private phys: PhysParamTarget | null = null;
   onTickRateChange: ((rate: number) => void) | null = null;
 
-  /** 默认碰撞箱由装配方注入（InputBridge 传 `config.player`）。 */
   constructor(defaultHull: HullSize) {
     this.defaultHull = { ...defaultHull };
     this.hull = { ...defaultHull };
   }
 
-  /** 绑定 PhysWorld 并重放覆盖：先按覆盖表组一次 `set_params` patch，再无条件 `set_hull`，最后补一次 tickRate 回调。 */
-  attach(phys: PhysWorld | null): void {
+  attach(phys: PhysParamTarget | null): void {
     this.phys = phys;
     if (!phys) return;
     const patch: Record<string, number | boolean> = {};
@@ -56,22 +46,16 @@ export class PhysicsParams {
       phys.set_params(JSON.stringify(patch));
     }
     phys.set_hull(this.hull.halfWidth, this.hull.standHeight, this.hull.duckHeight);
-    // autoRestoreHull 的 UI 默认是「开」，而 Rust 实例默认 false：
-    // 不在 attach 时补发一次，面板会显示「开」但权威实际「关」，要 toggle 两次才生效。
     phys.set_auto_restore_hull(this.autoRestoreHull);
-    // tickRate 不在 Rust 参数里：这里补一次回调，使面板在进图前调好的值
-    // 覆盖 world-json 构建时按 config.physics.tickRate 设下的固定步长
     const tickRate = this.overrides.get('tickRate');
     if (tickRate) {
       this.onTickRateChange?.(tickRate.value as number);
     }
   }
 
-  /** 手动设置参数（来源记 manual）：按 `ParamDef` 的 min/max 钳制后写覆盖表并立即下发；名字不在 `PARAM_DEFS` 里时直接返回。 */
   setParam(name: string, value: number | boolean): void {
     const def = findParamDef(name);
     if (!def) return;
-    // 只钳制 number 型
     let v = value;
     if (def.kind === 'number' && typeof v === 'number') {
       if (def.min !== undefined) v = Math.max(def.min, v);
@@ -81,13 +65,11 @@ export class PhysicsParams {
     this.applyOverride(name, v);
   }
 
-  /** 以 map 来源写入覆盖（不钳制、不查 `PARAM_DEFS`；供 InputBridge 下发地图 servercommand 参数）。 */
   setParamFromMap(name: string, value: number | boolean): void {
     this.overrides.set(name, { value, source: 'map' });
     this.applyOverride(name, value);
   }
 
-  /** 恢复参数到 mode-default：给名字则删该条覆盖并回写定义默认值；不给名字则清空覆盖表并逐项回写默认值。 */
   resetParam(name?: string): void {
     if (name) {
       this.overrides.delete(name);
@@ -98,21 +80,18 @@ export class PhysicsParams {
     }
   }
 
-  /** 设置碰撞箱三围（来源记 manual）并立即写 Rust。 */
   setHull(hull: HullSize): void {
     this.hull = { ...hull };
     this.hullSource = 'manual';
     this.phys?.set_hull(hull.halfWidth, hull.standHeight, hull.duckHeight);
   }
 
-  /** 恢复构造时传入的默认三围并写 Rust，来源回 mode-default。 */
   resetHull(): void {
     this.hull = { ...this.defaultHull };
     this.hullSource = 'mode-default';
     this.phys?.set_hull(this.defaultHull.halfWidth, this.defaultHull.standHeight, this.defaultHull.duckHeight);
   }
 
-  /** 取碰撞箱状态（返回箱体副本，调用方改它不影响内部）。 */
   getHullState(): HullState {
     return {
       hull: { ...this.hull },
@@ -124,7 +103,6 @@ export class PhysicsParams {
     };
   }
 
-  /** 按 `PARAM_DEFS` 顺序生成全量快照：有覆盖取覆盖值与来源，否则取定义默认值 + mode-default。 */
   snapshot(): ParamState[] {
     return PARAM_DEFS.map((def) => {
       const o = this.overrides.get(def.name);
@@ -136,9 +114,6 @@ export class PhysicsParams {
     });
   }
 
-  // 内部实现
-
-  /** 单点下发：tickRate 走回调；其余查 `PARAM_TO_RUST`，查不到则不下发。值为 undefined 时直接返回。 */
   private applyOverride(name: string, value: number | boolean | undefined): void {
     if (value === undefined) return;
     if (name === 'tickRate') {

@@ -30,7 +30,7 @@ export const DEFAULT_KEYMAP: Record<BindableAction, string[]> = {
   jump: ['Space'],
   duck: ['ControlLeft', 'ControlRight'],
   sprint: ['ShiftLeft', 'ShiftRight'],
-  reset: ['KeyR'],
+  reset: ['KeyZ'],
   yawLeft: ['KeyQ'],
   yawRight: ['KeyE'],
   noclip: ['KeyV'],
@@ -53,8 +53,12 @@ export function loadKeymap(): Record<BindableAction, string[]> {
         merged[action] = parsed[action]!.filter(c => typeof c === 'string' && isBindableCode(c));
       }
     }
-    // 旧档兼容：存档未带 noclip 且 V 已被其他动作占用时保留原绑定，避免同一键位绑两个动作；待停止读取当前键位存储格式后可删。
+    // 旧档兼容：存档未带 noclip 且 V 已被其他动作占用时保留原绑定，避免同一键位绑两个动作。
     if (!parsed.noclip && Object.entries(merged).some(([a, keys]) => a !== 'noclip' && keys.includes('KeyV'))) merged.noclip = [];
+    // 旧默认回起点 KeyR 迁移到 KeyZ，把 R 键让给换弹。
+    if (merged.reset.length === 1 && merged.reset[0] === 'KeyR' && !Object.entries(merged).some(([a, keys]) => a !== 'reset' && keys.includes('KeyZ'))) {
+      merged.reset = ['KeyZ'];
+    }
     return merged;
   } catch {
     return structuredClone(DEFAULT_KEYMAP);

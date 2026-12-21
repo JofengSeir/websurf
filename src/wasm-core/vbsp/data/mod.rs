@@ -39,7 +39,7 @@
 //! - `decode_pvs_row` 与 `VisData::visible_clusters` 是两份各自独立的 RLE 循环，都在使用中：
 //!   前者供三个工程的导出层逐行解码，后者供 `Handle::<Leaf>::visible_set`；改规则要同时改。
 //!
-//! 测试归属：本文件内联 8 个 `#[test]`：`test_leaf_bytes`、`test_displacement_bytes`、
+//! 测试归属：本文件内联 10 个 `#[test]`：`test_leaf_bytes`、`test_leaf_flags_decode_area_and_sky_bits`、`test_world_light_bytes`、`test_displacement_bytes`、
 //! `test_neighbour_bytes`、`test_sub_neighbour_bytes`、`test_corner_neighbour_bytes` 均经
 //! `test_read_bytes::<T>()` 钉死每条记录消费的字节数；
 //! `decode_pvs_row_rle_skip_is_in_groups_of_8_clusters` 与
@@ -352,7 +352,7 @@ pub struct Leaf {
     /// PVS 簇号。负值 = 不属于任何簇：`Handle::<Leaf>::visible_set` 对 `cluster < 0` 直接返回
     /// `None`；`Leaves::clusters` 也按该字段分组。
     pub cluster: i16,
-    /// area 与 flags 打包在同一个 i16 里；本仓无读取点（不解包、不判定）。
+    /// 低 9 位是 area，高 7 位是 leaf flags（见 [`Leaf::flags`]）。
     pub area_and_flags: i16,
     /// `mins` / `maxs`：leaf 包围盒（i16，BSP 坐标）。
     pub mins: [i16; 3],
@@ -370,9 +370,56 @@ pub struct Leaf {
 
 const _: () = assert!(size_of::<Leaf>() == 32);
 
+impl Leaf {
+    /// leaf flags：`area_and_flags` 高 7 位（低 9 位是 area）。
+    pub fn flags(&self) -> u8 {
+        (((self.area_and_flags as u16) >> 9) & 0x7f) as u8
+    }
+}
+
 #[test]
 fn test_leaf_bytes() {
     test_read_bytes::<Leaf>();
+}
+
+#[test]
+fn test_leaf_flags_decode_area_and_sky_bits() {
+    let mut leaf: Leaf = unsafe { std::mem::zeroed() };
+    leaf.area_and_flags = (0x05u16 << 9) as i16 | 0x1ff;
+    assert_eq!(leaf.flags(), 0x05);
+    leaf.area_and_flags = 0;
+    assert_eq!(leaf.flags(), 0);
+}
+
+/// `WORLD_LIGHTS` / `WORLD_LIGHTS_HDR` 的 `dworldlight_t`（固定 **88** 字节）。
+///
+/// `kind` 是 `emittype_t`：1 point、2 spot、3 skylight、5 skyambient。
+/// `intensity` 与衰减系数保持原值，不做 /255 或 gamma 换算。
+#[derive(Debug, Clone, BinRead)]
+pub struct WorldLight {
+    pub origin: [f32; 3],
+    pub intensity: [f32; 3],
+    pub normal: [f32; 3],
+    pub cluster: i32,
+    pub kind: i32,
+    pub style: i32,
+    pub stopdot: f32,
+    pub stopdot2: f32,
+    pub exponent: f32,
+    pub radius: f32,
+    pub constant_attn: f32,
+    pub linear_attn: f32,
+    pub quadratic_attn: f32,
+    pub flags: i32,
+    pub texinfo: i32,
+    pub owner: i32,
+}
+
+const _: () = assert!(size_of::<WorldLight>() == 88);
+
+#[test]
+fn test_world_light_bytes() {
+    test_read_bytes::<WorldLight>();
 }
 
 /// leaf → brush 的引用项：`brush` 是 `Bsp.brushes` 的下标，由 `Leaf::first_leaf_brush` /

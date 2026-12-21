@@ -58,6 +58,8 @@ interface ClusterIndexState {
   sig: number;
   /** 单 group（整块单材质槽）块的增量重建状态。 */
   incremental?: IncrementalState;
+  /** 多 group 块重排后的槽位 → 原始三角形下标映射（供诊断反查 mergeSourceTable）。 */
+  multiSlotTri?: Int32Array;
   /** 上次更新时对应的全局可见行版本（`rowVersion`）；-1 表示还没按行更新过。 */
   rowVersion: number;
 }
@@ -864,6 +866,10 @@ export function applyClusterIndex(
       scratchUnitVis[u] = unitVisible(st, u, row, pvs) ? 1 : 0;
     }
     const { triUnit, origIndex, outIndex, attr, groups } = st;
+    if (!st.multiSlotTri || st.multiSlotTri.length !== st.tris) {
+      st.multiSlotTri = new Int32Array(st.tris);
+    }
+    const multiSlotTri = st.multiSlotTri;
     let n = 0;
     geom.clearGroups();
     for (const g of groups) {
@@ -871,6 +877,7 @@ export function applyClusterIndex(
       for (let i = 0; i < g.tris.length; i++) {
         const t = g.tris[i];
         if (scratchUnitVis[triUnit[t]] === 1) {
+          multiSlotTri[n / 3] = t;
           const s = t * 3;
           outIndex[n++] = origIndex[s];
           outIndex[n++] = origIndex[s + 1];
@@ -897,6 +904,24 @@ export function applyClusterIndex(
   clusterRebuildDiag.pvsRow = row ? row.length : 0;
   (globalThis as { __vbspClusterRebuild?: unknown }).__vbspClusterRebuild = clusterRebuildDiag;
   return rebuilt;
+}
+
+/** 把 PVS 过滤重排后的 `faceIndex` 还原为原始未过滤三角形下标；无过滤状态时原样返回。 */
+export function resolveOriginalFaceIndex(
+  mesh: THREE.Mesh,
+  faceIndex: number | null | undefined,
+): number | null | undefined {
+  if (faceIndex == null || faceIndex < 0) return faceIndex;
+  const st = (mesh.userData as { clusterIndex?: ClusterIndexState } | undefined)?.clusterIndex;
+  if (!st) return faceIndex;
+  if (st.incremental) {
+    if (faceIndex < st.incremental.slotTri.length && st.incremental.slotTri[faceIndex] >= 0) {
+      return st.incremental.slotTri[faceIndex];
+    }
+  } else if (st.multiSlotTri && faceIndex < st.multiSlotTri.length && st.multiSlotTri[faceIndex] >= 0) {
+    return st.multiSlotTri[faceIndex];
+  }
+  return faceIndex;
 }
 
 /** 关掉 PVS 时把逐单元 index 还原成原始全量。 */

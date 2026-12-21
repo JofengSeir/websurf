@@ -13,25 +13,9 @@ import { installGameFrameProbe } from '../../../../src/renderer-shared/render/fr
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
 import { collectLaserBeams } from '../../../../src/renderer-shared/scene/lasers.js';
 import { readRenderPrefs, type RenderPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
-import { optimizeFlags, setOptimizeFlags as setSharedOptimizeFlags, type OptimizeFlags } from '../../../../src/renderer-shared/config/optimize-flags.js';
+import { setOptimizeFlags as setSharedOptimizeFlags, type OptimizeFlags } from '../../../../src/renderer-shared/config/optimize-flags.js';
 import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
-import {
-  createRenderSabViews,
-  readRenderTelemetry,
-  RENDER_FLAG_HIDDEN,
-  RENDER_FLAG_LOW_REFRESH,
-  RENDER_FLAG_PRED_READY,
-  RENDER_FLAG_RUNNING,
-  RENDER_SAB_BYTES,
-  resetRenderFrameSync,
-  writeRenderPose,
-  type RenderEntityCmd,
-  type RenderPrefsCmd,
-  type RenderSabViews,
-  type RenderTelemetryScratch,
-  type RenderWorkerInMessage,
-  type RenderWorkerOutMessage,
-} from '../../../../src/renderer-shared/render/render-sab.js';
+import { RenderWorkerClient } from '../../../../src/renderer-shared/worker/render-worker-client.js';
 import { BrushEntityVisibility } from '../../../../src/renderer-shared/scene/brush-entity-visibility.js';
 import {
   createPlayerPresentation,
@@ -47,7 +31,6 @@ import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import { Variant } from '../../../../src/ts-shared/entity/variant.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
 import type { AttackResult, FrameOverlay, ViewHit, ViewRay } from '../../../../src/renderer-shared/weapon/types.js';
-import { WeaponVisuals } from '../../../../src/renderer-shared/weapon/weapon-visuals.js';
 
 /** 视觉俯仰钳制（度）：与 Rust `player::PITCH_CLAMP`（89）一致。 */
 const VIEW_PITCH_CLAMP = 89;
@@ -89,24 +72,7 @@ export class RendererMain extends RendererMainBase {
   private injectReported = false;
 
   private readonly renderMode: 'main' | 'worker';
-  private renderWorker: Worker | null = null;
-  private renderSab: SharedArrayBuffer | null = null;
-  private renderSabViews: RenderSabViews | null = null;
-  private renderReqId = 1;
-  private renderSceneWaiters = new Map<number, { res: (v: { deathThresholdY: number; applied: boolean }) => void; rej: (e: Error) => void }>();
-  private renderStatsWaiters = new Map<number, (v: unknown) => void>();
-  private renderHidden = false;
-  private readonly telemetryScratch: RenderTelemetryScratch = {
-    frameCount: 0,
-    lastFrameMs: 0,
-    emaFps: 0,
-    drawnChunks: 0,
-    totalChunks: 0,
-    pvsHidden: 0,
-    pvsClusters: 0,
-    nearPlane: 7,
-    farPlane: 100000,
-  };
+  private workerClient: RenderWorkerClient | null = null;
 
   constructor(
     renderMode: 'main' | 'worker' = 'main',
@@ -247,80 +213,19 @@ export class RendererMain extends RendererMainBase {
       ? (p.jumpSpeed * p.jumpSpeed) / (2 * p.gravity)
       : 52.5625;
     if (this.renderMode === 'worker') {
-      this.renderSab = new SharedArrayBuffer(RENDER_SAB_BYTES);
-      this.renderSabViews = createRenderSabViews(this.renderSab);
-      resetRenderFrameSync(this.renderSabViews);
-      const offscreen = canvas.transferControlToOffscreen();
-      const worker = new Worker('./render-worker.js', { type: 'module' });
-      this.renderWorker = worker;
-      worker.onmessage = (e: MessageEvent<RenderWorkerOutMessage>) => {
-        const msg = e.data;
-        if (!msg || typeof msg !== 'object') return;
-        if (msg.type === 'ready') {
-          if (msg.glAttrs) this.pacer.setGlAttrs(msg.glAttrs);
-        } else if (msg.type === 'scene-loaded') {
-          const g = globalThis as {
-            __vbspLoadTimings?: Record<string, number>;
-            __vbspSubdivPerf?: unknown;
-            __vbspVLightPerf?: unknown;
-          };
-          if (msg.loadTimings) g.__vbspLoadTimings = msg.loadTimings;
-          if (msg.subdivPerf) g.__vbspSubdivPerf = msg.subdivPerf;
-          if (msg.vlightPerf) g.__vbspVLightPerf = msg.vlightPerf;
-          const w = this.renderSceneWaiters.get(msg.reqId);
-          if (w) {
-            this.renderSceneWaiters.delete(msg.reqId);
-            w.res({ deathThresholdY: msg.deathThresholdY, applied: msg.applied });
-          }
-        } else if (msg.type === 'scene-error') {
-          const w = this.renderSceneWaiters.get(msg.reqId);
-          if (w) {
-            this.renderSceneWaiters.delete(msg.reqId);
-            w.rej(new Error(msg.message));
-          }
-        } else if (msg.type === 'stats') {
-          const w = this.renderStatsWaiters.get(msg.reqId);
-          if (w) {
-            this.renderStatsWaiters.delete(msg.reqId);
-            w(msg);
-          }
-        } else if (msg.type === 'error') {
-          console.error('[render-worker] 错误:', msg.message);
-        }
-      };
-      const initMsg: RenderWorkerInMessage = {
-        type: 'init',
-        canvas: offscreen,
-        renderSab: this.renderSab,
+      this.workerClient = new RenderWorkerClient();
+      this.workerClient.init({
+        canvas,
         width,
         height,
         dpr,
+        workerUrl: './render-worker.js',
         wasmUrl: './websurf_wasm_bg.wasm',
-        prefs: readRenderPrefs(),
-        optimize: { ...optimizeFlags() },
-      };
-      worker.postMessage(initMsg, [offscreen]);
+        pacer: this.pacer,
+      });
       this.camera = new THREE.PerspectiveCamera(readRenderPrefs().camera.fov, width / Math.max(height, 1), 7, 100000);
       this.camera.position.set(0, 100, 0);
-      (globalThis as { __vbspWorkerStats?: () => Promise<unknown> }).__vbspWorkerStats = () => this.getWorkerStats();
       installPacingDiag(this.pacer);
-      (globalThis as { __vbspRenderProbe?: { snapshot: () => unknown } }).__vbspRenderProbe = {
-        snapshot: () => {
-          if (this.renderSabViews) readRenderTelemetry(this.renderSabViews, this.telemetryScratch);
-          return {
-            scope: 'game',
-            renderMode: 'worker',
-            prefs: readRenderPrefs(),
-            cull: { distance: 0, auto: 0, configured: readRenderPrefs().culling.distance },
-            pvs: {
-              enabled: readRenderPrefs().culling.pvs,
-              pvsHidden: this.telemetryScratch.pvsHidden,
-              clusters: this.telemetryScratch.pvsClusters,
-            },
-            telemetry: { ...this.telemetryScratch },
-          };
-        },
-      };
       return;
     }
 
@@ -347,32 +252,8 @@ export class RendererMain extends RendererMainBase {
     const mosaicManifest = data.mosaicManifest
       ? (JSON.parse(data.mosaicManifest) as Record<string, string>)
       : null;
-    if (this.renderMode === 'worker' && this.renderWorker) {
-      const reqId = this.renderReqId++;
-      const res = await new Promise<{ deathThresholdY: number; applied: boolean }>((res, rej) => {
-        this.renderSceneWaiters.set(reqId, { res, rej });
-        const transfer: Transferable[] = [data.glb];
-        if (data.skyboxFaces) {
-          for (const f of data.skyboxFaces) {
-            if (f.png.byteOffset === 0 && f.png.byteLength === f.png.buffer.byteLength) {
-              transfer.push(f.png.buffer);
-            }
-          }
-        }
-        const msg: RenderWorkerInMessage = {
-          type: 'load-scene',
-          reqId,
-          glb: data.glb,
-          pvsJson: data.pvsJson,
-          skyCamera: data.skyCamera ?? null,
-          fogParams: data.fogParams ?? null,
-          skyboxFaces: data.skyboxFaces ?? null,
-          mosaicManifest,
-          quality: this.config.texture.quality,
-          entityIoJson: data.entityIoJson ?? null,
-        };
-        this.renderWorker!.postMessage(msg, transfer);
-      });
+    if (this.workerClient) {
+      const res = await this.workerClient.loadScene(data, mosaicManifest, this.config.texture.quality);
       this.pendingInjectReport = res.applied;
       this.onSceneLoaded?.(res.deathThresholdY);
       this.lastEntityIoJson = data.entityIoJson;
@@ -390,6 +271,7 @@ export class RendererMain extends RendererMainBase {
       quality: this.config.texture.quality,
       // 实体 lump 原文：共享会话在载图期装配 PCF 粒子与 `env_laser` 光束并预编译（三端同一份）。
       entityIoJson: data.entityIoJson ?? null,
+      colorCorrectionsJson: data.colorCorrectionsJson ?? null,
     });
     this.pendingInjectReport = result.applied;
     // 回传场景包围盒最小 Y（`onSceneLoaded` 的调用方把它当死亡阈值转给 setDeathY）
@@ -458,16 +340,12 @@ export class RendererMain extends RendererMainBase {
     this.frameOverlay = callback;
   }
 
-  /** 主线程渲染器存在时使用 Three 构建枪模；worker 模式由 Worker 出画面，主线程不重复绘制。 */
-  protected createWeaponVisuals(): WeaponVisuals | null {
-    return this.renderMode === 'main' && this.renderer ? new WeaponVisuals() : null;
-  }
 
   /** 贴图画质切换：算法与状态在共享会话，本端只转发。 */
   async applyTextureQuality(quality: 'original' | 'mini'): Promise<void> {
-    if (this.renderMode === 'worker') {
-      this.sendRenderPrefsCmd({ kind: 'texture-quality', quality });
-      this.syncRenderPrefs(readRenderPrefs());
+    if (this.workerClient) {
+      this.workerClient.sendPrefsCmd({ kind: 'texture-quality', quality });
+      this.workerClient.syncRenderPrefs(readRenderPrefs());
       return;
     }
     await this.session?.applyTextureQuality(quality);
@@ -505,7 +383,7 @@ export class RendererMain extends RendererMainBase {
     this.brushVisibility?.dispose();
     this.brushVisibility = null;
     this.session?.disposeScene();
-    if (this.renderWorker) this.renderWorker.postMessage({ type: 'dispose-scene' } satisfies RenderWorkerInMessage);
+    this.workerClient?.disposeScene();
     // wasm 句柄显式释放。PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆，
     // 反复换图会持续增长 wasm 内存；free 后该实例不能再被使用（下方同步清空引用）。
     this.predPhys?.free();
@@ -532,100 +410,52 @@ export class RendererMain extends RendererMainBase {
       this.camera.updateProjectionMatrix();
     }
     this.session?.setFov(fov);
-    this.sendRenderPrefsCmd({ kind: 'fov', fov });
-    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
+    if (this.workerClient) {
+      this.workerClient.sendPrefsCmd({ kind: 'fov', fov });
+      this.workerClient.syncRenderPrefs(readRenderPrefs());
+    }
   }
 
   applyLighting(patch: Partial<RenderLightingPrefs>): void {
     applyLightingPresentation(patch);
-    this.sendRenderPrefsCmd({ kind: 'lighting', patch });
-    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
+    if (this.workerClient) {
+      this.workerClient.sendPrefsCmd({ kind: 'lighting', patch });
+      this.workerClient.syncRenderPrefs(readRenderPrefs());
+    }
   }
 
   syncRenderPrefs(prefs: RenderPrefs): void {
-    this.sendRenderPrefsCmd({ kind: 'render-prefs', prefs });
+    this.workerClient?.syncRenderPrefs(prefs);
   }
 
   setOptimizeFlags(flags: Partial<OptimizeFlags>): void {
     setSharedOptimizeFlags(flags);
-    this.sendRenderPrefsCmd({ kind: 'optimize-flags', flags });
+    this.workerClient?.sendOptimizeFlags(flags);
   }
 
   getRenderedFrameCount(): number | null {
-    if (this.renderMode !== 'worker' || !this.renderSabViews) return null;
-    if (!readRenderTelemetry(this.renderSabViews, this.telemetryScratch)) return null;
-    return this.telemetryScratch.frameCount;
+    return this.workerClient?.getRenderedFrameCount() ?? null;
   }
 
   setHidden(hidden: boolean): void {
-    this.renderHidden = hidden;
+    this.workerClient?.setHidden(hidden);
     this.syncPoseToSab();
   }
 
-  private sendRenderEntityCmd(cmd: RenderEntityCmd): void {
-    if (this.renderMode !== 'worker' || !this.renderWorker) return;
-    this.renderWorker.postMessage({ type: 'entity-cmd', cmd } satisfies RenderWorkerInMessage);
-  }
-
-  private sendRenderPrefsCmd(cmd: RenderPrefsCmd): void {
-    if (this.renderMode !== 'worker' || !this.renderWorker) return;
-    this.renderWorker.postMessage({ type: 'prefs-cmd', cmd } satisfies RenderWorkerInMessage);
-  }
-
-  private async getWorkerStats(): Promise<unknown> {
-    if (this.renderMode !== 'worker' || !this.renderWorker) return null;
-    const reqId = this.renderReqId++;
-    return new Promise((res) => {
-      this.renderStatsWaiters.set(reqId, res);
-      this.renderWorker!.postMessage({ type: 'get-stats', reqId } satisfies RenderWorkerInMessage);
-    });
-  }
-
   private syncPoseToSab(): void {
-    if (!this.renderSabViews || !this.camera) return;
-    let flags = 0;
-    if (this.predReady) flags |= RENDER_FLAG_PRED_READY;
-    if (this.running) flags |= RENDER_FLAG_RUNNING;
-    if (this.renderHidden) flags |= RENDER_FLAG_HIDDEN;
-    if (this.pacer.isLowRefresh) flags |= RENDER_FLAG_LOW_REFRESH;
-    const writtenAbsMs = performance.timeOrigin + performance.now();
-    if (this.cameraCur && this.cameraPrev && !this.holdPoint && this.simClock?.running) {
-      const physStepSec = 1 / this.physicsTickHz();
-      const physAccSec = this.physicsAccumulator + this.simClock.pendingMs / 1000;
-      writeRenderPose(
-        this.renderSabViews,
-        this.cameraCur.x,
-        this.cameraCur.y,
-        this.cameraCur.z,
-        this.camera.rotation.y,
-        this.camera.rotation.x,
-        this.camera.fov,
-        this.cameraPrev.x,
-        this.cameraPrev.y,
-        this.cameraPrev.z,
-        physAccSec,
-        physStepSec,
-        writtenAbsMs,
-        flags,
-      );
-      return;
-    }
-    writeRenderPose(
-      this.renderSabViews,
-      this.camera.position.x,
-      this.camera.position.y,
-      this.camera.position.z,
-      this.camera.rotation.y,
-      this.camera.rotation.x,
-      this.camera.fov,
-      this.camera.position.x,
-      this.camera.position.y,
-      this.camera.position.z,
-      1,
-      1,
-      writtenAbsMs,
-      flags,
-    );
+    this.workerClient?.syncPoseToSab({
+      camera: this.camera,
+      predReady: this.predReady,
+      running: this.running,
+      isLowRefresh: this.pacer.isLowRefresh,
+      cameraCur: this.cameraCur,
+      cameraPrev: this.cameraPrev,
+      holdPoint: this.holdPoint,
+      simClockRunning: Boolean(this.simClock?.running),
+      simClockPendingMs: this.simClock?.pendingMs ?? 0,
+      physicsAccumulator: this.physicsAccumulator,
+      physicsTickHz: this.physicsTickHz(),
+    });
   }
 
   // 主线程唯一物理线
@@ -653,11 +483,11 @@ export class RendererMain extends RendererMainBase {
       const r = phys.debug_line_trace(s.x, s.y, s.z, e.x, e.y, e.z);
       return r[0];
     });
-    if (this.renderMode === 'worker' && this.lastEntityIoJson) {
+    if (this.workerClient && this.lastEntityIoJson) {
       const beams = collectLaserBeams(this.lastEntityIoJson);
       if (beams.length > 0) {
         const fractions = beams.map((b) => phys.debug_line_trace(b.start.x, b.start.y, b.start.z, b.end.x, b.end.y, b.end.z)[0]);
-        this.sendRenderEntityCmd({ kind: 'laser-clips', fractions });
+        this.workerClient.sendEntityCmd({ kind: 'laser-clips', fractions });
       }
     }
     this.predReady = true;
@@ -696,7 +526,7 @@ export class RendererMain extends RendererMainBase {
       onEntityEvent: (event) => this.onEntityEvent?.(event),
       onChatMessage: (text) => this.onChatMessage?.(text),
       onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),
-      onRenderEntityCmd: (cmd) => this.sendRenderEntityCmd(cmd),
+      onRenderEntityCmd: (cmd) => this.workerClient?.sendEntityCmd(cmd),
     });
   }
 
@@ -776,22 +606,24 @@ export class RendererMain extends RendererMainBase {
       this.camera.updateProjectionMatrix();
     }
     this.session?.resize(width, height, dpr);
-    if (this.renderMode === 'worker' && this.renderWorker) {
-      this.renderWorker.postMessage({ type: 'resize', width, height, dpr } satisfies RenderWorkerInMessage);
-    }
+    this.workerClient?.resize(width, height, dpr);
   }
 
   /** 设置剔除距离（世界单位，面板「渲染距离」滑块；0 = 自动）。 */
   setRenderDistance(dist: number): void {
     this.session?.setCullDistance(dist);
-    this.sendRenderPrefsCmd({ kind: 'cull-distance', dist });
-    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
+    if (this.workerClient) {
+      this.workerClient.sendPrefsCmd({ kind: 'cull-distance', dist });
+      this.workerClient.syncRenderPrefs(readRenderPrefs());
+    }
   }
 
   setLightingMode(mode: LightingMode): void {
     this.session?.setLightingMode(mode);
-    this.sendRenderPrefsCmd({ kind: 'lighting-mode', mode });
-    if (this.renderMode === 'worker') this.syncRenderPrefs(readRenderPrefs());
+    if (this.workerClient) {
+      this.workerClient.sendPrefsCmd({ kind: 'lighting-mode', mode });
+      this.workerClient.syncRenderPrefs(readRenderPrefs());
+    }
   }
 
   // 出帧探针（验证仪器；实现见 src/renderer-shared/render/frame-probe.ts，不参与渲染逻辑）

@@ -2,6 +2,13 @@
 
 import type { DuckProfile } from './duck.js';
 export type { DuckProfile };
+export { wrapDeg, bspYawToCsYaw } from '../ts-shared/phys/angles.js';
+
+/** 位姿：`pos` = [x,y,z] 脚底位置（世界坐标）；`ang` = [yawDeg, pitchDeg]（度）。 */
+export interface Pose {
+  pos: [number, number, number];
+  ang: [number, number];
+}
 
 // 规则配置（坐标映射切换 + 人工变换微调）
 

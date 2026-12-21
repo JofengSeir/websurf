@@ -35,9 +35,9 @@ export const FEATURE_REGISTRY = {
     entry: 'src/ts-shared/app/deploy-freshness.ts',
     anchor: 'installDeployFreshness(',
   },
-  controlBindings: {
-    entry: 'src/ts-shared/app/control-panel-bindings.ts',
-    anchor: 'bindCrosshairControls(',
+  featurePanels: {
+    entry: 'src/ts-shared/app/feature-panels.ts',
+    anchor: 'mountFeaturePanels(',
   },
 } as const satisfies Record<string, FeatureSpec>;
 
@@ -45,8 +45,8 @@ export type FeatureId = keyof typeof FEATURE_REGISTRY;
 
 /** 各端启用的共享能力子集；任意删减端都必须是 `debug` 的子集。 */
 export const APP_FEATURES: Record<string, readonly FeatureId[]> = {
-  debug: ['renderPanel', 'practice', 'chatOverlay', 'observer', 'deployFreshness', 'controlBindings'],
-  game: ['renderPanel', 'practice', 'chatOverlay', 'deployFreshness', 'controlBindings'],
+  debug: ['renderPanel', 'practice', 'chatOverlay', 'observer', 'deployFreshness', 'featurePanels'],
+  game: ['renderPanel', 'practice', 'chatOverlay', 'deployFreshness', 'featurePanels'],
   viewer: ['observer'],
 };
 
@@ -55,7 +55,6 @@ export const SLIM_APP_SHELL_FILES: Record<string, readonly string[]> = {
   game: [
     'app.ts',
     'config.ts',
-    'dom-optional.ts',
     'input/input-bridge.ts',
     'panel/panel-controller.ts',
     'renderer/renderer-main.ts',

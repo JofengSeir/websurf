@@ -58,6 +58,8 @@ export interface PredictionHooks {
 export interface PredictionGameplayLike {
   /** 需要物理 tick 前的位置/速度快照时置 true（`EntityGameplay` 的触碰检测使用）。 */
   readonly requiresPreTickState?: boolean;
+  /** 本拍是否平移了实体刷子（用于着地载客后立即回读最新玩家位置，避免平台与相机错一帧）。 */
+  readonly movedBrushThisStep?: boolean;
   /** `preState` 仅在本帧 tick 前抓取，实现须视为只读快照。 */
   update(dt: number, state?: PredictionPhysState, preState?: PredictionPhysState): void;
 }
@@ -186,11 +188,18 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     } else {
       state = phys.state();
     }
+    // 实体运行期先于相机落位推进：仅当本拍确实移动了刷子且玩家着地时回读载客后的玩家位置，无移动时保持零额外 state() 读取。
+    const gameplay = options.gameplay();
+    gameplay?.update(dt, state, preState);
+    if (gameplay?.movedBrushThisStep) {
+      if (typeof phys.state_into === 'function' && phys.state_into(stateBuf) >= STATE_BUF_LEN) {
+        state = unpackStateBuf(stateBuf);
+      } else {
+        state = phys.state();
+      }
+    }
     hooks.afterState?.(state, dt, now);
     hooks.applyCamera?.(state);
-
-    // 实体运行期与物理同帧推进（复用本拍已取出的 state，避免再跨 WASM 边界重读）。
-    options.gameplay()?.update(dt, state, preState);
     return true;
   };
 

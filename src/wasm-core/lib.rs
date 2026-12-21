@@ -10,8 +10,9 @@
 //! 其中"字节 → 结构化数据 / GLB"的全部工作在本 crate 内完成，产出的 GLB 与
 //! brush / tri / teleport JSON 再分别交给渲染线与物理线。
 //!
-//! 职责清单（与本文件 `pub mod` 声明一一对应，共 **9** 个模块）：
+//! 职责清单（与本文件 `pub mod` 声明一一对应，共 **10** 个模块）：
 //! - `vbsp`：BSP 文件解析（64 个 lump 目录项、LZMA 封装、实体与 game lump）
+//! - `color_correction`：Source `color_correction` 实体解析与 pakfile `.raw` 32³ LUT 读取
 //! - `bsp_to_gltf_core`：BSP → GLB 导出（几何、材质、lightmap atlas）
 //! - `model_integrator`：MDL 模型整合（放置、网格、材质）
 //! - `pakfile_models`：PAKFILE 索引与 VMT 解析
@@ -33,10 +34,12 @@
 //! `cargo check -p websurf-wasm-core` 作为编译门。
 
 pub mod bsp_to_gltf_core;
+pub mod color_correction;
 pub mod model_integrator;
 pub mod mosaic;
 pub mod pakfile_models;
 pub mod phyfile;
+pub mod ppl;
 pub mod render_bundle;
 pub mod texture_utils;
 pub mod vbsp;

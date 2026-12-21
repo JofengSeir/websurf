@@ -1,6 +1,6 @@
 /** `EntityHost` 的通用观测适配器。 */
 import type {
-  Color32, EntityHost, EntityRef, PlayerState, ThrusterState, Vec3, WorldTextUpdate,
+  Color32, ColorCorrectionAction, EntityHost, EntityRef, PlayerState, ThrusterState, TonemapChange, Vec3, WorldTextUpdate,
 } from './types.js';
 
 export interface EntityEffectSink {
@@ -30,6 +30,8 @@ export interface EntityEffectSink {
   spriteVisible?(entityIndex: number, visible: boolean): void;
   /** `env_beam` 的 TurnOn / TurnOff / Toggle。 */
   beamVisible?(entityIndex: number, visible: boolean): void;
+  /** `light_dynamic` 的 TurnOn / TurnOff / Toggle。 */
+  dynamicLightActive?(entityIndex: number, active: boolean): void;
   /** `info_particle_system` 的 Start / Stop。 */
   particleActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（只改可见性，不动碰撞）。 */
@@ -38,6 +40,10 @@ export interface EntityEffectSink {
   setWorldText?(entityIndex: number, update: WorldTextUpdate): void;
   /** `phys_thruster` 的运行期有效推力状态；由宿主施加到所附着实体。 */
   setThruster?(entityIndex: number, state: ThrusterState): void;
+  /** `color_correction` 的 Enable / Disable / SetWeight（`weight` 为 SetWeight 的新 maxweight）。 */
+  colorCorrection?(entityIndex: number, action: ColorCorrectionAction, weight?: number): void;
+  /** `env_tonemap_controller` 的运行期曝光与泛光变更。 */
+  tonemap?(change: TonemapChange): void;
   script?(code: string, context: {
     kind: 'code' | 'file' | 'function';
     entity: EntityRef;
@@ -76,10 +82,13 @@ export function createObservingHost(
     removeBrushEntity: (entityIndex) => sink.brushRemove?.(entityIndex),
     setSpriteVisible: (entityIndex, visible) => sink.spriteVisible?.(entityIndex, visible),
     setBeamVisible: (entityIndex, visible) => sink.beamVisible?.(entityIndex, visible),
+    setDynamicLightActive: (entityIndex, active) => sink.dynamicLightActive?.(entityIndex, active),
     setParticleActive: (entityIndex, active) => sink.particleActive?.(entityIndex, active),
     setPropVisible: (entityIndex, visible) => sink.propVisible?.(entityIndex, visible),
     setWorldText: (entityIndex, update) => sink.setWorldText?.(entityIndex, update),
     setThruster: (entityIndex, state) => sink.setThruster?.(entityIndex, state),
+    setColorCorrection: (entityIndex, action, weight) => sink.colorCorrection?.(entityIndex, action, weight),
+    setTonemap: (change) => sink.tonemap?.(change),
     evalScript: (code, context) => sink.script?.(code, context),
     terminateScriptScope: (entityIndex) => sink.terminateScriptScope?.(entityIndex),
     endRound: (delay) => sink.endRound?.(delay),

@@ -63,21 +63,20 @@ for (const app of discoveredApps) {
 }
 
 const common = [
-  'bspFile', 'spawnSelect', 'respawnBtn', 'yawBindSpeed', 'yawBindSpeedNum', 'showCrosshair',
-  'chColor', 'chSize', 'chSizeNum', 'chThickness', 'chThicknessNum', 'chGap', 'chGapNum', 'chOutline', 'chDot',
-  'computeRateCap', 'computeRateCapNum', 'resetAllSettings',
+  'bspFile', 'spawnSelect', 'respawnBtn', 'resetAllSettings',
 ];
 const training = ['noclipToggle', 'noclipSpeed', 'noclipSpeedNum', 'savepointClearBtn', 'keyReset', 'speedMode', 'showSpeed', 'showKeys', 'showFps'];
-// 非业务入口（布局、选择文件、版本）和 debug 已有的异名控件。
+// 共享面板槽位（由 feature-panels.ts 按端自动注入控件，消灭两端手写 HTML 与异名 ID）。
+const featureSlots = ['look', 'noclip', 'savepoint', 'practiceHud', 'keybinds', 'crosshair', 'optimize'];
+// 非业务入口（纯布局外壳、文件选择、版本与分模块重置按钮；异名控件白名单已清零）。
 const gameChrome = [
-  'panelClose', 'panelBuildRev', 'loadMapBtn', 'sensitivity', 'sensitivityNum',
-  'predictiveBudget', 'skipWaterRt', 'skipBloom', 'skip3dSkybox', 'skipDecorEffects',
+  'panelClose', 'panelBuildRev', 'loadMapBtn',
   'lookReset', 'displayReset', 'optimizeReset',
 ];
 const controls = html => [...html.matchAll(/<(?:button|select|input|textarea)\b[^>]*>/gi)].map(([tag]) =>
   tag.match(/\b(?:id|data-preset|data-tab)=["']([^"']+)["']/)?.[1] ?? tag);
-const presets = ['balanced', 'competitive', 'quality'];
-const declared = new Set([...common, ...training, ...gameChrome, ...presets]);
+const slots = html => [...html.matchAll(/\bdata-feature-slot=["']([^"']+)["']/g)].map(m => m[1]);
+const declared = new Set([...common, ...training, ...gameChrome]);
 for (const key of training) if (![practice, editor].some(text => text.includes(`'${key}'`))) errors.push(`缺少共享练习绑定 ${key}`);
 for (const key of ['new ReplaySession(', 'new FlyCam(', 'new ReplayPanel(', 'new DemoPanel(', 'new ComparePanel(', 'setupDisplayPanel();']) {
   if (!observer.includes(key)) errors.push(`共享观察会话缺少 ${key}`);
@@ -141,9 +140,13 @@ for (const app of discoveredApps) {
   }
   const html = read(`apps/${app}/web/index.html`).replace(/<!--[\s\S]*?-->/g, '');
   const bound = controls(html);
+  const boundSlots = slots(html);
   if (app === 'debug' || app === 'game') {
-    for (const id of [...common, ...training, ...presets]) {
+    for (const id of common) {
       if (bound.filter(key => key === id).length !== 1) errors.push(`${app} 缺少入口或重复绑定 ${id}`);
+    }
+    for (const slot of featureSlots) {
+      if (boundSlots.filter(key => key === slot).length !== 1) errors.push(`${app} 缺少或重复声明共享面板槽位 data-feature-slot="${slot}"`);
     }
     if (!codeNoStrings.includes('bindPractice({') || !codeNoStrings.includes('speedReadout(')) errors.push(`${app} 未接入共享练习功能`);
   }
