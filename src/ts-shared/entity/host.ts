@@ -34,6 +34,8 @@ export interface EntityEffectSink {
   dynamicLightActive?(entityIndex: number, active: boolean): void;
   /** `info_particle_system` 的 Start / Stop。 */
   particleActive?(entityIndex: number, active: boolean): void;
+  /** `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 启停。 */
+  smokeActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（只改可见性，不动碰撞）。 */
   propVisible?(entityIndex: number, visible: boolean): void;
   /** `point_worldtext` 的运行期文本/样式更新。 */
@@ -84,6 +86,7 @@ export function createObservingHost(
     setBeamVisible: (entityIndex, visible) => sink.beamVisible?.(entityIndex, visible),
     setDynamicLightActive: (entityIndex, active) => sink.dynamicLightActive?.(entityIndex, active),
     setParticleActive: (entityIndex, active) => sink.particleActive?.(entityIndex, active),
+    setSmokeActive: (entityIndex, active) => sink.smokeActive?.(entityIndex, active),
     setPropVisible: (entityIndex, visible) => sink.propVisible?.(entityIndex, visible),
     setWorldText: (entityIndex, update) => sink.setWorldText?.(entityIndex, update),
     setThruster: (entityIndex, state) => sink.setThruster?.(entityIndex, state),

@@ -245,6 +245,7 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         }
         try {
           sceneReady = false;
+          pendingLaserClips = null;
           const skyboxTexture = await buildSkyboxCubeTexture(msg.skyboxFaces);
           const result = await session.loadScene({
             glb: msg.glb,
@@ -359,6 +360,8 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         session?.setDynamicLightActive(c.entity, c.active);
       } else if (c.kind === 'particle-active') {
         session?.setParticleActive(c.entity, c.active);
+      } else if (c.kind === 'smoke-active') {
+        session?.setSmokeActive(c.entity, c.active);
       } else if (c.kind === 'worldtext') {
         session?.setWorldText(c.entity, c.update);
       } else if (c.kind === 'script-overlay') {

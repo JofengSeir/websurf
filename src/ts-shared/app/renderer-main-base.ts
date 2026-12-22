@@ -829,6 +829,10 @@ export abstract class RendererMainBase {
         this.session?.setParticleActive(entity, active);
         emitCmd?.({ kind: 'particle-active', entity, active });
       },
+      onSmokeActiveChange: (entity, active) => {
+        this.session?.setSmokeActive(entity, active);
+        emitCmd?.({ kind: 'smoke-active', entity, active });
+      },
       onScriptOverlayChange: (material) => {
         this.session?.setScriptOverlay(material);
         emitCmd?.({ kind: 'script-overlay', material });

@@ -218,6 +218,8 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
     let json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
+    let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
+    let json_string = crate::pcf::inject_pcf_profiles_json(&json_string, &pcf_profiles)?;
     let json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);
@@ -385,6 +387,8 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
     json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
     json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
+    let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
+    json_string = crate::pcf::inject_pcf_profiles_json(&json_string, &pcf_profiles)?;
     json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     
     let mut json_offset = json_string.len() as u32;
@@ -472,6 +476,8 @@ fn build_export_result(
     let json_string = apply_lightmap_json(json_string, lightmap)?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
+    let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
+    let json_string = crate::pcf::inject_pcf_profiles_json(&json_string, &pcf_profiles)?;
     let json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     let mut json_offset = json_string.len() as u32;
     align_to_multiple_of_four(&mut json_offset);

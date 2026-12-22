@@ -777,6 +777,11 @@ export class EntitySystem implements EntityRuntime {
           this.host.setBeamVisible?.(entity.index, false);
         } else if (cls === 'light_dynamic') {
           this.host.setDynamicLightActive?.(entity.index, false);
+        } else if (
+          cls === 'env_smoketrail' || cls === 'env_smokestack' || cls === 'env_steam'
+          || cls === 'func_smokevolume' || cls === 'func_dustcloud'
+        ) {
+          this.host.setSmokeActive?.(entity.index, false);
         }
       }
     }

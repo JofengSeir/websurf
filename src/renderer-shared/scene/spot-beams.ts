@@ -25,8 +25,8 @@ export interface PunctualSpot {
 
 const MAX_BEAM_WIDTH = 102.3;
 /** 3D 体积丁达尔圆台径向与轴向分段数。 */
-const BEAM_RADIAL_SEGMENTS = 32;
-const BEAM_AXIAL_SEGMENTS = 10;
+const BEAM_RADIAL_SEGMENTS = 48;
+const BEAM_AXIAL_SEGMENTS = 12;
 /** 3D 实心光学厚度体积光柱单壁基准亮度（双壁叠加后饱满丝滑、核心温润、边缘柔雾）。 */
 const BEAM_PEAK = 0.46;
 /** 每根静态体积光柱内部散布的受光浮尘粒子数。 */
@@ -123,10 +123,11 @@ void main() {
 	vec3 viewDir = toCam / camDist;
 	// 3D 实心圆锥光学厚度近似：轮廓切线处自然归零，中心光学路程最厚、温润饱满。
 	float ndv = abs(dot(normalize(vWorldNormal), viewDir));
-	if (ndv <= 0.01) discard;
+	float edgeSoft = smoothstep(0.0, 0.08, ndv);
+	if (edgeSoft <= 0.001) discard;
 	float coreColumn = pow(ndv, 3.0) * 0.74;
 	float outerMist = pow(ndv, 1.35) * 0.42;
-	float profile = coreColumn + outerMist;
+	float profile = (coreColumn + outerMist) * edgeSoft;
 
 	// 面对光源（逆光迎射）时空气悬浮微粒的米氏前向散射显著增强。
 	float fwdScatter = pow(max(0.0, dot(normalize(uSpotDir), viewDir)), 2.2);
@@ -139,16 +140,16 @@ void main() {
 	float airMist = 0.90 + 0.10 * (hazeA * hazeB);
 
 	// 灯口柔和渐入 + 沿光轴舒展的物理反比衰减，末端平滑收束衔接地面光池。
-	float mouthRamp = smoothstep(0.0, 0.016, vAlong);
+	float mouthRamp = smoothstep(0.0, 0.008, vAlong);
 	float axialFalloff = (1.0 / (1.0 + vAlong * 1.85)) * (1.0 - smoothstep(0.68, 1.0, vAlong) * 0.75);
 	float nearHotCore = exp(-vAlong * 3.6) * pow(ndv, 2.0);
-	float camFade = smoothstep(4.0, 24.0, camDist);
+	float camFade = smoothstep(8.0, 48.0, camDist);
 
 	float a = uPeak * profile * mieBoost * airMist * mouthRamp * axialFalloff * camFade;
 	if (a <= 0.001) discard;
 	// 灯口与光核中心偏暖白炽热，外围保留灯具原本的柔和散射色温。
 	vec3 tint = mix(uColor, vec3(1.0), clamp(nearHotCore * 0.62 + coreColumn * 0.20 + fwdScatter * 0.16, 0.0, 0.78));
-	gl_FragColor = vec4(tint * a, a);
+	gl_FragColor = vec4(tint * a, 0.0);
 }
 `;
 
@@ -228,9 +229,9 @@ void main() {
 	float fwd = max(0.0, vFacing);
 	vBulb = pow(fwd, 1.35);
 	vGlare = pow(fwd, 2.4) * (0.30 + 0.70 * aimFactor);
-	// 侧看保持小巧灯头光晕；直视光源轴向且靠近时，光学晕环与大气光幕随距离平滑展开。
-	float distScale = clamp(280.0 / (dist + 160.0), 0.12, 0.85);
-	float scale = mix(0.14 * distScale, 0.56 * distScale + 0.16 * vClose, vGlare);
+	// 侧看保持小巧灯头光晕；直视光源轴向且靠近时适度展开，避免贴脸铺满全屏产生暗环。
+	float distScale = clamp(240.0 / (dist + 180.0), 0.10, 0.72);
+	float scale = mix(0.10 * distScale, 0.28 * distScale + 0.05 * vClose, vGlare);
 	vec2 halfExt = vec2(scale / max(0.5, uAspect), scale);
 	gl_Position = vec4(ndc + position.xy * 2.0 * halfExt, 0.0, 1.0);
 }
@@ -258,23 +259,20 @@ void main() {
 	float edge2 = edge * edge;
 
 	// 近距离正视光源的光学增益（侧看时自动回落，不干扰正常环境）
-	float directDazzle = vGlare * (0.45 + 0.95 * vClose);
+	float directDazzle = vGlare * (0.40 + 0.65 * vClose);
 
-	// ① HDR 白炽灯芯：直视时突破 1.0 以自然驱动全场景宽域 HDR 泛光
-	float core = (1.0 / (1.0 + r2 * 72.0)) * (0.68 + 0.95 * vBulb + 0.70 * directDazzle) * edge;
-	// ② 中层暖光晕 + 广域米氏大气光幕（Optical Veiling Glare）
-	float innerHalo = exp(-r2 * 7.8) * (0.28 + 0.36 * vBulb + 0.28 * directDazzle) * edge;
-	float outerVeil = exp(-r2 * 2.2) * (0.14 + 0.28 * directDazzle) * edge2;
-	// ③ 仅近距离直视强光时浮现极细腻的光学镜头衍射晕环（带极轻微色散）
-	float ring = exp(-pow(r - 0.56, 2.0) * 52.0) * edge * directDazzle * 0.16;
-	vec3 ringTint = mix(uColor, vec3(0.86, 0.95, 1.0), 0.35);
+	// ① HDR 白炽灯芯：直视时自然驱动全场景宽域 HDR 泛光，限幅避免 HalfFloat 过曝暗环
+	float core = (1.0 / (1.0 + r2 * 64.0)) * (0.62 + 0.82 * vBulb + 0.45 * directDazzle) * edge;
+	// ② 中层暖光晕 + 柔和广域大气光幕（无硬边衍射暗环）
+	float innerHalo = exp(-r2 * 7.8) * (0.24 + 0.30 * vBulb + 0.20 * directDazzle) * edge;
+	float outerVeil = exp(-r2 * 2.8) * (0.10 + 0.18 * directDazzle) * edge2;
 
 	float sideBase = mix(0.28, 0.72, smoothstep(-0.35, 0.35, vFacing));
 	float mainIntensity = core * (0.48 + 0.52 * sideBase) + innerHalo * (0.45 + 0.55 * sideBase) + outerVeil;
 	vec3 coreTint = mix(uColor, vec3(1.0), clamp(core * 0.78, 0.0, 0.88));
-	vec3 col = (coreTint * mainIntensity + ringTint * ring) * uGain * vCamFade * uVis;
+	vec3 col = min(coreTint * mainIntensity * uGain * vCamFade * uVis, vec3(3.0));
 	if (max(col.r, max(col.g, col.b)) <= 0.002) discard;
-	gl_FragColor = vec4(col, 1.0);
+	gl_FragColor = vec4(col, 0.0);
 }
 `;
 
@@ -638,10 +636,10 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 		const hitPoint = hit ? hit.point : origin.clone().addScaledVector(axis, length);
 		const width = Math.min(MAX_BEAM_WIDTH, s.beamWidth as number);
 		const isVehicleSpot = s.parentName !== null;
-		// 静态路灯/环境光柱：饱满舒展的 3D 体积光锥；车载挂接灯：收紧灯口与发散角，避免光雾穿入车厢。
+		// 静态路灯/环境光柱：收拢灯口紧密贴合灯头光源，避免侧面出现空隙分离。
 		const halfStart = isVehicleSpot
-			? Math.max(1.8, Math.min(5.0, width * 0.11))
-			: Math.max(6.0, Math.min(18.0, width * 0.28));
+			? Math.max(1.5, Math.min(4.0, width * 0.08))
+			: Math.max(2.0, Math.min(5.5, width * 0.08));
 		const halfEnd = isVehicleSpot
 			? Math.max(halfStart + 10, (width * 0.45) * (0.35 + 0.65 * (length / maxLength)))
 			: Math.max(halfStart + 26, (width * 1.05) * (0.40 + 0.60 * (length / maxLength)));

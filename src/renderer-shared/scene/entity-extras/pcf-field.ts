@@ -234,11 +234,14 @@ export class PcfEffectField {
     const dz = planar * Math.sin(phi);
     const spreadRadius = profile.spread * Math.cbrt(rand());
     const speed = lerp(profile.speedMin, profile.speedMax, rand());
+    const offX = profile.spawnOffset ? profile.spawnOffset[0] : 0;
+    const offY = profile.spawnOffset ? profile.spawnOffset[1] : 0;
+    const offZ = profile.spawnOffset ? profile.spawnOffset[2] : 0;
     this.particles.push({
       layerIndex,
-      x: this.originX + dx * spreadRadius,
-      y: this.originY + dy * spreadRadius,
-      z: this.originZ + dz * spreadRadius,
+      x: this.originX + offX + dx * spreadRadius,
+      y: this.originY + offY + dy * spreadRadius,
+      z: this.originZ + offZ + dz * spreadRadius,
       vx: dx * speed,
       vy: dy * speed,
       vz: dz * speed,

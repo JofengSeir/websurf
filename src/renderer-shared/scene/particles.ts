@@ -13,6 +13,7 @@ import {
   type AlchProfile,
   type GlowProfile,
   type ParticleEntity,
+  type PcfEffectProfile,
   type RopeProfile,
 } from './particle-profiles.js';
 import {
@@ -1034,7 +1035,7 @@ export class ParticleSystems {
   private readonly _cullSphere = new THREE.Sphere();
   private readonly _cullCam = new THREE.Vector3();
 
-  constructor(entities: ParticleEntity[]) {
+  constructor(entities: ParticleEntity[], mapPcfProfiles?: ReadonlyMap<string, PcfEffectProfile>) {
     this.root.name = 'particle-systems';
     this.beamTexture = makeBeamTexture();
     this.glowTexture = makeGlowTexture();
@@ -1188,7 +1189,7 @@ export class ParticleSystems {
         trailSlot += alch.trail.maxParticles;
         continue;
       }
-      const resolved = resolvePcfProfile(entity.effect);
+      const resolved = resolvePcfProfile(entity.effect, mapPcfProfiles);
       const pcf = new PcfEffectField(entity, resolved.profile, this.glowTexture, resolved.fallback);
       this.pcfFields.push(pcf);
       this.root.add(pcf.mesh);

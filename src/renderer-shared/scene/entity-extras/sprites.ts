@@ -23,6 +23,7 @@ const MODEL_BASE_SIZE: Record<string, number> = {
 const DEFAULT_SPRITE_BASE_SIZE = 64;
 /** 画在透明光效层（lasers 13）前；同层内加法与顺序无关。 */
 const SPRITE_RENDER_ORDER = 12;
+const SPRITE_IGNOREZ_RENDER_ORDER = 20;
 
 function normalizeSpriteModelName(raw: string): string {
   let s = raw.trim().replace(/\\/g, '/').toLowerCase();
@@ -52,6 +53,14 @@ export interface SpriteEntity {
   normalizedModel: string;
   /** Source `rendermode`（4 = TransAlpha，5 = Additive，9 = WorldGlow）。 */
   rendermode: number;
+  /** VMT `$ignorez 1`：忽略深度测试并豁免 PVS 遮挡剔除。 */
+  ignorez: boolean;
+  /** 多帧 VTF 动画帧数（单帧为 1）。 */
+  frameCount: number;
+  /** 单帧纹理宽（像素，用于半 texel UV 内缩避免邻帧渗色）。 */
+  texWidth: number;
+  /** 动画帧率（fps，来源 `framerate` 键）。 */
+  framerate: number;
 }
 
 /** 从实体键值块里收集 `env_sprite` / `env_sprite_clientside`。 */
@@ -76,10 +85,11 @@ export function collectSpriteEntities(
     let baseW = MODEL_BASE_SIZE[model] ?? DEFAULT_SPRITE_BASE_SIZE;
     let baseH = baseW;
     if (customSpec) {
-      const img = customSpec.texture.image as { width?: number; height?: number } | undefined;
-      baseW = img && typeof img.width === 'number' && img.width > 0 ? img.width : 256;
-      baseH = img && typeof img.height === 'number' && img.height > 0 ? img.height : baseW;
+      baseW = customSpec.texWidth > 0 ? customSpec.texWidth : 256;
+      baseH = customSpec.texHeight > 0 ? customSpec.texHeight : baseW;
     }
+    const fpsRaw = Number.parseFloat(block['framerate'] ?? '10');
+    const framerate = Number.isFinite(fpsRaw) && fpsRaw > 0 ? Math.min(60, Math.max(0.1, fpsRaw)) : 10;
 
     const color = new THREE.Color();
     parseEntityColor(block['rendercolor'], block['renderamt'], color);
@@ -98,6 +108,10 @@ export function collectSpriteEntities(
       model,
       normalizedModel,
       rendermode,
+      ignorez: customSpec?.ignorez === true,
+      frameCount: customSpec?.frameCount ?? 1,
+      texWidth: baseW,
+      framerate,
     });
   }
   return out;
@@ -141,6 +155,8 @@ export class SpriteGlows {
   private readonly lastBasis: BillboardBasis = { rx: Number.NaN, ry: Number.NaN, rz: Number.NaN, ux: Number.NaN, uy: Number.NaN, uz: Number.NaN };
   private lastVisHash = -1;
   private lastVisibleSprites = -1;
+  private elapsed = 0;
+  private lastAnimHash = -1;
   private clusters: Int32Array | null = null;
 
   constructor(entities: SpriteEntity[], customMaterials?: Map<string, RopeTextureSpec>) {
@@ -153,7 +169,7 @@ export class SpriteGlows {
     this.root.name = 'entity-sprites';
 
     const glowIndices: number[] = [];
-    const customBuckets = new Map<string, { spec: RopeTextureSpec; blend: BillboardBlend; alphaTest: number; indices: number[] }>();
+    const customBuckets = new Map<string, { spec: RopeTextureSpec; blend: BillboardBlend; alphaTest: number; ignorez: boolean; indices: number[] }>();
 
     for (let i = 0; i < entities.length; i++) {
       const e = entities[i];
@@ -167,10 +183,11 @@ export class SpriteGlows {
       const alphaTest = !isAdditive && (spec.alphaTest > 0 || e.rendermode === 4)
         ? (spec.alphaTest > 0 ? spec.alphaTest : 0.5)
         : 0;
-      const key = `${e.normalizedModel}|${blend}|${alphaTest.toFixed(2)}`;
+      const ignorez = e.ignorez;
+      const key = `${e.normalizedModel}|${blend}|${alphaTest.toFixed(2)}|${ignorez ? 1 : 0}`;
       let bucket = customBuckets.get(key);
       if (!bucket) {
-        bucket = { spec, blend, alphaTest, indices: [] };
+        bucket = { spec, blend, alphaTest, ignorez, indices: [] };
         customBuckets.set(key, bucket);
       }
       bucket.indices.push(i);
@@ -194,9 +211,11 @@ export class SpriteGlows {
       const batch = new BillboardQuadBatch(
         bucket.spec.texture,
         bucket.indices.length,
-        SPRITE_RENDER_ORDER,
+        bucket.ignorez ? SPRITE_IGNOREZ_RENDER_ORDER : SPRITE_RENDER_ORDER,
         bucket.blend,
         bucket.alphaTest,
+        bucket.ignorez,
+        true,
       );
       this.root.add(batch.mesh);
       this.groups.push({ batch, entityIndices: bucket.indices });
@@ -284,12 +303,13 @@ export class SpriteGlows {
       color: src.color.clone(),
       blending: isAdditive ? THREE.AdditiveBlending : THREE.NormalBlending,
       transparent: true,
+      depthTest: !src.ignorez,
       depthWrite: false,
       toneMapped: false,
       alphaTest,
     });
     const sprite = new THREE.Sprite(material);
-    sprite.renderOrder = SPRITE_RENDER_ORDER;
+    sprite.renderOrder = src.ignorez ? SPRITE_IGNOREZ_RENDER_ORDER : SPRITE_RENDER_ORDER;
     sprite.userData.vbspNoCull = true;
     sprite.visible = src.startVisible;
     const baseOrigin: [number, number, number] = [
@@ -326,7 +346,9 @@ export class SpriteGlows {
   update(
     camera: THREE.Camera,
     pvs: { isVisible(clusterId: number): boolean; getClusterAt(pos: { x: number; y: number; z: number }): number } | null = null,
+    dt = 0,
   ): void {
+    if (dt > 0 && Number.isFinite(dt)) this.elapsed += Math.min(0.1, dt);
     if (pvs && !this.clusters) {
       this.clusters = new Int32Array(this.entities.length);
       for (let i = 0; i < this.entities.length; i++) {
@@ -363,12 +385,18 @@ export class SpriteGlows {
     }
     billboardBasisOf(camera, this.basis);
     let visHash = 0;
+    let animHash = 0;
     let visCount = 0;
     for (let i = 0; i < this.entities.length; i++) {
-      const pvsCulled = pvs !== null && this.clusters !== null && this.clusters[i] >= 0 && !pvs.isVisible(this.clusters[i]);
+      const pvsCulled = !this.entities[i].ignorez && pvs !== null && this.clusters !== null && this.clusters[i] >= 0 && !pvs.isVisible(this.clusters[i]);
       if (this.visible[i] && !pvsCulled) {
         visCount++;
         visHash = (visHash * 31 + (i + 1)) | 0;
+        const fc = this.entities[i].frameCount;
+        if (fc > 1) {
+          const frame = Math.floor(this.elapsed * this.entities[i].framerate) % fc;
+          animHash = (animHash * 31 + frame + 1) | 0;
+        }
       }
     }
     const b = this.basis;
@@ -380,7 +408,8 @@ export class SpriteGlows {
       && Math.abs(b.ux - lb.ux) < 1e-6
       && Math.abs(b.uy - lb.uy) < 1e-6
       && Math.abs(b.uz - lb.uz) < 1e-6;
-    if (!this.positionsDirty && visHash === this.lastVisHash && visCount === this.lastVisibleSprites && (visCount === 0 || basisSame)) {
+    const animChanged = animHash !== this.lastAnimHash;
+    if (!this.positionsDirty && !animChanged && visHash === this.lastVisHash && visCount === this.lastVisibleSprites && (visCount === 0 || basisSame)) {
       return;
     }
 
@@ -391,7 +420,7 @@ export class SpriteGlows {
       for (let slot = 0; slot < group.entityIndices.length; slot++) {
         const i = group.entityIndices[slot];
         const entity = this.entities[i];
-        const pvsCulled = pvs !== null && this.clusters !== null && this.clusters[i] >= 0 && !pvs.isVisible(this.clusters[i]);
+        const pvsCulled = !entity.ignorez && pvs !== null && this.clusters !== null && this.clusters[i] >= 0 && !pvs.isVisible(this.clusters[i]);
         if (!this.visible[i] || pvsCulled) {
           group.batch.collapseAt(slot);
           continue;
@@ -409,6 +438,20 @@ export class SpriteGlows {
           halfW *= distBoost;
           halfH *= distBoost;
         }
+        const uv = entity.frameCount > 1
+          ? (() => {
+              const fc = entity.frameCount;
+              const frame = Math.floor(this.elapsed * entity.framerate) % fc;
+              const stripW = Math.max(1, entity.texWidth * fc);
+              const pad = 0.5 / stripW;
+              return {
+                u0: frame / fc + pad,
+                v0: 1,
+                u1: (frame + 1) / fc - pad,
+                v1: 0,
+              };
+            })()
+          : undefined;
         group.batch.billboardAt(
           slot,
           entity.origin[0],
@@ -421,12 +464,14 @@ export class SpriteGlows {
           entity.color.g,
           entity.color.b,
           1,
+          uv,
         );
       }
-      group.batch.end(visChanged);
+      group.batch.end(visChanged, animChanged);
     }
 
     this.lastVisHash = visHash;
+    this.lastAnimHash = animHash;
     this.lastVisibleSprites = visCount;
     lb.rx = b.rx; lb.ry = b.ry; lb.rz = b.rz;
     lb.ux = b.ux; lb.uy = b.uy; lb.uz = b.uz;

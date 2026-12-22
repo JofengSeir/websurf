@@ -59,8 +59,6 @@ import {
 	setVhvLinear as setVhvLinearInShader,
 	getVhvLinear,
 	setWorldLightsPropCubeGainActive,
-	setSpotLights,
-	setDLights,
 	type LightingMode,
   setMapExposureScale,
 } from '../shader/lightmap-shader.js';
@@ -93,6 +91,7 @@ import {
   raycastSolidFraction,
 } from './lasers.js';
 import { parseEntityIoBlocks, type EntityBlockRecords } from './particles.js';
+import { collectMapPcfProfiles, type PcfEffectProfile } from './particle-profiles.js';
 import { createPropAppearance, type PropAppearanceController } from './prop-appearance.js';
 import type { ViewHit } from '../weapon/types.js';
 import type { ColorCorrectionChange, TonemapChange, WorldTextUpdate } from '../../ts-shared/entity/types.js';
@@ -609,6 +608,7 @@ export class RenderSession {
       const extraBeamSpots = collectBeamSpotlightsFromBlocks(entityBlocks);
       if (extraBeamSpots.length > 0) {
         const existingSpots = (this.spotBeams?.userData.spots as PunctualSpot[] | undefined) ?? [];
+        if (this.spotBeams) disposeObject(this.spotBeams);
         this.spotBeams = buildSpotBeams([...existingSpots, ...extraBeamSpots], this.root);
       }
     }
@@ -647,7 +647,8 @@ export class RenderSession {
     // 必须早于 `precompileScene`，且先推一拍 `update`——粒子的网格/材质是在第一次
     // update 里才建出来的；晚于预编译就会在首帧现编 program（造成首帧明显卡顿）。
     const ropeMaterials = await collectRopeMaterials(asm.gltf);
-    this.setupSceneExtras(entityBlocks, ropeMaterials, entityVolumeBoxes);
+    const mapPcfProfiles = collectMapPcfProfiles(asm.gltf);
+    this.setupSceneExtras(entityBlocks, ropeMaterials, entityVolumeBoxes, mapPcfProfiles);
 
     // 预编译必须在 scene.add(root) 之后：早于它编译的是空场景。
     precompileScene(this.renderer, this.scene, this.camera);
@@ -793,6 +794,9 @@ export class RenderSession {
     this.propAppearance = null;
     setMapExposureScale(1.0);
     this.cinematicFx?.resetColorCorrection();
+    this.cinematicFx?.resetAutoExposure();
+    this.mapAtmosphere = { ...DEFAULT_MAP_ATMOSPHERE };
+    this.cinematicFx?.setAtmosphere(this.mapAtmosphere);
     this.lastColorCorrectionFrameAt = 0;
     this.mapTonemap = {
       minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
@@ -828,9 +832,8 @@ export class RenderSession {
       this.spotBeams = null;
     }
     // 动态灯是全局 uniform：换图不清空，上一张图的 spot/dlight 参数会继续照亮新场景
-    // （表现为新图出现不属于它的光斑 / 方向光）。这里显式传空表复位。
-    setSpotLights([]);
-    setDLights([]);
+    // （表现为新图出现不属于它的光斑 / 方向光）。这里显式传空表并复位筛选器缓存。
+    this.spots.reset();
     resetWaterShaders();
     // 自定义注入的贴图（双贴图过渡 / $bumpmap）不挂在材质标准槽位上，disposeObject 扫不到；
     // 这两个注册表是模块级强引用，不在这里清就会把上一张图的整批贴图留在显存里。
@@ -882,8 +885,9 @@ export class RenderSession {
     entityBlocks?: EntityBlockRecords | null,
     ropeMaterials?: Map<string, RopeTextureSpec>,
     volumeBoxes?: Map<number, DustVolumeBox>,
+    mapPcfProfiles?: ReadonlyMap<string, PcfEffectProfile>,
   ): void {
-    this.extras.setup(this.app, this.scene, this.camera, this.root, entityBlocks, ropeMaterials, volumeBoxes);
+    this.extras.setup(this.app, this.scene, this.camera, this.root, entityBlocks, ropeMaterials, volumeBoxes, mapPcfProfiles);
     this.mapAtmosphere = extractMapAtmosphere(entityBlocks);
     this.cinematicFx?.setAtmosphere(this.mapAtmosphere);
     this.decorHiddenByOpt = false;
@@ -923,6 +927,11 @@ export class RenderSession {
   /** 运行期 `Start` / `Stop`；未知/未覆盖的 effect 返回 false。 */
   setParticleActive(entityIndex: number, active: boolean): boolean {
     return this.extras.setParticleActive(entityIndex, active);
+  }
+
+  /** 运行期 `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 启停。 */
+  setSmokeActive(entityIndex: number, active: boolean): boolean {
+    return this.extras.setSmokeActive(entityIndex, active);
   }
 
   /** 当前粒子门控状态；null = 该实体没有可门控的粒子对象。 */

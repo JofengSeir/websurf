@@ -39,6 +39,17 @@ export class SpotLightSelector {
   private readonly dlightOutList: DLightInput[] = [];
   private readonly combinedDlights: DLightInput[] = [];
 
+  /** 换图时清空缓存与全局 uniform，避免上一张图的光源引用跨图残留。 */
+  reset(): void {
+    this.spotCosRef = null;
+    this.spotCosCount = -1;
+    this.spotOutList.length = 0;
+    this.dlightOutList.length = 0;
+    this.combinedDlights.length = 0;
+    setSpotLights(this.spotOutList);
+    setDLights(this.dlightOutList);
+  }
+
   /** 每帧调用：选最近 8 盏 spot 与最近 8 个 dlight（含 `point_spotlight` 命中光斑 + `light_dynamic`）并写入 lightmap uniform。 */
   update(
     beams: THREE.Object3D | null,

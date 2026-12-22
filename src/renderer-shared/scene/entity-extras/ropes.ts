@@ -38,11 +38,13 @@ export interface RopeTextureSpec {
   alphaTest: number;
   translucent: boolean;
   additive: boolean;
+  ignorez: boolean;
   color: [number, number, number];
   rotateDeg: number;
   scale: [number, number];
   texWidth: number;
   texHeight: number;
+  frameCount: number;
 }
 
 interface RopeMaterialEntryJson {
@@ -51,11 +53,13 @@ interface RopeMaterialEntryJson {
   alphaTest?: number;
   translucent?: boolean;
   additive?: boolean;
+  ignorez?: boolean;
   color?: [number, number, number];
   rotateDeg?: number;
   scale?: [number, number];
   texWidth?: number;
   texHeight?: number;
+  frameCount?: number;
 }
 
 interface GltfLike {
@@ -148,6 +152,7 @@ export async function collectRopeMaterials(
         alphaTest: typeof item.alphaTest === 'number' && item.alphaTest > 0 ? item.alphaTest : 0,
         translucent: item.translucent === true,
         additive: item.additive === true,
+        ignorez: item.ignorez === true,
         color: col,
         rotateDeg: typeof item.rotateDeg === 'number' && Number.isFinite(item.rotateDeg) ? item.rotateDeg : 0,
         scale: sc,
@@ -159,6 +164,7 @@ export async function collectRopeMaterials(
           typeof item.texHeight === 'number' && item.texHeight > 0
             ? item.texHeight
             : img.height || 128,
+        frameCount: typeof item.frameCount === 'number' && item.frameCount >= 1 ? Math.floor(item.frameCount) : 1,
       });
     } catch (err) {
       console.warn(`[ropes] 绳索材质解码失败 (${item.name}):`, err);

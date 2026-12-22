@@ -255,6 +255,8 @@ export interface EntityHost {
   setDynamicLightActive?(entityIndex: number, active: boolean): void;
   /** `info_particle_system` 的 Start / Stop（`particle_system.cpp:117-118`）。 */
   setParticleActive?(entityIndex: number, active: boolean): void;
+  /** `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 的启停。 */
+  setSmokeActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（`props.cpp:1927-1930` 的 `EF_NODRAW`）。 */
   setPropVisible?(entityIndex: number, visible: boolean): void;
   /** `point_worldtext` 运行期文本或样式更新（`SetText` 输入、VScript `__KeyValueFromString` 等）。 */

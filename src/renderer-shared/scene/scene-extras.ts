@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 import { collectLaserBeams, LaserBeams } from './lasers.js';
 import { collectParticleEntities, ParticleSystems, type EntityBlockRecords } from './particles.js';
+import type { PcfEffectProfile } from './particle-profiles.js';
 import type { WorldTextUpdate } from '../../ts-shared/entity/types.js';
 import {
   emptyEntityExtrasStats,
@@ -41,6 +42,10 @@ export class SceneExtrasManager {
     return this.laserBeams?.setEntityVisible(entityIndex, visible) ?? false;
   }
 
+  setSmokeActive(entityIndex: number, active: boolean): boolean {
+    return this.entityExtras?.setSmokeActive(entityIndex, active) ?? false;
+  }
+
   setHidden(hidden: boolean): void {
     if (this.particleSystems) this.particleSystems.root.visible = !hidden;
     if (this.laserBeams) this.laserBeams.root.visible = !hidden;
@@ -56,6 +61,7 @@ export class SceneExtrasManager {
     entityBlocks?: EntityBlockRecords | null,
     ropeMaterials?: Map<string, RopeTextureSpec>,
     volumeBoxes?: Map<number, DustVolumeBox>,
+    mapPcfProfiles?: ReadonlyMap<string, PcfEffectProfile>,
   ): void {
     this.dispose(scene);
     if (!entityBlocks || entityBlocks.length === 0) return;
@@ -68,7 +74,7 @@ export class SceneExtrasManager {
       }
       const entities = collectParticleEntities(entityBlocks);
       if (entities.length > 0) {
-        const systems = new ParticleSystems(entities);
+        const systems = new ParticleSystems(entities, mapPcfProfiles);
         if (systems.root.children.length > 0) {
           this.particleSystems = systems;
           scene.add(systems.root);
@@ -119,13 +125,14 @@ export class SceneExtrasManager {
           `（新增 draws ${extrasStats?.draws ?? 0}）已挂入场景`,
       );
     } catch (err) {
-      console.warn(`[${app}][extras] 场景扩展装配失败（跳过）：`, err);
+      console.warn(`[${app}][extras] 场景扩展装配失败（跳过）：`, err instanceof Error ? err.stack ?? err.message : err);
       this.dispose(scene);
     }
   }
 
   /** 释放场景扩展图元及其根节点；幂等。 */
   dispose(scene: THREE.Scene): void {
+    this.laserPhysTrace = null;
     if (this.laserBeams) {
       scene.remove(this.laserBeams.root);
       this.laserBeams.dispose();

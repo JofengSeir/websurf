@@ -684,6 +684,7 @@ export class RendererMain extends RendererMainBase {
     this.gameplay?.dispose();
     this.gameplay = null;
     this.disposeCoreFeatures();
+    this.session?.setLaserPhysicsTrace(null);
     // 渲染资源（根/天空/环境/渲染列表/PVS/可见性/粒子/激光）全部由共享会话释放
     this.session?.disposeScene();
     this.brushVisibility?.dispose();

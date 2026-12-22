@@ -14,7 +14,7 @@ use image::codecs::png::PngEncoder;
 use image::{ColorType, DynamicImage, ImageEncoder};
 use std::collections::BTreeSet;
 
-const MAX_ROPE_MATERIALS: usize = 32;
+const MAX_ROPE_MATERIALS: usize = 64;
 
 pub struct RopeMaterialExport {
     pub name: String,
@@ -22,11 +22,13 @@ pub struct RopeMaterialExport {
     pub alpha_test: f32,
     pub translucent: bool,
     pub additive: bool,
+    pub ignorez: bool,
     pub color: [f32; 3],
     pub rotate_deg: f32,
     pub scale: [f32; 2],
     pub tex_width: u32,
     pub tex_height: u32,
+    pub frame_count: u32,
 }
 
 fn normalize_mat_name(raw: &str) -> String {
@@ -48,7 +50,7 @@ fn is_default_cable(norm: &str) -> bool {
 }
 
 fn is_custom_sprite_model(norm: &str) -> bool {
-    !norm.is_empty() && !norm.starts_with("sprites/") && !norm.ends_with(".spr")
+    !norm.is_empty() && !norm.ends_with(".spr")
 }
 
 /// 从原始实体 lump 文本提取所有 `move_rope` / `keyframe_rope` 的自定义 `RopeMaterial`，
@@ -98,7 +100,7 @@ fn collect_rope_material_names(ent_raw: &str) -> Vec<String> {
             }
         }
     }
-    set.into_iter().take(MAX_ROPE_MATERIALS).collect()
+    set.into_iter().collect()
 }
 
 struct ParsedRopeVmt {
@@ -106,6 +108,7 @@ struct ParsedRopeVmt {
     alpha_test: f32,
     translucent: bool,
     additive: bool,
+    ignorez: bool,
     color: [f32; 3],
     rotate_deg: f32,
     scale: [f32; 2],
@@ -141,6 +144,7 @@ fn parse_rope_vmt(vdf: &str) -> ParsedRopeVmt {
         alpha_test: 0.0,
         translucent: false,
         additive: false,
+        ignorez: false,
         color: [1.0, 1.0, 1.0],
         rotate_deg: 0.0,
         scale: [1.0, 1.0],
@@ -197,6 +201,11 @@ fn parse_rope_vmt(vdf: &str) -> ParsedRopeVmt {
             "$additive" => {
                 if !val.is_empty() && val != "0" {
                     out.additive = true;
+                }
+            }
+            "$ignorez" => {
+                if !val.is_empty() && val != "0" {
+                    out.ignorez = true;
                 }
             }
             "$color" => {
@@ -264,16 +273,39 @@ fn find_pack_file(bsp: &Bsp, rel_no_ext: &str, ext: &str) -> Option<Vec<u8>> {
     None
 }
 
-fn decode_vtf_rgba(vtf_bytes: &[u8]) -> Option<DynamicImage> {
-    if let Ok(vtf) = crate::texture_utils::from_bytes(vtf_bytes) {
-        if let Ok(img) = vtf.highres_image.decode(0) {
-            return Some(DynamicImage::ImageRgba8(img.into_rgba8()));
-        }
+fn decode_vtf_rgba(vtf_bytes: &[u8]) -> Option<(DynamicImage, u32, u32, u32)> {
+    let vtf = crate::texture_utils::from_bytes(vtf_bytes).ok()?;
+    let frame_count = (vtf.header.frames as u32).clamp(1, 64);
+    let first = vtf.highres_image.decode(0).ok()?.into_rgba8();
+    let (w, h) = first.dimensions();
+    if frame_count <= 1 || w == 0 || h == 0 {
+        return Some((DynamicImage::ImageRgba8(first), 1, w, h));
     }
-    vtf::vtf::VTF::read(vtf_bytes)
-        .ok()
-        .and_then(|v| v.highres_image.decode(0).ok())
-        .map(|img| DynamicImage::ImageRgba8(img.into_rgba8()))
+    let mut strip = image::RgbaImage::new(w * frame_count, h);
+    let mut decoded_frames = 0u32;
+    for frame in 0..frame_count {
+        let img = if frame == 0 {
+            first.clone()
+        } else {
+            match vtf.highres_image.decode(frame) {
+                Ok(decoded) => decoded.into_rgba8(),
+                Err(_) => break,
+            }
+        };
+        if img.dimensions() != (w, h) {
+            break;
+        }
+        image::imageops::overlay(&mut strip, &img, (frame * w) as i64, 0);
+        decoded_frames += 1;
+    }
+    if decoded_frames <= 1 {
+        return Some((DynamicImage::ImageRgba8(first), 1, w, h));
+    }
+    if decoded_frames < frame_count {
+        let cropped = image::imageops::crop_imm(&strip, 0, 0, w * decoded_frames, h).to_image();
+        return Some((DynamicImage::ImageRgba8(cropped), decoded_frames, w, h));
+    }
+    Some((DynamicImage::ImageRgba8(strip), frame_count, w, h))
 }
 
 pub fn collect_and_push_rope_materials(
@@ -284,6 +316,9 @@ pub fn collect_and_push_rope_materials(
     let names = collect_rope_material_names(bsp.entities.raw());
     let mut exports = Vec::new();
     for name in names {
+        if exports.len() >= MAX_ROPE_MATERIALS {
+            break;
+        }
         let Some(vmt_bytes) = find_pack_file(bsp, &name, ".vmt") else {
             continue;
         };
@@ -296,7 +331,7 @@ pub fn collect_and_push_rope_materials(
         let Some(vtf_bytes) = find_pack_file(bsp, base_tex, ".vtf") else {
             continue;
         };
-        let Some(img) = decode_vtf_rgba(&vtf_bytes) else {
+        let Some((img, frame_count, frame_w, frame_h)) = decode_vtf_rgba(&vtf_bytes) else {
             continue;
         };
         let rgba = img.to_rgba8();
@@ -339,11 +374,13 @@ pub fn collect_and_push_rope_materials(
             alpha_test: parsed.alpha_test,
             translucent: parsed.translucent,
             additive: parsed.additive,
+            ignorez: parsed.ignorez,
             color: parsed.color,
             rotate_deg: parsed.rotate_deg,
             scale: parsed.scale,
-            tex_width: w,
-            tex_height: h,
+            tex_width: frame_w,
+            tex_height: frame_h,
+            frame_count,
         });
     }
     exports
@@ -382,11 +419,13 @@ pub fn inject_rope_materials_json(
                 "alphaTest": it.alpha_test,
                 "translucent": it.translucent,
                 "additive": it.additive,
+                "ignorez": it.ignorez,
                 "color": it.color,
                 "rotateDeg": it.rotate_deg,
                 "scale": it.scale,
                 "texWidth": it.tex_width,
                 "texHeight": it.tex_height,
+                "frameCount": it.frame_count,
             })
         })
         .collect();

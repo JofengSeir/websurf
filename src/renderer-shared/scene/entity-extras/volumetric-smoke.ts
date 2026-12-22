@@ -150,10 +150,10 @@ export function collectVolumetricSmokeEmitters(
       const origin: [number, number, number] = [src[1], src[2], src[0]];
       const minSpd = Math.max(0, numKv(block, 'minspeed', 'minspeed', 15));
       const maxSpd = Math.max(minSpd, numKv(block, 'maxspeed', 'maxspeed', 25));
-      const speed = Math.max(6, (minSpd + maxSpd) * 0.5);
-      const lifetime = Math.max(0.4, Math.min(10, numKv(block, 'lifetime', 'lifetime', 2.5)));
-      const startSize = Math.max(2, numKv(block, 'startsize', 'startsize', 15));
-      const endSize = Math.max(startSize, numKv(block, 'endsize', 'endsize', 45));
+      const speed = (minSpd + maxSpd) * 0.5;
+      const lifetime = Math.max(0.05, Math.min(10, numKv(block, 'lifetime', 'lifetime', 2.5)));
+      const startSize = Math.max(1, numKv(block, 'startsize', 'startsize', 15));
+      const endSize = Math.max(1, numKv(block, 'endsize', 'endsize', 45));
       const rate = Math.max(2, numKv(block, 'spawnrate', 'spawnrate', 16));
       const spawnRadius = Math.max(0, numKv(block, 'spawnradius', 'spawnradius', 8));
       const color1 = new THREE.Color();
@@ -161,7 +161,7 @@ export function collectVolumetricSmokeEmitters(
       parseEntityColor(kv(block, 'startcolor', 'startcolor'), undefined, color1, [160, 165, 175]);
       parseEntityColor(kv(block, 'endcolor', 'endcolor'), undefined, color2, [90, 95, 105]);
       const opacity = numKv(block, 'opacity', 'opacity', 0.5);
-      const alpha = Math.min(0.6, Math.max(0.06, opacity * 0.6));
+      const alpha = Math.min(0.45, Math.max(0.06, opacity * 0.45));
       out.push({
         entityIndex,
         kind: 'smoketrail',
@@ -170,7 +170,7 @@ export function collectVolumetricSmokeEmitters(
         dir: [0, 1, 0],
         box: null,
         baseSpread: spawnRadius,
-        spreadSpeed: 10,
+        spreadSpeed: speed > 0 ? 10 : 0,
         speed,
         startSize,
         endSize,
@@ -178,7 +178,7 @@ export function collectVolumetricSmokeEmitters(
         rate,
         windX: 0,
         windZ: 0,
-        twist: 12,
+        twist: speed > 0 ? 12 : 0,
         distMax: 2800,
         color1,
         color2,
@@ -384,6 +384,19 @@ export class VolumetricSmoke {
   isEntityActive(entityIndex: number): boolean | null {
     const item = this.byEntity.get(entityIndex);
     return item ? item.emitter.active : null;
+  }
+
+  setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
+    const item = this.byEntity.get(entityIndex);
+    if (!item) return;
+    const base = item.emitter as VolumetricSmokeEmitter & { baseOrigin?: [number, number, number] };
+    if (!base.baseOrigin) {
+      base.baseOrigin = [item.emitter.origin[0], item.emitter.origin[1], item.emitter.origin[2]];
+    }
+    item.emitter.origin[0] = base.baseOrigin[0] + offset[0];
+    item.emitter.origin[1] = base.baseOrigin[1] + offset[1];
+    item.emitter.origin[2] = base.baseOrigin[2] + offset[2];
+    item.cluster = null;
   }
 
   update(camera: THREE.Camera, pvs: EntityExtrasPvs | null = null, dt = 1 / 64): void {

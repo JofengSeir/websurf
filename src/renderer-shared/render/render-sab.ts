@@ -219,6 +219,7 @@ export type RenderEntityCmd =
   | { kind: 'beam-visible'; entity: number; visible: boolean }
   | { kind: 'dlight-active'; entity: number; active: boolean }
   | { kind: 'particle-active'; entity: number; active: boolean }
+  | { kind: 'smoke-active'; entity: number; active: boolean }
   | { kind: 'worldtext'; entity: number; update: WorldTextUpdate }
   | { kind: 'script-overlay'; material: string | null }
   | { kind: 'color-correction'; change: ColorCorrectionChange }

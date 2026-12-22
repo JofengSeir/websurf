@@ -273,6 +273,7 @@ export class EntityExtras {
     this.dynamicLights?.setEntityOffset(entityIndex, offset);
     this.sprites?.setEntityOffset(entityIndex, offset);
     this.beams?.setEntityOffset(entityIndex, offset);
+    this.volumetricSmoke?.setEntityOffset(entityIndex, offset);
   }
 
   setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
@@ -299,7 +300,7 @@ export class EntityExtras {
   }
 
   update(camera: THREE.Camera, pvs: EntityExtrasPvs | null = null, dt = 1 / 64): void {
-    this.sprites?.update(camera, pvs);
+    this.sprites?.update(camera, pvs, dt);
     this.worldTexts?.update(camera, dt);
     this.beams?.update(camera, pvs);
     this.dustMotes?.update(camera, pvs, dt);

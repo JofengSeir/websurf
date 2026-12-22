@@ -268,6 +268,8 @@ export interface PcfLayerProfile {
   speedMax: number;
   /** 出生点在原点周围球内的最大半径。 */
   spread: number;
+  /** 出生点相对实体原点的固定偏移（Y-up，HU）。 */
+  spawnOffset?: [number, number, number];
   gravityY: number;
   drag?: number;
   /** 基础不透明度（0..1），再加淡入淡出包络。 */
@@ -373,8 +375,62 @@ export const PCF_FALLBACK_PROFILE: PcfEffectProfile = {
   ],
 };
 
-/** 查询 effect 的可见近似；未知名称显式回退，不能静默返回无图元。 */
-export function resolvePcfProfile(effect: string): { profile: PcfEffectProfile; fallback: boolean } {
+/** 从 GLB `asset.extras.vbsp_pcf_profiles` 解码地图 pakfile 真实 PCF 效果表（键统一小写）。 */
+export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfile> {
+  const out = new Map<string, PcfEffectProfile>();
+  const g = gltf as {
+    asset?: { extras?: { vbsp_pcf_profiles?: unknown } };
+    parser?: { json?: { asset?: { extras?: { vbsp_pcf_profiles?: unknown } } } };
+  } | null;
+  const raw = g?.asset?.extras?.vbsp_pcf_profiles ?? g?.parser?.json?.asset?.extras?.vbsp_pcf_profiles;
+  if (!raw || typeof raw !== 'object') return out;
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    const entry = v as { label?: unknown; layers?: unknown } | null;
+    if (!entry || !Array.isArray(entry.layers) || entry.layers.length === 0) continue;
+    const layers: PcfLayerProfile[] = [];
+    for (const rawLayer of entry.layers) {
+      const l = rawLayer as Partial<PcfLayerProfile> | null;
+      if (!l || typeof l.colorMin !== 'number' || typeof l.colorMax !== 'number') continue;
+      layers.push({
+        colorMin: l.colorMin,
+        colorMax: l.colorMax,
+        sizeMin: typeof l.sizeMin === 'number' && Number.isFinite(l.sizeMin) ? l.sizeMin : 4,
+        sizeMax: typeof l.sizeMax === 'number' && Number.isFinite(l.sizeMax) ? l.sizeMax : 8,
+        lifeMin: typeof l.lifeMin === 'number' && Number.isFinite(l.lifeMin) ? l.lifeMin : 0.5,
+        lifeMax: typeof l.lifeMax === 'number' && Number.isFinite(l.lifeMax) ? l.lifeMax : 1.5,
+        rate: typeof l.rate === 'number' && Number.isFinite(l.rate) ? l.rate : 0,
+        burst: typeof l.burst === 'number' && Number.isFinite(l.burst) ? l.burst : 0,
+        capacity: typeof l.capacity === 'number' && Number.isFinite(l.capacity) ? l.capacity : 64,
+        speedMin: typeof l.speedMin === 'number' && Number.isFinite(l.speedMin) ? l.speedMin : 0,
+        speedMax: typeof l.speedMax === 'number' && Number.isFinite(l.speedMax) ? l.speedMax : 0,
+        spread: typeof l.spread === 'number' && Number.isFinite(l.spread) ? l.spread : 8,
+        spawnOffset: Array.isArray(l.spawnOffset) && l.spawnOffset.length === 3
+          ? [Number(l.spawnOffset[0]) || 0, Number(l.spawnOffset[1]) || 0, Number(l.spawnOffset[2]) || 0]
+          : undefined,
+        gravityY: typeof l.gravityY === 'number' && Number.isFinite(l.gravityY) ? l.gravityY : 0,
+        drag: typeof l.drag === 'number' && Number.isFinite(l.drag) ? l.drag : undefined,
+        alpha: typeof l.alpha === 'number' && Number.isFinite(l.alpha) ? l.alpha : 0.75,
+        fadeIn: typeof l.fadeIn === 'number' && Number.isFinite(l.fadeIn) ? l.fadeIn : undefined,
+        fadeOut: typeof l.fadeOut === 'number' && Number.isFinite(l.fadeOut) ? l.fadeOut : undefined,
+      });
+    }
+    if (layers.length > 0) {
+      out.set(k.trim().toLowerCase(), {
+        label: typeof entry.label === 'string' ? entry.label : `pcf:${k}`,
+        layers,
+      });
+    }
+  }
+  return out;
+}
+
+/** 查询 effect 的可见近似：优先地图 pakfile PCF，其次静态表，最后显式兜底。 */
+export function resolvePcfProfile(
+  effect: string,
+  mapProfiles?: ReadonlyMap<string, PcfEffectProfile>,
+): { profile: PcfEffectProfile; fallback: boolean } {
+  const fromMap = mapProfiles?.get(effect.trim().toLowerCase());
+  if (fromMap) return { profile: fromMap, fallback: false };
   if (Object.prototype.hasOwnProperty.call(PCF_PROFILES, effect)) {
     return { profile: PCF_PROFILES[effect], fallback: false };
   }

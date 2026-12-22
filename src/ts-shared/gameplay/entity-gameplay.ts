@@ -248,6 +248,8 @@ export interface EntityGameplayOptions {
   onDynamicLightActiveChange?: (entity: number, active: boolean) => void;
   /** `info_particle_system` 的 Start / Stop 发射开关。 */
   onParticleActiveChange?: (entity: number, active: boolean) => void;
+  /** `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 启停。 */
+  onSmokeActiveChange?: (entity: number, active: boolean) => void;
   /** `prop_dynamic` 的 TurnOn / TurnOff 可见性变化（含载入时 `StartDisabled` 的初态）。只表示「该不该画」，不动碰撞：SDK 的 `EF_NODRAW` 不影响 solid。 */
   onPropVisibleChange?: (entity: number, visible: boolean) => void;
   /** 运行期克隆动态实体 brush / prop 几何。 */
@@ -372,7 +374,7 @@ export class EntityGameplay {
   /** `parentname` 父子关系（`父实体下标 → 子实体下标[]`）：`func_movelinear` 平台移动时，挂在它下面的 prop/brush（矿车、车轮、灯光、旋转体…）要跟着平移。 */
   private childrenByParent = new Map<number, number[]>();
   /** 实体出生时的基准 origin 与体积 AABB，供位移同步回写逻辑坐标与射线/触发盒。 */
-  private entityBaseCoords = new WeakMap<Entity, { origin: [number, number, number]; volumes: { mins: [number, number, number]; maxs: [number, number, number] }[] }>();
+  private entityBaseCoords = new WeakMap<Entity, { origin: [number, number, number]; volumes: { mins: [number, number, number]; maxs: [number, number, number]; planeD: number[] }[] }>();
   /** 挂在 `!player` 上的子实体相对玩家的基准偏移（神器按钮、特效、maker 等）。 */
   private playerParentDelta = new WeakMap<Entity, [number, number, number]>();
   private readonly heldWeaponBaseYaw = new WeakMap<Entity, { baseYawRad: number; hasChildOffset: boolean }>();
@@ -1483,6 +1485,9 @@ export class EntityGameplay {
       // `info_particle_system` 的 Start / Stop（particle_system.cpp:117-118）。
       const v = toggleFromEvent(event);
       if (v) this.options.onParticleActiveChange?.(v.entity, v.on);
+    } else if (event.kind === 'smoke') {
+      const v = toggleFromEvent(event);
+      if (v) this.options.onSmokeActiveChange?.(v.entity, v.on);
     } else if (event.kind === 'prop') {
       // `prop_dynamic` 的 TurnOn / TurnOff；与 brush 分开，避免误关碰撞。
       const v = toggleFromEvent(event);
@@ -1867,7 +1872,7 @@ export class EntityGameplay {
   }
 
   /** 懒记录实体出生基准坐标与体积 AABB，供平移后无漂移回写。 */
-  private baseCoordsOf(ent: Entity): { origin: [number, number, number]; volumes: { mins: [number, number, number]; maxs: [number, number, number] }[] } {
+  private baseCoordsOf(ent: Entity): { origin: [number, number, number]; volumes: { mins: [number, number, number]; maxs: [number, number, number]; planeD: number[] }[] } {
     let base = this.entityBaseCoords.get(ent);
     if (!base) {
       const srcOrigin = ent.spawnOrigin ?? ent.origin;
@@ -1876,6 +1881,7 @@ export class EntityGameplay {
         volumes: ent.volumes.map((v) => ({
           mins: [v.mins[0], v.mins[1], v.mins[2]],
           maxs: [v.maxs[0], v.maxs[1], v.maxs[2]],
+          planeD: v.planes.map((p) => p[3] ?? 0),
         })),
       };
       this.entityBaseCoords.set(ent, base);
@@ -1963,6 +1969,11 @@ export class EntityGameplay {
         tv.maxs[0] = bv.maxs[0] + offset[0];
         tv.maxs[1] = bv.maxs[1] + offset[1];
         tv.maxs[2] = bv.maxs[2] + offset[2];
+        const planeCount = Math.min(tv.planes.length, bv.planeD.length);
+        for (let j = 0; j < planeCount; j++) {
+          const p = tv.planes[j];
+          p[3] = bv.planeD[j] + p[0] * offset[0] + p[1] * offset[1] + p[2] * offset[2];
+        }
       }
       if (count > 0 && ent.classname.startsWith('trigger')) {
         this.entitySystem?.markTouchEntityDynamic(entity);

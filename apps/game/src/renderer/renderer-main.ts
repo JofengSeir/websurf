@@ -382,6 +382,7 @@ export class RendererMain extends RendererMainBase {
     // 可见性索引持有旧场景的几何引用/备份，换图前必须恢复并释放（否则旧 buffer 残留退化数据）
     this.brushVisibility?.dispose();
     this.brushVisibility = null;
+    this.session?.setLaserPhysicsTrace(null);
     this.session?.disposeScene();
     this.workerClient?.disposeScene();
     // wasm 句柄显式释放。PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆，

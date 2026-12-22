@@ -48,25 +48,35 @@ export class BillboardQuadBatch {
   /** 上一帧 end 时上传过的 live 数量；color/uv 是常量，只在数量变化时重传。 */
   private lastEndLive = -1;
 
-  constructor(texture: THREE.Texture, capacity: number, renderOrder: number, blend: BillboardBlend, alphaTest = 0) {
+  constructor(
+    texture: THREE.Texture,
+    capacity: number,
+    renderOrder: number,
+    blend: BillboardBlend,
+    alphaTest = 0,
+    ignorez = false,
+    flipV = false,
+  ) {
     this.capacity = Math.max(1, Math.floor(capacity));
     const quads = this.capacity;
     this.positions = new Float32Array(quads * 12);
     this.colors = new Float32Array(quads * 16);
     this.uvs = new Float32Array(quads * 8);
+    const vBottom = flipV ? 1 : 0;
+    const vTop = flipV ? 0 : 1;
     const indices: number[] = [];
     for (let q = 0; q < quads; q++) {
       const v = q * 4;
       const o = q * 8;
-      // 顶点顺序 p0/p1/p2/p3 对应 UV (0,0)/(1,0)/(1,1)/(0,1)。
+      // 顶点顺序 p0/p1/p2/p3 对应左下/右下/右上/左上。
       this.uvs[o] = 0;
-      this.uvs[o + 1] = 0;
+      this.uvs[o + 1] = vBottom;
       this.uvs[o + 2] = 1;
-      this.uvs[o + 3] = 0;
+      this.uvs[o + 3] = vBottom;
       this.uvs[o + 4] = 1;
-      this.uvs[o + 5] = 1;
+      this.uvs[o + 5] = vTop;
       this.uvs[o + 6] = 0;
-      this.uvs[o + 7] = 1;
+      this.uvs[o + 7] = vTop;
       indices.push(v, v + 1, v + 2, v, v + 2, v + 3);
     }
     const geometry = new THREE.BufferGeometry();
@@ -76,14 +86,16 @@ export class BillboardQuadBatch {
     geometry.setIndex(indices);
     geometry.setDrawRange(0, quads * 6);
     this.geometry = geometry;
-    const isAlphaTest = alphaTest > 0 && blend !== 'additive';
+    const isAlphaTest = alphaTest > 0 && blend !== 'additive' && !ignorez;
+    const softAlphaCut = alphaTest > 0 && blend !== 'additive' && ignorez;
     const material = new THREE.MeshBasicMaterial({
       map: texture,
       vertexColors: true,
       transparent: !isAlphaTest,
-      alphaTest: isAlphaTest ? alphaTest : 0,
+      alphaTest: isAlphaTest ? alphaTest : softAlphaCut ? 0.02 : 0,
       blending: blend === 'additive' ? THREE.AdditiveBlending : THREE.NormalBlending,
-      depthWrite: isAlphaTest,
+      depthTest: !ignorez,
+      depthWrite: isAlphaTest && !ignorez,
       // 屏幕朝向 quad 的绕序在极端视角下可能翻面；两种混合方式下双面与单面等价。
       side: THREE.DoubleSide,
       fog: false,
@@ -158,16 +170,16 @@ export class BillboardQuadBatch {
     this.writeVert(v + 3, 0, 0, 0, 0, 0, 0, 0);
   }
 
-  end(forceColorUpload = false): void {
+  end(forceColorUpload = false, forceUvUpload = false): void {
     if (this.live === 0) {
       this.mesh.visible = false;
       this.lastEndLive = 0;
       return;
     }
     // position 由相机基变换后重写，必须上传；color/uv 是静态量，
-    // 只在首帧或本帧可见槽位变化时上传，静止/同可见集下零重传。
+    // 只在首帧、本帧可见槽位变化或动画帧切换时上传。
     (this.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-    if (this.live !== this.lastEndLive || forceColorUpload) {
+    if (this.live !== this.lastEndLive || forceColorUpload || forceUvUpload) {
       (this.geometry.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
       (this.geometry.getAttribute('uv') as THREE.BufferAttribute).needsUpdate = true;
       this.lastEndLive = this.live;
