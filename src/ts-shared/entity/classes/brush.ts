@@ -1263,7 +1263,16 @@ export function registerBrushClasses(): void {
     input('Wake', FIELD_VOID, (e) => e.set('motionEnabled', true)),
   ];
   for (const name of ['func_physbox', 'func_physbox_multiplayer']) {
-    registerClass({ ...FuncBreakableClass, name, base: FuncBreakableClass.name, inputs: physboxInputs });
+    registerClass({
+      ...FuncBreakableClass,
+      name,
+      base: FuncBreakableClass.name,
+      inputs: physboxInputs,
+      spawn: (e) => {
+        FuncBreakableClass.spawn?.(e);
+        e.set('movetypePhysics', true);
+      },
+    });
   }
   for (const name of PLAIN_BRUSH) registerClass({ name, base: 'base', brush: true });
 }

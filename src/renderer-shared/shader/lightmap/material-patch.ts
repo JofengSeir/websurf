@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { GLTF, GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { registerInjection } from '../injection-registry.js';
 import { outputGamma22Enabled } from '../../scene/render-context.js';
+import { decodeRgbExp32AtlasToHalfFloat } from './half-float-atlas.js';
 import {
   BASIC_INLINE_LIGHTMAP_REPLACEMENT,
   BASIC_INLINE_LIGHTMAP_SRC,
@@ -26,6 +27,8 @@ import {
 import { spotUniforms } from './dynamic-lights.js';
 import {
   ambientScaleUniform,
+  styleLightmapMapUniform,
+  hasStyleLightmapUniform,
   applyReflectionEnvMap,
   bakedMixUniform,
   effectivePropCubeGain,
@@ -135,6 +138,11 @@ export async function loadLightmapAtlas(
 	texture.generateMipmaps = false;
 	texture.needsUpdate = true;
 
+	const halfFloat = decodeRgbExp32AtlasToHalfFloat(texture);
+	if (halfFloat) {
+		texture.dispose();
+		return halfFloat;
+	}
 	return texture;
 }
 
@@ -630,6 +638,9 @@ function injectLightmapShader(
 		shader.uniforms.vbspLightFloor = lightFloorUniform;
 		// 模式开关的运行期载体（全场景共享同一对象，见 `bakedMixUniform`）
 		shader.uniforms.vbspBakedMix = bakedMixUniform;
+		shader.uniforms.vbspHalfFloatAtlas = { value: material.lightMap?.userData?.vbspHalfFloat === true ? 1.0 : 0.0 };
+		shader.uniforms.vbspStyleLightmapMap = styleLightmapMapUniform;
+		shader.uniforms.vbspHasStyleLightmap = hasStyleLightmapUniform;
 		shader.uniforms.vbspFogMaxDensity = fogMaxDensityUniform;
 		(material as unknown as { __vbspLightmapUniformBound?: boolean }).__vbspLightmapUniformBound =
 			true;
@@ -748,7 +759,7 @@ function injectLightmapShader(
 			SPOT_VERT_DECL +
 			shader.vertexShader.replace(
 				'#include <project_vertex>',
-				'#include <project_vertex>\n\tvbspSpotWPos = transformed;',
+				'#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;\n\tvbspSpotWNorm = normalize( mat3( modelMatrix ) * normal );',
 			);
 
 		shader.fragmentShader = fogMaxDensityDefine() + updated;
@@ -871,7 +882,7 @@ function applyVertexLightingShader(mat: THREE.MeshBasicMaterial): void {
 			vsB0 !== vsA
 				? vsB0.replace(
 						'#include <project_vertex>',
-						'#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+						'#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;\n\tvbspSpotWNorm = normalize( mat3( modelMatrix ) * normal );',
 					)
 				: vsB0;
 		const vsChanged = vsB !== vs;
@@ -965,7 +976,7 @@ function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial, a
 				: vsA;
 		const vsB =
 			vsB0 !== vsA
-				? vsB0.replace('#include <project_vertex>', '#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;')
+				? vsB0.replace('#include <project_vertex>', '#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;\n\tvbspSpotWNorm = normalize( mat3( modelMatrix ) * normal );')
 				: vsB0;
 		const vsChanged = vsB !== vs;
 		const fs = shader.fragmentShader;
@@ -1089,7 +1100,7 @@ function applyInstancedAmbientCube(mesh: THREE.Mesh, rawCubes: Float32Array): vo
 			vsB0 !== vsA
 				? vsB0.replace(
 						'#include <project_vertex>',
-						'#include <project_vertex>\n\tvbspSpotWPos = ( vbspInstMat * vec4( transformed, 1.0 ) ).xyz;',
+						'#include <project_vertex>\n\tvbspSpotWPos = ( vbspInstMat * vec4( transformed, 1.0 ) ).xyz;\n\tvbspSpotWNorm = normalize( mat3( vbspInstMat ) * normal );',
 					)
 				: vsB0;
 		const vsChanged = vsB !== vs;
@@ -1213,7 +1224,7 @@ function applyPropLightmapShader(mat: THREE.MeshBasicMaterial, propAtlas: THREE.
 			vsB0 !== vsA
 				? vsB0.replace(
 						'#include <project_vertex>',
-						'#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;',
+						'#include <project_vertex>\n\tvbspSpotWPos = ( modelMatrix * vec4( transformed, 1.0 ) ).xyz;\n\tvbspSpotWNorm = normalize( mat3( modelMatrix ) * normal );',
 					)
 				: vsB0;
 		const vsChanged = vsB !== vs;

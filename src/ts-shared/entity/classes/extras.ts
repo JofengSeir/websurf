@@ -376,6 +376,145 @@ export const LightDynamicClass: EntityClass = {
   },
 };
 
+/** Source SDK `lights.cpp` `CLight`：`SF_LIGHT_START_OFF = 1` 及内建预设样式表。 */
+const SF_LIGHT_START_OFF = 1;
+const DEFAULT_LIGHT_STYLES: readonly string[] = [
+  'm',
+  'mmnmmommommnonmmonqnmmo',
+  'abcdefghijklmnopqrstuvwxyzyxwvutsrqponmlkjihgfedcba',
+  'mmmmmaaaaammmmmaaaaaabcdefgabcdefg',
+  'mamamamamama',
+  'jklmnopqrstuvwxyzyxwvutsrqponmlkj',
+  'nmonqnmomnmomomno',
+  'mmmaaaabcdefgmmmmaaaammmaamm',
+  'mmmaaammmaaammmabcdefaaaammmmabcdefmmmaaaa',
+  'aaaaaaaazzzzzzzz',
+  'mmamammmmammamamaaamammma',
+  'abcdefghijklmnopqrrqponmlkjihgfedcba',
+  'm',
+];
+
+function emitLightStyle(entity: Entity, pattern: string): void {
+  const style = entity.getNumber('style', 0);
+  if (style < 32 || style >= 64) return;
+  entity.set('lastpattern', pattern);
+  entity.runtime.host.setLightStyle?.(style, pattern);
+}
+
+function startLightFade(entity: Entity, targetPattern: string): void {
+  const style = entity.getNumber('style', 0);
+  if (style < 32 || style >= 64) return;
+  const target = targetPattern || 'm';
+  const curStr = entity.getString('lastpattern', entity.hasSpawnFlags(SF_LIGHT_START_OFF) ? 'a' : 'm');
+  entity.removeSpawnFlags(SF_LIGHT_START_OFF);
+  entity.set('pattern', target);
+  const startCode = (curStr.charCodeAt(0) || 97) | 32;
+  const endCode = (target.charCodeAt(0) || 109) | 32;
+  if (startCode === endCode) {
+    entity.setContextThink('light_fade', null);
+    emitLightStyle(entity, target);
+    return;
+  }
+
+  let cur = Math.max(97, Math.min(122, startCode));
+  const goal = Math.max(97, Math.min(122, endCode));
+  const dir = cur < goal ? 1 : -1;
+
+  const step = (e: Entity): void => {
+    cur += dir;
+    if (cur === goal) {
+      e.setContextThink('light_fade', null);
+      emitLightStyle(e, target);
+      return;
+    }
+    emitLightStyle(e, String.fromCharCode(cur));
+    e.setContextThink('light_fade', step, 0.1);
+  };
+  entity.setContextThink('light_fade', step, 0.1);
+}
+
+export const LightClass: EntityClass = {
+  name: 'light',
+  base: 'point',
+  spawnFlags: { START_OFF: SF_LIGHT_START_OFF },
+  keyfields: [
+    { name: 'style', type: 'int', defaultValue: 0 },
+    { name: 'defaultstyle', type: 'int', defaultValue: 0 },
+    { name: 'pattern', type: 'string', defaultValue: '' },
+  ],
+  inputs: [
+    {
+      name: 'TurnOn',
+      type: FIELD_VOID,
+      handler: (e) => {
+        e.setContextThink('light_fade', null);
+        e.removeSpawnFlags(SF_LIGHT_START_OFF);
+        emitLightStyle(e, e.getString('pattern', '') || 'm');
+      },
+    },
+    {
+      name: 'TurnOff',
+      type: FIELD_VOID,
+      handler: (e) => {
+        e.setContextThink('light_fade', null);
+        e.addSpawnFlags(SF_LIGHT_START_OFF);
+        emitLightStyle(e, 'a');
+      },
+    },
+    input('Toggle', FIELD_VOID, (e) => {
+      e.setContextThink('light_fade', null);
+      if (e.hasSpawnFlags(SF_LIGHT_START_OFF)) {
+        e.removeSpawnFlags(SF_LIGHT_START_OFF);
+        emitLightStyle(e, e.getString('pattern', '') || 'm');
+      } else {
+        e.addSpawnFlags(SF_LIGHT_START_OFF);
+        emitLightStyle(e, 'a');
+      }
+    }),
+    input('SetPattern', FIELD_STRING, (e, d) => {
+      const pat = d.value.string();
+      e.setContextThink('light_fade', null);
+      e.removeSpawnFlags(SF_LIGHT_START_OFF);
+      e.set('pattern', pat);
+      emitLightStyle(e, pat || 'm');
+    }),
+    input('FadeToPattern', FIELD_STRING, (e, d) => {
+      startLightFade(e, d.value.string());
+    }),
+  ],
+  spawn: (e) => {
+    e.setContextThink('light_fade', null);
+    const style = e.getNumber('style', 0);
+    if (style < 32 || style >= 64) return;
+    let pattern = e.getString('pattern', '');
+    const defaultStyle = e.getNumber('defaultstyle', 0);
+    if (!pattern && defaultStyle > 0 && defaultStyle < DEFAULT_LIGHT_STYLES.length) {
+      pattern = DEFAULT_LIGHT_STYLES[defaultStyle];
+      e.set('pattern', pattern);
+    }
+    if (e.hasSpawnFlags(SF_LIGHT_START_OFF)) {
+      emitLightStyle(e, 'a');
+    } else {
+      emitLightStyle(e, pattern || 'm');
+    }
+  },
+};
+
+export const LightSpotClass: EntityClass = {
+  name: 'light_spot',
+  base: 'light',
+};
+
+export const LightGlSpotClass: EntityClass = {
+  name: 'light_glspot',
+  base: 'light',
+};
+
+export const LightEnvironmentClass: EntityClass = {
+  name: 'light_environment',
+  base: 'light',
+};
+
 /** 注册装饰/特效实体；由 `classes/index.ts` 在 Misc 之后调用（Misc 不注册同名类）。 */
 export function registerExtrasClasses(): void {
   registerClass(EnvSpriteClass);
@@ -393,4 +532,8 @@ export function registerExtrasClasses(): void {
   registerClass(ColorCorrectionClass);
   registerClass(EnvTonemapControllerClass);
   registerClass(LightDynamicClass);
+  registerClass(LightClass);
+  registerClass(LightSpotClass);
+  registerClass(LightGlSpotClass);
+  registerClass(LightEnvironmentClass);
 }

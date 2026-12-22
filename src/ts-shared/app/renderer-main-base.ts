@@ -13,7 +13,7 @@ import type { RawPlayerState } from '../entity/host.js';
 import type { EntityEvent, ThrusterState, WorldTextUpdate } from '../entity/types.js';
 import type { MapLoadType } from '../entity/classes/logic.js';
 import type { MapZone, MapZoneLayout } from '../gameplay/map-zones.js';
-import type { RoundState } from '../gameplay/round-controller.js';
+import type { RoundController, RoundState } from '../gameplay/round-controller.js';
 import type { LightingMode } from '../../renderer-shared/shader/lightmap-shader.js';
 import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
 import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
@@ -716,6 +716,8 @@ export abstract class RendererMainBase {
       },
       onRoundTransition: (kind, info) => {
         this.weapons?.onRoundTransition?.(kind, info.playerAlive);
+        this.session?.resetRoundVisualState();
+        emitCmd?.({ kind: 'round-reset' });
       },
       onWorldTextChange: (entity, update) => {
         this.session?.setWorldText(entity, update);
@@ -733,6 +735,7 @@ export abstract class RendererMainBase {
       },
       onTonemapChange: (change) => {
         this.session?.applyTonemapChange(change);
+        emitCmd?.({ kind: 'tonemap', change });
       },
       onBrushSolidChange: (entity, solid) => {
         this.brushVisibility?.setEntityHidden(entity, !solid);
@@ -825,6 +828,10 @@ export abstract class RendererMainBase {
         this.session?.setDynamicLightActive(entity, active);
         emitCmd?.({ kind: 'dlight-active', entity, active });
       },
+      onLightStyleChange: (style, pattern) => {
+        this.session?.setLightStyle(style, pattern);
+        emitCmd?.({ kind: 'lightstyle', style, pattern });
+      },
       onParticleActiveChange: (entity, active) => {
         this.session?.setParticleActive(entity, active);
         emitCmd?.({ kind: 'particle-active', entity, active });
@@ -855,6 +862,11 @@ export abstract class RendererMainBase {
   /** 原地重载地图（归零回合数，不重解析 BSP/GLB）。 */
   restartMap(): boolean {
     return this.gameplay?.restartMap() ?? false;
+  }
+
+  /** 手动操作回合计时（结束/跳过冻结/暂停/加减时间/改 cvar），返回操作是否生效。 */
+  controlRound(action: (controller: RoundController) => boolean): boolean {
+    return this.gameplay?.controlRound(action) ?? false;
   }
 
   /** 当前回合与关卡计数器只读快照（供 debug 回合面板展示）。 */

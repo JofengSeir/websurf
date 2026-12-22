@@ -22,10 +22,19 @@ export interface DebugRoundPanelOptions {
   onStartNextRound: () => boolean;
   onResetCurrentStage: () => boolean;
   onRestartMap: () => boolean;
+  /** 手动回合计时控制；返回操作是否生效。 */
+  onControlRound?: (action: RoundControlAction) => boolean;
   getTDummyCount?: () => number;
   onSpawnTDummy?: () => number;
   onClearTDummies?: () => number;
 }
+
+export type RoundControlAction =
+  | { kind: 'end' }
+  | { kind: 'skip-freeze' }
+  | { kind: 'toggle-pause' }
+  | { kind: 'add-time'; seconds: number }
+  | { kind: 'cvar'; name: 'mp_roundtime' | 'mp_freezetime' | 'mp_round_restart_delay'; value: number };
 
 const PHASE_LABEL: Readonly<Record<RoundState['phase'], string>> = {
   freeze: '冻结期',
@@ -63,6 +72,7 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
     onStartNextRound,
     onResetCurrentStage,
     onRestartMap,
+    onControlRound,
     getTDummyCount,
     onSpawnTDummy,
     onClearTDummies,
@@ -123,6 +133,46 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
 
   btnRow.append(nextBtn, stageResetBtn, mapRestartBtn);
 
+  const makeBtn = (id: string, text: string, tip: string): HTMLButtonElement => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.id = id;
+    b.textContent = text;
+    b.title = tip;
+    return b;
+  };
+  const timerRow = document.createElement('div');
+  timerRow.className = 'btn-row ctrl-full';
+  const endBtn = makeBtn('roundEndBtn', '结束当前回合', '立即进入回合结束阶段，延时到点后自动开下一回合');
+  const skipFreezeBtn = makeBtn('roundSkipFreezeBtn', '跳过冻结', '直接结束冻结期进入进行阶段');
+  const pauseBtn = makeBtn('roundPauseBtn', '暂停计时', '暂停/恢复回合计时（不影响玩家物理与实体）');
+  const subTimeBtn = makeBtn('roundSubTimeBtn', '−30s', '进行阶段剩余时间减 30 秒；减到 0 即超时结束');
+  const addTimeBtn = makeBtn('roundAddTimeBtn', '+30s', '进行阶段剩余时间加 30 秒');
+  timerRow.append(endBtn, skipFreezeBtn, pauseBtn, subTimeBtn, addTimeBtn);
+
+  const cvarRow = document.createElement('div');
+  cvarRow.className = 'btn-row ctrl-full';
+  const makeNum = (id: string, label: string, tip: string): HTMLInputElement => {
+    const wrap = document.createElement('label');
+    wrap.className = 'hint';
+    wrap.textContent = `${label} `;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.id = id;
+    input.min = '0';
+    input.step = 'any';
+    input.title = tip;
+    input.style.width = '64px';
+    wrap.append(input);
+    cvarRow.append(wrap);
+    return input;
+  };
+  const roundTimeInput = makeNum('roundTimeInput', '回合(分)', 'mp_roundtime，0 为不限时');
+  const freezeTimeInput = makeNum('freezeTimeInput', '冻结(秒)', 'mp_freezetime');
+  const endDelayInput = makeNum('roundEndDelayInput', '重开延时(秒)', 'mp_round_restart_delay');
+  const applyCvarBtn = makeBtn('roundApplyCvarBtn', '应用', '写入回合/冻结/重开延时设置');
+  cvarRow.append(applyCvarBtn);
+
   const botRow = document.createElement('div');
   botRow.className = 'btn-row ctrl-full';
 
@@ -139,7 +189,17 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
   clearTBtn.title = '移除所有手动生成的 T 阵营测试人物';
 
   botRow.append(spawnTBtn, clearTBtn);
-  host.append(title, statusEl, itemsEl, teamRow, btnRow, botRow);
+  host.append(title, statusEl, itemsEl, teamRow, btnRow, timerRow, cvarRow, botRow);
+
+  let cvarSig = '';
+  const syncInputs = (state: RoundState): void => {
+    const sig = `${state.roundTime}|${state.freezeTime}|${state.roundEndDelay}`;
+    if (sig === cvarSig) return;
+    cvarSig = sig;
+    roundTimeInput.value = String(Math.round((state.roundTime / 60) * 100) / 100);
+    freezeTimeInput.value = String(state.freezeTime);
+    endDelayInput.value = String(state.roundEndDelay);
+  };
 
   const sync = (): void => {
     const snap = getSnapshot();
@@ -156,19 +216,31 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
       nextBtn.disabled = true;
       stageResetBtn.disabled = true;
       mapRestartBtn.disabled = true;
+      for (const b of [endBtn, skipFreezeBtn, pauseBtn, subTimeBtn, addTimeBtn, applyCvarBtn]) b.disabled = true;
       spawnTBtn.disabled = true;
       clearTBtn.disabled = true;
       return;
     }
     const { state, levelCounter } = snap;
     const phaseText = PHASE_LABEL[state.phase];
-    const timerText = state.phase === 'freeze'
+    const pausedText = state.paused ? ' ⏸暂停' : '';
+    const timerText = (state.phase === 'freeze'
       ? `冻结 ${Math.ceil(state.freezeRemaining)}s`
       : state.phase === 'ended'
         ? `重开 ${Math.ceil(state.roundEndRemaining)}s`
         : state.roundTime > 0
           ? `剩余 ${formatTime(state.roundRemaining)}`
-          : '不限时';
+          : '不限时') + pausedText;
+    const canControl = !!onControlRound;
+    const active = state.phase === 'active';
+    endBtn.disabled = !canControl || state.phase === 'ended';
+    skipFreezeBtn.disabled = !canControl || state.phase !== 'freeze';
+    pauseBtn.disabled = !canControl;
+    pauseBtn.textContent = state.paused ? '恢复计时' : '暂停计时';
+    subTimeBtn.disabled = !canControl || !active || state.roundTime <= 0;
+    addTimeBtn.disabled = subTimeBtn.disabled;
+    applyCvarBtn.disabled = !canControl;
+    syncInputs(state);
     const levelText = levelCounter !== null ? ` · 关卡计数 ${levelCounter}` : '';
     const hpText = getHealth ? ` · HP ${getHealth()}` : '';
     statusEl.textContent = `第 ${state.roundNumber} 回合 · ${phaseText}（${timerText}）${levelText} · ${teamLabel(team)}${hpText}`;
@@ -200,6 +272,27 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
   });
   mapRestartBtn.addEventListener('click', () => {
     onRestartMap();
+    sync();
+  });
+  const control = (action: RoundControlAction): void => {
+    onControlRound?.(action);
+    sync();
+  };
+  endBtn.addEventListener('click', () => control({ kind: 'end' }));
+  skipFreezeBtn.addEventListener('click', () => control({ kind: 'skip-freeze' }));
+  pauseBtn.addEventListener('click', () => control({ kind: 'toggle-pause' }));
+  subTimeBtn.addEventListener('click', () => control({ kind: 'add-time', seconds: -30 }));
+  addTimeBtn.addEventListener('click', () => control({ kind: 'add-time', seconds: 30 }));
+  applyCvarBtn.addEventListener('click', () => {
+    const entries: Array<[HTMLInputElement, 'mp_roundtime' | 'mp_freezetime' | 'mp_round_restart_delay']> = [
+      [roundTimeInput, 'mp_roundtime'],
+      [freezeTimeInput, 'mp_freezetime'],
+      [endDelayInput, 'mp_round_restart_delay'],
+    ];
+    for (const [input, name] of entries) {
+      const value = Number(input.value);
+      if (input.value.trim() !== '' && Number.isFinite(value) && value >= 0) onControlRound?.({ kind: 'cvar', name, value });
+    }
     sync();
   });
   spawnTBtn.addEventListener('click', () => {

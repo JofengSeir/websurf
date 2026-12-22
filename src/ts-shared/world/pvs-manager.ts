@@ -31,6 +31,7 @@ const NEAR_RADIUS_SCALES: readonly number[] = [1, 3, 6, 10, 16, 24, 32];
 
 // 世界光补光参数：必须与 `src/wasm-core/vbsp/mod.rs` 的 `apply_world_lights` 保持同口径。
 const WORLD_LIGHT_POINT = 1;
+const WORLD_LIGHT_SPOTLIGHT = 2;
 const WORLD_LIGHT_SKYLIGHT = 3;
 const LEAF_SKY_FLAGS = 0x01 | 0x04;
 const SKYLIGHT_SCALE = 1.0;
@@ -642,7 +643,7 @@ export class PvsManager {
     for (let i = 0; i < this.worldLights.length; i++) {
       const light = this.worldLights[i];
       if (light.style !== 0) continue;
-      if (light.kind === WORLD_LIGHT_POINT) {
+      if (light.kind === WORLD_LIGHT_POINT || light.kind === WORLD_LIGHT_SPOTLIGHT) {
         if (!this.pvsAllowsWorldLight(targetCluster, light.cluster)) continue;
         const dx = light.origin[0] - px;
         const dy = light.origin[1] - py;
@@ -655,7 +656,16 @@ export class PvsManager {
         const attenuation =
           light.constantAttn + light.linearAttn * dist + light.quadraticAttn * distSq;
         if (attenuation <= 1e-12) continue;
-        const falloff = 1 / attenuation;
+        let falloff = 1 / attenuation;
+        if (light.kind === WORLD_LIGHT_SPOTLIGHT) {
+          const { stopdot, stopdot2, exponent, normal } = light;
+          if (stopdot === undefined || stopdot2 === undefined || exponent === undefined) continue;
+          const cosine = -(dx * normal[0] + dy * normal[1] + dz * normal[2]) / dist;
+          if (cosine < stopdot2) continue;
+          if (cosine < stopdot) {
+            falloff *= Math.pow((cosine - stopdot2) / (stopdot - stopdot2), Math.max(0, exponent));
+          }
+        }
         const peak = Math.max(light.intensity[0], light.intensity[1], light.intensity[2]);
         const strength = peak * falloff;
         if (strength < WORLD_LIGHT_MIN_CONTRIBUTION) continue;

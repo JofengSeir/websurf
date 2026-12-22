@@ -10,7 +10,7 @@ vec3 vbsp_DecompressLightmapSample(vec4 texel) {
 }
 `;
 
-/** 手写双线性采样 + RGBExp32 解码，返回光照项（不含 albedo）。 */
+/** 采样线性 RGBA16F 或回退解码 RGBExp32 光图，返回光照项（不含 albedo）。 */
 export const VBSP_APPLY_LIGHTMAP = /* glsl */ `
 vec3 vbsp_ApplyLightmap(sampler2D atlas, vec2 uv) {
 	// 纯纹理模式（vbspBakedMix = 0）：**整条采样直接跳过**，返回 1.0 ⇒ 调用方那行
@@ -24,22 +24,31 @@ vec3 vbsp_ApplyLightmap(sampler2D atlas, vec2 uv) {
 		return vec3(1.0);
 	}
 	vec2 atlasSize = vbsp_AtlasSize;
-	vec2 px = uv * atlasSize - 0.5;
-	vec2 ipx = floor(px);
-	vec2 f = px - ipx;
 	vec2 invSize = 1.0 / atlasSize;
-	vec3 s00 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(0.5, 0.5)) * invSize));
-	vec3 s10 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(1.5, 0.5)) * invSize));
-	vec3 s01 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(0.5, 1.5)) * invSize));
-	vec3 s11 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(1.5, 1.5)) * invSize));
-	vec3 s0 = mix(s00, s10, f.x);
-	vec3 s1 = mix(s01, s11, f.x);
-	vec3 decoded = mix(s0, s1, f.y);
+	vec3 decoded;
+	if (vbspHalfFloatAtlas > 0.5) {
+		// 线性 RGBA16F 直接走硬件双线性，确保共面 BSP 面接缝处 C0 连续。
+		decoded = texture2D(atlas, uv).rgb;
+	} else {
+		vec2 px = uv * atlasSize - 0.5;
+		vec2 ipx = floor(px);
+		vec2 f = px - ipx;
+		vec3 s00 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(0.5, 0.5)) * invSize));
+		vec3 s10 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(1.5, 0.5)) * invSize));
+		vec3 s01 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(0.5, 1.5)) * invSize));
+		vec3 s11 = vbsp_DecompressLightmapSample(texture2D(atlas, (ipx + vec2(1.5, 1.5)) * invSize));
+		vec3 s0 = mix(s00, s10, f.x);
+		vec3 s1 = mix(s01, s11, f.x);
+		decoded = mix(s0, s1, f.y);
+	}
 	// 先提升 lightmap 项（display gamma），再乘 exposure；**albedo 由调用方乘**。
 	//
 	// vbspLightFloor（暗部抬升下限）：把**几乎为零**的 luxel 抬到可见阈，消除「暗处纯黑、
 	// 拖爆 exposure 也救不回」——下限是**加法**，而 0 乘任何数仍是 0。
 	// 只影响 lightmap 值远小于 floor 的极暗区，中亮部与渐变完全不受影响（不是常数提亮）。
+	if (vbspHasStyleLightmap > 0.5) {
+		decoded += texture2D(vbspStyleLightmapMap, uv).rgb;
+	}
 	vec3 lifted = max(decoded, vec3(vbspLightFloor));
 	return pow(max(lifted, vec3(0.0)), vec3(1.0 / max(vbspLightGamma, 0.001))) * vbspExposure;
 }
@@ -52,6 +61,9 @@ export const VBSP_LIGHTMAP_UNIFORM_DECLS = [
 	'uniform float vbspLightGamma;',
 	'uniform float vbspLightFloor;',
 	'uniform float vbspBakedMix;',
+	'uniform float vbspHalfFloatAtlas;',
+	'uniform sampler2D vbspStyleLightmapMap;',
+	'uniform float vbspHasStyleLightmap;',
 ];
 
 /** ambient cube 路径在 `VBSP_LIGHTMAP_UNIFORM_DECLS` 之外额外需要的声明： `vbspAmbCube[6]`（`vec3` 数组，值 = 6 个 `THREE.Vector3`）与 `vbspAmbientScale: float`（← `ambientScaleUniform`）。 */
@@ -106,10 +118,11 @@ uniform vec3 vbspDLightColor[${DLIGHT_MAX}];
 uniform float vbspDLightRange[${DLIGHT_MAX}];
 uniform float vbspDLightScale;
 varying vec3 vbspSpotWPos;
+varying vec3 vbspSpotWNorm;
 
 vec3 vbspSpotLight(vec3 P) {
 	if (vbspSpotCount <= 0 && vbspDLightCount <= 0) return vec3(0.0);
-	vec3 N = normalize(cross(dFdx(P), dFdy(P)));
+	vec3 N = dot(vbspSpotWNorm, vbspSpotWNorm) > 1e-6 ? normalize(vbspSpotWNorm) : normalize(cross(dFdx(P), dFdy(P)));
 	vec3 V = normalize(cameraPosition - P);
 	if (dot(N, V) < 0.0) N = -N;
 	float ndv = max(0.0, dot(N, V));
@@ -154,18 +167,19 @@ vec3 vbspSpotLight(vec3 P) {
 		float ndl = max(0.0, dot(N, L));
 		if (ndl <= 0.001) continue;
 		float att = 1.0 - d / vbspDLightRange[i];
+		float att2 = (att * att) / (1.0 + 2.0 * (d / vbspDLightRange[i]));
 		vec3 H = normalize(L + V);
 		float nh = max(0.0, dot(N, H));
 		float nh4 = nh * nh * nh * nh;
 		float dSpec = nh4 * nh4 * (0.15 + 0.45 * fresnel);
-		dlightSum += vbspDLightColor[i] * (att * att * ndl * (1.0 + dSpec) * vbspDLightScale);
+		dlightSum += vbspDLightColor[i] * (att2 * ndl * (1.0 + dSpec) * vbspDLightScale);
 	}
-	// spot 限幅到 0.60 防贴图过曝；HDR 动态点光保留独立上限 4.5 以支持深坑光球照亮与泛光。
-	return min(spotSum * vbspSpotScale, vec3(0.60)) + min(dlightSum, vec3(4.5));
+	// spot 限幅到 0.60 防贴图过曝；动态点光收敛到 1.6，保留高亮层次不把墙面洗白。
+	return min(spotSum * vbspSpotScale, vec3(0.60)) + min(dlightSum, vec3(1.6));
 }
 `;
 
-const SPOT_VERT_DECL = 'varying vec3 vbspSpotWPos;\n';
+const SPOT_VERT_DECL = 'varying vec3 vbspSpotWPos;\nvarying vec3 vbspSpotWNorm;\n';
 
 const BASIC_INLINE_LIGHTMAP_SRC =
 	'vec4 lightMapTexel = texture2D( lightMap, vLightMapUv );\n\t\treflectedLight.indirectDiffuse += lightMapTexel.rgb * lightMapIntensity * RECIPROCAL_PI;';

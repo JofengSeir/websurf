@@ -253,6 +253,8 @@ export interface EntityHost {
   setBeamVisible?(entityIndex: number, visible: boolean): void;
   /** `light_dynamic` 的 TurnOn / TurnOff / Toggle。 */
   setDynamicLightActive?(entityIndex: number, active: boolean): void;
+  /** `light` / `light_spot` / `light_glspot` / `light_environment` 的多样式光照更新。 */
+  setLightStyle?(style: number, pattern: string): void;
   /** `info_particle_system` 的 Start / Stop（`particle_system.cpp:117-118`）。 */
   setParticleActive?(entityIndex: number, active: boolean): void;
   /** `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 的启停。 */
@@ -322,6 +324,9 @@ export interface EntityEventData {
   /** `color_correction` 事件的动作与 SetWeight 权重。 */
   action?: ColorCorrectionAction;
   weight?: number;
+  /** `lightstyle` 事件的光照样式编号（32..63）与样式字符串。 */
+  style?: number;
+  pattern?: string;
 }
 
 /** 一个实体被宿主观测到的事件，用于 debug HUD / 回放 / 计时状态机。 */

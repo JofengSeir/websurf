@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import type { GLTF } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { resetWindowImposterTextures } from '../shader/window-imposter.js';
+import { LightStyleController } from '../shader/lightmap/style-lightmap.js';
 import {
   createRenderer,
   getRendererContextAttrs,
@@ -106,6 +107,7 @@ import {
   DEFAULT_TONEMAP_BLOOM_SCALE,
   DEFAULT_TONEMAP_MAX_EXPOSURE,
   DEFAULT_TONEMAP_MIN_EXPOSURE,
+  computeDirectMapExposureScale,
   tonemapExposureFromEntityIo,
   tonemapExposureScaleFromEntityIo,
 } from '../environment/tonemap-exposure.js';
@@ -270,6 +272,11 @@ export class RenderSession {
   private readonly nearRoots: THREE.Object3D[] = [];
   /** 声明了 Source `TextureScroll` 的共享贴图（装配后收集一次，见 `frame`）。 */
   private textureScrolls: TextureScrollEntry[] = [];
+  /** 地图显式设置的曝光范围（后处理关闭时直画路径据此遵循地图曝光语义）。 */
+  private mapTonemapCustomMin: number | null = null;
+  private mapTonemapCustomMax: number | null = null;
+  private initialMapTonemapCustomMin: number | null = null;
+  private initialMapTonemapCustomMax: number | null = null;
   /** 上一帧时间戳（毫秒）：给 `TextureScroll` 算 `dt`。 */
   private lastFrameAt = 0;
   /** 颜色校正渐变的上一次帧时刻（ms）；换图/卸载清零，避免把上一张图的间隔带进新图。 */
@@ -301,6 +308,7 @@ export class RenderSession {
   private readonly dynamicAmbient = new DynamicAmbientTracker();
   /** 场景扩展图元管理器（`env_laser` / PCF 粒子 / 资产实体）。 */
   private readonly extras = new SceneExtrasManager();
+  private readonly lightStyles = new LightStyleController();
   private skyParams: SkyCameraParams | null = null;
   private skyFog: THREE.Fog | null = null;
   /** 屏幕泛光（HDR 亮部软晕）。 */
@@ -310,6 +318,11 @@ export class RenderSession {
   private mapAtmosphere: MapAtmosphereParams = { ...DEFAULT_MAP_ATMOSPHERE };
   /** 地图 env_tonemap_controller 的自动曝光范围与 bloom 倍率；换图时由 loadScene 重填。 */
   private mapTonemap = {
+    minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
+    maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
+    bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
+  };
+  private initialMapTonemap = {
     minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
     maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
     bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
@@ -487,10 +500,22 @@ export class RenderSession {
     const entityBlocks = input.entityIoJson ? parseEntityIoBlocks(input.entityIoJson) : null;
     const entityVolumeBoxes = input.entityIoJson ? parseEntityVolumeBoxes(input.entityIoJson) : undefined;
     const tonemap = tonemapExposureFromEntityIo(input.entityIoJson);
+    const hasTonemapController = Boolean(
+      entityBlocks?.some((b) => (b.classname ?? '').toLowerCase() === 'env_tonemap_controller'),
+    );
     // 旧直画回退路径才消费折算式曝光倍率；CinematicPostFx 生效时固定 1.0，只由
     // min/max 自动曝光与 AgX 决定最终亮度，避免修复 maxExposure<1 后被二次压暗。
-    const legacyScale = tonemapExposureScaleFromEntityIo(input.entityIoJson).scale;
-    this.mapTonemap = tonemap;
+    const legacyInfo = tonemapExposureScaleFromEntityIo(input.entityIoJson);
+    this.mapTonemapCustomMin = legacyInfo.min;
+    this.mapTonemapCustomMax = legacyInfo.max;
+    this.initialMapTonemapCustomMin = legacyInfo.min;
+    this.initialMapTonemapCustomMax = legacyInfo.max;
+    const legacyScale = computeDirectMapExposureScale(this.mapTonemapCustomMin, this.mapTonemapCustomMax);
+    // 无 env_tonemap_controller 的地图保持 1.0× 中性曝光，避免满屏白雪/亮雾被默认 0.55× 压暗发青。
+    this.mapTonemap = hasTonemapController
+      ? tonemap
+      : { ...tonemap, minExposure: 1.0, maxExposure: 1.0 };
+    this.initialMapTonemap = { ...this.mapTonemap };
     // 即使性能预设关掉 Bloom，也先建 CinematicPostFx（随后由帧循环切到轻量模式），
     // 让自动曝光 / 色调映射始终走同一条路径。
     const cinematicReady = this.ensureCinematicFx() !== null;
@@ -550,6 +575,7 @@ export class RenderSession {
     // Source `TextureScroll` proxy（烟幕/水面流动）：装配后收集一次「共享贴图 + 每秒 UV 周期」，
     // 之后每帧在 `frame` 里推进（见 `shader/texture-scroll.ts`）。
     this.textureScrolls = collectTextureScrolls(asm.root);
+    await this.lightStyles.load(asm.gltf, entityBlocks);
     this.lastFrameAt = 0;
     // Source `momentary_rot_button`（符文盘这类会转的 brush 实体）：装配时已在合并阶段被
     // 保留下来（`rot-buttons.ts` 打标 + `mergeMain` 的 exclude），这里把它们挂到各自 pivot 上。
@@ -629,6 +655,9 @@ export class RenderSession {
     this.skyParams = asm.skyGroup && input.skyCamera ? input.skyCamera : null;
     this.skyCamera = createSkyCamera();
     if (this.skyGroup) {
+      for (const [id, group] of collectDynamicEntityGroups(this.skyGroup)) {
+        this.dynGroups.set(id, group);
+      }
       this.scene.add(this.skyGroup);
       console.info(
         `[${this.app}][skybox] 3D 天空盒：天空区 ${this.skyGroup.children.length} 个图元挂第 ${SKY_LAYER} 层，由第二相机渲染`,
@@ -798,6 +827,8 @@ export class RenderSession {
     this.mapAtmosphere = { ...DEFAULT_MAP_ATMOSPHERE };
     this.cinematicFx?.setAtmosphere(this.mapAtmosphere);
     this.lastColorCorrectionFrameAt = 0;
+    this.mapTonemapCustomMin = null;
+    this.mapTonemapCustomMax = null;
     this.mapTonemap = {
       minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
       maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
@@ -834,6 +865,7 @@ export class RenderSession {
     // 动态灯是全局 uniform：换图不清空，上一张图的 spot/dlight 参数会继续照亮新场景
     // （表现为新图出现不属于它的光斑 / 方向光）。这里显式传空表并复位筛选器缓存。
     this.spots.reset();
+    this.lightStyles.dispose();
     resetWaterShaders();
     // 自定义注入的贴图（双贴图过渡 / $bumpmap）不挂在材质标准槽位上，disposeObject 扫不到；
     // 这两个注册表是模块级强引用，不在这里清就会把上一张图的整批贴图留在显存里。
@@ -894,6 +926,16 @@ export class RenderSession {
     this.glowDirty = true;
   }
 
+  /** 运行期 `light` / `light_spot` / `light_environment` 样式更新。 */
+  setLightStyle(style: number, pattern: string): boolean {
+    return this.lightStyles.setPattern(style, pattern);
+  }
+
+  /** 复原多样式光照层到关卡初始状态。 */
+  resetLightStyles(): void {
+    this.lightStyles.reset();
+  }
+
   /** 运行期 `ShowSprite` / `HideSprite`；未知下标（不是 env_sprite）返回 false。 */
   setSpriteVisible(entityIndex: number, visible: boolean): boolean {
     return this.extras.setSpriteVisible(entityIndex, visible);
@@ -949,19 +991,40 @@ export class RenderSession {
     return this.cinematicFx?.applyColorCorrectionChange(change) ?? false;
   }
 
+  /** 回合重开时复位 tonemap、自动曝光、color_correction 与动态光照样式到本图初始状态。 */
+  resetRoundVisualState(): void {
+    this.mapTonemap = { ...this.initialMapTonemap };
+    this.mapTonemapCustomMin = this.initialMapTonemapCustomMin;
+    this.mapTonemapCustomMax = this.initialMapTonemapCustomMax;
+    this.cinematicFx?.setTonemapParams(this.mapTonemap);
+    const postFxOn = (globalThis as Record<string, unknown>).__vbspCinematicPostFx !== false && Boolean(this.cinematicFx?.enabled);
+    setMapExposureScale(postFxOn ? 1.0 : computeDirectMapExposureScale(this.mapTonemapCustomMin, this.mapTonemapCustomMax));
+    this.cinematicFx?.resetColorCorrectionToInitial();
+    this.cinematicFx?.resetAutoExposure();
+    this.lightStyles.reset();
+  }
+
   /** `env_tonemap_controller` 实体 I/O 的运行期曝光与泛光变更。 */
   applyTonemapChange(change: TonemapChange): void {
     const next = { ...this.mapTonemap };
     if (change.resetExposure) {
+      this.mapTonemapCustomMin = null;
+      this.mapTonemapCustomMax = null;
       next.minExposure = DEFAULT_TONEMAP_MIN_EXPOSURE;
       next.maxExposure = DEFAULT_TONEMAP_MAX_EXPOSURE;
     } else {
-      if (change.minExposure === null) next.minExposure = DEFAULT_TONEMAP_MIN_EXPOSURE;
-      else if (typeof change.minExposure === 'number' && Number.isFinite(change.minExposure) && change.minExposure > 0) {
+      if (change.minExposure === null) {
+        this.mapTonemapCustomMin = null;
+        next.minExposure = DEFAULT_TONEMAP_MIN_EXPOSURE;
+      } else if (typeof change.minExposure === 'number' && Number.isFinite(change.minExposure) && change.minExposure > 0) {
+        this.mapTonemapCustomMin = change.minExposure;
         next.minExposure = change.minExposure;
       }
-      if (change.maxExposure === null) next.maxExposure = DEFAULT_TONEMAP_MAX_EXPOSURE;
-      else if (typeof change.maxExposure === 'number' && Number.isFinite(change.maxExposure) && change.maxExposure > 0) {
+      if (change.maxExposure === null) {
+        this.mapTonemapCustomMax = null;
+        next.maxExposure = DEFAULT_TONEMAP_MAX_EXPOSURE;
+      } else if (typeof change.maxExposure === 'number' && Number.isFinite(change.maxExposure) && change.maxExposure > 0) {
+        this.mapTonemapCustomMax = change.maxExposure;
         next.maxExposure = change.maxExposure;
       }
     }
@@ -977,6 +1040,8 @@ export class RenderSession {
     }
     this.mapTonemap = next;
     this.cinematicFx?.setTonemapParams(this.mapTonemap);
+    const postFxOn = (globalThis as Record<string, unknown>).__vbspCinematicPostFx !== false && Boolean(this.cinematicFx?.enabled);
+    setMapExposureScale(postFxOn ? 1.0 : computeDirectMapExposureScale(this.mapTonemapCustomMin, this.mapTonemapCustomMax));
   }
 
   /** 颜色校正状态快照（验收/调试）；无 LUT 或未载图时返回同形空状态。 */
@@ -1313,13 +1378,14 @@ export class RenderSession {
         : null;
     // Source `TextureScroll` / `momentary_rot_button` / 激光 UV / 粒子：按真实时间推进。
     this.camera.updateMatrixWorld();
-    const skipDecor = optimizeFlag('skipDecorEffects');
+    const skipDecor = cullAll || optimizeFlag('skipDecorEffects');
     if (skipDecor !== this.decorHiddenByOpt) {
       this.decorHiddenByOpt = skipDecor;
       this.extras.setHidden(skipDecor);
       if (this.spotBeams) this.spotBeams.visible = !skipDecor;
     }
     const extrasAnimating = !skipDecor && this.extras.hasAny;
+    this.lightStyles.update(frameNow * 0.001);
     if (this.textureScrolls.length > 0 || this.rotButtons.length > 0 || extrasAnimating) {
       const dt = this.lastFrameAt > 0 ? Math.min(0.1, (frameNow - this.lastFrameAt) / 1000) : 0;
       this.lastFrameAt = frameNow;
@@ -1435,7 +1501,9 @@ export class RenderSession {
     const chromaActive = Boolean(this.screenOverlayFx?.active);
     // skipBloom 只关闭附加光效 pass，不关闭曝光与色调映射：否则 competitive 会退回
     // 没有 AgX 肩部保护的直画路径，亮部直接硬裁白。
+    // 后处理全关时同步直画曝光倍率，不回退到旧 BloomPostFx。
     const cinematicFx = this.ensureCinematicFx();
+    setMapExposureScale(cinematicFx ? 1.0 : computeDirectMapExposureScale(this.mapTonemapCustomMin, this.mapTonemapCustomMax));
     cinematicFx?.setLightweight(optimizeFlag('skipBloom'));
     const overlayFx = !cinematicFx && chromaActive ? this.screenOverlayFx : null;
     const prevOutTarget = cinematicFx || overlayFx ? this.renderer.getRenderTarget() : null;
@@ -1445,13 +1513,14 @@ export class RenderSession {
       scene: this.scene,
       camera: this.camera,
       skyCamera: this.skyCamera,
-      skyGroup: this.skyGroup,
+      skyGroup: cullAll ? null : this.skyGroup,
       skyParams: this.skyParams,
       skyFog: this.skyFog,
     });
     const passTiming = predOn ? lastSkyPassTiming() : null;
-    // 当电影级全链路 HDR 后处理启用时，由其内部 3 级宽域泛光统一接管场景发光体，避免与旧 GLOW_LAYER 泛光叠加产生双层发白光晕与冗余 GPU 趟次。
-    const bloom = optimizeFlag('skipBloom') || cinematicFx ? null : this.ensureBloomFx();
+    // 当电影级全链路 HDR 后处理启用或全局后处理关闭时，不走旧 GLOW_LAYER 泛光。
+    const postFxDisabled = (globalThis as Record<string, unknown>).__vbspCinematicPostFx === false;
+    const bloom = optimizeFlag('skipBloom') || cinematicFx || postFxDisabled ? null : this.ensureBloomFx();
     if (bloom) {
       // 粒子/激光由各端在装配之后挂进 scene（晚于载图），仅在场景结构变更时重扫。
       if (this.glowDirty || this.scene.children.length !== this.glowSceneChildCount) {

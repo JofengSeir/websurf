@@ -650,20 +650,17 @@ impl Bsp {
             .lump_reader(LumpType::LeafAmbientIndex)
             .and_then(|mut r| r.read_vec(|r| r.read()))
             .unwrap_or_default();
-        let world_lights_hdr = bsp_file
-            .lump_reader(LumpType::WorldLightsHdr)
-            .and_then(|mut r| r.read_vec(|r| r.read()))
-            .unwrap_or_default();
-        let world_lights_ldr = bsp_file
-            .lump_reader(LumpType::WorldLights)
-            .and_then(|mut r| r.read_vec(|r| r.read()))
-            .unwrap_or_default();
-        let is_world_lights_hdr = !world_lights_hdr.is_empty();
-        let mut world_lights = if is_world_lights_hdr {
-            world_lights_hdr
-        } else {
-            world_lights_ldr
-        };
+        let read_lights = |lump| bsp_file.lump_reader(lump)
+            .and_then(|mut r| r.read_world_lights())
+            .unwrap_or_else(|err| {
+                eprintln!("跳过无效的 {lump:?}: {err}");
+                Vec::new()
+            });
+        let mut world_lights = read_lights(LumpType::WorldLightsHdr);
+        let is_world_lights_hdr = !world_lights.is_empty();
+        if !is_world_lights_hdr {
+            world_lights = read_lights(LumpType::WorldLights);
+        }
         normalize_world_lights(&mut world_lights, is_world_lights_hdr);
         let (sky_occluder_offsets, sky_occluder_sides) = build_sky_occluders(
             &brushes,
@@ -1093,7 +1090,7 @@ impl Bsp {
                 continue;
             }
             match light.kind {
-                WORLD_LIGHT_POINT => {
+                WORLD_LIGHT_POINT | WORLD_LIGHT_SPOTLIGHT => {
                     if !Self::pvs_row_allows(pvs_row, light.cluster) {
                         continue;
                     }
@@ -1121,7 +1118,18 @@ impl Bsp {
                     if attenuation <= 1e-12 {
                         continue;
                     }
-                    let falloff = 1.0 / attenuation;
+                    let mut falloff = 1.0 / attenuation;
+                    if light.kind == WORLD_LIGHT_SPOTLIGHT {
+                        let [x, y, z] = light.normal;
+                        let cosine = -(delta[0] * x + delta[1] * y + delta[2] * z) / dist;
+                        if cosine < light.stopdot2 {
+                            continue;
+                        }
+                        if cosine < light.stopdot {
+                            let t = (cosine - light.stopdot2) / (light.stopdot - light.stopdot2);
+                            falloff *= t.powf(light.exponent.max(0.0));
+                        }
+                    }
                     let peak = light.intensity[0]
                         .max(light.intensity[1])
                         .max(light.intensity[2]);
@@ -2026,6 +2034,21 @@ mod tests {
         assert_eq!(actual.len(), expected.len());
         for (i, (a, e)) in actual.iter().zip(expected).enumerate() {
             assert!((a - e).abs() < 1e-5, "cube[{i}]: {a} != {e}");
+        }
+    }
+
+    #[test]
+    fn world_light_spot_applies_cone_before_ranking() {
+        let bsp = empty_test_bsp();
+        let mut light = test_world_light(WORLD_LIGHT_SPOTLIGHT);
+        light.stopdot = 1.0;
+        light.stopdot2 = 0.5;
+        light.exponent = 2.0;
+        for (cosine, expected) in [(1.0f32, 1.0), (0.75, 0.25), (-1.0, 0.0)] {
+            light.normal = [-cosine, (1.0 - cosine * cosine).sqrt(), 0.0];
+            let mut cube = [0.0; 18];
+            bsp.apply_world_lights(&mut cube, [0.0; 3], std::slice::from_ref(&light), None, 0);
+            assert_cube_close(&cube[..3], &[expected, 2.0 * expected, 3.0 * expected]);
         }
     }
 

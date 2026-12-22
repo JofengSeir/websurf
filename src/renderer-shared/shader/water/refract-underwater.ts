@@ -512,6 +512,13 @@ export function renderRefraction(
   // 这里按 `scene.background` 是颜色时用它，否则用天光色兜底。
   const prevClear = renderer.getClearColor(_refrPrevClear);
   const prevAlpha = renderer.getClearAlpha();
+  // 其他水层和池底仍要参与绘制。WebGL 会校验所有活动采样器，即便分支关闭也必须解绑写入中的附件。
+  const prevRefr = refrUniform.value;
+  const prevDepth = depthTexUniform.value;
+  const prevRefrOn = refrOnUniform.value;
+  refrUniform.value = null;
+  depthTexUniform.value = null;
+  refrOnUniform.value = 0;
   try {
     // ⚠️ ① 深度附件模式下 `depthRT` 是 null（深度挂在 `refrRT.depthTexture` 上），所以这里只能判 `refrRT`。
     if (refrRT) renderer.setRenderTarget(refrRT);
@@ -525,15 +532,21 @@ export function renderRefraction(
     // 未启用颜色 RT 深度附件时（depthTexOn 关闭），这趟回退路径仍把视线距离写进 depthRT。
     if (!skipDepthPass && depthRT && depthMat && depthTexOn.value <= 0.5) {
       const prevOverride = scene.overrideMaterial;
-      scene.overrideMaterial = depthMat;
-      renderer.setRenderTarget(depthRT);
-      renderer.setClearColor(0xffffff, 1); // 空白 = 最远 ⇒ 水厚按上限算（深水）
-      renderer.clear();
-      renderer.render(scene, camera);
-      scene.overrideMaterial = prevOverride;
+      try {
+        scene.overrideMaterial = depthMat;
+        renderer.setRenderTarget(depthRT);
+        renderer.setClearColor(0xffffff, 1); // 空白 = 最远 ⇒ 水厚按上限算（深水）
+        renderer.clear();
+        renderer.render(scene, camera);
+      } finally {
+        scene.overrideMaterial = prevOverride;
+      }
     }
   } finally {
     // 同镜像 pass：必须 finally 恢复，否则水面材质永远 invisible ⇒ 水面消失
+    refrUniform.value = prevRefr;
+    depthTexUniform.value = prevDepth;
+    refrOnUniform.value = prevRefrOn;
     renderer.setRenderTarget(prevTarget);
     renderer.setClearColor(prevClear, prevAlpha);
     refrRendering = false;

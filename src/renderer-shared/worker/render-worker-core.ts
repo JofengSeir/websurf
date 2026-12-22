@@ -358,6 +358,8 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         session?.setBeamVisible(c.entity, c.visible);
       } else if (c.kind === 'dlight-active') {
         session?.setDynamicLightActive(c.entity, c.active);
+      } else if (c.kind === 'lightstyle') {
+        session?.setLightStyle(c.style, c.pattern);
       } else if (c.kind === 'particle-active') {
         session?.setParticleActive(c.entity, c.active);
       } else if (c.kind === 'smoke-active') {
@@ -368,6 +370,10 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
         session?.setScriptOverlay(c.material);
       } else if (c.kind === 'color-correction') {
         session?.applyColorCorrectionChange(c.change);
+      } else if (c.kind === 'tonemap') {
+        session?.applyTonemapChange(c.change);
+      } else if (c.kind === 'round-reset') {
+        session?.resetRoundVisualState();
       } else if (c.kind === 'laser-clips') {
         pendingLaserClips = c.fractions;
         if (sceneReady) session?.setLaserClipFractions(c.fractions);

@@ -395,13 +395,25 @@ export class EntitySystem implements EntityRuntime {
       ? JSON.parse(payload) as EntityIoPayload
       : payload;
 
-    // Source 跨回合持久化：回合重开时保留 globalStates 与 func_brush 启停态（ZE 关卡阶段常用 func_brush 记 Stage）。
+    // Source 跨回合持久化：回合重开时保留 globalStates、func_brush 启停态与 worldspawn 的 OnUser1..4 输出。
     const persistedGlobals = this.roundRestart ? new Map(globalStates) : null;
     const persistedBrushes = this.roundRestart ? new Map<number, boolean>() : null;
+    const persistedWorldOutputs = this.roundRestart ? new Map<string, ReturnType<ReturnType<typeof makeOutput>['getActionList']>>() : null;
     if (persistedBrushes) {
       for (const entity of this.entList.entities) {
         if (keepsRoundBrushState(entity) && entity.index >= 0 && entity.index < this.staticEntityCount) {
           persistedBrushes.set(entity.index, entity.getBool('brushOn', !entity.disabled));
+        }
+      }
+    }
+    if (persistedWorldOutputs) {
+      const world = this.entityByIndex.get(0);
+      if (world && world.classname.toLowerCase() === 'worldspawn') {
+        for (const key of ['onuser1', 'onuser2', 'onuser3', 'onuser4']) {
+          const out = world.outputs.get(key);
+          if (!out) continue;
+          const remaining = out.getActionList().filter((c) => c.timesToFire !== 0);
+          if (remaining.length > 0) persistedWorldOutputs.set(key, [...remaining]);
         }
       }
     }
@@ -456,6 +468,19 @@ export class EntitySystem implements EntityRuntime {
           brush.set('brushOn', enabled);
           brush.disabled = !enabled;
           this.host.setBrushEnabled?.(brush.index, enabled);
+        }
+      }
+    }
+    if (persistedWorldOutputs && persistedWorldOutputs.size > 0) {
+      const world = this.entityByIndex.get(0);
+      if (world && world.classname.toLowerCase() === 'worldspawn') {
+        for (const [key, conns] of persistedWorldOutputs) {
+          let out = world.outputs.get(key);
+          if (!out) {
+            out = makeOutput('event');
+            world.outputs.set(key, out);
+          }
+          for (let i = conns.length - 1; i >= 0; i--) out.addEventAction(conns[i]);
         }
       }
     }
@@ -868,6 +893,32 @@ export class EntitySystem implements EntityRuntime {
     return count;
   }
 
+  private servicePhysicsTouches(): void {
+    // 无接收物理实体的触发器时直接早退，零额外开销。
+    let hasPhysicsTrigger = false;
+    for (const c of this.touchCandidates) {
+      if (!c.markedForDeletion && !c.disabled && c.triggerSolidFlag && (c.spawnflags & (0x08 | 0x40)) !== 0) {
+        hasPhysicsTrigger = true;
+        break;
+      }
+    }
+    if (!hasPhysicsTrigger) return;
+    for (const e of this.entList.entities) {
+      if (e.markedForDeletion || !e.getBool('movetypePhysics', false) || e.volumes.length === 0) continue;
+      let minX = Infinity, minY = Infinity, minZ = Infinity;
+      let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+      for (const v of e.volumes) {
+        if (v.mins[0] < minX) minX = v.mins[0];
+        if (v.mins[1] < minY) minY = v.mins[1];
+        if (v.mins[2] < minZ) minZ = v.mins[2];
+        if (v.maxs[0] > maxX) maxX = v.maxs[0];
+        if (v.maxs[1] > maxY) maxY = v.maxs[1];
+        if (v.maxs[2] > maxZ) maxZ = v.maxs[2];
+      }
+      this.serviceActorTouch(e, true, [minX, minY, minZ], [maxX, maxY, maxZ]);
+    }
+  }
+
   private serviceActorTouch(actor: Entity, alive: boolean, mins: Vec3, maxs: Vec3): void {
     this.touchStamp++;
     this.markTouchCandidates(mins, maxs);
@@ -924,6 +975,7 @@ export class EntitySystem implements EntityRuntime {
         this.serviceActorTouch(actor, actor.isAlive(), bMins, bMaxs);
       }
     }
+    this.servicePhysicsTouches();
     // 接触判定使用 tick 前 AABB；随后同帧事件与脚本读玩家 origin 时必须看到 post-tick 状态。
     if (touchState !== undefined) {
       const post = this.host.getPlayerState();

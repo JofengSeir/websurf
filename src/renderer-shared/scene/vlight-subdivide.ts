@@ -19,10 +19,10 @@ const SUBDIV_EDGE_L1 = 96;
 const SUBDIV_EDGE_L2 = 256;
 /** 单个几何最多细分出的索引数，防爆。 */
 const SUBDIV_MAX_INDICES = 600_000;
-/** 重采样半径 = clamp(RESAMPLE_EDGE_SCALE × 中位边长, MIN, MAX)；避免大边长网格跨面稀释烘焙峰值。 */
-const RESAMPLE_RADIUS_MIN = 24;
-const RESAMPLE_RADIUS_MAX = 96;
-const RESAMPLE_EDGE_SCALE = 1;
+/** 重采样半径 = clamp(RESAMPLE_EDGE_SCALE × 中位边长, MIN, MAX)；兼顾小道具局部细节与大边长坡道跨段连续性。 */
+const RESAMPLE_RADIUS_MIN = 48;
+const RESAMPLE_RADIUS_MAX = 1200;
+const RESAMPLE_EDGE_SCALE = 2.5;
 
 function medianEdge(geom: THREE.BufferGeometry, triCount: number): number {
   const pos = geom.getAttribute('position');

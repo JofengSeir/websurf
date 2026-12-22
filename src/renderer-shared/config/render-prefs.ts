@@ -56,7 +56,7 @@ export function renderPrefsKey(): string {
 }
 
 /** 结构版本：字段增删时递增；版本不符按「丢弃存档、用默认档」处理（与面板偏好同口径）。 */
-export const RENDER_PREFS_VERSION = 6;
+export const RENDER_PREFS_VERSION = 8;
 
 /** 只读兼容的旧键（迁移来源；待不再需要迁移旧存档后可删）：[0] = game 面板旧档（game 作用域迁移用）。 */
 export const LEGACY_PREFS_KEYS = ['vbsp:panelPrefs', 'vbsp:uiPrefs'] as const;
@@ -64,7 +64,7 @@ export const LEGACY_PREFS_KEYS = ['vbsp:panelPrefs', 'vbsp:uiPrefs'] as const;
 /** 画质档（与 `scene/texture-quality.ts` 的 mosaic 数据源选择同义）。 */
 export type TextureQualityPref = 'original' | 'mini';
 
-/** 呈现档（静态光照五档 + 模式）。 */
+/** 呈现档（静态光照三档 + 模式）。 */
 export interface RenderLightingPrefs {
   exposure: number;
   lightGamma: number;
@@ -113,12 +113,12 @@ export const RENDER_POST_FX_DEFAULTS: RenderPostFxPrefs = {
   autoExposure: true,
   keyValue: 0.18,
   colorCorrection: true,
-  bloomGain: 1,
+  bloomGain: 1.0,
   ssao: 0,
   vignette: 0,
-  godRays: 0.45,
-  mie: 0.1,
-  agx: true,
+  godRays: 0,
+  mie: 0,
+  agx: false,
 };
 
 export interface RenderPresentPrefs {
@@ -194,7 +194,10 @@ export const RENDER_DEFAULT_PVS = true;
 export function defaultRenderPrefs(): RenderPrefs {
   return {
     version: RENDER_PREFS_VERSION,
-    lighting: { ...LIGHTING_PRESENTATION_DEFAULTS, mode: 'baked' },
+    lighting: {
+      ...LIGHTING_PRESENTATION_DEFAULTS,
+      mode: 'baked',
+    },
     textureQuality: 'original',
     culling: { distance: RENDER_DEFAULT_CULL_DISTANCE, pvs: RENDER_DEFAULT_PVS },
     camera: { fov: RENDER_DEFAULT_FOV },

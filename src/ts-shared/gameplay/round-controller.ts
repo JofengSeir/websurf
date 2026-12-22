@@ -16,6 +16,8 @@ export interface RoundSettings {
 
 export interface RoundState extends RoundSettings {
   phase: RoundPhase;
+  /** 暂停时 `tick` 不推进任何计时（仅 debug 面板使用）。 */
+  paused: boolean;
   /** 从 1 开始；每次重开加一。 */
   roundNumber: number;
   freezeRemaining: number;
@@ -53,6 +55,7 @@ export class RoundController {
   private _freezeRemaining: number;
   private _roundRemaining: number;
   private _roundEndRemaining = 0;
+  private _paused = false;
 
   constructor(initial: Partial<RoundSettings> = {}) {
     this._freezeTime = nonNegative(initial.freezeTime, DEFAULT_ROUND_SETTINGS.freezeTime);
@@ -64,6 +67,7 @@ export class RoundController {
   }
 
   get phase(): RoundPhase { return this._phase; }
+  get paused(): boolean { return this._paused; }
   get roundNumber(): number { return this._roundNumber; }
   get freezeTime(): number { return this._freezeTime; }
   get roundTime(): number { return this._roundTime; }
@@ -77,6 +81,7 @@ export class RoundController {
   get state(): RoundState {
     return {
       phase: this._phase,
+      paused: this._paused,
       roundNumber: this._roundNumber,
       freezeTime: this._freezeTime,
       roundTime: this._roundTime,
@@ -95,6 +100,27 @@ export class RoundController {
     this._freezeRemaining = this._freezeTime;
     this._roundRemaining = this._roundTime;
     this._roundEndRemaining = 0;
+    this._paused = false;
+  }
+
+  /** 暂停或恢复计时；状态与剩余时间保持不变。 */
+  setPaused(paused: boolean): void {
+    this._paused = paused;
+  }
+
+  /** 跳过冻结期直接进入进行阶段；仅冻结期有效。 */
+  skipFreeze(): boolean {
+    if (this._phase !== 'freeze') return false;
+    this._phase = 'active';
+    this._freezeRemaining = 0;
+    return true;
+  }
+
+  /** 调整进行阶段的剩余时间（秒，可为负）；限时回合内有效，减到 0 后下一次 `tick` 按超时结束。 */
+  addRoundTime(seconds: number): boolean {
+    if (this._phase !== 'active' || this._roundTime <= 0 || !Number.isFinite(seconds)) return false;
+    this._roundRemaining = Math.max(0, this._roundRemaining + seconds);
+    return true;
   }
 
   /** 主动切入下一回合（回合号 +1，重置冻结与回合计时）。 */
@@ -149,6 +175,10 @@ export class RoundController {
       if (this._phase !== 'ended') this._roundRemaining = this._roundTime;
       return true;
     }
+    if (normalized === 'mp_round_restart_delay') {
+      this._roundEndDelay = value;
+      return true;
+    }
     if (normalized === 'sv_falldamage_scale') {
       this._fallDamageScale = value;
       return true;
@@ -162,6 +192,7 @@ export class RoundController {
    */
   tick(dt: number): RoundTickResult {
     const result = { started: false, ended: false, restarted: false };
+    if (this._paused) return result;
     let remaining = Number.isFinite(dt) && dt > 0 ? dt : 0;
 
     if (this._phase === 'freeze') {

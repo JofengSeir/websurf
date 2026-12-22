@@ -7,6 +7,22 @@ export type LightingMode = 'baked' | 'texture';
 /** 当前光照模式（模块级；`applyLightmapToMeshes` 读它）。 */
 let lightingMode: LightingMode = 'baked';
 
+const dummyStyleLightmapTex = new THREE.DataTexture(new Uint8Array([0, 0, 0, 0]), 1, 1);
+dummyStyleLightmapTex.needsUpdate = true;
+
+const styleLightmapMapUniform: { value: THREE.Texture } = { value: dummyStyleLightmapTex };
+const hasStyleLightmapUniform: { value: number } = { value: 0.0 };
+
+export function setStyleLightmapTexture(tex: THREE.Texture | null): void {
+	styleLightmapMapUniform.value = tex ?? dummyStyleLightmapTex;
+	hasStyleLightmapUniform.value = tex ? 1.0 : 0.0;
+}
+
+export function resetStyleLightmapTexture(): void {
+	styleLightmapMapUniform.value = dummyStyleLightmapTex;
+	hasStyleLightmapUniform.value = 0.0;
+}
+
 /** 光照模式的运行期载体：1 = 预烘焙（吃烘焙项）、0 = 纯纹理（烘焙项恒 1.0）。 */
 const bakedMixUniform: { value: number } = { value: 1 };
 
@@ -298,7 +314,9 @@ export function getReflectionEnvMapState(): { ready: boolean; applied: number; m
 }
 
 export {
-  bakedMixUniform, vhvLinearUniform, exposureUniform, lightGammaUniform, ambientScaleUniform,
+  bakedMixUniform, vhvLinearUniform,
+  styleLightmapMapUniform, hasStyleLightmapUniform,
+  exposureUniform, lightGammaUniform, ambientScaleUniform,
   lightFloorUniform, vhvGainUniform, effectivePropCubeGain, readVertexLightingOff,
   readDebugAlbedoOnly, readDebugTexLinear, readDebugLightmapOnly, fogMaxDensity, fogMaxDensityUniform,
   registerInjectedMaterial, applyReflectionEnvMap, getReflectionEnvMap,

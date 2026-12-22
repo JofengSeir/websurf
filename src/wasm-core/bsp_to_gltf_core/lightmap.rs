@@ -44,10 +44,11 @@
 //! `small_map_keeps_square_page`、`packer_is_deterministic_and_in_bounds`、
 //! `luxel_count_and_encoding_match_formula`、`dilate_fills_every_empty_texel`。
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 
 use crate::bsp_to_gltf_core::Error;
-use crate::vbsp::{Bsp, Face, LightingLump, TextureInfo, Vector};
+use crate::vbsp::data::TextureFlags;
+use crate::vbsp::{Bsp, Face, LightingLump, TextureInfo, Vector, WorldLight};
 use gltf_json::image::MimeType;
 use gltf_json::validation::USize64;
 use gltf_json::{Index, Root, Texture};
@@ -112,6 +113,15 @@ pub struct LightmapRect {
     pub height: i32,
 }
 
+/// 非 0 lightstyle 的单面补丁（保留原始 `ColorRGBExp32` 字节，由渲染端按实时权重合成）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StylePatch {
+    pub face_index: usize,
+    pub region: LightmapRect,
+    pub is_bump: bool,
+    pub data: Vec<u8>,
+}
+
 /// 已生成的光照图集与统计量（供导出契约写入 GLB extras）。
 #[derive(Debug, Clone)]
 pub struct LightmapAtlas {
@@ -158,6 +168,10 @@ pub struct LightmapAtlas {
     /// live 面 `light_offset` 的最大值（live = `light_offset != -1`）。口径探针：面表选错会导致
     /// 各面 `lightofs` 全为 0，本字段随之退化成 0。
     pub lightofs_max: i32,
+    /// 非 0 lightstyle（1..=63）按 style ID 归组的面补丁（空 = 纯单层 static lightmap）。
+    pub extra_styles: BTreeMap<u8, Vec<StylePatch>>,
+    /// 多层 lightstyle 读取时超出 lighting lump 边界的层数（防御计数，不 panic）。
+    pub style_overrun_count: u64,
 }
 
 /// 选光照面表：**切换条件与光照 lump 的选择条件一致**——只有光照 lump 选了 HDR **且**
@@ -474,26 +488,28 @@ pub fn build_atlas(
     // 哪些纹素被面覆盖（膨胀的种子）。按**区域**记而不是按「alpha != 0」记：
     // 合法 luxel 的 exp 可以是 -128（A 回绕成 0），用 alpha 当判据会把它误当空纹素。
     let mut filled = vec![false; atlas_px];
+    let mut extra_styles: BTreeMap<u8, Vec<StylePatch>> = BTreeMap::new();
+    let mut style_overrun_count: u64 = 0;
     for (index, region) in regions.iter().enumerate() {
         let Some(region) = region else { continue };
         let face = &faces[index];
-        let base = face.light_offset as usize;
-        for t in 0..region.height {
-            for s in 0..region.width {
-                let sample_index = base + 4 * ((t * region.width + s) as usize);
-                let r = lighting.data[sample_index];
-                let g = lighting.data[sample_index + 1];
-                let b = lighting.data[sample_index + 2];
-                let e = lighting.data[sample_index + 3];
-                let px = ((region.y + t) as usize * atlas_width as usize + (region.x + s) as usize) * 4;
-                pixels[px] = r;
-                pixels[px + 1] = g;
-                pixels[px + 2] = b;
-                // A = exp + 128（exp 是 i8，按 u8 回绕即 +128）
-                pixels[px + 3] = e.wrapping_add(128);
-                filled[(region.y + t) as usize * atlas_width as usize + (region.x + s) as usize] = true;
-            }
-        }
+        let is_bump = bsp
+            .textures_info
+            .get(face.texture_info as usize)
+            .map(|ti| ti.flags.contains(TextureFlags::BUMPLIGHT))
+            .unwrap_or(false);
+        extract_face_style_layers(
+            index,
+            face,
+            *region,
+            is_bump,
+            &lighting.data,
+            atlas_width as usize,
+            &mut pixels,
+            &mut filled,
+            &mut extra_styles,
+            &mut style_overrun_count,
+        );
     }
 
     // 膨胀：把空纹素填成最近的有效纹素值。见函数 doc 与模块头的黑带说明。
@@ -522,7 +538,105 @@ pub fn build_atlas(
         faces_hdr_entry_count: bsp.faces_hdr.len(),
         bytes_referenced_end,
         lightofs_max,
+        extra_styles,
+        style_overrun_count,
     })
+}
+
+/// 按 `face.styles`（遇 `255` 终止）与 `SURF_BUMPLIGHT`（每层 4 倍步幅）拆解单面全部光照层。
+/// style `0` 写入基础图集 `pixels`；无 style `0` 时填充 `(0,0,0,128)` 并标记 `filled`，防止膨胀串色。
+/// style `1..=63` 原始 `ColorRGBExp32` 字节归入 `extra_styles` 供渲染端按实时权重叠加。
+#[allow(clippy::too_many_arguments)]
+fn extract_face_style_layers(
+    face_index: usize,
+    face: &Face,
+    region: LightmapRect,
+    is_bump: bool,
+    lighting_data: &[u8],
+    atlas_width: usize,
+    pixels: &mut [u8],
+    filled: &mut [bool],
+    extra_styles: &mut BTreeMap<u8, Vec<StylePatch>>,
+    style_overrun_count: &mut u64,
+) {
+    let base = face.light_offset as usize;
+    let samples = (region.width as usize) * (region.height as usize);
+    let sample_bytes = samples * 4;
+    let layer_stride = sample_bytes * if is_bump { 4 } else { 1 };
+    let mut seen_mask: u64 = 0;
+    let mut wrote_style_zero = false;
+
+    for (slot, &style) in face.styles.iter().enumerate() {
+        if style == 255 {
+            break;
+        }
+        if style >= 64 {
+            continue;
+        }
+        let bit = 1u64 << style;
+        if (seen_mask & bit) != 0 {
+            continue;
+        }
+        seen_mask |= bit;
+
+        let Some(slot_offset) = slot.checked_mul(layer_stride) else {
+            *style_overrun_count += 1;
+            continue;
+        };
+        let Some(layer_offset) = base.checked_add(slot_offset) else {
+            *style_overrun_count += 1;
+            continue;
+        };
+        let Some(layer_end) = layer_offset.checked_add(sample_bytes) else {
+            *style_overrun_count += 1;
+            continue;
+        };
+        if layer_end > lighting_data.len() {
+            *style_overrun_count += 1;
+            continue;
+        }
+
+        if style == 0 {
+            for t in 0..region.height {
+                for s in 0..region.width {
+                    let sample_index = layer_offset + 4 * ((t * region.width + s) as usize);
+                    let r = lighting_data[sample_index];
+                    let g = lighting_data[sample_index + 1];
+                    let b = lighting_data[sample_index + 2];
+                    let e = lighting_data[sample_index + 3];
+                    let dst = (region.y + t) as usize * atlas_width + (region.x + s) as usize;
+                    let px = dst * 4;
+                    pixels[px] = r;
+                    pixels[px + 1] = g;
+                    pixels[px + 2] = b;
+                    pixels[px + 3] = e.wrapping_add(128);
+                    filled[dst] = true;
+                }
+            }
+            wrote_style_zero = true;
+        } else {
+            extra_styles.entry(style).or_default().push(StylePatch {
+                face_index,
+                region,
+                is_bump,
+                data: lighting_data[layer_offset..layer_end].to_vec(),
+            });
+        }
+    }
+
+    if !wrote_style_zero {
+        for t in 0..region.height {
+            for s in 0..region.width {
+                let dst = (region.y + t) as usize * atlas_width + (region.x + s) as usize;
+                let px = dst * 4;
+                pixels[px] = 0;
+                pixels[px + 1] = 0;
+                pixels[px + 2] = 0;
+                pixels[px + 3] = 128;
+                filled[dst] = true;
+            }
+        }
+    }
 }
 
 /// 把**空纹素**逐个填成最近的有效纹素值（多源 BFS，四邻域，O(像素数)）。
@@ -726,9 +840,67 @@ pub fn push_atlas_texture(
 /// （`cargo tree -i gltf-json -f "{p} {f}"` 的 features 里只有
 /// `KHR_texture_transform,default,extras,names`），其 `MaterialExtensions` 没有兜底字段，
 /// 自定义扩展经类型化 API 写不出去。
+/// 将非 0 lightstyle 补丁以紧凑小端二进制 `WSLS` v1 格式写入 GLB bufferView。
+/// 无额外 style 时直接返回 `None`（单层地图零开销、零差异）。
+pub fn push_atlas_styles_buffer_view(
+    buffer: &mut Vec<u8>,
+    gltf: &mut Root,
+    atlas: &LightmapAtlas,
+) -> Option<(u32, u64)> {
+    if atlas.extra_styles.is_empty() {
+        return None;
+    }
+
+    let payload = encode_wsls_v1(&atlas.extra_styles);
+    let buffer_start = buffer.len() as u64;
+    buffer.extend_from_slice(&payload);
+    let byte_length = buffer.len() as u64 - buffer_start;
+    crate::bsp_to_gltf_core::convert::pad_byte_vector(buffer);
+
+    let view_index = gltf.buffer_views.len() as u32;
+    gltf.buffer_views.push(gltf_json::buffer::View {
+        buffer: Index::new(0),
+        byte_length: USize64(byte_length),
+        byte_offset: Some(USize64(buffer_start)),
+        byte_stride: None,
+        extensions: Default::default(),
+        extras: Default::default(),
+        name: Some("lightmap_styles".to_string()),
+        target: None,
+    });
+
+    Some((view_index, byte_length))
+}
+
+fn encode_wsls_v1(extra_styles: &BTreeMap<u8, Vec<StylePatch>>) -> Vec<u8> {
+    let style_count = extra_styles.len() as u16;
+    let total_patches: u32 = extra_styles.values().map(|v| v.len() as u32).sum();
+    let mut out = Vec::new();
+    out.extend_from_slice(b"WSLS");
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&style_count.to_le_bytes());
+    out.extend_from_slice(&total_patches.to_le_bytes());
+
+    for (&style, patches) in extra_styles {
+        out.push(style);
+        out.push(0u8);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(patches.len() as u32).to_le_bytes());
+        for patch in patches {
+            out.extend_from_slice(&(patch.region.x as u16).to_le_bytes());
+            out.extend_from_slice(&(patch.region.y as u16).to_le_bytes());
+            out.extend_from_slice(&(patch.region.width as u16).to_le_bytes());
+            out.extend_from_slice(&(patch.region.height as u16).to_le_bytes());
+            out.extend_from_slice(&patch.data);
+        }
+    }
+    out
+}
+
 pub fn inject_lightmap_json(
     json: &str,
     texture_index: u32,
+    styles_buffer_view: Option<(u32, u64)>,
     atlas: &LightmapAtlas,
 ) -> Result<String, Error> {
     let mut value: serde_json::Value = serde_json::from_str(json)
@@ -738,7 +910,7 @@ pub fn inject_lightmap_json(
         .as_object_mut()
         .ok_or_else(|| Error::Other("lightmap 契约注入：GLB JSON 根不是对象".to_string()))?;
 
-    let lightmap_extras = serde_json::json!({
+    let mut lightmap_extras = serde_json::json!({
         "textureIndex": texture_index,
         "kind": if atlas.is_hdr { "hdr" } else { "ldr" },
         "rule": "hdr-nonempty-first",
@@ -780,6 +952,48 @@ pub fn inject_lightmap_json(
         // 口径探针：面表选错会让各面 lightofs 全为 0，本值随之退化成 0
         "lightofsMax": atlas.lightofs_max,
     });
+
+    if let Some((view_index, byte_length)) = styles_buffer_view {
+        let mut style_ids = Vec::with_capacity(atlas.extra_styles.len());
+        let mut by_style = Vec::with_capacity(atlas.extra_styles.len());
+        let mut total_patches = 0u64;
+        let mut total_luxels = 0u64;
+        for (&style, patches) in &atlas.extra_styles {
+            style_ids.push(style);
+            let patch_count = patches.len() as u64;
+            let mut luxel_count = 0u64;
+            let mut non_black = 0u64;
+            let mut bump_count = 0u64;
+            for p in patches {
+                luxel_count += (p.region.width as u64) * (p.region.height as u64);
+                if p.is_bump {
+                    bump_count += 1;
+                }
+                if p.data.chunks_exact(4).any(|c| c[0] != 0 || c[1] != 0 || c[2] != 0) {
+                    non_black += 1;
+                }
+            }
+            total_patches += patch_count;
+            total_luxels += luxel_count;
+            by_style.push(serde_json::json!({
+                "style": style,
+                "patchCount": patch_count,
+                "luxelCount": luxel_count,
+                "nonBlackPatchCount": non_black,
+                "bumpPatchCount": bump_count,
+            }));
+        }
+        lightmap_extras["styles"] = serde_json::json!({
+            "bufferView": view_index,
+            "byteLength": byte_length,
+            "format": "wsls-v1",
+            "styleIds": style_ids,
+            "patchCount": total_patches,
+            "luxelCount": total_luxels,
+            "overrunCount": atlas.style_overrun_count,
+            "byStyle": by_style,
+        });
+    }
 
     // asset.extras.lightmap —— 渲染端读取位置（`src/renderer-shared/shader/lightmap-shader.ts`
     // 的 `loadLightmapAtlas`；`apps/game` 与 `apps/viewer` 各有一份同构副本）
@@ -836,6 +1050,59 @@ pub fn inject_lightmap_json(
 
     serde_json::to_string(&value)
         .map_err(|e| Error::Other(format!("lightmap 契约注入：GLB JSON 序列化失败: {e}")))
+}
+
+/// 将 BSP 解压后的 `world_lights`（含 emit_surface / point / spotlight / skylight / skyambient）
+/// 以 16 个 f32 / 盏的扁平数组写入 GLB `asset.extras.worldLights`。
+pub fn inject_world_lights_json(
+    json: &str,
+    lights: &[WorldLight],
+    map_fn: fn([f32; 3]) -> [f32; 3],
+) -> Result<String, Error> {
+    if lights.is_empty() {
+        return Ok(json.to_string());
+    }
+    // 动态 style 不写入常亮图。保留小数精度，尤其是会乘以距离平方的衰减项。
+    let mut flat = Vec::with_capacity(lights.len() * 16);
+    let mut exponents = Vec::new();
+    for l in lights.iter().filter(|l| l.style == 0 && (0..=5).contains(&l.kind)) {
+        let pos = map_fn(l.origin);
+        let nrm = map_fn(l.normal);
+        let record = [
+            pos[0], pos[1], pos[2], l.kind as f32,
+            l.intensity[0], l.intensity[1], l.intensity[2], l.radius,
+            nrm[0], nrm[1], nrm[2], l.stopdot,
+            l.stopdot2, l.constant_attn, l.linear_attn, l.quadratic_attn,
+        ];
+        if record.iter().all(|v| v.is_finite()) {
+            flat.extend_from_slice(&record);
+            exponents.push(if l.exponent > 0.0 && l.exponent.is_finite() { l.exponent } else { 1.0 });
+        }
+    }
+
+    let mut value: serde_json::Value = serde_json::from_str(json)
+        .map_err(|e| Error::Other(format!("worldLights 契约注入：GLB JSON 解析失败: {e}")))?;
+    let root = value
+        .as_object_mut()
+        .ok_or_else(|| Error::Other("worldLights 契约注入：GLB JSON 根不是对象".to_string()))?;
+    let asset = root
+        .entry("asset")
+        .or_insert_with(|| serde_json::json!({ "version": "2.0" }));
+    let asset_obj = asset
+        .as_object_mut()
+        .ok_or_else(|| Error::Other("worldLights 契约注入：asset 不是对象".to_string()))?;
+    let extras = asset_obj
+        .entry("extras")
+        .or_insert_with(|| serde_json::json!({}));
+    if !extras.is_object() {
+        *extras = serde_json::json!({});
+    }
+    let extras = extras.as_object_mut().expect("extras 已规范为对象");
+    extras.insert("worldLights".to_string(), serde_json::json!(flat));
+    extras.insert("worldLightExponents".to_string(), serde_json::json!(exponents));
+
+    serde_json::to_string(&value)
+        .map_err(|e| Error::Other(format!("worldLights 契约注入：JSON 序列化失败: {e}")))
 }
 
 #[cfg(test)]
@@ -1006,5 +1273,138 @@ mod tests {
         f2[b] = true;
         dilate_empty_texels(&mut p2, w, h, &mut f2);
         assert_eq!(pixels, p2, "膨胀必须确定性");
+    }
+
+    fn make_test_face(light_offset: i32, styles: [u8; 4]) -> Face {
+        Face {
+            plane_num: 0,
+            side: 0,
+            on_node: 0,
+            first_edge: 0,
+            num_edges: 0,
+            texture_info: 0,
+            displacement_info: -1,
+            surface_fog_volume_id: 0,
+            styles,
+            light_offset,
+            area: 0.0,
+            light_map_texture_min: [0, 0],
+            light_map_texture_size: [0, 0],
+            original_face: -1,
+            primitive_count: 0,
+            first_primitive_index: 0,
+            smoothing_groups: 0,
+        }
+    }
+
+    #[test]
+    fn multi_style_addresses_by_style_id_not_slot() {
+        let region = LightmapRect { x: 1, y: 1, width: 1, height: 1 };
+        let mut pixels_a = vec![0u8; 3 * 3 * 4];
+        let mut filled_a = vec![false; 9];
+        let mut extra_a = BTreeMap::new();
+        let mut overrun_a = 0u64;
+        let data_a = [
+            10, 0, 0, 0, // slot 0 (style 0)
+            20, 0, 0, 0, // slot 1 (style 34)
+            30, 0, 0, 0, // slot 2 (style 32)
+        ];
+        extract_face_style_layers(
+            0, &make_test_face(0, [0, 34, 32, 255]), region, false, &data_a, 3,
+            &mut pixels_a, &mut filled_a, &mut extra_a, &mut overrun_a,
+        );
+        assert_eq!(overrun_a, 0);
+        assert_eq!(extra_a.get(&34).unwrap()[0].data, vec![20, 0, 0, 0]);
+        assert_eq!(extra_a.get(&32).unwrap()[0].data, vec![30, 0, 0, 0]);
+
+        let mut pixels_b = vec![0u8; 3 * 3 * 4];
+        let mut filled_b = vec![false; 9];
+        let mut extra_b = BTreeMap::new();
+        let mut overrun_b = 0u64;
+        let data_b = [
+            10, 0, 0, 0, // slot 0 (style 0)
+            30, 0, 0, 0, // slot 1 (style 32)
+            20, 0, 0, 0, // slot 2 (style 34)
+        ];
+        extract_face_style_layers(
+            0, &make_test_face(0, [0, 32, 34, 255]), region, false, &data_b, 3,
+            &mut pixels_b, &mut filled_b, &mut extra_b, &mut overrun_b,
+        );
+        assert_eq!(extra_b.get(&32).unwrap()[0].data, vec![30, 0, 0, 0]);
+        assert_eq!(extra_b.get(&34).unwrap()[0].data, vec![20, 0, 0, 0]);
+    }
+
+    #[test]
+    fn multi_style_stops_at_255_and_handles_missing_style_zero() {
+        let region = LightmapRect { x: 1, y: 1, width: 1, height: 1 };
+        let mut pixels = vec![99u8; 3 * 3 * 4];
+        let mut filled = vec![false; 9];
+        let mut extra = BTreeMap::new();
+        let mut overrun = 0u64;
+        let data = [5, 6, 7, 0, 40, 50, 60, 0];
+        extract_face_style_layers(
+            1, &make_test_face(0, [32, 255, 33, 34]), region, false, &data, 3,
+            &mut pixels, &mut filled, &mut extra, &mut overrun,
+        );
+        assert_eq!(overrun, 0);
+        assert!(filled[4], "missing style 0 must still mark region filled");
+        assert_eq!(&pixels[4 * 4..4 * 4 + 4], &[0, 0, 0, 128]);
+        assert_eq!(extra.len(), 1);
+        assert!(extra.contains_key(&32));
+        assert!(!extra.contains_key(&33));
+        assert!(!extra.contains_key(&34));
+    }
+
+    #[test]
+    fn multi_style_respects_bumplight_stride_and_overrun() {
+        let region = LightmapRect { x: 1, y: 1, width: 1, height: 1 };
+        let mut pixels = vec![0u8; 3 * 3 * 4];
+        let mut filled = vec![false; 9];
+        let mut extra = BTreeMap::new();
+        let mut overrun = 0u64;
+        // 1 flat + 3 bump grids for slot 0 (16 bytes), then slot 1 flat at byte 16.
+        let mut data = vec![0u8; 20];
+        data[0..4].copy_from_slice(&[1, 2, 3, 0]);
+        data[16..20].copy_from_slice(&[77, 88, 99, 1]);
+        extract_face_style_layers(
+            2, &make_test_face(0, [0, 32, 255, 255]), region, true, &data, 3,
+            &mut pixels, &mut filled, &mut extra, &mut overrun,
+        );
+        assert_eq!(overrun, 0);
+        assert_eq!(extra.get(&32).unwrap()[0].data, vec![77, 88, 99, 1]);
+        assert!(extra.get(&32).unwrap()[0].is_bump);
+
+        // Truncated data increments overrun without panicking.
+        let mut extra2 = BTreeMap::new();
+        let mut overrun2 = 0u64;
+        extract_face_style_layers(
+            3, &make_test_face(0, [0, 32, 255, 255]), region, true, &data[..12], 3,
+            &mut pixels, &mut filled, &mut extra2, &mut overrun2,
+        );
+        assert_eq!(overrun2, 1);
+        assert!(extra2.is_empty());
+    }
+
+    #[test]
+    fn wsls_v1_encoding_is_deterministic_and_single_style_is_empty() {
+        let mut map = BTreeMap::new();
+        map.insert(32u8, vec![StylePatch {
+            face_index: 5,
+            region: LightmapRect { x: 2, y: 3, width: 1, height: 1 },
+            is_bump: false,
+            data: vec![11, 22, 33, 128],
+        }]);
+        let bytes = encode_wsls_v1(&map);
+        assert_eq!(&bytes[0..4], b"WSLS");
+        assert_eq!(u16::from_le_bytes([bytes[4], bytes[5]]), 1);
+        assert_eq!(u16::from_le_bytes([bytes[6], bytes[7]]), 1);
+        assert_eq!(u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]), 1);
+        assert_eq!(bytes[12], 32);
+        assert_eq!(u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]), 1);
+        assert_eq!(u16::from_le_bytes([bytes[20], bytes[21]]), 2);
+        assert_eq!(u16::from_le_bytes([bytes[22], bytes[23]]), 3);
+        assert_eq!(u16::from_le_bytes([bytes[24], bytes[25]]), 1);
+        assert_eq!(u16::from_le_bytes([bytes[26], bytes[27]]), 1);
+        assert_eq!(&bytes[28..32], &[11, 22, 33, 128]);
     }
 }

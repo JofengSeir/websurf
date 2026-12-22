@@ -27,8 +27,8 @@ const MAX_BEAM_WIDTH = 102.3;
 /** 3D 体积丁达尔圆台径向与轴向分段数。 */
 const BEAM_RADIAL_SEGMENTS = 48;
 const BEAM_AXIAL_SEGMENTS = 12;
-/** 3D 实心光学厚度体积光柱单壁基准亮度（双壁叠加后饱满丝滑、核心温润、边缘柔雾）。 */
-const BEAM_PEAK = 0.46;
+/** 3D 体积丁达尔圆台单壁基准亮度（轻薄通透大气雾感，避免遮挡背景文字与墙面）。 */
+const BEAM_PEAK = 0.15;
 /** 每根静态体积光柱内部散布的受光浮尘粒子数。 */
 const MOTES_PER_BEAM = 44;
 
@@ -107,7 +107,7 @@ void main() {
 }
 `;
 
-/** 连续饱满的 3D 体积光柱片元：双瓣实心光学厚度 + 逆光米氏前向散射增强 + 极细腻 3D 空气薄雾流动，无人工假条纹。 */
+/** 轻薄通透的 3D 体积光柱片元：宽柔径向消融 + 严格归零的轴向衰减 + 逆光米氏散射 + 正对光轴渐隐。 */
 const BEAM_FRAG = `
 uniform vec3 uColor;
 uniform vec3 uSpotDir;
@@ -121,35 +121,39 @@ void main() {
 	vec3 toCam = cameraPosition - vWorldPos;
 	float camDist = max(1.0, length(toCam));
 	vec3 viewDir = toCam / camDist;
-	// 3D 实心圆锥光学厚度近似：轮廓切线处自然归零，中心光学路程最厚、温润饱满。
+	// 宽柔径向消融：切线边缘平缓归零，消除硬边纸筒轮廓。
 	float ndv = abs(dot(normalize(vWorldNormal), viewDir));
-	float edgeSoft = smoothstep(0.0, 0.08, ndv);
+	float edgeSoft = smoothstep(0.0, 0.36, ndv);
 	if (edgeSoft <= 0.001) discard;
-	float coreColumn = pow(ndv, 3.0) * 0.74;
-	float outerMist = pow(ndv, 1.35) * 0.42;
-	float profile = (coreColumn + outerMist) * edgeSoft;
+	float coreShaft = pow(ndv, 3.8) * 0.68;
+	float softMist = pow(ndv, 2.0) * 0.32;
+	float profile = (coreShaft + softMist) * edgeSoft;
 
-	// 面对光源（逆光迎射）时空气悬浮微粒的米氏前向散射显著增强。
+	// 正对光轴时渐隐锥壁，避免直视光源看到空心圆环。
+	float axisAlign = abs(dot(normalize(uSpotDir), viewDir));
+	float barrelFade = 1.0 - smoothstep(0.72, 0.96, axisAlign);
+
+	// 面对光源（逆光迎射）时空气悬浮微粒的米氏前向散射增强。
 	float fwdScatter = pow(max(0.0, dot(normalize(uSpotDir), viewDir)), 2.2);
-	float mieBoost = 1.0 + fwdScatter * 0.85;
+	float mieBoost = 1.0 + fwdScatter * 0.65;
 
-	// 极细腻连续的 3D 空气薄雾流动（绝不把光柱切碎成假条纹）。
+	// 极细腻连续的 3D 空气薄雾流动。
 	float drift = uTime * 0.16;
 	float hazeA = sin(vWorldPos.x * 0.015 + vWorldPos.z * 0.013 + vWorldPos.y * 0.011 - drift + uSeed * 6.2831);
 	float hazeB = cos(vWorldPos.z * 0.021 - vWorldPos.x * 0.018 + vWorldPos.y * 0.009 + drift * 0.7);
-	float airMist = 0.90 + 0.10 * (hazeA * hazeB);
+	float airMist = 0.92 + 0.08 * (hazeA * hazeB);
 
-	// 灯口柔和渐入 + 沿光轴舒展的物理反比衰减，末端平滑收束衔接地面光池。
-	float mouthRamp = smoothstep(0.0, 0.008, vAlong);
-	float axialFalloff = (1.0 / (1.0 + vAlong * 1.85)) * (1.0 - smoothstep(0.68, 1.0, vAlong) * 0.75);
+	// 灯口柔和渐入 + 末端严格归零的指数衰减，消除末端圆环光圈。
+	float mouthRamp = smoothstep(0.0, 0.07, vAlong);
+	float endFade = pow(1.0 - smoothstep(0.15, 1.0, vAlong), 2.2);
+	float axialFalloff = exp(-vAlong * 1.85) * endFade;
 	float nearHotCore = exp(-vAlong * 3.6) * pow(ndv, 2.0);
 	float camFade = smoothstep(8.0, 48.0, camDist);
 
-	float a = uPeak * profile * mieBoost * airMist * mouthRamp * axialFalloff * camFade;
+	float a = uPeak * profile * barrelFade * mieBoost * airMist * mouthRamp * axialFalloff * camFade;
 	if (a <= 0.001) discard;
-	// 灯口与光核中心偏暖白炽热，外围保留灯具原本的柔和散射色温。
-	vec3 tint = mix(uColor, vec3(1.0), clamp(nearHotCore * 0.62 + coreColumn * 0.20 + fwdScatter * 0.16, 0.0, 0.78));
-	gl_FragColor = vec4(tint * a, 0.0);
+	vec3 tint = mix(uColor, vec3(1.0), clamp(nearHotCore * 0.36 + coreShaft * 0.14 + fwdScatter * 0.12, 0.0, 0.48));
+	gl_FragColor = vec4(tint * a, 1.0);
 }
 `;
 
@@ -229,9 +233,9 @@ void main() {
 	float fwd = max(0.0, vFacing);
 	vBulb = pow(fwd, 1.35);
 	vGlare = pow(fwd, 2.4) * (0.30 + 0.70 * aimFactor);
-	// 侧看保持小巧灯头光晕；直视光源轴向且靠近时适度展开，避免贴脸铺满全屏产生暗环。
+	// 放大广告牌包络，为宽域米氏大气光幕留足归零空间，避免边缘被裁出可见光圈。
 	float distScale = clamp(240.0 / (dist + 180.0), 0.10, 0.72);
-	float scale = mix(0.10 * distScale, 0.28 * distScale + 0.05 * vClose, vGlare);
+	float scale = mix(0.24 * distScale, 0.50 * distScale + 0.08 * vClose, vGlare);
 	vec2 halfExt = vec2(scale / max(0.5, uAspect), scale);
 	gl_Position = vec4(ndc + position.xy * 2.0 * halfExt, 0.0, 1.0);
 }
@@ -261,18 +265,17 @@ void main() {
 	// 近距离正视光源的光学增益（侧看时自动回落，不干扰正常环境）
 	float directDazzle = vGlare * (0.40 + 0.65 * vClose);
 
-	// ① HDR 白炽灯芯：直视时自然驱动全场景宽域 HDR 泛光，限幅避免 HalfFloat 过曝暗环
-	float core = (1.0 / (1.0 + r2 * 64.0)) * (0.62 + 0.82 * vBulb + 0.45 * directDazzle) * edge;
-	// ② 中层暖光晕 + 柔和广域大气光幕（无硬边衍射暗环）
-	float innerHalo = exp(-r2 * 7.8) * (0.24 + 0.30 * vBulb + 0.20 * directDazzle) * edge;
-	float outerVeil = exp(-r2 * 2.8) * (0.10 + 0.18 * directDazzle) * edge2;
+	// 三层平滑指数米氏散射核：在 r -> 1 处 C2 光滑归零，消除硬边光圈。
+	float core = exp(-r * 16.0) * (0.65 + 0.75 * vBulb + 0.40 * directDazzle);
+	float midHalo = exp(-r * 5.2) * (0.28 + 0.28 * vBulb + 0.18 * directDazzle) * edge;
+	float mieVeil = exp(-r * 2.1) * (0.14 + 0.22 * directDazzle) * edge2 * edge;
 
-	float sideBase = mix(0.28, 0.72, smoothstep(-0.35, 0.35, vFacing));
-	float mainIntensity = core * (0.48 + 0.52 * sideBase) + innerHalo * (0.45 + 0.55 * sideBase) + outerVeil;
-	vec3 coreTint = mix(uColor, vec3(1.0), clamp(core * 0.78, 0.0, 0.88));
-	vec3 col = min(coreTint * mainIntensity * uGain * vCamFade * uVis, vec3(3.0));
+	float sideBase = mix(0.32, 0.78, smoothstep(-0.35, 0.35, vFacing));
+	float mainIntensity = core * (0.50 + 0.50 * sideBase) + midHalo * (0.45 + 0.55 * sideBase) + mieVeil;
+	vec3 coreTint = mix(uColor, vec3(1.0), clamp(core * 0.72, 0.0, 0.85));
+	vec3 col = min(coreTint * mainIntensity * uGain * vCamFade * uVis, vec3(2.8));
 	if (max(col.r, max(col.g, col.b)) <= 0.002) discard;
-	gl_FragColor = vec4(col, 0.0);
+	gl_FragColor = vec4(col, 1.0);
 }
 `;
 
@@ -636,13 +639,13 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 		const hitPoint = hit ? hit.point : origin.clone().addScaledVector(axis, length);
 		const width = Math.min(MAX_BEAM_WIDTH, s.beamWidth as number);
 		const isVehicleSpot = s.parentName !== null;
-		// 静态路灯/环境光柱：收拢灯口紧密贴合灯头光源，避免侧面出现空隙分离。
+		// 静态路灯/环境光柱：收拢灯口贴合灯头，适当放宽末端包络使软边缘自然消融。
 		const halfStart = isVehicleSpot
 			? Math.max(1.5, Math.min(4.0, width * 0.08))
-			: Math.max(2.0, Math.min(5.5, width * 0.08));
+			: Math.max(2.0, Math.min(6.0, width * 0.06));
 		const halfEnd = isVehicleSpot
 			? Math.max(halfStart + 10, (width * 0.45) * (0.35 + 0.65 * (length / maxLength)))
-			: Math.max(halfStart + 26, (width * 1.05) * (0.40 + 0.60 * (length / maxLength)));
+			: Math.max(halfStart + 36, (width * 1.25) * (0.45 + 0.55 * (length / maxLength)));
 		const color = new THREE.Color(s.color[0], s.color[1], s.color[2]);
 		let dlight: SpotDLightEntry | null = null;
 		if (!noDLight && !startsOff) {
@@ -714,7 +717,7 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 			depthWrite: false,
 			depthTest: true,
 			blending: THREE.AdditiveBlending,
-			side: THREE.DoubleSide,
+			side: THREE.FrontSide,
 			fog: false,
 		});
 
@@ -799,7 +802,7 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 			depthWrite: false,
 			depthTest: false,
 			blending: THREE.AdditiveBlending,
-			side: THREE.DoubleSide,
+			side: THREE.FrontSide,
 			fog: false,
 		});
 		const glare = new THREE.Mesh(glareGeo, glareMat);

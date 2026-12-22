@@ -1,6 +1,8 @@
 /** 多核计算 Worker 池（`src/renderer-shared/scene/compute-pool.ts`）： */
 
 import {
+  VLIGHT_BEND_MAX,
+  VLIGHT_BEND_RATIO,
   VLIGHT_NORMAL_DOT_MIN,
   VLIGHT_PLANE_MAX,
   VLIGHT_PLANE_RATIO,
@@ -127,10 +129,20 @@ function runVLightResample(msg) {
       const d = Math.sqrt(d2);
       if (d >= R) continue;
       if (gated) {
-        if (nx * snx[s] + ny * sny[s] + nz * snz[s] < ${VLIGHT_NORMAL_DOT_MIN}) continue;
-        const tol = Math.min(${VLIGHT_PLANE_MAX}, ${VLIGHT_PLANE_RATIO} * d + ${VLIGHT_PLANE_SLACK});
-        if (Math.abs(nx * dx + ny * dy + nz * dz) > tol) continue;
-        if (snx[s] * snx[s] + sny[s] * sny[s] + snz[s] * snz[s] >= 0.5 && Math.abs(snx[s] * dx + sny[s] * dy + snz[s] * dz) > tol) continue;
+        const dot = nx * snx[s] + ny * sny[s] + nz * snz[s];
+        if (dot < ${VLIGHT_NORMAL_DOT_MIN}) continue;
+        const flatTol = Math.min(${VLIGHT_PLANE_MAX}, ${VLIGHT_PLANE_RATIO} * d + ${VLIGHT_PLANE_SLACK});
+        if (snx[s] * snx[s] + sny[s] * sny[s] + snz[s] * snz[s] >= 0.5) {
+          const bendTol = Math.min(${VLIGHT_BEND_MAX}, d * Math.sqrt(Math.max(0, 1 - dot * dot)) * ${VLIGHT_BEND_RATIO});
+          const tol = Math.max(flatTol, bendTol);
+          const ax = nx + snx[s];
+          const ay = ny + sny[s];
+          const az = nz + snz[s];
+          const alen = Math.hypot(ax, ay, az);
+          if (alen > 1e-5 && Math.abs((ax * dx + ay * dy + az * dz) / alen) > tol) continue;
+        } else if (Math.abs(nx * dx + ny * dy + nz * dz) > flatTol) {
+          continue;
+        }
       }
       const e = 1 - d * invR;
       const w = e * e;
@@ -285,10 +297,20 @@ function runVLightSmooth(msg) {
               const vnx = unx[v];
               const vny = uny[v];
               const vnz = unz[v];
-              if (qnx * vnx + qny * vny + qnz * vnz < ${VLIGHT_NORMAL_DOT_MIN}) continue;
-              const tol = Math.min(${VLIGHT_PLANE_MAX}, ${VLIGHT_PLANE_RATIO} * dd + ${VLIGHT_PLANE_SLACK});
-              if (Math.abs(qnx * ddx + qny * ddy + qnz * ddz) > tol) continue;
-              if (vnx * vnx + vny * vny + vnz * vnz >= 0.5 && Math.abs(vnx * ddx + vny * ddy + vnz * ddz) > tol) continue;
+              const dot = qnx * vnx + qny * vny + qnz * vnz;
+              if (dot < ${VLIGHT_NORMAL_DOT_MIN}) continue;
+              const flatTol = Math.min(${VLIGHT_PLANE_MAX}, ${VLIGHT_PLANE_RATIO} * dd + ${VLIGHT_PLANE_SLACK});
+              if (vnx * vnx + vny * vny + vnz * vnz >= 0.5) {
+                const bendTol = Math.min(${VLIGHT_BEND_MAX}, dd * Math.sqrt(Math.max(0, 1 - dot * dot)) * ${VLIGHT_BEND_RATIO});
+                const tol = Math.max(flatTol, bendTol);
+                const ax = qnx + vnx;
+                const ay = qny + vny;
+                const az = qnz + vnz;
+                const alen = Math.hypot(ax, ay, az);
+                if (alen > 1e-5 && Math.abs((ax * ddx + ay * ddy + az * ddz) / alen) > tol) continue;
+              } else if (Math.abs(qnx * ddx + qny * ddy + qnz * ddz) > flatTol) {
+                continue;
+              }
             }
             const ww = 1 - dd / r;
             growNeighbors(nbrCount + 1);

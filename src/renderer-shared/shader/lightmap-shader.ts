@@ -29,6 +29,8 @@ export type { LightmapStage } from './lightmap/material-patch.js';
 export {
   setVhvLinear,
   getVhvLinear,
+  setStyleLightmapTexture,
+  resetStyleLightmapTexture,
   setLightingMode,
   getLightingMode,
   LIGHTING_PRESENTATION_DEFAULTS,

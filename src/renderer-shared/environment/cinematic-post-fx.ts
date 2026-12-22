@@ -364,7 +364,9 @@ void main() {
 	if (!(avgLog == avgLog)) avgLog = -13.2877;
 	avgLog = clamp(avgLog, -16.0, 12.0);
 	float avg = exp2(avgLog);
-	float target = uKeyValue / max(avg, 0.04);
+	// tScene 已在 lightmap 阶段含 2.0× OVERBRIGHT，将自动曝光目标中灰折算到同一线性基线，
+	// 并抬高暗场分母下限至 0.08，避免把暗调氛围图强行拉亮成泛白灰面。
+	float target = (uKeyValue * 0.5) / max(avg, 0.08);
 	target = clamp(target, uMinExp, uMaxExp);
 	if (!(target == target)) target = 1.0;
 	target = clamp(target, 0.001, 64.0);
@@ -991,6 +993,11 @@ export class CinematicPostFx {
 		const entries = manager.getDebugState().entries;
 		const initial = entries.filter((entry) => entry.enabled).map((entry) => `${entry.entityIndex}:${entry.targetname || entry.filename}`);
 		console.info(`[render][color-correction] 载入 ${manager.size} 个 32³ LUT；初始启用：${initial.length > 0 ? initial.join(', ') : '无'}`);
+	}
+
+	/** 回合重开时将所有 color_correction LUT 复位到地图初始状态。 */
+	resetColorCorrectionToInitial(): void {
+		this.colorCorrections?.resetToInitialState();
 	}
 
 	/** 换图/卸载：释放全部 LUT 纹理并清空权重状态（保留实例供下一张图复用）。 */

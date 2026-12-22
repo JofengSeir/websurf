@@ -1167,6 +1167,15 @@ function setupFeaturePanels(): void {
 		getTDummyCount: () => rendererMain?.listTDummies().length ?? 0,
 		onSpawnTDummy: () => (rendererMain?.spawnTDummy() ? (rendererMain?.listTDummies().length ?? 0) : 0),
 		onClearTDummies: () => rendererMain?.clearTDummies() ?? 0,
+		onControlRound: (action) => rendererMain?.controlRound((round) => {
+			switch (action.kind) {
+				case 'end': return round.endRound();
+				case 'skip-freeze': return round.skipFreeze();
+				case 'toggle-pause': round.setPaused(!round.paused); return true;
+				case 'add-time': return round.addRoundTime(action.seconds);
+				case 'cvar': return round.applyCvar(action.name, action.value);
+			}
+		}) ?? false,
 		onStartNextRound: () => {
 			const ok = rendererMain?.startNextRound() ?? false;
 			if (ok) {
@@ -1906,6 +1915,8 @@ function startInputLoop(): void {
 	let lastStatsAt = 0;
 	let lastGameStatsAt = 0;
 	let lastPathGhostUiAt = 0;
+	/** 回合面板倒计时刷新门控（ms）。 */
+	let lastRoundUiAt = 0;
 	// 跨屏 DPR 变化（浏览器不派发 resize）：共享轮询器每 30 帧读一次，变了按新 dpr 重设尺寸。
 	const dprWatcher = createDprWatcher((dpr) => {
 		const cv = document.getElementById('preview');
@@ -1919,6 +1930,10 @@ function startInputLoop(): void {
 			localFps = fpsFrames;
 			fpsFrames = 0;
 			fpsTime = now;
+		}
+		if (now - lastRoundUiAt >= 250) {
+			lastRoundUiAt = now;
+			debugRoundPanelHandle?.sync();
 		}
 		if (!inputBridge || !rendererMain || !sceneReady) return;
 

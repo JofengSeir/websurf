@@ -66,7 +66,7 @@ pub use convert::{export_bsp, export_bsp_with_models};
 /// `check_face_luxel_size`、契约注入 `inject_lightmap_json`，
 /// 以及 `LightmapAtlas` / `LightmapRect` / `lightmap_faces` / `lightmap_uv` 四个数据结构与取值入口。
 pub use lightmap::{
-    build_atlas, check_face_luxel_size, inject_lightmap_json, lightmap_faces, lightmap_uv,
+    build_atlas, check_face_luxel_size, inject_lightmap_json, inject_world_lights_json, lightmap_faces, lightmap_uv,
     LightmapAtlas, LightmapRect,
 };
 

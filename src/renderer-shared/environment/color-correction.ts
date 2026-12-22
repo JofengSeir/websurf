@@ -292,6 +292,8 @@ interface ColorCorrectionEntry {
   minFalloff: number;
   maxFalloff: number;
   enabled: boolean;
+  initialEnabled: boolean;
+  initialMaxWeight: number;
   /** 0..1 的渐变量；currentWeight = maxWeight × fade。 */
   fade: number;
   targetFade: number;
@@ -365,11 +367,13 @@ export class ColorCorrectionManager {
       targetname: typeof source.targetname === 'string' ? source.targetname : '',
       filename: typeof source.filename === 'string' ? source.filename : '',
       maxWeight: clamp01(finiteOr(source.maxweight, 1)),
+      initialMaxWeight: clamp01(finiteOr(source.maxweight, 1)),
       fadeInDuration: finiteOr(source.fadeInDuration, 0, 0),
       fadeOutDuration: finiteOr(source.fadeOutDuration, 0, 0),
       minFalloff: finiteOr(source.minfalloff, 0),
       maxFalloff: finiteOr(source.maxfalloff, 1000),
       enabled,
+      initialEnabled: enabled,
       fade: enabled ? 1 : 0,
       targetFade: enabled ? 1 : 0,
       texture: createColorCorrectionTexture(raw, entityIndex),
@@ -484,6 +488,17 @@ export class ColorCorrectionManager {
         hasLut: entry.texture != null,
       })),
     };
+  }
+
+  /** 回合重开时瞬时恢复全部 LUT 的初始启停态与最大权重。 */
+  resetToInitialState(): void {
+    for (const entry of this.entries) {
+      entry.enabled = entry.initialEnabled;
+      entry.maxWeight = entry.initialMaxWeight;
+      const initialFade = entry.initialEnabled ? 1 : 0;
+      entry.fade = initialFade;
+      entry.targetFade = initialFade;
+    }
   }
 
   /** 释放全部 LUT 纹理并清空状态（换图 / dispose 调用；幂等）。 */

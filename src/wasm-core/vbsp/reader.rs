@@ -108,6 +108,28 @@ impl<R: BinReaderExt + Read> LumpReader<R> {
         Ok(entries)
     }
 
+    /// 记录宽度由光源 lump 自身版本决定，不能从 BSP 主版本或长度能否整除推断。
+    pub fn read_world_lights(&mut self) -> BspResult<Vec<WorldLight>> {
+        let stride = match self.version {
+            0 => 88,
+            1 => 100,
+            _ => return Err(BspError::LumpVersion(error::UnsupportedLumpVersion {
+                lump_type: "world lights",
+                version: self.version as u16,
+            })),
+        };
+        if self.length % stride != 0 {
+            return Err(BspError::InvalidLumpSize {
+                lump: self.lump,
+                element_size: stride,
+                lump_size: self.length,
+            });
+        }
+        (0..self.length / stride)
+            .map(|_| Ok(self.inner.read_le_args::<WorldLight>((self.version == 1,))?))
+            .collect()
+    }
+
     /// 从当前游标读一条 `binrw` 记录，并推进游标。
     ///
     /// 不校验"实际消费字节数 == `size_of::<T>()`"——该检查对含堆分配的类型不成立，
@@ -215,6 +237,31 @@ mod tests {
     /// 但对读取逻辑等价）。
     fn lump_reader(data: Vec<u8>, lump: LumpType) -> LumpReader<Cursor<Cow<'static, [u8]>>> {
         LumpReader::new(Cow::Owned(data), lump, 1)
+    }
+
+    #[test]
+    fn world_lights_follow_lump_version_and_keep_record_alignment() {
+        for (version, stride) in [(0, 88usize), (1, 100)] {
+            // 2200 字节同时是两种记录长度的整数倍。
+            let mut bytes = vec![0u8; 2200];
+            for (i, row) in bytes.chunks_exact_mut(stride).enumerate() {
+                row[32..36].copy_from_slice(&(-1.0f32).to_le_bytes());
+                row[stride - 52..stride - 48].copy_from_slice(&(i as i32).to_le_bytes());
+                row[stride - 48..stride - 44].copy_from_slice(&2i32.to_le_bytes());
+                row[stride - 16..stride - 12].copy_from_slice(&0.00011833f32.to_le_bytes());
+            }
+            let mut reader = LumpReader::new(Cow::Borrowed(&bytes), LumpType::WorldLightsHdr, version);
+            let lights = reader.read_world_lights().unwrap();
+            assert_eq!(lights.len(), bytes.len() / stride);
+            for (i, light) in lights.iter().enumerate() {
+                assert_eq!(light.normal[2], -1.0);
+                assert_eq!(light.cluster, i as i32);
+                assert_eq!(light.kind, 2);
+                assert_eq!(light.quadratic_attn, 0.00011833);
+            }
+        }
+        let mut truncated = lump_reader(vec![0; 88], LumpType::WorldLights);
+        assert!(matches!(truncated.read_world_lights(), Err(BspError::InvalidLumpSize { .. })));
     }
 
     #[test]

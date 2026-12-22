@@ -42,10 +42,11 @@ use crate::vbsp::{Bsp, Entity};
 use crate::model_integrator::ModelIntegrator;
 use crate::bsp_to_gltf_core::lightmap::{self, LightmapAtlas};
 
-/// lightmap 导出上下文：图集 + 它在 GLB `textures` 里的索引。
+/// lightmap 导出上下文：图集 + 它在 GLB `textures` 里的索引 + 可选多样式 `bufferView`。
 pub(super) struct LightmapExport {
     pub(super) atlas: LightmapAtlas,
     texture_index: u32,
+    styles_buffer_view: Option<(u32, u64)>,
 }
 
 /// 构建 lightmap 图集与纹理；无光照 lump 时返回 `None`。
@@ -62,9 +63,11 @@ fn build_lightmap_export(
     };
     let atlas = lightmap::build_atlas(bsp, lighting, max_atlas_area_override)?;
     let texture_index = lightmap::push_atlas_texture(buffer, root, &atlas)?.value() as u32;
+    let styles_buffer_view = lightmap::push_atlas_styles_buffer_view(buffer, root, &atlas);
     Ok(Some(LightmapExport {
         atlas,
         texture_index,
+        styles_buffer_view,
     }))
 }
 
@@ -82,13 +85,20 @@ fn build_lightmap_export(
 fn apply_lightmap_json(
     json_string: String,
     lightmap: Option<&LightmapExport>,
+    bsp: &Bsp,
 ) -> Result<String, Error> {
-    match lightmap {
+    let out = match lightmap {
         Some(export) => {
-            lightmap::inject_lightmap_json(&json_string, export.texture_index, &export.atlas)
+            lightmap::inject_lightmap_json(
+                &json_string,
+                export.texture_index,
+                export.styles_buffer_view,
+                &export.atlas,
+            )?
         }
-        None => Ok(json_string),
-    }
+        None => json_string,
+    };
+    lightmap::inject_world_lights_json(&out, &bsp.world_lights, map_coords)
 }
 
 /// 从 BSP 文件导出为 GLTF 格式（仅使用 BSP 文件内的资源）。
@@ -215,7 +225,7 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
     let json_string = json::serialize::to_string(&root).expect("Serialization error");
     // BSP-only 路径同样写入 lightmap 契约；必须在用 json_string.len() 推 header 长度之前
     // （否则 GLB 头里的 JSON 长度与实际字节数不符）
-    let json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
+    let json_string = apply_lightmap_json(json_string, lightmap.as_ref(), bsp)?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
     let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
@@ -384,7 +394,7 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
     }
 
     // 写入 lightmap 契约（放在光照注入之后，保证最终字节里含这些字段）
-    json_string = apply_lightmap_json(json_string, lightmap.as_ref())?;
+    json_string = apply_lightmap_json(json_string, lightmap.as_ref(), bsp)?;
     json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
     let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
@@ -473,7 +483,7 @@ fn build_export_result(
     // 生成 GLB 文件
     let json_string = json::serialize::to_string(&new_root).expect("Serialization error");
     // BSP-only 路径同样写入 lightmap / cubemaps / rope_materials 契约
-    let json_string = apply_lightmap_json(json_string, lightmap)?;
+    let json_string = apply_lightmap_json(json_string, lightmap, bsp)?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
     let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);

@@ -32,6 +32,8 @@ export interface EntityEffectSink {
   beamVisible?(entityIndex: number, visible: boolean): void;
   /** `light_dynamic` 的 TurnOn / TurnOff / Toggle。 */
   dynamicLightActive?(entityIndex: number, active: boolean): void;
+  /** `light` / `light_spot` / `light_glspot` / `light_environment` 的多样式光照更新。 */
+  lightStyle?(style: number, pattern: string): void;
   /** `info_particle_system` 的 Start / Stop。 */
   particleActive?(entityIndex: number, active: boolean): void;
   /** `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 启停。 */
@@ -85,6 +87,7 @@ export function createObservingHost(
     setSpriteVisible: (entityIndex, visible) => sink.spriteVisible?.(entityIndex, visible),
     setBeamVisible: (entityIndex, visible) => sink.beamVisible?.(entityIndex, visible),
     setDynamicLightActive: (entityIndex, active) => sink.dynamicLightActive?.(entityIndex, active),
+    setLightStyle: (style, pattern) => sink.lightStyle?.(style, pattern),
     setParticleActive: (entityIndex, active) => sink.particleActive?.(entityIndex, active),
     setSmokeActive: (entityIndex, active) => sink.smokeActive?.(entityIndex, active),
     setPropVisible: (entityIndex, visible) => sink.propVisible?.(entityIndex, visible),

@@ -246,6 +246,8 @@ export interface EntityGameplayOptions {
   onBeamVisibleChange?: (entity: number, visible: boolean) => void;
   /** `light_dynamic` 的 TurnOn / TurnOff / Toggle 启停变化。 */
   onDynamicLightActiveChange?: (entity: number, active: boolean) => void;
+  /** `light` / `light_spot` / `light_glspot` / `light_environment` 的多样式光照更新。 */
+  onLightStyleChange?: (style: number, pattern: string) => void;
   /** `info_particle_system` 的 Start / Stop 发射开关。 */
   onParticleActiveChange?: (entity: number, active: boolean) => void;
   /** `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 启停。 */
@@ -366,6 +368,7 @@ export class EntityGameplay {
   private pendingThrusters = new Map<number, ThrusterState>();
   /** 被推进器驱动的 brush 运动状态（实体下标 → 位移/速度）；与 `brushOffset` 同步并通过物理位移下发。 */
   private drivenBrushes = new Map<number, DrivenBrushBody>();
+  private dynamicPhysboxes: number[] = [];
   private fallingWeapons = new Map<number, { vel: [number, number, number] }>();
   /** 旋转 brush 的角度镜像（`entity → [x,y,z]` three 欧拉角，弧度）：旋转只走渲染线，没有物理副作用；换图/重建渲染索引后由宿主按它重放。 */
   private brushRotation = new Map<number, [number, number, number]>();
@@ -678,6 +681,7 @@ export class EntityGameplay {
     this.thrusterBindings.clear();
     this.pendingThrusters.clear();
     this.drivenBrushes.clear();
+    this.dynamicPhysboxes = [];
     this.fallingWeapons.clear();
     this.teleportEnabled.clear();
     this.teleportTargetCache.clear();
@@ -733,6 +737,12 @@ export class EntityGameplay {
     if (attached) {
       const initPhys = this.options.getPhys();
       for (const entity of attached.entList.entities) {
+        if (!entity.markedForDeletion && entity.volumes.length > 0 && (entity.spawnflags & 32768) === 0) {
+          const cls = entity.classname.toLowerCase();
+          if (cls === 'func_physbox' || cls === 'func_physbox_multiplayer') {
+            this.dynamicPhysboxes.push(entity.index);
+          }
+        }
         if (entity.volumes.length > 0 && entityIsVisibleNonSolid(entity)) {
           this.physOnlyNonSolid.add(entity.index);
           initPhys?.set_brush_solid?.(entity.index, false);
@@ -957,7 +967,7 @@ export class EntityGameplay {
 
   private publishRoundState(force = false): void {
     const state = this.roundStateMachine.state;
-    const signature = [state.phase, state.roundNumber, state.freezeTime, state.roundTime, state.roundEndDelay, state.fallDamageScale].join('|');
+    const signature = [state.phase, state.roundNumber, state.freezeTime, state.roundTime, state.roundEndDelay, state.fallDamageScale, state.paused].join('|');
     if (!force && signature === this.reportedRoundSig) return;
     this.reportedRoundSig = signature;
     this.options.onRoundStateChange?.(state);
@@ -1141,6 +1151,13 @@ export class EntityGameplay {
     return this.restartRound('next-round');
   }
 
+  /** 对回合状态机施加一次手动操作（调试面板用）；操作返回 true 时强制发布新状态。 */
+  controlRound(action: (controller: RoundController) => boolean): boolean {
+    const changed = action(this.roundStateMachine);
+    if (changed) this.publishRoundState(true);
+    return changed;
+  }
+
   /** 复原当前关卡：保持回合号与跨关进度不变，仅复位本关动态实体、场景与本关内新拾取装备。 */
   resetCurrentStage(): boolean {
     if (!this.entitySystem || !this.entityIoSource) return false;
@@ -1318,6 +1335,7 @@ export class EntityGameplay {
     this.thrusterBindings.clear();
     this.pendingThrusters.clear();
     this.drivenBrushes.clear();
+    this.dynamicPhysboxes = [];
     this.fallingWeapons.clear();
     this.teleportEnabled.clear();
     this.childrenByParent.clear();
@@ -1481,6 +1499,11 @@ export class EntityGameplay {
       // `light_dynamic` 的 TurnOn / TurnOff / Toggle。
       const v = toggleFromEvent(event);
       if (v) this.options.onDynamicLightActiveChange?.(v.entity, v.on);
+    } else if (event.kind === 'lightstyle') {
+      const data = event.data as { style?: unknown; pattern?: unknown } | undefined;
+      if (data && typeof data.style === 'number' && typeof data.pattern === 'string') {
+        this.options.onLightStyleChange?.(data.style, data.pattern);
+      }
     } else if (event.kind === 'particle') {
       // `info_particle_system` 的 Start / Stop（particle_system.cpp:117-118）。
       const v = toggleFromEvent(event);
@@ -1651,7 +1674,7 @@ export class EntityGameplay {
 
   /** 每帧按 Source `phys_thruster` 的 FORCE/TORQUE 位把依附 brush 积分成平移与 yaw 旋转，并同步物理/渲染。 */
   private stepThrusterDrivenBrushes(dt: number): void {
-    if (this.thrusterBindings.size === 0 && this.drivenBrushes.size === 0) return;
+    if (this.thrusterBindings.size === 0 && this.drivenBrushes.size === 0 && this.dynamicPhysboxes.length === 0) return;
     const step = Math.min(Math.max(dt, 0), THRUSTER_MAX_STEP);
     if (!(step > 0)) return;
     const system = this.entitySystem;
@@ -1702,6 +1725,16 @@ export class EntityGameplay {
       }
     }
     const targets = new Set<number>([...this.drivenBrushes.keys(), ...forces.keys(), ...torques.keys()]);
+    for (let i = this.dynamicPhysboxes.length - 1; i >= 0; i--) {
+      const idx = this.dynamicPhysboxes[i];
+      const ent = system.getEntity(idx);
+      if (!ent || ent.markedForDeletion || ent.volumes.length === 0) {
+        this.dynamicPhysboxes.splice(i, 1);
+        continue;
+      }
+      if ((ent.spawnflags & 32768) !== 0 || !ent.getBool('motionEnabled', true)) continue;
+      targets.add(idx);
+    }
     for (const target of targets) {
       const force = forces.get(target);
       const torque = torques.get(target) ?? 0;
@@ -1712,7 +1745,9 @@ export class EntityGameplay {
       }
       let body = this.drivenBrushes.get(target);
       if (!body) {
-        if (!force && torque === 0) continue;
+        const clsLowerInit = targetEntity.classname.toLowerCase();
+        const isPhysbox = clsLowerInit === 'func_physbox' || clsLowerInit === 'func_physbox_multiplayer';
+        if (!force && torque === 0 && !isPhysbox) continue;
         const existing = this.brushOffset.get(target) ?? [0, 0, 0];
         const damping = thrusterDamping(targetEntity);
         body = {
@@ -1791,7 +1826,10 @@ export class EntityGameplay {
           // 2) 斜坡攀爬 + 重力落地：从头顶高度向下探地，避免单面雪地/位移曲面穿进地下；过陡则阻挡水平前进。
           if (applyGravity) {
             const stepUp = 36;
-            const rayTop = Math.max(maxY, minY + 64);
+            const boxH = maxY - minY;
+            const rayTop = boxH < 64
+              ? maxY - Math.min(2, boxH * 0.25)
+              : Math.max(maxY, minY + 64);
             const rayBottom = minY - 512;
             const raySpan = rayTop - rayBottom;
             const hit = phys.debug_line_trace(cx + dx, rayTop, cz + dz, cx + dx, rayBottom, cz + dz);

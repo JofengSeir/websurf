@@ -6,7 +6,7 @@ import type { FogParams } from '../environment/fog-controller.js';
 import type { SkyCameraParams } from '../environment/miniature-sky.js';
 import type { SkyboxFacePng } from '../environment/skybox.js';
 import type { LightingMode } from '../shader/lightmap-shader.js';
-import type { ColorCorrectionChange, WorldTextUpdate } from '../../ts-shared/entity/types.js';
+import type { ColorCorrectionChange, TonemapChange, WorldTextUpdate } from '../../ts-shared/entity/types.js';
 
 export const RENDER_SAB_BYTES = 256;
 
@@ -218,11 +218,14 @@ export type RenderEntityCmd =
   | { kind: 'sprite-visible'; entity: number; visible: boolean }
   | { kind: 'beam-visible'; entity: number; visible: boolean }
   | { kind: 'dlight-active'; entity: number; active: boolean }
+  | { kind: 'lightstyle'; style: number; pattern: string }
   | { kind: 'particle-active'; entity: number; active: boolean }
   | { kind: 'smoke-active'; entity: number; active: boolean }
   | { kind: 'worldtext'; entity: number; update: WorldTextUpdate }
   | { kind: 'script-overlay'; material: string | null }
   | { kind: 'color-correction'; change: ColorCorrectionChange }
+  | { kind: 'tonemap'; change: TonemapChange }
+  | { kind: 'round-reset' }
   | { kind: 'laser-clips'; fractions: number[] };
 
 export type RenderPrefsCmd =

@@ -7,6 +7,7 @@ import { expandInstancedProps } from './instanced-props.js';
 import { buildSpotBeams, type PunctualSpot } from './spot-beams.js';
 import { mergeIntoChunks, mergeOrderIndependentByMaterial, padBoundingSpheres } from './scene-optimizer.js';
 import { markRotButtons } from './rot-buttons.js';
+import { isDynamicEntityNode, markDynamicEntities } from './dynamic-entities.js';
 import { extractSkyArea, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import { applyWorldTransitionShaders, collectWorldTransitionTextures } from '../shader/world-transition.js';
 import { applyBumpShaders, collectBumpTextures } from '../shader/bumpmap.js';
@@ -363,9 +364,14 @@ export async function assembleScene(opts: AssembleSceneOptions): Promise<Assembl
   }
 
   if (skyGroup) {
-    // 天空区整片一次可见、不做逐块剔除，块数只影响天空遍的 draw 数；目标给 48 块，
-    // 天空是静态远景，合并粒度粗一点不会有可见差异。
-    const skyMerged = mergeIntoChunks(skyGroup, { targetCells: 48 });
+    // 天空层也含可被 Enable / Kill 控制的实体。保留放置身份，避免跨实体合并。
+    const skyEntities = new Set<number>();
+    for (const mesh of skyGroup.children) {
+      const id = mesh.userData.vbsp_entity_index;
+      if (Number.isInteger(id) && id > 0) skyEntities.add(id);
+    }
+    markDynamicEntities(skyGroup, skyEntities);
+    const skyMerged = mergeIntoChunks(skyGroup, { targetCells: 48, exclude: isDynamicEntityNode });
     skyGroup.clear();
     for (const m of skyMerged.chunks) skyGroup.add(m);
     for (const m of skyMerged.keptMeshes) skyGroup.add(m);

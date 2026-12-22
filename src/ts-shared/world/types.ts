@@ -30,9 +30,13 @@ export interface WasmPvsWorldLight {
   intensity: [number, number, number];
   normal: [number, number, number];
   cluster: number;
-  /** emittype：1 point、3 skylight；其余类型不参与本地 cube 补光。 */
+  /** emittype：1 point、2 spotlight、3 skylight。 */
   kind: number;
   style: number;
+  /** 聚光灯的内外锥余弦和衰减指数。旧 PVS 数据缺失时不补聚光灯。 */
+  stopdot?: number;
+  stopdot2?: number;
+  exponent?: number;
   radius: number;
   constantAttn: number;
   linearAttn: number;

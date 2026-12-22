@@ -11,12 +11,12 @@ const DEFAULT_BOLT_WIDTH = 2;
 /** 画在透明光效层最后（lasers 13 之后）。 */
 const BEAM_RENDER_ORDER = 14;
 
-/** `env_beam` 发光能量束着色器：炽热白核 + 饱和等离子外晕 + 动态能量脉动 + 两端柔化收口（单 draw call）。 */
+/** `env_beam` 发光能量束着色器：支持 `SF_BEAM_SHADEIN`/`SF_BEAM_SHADEOUT` 雾化淡出尾迹、炽热白核与动态能量脉动（单 draw call）。 */
 const BEAM_VERT = /* glsl */ `
-attribute vec2 aBeamParams;
+attribute vec4 aBeamParams;
 varying vec2 vUv;
 varying vec4 vColor;
-varying vec2 vParams;
+varying vec4 vParams;
 void main() {
 	vUv = uv;
 	vColor = color;
@@ -29,7 +29,7 @@ const BEAM_FRAG = /* glsl */ `
 uniform float uTime;
 varying vec2 vUv;
 varying vec4 vColor;
-varying vec2 vParams;
+varying vec4 vParams;
 void main() {
 	float d = abs(vUv.x * 2.0 - 1.0);
 	float edge = max(0.0, 1.0 - d * d);
@@ -37,17 +37,37 @@ void main() {
 	float endFade = smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
 	float scroll = vParams.x;
 	float noiseAmp = vParams.y;
+	float shadeIn = vParams.z;
+	float shadeOut = vParams.w;
 	float wave = sin(vUv.y * 18.0 - uTime * (2.6 + scroll * 0.45)) * 0.5 + 0.5;
 	float ripple = sin(vUv.y * 41.0 + uTime * (4.2 + scroll * 0.7)) * 0.5 + 0.5;
 	float pulse = mix(1.0, 0.78 + 0.22 * (wave * 0.65 + ripple * 0.35), clamp(0.28 + noiseAmp * 0.06, 0.28, 0.85));
 
-	float hotCore = exp(-d * d * 18.0) * 0.85;
-	float outerPlasma = pow(edge, 1.85) * 0.65;
-	float intensity = (hotCore + outerPlasma) * endFade * pulse;
+	float shadeFade = 1.0;
+	if (shadeIn > 0.5) shadeFade *= pow(clamp(vUv.y, 0.0, 1.0), 1.35);
+	if (shadeOut > 0.5) shadeFade *= pow(clamp(1.0 - vUv.y, 0.0, 1.0), 1.35);
+
+	float intensity;
+	float coreMix;
+	if (shadeIn > 0.5 || shadeOut > 0.5) {
+		float mistFlow = uTime * (1.2 + scroll * 0.08);
+		float m1 = sin(vUv.y * 14.0 - mistFlow + vUv.x * 5.0) * 0.5 + 0.5;
+		float m2 = cos(vUv.y * 27.0 + mistFlow * 0.7 - vUv.x * 7.5) * 0.5 + 0.5;
+		float mistNoise = 0.68 + 0.32 * (m1 * 0.6 + m2 * 0.4);
+		float hotCore = exp(-d * d * 24.0) * pow(shadeFade, 1.65) * 0.90;
+		float mist = pow(edge, 1.45) * pow(shadeFade, 0.72) * mistNoise * 0.58;
+		intensity = (hotCore + mist) * endFade * pulse;
+		coreMix = clamp(hotCore * 0.75, 0.0, 0.75);
+	} else {
+		float hotCore = exp(-d * d * 18.0) * 0.85;
+		float outerPlasma = pow(edge, 1.85) * 0.65;
+		intensity = (hotCore + outerPlasma) * endFade * pulse;
+		coreMix = clamp(hotCore * 0.72, 0.0, 0.72);
+	}
 	if (intensity <= 0.002) discard;
 
 	vec3 baseCol = vColor.rgb;
-	vec3 col = mix(baseCol, max(baseCol, vec3(1.0)), clamp(hotCore * 0.72, 0.0, 0.72)) * intensity;
+	vec3 col = mix(baseCol, max(baseCol, vec3(1.0)), coreMix) * intensity;
 	gl_FragColor = vec4(col, intensity);
 }
 `;
@@ -68,6 +88,10 @@ export interface BeamEntity {
   scrollRate?: number;
   /** Source `NoiseAmplitude` 扰动幅度。 */
   noiseAmplitude?: number;
+  /** `SF_BEAM_SHADEIN` (bit 7 = 128)：起点渐入。 */
+  shadeIn?: boolean;
+  /** `SF_BEAM_SHADEOUT` (bit 8 = 256)：终点雾化渐出。 */
+  shadeOut?: boolean;
 }
 
 /** 从实体键值块里收集 `env_beam`。 */
@@ -109,10 +133,16 @@ export function collectBeamEntities(blocks: EntityBlockRecords): BeamEntity[] {
     const width = Number.isFinite(widthRaw) && widthRaw > 0 ? widthRaw : DEFAULT_BOLT_WIDTH;
     const color = new THREE.Color();
     parseEntityColor(block['rendercolor'], block['renderamt'], color);
+    const hdrRaw = Number.parseFloat(block['hdrcolorscale'] ?? block['HDRColorScale'] ?? '');
+    if (Number.isFinite(hdrRaw) && hdrRaw > 0) {
+      color.multiplyScalar(Math.max(0.5, Math.min(2.2, hdrRaw)));
+    }
     const spawnflags = Number.parseInt(block['spawnflags'] ?? '0', 10);
     const scrollRate = Number.parseFloat(block['TextureScroll'] ?? block['texturescroll'] ?? '0') || 0;
     const noiseAmplitude = Number.parseFloat(block['NoiseAmplitude'] ?? block['noiseamplitude'] ?? '0') || 0;
-    out.push({ start, end, width, color, entityIndex, visible: (spawnflags & 1) !== 0, scrollRate, noiseAmplitude });
+    const shadeIn = (spawnflags & 128) !== 0;
+    const shadeOut = (spawnflags & 256) !== 0;
+    out.push({ start, end, width, color, entityIndex, visible: (spawnflags & 1) !== 0, scrollRate, noiseAmplitude, shadeIn, shadeOut });
   }
   return out;
 }
@@ -126,6 +156,7 @@ interface DynamicBeamEntry {
   start: THREE.Vector3;
   end: THREE.Vector3;
   width: number;
+  hasShade: boolean;
   visible: boolean;
 }
 
@@ -173,7 +204,7 @@ export class Beams {
     this.positions = new Float32Array(quads * 12);
     const colors = new Float32Array(quads * 16);
     const uvs = new Float32Array(quads * 8);
-    const beamParams = new Float32Array(quads * 8);
+    const beamParams = new Float32Array(quads * 16);
     const indices: number[] = [];
     for (let q = 0; q < quads; q++) {
       const v = q * 4;
@@ -192,6 +223,8 @@ export class Beams {
         const color = beams[q].color;
         const scroll = beams[q].scrollRate ?? 0;
         const noise = beams[q].noiseAmplitude ?? 0;
+        const shadeIn = beams[q].shadeIn ? 1 : 0;
+        const shadeOut = beams[q].shadeOut ? 1 : 0;
         const colorOffset = q * 16;
         for (let vert = 0; vert < 4; vert++) {
           const c = colorOffset + vert * 4;
@@ -199,9 +232,10 @@ export class Beams {
           colors[c + 1] = color.g;
           colors[c + 2] = color.b;
           colors[c + 3] = 1;
-          const p = uvOffset + vert * 2;
-          beamParams[p] = scroll;
-          beamParams[p + 1] = noise;
+          beamParams[c] = scroll;
+          beamParams[c + 1] = noise;
+          beamParams[c + 2] = shadeIn;
+          beamParams[c + 3] = shadeOut;
         }
       }
     }
@@ -210,7 +244,7 @@ export class Beams {
     geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
-    geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 2));
+    geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 4));
     geometry.setIndex(indices);
     geometry.setDrawRange(0, quads * 6);
     this.geometry = geometry;
@@ -304,24 +338,27 @@ export class Beams {
     const positions = new Float32Array(12);
     const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
     const colors = new Float32Array(16);
-    const beamParams = new Float32Array(8);
+    const beamParams = new Float32Array(16);
     const scroll = src.scrollRate ?? 0;
     const noise = src.noiseAmplitude ?? 0;
+    const shadeIn = src.shadeIn ? 1 : 0;
+    const shadeOut = src.shadeOut ? 1 : 0;
     for (let vert = 0; vert < 4; vert++) {
       const c = vert * 4;
       colors[c] = src.color.r;
       colors[c + 1] = src.color.g;
       colors[c + 2] = src.color.b;
       colors[c + 3] = 1;
-      const p = vert * 2;
-      beamParams[p] = scroll;
-      beamParams[p + 1] = noise;
+      beamParams[c] = scroll;
+      beamParams[c + 1] = noise;
+      beamParams[c + 2] = shadeIn;
+      beamParams[c + 3] = shadeOut;
     }
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
     geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
     geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
-    geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 2));
+    geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 4));
     geometry.setIndex([0, 1, 2, 0, 2, 3]);
     const mesh = new THREE.Mesh(geometry, this.material);
     mesh.frustumCulled = false;
@@ -339,6 +376,7 @@ export class Beams {
       start: baseStart.clone(),
       end: baseEnd.clone(),
       width: src.width,
+      hasShade: Boolean(src.shadeIn || src.shadeOut),
       visible,
     });
     return true;
@@ -377,7 +415,7 @@ export class Beams {
         this.beamDir.multiplyScalar(1 / len);
         this.perp.crossVectors(this.viewDir, this.beamDir);
         if (this.perp.lengthSq() < 1e-8) this.perp.set(1, 0, 0);
-        this.perp.normalize().multiplyScalar(dyn.width * 0.5);
+        this.perp.normalize().multiplyScalar(dyn.width * (dyn.hasShade ? 1.65 : 1) * 0.5);
         const { x: px, y: py, z: pz } = this.perp;
         const s = dyn.start;
         const e = dyn.end;

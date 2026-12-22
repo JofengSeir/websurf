@@ -106,6 +106,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     spriteVisible: (i, on) => effect('sprite', `${i}:${on}`, { entity: i, on }),
     beamVisible: (i, on) => effect('beam', `${i}:${on}`, { entity: i, on }),
     dynamicLightActive: (i, on) => effect('dlight', `${i}:${on}`, { entity: i, on }),
+    lightStyle: (style, pattern) => effect('lightstyle', `${style}:${pattern}`, { style, pattern }),
     particleActive: (i, on) => effect('particle', `${i}:${on}`, { entity: i, on }),
     smokeActive: (i, on) => effect('smoke', `${i}:${on}`, { entity: i, on }),
     propVisible: (i, on) => effect('prop', `${i}:${on}`, { entity: i, on }),

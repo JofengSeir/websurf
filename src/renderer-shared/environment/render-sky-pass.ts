@@ -81,6 +81,32 @@ export function lastSkyPassTiming(): { skyMs: number; mainMs: number } {
   return { skyMs: lastSkyMs, mainMs: lastMainMs };
 }
 
+/** 渲染场景并在离屏 γ2.2 目标下临时将线性 fog.color 编码为 γ2.2，避免与 colorspace_fragment 之后的 fog_fragment 色空间错配。 */
+export function renderSceneWithFogColorSpace(
+  renderer: THREE.WebGLRenderer,
+  scene: THREE.Scene,
+  camera: THREE.Camera,
+): void {
+  const fog = scene.fog as (THREE.Fog & { color?: THREE.Color }) | null;
+  const gamma22 = (globalThis as { __vbspOutputGamma22?: boolean }).__vbspOutputGamma22 !== false;
+  if (fog?.color && gamma22 && renderer.getRenderTarget() !== null) {
+    const { r, g, b } = fog.color;
+    const invGamma = 1 / 2.2;
+    fog.color.setRGB(
+      Math.pow(Math.max(0, r), invGamma),
+      Math.pow(Math.max(0, g), invGamma),
+      Math.pow(Math.max(0, b), invGamma),
+    );
+    try {
+      renderer.render(scene, camera);
+    } finally {
+      fog.color.setRGB(r, g, b);
+    }
+    return;
+  }
+  renderer.render(scene, camera);
+}
+
 /** 画一帧：有 3D 天空盒走两遍法，否则单遍。渲染器/场景/主相机任一缺失即整帧不画。返回本帧使用的天空遍雾实例（惰性新建），调用方应存回自己的字段供下一帧复用。 */
 export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   const { renderer, scene, camera, skyCamera, skyGroup, skyParams } = input;
@@ -91,7 +117,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   if (!skyCamera || !skyGroup || !skyParams || optimizeFlag('skip3dSkybox')) {
     renderer.autoClear = true;
     const tMain = measure ? performance.now() : 0;
-    renderer.render(scene, camera);
+    renderSceneWithFogColorSpace(renderer, scene, camera);
     const mainMs = measure ? performance.now() - tMain : 0;
     lastSkyMs = 0;
     lastMainMs = mainMs;
@@ -127,7 +153,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   renderer.autoClear = false;
   renderer.clear();
   const tSky = measure ? performance.now() : 0;
-  renderer.render(scene, skyCamera);
+  renderSceneWithFogColorSpace(renderer, scene, skyCamera);
   const skyMs = measure ? performance.now() - tSky : 0;
   // 分段 draw 计数（仅 `__vbspDrawDebug.on` 时写）：天空遍和主遍各画了多少 —— three 每次
   // `render` 都会重置 `info.render.calls`，只有在这里夹住才能分别读到。
@@ -142,7 +168,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   renderer.clearDepth();
   scene.background = null;
   const tMain = measure ? performance.now() : 0;
-  renderer.render(scene, camera);
+  renderSceneWithFogColorSpace(renderer, scene, camera);
   const mainMs = measure ? performance.now() - tMain : 0;
   lastSkyMs = skyMs;
   lastMainMs = mainMs;

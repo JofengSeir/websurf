@@ -950,6 +950,15 @@ test('pvs-manager: getLitAmbientCubeAt 叠加点光/天光并遵循 PVS 与 leaf
   assert.equal(lit.getAmbientCubeAt(atSky, rawOut), true, '原始采样接口保持未叠加');
   assert.equal(rawOut[0], 10);
 
+  for (const [cosine, weight] of [[1, 1], [0.75, 0.25], [-1, 0]]) {
+    const spot = { ...point, kind: 2, normal: [-cosine, Math.sqrt(1 - cosine ** 2), 0],
+      stopdot: 1, stopdot2: 0.5, exponent: 2 };
+    const manager = new PvsManager(JSON.stringify({ ...base, worldLights: [spot] }));
+    assert.equal(manager.getLitAmbientCubeAt(atSky, out), true);
+    assert.equal(out[0], 10 + 2 * weight);
+    assert.equal(out[1], 4 * weight);
+  }
+
   assert.equal(lit.getLitAmbientCubeAt(atGround, out), true);
   assert.equal(out[0], 10, 'leaf1 的 PVS 行不含 cluster0，点光应被剔除');
   assert.equal(out[1], 0);
@@ -1110,6 +1119,87 @@ test('vlight-gate: 对称切平面上限拒绝平行凹陷面并放行同平面/
   assert.equal(vlightGateAccepts(1, 0, 0, 1, 0, 0, 64, 293, 0, 300), false);
   // 同平面或缓曲坡面（距离 48 HU、偏移 4 HU）应被放行。
   assert.equal(vlightGateAccepts(0, 0, 1, 0, 0, 1, 48, 0, 4, 48.166), true);
+  // 弯曲平滑坡道相邻段（弦向量与平均法线近正交）：应放行以保持平滑渐变
+  assert.equal(vlightGateAccepts(-0.21, 0.58, 0.79, -0.31, 0.53, 0.79, 150, 60, 0, 161.55), true);
+  // 大跨度平滑法线坡道内点（d=369, dot≈0.96, 沿平均法线偏移≈30）：应按 bendTol 放行
+  assert.equal(vlightGateAccepts(-0.789, -0.352, 0.503, -0.903, -0.247, 0.352, 200, -100, 300, 374.166), true);
+});
+
+test('render-sky-pass: 离屏 γ2.2 渲染目标下临时编码 fog.color 并在渲染后精确恢复', async () => {
+  const { renderSceneWithFogColorSpace } = await loadTsBundle(
+    'src/renderer-shared/environment/render-sky-pass.ts',
+    'render-sky-pass-fog',
+  );
+  const origR = 0.8069522579;
+  const origG = 1.0;
+  const origB = 0.9911020971;
+  const fogColor = {
+    r: origR,
+    g: origG,
+    b: origB,
+    setRGB(r, g, b) { this.r = r; this.g = g; this.b = b; },
+  };
+  const scene = { fog: { color: fogColor } };
+  let seenOffscreen = null;
+  let seenDirect = null;
+  const offscreenRenderer = {
+    getRenderTarget: () => ({ id: 'rt' }),
+    render: () => { seenOffscreen = [fogColor.r, fogColor.g, fogColor.b]; },
+  };
+  const directRenderer = {
+    getRenderTarget: () => null,
+    render: () => { seenDirect = [fogColor.r, fogColor.g, fogColor.b]; },
+  };
+  const cam = {};
+  renderSceneWithFogColorSpace(offscreenRenderer, scene, cam);
+  assert.ok(seenOffscreen, '离屏 render 应被调用');
+  assert.ok(Math.abs(seenOffscreen[0] - Math.pow(origR, 1 / 2.2)) < 1e-6);
+  assert.ok(Math.abs(seenOffscreen[1] - Math.pow(origG, 1 / 2.2)) < 1e-6);
+  assert.ok(Math.abs(seenOffscreen[2] - Math.pow(origB, 1 / 2.2)) < 1e-6);
+  assert.ok(Math.abs(fogColor.r - origR) < 1e-9);
+  assert.ok(Math.abs(fogColor.g - origG) < 1e-9);
+  assert.ok(Math.abs(fogColor.b - origB) < 1e-9);
+  renderSceneWithFogColorSpace(directRenderer, scene, cam);
+  assert.ok(seenDirect, '直画 render 应被调用');
+  assert.equal(seenDirect[0], origR);
+  assert.equal(seenDirect[1], origG);
+  assert.equal(seenDirect[2], origB);
+});
+
+test('beams: collectBeamEntities 解析 SF_BEAM_SHADEIN / SF_BEAM_SHADEOUT 标志位', async () => {
+  const { collectBeamEntities } = await loadTsBundle(
+    'src/renderer-shared/scene/entity-extras/beams.ts',
+    'beams-shade-flags',
+  );
+  const beams = collectBeamEntities([
+    {
+      classname: 'env_beam',
+      targetname: 'b_out',
+      origin: '0 0 0',
+      targetpoint: '0 0 256',
+      spawnflags: '257',
+      BoltWidth: '20',
+      rendercolor: '255 255 255',
+      renderamt: '255',
+    },
+    {
+      classname: 'env_beam',
+      targetname: 'b_in',
+      origin: '0 0 0',
+      targetpoint: '0 0 256',
+      spawnflags: '128',
+      BoltWidth: '10',
+      rendercolor: '255 255 255',
+      renderamt: '255',
+    },
+  ]);
+  assert.equal(beams.length, 2);
+  assert.equal(beams[0].shadeOut, true);
+  assert.equal(beams[0].shadeIn, false);
+  assert.equal(beams[0].visible, true);
+  assert.equal(beams[1].shadeIn, true);
+  assert.equal(beams[1].shadeOut, false);
+  assert.equal(beams[1].visible, false);
 });
 
 test('dynamic-ambient: 移动重采样保留 prop cube gain 并叠加 WorldLights', async () => {
@@ -4488,13 +4578,18 @@ function applyPrefPatch(prefs, patch) {
 
 test('render-prefs: 默认档版本/结构与常量一致，且每次返回独立对象', () => {
   const d = defaultRenderPrefs();
-  assert.equal(RENDER_PREFS_VERSION, 6);
+  assert.equal(RENDER_PREFS_VERSION, 8);
   assert.equal(LEGACY_RENDER_PREFS_KEY, 'vbsp:renderPrefs');
   assert.equal(RENDER_PREFS_KEY_PREFIX, 'vbsp:renderPrefs:');
   assert.deepEqual([...LEGACY_PREFS_KEYS], ['vbsp:panelPrefs', 'vbsp:uiPrefs']);
   assert.deepEqual(d, {
-    version: 6,
-    lighting: { exposure: 2, lightGamma: 1, ambientScale: 1, mode: 'baked' },
+    version: 8,
+    lighting: {
+      exposure: 2,
+      lightGamma: 1,
+      ambientScale: 1,
+      mode: 'baked',
+    },
     textureQuality: 'original',
     culling: { distance: 0, pvs: true },
     camera: { fov: 73.74 },
@@ -4515,9 +4610,9 @@ test('render-prefs: 默认档版本/结构与常量一致，且每次返回独�
       bloomGain: 1,
       ssao: 0,
       vignette: 0,
-      godRays: 0.45,
-      mie: 0.1,
-      agx: true,
+      godRays: 0,
+      mie: 0,
+      agx: false,
     },
     present: {
       antialias: false,
@@ -4600,7 +4695,7 @@ test('render-prefs: readRenderPrefs 在 Node 下走默认档并暴露指纹/来�
   const savedSource = globalThis.__vbspRenderPrefsSource;
   try {
     const p = readRenderPrefs();
-    assert.equal(p.version, 6);
+    assert.equal(p.version, 8);
     assert.deepEqual(p, defaultRenderPrefs(), '无 localStorage/location 时读默认档');
     assert.equal(globalThis.__vbspRenderPrefsFp, renderPrefsFingerprint(p), '读取后把指纹写到诊断键');
     assert.equal(globalThis.__vbspRenderPrefsSource, 'storage');
@@ -4612,7 +4707,7 @@ test('render-prefs: readRenderPrefs 在 Node 下走默认档并暴露指纹/来�
   }
 });
 
-test('render-prefs: 指纹确定性且对 29 个生效字段逐一敏感', () => {
+test('render-prefs: 指纹确定性且对生效字段逐一敏感', () => {
   const base = defaultRenderPrefs();
   const fp = renderPrefsFingerprint(base);
   assert.match(fp, /^[0-9a-f]{8}$/, 'FNV-1a 32 位 → 8 位十六进制');
@@ -4653,7 +4748,7 @@ test('render-prefs: 指纹确定性且对 29 个生效字段逐一敏感', () =>
     ['postFx.vignette', 0.25],
     ['postFx.godRays', 0.8],
     ['postFx.mie', 0.2],
-    ['postFx.agx', false],
+    ['postFx.agx', true],
   ];
   const seen = new Set([fp]);
   for (const [path, value] of changes) {
@@ -4832,7 +4927,7 @@ test('render-prefs: 旧档保留画质与视野，移除旧呈递策略并归一
     else delete globalThis.localStorage;
   });
   const legacy = {
-    version: 6, camera: { fov: 91 }, textureQuality: 'mini',
+    version: 8, camera: { fov: 91 }, textureQuality: 'mini',
     present: { desync: true, sync: 'finish', mode: 'rt4', antialias: true },
     debug: { pacerMode: 'latent', cameraLead: 0.5, overshootAlign: false, transChunking: false, lightmapOnly: true },
   };
@@ -4868,7 +4963,7 @@ test('render-prefs: writeRenderPrefs 逐段合并并清洗非法值', () => {
       present: { antialias: true },
       debug: { lightmapStage: 'bogus', outputGamma22: false, texLinear: true, fullbrightNames: 42 },
     });
-    assert.equal(first.version, 6);
+    assert.equal(first.version, 8);
     assert.equal(first.lighting.exposure, 2, 'NaN 回落默认');
     assert.equal(first.lighting.lightGamma, 1, 'Infinity 回落默认');
     assert.equal(first.lighting.ambientScale, -8, '负值本身合法（normalize 只清洗类型/非有限值）');
@@ -9924,7 +10019,7 @@ test('PlayerLifecycle: 扣血/治疗/死亡/移除/重生及 AddOutput 外部写
 test('RoundController: cvar 单位、冻结/进行/结束、到点重开并保留设置', () => {
   const rounds = new CoreRoundController();
   assert.deepEqual(rounds.state, {
-    phase: 'freeze', roundNumber: 1, freezeTime: 6, roundTime: 300, roundEndDelay: 3,
+    phase: 'freeze', paused: false, roundNumber: 1, freezeTime: 6, roundTime: 300, roundEndDelay: 3,
     fallDamageScale: 1, freezeRemaining: 6, roundRemaining: 300, roundEndRemaining: 0,
   });
   assert.equal(rounds.applyServerCommand('mp_freezetime 1; mp_roundtime 0.1; sv_falldamage_scale 0.25'), true);
@@ -9955,6 +10050,35 @@ test('RoundController: cvar 单位、冻结/进行/结束、到点重开并保�
   assert.equal(rounds.phase, 'freeze');
   assert.deepEqual(rounds.tick(100), { started: true, ended: false, restarted: false }, 'mp_roundtime 0 表示不限时');
   assert.equal(rounds.phase, 'active');
+});
+
+test('RoundController: 手动控制（暂停/跳过冻结/加减时间/重开延时 cvar）', () => {
+  const rounds = new CoreRoundController({ freezeTime: 5, roundTime: 60, roundEndDelay: 3 });
+  assert.equal(rounds.addRoundTime(10), false, '冻结期不能改回合剩余时间');
+  rounds.setPaused(true);
+  assert.deepEqual(rounds.tick(100), { started: false, ended: false, restarted: false });
+  assert.equal(rounds.freezeRemaining, 5, '暂停期间计时不推进');
+  assert.equal(rounds.state.paused, true);
+  rounds.setPaused(false);
+  assert.equal(rounds.skipFreeze(), true);
+  assert.equal(rounds.phase, 'active');
+  assert.equal(rounds.skipFreeze(), false, '非冻结期跳过无效');
+  assert.equal(rounds.addRoundTime(30), true);
+  assert.equal(rounds.roundRemaining, 90);
+  assert.equal(rounds.addRoundTime(-1000), true);
+  assert.equal(rounds.roundRemaining, 0, '剩余时间下限为 0');
+  assert.deepEqual(rounds.tick(0), { started: false, ended: true, restarted: false }, '减到 0 后下一步按超时结束');
+  assert.equal(rounds.addRoundTime(5), false, '结束阶段不能加时');
+  assert.equal(rounds.endRound(), false, '已结束不可重复结束');
+  assert.equal(rounds.applyCvar('mp_round_restart_delay', 7), true);
+  assert.equal(rounds.roundEndDelay, 7);
+  rounds.startNextRound();
+  rounds.skipFreeze();
+  assert.equal(rounds.endRound(), true);
+  assert.equal(rounds.roundEndRemaining, 7);
+  rounds.setPaused(true);
+  rounds.reset();
+  assert.equal(rounds.paused, false, 'reset 清除暂停');
 });
 
 test('EntityGameplay: 伤害事件同步生命/alive/team，到点重开重置实体并触发 OnMultiNewRound', () => {
@@ -11530,4 +11654,213 @@ test('func_tracktrain + path_track: StartForward 后沿轨道推进并触发终�
   const last = offsets[offsets.length - 1];
   // Source Z=100 -> 引擎 Y-up=[dy=0, dz=100, dx=0]
   assert.ok(Math.abs(last.o[1] - 100) < 1e-3, `终点 Y 位移应为 100，实际 ${last.o[1]}`);
+});
+
+test('style-lightmap: WSLS v1 解析、10Hz 权重求值与 1px 扩边合成', async () => {
+  const {
+    parseWslsBuffer,
+    evaluateLightStylePattern,
+    compositeFaceStyleGroup,
+  } = await loadTsBundle('src/renderer-shared/shader/lightmap/style-lightmap.ts', 'style-lightmap-test');
+
+  assert.equal(evaluateLightStylePattern('a', 0), 0);
+  assert.equal(evaluateLightStylePattern('m', 0), 1);
+  assert.ok(Math.abs(evaluateLightStylePattern('z', 0) - 25 / 12) < 1e-5);
+  assert.equal(evaluateLightStylePattern('am', 0), 0);
+  assert.equal(evaluateLightStylePattern('am', 0.1), 1);
+  assert.equal(evaluateLightStylePattern('am', 0.2), 0);
+
+  // Build WSLS v1 with style 32 and style 34 overlapping at (1, 1, 1x1) in a 3x3 atlas.
+  const buf = new Uint8Array(12 + (8 + 8 + 4) * 2);
+  const dv = new DataView(buf.buffer);
+  buf.set([0x57, 0x53, 0x4c, 0x53], 0);
+  dv.setUint16(4, 1, true); // version
+  dv.setUint16(6, 2, true); // styleCount
+  dv.setUint32(8, 2, true); // totalPatches
+  // Entry 1: style 32 -> R=255, G=0, B=0, E=0 (1.0)
+  let o = 12;
+  buf[o] = 32;
+  dv.setUint32(o + 4, 1, true);
+  o += 8;
+  dv.setUint16(o, 1, true);
+  dv.setUint16(o + 2, 1, true);
+  dv.setUint16(o + 4, 1, true);
+  dv.setUint16(o + 6, 1, true);
+  o += 8;
+  buf.set([255, 0, 0, 0], o);
+  o += 4;
+  // Entry 2: style 34 -> R=0, G=255, B=0, E=0 (1.0)
+  buf[o] = 34;
+  dv.setUint32(o + 4, 1, true);
+  o += 8;
+  dv.setUint16(o, 1, true);
+  dv.setUint16(o + 2, 1, true);
+  dv.setUint16(o + 4, 1, true);
+  dv.setUint16(o + 6, 1, true);
+  o += 8;
+  buf.set([0, 255, 0, 0], o);
+
+  const parsed = parseWslsBuffer(buf);
+  assert.ok(parsed);
+  assert.equal(parsed.styleCount, 2);
+  assert.equal(parsed.totalPatches, 2);
+  assert.equal(parseWslsBuffer(buf.subarray(0, 8)), null);
+
+  const group = {
+    x: 1,
+    y: 1,
+    width: 1,
+    height: 1,
+    layers: [
+      { style: 32, data: parsed.patchesByStyle.get(32)[0].data },
+      { style: 34, data: parsed.patchesByStyle.get(34)[0].data },
+    ],
+  };
+  const halfData = new Uint16Array(3 * 3 * 4);
+  const weights = new Float32Array(64);
+  weights[32] = 1;
+  weights[34] = 0.5;
+  compositeFaceStyleGroup(group, weights, halfData, 3, 3);
+  const THREE = await import('three');
+  const centerOff = (1 * 3 + 1) * 4;
+  assert.ok(Math.abs(THREE.DataUtils.fromHalfFloat(halfData[centerOff]) - 1.0) < 1e-2);
+  assert.ok(Math.abs(THREE.DataUtils.fromHalfFloat(halfData[centerOff + 1]) - 0.5) < 1e-2);
+  // Corner (0,0) must match clamped center pixel.
+  assert.equal(halfData[0], halfData[centerOff]);
+  assert.equal(halfData[1], halfData[centerOff + 1]);
+});
+
+test('CLight: SF_LIGHT_START_OFF / TurnOn / TurnOff / Toggle / SetPattern / FadeToPattern', async () => {
+  const { EntitySystem } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'clight-ent');
+  const { createObservingHost } = await loadTsBundle('src/ts-shared/entity/host.ts', 'clight-host');
+  const events = [];
+  const ps = { origin: [0, 0, 0], hullMins: [-16, -16, 0], hullMaxs: [16, 16, 72], angles: [0, 0, 0], velocity: [0, 0, 0], onGround: true };
+  const sys = new EntitySystem({
+    host: createObservingHost(() => ps, { lightStyle: (style, pattern) => events.push({ style, pattern }) }),
+  });
+  sys.load(JSON.stringify({
+    entities_text: [
+      '{ "classname" "light" "targetname" "l32" "style" "32" "spawnflags" "1" }',
+      '{ "classname" "logic_relay" "targetname" "r_on" "OnTrigger" "l32,TurnOn,,0,-1" }',
+      '{ "classname" "logic_relay" "targetname" "r_off" "OnTrigger" "l32,TurnOff,,0,-1" }',
+      '{ "classname" "logic_relay" "targetname" "r_tog" "OnTrigger" "l32,Toggle,,0,-1" }',
+      '{ "classname" "logic_relay" "targetname" "r_pat" "OnTrigger" "l32,SetPattern,am,0,-1" }',
+      '{ "classname" "logic_relay" "targetname" "r_fade" "OnTrigger" "l32,FadeToPattern,d,0,-1" }',
+    ].join('\n'),
+  }));
+  // Initial spawn with SF_LIGHT_START_OFF emits 'a'.
+  assert.deepEqual(events[events.length - 1], { style: 32, pattern: 'a' });
+
+  sys.acceptInputOn('r_on', 'Trigger');
+  sys.frame(0.05, ps);
+  assert.deepEqual(events[events.length - 1], { style: 32, pattern: 'm' });
+
+  sys.acceptInputOn('r_off', 'Trigger');
+  sys.frame(0.05, ps);
+  assert.deepEqual(events[events.length - 1], { style: 32, pattern: 'a' });
+
+  sys.acceptInputOn('r_tog', 'Trigger');
+  sys.frame(0.05, ps);
+  assert.deepEqual(events[events.length - 1], { style: 32, pattern: 'm' });
+
+  sys.acceptInputOn('r_pat', 'Trigger');
+  sys.frame(0.05, ps);
+  assert.deepEqual(events[events.length - 1], { style: 32, pattern: 'am' });
+
+  sys.acceptInputOn('r_fade', 'Trigger');
+  for (let i = 0; i < 6; i++) sys.frame(0.11, ps);
+  assert.deepEqual(events[events.length - 1], { style: 32, pattern: 'd' });
+});
+
+test('style-lightmap: extractInitialStylePatterns 兼容真实 parseEntityIoBlocks 扁平记录', async () => {
+  const { parseEntityIoBlocks } = await loadTsBundle('src/renderer-shared/scene/particles.ts', 'style-ent-blocks');
+  const {
+    extractInitialStylePatterns,
+    DEFAULT_LIGHTSTYLE_PATTERNS,
+  } = await loadTsBundle('src/renderer-shared/shader/lightmap/style-lightmap.ts', 'style-lightmap-extract');
+
+  const blocks = parseEntityIoBlocks(JSON.stringify({
+    entities_text: [
+      '{ "classname" "light" "style" "32" "spawnflags" "1" }',
+      '{ "classname" "light_spot" "style" "33" "defaultstyle" "10" }',
+      '{ "ClassName" "light_environment" "Style" "34" "Pattern" "xyz" }',
+      '{ "classname" "light" "style" "0" "pattern" "abc" }',
+      '{ "classname" "info_target" "style" "35" "pattern" "aaa" }',
+    ].join('\n'),
+  }));
+  const map = extractInitialStylePatterns(blocks);
+  assert.equal(map.get(32), 'a');
+  assert.equal(map.get(33), DEFAULT_LIGHTSTYLE_PATTERNS[10]);
+  assert.equal(map.get(34), 'xyz');
+  assert.equal(map.has(0), false);
+  assert.equal(map.has(35), false);
+});
+
+test('lightmap-seam: RGBA16F 直接硬件双线性采样且不含 B 样条或 WebGPU 重烘', async () => {
+  const { VBSP_APPLY_LIGHTMAP } = await loadTsBundle(
+    'src/renderer-shared/shader/lightmap/glsl-chunks.ts',
+    'lightmap-glsl-seam-test',
+  );
+  assert.equal(VBSP_APPLY_LIGHTMAP.includes('vbsp_FilterLightmap'), false);
+  assert.equal(VBSP_APPLY_LIGHTMAP.includes('vbspHybridBakeMap'), false);
+  assert.ok(VBSP_APPLY_LIGHTMAP.includes('decoded = texture2D(atlas, uv).rgb;'));
+});
+
+test('tonemap-exposure + render-prefs: 默认开启起源原生 HDR 管线并关闭非起源电影特效', async () => {
+  const { computeDirectMapExposureScale } = await loadTsBundle(
+    'src/renderer-shared/environment/tonemap-exposure.ts',
+    'tonemap-direct-scale-test',
+  );
+  const { RENDER_POST_FX_DEFAULTS } = await loadTsBundle(
+    'src/renderer-shared/config/render-prefs.ts',
+    'render-prefs-postfx-defaults-test',
+  );
+  assert.equal(computeDirectMapExposureScale(null, null), 1.0);
+  assert.equal(computeDirectMapExposureScale(0.55, 2.0), 1.0);
+  assert.ok(Math.abs(computeDirectMapExposureScale(0.25, 0.5) - Math.sqrt(0.125)) < 1e-6);
+  assert.equal(computeDirectMapExposureScale(1.5, 2.0), Math.sqrt(3.0));
+  assert.equal(RENDER_POST_FX_DEFAULTS.enabled, true);
+  assert.equal(RENDER_POST_FX_DEFAULTS.autoExposure, true);
+  assert.equal(RENDER_POST_FX_DEFAULTS.colorCorrection, true);
+  assert.equal(RENDER_POST_FX_DEFAULTS.bloomGain, 1);
+  assert.equal(RENDER_POST_FX_DEFAULTS.ssao, 0);
+  assert.equal(RENDER_POST_FX_DEFAULTS.vignette, 0);
+  assert.equal(RENDER_POST_FX_DEFAULTS.godRays, 0);
+  assert.equal(RENDER_POST_FX_DEFAULTS.mie, 0);
+  assert.equal(RENDER_POST_FX_DEFAULTS.agx, false);
+});
+
+test('admin-stage-persistence: worldspawn OnUser1 与 func_physbox 物理触发跨回合保留', async () => {
+  const { EntitySystem } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'admin-stage-ent');
+  const { createObservingHost } = await loadTsBundle('src/ts-shared/entity/host.ts', 'admin-stage-host');
+  const ps = { origin: [0, 0, 0], hullMins: [-16, -16, 0], hullMaxs: [16, 16, 72], angles: [0, 0, 0], velocity: [0, 0, 0], onGround: true, alive: true };
+  const sys = new EntitySystem({ host: createObservingHost(() => ps) });
+  const payload = {
+    entities_text: [
+      '{ "classname" "worldspawn" }',
+      '{ "classname" "math_counter" "targetname" "lvl_counter" "startvalue" "0" "OutValue" "hit_relay,Trigger,,0,-1" }',
+      '{ "classname" "logic_relay" "targetname" "hit_relay" }',
+      '{ "classname" "func_physbox" "targetname" "physbox_rtv" }',
+      '{ "classname" "trigger_once" "targetname" "trigger_rtv_physbox" "spawnflags" "4104" "OnTrigger" "worldspawn,FireUser1,,0,-1" }',
+      '{ "classname" "func_button" "targetname" "admin_rtv" "OnPressed" "worldspawn,AddOutput,OnUser1 lvl_counter:SetValue:1:0.00:1,0,-1" }',
+    ].join('\n'),
+    volumes: [
+      { index: 3, model: '*1', origin: [0, 0, 0], brushes: [{ mins: [-16, -16, -16], maxs: [16, 16, 16], planes: [] }] },
+      { index: 4, model: '*2', origin: [0, 0, 0], brushes: [{ mins: [-16, -16, -16], maxs: [16, 16, 16], planes: [] }] },
+    ],
+  };
+  sys.load(JSON.stringify(payload));
+  // 先只触发 admin_rtv（不推进 trigger_once）——确保 AddOutput 写入 worldspawn.OnUser1。
+  sys.acceptInputOn('admin_rtv', 'Press');
+  sys.eventQueue.serviceEvents();
+
+  // 模拟回合重开：worldspawn OnUser1 必须跨回合保留并由 func_physbox 触碰触发。
+  sys.setLoadOptions({ roundRestart: true });
+  sys.load(JSON.stringify(payload));
+  const world = sys.entityByIndex.get(0);
+  const onUser1 = world?.outputs.get('onuser1');
+  assert.ok(onUser1 && onUser1.getActionList().length === 1, 'worldspawn OnUser1 必须跨回合保留');
+  sys.frame(0.05, ps);
+  sys.frame(0.05, ps);
+  assert.equal(onUser1.getActionList().length, 0, '一次性 OnUser1 应被 physbox_rtv 触发并消费');
 });

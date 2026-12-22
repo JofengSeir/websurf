@@ -165,6 +165,26 @@ function defaultInfo(): TonemapExposureInfo {
   };
 }
 
+/** 后处理关闭时直画路径遵循地图 `env_tonemap_controller` 曝光约束的倍率换算。 */
+export function computeDirectMapExposureScale(
+  minExposure: number | null,
+  maxExposure: number | null,
+): number {
+  if (maxExposure !== null && maxExposure < 1.0) {
+    const rawScale = minExposure !== null && minExposure > 0
+      ? Math.sqrt(minExposure * maxExposure)
+      : maxExposure;
+    return Math.min(1.0, Math.max(0.25, rawScale));
+  }
+  if (minExposure !== null && minExposure > 1.0) {
+    const rawScale = maxExposure !== null && maxExposure > minExposure
+      ? Math.sqrt(minExposure * maxExposure)
+      : minExposure;
+    return Math.min(2.5, Math.max(1.0, rawScale));
+  }
+  return 1.0;
+}
+
 function resolveTonemapExposure(
   entityIoJson: string | null | undefined,
 ): TonemapExposureInfo {
@@ -238,12 +258,7 @@ function resolveTonemapExposure(
 
   const legacyMin = state.customMin;
   const legacyMax = state.customMax;
-  let scale = 1.0;
-  if (legacyMax !== null && legacyMax < 1.0) {
-    const rawScale =
-      legacyMin !== null && legacyMin > 0 ? Math.sqrt(legacyMin * legacyMax) : legacyMax;
-    scale = Math.min(1.0, Math.max(0.35, rawScale));
-  }
+  const scale = computeDirectMapExposureScale(legacyMin, legacyMax);
 
   return {
     minExposure,

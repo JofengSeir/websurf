@@ -391,14 +391,16 @@ fn test_leaf_flags_decode_area_and_sky_bits() {
     assert_eq!(leaf.flags(), 0);
 }
 
-/// `WORLD_LIGHTS` / `WORLD_LIGHTS_HDR` 的 `dworldlight_t`（固定 **88** 字节）。
+/// `WORLD_LIGHTS` / `WORLD_LIGHTS_HDR` 的公共字段。v1 在 normal 后多出一个三分量向量。
 ///
 /// `kind` 是 `emittype_t`：1 point、2 spot、3 skylight、5 skyambient。
 /// `intensity` 与衰减系数保持原值，不做 /255 或 gamma 换算。
 #[derive(Debug, Clone, BinRead)]
+#[br(import(extended: bool))]
 pub struct WorldLight {
     pub origin: [f32; 3],
     pub intensity: [f32; 3],
+    #[br(pad_after = if extended { 12 } else { 0 })]
     pub normal: [f32; 3],
     pub cluster: i32,
     pub kind: i32,

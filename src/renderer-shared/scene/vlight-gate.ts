@@ -20,6 +20,10 @@ export const VLIGHT_PLANE_RATIO = 0.25;
 export const VLIGHT_PLANE_SLACK = 4;
 export const VLIGHT_PLANE_MAX = 8;
 
+/** 弯曲平滑曲面按法线夹角放宽的切平面偏移上限（HU）。 */
+export const VLIGHT_BEND_RATIO = 0.75;
+export const VLIGHT_BEND_MAX = 80;
+
 /** 读取单位化法线（长度 `count * 3`）；几何无法线时返回全零，门控据此自动放行。 */
 export function readUnitNormals(geom: THREE.BufferGeometry, count: number): Float32Array {
   const out = new Float32Array(count * 3);
@@ -51,10 +55,19 @@ export function vlightGateAccepts(
   dx: number, dy: number, dz: number, d: number,
 ): boolean {
   if (nx * nx + ny * ny + nz * nz < 0.5) return true;
-  if (nx * snx + ny * sny + nz * snz < VLIGHT_NORMAL_DOT_MIN) return false;
-  const tol = Math.min(VLIGHT_PLANE_MAX, VLIGHT_PLANE_RATIO * d + VLIGHT_PLANE_SLACK);
-  if (Math.abs(nx * dx + ny * dy + nz * dz) > tol) return false;
-  if (snx * snx + sny * sny + snz * snz >= 0.5 && Math.abs(snx * dx + sny * dy + snz * dz) > tol) {
+  const dot = nx * snx + ny * sny + nz * snz;
+  if (dot < VLIGHT_NORMAL_DOT_MIN) return false;
+  const flatTol = Math.min(VLIGHT_PLANE_MAX, VLIGHT_PLANE_RATIO * d + VLIGHT_PLANE_SLACK);
+  if (snx * snx + sny * sny + snz * snz >= 0.5) {
+    // 弯曲平滑曲面上弦向量与平均法线正交，按法线夹角放宽容差；平行分离墙面 dot≈1 仍严格走 flatTol。
+    const bendTol = Math.min(VLIGHT_BEND_MAX, d * Math.sqrt(Math.max(0, 1 - dot * dot)) * VLIGHT_BEND_RATIO);
+    const tol = Math.max(flatTol, bendTol);
+    const ax = nx + snx;
+    const ay = ny + sny;
+    const az = nz + snz;
+    const alen = Math.hypot(ax, ay, az);
+    if (alen > 1e-5 && Math.abs((ax * dx + ay * dy + az * dz) / alen) > tol) return false;
+  } else if (Math.abs(nx * dx + ny * dy + nz * dz) > flatTol) {
     return false;
   }
   return true;

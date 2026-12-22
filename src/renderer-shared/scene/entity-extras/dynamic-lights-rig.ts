@@ -77,15 +77,15 @@ export class DynamicPointLights {
       const brightRaw = Number.parseFloat(kv(block, 'brightness') ?? '');
       // Source `light_dynamic` brightness 典型范围 0..8（指数级或线性系数），折算到 dlight 线性增益。
       const brightExp = Number.isFinite(brightRaw) ? Math.max(-4, Math.min(8, brightRaw)) : 1;
-      const brightGain = Math.min(4.5, Math.max(0.2, Math.pow(2, brightExp * 0.35)));
+      const brightGain = Math.min(2.0, Math.max(0.2, Math.pow(2, brightExp * 0.22)));
 
       const lightParts = (kv(block, '_light') ?? '255 255 255 200').trim().split(/\s+/).map(Number);
       const r = Number.isFinite(lightParts[0]) ? Math.max(0, Math.min(255, lightParts[0])) / 255 : 1;
       const g = Number.isFinite(lightParts[1]) ? Math.max(0, Math.min(255, lightParts[1])) / 255 : 1;
       const b = Number.isFinite(lightParts[2]) ? Math.max(0, Math.min(255, lightParts[2])) / 255 : 1;
-      const alphaScale = Number.isFinite(lightParts[3]) ? Math.max(0.1, Math.min(2.5, lightParts[3] / 200)) : 1;
+      const alphaScale = Number.isFinite(lightParts[3]) ? Math.max(0.15, Math.min(1.5, lightParts[3] / 200)) : 1;
       const c = new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
-      const k = brightGain * alphaScale * 2.2;
+      const k = brightGain * alphaScale * 0.45;
       const baseColor: [number, number, number] = [c.r * k, c.g * k, c.b * k];
 
       const styleRaw = Number.parseInt(kv(block, 'style') ?? '0', 10);
