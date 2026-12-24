@@ -4,19 +4,17 @@
  *
  * 两侧读同一份 `src/ts-shared/entity/start-solid-cases.json`（Rust 侧是
  * `#[cfg(test)] include_str!`），任一侧漂移都会在这里或 `cargo test -p websurf-wasm-core` 红。
- * 不依赖 wasm / three / DOM；用 apps/game 里的 esbuild 把 start-solid.ts 打成临时 ESM 执行。
+ * 不依赖 wasm / three / DOM；用 apps/game 里的 esbuild 在内存中打包 ESM 后导入（不写磁盘）。
  */
 import { createRequire } from 'node:module';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
 const modulePath = path.join(root, 'src', 'ts-shared', 'entity', 'start-solid.ts');
 const casesPath = path.join(root, 'src', 'ts-shared', 'entity', 'start-solid-cases.json');
-const outDir = path.join(root, '.tmp', 'check-entity-start-solid');
-const outFile = path.join(outDir, 'start-solid.mjs');
 
 const raw = JSON.parse(readFileSync(casesPath, 'utf8'));
 if (!Array.isArray(raw) || raw.length < 16) {
@@ -35,10 +33,9 @@ const built = await esbuild.build({
   write: false,
   logLevel: 'silent',
 });
-mkdirSync(outDir, { recursive: true });
-writeFileSync(outFile, built.outputFiles[0].contents, 'utf8');
-
-const { entityStartSolidRaw, entityStartsNonSolid } = await import(`${pathToFileURL(outFile).href}?${Date.now()}`);
+// 在内存中导入 esbuild 产物，避免契约测试向仓库 .tmp 写文件。
+const code = Buffer.from(built.outputFiles[0].contents).toString('base64');
+const { entityStartSolidRaw, entityStartsNonSolid } = await import(`data:text/javascript;base64,${code}`);
 
 const failures = [];
 let checked = 0;

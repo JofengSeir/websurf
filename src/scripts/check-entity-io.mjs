@@ -6,14 +6,13 @@
  * 注入「读 BSP entities lump」的 Node 能力后执行。不依赖 wasm、不依赖 three、不依赖 DOM。
  */
 import { createRequire } from 'node:module';
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';
+import { readFileSync, existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, '..', '..');
 const selftest = path.join(root, 'test', 'entity-io', 'selftest.ts');
-const outFile = path.join(root, '.tmp', 'entity-io-selftest.mjs');
 
 const rootRequire = createRequire(path.join(root, 'package.json'));
 const esbuild = rootRequire('esbuild');
@@ -27,8 +26,6 @@ const built = await esbuild.build({
   write: false,
   logLevel: 'silent',
 });
-mkdirSync(path.dirname(outFile), { recursive: true });
-writeFileSync(outFile, built.outputFiles[0].contents, 'utf8');
 
 /** 直接读 VBSP header 的 lump 0（entities），保持与 `Entities::raw()` 同样的无损字节。 */
 function readEntitiesLump(file) {
@@ -86,7 +83,9 @@ if (mapNames.length === 0) {
 
 process.exitCode = 0;
 try {
-  await import(pathToFileURL(outFile).href);
+  // 在内存中导入 esbuild 产物，避免契约测试向仓库 .tmp 写文件。
+  const code = Buffer.from(built.outputFiles[0].contents).toString('base64');
+  await import(`data:text/javascript;base64,${code}`);
 } catch (e) {
   console.error('实体 I/O 自测执行失败：', e);
   process.exitCode = 1;
