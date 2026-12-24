@@ -2,7 +2,7 @@
 #
 # 判据：产物 / 夹具 / 工具目录先整体忽略，再用 ! 逐条放行「必须入库」的文件。
 #       新增产物（新扩展名、新构建输出）不用改规则；只有新增要入库的文件才加白名单。
-# 目录现状与入库判据见 AGENTS.md §1。
+# 仓库目录与工程约束见 AGENTS.md；docs 白名单见本文件第 4 节。
 
 # ── 1. 构建产物 / 依赖 / 缓存 ───────────────────────────────────────────
 # 生成者：**/dist/ = build-dist.mjs；**/pkg/ = wasm-pack；**/target/ = cargo；
@@ -50,7 +50,7 @@ test/replay/*
 *.replay
 
 # ── 4. 本机 agent 接入 / 状态（不入库）────────────────────────────────
-# 仓库只带工作流骨架（AGENTS.md、skills/、.githooks/、scripts/）；项目状态留在本机。
+# 仓库只带工作流骨架（AGENTS.md、docs/agent-workflow.md、.githooks/、src/scripts/）；项目状态留在本机。
 .dsh/
 .claude/
 .codex/
@@ -61,7 +61,16 @@ test/replay/*
 .idea/
 **/.workbuddy/
 progress/
-/docs/
+# docs 默认本机参考/历史；只有下列现行索引与少量设计史放行入库
+# 与 src/scripts/lib/staged-rules.mjs 的 DOCS_TRACKED_ALLOW 保持一致
+/docs/*
+!/docs/README.md
+!/docs/render-parity.md
+!/docs/architecture.md
+!/docs/agent-workflow.md
+!/docs/archive/
+docs/archive/*
+!/docs/archive/app-capability-plan.md
 /TODO.md
 /OWNER.md
 # 旧工作流的本地残留（2026-10-18 起不再使用；旧脚本重建也不入库）

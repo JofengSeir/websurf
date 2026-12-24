@@ -4,7 +4,7 @@
  *
  * 只管高确定性的机械红线，不做风格审查：
  * 1) 当前分支为 `main`：禁止直接往 main 提交（§0 红线，除非 PRECHECK_BYPASS=1）；
- * 2) staged 了生成物 / 本地目录或约定不入库的本机文档：pkg/、dist/、web/*.wasm、web/*.js（不含已知源码）、web/*.d.ts、web/textures.mtz、web/vmts.json、.wasm-pack-cache/、.tmp/、.dsh/、docs/；
+ * 2) staged 了生成物 / 本地目录或约定不入库的本机文档：pkg/、dist/、web/*.wasm、web/*.js（不含已知源码）、web/*.d.ts、web/textures.mtz、web/vmts.json、.wasm-pack-cache/、.tmp/、.dsh/、白名单外 docs/（仅 DOCS_TRACKED_ALLOW 放行）；
  * 3) staged 的 .cmd / .bat / .ps1 必须是纯 CRLF + 纯 ASCII（cmd.exe 解析 LF-only 脚本会撕行，chcp 65001 下非 ASCII 会咬命令）；
  * 4) staged 的文本源码/配置（ts/js/mjs/cjs/json/rs/yml/yaml/md/html/css）不得带 UTF-8 BOM（EF BB BF）。
  *
@@ -13,7 +13,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { GENERATED, SCRIPT_EXT, NO_BOM_EXT } from './lib/staged-rules.mjs';
+import { isGeneratedPath, SCRIPT_EXT, NO_BOM_EXT } from './lib/staged-rules.mjs';
 
 const problems = [];
 
@@ -52,8 +52,8 @@ function readStagedBytes(file) {
 }
 
 for (const f of files) {
-  if (GENERATED.some((re) => re.test(f))) {
-    problems.push(f + ': 生成物 / 本地目录不得入库（pkg、dist、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache、.tmp、.dsh）');
+  if (isGeneratedPath(f)) {
+    problems.push(f + ': 生成物 / 本地目录 / 白名单外 docs 不得入库（pkg、dist、web/*.wasm、web/app.js、web/worker.js、.wasm-pack-cache、.tmp、.dsh、非白名单 docs）');
     continue;
   }
   const needScriptCheck = SCRIPT_EXT.test(f);

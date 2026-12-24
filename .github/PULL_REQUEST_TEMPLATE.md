@@ -24,7 +24,7 @@ Fixes #(issue number)
 
 ## 注释
 
-- [ ] 涉及源码改动时，新增或修改的注释只描述当前契约、原因和影响面，通过 `npm run check:comments`（见 [AGENTS.md §4.1](AGENTS.md#41-注释)）
+- [ ] 涉及源码改动时，新增或修改的注释只描述当前契约、原因和影响面，通过 `npm run check:comments`（见 [AGENTS.md §3.2](../AGENTS.md#32-注释卫生)）
 
 ## 测试（按改动选择，注明结果和跳过项）
 

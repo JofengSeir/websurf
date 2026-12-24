@@ -1,6 +1,6 @@
 # 贡献指南
 
-安装、运行和操作见 [README](README.md)。日常开发用 `dev`，`main` 用于发布和对照。仓库规则、验证命令和提交要求见 [AGENTS.md](AGENTS.md)。
+安装、运行和操作见 [README](README.md)，已入库专题文档见[文档索引](docs/README.md)。日常开发用 `dev`，`main` 用于发布和对照。仓库规则、验证命令和提交要求见 [AGENTS.md](AGENTS.md)。
 
 ## 复现和反馈
 

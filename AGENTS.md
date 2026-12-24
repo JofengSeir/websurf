@@ -1,6 +1,6 @@
 # WebSurf 仓库作业指南
 
-本文件是面向 agent 的唯一工程规则入口。[README](README.md) 说明三端用途与启动方式，[贡献指南](CONTRIBUTING.md) 提供复现步骤与构建排查，`docs/` 仅存放本机参考资料和历史方案。
+本文件是面向 agent 的唯一工程规则入口。[README](README.md) 说明三端用途与启动方式，[贡献指南](CONTRIBUTING.md) 提供复现步骤与构建排查；[文档索引](docs/README.md) 只列入库指引，其余未白名单 `docs/` 内容仅作本机参考。多 Agent 派单与交接模板见 [docs/agent-workflow.md](docs/agent-workflow.md)。
 根本原则为 Shift Left 原则，每当我纠正你的错误或你主动发现问题时，不要仅仅修复当前问题，还要分析错误产生的根本原因，将纠错机制前置到工作流程中，优先通过架构设计、数据结构和类型约束消除错误，其次通过自动化测试、静态检查和前置校验拦截错误，再考虑将经验沉淀至 AGENTS.md 或 Skill，在避免过度工程化的前提下，建立能够长期生效、重复执行且可验证的防错机制，尽可能避免同类错误再次发生。
 
 ## 0. 开工速览
@@ -35,6 +35,7 @@
 | `src/materials`、`src/web` | 材质包与共享 Web 静态资产 |
 | `src/scripts` | L1/L2/L3 验证门禁、构建、本地服务与提交检查；`src/scripts/tools/` 放手工辅助脚本 |
 | `test/` | `entity-io/` 随仓库分发，`maps/` 与 `replay/` 夹具由本机提供 |
+| `docs/` | tracked 白名单放索引、现行指引与少量 `archived-design` 设计史；白名单以 `.gitignore` 与 [staged-rules.mjs](src/scripts/lib/staged-rules.mjs) 的 `DOCS_TRACKED_ALLOW` 为准，其余本机参考与历史材料保持 ignored |
 
 ### 1.1 分层准入与防腐蚀红线
 
@@ -60,7 +61,7 @@
 |---|---|
 | `npm run verify:changed` | **推荐默认入口**：按 `git diff` 自动路由最小充分门禁（支持 `--list` / `--base <ref>` / `--skip-wasm`） |
 | `npm run verify:arch` | L1 静态架构、能力清单、渲染一致性、视觉循环、配置同步与源码契约 |
-| `npm run verify:infra` | L1 仓库基础设施、工作流与注释卫生自检 |
+| `npm run verify:infra` | L1 仓库基础设施、工作流、Markdown 文档链接/状态与注释卫生自检 |
 | `npm run verify:gates` | L1 + L2 共享 TS 单测、实体 I/O 与 VScript 测试 |
 | `npm run verify:fast` | L1 + L2 + 三端类型检查（`tsc --noEmit`） |
 | `npm run verify:ts` | L1 + L2 + 三端 `build:ts` + 共享产物指纹（共 19 项门禁） |
@@ -125,7 +126,7 @@
 
 ## 4. 协作、决策与提交
 
-- **未结与待拍板**：本地可选 `TODO.md`（完成后直接删除）与 `OWNER.md`（仅记不可逆或改变边界/门禁的决定：待决写方向、推荐方案与一句取舍，已决留一句结论），两者均不入库。
+- **本机进度与待拍板**：若本机存在 ignored 的 `progress/PROGRESS.md` 与主题卡，它们是动态进度与证据入口；`TODO.md` 只作未完成摘要（可选、完成即删），`OWNER.md` 只记不可逆或改变边界/门禁的决定（待决写方向、推荐与一句取舍，已决留一句结论）。这些文件均不入库，fresh clone 缺失时不阻塞开工。派单/状态/交接模板见 [docs/agent-workflow.md](docs/agent-workflow.md)；到达 owner 闸门时立即给出选项，未拍板不越过对应阶段。
 - **并行协作**：推荐独立 worktree；共用工作树时文件归属必须互斥、提交串行，他人改动导致类型检查失败时禁止提交。
 - **提交流程**：
   1. 确认已安装 [pre-commit](.githooks/pre-commit)（拦截 `main` 直推、生成物/本地目录、BOM 与脚本格式问题）。

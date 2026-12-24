@@ -3,16 +3,17 @@
  * 仓库基础设施与工作流自检门禁（L1，零外部依赖）：
  *   1. `.github/workflows/*.yml` 与 `.github/actions/ * /action.yml` 的 YAML 结构、复合 action shell、
  *      `ci-gates.yml` 必需 job 与 Cargo cache key 唯一性、工作流引用脚本存在性、以及本地 L1/L2 门禁同步；
- *   2. `precheck-staged` 的 `GENERATED` 正则正反样本自测与已跟踪文件零误杀扫描；
+ *   2. `staged-rules.mjs` 的 `isGeneratedPath` 正反样本自测（含 docs 白名单）与已跟踪文件零误杀扫描；
  *   3. 已跟踪 Windows 脚本（`.cmd`/`.bat`/`.ps1`）纯 ASCII + 纯 CRLF 检查；
- *   4. 根与三端 `package.json` 及 `gates.mjs` 引用的 `.mjs` 目标文件存在性检查。
+ *   4. 根与三端 `package.json` 及 `gates.mjs` 引用的 `.mjs` 目标文件存在性检查；
+ *   5. tracked/staged Markdown 相对链接/锚点目标入库与 `docs/` 状态标签检查（只认 index 目标）。
  */
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative } from 'node:path';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { L1_STATIC_GATES, L2_LOGIC_TESTS, buildTsBundleSteps } from './lib/gates.mjs';
-import { GENERATED, SCRIPT_EXT } from './lib/staged-rules.mjs';
+import { DOCS_TRACKED_ALLOW, SCRIPT_EXT, isGeneratedPath } from './lib/staged-rules.mjs';
 
 const REPO = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const APPS = ['debug', 'game', 'viewer'];
@@ -256,24 +257,25 @@ const negativeSamples = [
   'apps/game/web/styles.css',
   'AGENTS.md',
   'README.md',
+  ...DOCS_TRACKED_ALLOW,
 ];
 
 for (const sample of positiveSamples) {
-  if (!GENERATED.some((re) => re.test(sample))) {
-    fail(`staged-rules.mjs GENERATED 未命中生成物正样本: ${sample}`);
+  if (!isGeneratedPath(sample)) {
+    fail(`staged-rules.mjs isGeneratedPath 未命中生成物/非白名单 docs 正样本: ${sample}`);
   }
 }
 for (const sample of negativeSamples) {
-  if (GENERATED.some((re) => re.test(sample))) {
-    fail(`staged-rules.mjs GENERATED 误杀源码负样本: ${sample}`);
+  if (isGeneratedPath(sample)) {
+    fail(`staged-rules.mjs isGeneratedPath 误杀源码或白名单 docs 负样本: ${sample}`);
   }
 }
 
 const tracked = getTrackedFiles();
 if (tracked) {
   for (const f of tracked) {
-    if (GENERATED.some((re) => re.test(f))) {
-      fail(`已跟踪文件命中 precheck-staged GENERATED 规则（误杀或生成物入库）: ${f}`);
+    if (isGeneratedPath(f)) {
+      fail(`已跟踪文件命中 isGeneratedPath 规则（误杀或生成物入库）: ${f}`);
     }
   }
 }
@@ -340,6 +342,110 @@ for (const step of [...L1_STATIC_GATES, ...L2_LOGIC_TESTS, ...buildTsBundleSteps
   }
 }
 
+// ── 5) tracked Markdown 链接、锚点与文档状态标签 ──────────────────────────────
+function markdownSlug(text) {
+  return text.trim().toLowerCase()
+    .replace(/<[^>]*>/g, '')
+    .replace(/[`*\[\]_]/g, '')
+    .replace(/[^\p{L}\p{N}\s-]/gu, '')
+    .replace(/\s+/g, '-');
+}
+
+function markdownAnchors(text) {
+  const anchors = new Set();
+  const counts = new Map();
+  let inFence = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (/^\s*(?:~~~|```)/.test(line)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    const match = /^#{1,6}\s+(.+?)\s*#*$/.exec(line);
+    if (!match) continue;
+    const base = markdownSlug(match[1]);
+    const count = counts.get(base) || 0;
+    counts.set(base, count + 1);
+    anchors.add(count ? `${base}-${count}` : base);
+  }
+  return anchors;
+}
+
+function checkMarkdownDocs() {
+  if (!existsSync(join(REPO, '.git'))) return 0;
+  let files;
+  try {
+    // 只认已进入 index 的文件（tracked 或已 staged）；未跟踪文档不能作为链接目标放绿。
+    const out = execFileSync('git', ['ls-files', '-z', '--cached'], {
+      cwd: REPO, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024, windowsHide: true,
+    });
+    files = out.split('\0').filter(Boolean).map((file) => file.replace(/\\/g, '/'));
+  } catch (err) {
+    fail(`Markdown 检查无法枚举 tracked/staged 文件：${(err?.message || String(err)).trim()}`);
+    return 0;
+  }
+  const trackedSet = new Set(files);
+  const trackedDirectory = (target) => {
+    const prefix = `${target}/`;
+    for (const file of trackedSet) if (file.startsWith(prefix)) return true;
+    return false;
+  };
+  const anchorCache = new Map();
+  const anchorsAt = (absolute) => {
+    if (!anchorCache.has(absolute)) anchorCache.set(absolute, markdownAnchors(readFileSync(absolute, 'utf8')));
+    return anchorCache.get(absolute);
+  };
+
+  for (const file of files) {
+    if (!file.startsWith('docs/') || !file.endsWith('.md') || file === 'docs/README.md') continue;
+    const absolute = join(REPO, file);
+    if (!existsSync(absolute)) continue;
+    const head = readFileSync(absolute, 'utf8').split(/\r?\n/).slice(0, 30).join('\n');
+    if (!/\b(?:current|historical-snapshot|archived-design)\b/.test(head)) {
+      fail(`${file}: docs 文档头部缺 current / historical-snapshot / archived-design 状态标签`);
+    }
+  }
+
+  let linkCount = 0;
+  const markdownFiles = files.filter((file) => file.toLowerCase().endsWith('.md') && existsSync(join(REPO, file)));
+  for (const file of markdownFiles) {
+    const sourceAbs = join(REPO, file);
+    let inFence = false;
+    const lines = readFileSync(sourceAbs, 'utf8').split(/\r?\n/).map((line) => {
+      if (/^\s*(?:~~~|```)/.test(line)) { inFence = !inFence; return ''; }
+      return inFence ? '' : line;
+    });
+    for (let index = 0; index < lines.length; index += 1) {
+      for (const match of lines[index].matchAll(/\[[^\]]*\]\(([^)]+)\)/g)) {
+        const raw = match[1].trim().split(/\s+["']/)[0].replace(/^<|>$/g, '');
+        if (!raw || /^(?:https?:|mailto:|data:)/i.test(raw)) continue;
+        const [rawPath, rawAnchor = ''] = raw.split('#');
+        if (!rawPath && !rawAnchor) continue;
+        let decodedPath = rawPath;
+        let anchor = rawAnchor;
+        try { decodedPath = decodeURI(rawPath); anchor = decodeURI(rawAnchor); } catch { /* 按原始字符串检查 */ }
+        const absolute = !rawPath
+          ? sourceAbs
+          : rawPath.startsWith('/') ? resolve(REPO, decodedPath.replace(/^\/+/, '')) : resolve(dirname(sourceAbs), decodedPath);
+        const target = relative(REPO, absolute).replace(/\\/g, '/');
+        linkCount += 1;
+        if (!existsSync(absolute)) {
+          fail(`${file}:${index + 1}: Markdown 链接目标不存在：${raw}`);
+          continue;
+        }
+        const targetTracked = statSync(absolute).isDirectory() ? trackedDirectory(target) : trackedSet.has(target);
+        if (!targetTracked) {
+          fail(`${file}:${index + 1}: Markdown 链接目标不在 tracked 集合（本机 ignored 文件不能作为 tracked 文档依赖）：${raw}`);
+          continue;
+        }
+        if (anchor && statSync(absolute).isFile() && !anchorsAt(absolute).has(anchor)) {
+          fail(`${file}:${index + 1}: Markdown 链接锚点不存在：${raw}`);
+        }
+      }
+    }
+  }
+  return linkCount;
+}
+
+const docLinks = checkMarkdownDocs();
+
 if (violations.length > 0) {
   console.error(`[repo-infra] FAIL（${violations.length} 项违规）：`);
   for (const v of violations) console.error(`  - ${v}`);
@@ -348,5 +454,5 @@ if (violations.length > 0) {
 
 console.log(
   `[repo-infra] OK：${yamlChecked} 份工作流/Action 校验通过、precheck 规则自测通过（${tracked ? tracked.length : 0} 跟踪文件 0 误杀）、` +
-  `${winScripts.length} 个 Windows 脚本（ASCII+CRLF）、${pkgScriptTargets} 个脚本入口就位。`,
+  `${winScripts.length} 个 Windows 脚本（ASCII+CRLF）、${pkgScriptTargets} 个脚本入口、${docLinks} 条 Markdown 链接/锚点检查就位。`,
 );
