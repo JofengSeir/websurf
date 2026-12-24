@@ -1,6 +1,6 @@
 /** 将 RGBExp32 Lightmap 图集在上传期一次性解码为线性 RGBA16F DataTexture，供硬件双线性与 4-tap Cubic B-Spline Bicubic 使用。 */
 import * as THREE from 'three';
-import { create2dCanvas } from '../../render/create-renderer.js';
+import { create2dCanvas } from '../../render/canvas-compat.js';
 
 const HALF_FLOAT_MAX = 65504;
 

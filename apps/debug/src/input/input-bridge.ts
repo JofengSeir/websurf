@@ -3,8 +3,8 @@
 import type { PhysWorld } from '../../pkg/websurf_wasm.js';
 import type { PhysicsSnapshotMessage } from '../../../../src/debug-tools/types.js';
 import { BaseInputBridge } from '../../../../src/ts-shared/app/input-bridge-base.js';
-import type { RuntimeConfig } from '../config.js';
-import { applyConfigPatch } from '../config.js';
+import type { RuntimeConfig } from '../config/index.js';
+import { applyConfigPatch } from '../config/index.js';
 import { buildDebugPredictionParams } from '../../../../src/debug-tools/physics/prediction-params.js';
 import { PhysicsParams } from '../../../../src/debug-tools/physics/physics-params.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../../src/ts-shared/phys/param-defaults.js';

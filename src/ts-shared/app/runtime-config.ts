@@ -3,7 +3,7 @@
 import { PHYSICS_PARAM_DEFAULTS } from '../phys/param-defaults.js';
 import { COMPUTE_CAP_DEFAULT } from './compute-cap.js';
 import { HUD_DEFAULTS, type SpeedMode } from '../gameplay/practice.js';
-import type { OptimizeFlags } from '../../renderer-shared/config/optimize-flags.js';
+import type { OptimizeFlags } from './optimize-flags.js';
 
 export interface BasePhysicsConfig {
   mode: 'physics' | 'noclip';

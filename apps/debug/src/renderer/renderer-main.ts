@@ -5,10 +5,10 @@ import { installPoseEntry, cameraPoseOf, yawPitchRadOf } from '../../../../src/r
 import { installGameFrameProbe } from '../../../../src/renderer-shared/render/frame-probe.js';
 import * as THREE from 'three';
 // mosaic 画质切换：使用主线程 wasm 模块（main-wasm 懒初始化）
-import { ensureMainWasm, mosaic_decode } from '../main-wasm.js';
+import { ensureMainWasm, mosaic_decode } from '../wasm/main-wasm.js';
 // 主线程唯一物理线：PhysWorld 与 BspProcessor 同模块（main-wasm 已 initSync）
 import { PhysWorld } from '../../pkg/websurf_wasm.js';
-import type { RuntimeConfig } from '../config.js';
+import type { RuntimeConfig } from '../config/index.js';
 import type { DebugPlaneInfo as PlaneInfo } from '../../../../src/debug-tools/types.js';
 import type { SceneDataMessage } from '../../../../src/ts-shared/world/scene-data.js';
 

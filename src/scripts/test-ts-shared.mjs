@@ -105,7 +105,7 @@ async function loadTs(relPath, name) {
 const { createSimClock } = await loadTs('src/ts-shared/app/sim-clock.ts', 'sim-clock');
 const { KEY_MASK, keysToMask, maskToKeys } = await loadTs('src/ts-shared/input/key-mask.ts', 'key-mask');
 const { createConfigSync } = await loadTs('src/ts-shared/app/config-sync.ts', 'config-sync');
-const optimizeFlagsMod = await loadTs('src/renderer-shared/config/optimize-flags.ts', 'optimize-flags');
+const optimizeFlagsMod = await loadTs('src/ts-shared/app/optimize-flags.ts', 'optimize-flags');
 // 门平移换算是 `classes/brush.ts` 的一部分（独立成模块会让 debug 端的 `__esm` 包装差异
 // 触发 shared-artifacts 的跨端文本分叉判定），因此打包该文件后 import。
 const {
@@ -5418,7 +5418,7 @@ test('精简端读取旧档只开放指定画面设置，写回时保留未开�
 
 test('game 旧面板恢复个人操作偏好、准星、性能开关与计算帧率上限，但不覆盖物理/体型', async () => {
   const { restoreControls } = await loadTsBundle('apps/game/src/panel/panel-controller.ts', 'game-controls');
-  const { createConfig } = await loadTsBundle('apps/game/src/config.ts', 'game-config');
+  const { createConfig } = await loadTsBundle('apps/game/src/config/index.ts', 'game-config');
   const current = createConfig();
   restoreControls(current, {
     input: { noclipSpeed: 1200, sensitivity: 2.5 },

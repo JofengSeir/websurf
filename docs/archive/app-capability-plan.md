@@ -88,7 +88,7 @@
 
 按第 2 节同一口径，目标是 **game 从 14 项直接可调渲染设置降到 3 项，viewer 从 16 项降到 4 项，debug 补至 26 项**。性能预设来自另一张表，单独计算。先给 debug 补近裁面缩放，再收回 viewer 的高级调参入口，整个过程可以分两次验收。
 
-裁剪时先保留 [game 的 `competitive` 默认预设](../../apps/game/src/config.ts)和 debug、viewer 采用的 [平衡默认值](../../src/renderer-shared/config/optimize-flags.ts)。P4 处理原有自定义物理参数前，再决定哪些改为固定值，以及旧设置何时停止生效。这个决定不影响 P1 开工。
+裁剪时先保留 [game 的 `competitive` 默认预设](../../apps/game/src/config/index.ts)和 debug、viewer 采用的 [平衡默认值](../../src/ts-shared/app/optimize-flags.ts)。P4 处理原有自定义物理参数前，再决定哪些改为固定值，以及旧设置何时停止生效。这个决定不影响 P1 开工。
 
 ### game 必须通过的练习场景
 

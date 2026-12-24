@@ -1,7 +1,7 @@
 /** debug 端运行时配置：扩展共享配置基座，补齐调试可视化与完整参数段。 */
 
-import { OPTIMIZE_DEFAULTS, productOptimize } from '../../../src/renderer-shared/config/optimize-flags.js';
-import { mode } from '../../../src/ts-shared/app/profile.js';
+import { OPTIMIZE_DEFAULTS, productOptimize } from '../../../../src/renderer-shared/config/optimize-flags.js';
+import { mode } from '../../../../src/ts-shared/app/profile.js';
 import {
   applyConfigPatch as sharedApplyConfigPatch,
   DEFAULT_BASE_HUD,
@@ -16,7 +16,7 @@ import {
   type CrosshairConfig,
   type OptimizeConfig,
   type TextureConfig,
-} from '../../../src/ts-shared/app/runtime-config.js';
+} from '../../../../src/ts-shared/app/runtime-config.js';
 
 export type { CrosshairConfig, OptimizeConfig, TextureConfig };
 

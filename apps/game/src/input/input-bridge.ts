@@ -1,8 +1,8 @@
 /** 配置与状态桥：把面板参数、重生/传送/死亡阈值及地图 convar 同步给主线程单权威物理。 */
 
 import { BaseInputBridge } from '../../../../src/ts-shared/app/input-bridge-base.js';
-import type { RuntimeConfig } from '../config.js';
-import { applyConfigPatch, applyMapPhysicsParam, buildPhysicsParams } from '../config.js';
+import type { RuntimeConfig } from '../config/index.js';
+import { applyConfigPatch, applyMapPhysicsParam, buildPhysicsParams } from '../config/index.js';
 import type { RendererMain } from '../renderer/renderer-main.js';
 
 export class InputBridge extends BaseInputBridge<RuntimeConfig, RendererMain> {

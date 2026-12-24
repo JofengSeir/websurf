@@ -1,6 +1,6 @@
 /** 默认配置纹理包（textures.mtz，MTZ 容器）的加载与解压。 */
 
-import { ensureMainWasm, decompress_mtz, parse_mtz_index } from './main-wasm.js';
+import { ensureMainWasm, decompress_mtz, parse_mtz_index } from './wasm/main-wasm.js';
 import { fetchMtzIndex } from '../../../src/ts-shared/materials/defaults.js';
 import { base64ToBytes } from '../../../src/ts-shared/wasm/loader.js';
 

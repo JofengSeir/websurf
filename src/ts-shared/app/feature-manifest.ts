@@ -58,7 +58,7 @@ export const APP_FEATURES: Record<string, readonly FeatureId[]> = {
 export const SLIM_APP_SHELL_FILES: Record<string, readonly string[]> = {
   game: [
     'app.ts',
-    'config.ts',
+    'config/index.ts',
     'input/input-bridge.ts',
     'panel/panel-controller.ts',
     'renderer/renderer-main.ts',

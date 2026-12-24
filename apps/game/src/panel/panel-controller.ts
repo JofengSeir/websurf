@@ -1,4 +1,4 @@
-import { DEFAULT_CONFIG, type RuntimeConfig } from '../config.js';
+import { DEFAULT_CONFIG, type RuntimeConfig } from '../config/index.js';
 import type { RendererMain } from '../renderer/renderer-main.js';
 import type { InputBridge } from '../input/input-bridge.js';
 import {

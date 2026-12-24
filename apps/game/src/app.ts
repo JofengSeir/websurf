@@ -1,7 +1,7 @@
 /** WebSurf-game — 主线程入口（`main` 装配全流程，文件末 `void main` 触发）。 */
 
-import { createConfig, LOCKED_TICK_RATE, applyConfigPatch } from './config.js';
-import type { RuntimeConfig } from './config.js';
+import { createConfig, LOCKED_TICK_RATE, applyConfigPatch } from './config/index.js';
+import type { RuntimeConfig } from './config/index.js';
 import { BspProcessor, decode_vtf_to_png, decompress_mtz } from '../pkg/websurf_wasm.js';
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';

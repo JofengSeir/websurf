@@ -15,7 +15,7 @@ import {
   OPTIMIZE_KEYS,
   OPTIMIZE_PRESETS,
   type OptimizeFlags,
-} from '../../renderer-shared/config/optimize-flags.js';
+} from './optimize-flags.js';
 
 export type OptimizeFlagKey = keyof OptimizeFlags;
 

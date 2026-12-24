@@ -1,9 +1,9 @@
 /** game 端运行时配置：扩展共享配置基座，补齐 game 专属物理参数与地图参数映射。 */
 
-import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../src/renderer-shared/shader/lightmap-shader.js';
-import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../src/ts-shared/phys/params.js';
-import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
-import { productOptimize } from '../../../src/renderer-shared/config/optimize-flags.js';
+import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
+import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../../src/ts-shared/phys/params.js';
+import { PHYSICS_PARAM_DEFAULTS } from '../../../../src/ts-shared/phys/param-defaults.js';
+import { productOptimize } from '../../../../src/renderer-shared/config/optimize-flags.js';
 import {
   applyConfigPatch as sharedApplyConfigPatch,
   DEFAULT_BASE_HUD,
@@ -18,7 +18,7 @@ import {
   type CrosshairConfig,
   type OptimizeConfig,
   type TextureConfig,
-} from '../../../src/ts-shared/app/runtime-config.js';
+} from '../../../../src/ts-shared/app/runtime-config.js';
 
 export type { CrosshairConfig, OptimizeConfig, TextureConfig };
 

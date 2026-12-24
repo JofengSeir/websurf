@@ -6,7 +6,7 @@ import {
   mergeOptimizeFlags,
   productOptimize,
   type OptimizeFlags,
-} from '../../renderer-shared/config/optimize-flags.js';
+} from './optimize-flags.js';
 
 export const HUD_KEYS = ['showCrosshair', 'showSpeed', 'showKeys', 'showFps'] as const;
 type SpeedModeKey = keyof typeof SPEED_MODES;

@@ -2,7 +2,7 @@
 
 import * as THREE from 'three';
 import { PhysWorld, mosaic_decode, initSync } from '../../pkg/websurf_wasm.js';
-import { LOCKED_TICK_RATE, type RuntimeConfig } from '../config.js';
+import { LOCKED_TICK_RATE, type RuntimeConfig } from '../config/index.js';
 import type { SceneDataMessage } from '../../../../src/ts-shared/world/scene-data.js';
 import { KEY_MASK } from '../../../../src/ts-shared/input/key-mask.js';
 import { base64ToBytes } from '../../../../src/ts-shared/wasm/loader.js';

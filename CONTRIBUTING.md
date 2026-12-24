@@ -31,7 +31,7 @@
 | [渲染偏好](src/renderer-shared/config/render-prefs.ts) | game 和 viewer 从本端存档只应用开放项。保存时，在同版本的有效旧档上更新开放项。比如改视野后，旧档的近裁面缩放仍保留，正常加载时用默认缩放。 |
 | 诊断链接 | `?prefs=default` 或 `?prefs=<base64(JSON)>` 优先于存档，可临时覆盖未开放的渲染项。该覆盖本身不写入存档。测试普通存档时先去掉 `prefs`。 |
 | [game 操作偏好](apps/game/src/panel/panel-controller.ts) | 优先读 `vbsp:gameControls:v1`。缺少时从 `__version` 为 2 的 `vbsp:panelPrefs` 恢复灵敏度、转向速度、穿墙速度、HUD、准星自定义、性能开关与计算频率上限。旧物理参数、穿墙开关状态和碰撞箱不生效。新设置写入新键，旧面板档保留。 |
-| [性能预设](src/renderer-shared/config/optimize-flags.ts) | game 保留自定义开关组合（默认基准为「竞速极速」）；viewer 只恢复匹配完整预设的组合（默认「默认平衡」）。 |
+| [性能预设](src/ts-shared/app/optimize-flags.ts) | game 保留自定义开关组合（默认基准为「竞速极速」）；viewer 只恢复匹配完整预设的组合（默认「默认平衡」）。 |
 
 ## 构建与排查
 

@@ -14,12 +14,11 @@ import type { EntityEvent, ThrusterState, WorldTextUpdate } from '../entity/type
 import type { MapLoadType } from '../entity/classes/logic.js';
 import type { MapZone, MapZoneLayout } from '../gameplay/map-zones.js';
 import type { RoundController, RoundState } from '../gameplay/round-controller.js';
-import type { LightingMode } from '../../renderer-shared/shader/lightmap-shader.js';
 import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
 import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
 import type { RenderEntityCmd } from '../../renderer-shared/render/render-sab.js';
-import { createScreenFade, type CoreScreenFade } from '../../renderer-shared/render/screen-fade.js';
-import { createGameTextOverlay, type CoreGameTextOverlay } from '../../renderer-shared/render/game-text-overlay.js';
+import { createScreenFade, type CoreScreenFade } from '../dom/screen-fade.js';
+import { createGameTextOverlay, type CoreGameTextOverlay } from '../dom/game-text-overlay.js';
 import type {
   AttackResult,
   FrameOverlay,
@@ -575,7 +574,7 @@ export abstract class RendererMainBase {
   }
 
   /** 当前光照模式（面板回填与诊断用；读共享会话）。 */
-  getLightingMode(): LightingMode {
+  getLightingMode(): ReturnType<RenderSession['getLightingMode']> {
     return this.session?.getLightingMode() ?? 'baked';
   }
 

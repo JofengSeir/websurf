@@ -19,14 +19,14 @@ import { bindCustomTeleportPanel } from '../../../src/debug-tools/custom-telepor
 import { installDebugConsoleApi } from '../../../src/debug-tools/console-debug.js';
 import { mountDebugRoundPanel, type DebugRoundPanelHandle } from '../../../src/debug-tools/round-panel.js';
 import { mountDebugWeaponPanel, type DebugWeaponPanelHandle } from '../../../src/debug-tools/weapon-panel.js';
-import { createConfig, applyConfigPatch } from './config.js';
+import { createConfig, applyConfigPatch } from './config/index.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { loadDefaultTexturePack } from './default-pack.js';
 import { buildStemIndex } from '../../../src/ts-shared/materials/defaults.js';
-import { ensureMainWasm, mainWasmUrl, mosaic_decode } from './main-wasm.js';
+import { ensureMainWasm, mainWasmUrl, mosaic_decode } from './wasm/main-wasm.js';
 // 主线程侧的 WASM 入口：BSP 解析与 MTZ 解压（与 Worker 各自的 wasm 模块实例）
 import { BspProcessor, decode_vtf_to_png, decompress_mtz, parse_mtz_index } from '../pkg/websurf_wasm.js';
-import type { RuntimeConfig } from './config.js';
+import type { RuntimeConfig } from './config/index.js';
 import type { PhysicsSnapshotMessage } from '../../../src/debug-tools/types.js';
 import type { SceneDataMessage } from '../../../src/ts-shared/world/scene-data.js';
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
@@ -1012,7 +1012,7 @@ function loadUiPrefs(): void {
 	}
 }
 
-/** 把 `config.optimize` 整段写进共享运行时开关（`src/renderer-shared/config/optimize-flags.ts`）。 */
+/** 把 `config.optimize` 整段写进共享运行时开关（`src/ts-shared/app/optimize-flags.ts`）。 */
 function applyOptimizeFlags(): void {
 	setOptimizeFlags(config.optimize);
 }

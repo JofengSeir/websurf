@@ -2,9 +2,9 @@
 
 import { buildWorldBundle } from '../phys/world-builder.js';
 import { loadBspInWorker } from './bsp-worker-client.js';
-import { collectSkyboxFaces, type SkyboxProcessorLike } from '../../renderer-shared/environment/skybox.js';
-import { fogParamsFromEntities } from '../../renderer-shared/environment/fog-controller.js';
-import { skyCameraFromEntities } from '../../renderer-shared/environment/miniature-sky.js';
+import { collectSkyboxFaces, type SkyboxProcessorLike } from '../world/skybox-extract.js';
+import { fogParamsFromEntities } from '../world/fog-controller.js';
+import { skyCameraFromEntities } from '../world/sky-camera.js';
 
 type WorkerLoadParams = Parameters<typeof loadBspInWorker>[0];
 type MainWorldBundle = Awaited<ReturnType<typeof buildWorldBundle>>;
