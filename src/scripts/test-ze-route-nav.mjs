@@ -288,6 +288,19 @@ test('大落差下降：maxDrop 足够时直接走下去/落到下层，不计�
   assert.ok(Math.min(...dropped.path.map(p => p[1])) <= -600);
 });
 
+test('空气墙在 32 HU 之外也阻断自然下落与跳跃，不能用地面落点绕过', () => {
+  const trace = { line: makeTrace([
+    box(-300, 40, -20, 0, -300, 300),
+    box(40, 500, -620, -600, -300, 300),
+    box(52, 60, -20, 160, -300, 300),
+  ]) };
+  const options = { maxDrop: 1024, jumpUp: 50, maxJumpDistance: 180, jumpApex: 52.5625, jumpGravity: 800 };
+  const r = run([0, 0, 0], [72, -600, 0], trace, { ...options, maxExpanded: 3000 });
+  assert.notEqual(r.status, 'found', '穿过空气墙落到下层不应可达');
+  const search = new ZePathSearch([0, 0, 0], [72, -600, 0], trace, options);
+  const network = search.buildReachableNetwork({ includeJumps: true });
+  assert.equal(network.nodes.some(p => p[1] < -100), false, '可达网不应把空气墙后的低层并入');
+});
 test('薄高墙不可被节点穿越或稀疏跳跃采样跳过', () => {
   const trace = { line: makeTrace([
     ground(-300, 900, -40, 40),

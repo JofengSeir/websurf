@@ -22,10 +22,6 @@ const TRACE_CLEAR_EPS = 1e-3;
 /** 默认 Source 跳跃参数（HU、HU/s²）：apex 52.5625，g=800，起跳速度≈290；实际可用抬升受 jumpUp 约束。 */
 const JUMP_APEX_HU = 52.5625;
 const JUMP_GRAVITY = 800;
-const AIR_FOOTPRINT: ReadonlyArray<readonly [number, number]> = [
-  [0, 0], [10, 0], [-10, 0], [0, 10], [0, -10], [15, 15], [15, -15], [-15, 15], [-15, -15],
-];
-
 /** 四邻域：保证拐点只发生在真实廊道转角，压缩后 L 形走廊稳定为 3 点。 */
 const NEIGHBORS: ReadonlyArray<readonly [number, number]> = [
   [1, 0], [0, 1], [-1, 0], [0, -1],
@@ -562,6 +558,8 @@ export class ZePathSearch {
         const hit = this.rayFloor(x, z, top, bottom);
         if (!hit) return false;
         if (hit.y < Math.min(ay, by) - SURFACE_TOLERANCE || hit.y > Math.max(ay, by) + SURFACE_TOLERANCE) return false;
+        // 下降段要求中间落脚面随坡度连续过渡；只落在高低端范围内的远低层/平台外高层不算可走下去。
+        if (Math.abs(hit.y - expected) > Math.max(this.stepUp, SURFACE_TOLERANCE) + EPS) return false;
       } else {
         const hit = this.rayFloor(x, z, expected + this.stepUp, expected - Math.max(this.maxDrop, 80));
         if (!hit) return false;
@@ -657,26 +655,66 @@ export class ZePathSearch {
     return true;
   }
 
-  /** 相邻格的大落差下降：走下台沿/落地，不是跳跃；要求起跳侧前方无墙且落点身体净空已由调用方校验。 */
+  /** 走下台沿/自然下落：沿真实支撑边缘走到起跳点，再校验整段下降轨迹的墙体/夹层碰撞与落点物理可达。 */
   private fallEdgeWalkable(from: NavPoint, to: ZeVec3): boolean {
     const dy = to[1] - from.y;
     if (dy >= -0.5 || -dy > this.maxDrop + EPS) return false;
-    const horiz = Math.hypot(to[0] - from.x, to[2] - from.z);
+    const dx = to[0] - from.x; const dz = to[2] - from.z;
+    const horiz = Math.hypot(dx, dz);
     if (horiz < 1e-3) return false;
     const levelTime = 2 * Math.sqrt((2 * this.jumpApex) / this.jumpGravity);
     const runSpeed = this.maxJumpDistance > 0 && levelTime > 0 ? this.maxJumpDistance / levelTime : 250;
     const fallReach = runSpeed * Math.sqrt((2 * -dy) / this.jumpGravity);
     if (horiz > Math.max(this.cellSize, fallReach) + 4) return false;
-    // 检查迈出前第一步的低躯干/头部通道，避免隔着墙判定可掉到墙后。
-    const checkLen = Math.min(horiz, 32);
-    const tx = from.x + ((to[0] - from.x) / horiz) * checkLen;
-    const tz = from.z + ((to[2] - from.z) / horiz) * checkLen;
-    return this.bodySweepClear(from.x, from.y, from.z, tx, from.y, tz, false);
+    // 先沿 XZ 采样找到仍能由起始楼层支撑的台沿；只把这一段当作水平接近段。
+    const supportSamples = Math.max(1, Math.ceil(horiz / 8));
+    let supportedT = 0;
+    for (let s = 1; s <= supportSamples; s++) {
+      const t = s / supportSamples;
+      const x = from.x + dx * t; const z = from.z + dz * t;
+      const hit = this.rayFloor(x, z, from.y + this.stepUp, from.y - SURFACE_TOLERANCE - 0.5);
+      if (!hit || Math.abs(hit.y - from.y) > SURFACE_TOLERANCE) break;
+      supportedT = t;
+    }
+    // 角色碰撞箱半宽 16 HU：中心离开台沿后还要等后半身越过台沿才真正失重。
+    const takeT = Math.min(1, supportedT + 16 / Math.max(horiz, 1e-3));
+    const takeX = from.x + dx * takeT; const takeZ = from.z + dz * takeT;
+    // 接近段必须整段无墙/无夹层遮挡（覆盖身体宽度，不只测前 32 HU）。
+    if (takeT > 0 && !this.bodySweepClear(from.x, from.y, from.z, takeX, from.y, takeZ, false)) return false;
+    const remainX = to[0] - takeX; const remainZ = to[2] - takeZ;
+    const remainH = Math.hypot(remainX, remainZ);
+    const drop = from.y - to[1];
+    const airTime = Math.sqrt((2 * drop) / this.jumpGravity);
+    if (!Number.isFinite(airTime) || airTime <= 0 || remainH / airTime > runSpeed + 4) return false;
+    // 沿抛物线切片扫掠整个玩家脚印/高度；切片按弦高误差 ≤1 HU 与水平位移 ≤12 HU 取值。
+    const samples = Math.max(8, Math.ceil(Math.sqrt(drop)), Math.ceil(remainH / 12));
+    const points: ZeVec3[] = [[takeX, from.y, takeZ]];
+    for (let s = 1; s <= samples; s++) {
+      const t = s / samples;
+      points.push([takeX + remainX * t, from.y - drop * t * t, takeZ + remainZ * t]);
+    }
+    return this.pathBodySweepClear(points);
+  }
+
+  /** 沿轨迹逐段扫掠完整脚印与脚底/躯干/头顶三层高度，捕捉墙、空气墙、夹层与地面。 */
+  private pathBodySweepClear(points: readonly ZeVec3[]): boolean {
+    if (!this.trace || points.length < 2) return false;
+    const lower = Math.min(70, this.stepUp + 8);
+    const heights = lower < 70 ? [2, lower, 71] : [2, 71];
+    for (let i = 1; i < points.length; i++) {
+      const a = points[i - 1]; const b = points[i];
+      for (const [ox, oz] of FOOTPRINT) {
+        for (const h of heights) {
+          if (this.lineBlocked(a[0] + ox, a[1] + h, a[2] + oz, b[0] + ox, b[1] + h, b[2] + oz)) return false;
+        }
+      }
+    }
+    return true;
   }
 
   /**
    * 跳跃可达性：默认 Source 跳跃抛物线（apex 52.5625、g=800），按落地高差缩短/延长可用水平距离；
-   * 全程用多偏移竖向身体柱检查是否撞墙/顶，落点站立净空由调用方 bodyClearAt 检查。
+   * 全程按抛物线轨迹扫掠完整身体脚印（脚底/躯干/头顶），落点站立净空由调用方 bodyClearAt 检查。
    */
   private jumpEdgeWalkable(from: NavPoint, to: ZeVec3): boolean {
     if (!this.trace) return false;
@@ -692,48 +730,26 @@ export class ZePathSearch {
     if (horiz > this.maxJumpDistance * (airTime / levelTime) + EPS) return false;
     if (dy > 0.5) {
       // 向上跳：允许先原地升到高点上方，再横向落到高台（空中可转向/贴墙起跳），
-      // 逐段验证上升柱与高点横移净空；否则线性插值会刚起跳就撞到台沿侧面而误判不可跳。
-      for (let s = 1; s <= 8; s++) {
-        const footY = from.y + this.jumpApex * (s / 8);
-        if (!this.airClearAt(from.x, footY, from.z)) return false;
-      }
+      // 用「上升 → 高点横移 → 落台」折线逐段扫掠整个身体，避免线柱采样漏掉窄墙/台沿。
       const cruiseY = from.y + this.jumpApex;
+      const points: ZeVec3[] = [[from.x, from.y, from.z], [from.x, cruiseY, from.z]];
       const samples = Math.max(6, Math.ceil(horiz / 12));
-      for (let s = 1; s < samples; s++) {
+      for (let s = 1; s <= samples; s++) {
         const t = s / samples;
-        const x = from.x + (to[0] - from.x) * t;
-        const z = from.z + (to[2] - from.z) * t;
-        if (!this.airClearAt(x, cruiseY, z)) return false;
+        points.push([from.x + (to[0] - from.x) * t, cruiseY, from.z + (to[2] - from.z) * t]);
       }
-      return true;
+      points.push([to[0], to[1], to[2]]);
+      return this.pathBodySweepClear(points);
     }
-    const samples = Math.max(8, Math.ceil(horiz / 10));
-    for (let s = 1; s < samples; s++) {
+    const samples = Math.max(8, Math.ceil(airTime * 10), Math.ceil(horiz / 12));
+    const points: ZeVec3[] = [[from.x, from.y, from.z]];
+    for (let s = 1; s <= samples; s++) {
       const t = s / samples;
       const time = t * airTime;
       const footY = from.y + vy * time - 0.5 * this.jumpGravity * time * time;
-      const x = from.x + (to[0] - from.x) * t;
-      const z = from.z + (to[2] - from.z) * t;
-      if (!this.airClearAt(x, footY, z)) return false;
+      points.push([from.x + (to[0] - from.x) * t, footY, from.z + (to[2] - from.z) * t]);
     }
-    return true;
+    return this.pathBodySweepClear(points);
   }
 
-  /** 腾空中的身体柱净空：9 个脚印偏移在脚上 2..71 HU 内不得撞到任何几何/地板（可越过平台边缘）。 */
-  private airClearAt(x: number, footY: number, z: number): boolean {
-    if (!this.trace) return false;
-    for (const [ox, oz] of AIR_FOOTPRINT) {
-      const top = footY + 71;
-      const bottom = footY + 2;
-      let res: ArrayLike<number>;
-      try {
-        this.traceCount++;
-        res = this.trace.line(x + ox, top, z + oz, x + ox, bottom, z + oz);
-      } catch { return false; }
-      if (!res || res.length < 1) return false;
-      const f = Number(res[0]);
-      if (!Number.isFinite(f) || f < 1 - TRACE_CLEAR_EPS) return false;
-    }
-    return true;
-  }
 }
