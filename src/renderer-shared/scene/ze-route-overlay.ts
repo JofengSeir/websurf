@@ -2,8 +2,8 @@
 
 import * as THREE from 'three';
 import { ZeAnchorTracker, collectZeHumanTargets, scanZeWorld } from '../../ts-shared/gameplay/ze-route.js';
-import { buildZeReachableNetwork } from '../../ts-shared/gameplay/ze-route-reachability.js';
-import type { ZeReachableNetwork } from '../../ts-shared/gameplay/ze-route-reachability.js';
+import { startZeReachability, isZeTargetReachable } from '../../ts-shared/gameplay/ze-route-reachability.js';
+import type { ZeReachableNetwork, ZeReachabilityJob, ZeReachabilityProgress } from '../../ts-shared/gameplay/ze-route-reachability.js';
 import type {
   ZePathSearchOptions, ZeRouteAnchor, ZeRouteEntity, ZeRoutePlayer, ZeTraceRuntime,
 } from '../../ts-shared/gameplay/ze-route-types.js';
@@ -42,6 +42,7 @@ const SCAN_INTERVAL_MS = 500;
 const TARGET_BUCKET_HU = 32;
 const TARGET_SEPARATION_HU = 180;
 const COLLISION_STABLE_MS = 350;
+const REACH_FRAME_BUDGET_MS = 4;
 const COLLAPSE_KEY = 'vbsp:zeRouteGuide:collapsed';
 const NETWORK_COLOR = 0x35e0c2;
 const PORTAL_LINK_COLOR = 0xb58cff;
@@ -136,6 +137,11 @@ function readNavOptions(host: ZeRouteOverlayHost): ZePathSearchOptions {
   return { jumpUp: Math.max(0, apex - 2), maxJumpDistance, jumpApex: apex, jumpGravity: gravity, maxDrop: LARGE_DROP_HU };
 }
 
+function networkRadiusFor(start: readonly number[], goal: readonly number[]): number {
+  const distance = Math.hypot(goal[0] - start[0], goal[2] - start[2]);
+  return Math.ceil(Math.max(3072, distance + 1200) / 1024) * 1024;
+}
+
 function buildMarker(color: number, ringRadius: number): MarkerSet {
   const group = new THREE.Group();
   group.visible = false;
@@ -190,6 +196,11 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
   let lastRevisionSeen = '';
   let revisionChangedAt = 0;
   let builtKey = '';
+  let builtRevision = '';
+  let activeKey = '';
+  let activeRevision = '';
+  let reachJob: ZeReachabilityJob | null = null;
+  let buildProgress: ZeReachabilityProgress | null = null;
   let reachNetwork: ZeReachableNetwork | null = null;
   let networkLines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | null = null;
   let networkPoints: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> | null = null;
@@ -273,6 +284,11 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     networkLines = null; networkPoints = null; portalLines = null;
   };
 
+  const cancelReachJob = (): void => {
+    if (reachJob) { reachJob.cancel(); reachJob = null; }
+    activeKey = ''; activeRevision = ''; buildProgress = null;
+  };
+
   const renderNetwork = (): void => {
     clearNetworkObjects();
     if (!group || !visible || !reachNetwork || reachNetwork.nodes.length === 0) return;
@@ -316,6 +332,7 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     hud.hidden = !visible;
     if (!visible || !tAnchor) { lastHudKey = ''; return; }
     const goalLabel = primaryGoal?.label ?? '等待目标出现';
+    const targetReachable = !!(primaryGoal && reachNetwork && isZeTargetReachable(reachNetwork, primaryGoal.pos));
     let statusText = '';
     let tone = 'none';
     let state = 'none';
@@ -325,13 +342,23 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
       statusText = '缺少碰撞探针，无法计算可达路径'; tone = 'error'; state = 'error';
     } else if (computeError) {
       statusText = '可达路径计算中断'; tone = 'error'; state = 'error';
+    } else if (reachJob) {
+      statusText = buildProgress
+        ? `正在计算可达路径…\n${buildProgress.nodes} 格 / ${buildProgress.edges} 边`
+        : '正在计算可达路径…';
+      state = 'searching';
     } else if (reachNetwork) {
-      statusText = `可达路径 · ${reachNetwork.nodes.length} 格 / ${reachNetwork.edges.length} 边\n${reachNetwork.targetReachable ? '目标可达' : '目标尚未连通'}`;
-      state = reachNetwork.targetReachable ? 'reachable' : 'partial';
+      statusText = `可达路径 · ${reachNetwork.nodes.length} 格 / ${reachNetwork.edges.length} 边\n${targetReachable ? '目标可达' : '目标尚未连通'}`;
+      state = targetReachable ? 'reachable' : 'partial';
     } else {
-      statusText = '正在计算可达路径…'; state = 'searching';
+      statusText = '正在计算可达路径…';
+      state = 'searching';
     }
-    const key = `${tAnchor.label}|${tAnchor.pos.join(',')}|${goalLabel}|${primaryGoal?.pos.join(',') ?? ''}|${statusText}|${state}|${collapsed}|${currentWorld?.revision ?? ''}|${reachNetwork?.nodes.length ?? 0}:${reachNetwork?.edges.length ?? 0}`;
+    const netNodes = reachNetwork?.nodes.length ?? buildProgress?.nodes ?? 0;
+    const netEdges = reachNetwork?.edges.length ?? buildProgress?.edges ?? 0;
+    const netPortals = reachNetwork?.portals.length ?? buildProgress?.portals ?? 0;
+    const netOrigins = reachNetwork?.origins ?? buildProgress?.origins ?? 0;
+    const key = `${tAnchor.label}|${tAnchor.pos.join(',')}|${goalLabel}|${primaryGoal?.pos.join(',') ?? ''}|${statusText}|${state}|${collapsed}|${currentWorld?.revision ?? ''}|${netNodes}:${netEdges}:${netPortals}:${netOrigins}`;
     if (key === lastHudKey) return;
     lastHudKey = key;
     startEl.textContent = tAnchor.label; startEl.title = tAnchor.label;
@@ -340,18 +367,19 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     hud.dataset.state = state;
     hud.dataset.startKind = tAnchor.kind;
     if (primaryGoal) hud.dataset.targetKind = primaryGoal.kind; else delete hud.dataset.targetKind;
-    hud.dataset.reachable = reachNetwork ? (reachNetwork.targetReachable ? '1' : '0') : '';
-    hud.dataset.navNetNodes = String(reachNetwork?.nodes.length ?? 0);
-    hud.dataset.navNetEdges = String(reachNetwork?.edges.length ?? 0);
-    hud.dataset.navNetPortals = String(reachNetwork?.portals.length ?? 0);
-    hud.dataset.navNetOrigins = String(reachNetwork?.origins ?? 0);
+    hud.dataset.reachable = reachNetwork ? (targetReachable ? '1' : '0') : '';
+    hud.dataset.navNetNodes = String(netNodes);
+    hud.dataset.navNetEdges = String(netEdges);
+    hud.dataset.navNetPortals = String(netPortals);
+    hud.dataset.navNetOrigins = String(netOrigins);
     hud.dataset.navNetComplete = reachNetwork ? (reachNetwork.complete ? '1' : '0') : '';
     hud.dataset.worldRevision = currentWorld?.revision ?? '';
   };
 
   const hideAll = (): void => {
     visible = false; tAnchor = null; goals = []; primaryGoal = null; currentWorld = null;
-    lastRevisionSeen = ''; revisionChangedAt = 0; builtKey = ''; computeError = false;
+    lastRevisionSeen = ''; revisionChangedAt = 0; builtKey = ''; builtRevision = ''; computeError = false;
+    cancelReachJob();
     reachNetwork = null; clearNetworkObjects();
     placeMarker(startMarker, null); placeMarker(targetMarker, null);
     updateHud();
@@ -385,25 +413,60 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     if (world.revision !== lastRevisionSeen) { lastRevisionSeen = world.revision; revisionChangedAt = now; }
     const trace = readTrace(host);
     if (!primaryGoal || !trace) {
-      reachNetwork = null; builtKey = ''; clearNetworkObjects(); updateHud(); return;
+      cancelReachJob(); reachNetwork = null; builtKey = ''; builtRevision = ''; clearNetworkObjects(); updateHud(); return;
     }
     const navOptions = readNavOptions(host);
-    const key = `${world.mapName}|${world.revision}|${tAnchor.kind}|${quantize(tAnchor.pos, TARGET_BUCKET_HU)}|${quantize(primaryGoal.pos, TARGET_BUCKET_HU)}|${navOptions.jumpApex}:${navOptions.jumpGravity}:${navOptions.jumpUp}:${navOptions.maxJumpDistance}`;
-    if (key === builtKey && reachNetwork) { updateHud(); return; }
-    if (now - revisionChangedAt < COLLISION_STABLE_MS) { updateHud(); return; }
-    computeError = false;
-    try {
-      reachNetwork = buildZeReachableNetwork({ start: tAnchor.pos, goal: primaryGoal.pos, trace, world, navOptions });
-      builtKey = key;
-    } catch {
-      reachNetwork = null; computeError = true; builtKey = '';
+    const radius = networkRadiusFor(tAnchor.pos, primaryGoal.pos);
+    const portalKey = world.portals.map(p => [
+      p.triggerIndex, p.enabled ? 1 : 0, p.allowT ? 1 : 0, p.special ? 1 : 0,
+      p.destinationPos ? p.destinationPos.join(',') : '-',
+      p.entryBoxes.map(b => `${b.mins.join(',')}:${b.maxs.join(',')}`).join('/'),
+    ].join(':')).join('|');
+    const key = `${world.mapName}|${tAnchor.kind}|${quantize(tAnchor.pos, TARGET_BUCKET_HU)}|${radius}|${portalKey}|${navOptions.jumpApex}:${navOptions.jumpGravity}:${navOptions.jumpUp}:${navOptions.maxJumpDistance}`;
+    const updated = world.revision === builtRevision;
+    if (key === builtKey && reachNetwork && updated) { updateHud(); return; }
+    if (key === activeKey && reachJob) { updateHud(); return; }
+    if (key === builtKey && reachNetwork && !updated && now - revisionChangedAt < COLLISION_STABLE_MS) {
+      // 动态碰撞物仍在动时保留上一份可达网，不取消/不重建；等碰撞稳定 350ms 后再刷新。
+      updateHud(); return;
     }
-    renderNetwork();
+    const refresh = key === builtKey && !!reachNetwork;
+    cancelReachJob();
+    if (!refresh) { reachNetwork = null; clearNetworkObjects(); }
+    builtKey = ''; builtRevision = '';
+    computeError = false;
+    reachJob = startZeReachability({ start: tAnchor.pos, goal: primaryGoal.pos, trace, world, navOptions, radius });
+    activeKey = key; activeRevision = world.revision;
+    reachJob.step(2);
+    buildProgress = reachJob.progress;
+    if (reachJob.done) {
+      const result = reachJob.result();
+      reachJob = null; buildProgress = null;
+      if (result) { reachNetwork = result; builtKey = activeKey; builtRevision = activeRevision; renderNetwork(); }
+      else computeError = true;
+      activeKey = '';
+      activeRevision = '';
+    }
     updateHud();
   };
 
   const animate = (now: number): void => {
     if (disposed || !visible) return;
+    if (reachJob) {
+      const finished = reachJob.step(REACH_FRAME_BUDGET_MS);
+      buildProgress = reachJob.progress;
+      if (finished) {
+        const result = reachJob.result();
+        const doneKey = activeKey;
+        const doneRevision = activeRevision;
+        reachJob = null; buildProgress = null; activeKey = ''; activeRevision = '';
+        if (result) { reachNetwork = result; builtKey = doneKey; builtRevision = doneRevision; renderNetwork(); }
+        else { reachNetwork = null; builtKey = ''; builtRevision = ''; computeError = true; }
+        updateHud();
+      } else {
+        updateHud();
+      }
+    }
     const pulse = 0.5 + 0.5 * Math.sin(now * 0.0045);
     if (startMarker) {
       const s = 0.9 + pulse * 0.14;
@@ -434,6 +497,7 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
       if (timer !== 0) window.clearInterval(timer);
       if (raf !== 0) cancelAnimationFrame(raf);
       clearNetworkObjects();
+      cancelReachJob();
       if (startMarker) { disposeMarker(startMarker); startMarker = null; }
       if (targetMarker) { disposeMarker(targetMarker); targetMarker = null; }
       if (group) { group.removeFromParent(); group = null; }

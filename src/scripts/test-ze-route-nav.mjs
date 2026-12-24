@@ -32,7 +32,7 @@ for (const file of built.outputFiles) {
   if (file.path.endsWith('ze-route-nav.js')) navFile = file.path;
 }
 const { ZePathSearch } = await import(pathToFileURL(navFile).href);
-const { buildZeReachableNetwork } = await import(pathToFileURL(path.join(tmpDir, 'ze-route-reachability.js')).href);
+const { buildZeReachableNetwork, startZeReachability, isZeTargetReachable } = await import(pathToFileURL(path.join(tmpDir, 'ze-route-reachability.js')).href);
 
 function ground(xmin, xmax, zmin, zmax, top = 0) {
   return { min: [xmin, top - 300, zmin], max: [xmax, top, zmax] };
@@ -340,4 +340,37 @@ test('可达路径网：物理不通的出口由可达传送门并入同一张�
   assert.equal(blocked.portals.length, 0);
   assert.equal(blocked.targetReachable, false);
   assert.equal(blocked.nodes.some(node => node[0] > 1000), false);
+  assert.equal(isZeTargetReachable(reach, [1200, 0, 0]), true);
+  assert.equal(isZeTargetReachable(reach, [3600, 0, 0]), false);
+});
+
+test('可达任务分片：小预算多步结果与同步一致，取消立即终止', () => {
+  const trace = { line: makeTrace([ground(-300, 2600, -900, 900)]) };
+  const world = { mapName: 'ze_test', isZe: true, revision: 'r1', tSpawns: [], ctSpawns: [], portals: [] };
+  const input = {
+    start: [0, 0, 0], goal: [2200, 0, 0], trace, world,
+    navOptions: { jumpUp: 0, maxJumpDistance: 0, maxDrop: 4096 },
+  };
+  const sync = buildZeReachableNetwork(input);
+  assert.ok(sync.nodes.length > 100);
+  const job = startZeReachability(input);
+  let slices = 0;
+  while (!job.done && slices < 100000) {
+    job.step(0.01);
+    slices++;
+  }
+  assert.equal(job.done, true);
+  assert.ok(slices > 1, '小预算应跨多次调用分片推进');
+  const chunked = job.result();
+  assert.ok(chunked);
+  assert.equal(chunked.nodes.length, sync.nodes.length);
+  assert.equal(chunked.edges.length, sync.edges.length);
+  assert.equal(chunked.targetReachable, sync.targetReachable);
+  const cancelled = startZeReachability(input);
+  cancelled.step(0.01);
+  if (!cancelled.done) {
+    cancelled.cancel();
+    assert.equal(cancelled.done, true);
+    assert.equal(cancelled.result(), null);
+  }
 });

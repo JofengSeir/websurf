@@ -264,6 +264,15 @@ export class ZePathSearch {
    * 不按距离剪枝、不求最短路；探索到边界闭合或节点上限才停。
    */
   buildReachableNetwork(options?: { includeJumps?: boolean; maxNodes?: number }): ZeNavNetwork {
+    const steps = this.reachableNetworkSteps(options);
+    for (;;) {
+      const next = steps.next();
+      if (next.done) return next.value;
+    }
+  }
+
+  /** 与 buildReachableNetwork 同逻辑的可分片版本：每处理一个格点 yield 一次，供 UI/后台按帧预算推进。 */
+  *reachableNetworkSteps(options?: { includeJumps?: boolean; maxNodes?: number }): Generator<void, ZeNavNetwork, void> {
     const empty: ZeNavNetwork = { start: null, nodes: [], edges: [], expanded: 0, complete: false };
     if (!this.trace) return empty;
     const startLoc = this.locateGround(this.rawStart);
@@ -307,12 +316,14 @@ export class ZePathSearch {
         normalDirs.add(`${dx},${dz}`);
         record(cur.index, step);
       }
-      if (!includeJumps || this.jumpUp <= 0) continue;
-      for (const [dx, dz] of this.jumpOffsets) {
-        if (Math.abs(dx) + Math.abs(dz) === 1 && normalDirs.has(`${dx},${dz}`)) continue;
-        const step = this.evaluateStep(cur, dx, dz, true);
-        if (step) record(cur.index, step);
+      if (includeJumps && this.jumpUp > 0) {
+        for (const [dx, dz] of this.jumpOffsets) {
+          if (Math.abs(dx) + Math.abs(dz) === 1 && normalDirs.has(`${dx},${dz}`)) continue;
+          const step = this.evaluateStep(cur, dx, dz, true);
+          if (step) record(cur.index, step);
+        }
       }
+      yield;
     }
     return {
       start: clonePoint(startLoc.point), nodes, edges, expanded, complete,
