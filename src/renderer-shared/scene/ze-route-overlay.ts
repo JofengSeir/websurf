@@ -4,6 +4,8 @@ import * as THREE from 'three';
 import { ZeAnchorTracker, collectZeHumanTargets, scanZeWorld } from '../../ts-shared/gameplay/ze-route.js';
 import { startZeReachability, isZeTargetReachable } from '../../ts-shared/gameplay/ze-route-reachability.js';
 import type { ZeReachableNetwork, ZeReachabilityJob, ZeReachabilityProgress } from '../../ts-shared/gameplay/ze-route-reachability.js';
+import { buildZeRouteStructure, findZeStructureTargetNode } from '../../ts-shared/gameplay/ze-route-structure.js';
+import type { ZeRouteStructure } from '../../ts-shared/gameplay/ze-route-structure.js';
 import type {
   ZePathSearchOptions, ZeRouteAnchor, ZeRouteEntity, ZeRoutePlayer, ZeTraceRuntime,
 } from '../../ts-shared/gameplay/ze-route-types.js';
@@ -44,12 +46,19 @@ const TARGET_SEPARATION_HU = 180;
 const COLLISION_STABLE_MS = 350;
 const REACH_FRAME_BUDGET_MS = 4;
 const COLLAPSE_KEY = 'vbsp:zeRouteGuide:collapsed';
-const NETWORK_COLOR = 0x35e0c2;
 const PORTAL_LINK_COLOR = 0xb58cff;
+const BRANCH_PALETTE = [0xff8a1c, 0x57c7ff, 0xff6ad5, 0x70e36b, 0xffd166, 0x9c8cff] as const;
 const START_COLOR = 0xff8a1c;
 const TARGET_COLOR = 0x3fe5ff;
 const DEFAULT_JUMP_PHYSICS = { apexHu: 52.5625, gravity: 800, maxHorizontalSpeed: 250 };
 const LARGE_DROP_HU = 4096;
+
+function branchColor(index: number): number {
+  if (index >= 0 && index < BRANCH_PALETTE.length) return BRANCH_PALETTE[index];
+  const color = new THREE.Color();
+  color.setHSL(((index * 0.61803398875) % 1), 0.78, 0.58);
+  return color.getHex();
+}
 
 const HUD_CSS = [
   '.ze-route-hud{position:fixed;top:60px;right:16px;z-index:9;width:272px;font:12px/1.45 system-ui,"Segoe UI","Microsoft YaHei",sans-serif;color:#eef4fa;pointer-events:none;user-select:none}',
@@ -202,9 +211,18 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
   let reachJob: ZeReachabilityJob | null = null;
   let buildProgress: ZeReachabilityProgress | null = null;
   let reachNetwork: ZeReachableNetwork | null = null;
-  let networkLines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | null = null;
+  let routeStructure: ZeRouteStructure | null = null;
+  let structureNetwork: ZeReachableNetwork | null = null;
+  let structureTargetNode = -1;
+  let pendingStructureBuild = false;
+  let pendingStructureRender = false;
+  let lastStructureBuildMs = 0;
+  let lastStructureRenderMs = 0;
+  const zoneLines: Array<THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>> = [];
+  const backboneLines: Array<THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>> = [];
   let networkPoints: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> | null = null;
-  let portalLines: THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | null = null;
+  const checkpointMeshes: Array<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>> = [];
+  const backboneArrows: Array<THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>> = [];
   let computeError = false;
 
   const ensureHud = (): void => {
@@ -275,13 +293,25 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
   };
 
   const clearNetworkObjects = (): void => {
-    for (const object of [networkLines, networkPoints, portalLines] as Array<THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> | null>) {
+    for (const object of [...zoneLines, ...backboneLines, networkPoints] as Array<THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial> | THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial> | null>) {
       if (!object) continue;
       object.removeFromParent();
       object.geometry.dispose();
       object.material.dispose();
     }
-    networkLines = null; networkPoints = null; portalLines = null;
+    zoneLines.length = 0; backboneLines.length = 0; networkPoints = null;
+    for (const mesh of checkpointMeshes) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    checkpointMeshes.length = 0;
+    for (const mesh of backboneArrows) {
+      mesh.removeFromParent();
+      mesh.geometry.dispose();
+      mesh.material.dispose();
+    }
+    backboneArrows.length = 0;
   };
 
   const cancelReachJob = (): void => {
@@ -289,42 +319,114 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     activeKey = ''; activeRevision = ''; buildProgress = null;
   };
 
-  const renderNetwork = (): void => {
-    clearNetworkObjects();
-    if (!group || !visible || !reachNetwork || reachNetwork.nodes.length === 0) return;
-    const positions: number[] = [];
-    for (const [from, to] of reachNetwork.edges) {
-      const a = reachNetwork.nodes[from]; const b = reachNetwork.nodes[to];
-      if (!a || !b) continue;
-      positions.push(a[0], a[1] + 3, a[2], b[0], b[1] + 3, b[2]);
+  const structureJunctions = (): number[] => {
+    if (!routeStructure?.reachable) return [];
+    const ids = new Set<number>();
+    for (const stage of routeStructure.stages) {
+      if (!stage.parallel) continue;
+      if (stage.from !== routeStructure.startNode && stage.from !== routeStructure.targetNode) ids.add(stage.from);
+      if (stage.to !== routeStructure.startNode && stage.to !== routeStructure.targetNode) ids.add(stage.to);
     }
-    if (positions.length > 0) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-      const mat = new THREE.LineBasicMaterial({ color: NETWORK_COLOR, transparent: true, opacity: 0.42, depthTest: true, depthWrite: false, toneMapped: false, fog: false });
-      networkLines = new THREE.LineSegments(geo, mat);
-      networkLines.renderOrder = 2097; networkLines.frustumCulled = false; group.add(networkLines);
+    return Array.from(ids).sort((a, b) => a - b);
+  };
+
+  const renderStructure = (): void => {
+    const renderStart = performance.now();
+    clearNetworkObjects();
+    if (!group || !visible || !reachNetwork || !routeStructure?.reachable) { lastStructureRenderMs = performance.now() - renderStart; return; }
+    const sourceNodes = reachNetwork.nodes;
+    const buildGrouped = (
+      edges: ZeRouteStructure['edges'], opacity: number, renderOrder: number,
+      target: Array<THREE.LineSegments<THREE.BufferGeometry, THREE.LineBasicMaterial>>,
+    ): void => {
+      const buckets = new Map<number, number[]>();
+      for (const edge of edges) {
+        const a = sourceNodes[edge.from]; const b = sourceNodes[edge.to];
+        if (!a || !b) continue;
+        const key = edge.kind === 'portal' ? -1 : edge.branch;
+        const positions = buckets.get(key) ?? [];
+        positions.push(a[0], a[1] + 4, a[2], b[0], b[1] + 4, b[2]);
+        buckets.set(key, positions);
+      }
+      for (const [key, positions] of buckets) {
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+        const mat = new THREE.LineBasicMaterial({ color: key < 0 ? PORTAL_LINK_COLOR : branchColor(key), transparent: true, opacity, depthTest: true, depthWrite: false, toneMapped: false, fog: false });
+        const lines = new THREE.LineSegments(geo, mat);
+        lines.renderOrder = renderOrder; lines.frustumCulled = false; group?.add(lines);
+        target.push(lines);
+      }
+    };
+    buildGrouped(routeStructure.edges, 0.08, 2097, zoneLines);
+    buildGrouped(routeStructure.backbones, 0.98, 2099, backboneLines);
+    const up = new THREE.Vector3(0, 1, 0);
+    const direction = new THREE.Vector3();
+    for (const edge of routeStructure.backbones) {
+      if (edge.kind === 'portal') continue;
+      const a = sourceNodes[edge.from]; const b = sourceNodes[edge.to];
+      if (!a || !b) continue;
+      direction.set(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+      const length = direction.length();
+      if (length < 24) continue;
+      direction.divideScalar(length);
+      const geo = new THREE.ConeGeometry(6.5, 15, 3);
+      const mat = new THREE.MeshBasicMaterial({ color: branchColor(edge.branch), transparent: true, opacity: 0.9, depthTest: true, depthWrite: false, toneMapped: false, fog: false });
+      const arrow = new THREE.Mesh(geo, mat);
+      arrow.position.set((a[0] + b[0]) / 2, (a[1] + b[1]) / 2 + 10, (a[2] + b[2]) / 2);
+      arrow.quaternion.setFromUnitVectors(up, direction);
+      arrow.renderOrder = 2100; arrow.frustumCulled = false; group.add(arrow);
+      backboneArrows.push(arrow);
     }
     const pointData: number[] = [];
-    for (const node of reachNetwork.nodes) pointData.push(node[0], node[1] + 3.1, node[2]);
+    for (const id of routeStructure.nodes) {
+      const node = sourceNodes[id];
+      if (node) pointData.push(node[0], node[1] + 3.1, node[2]);
+    }
     if (pointData.length > 0) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(pointData, 3));
-      const mat = new THREE.PointsMaterial({ color: 0x69f0dc, size: 2.2, sizeAttenuation: true, transparent: true, opacity: 0.36, depthTest: true, depthWrite: false, toneMapped: false, fog: false });
+      const mat = new THREE.PointsMaterial({ color: 0x69f0dc, size: 2.0, sizeAttenuation: true, transparent: true, opacity: 0.18, depthTest: true, depthWrite: false, toneMapped: false, fog: false });
       networkPoints = new THREE.Points(geo, mat);
       networkPoints.renderOrder = 2096; networkPoints.frustumCulled = false; group.add(networkPoints);
     }
-    const portalPositions: number[] = [];
-    for (const portal of reachNetwork.portals) {
-      portalPositions.push(portal.entry[0], portal.entry[1] + 4, portal.entry[2], portal.exit[0], portal.exit[1] + 4, portal.exit[2]);
+    for (const id of structureJunctions()) {
+      const node = sourceNodes[id];
+      if (!node) continue;
+      const geo = new THREE.OctahedronGeometry(12, 0);
+      const mat = new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.92, depthTest: true, depthWrite: false, toneMapped: false, fog: false });
+      const mesh = new THREE.Mesh(geo, mat);
+      mesh.position.set(node[0], node[1] + 30, node[2]);
+      mesh.renderOrder = 2102; mesh.frustumCulled = false; group.add(mesh);
+      checkpointMeshes.push(mesh);
     }
-    if (portalPositions.length > 0) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(portalPositions, 3));
-      const mat = new THREE.LineBasicMaterial({ color: PORTAL_LINK_COLOR, transparent: true, opacity: 0.45, depthTest: true, depthWrite: false, toneMapped: false, fog: false });
-      portalLines = new THREE.LineSegments(geo, mat);
-      portalLines.renderOrder = 2098; portalLines.frustumCulled = false; group.add(portalLines);
+    lastStructureRenderMs = performance.now() - renderStart;
+  };
+
+  const buildRouteStructureNow = (): boolean => {
+    const buildStart = performance.now();
+    if (!reachNetwork || !primaryGoal || !isZeTargetReachable(reachNetwork, primaryGoal.pos)) {
+      if (routeStructure || structureNetwork || zoneLines.length > 0 || backboneLines.length > 0 || networkPoints || checkpointMeshes.length > 0) {
+        routeStructure = null; structureNetwork = null; structureTargetNode = -1; clearNetworkObjects();
+      }
+      lastStructureBuildMs = performance.now() - buildStart;
+      return false;
     }
+    const targetNode = findZeStructureTargetNode(reachNetwork, primaryGoal.pos);
+    if (routeStructure?.reachable && structureNetwork === reachNetwork && structureTargetNode === targetNode) { lastStructureBuildMs = performance.now() - buildStart; return false; }
+    structureNetwork = reachNetwork; structureTargetNode = targetNode;
+    try {
+      routeStructure = buildZeRouteStructure({ network: reachNetwork, target: primaryGoal.pos });
+    } catch {
+      routeStructure = null;
+    }
+    lastStructureBuildMs = performance.now() - buildStart;
+    return true;
+  };
+
+  const resetRouteStructure = (): void => {
+    routeStructure = null; structureNetwork = null; structureTargetNode = -1;
+    pendingStructureBuild = false; pendingStructureRender = false;
+    clearNetworkObjects();
   };
 
   const updateHud = (): void => {
@@ -333,6 +435,9 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     if (!visible || !tAnchor) { lastHudKey = ''; return; }
     const goalLabel = primaryGoal?.label ?? '等待目标出现';
     const targetReachable = !!(primaryGoal && reachNetwork && isZeTargetReachable(reachNetwork, primaryGoal.pos));
+    const parallelStages = routeStructure?.stages.filter(stage => stage.parallel).length ?? 0;
+    const branchCount = routeStructure?.stages.reduce((sum, stage) => sum + stage.branches.length, 0) ?? 0;
+    const junctionCount = structureJunctions().length;
     let statusText = '';
     let tone = 'none';
     let state = 'none';
@@ -348,7 +453,12 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
         : '正在计算可达路径…';
       state = 'searching';
     } else if (reachNetwork) {
-      statusText = `可达路径 · ${reachNetwork.nodes.length} 格 / ${reachNetwork.edges.length} 边\n${targetReachable ? '目标可达' : '目标尚未连通'}`;
+      if (routeStructure?.reachable) {
+        const junctionText = junctionCount > 0 ? ` · ${junctionCount} 必经点` : '';
+        statusText = `路线结构 · ${routeStructure.nodes.length} 格 / ${routeStructure.edges.length} 边\n${routeStructure.stages.length} 段 · ${branchCount} 分支 · ${parallelStages} 并行区${junctionText}\n${targetReachable ? '目标可达' : '目标尚未连通'}`;
+      } else {
+        statusText = `可达路径 · ${reachNetwork.nodes.length} 格 / ${reachNetwork.edges.length} 边\n${targetReachable ? '目标可达' : '目标尚未连通'}`;
+      }
       state = targetReachable ? 'reachable' : 'partial';
     } else {
       statusText = '正在计算可达路径…';
@@ -358,7 +468,8 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     const netEdges = reachNetwork?.edges.length ?? buildProgress?.edges ?? 0;
     const netPortals = reachNetwork?.portals.length ?? buildProgress?.portals ?? 0;
     const netOrigins = reachNetwork?.origins ?? buildProgress?.origins ?? 0;
-    const key = `${tAnchor.label}|${tAnchor.pos.join(',')}|${goalLabel}|${primaryGoal?.pos.join(',') ?? ''}|${statusText}|${state}|${collapsed}|${currentWorld?.revision ?? ''}|${netNodes}:${netEdges}:${netPortals}:${netOrigins}`;
+    const structureKey = `${routeStructure?.reachable ? 1 : 0}:${routeStructure?.stages.length ?? 0}:${branchCount}:${junctionCount}`;
+    const key = `${tAnchor.label}|${tAnchor.pos.join(',')}|${goalLabel}|${primaryGoal?.pos.join(',') ?? ''}|${statusText}|${state}|${collapsed}|${currentWorld?.revision ?? ''}|${netNodes}:${netEdges}:${netPortals}:${netOrigins}|${structureKey}`;
     if (key === lastHudKey) return;
     lastHudKey = key;
     startEl.textContent = tAnchor.label; startEl.title = tAnchor.label;
@@ -373,6 +484,15 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     hud.dataset.navNetPortals = String(netPortals);
     hud.dataset.navNetOrigins = String(netOrigins);
     hud.dataset.navNetComplete = reachNetwork ? (reachNetwork.complete ? '1' : '0') : '';
+    hud.dataset.routeStructureNodes = String(routeStructure?.nodes.length ?? 0);
+    hud.dataset.routeStructureEdges = String(routeStructure?.edges.length ?? 0);
+    hud.dataset.routeStages = String(routeStructure?.stages.length ?? 0);
+    hud.dataset.routeBranches = String(branchCount);
+    hud.dataset.routeParallelStages = String(parallelStages);
+    hud.dataset.routeJunctions = String(junctionCount);
+    hud.dataset.routeSpine = String(routeStructure?.spine.length ?? 0);
+    hud.dataset.routeBuildMs = String(Math.round(lastStructureBuildMs * 10) / 10);
+    hud.dataset.routeRenderMs = String(Math.round(lastStructureRenderMs * 10) / 10);
     hud.dataset.worldRevision = currentWorld?.revision ?? '';
   };
 
@@ -380,7 +500,7 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     visible = false; tAnchor = null; goals = []; primaryGoal = null; currentWorld = null;
     lastRevisionSeen = ''; revisionChangedAt = 0; builtKey = ''; builtRevision = ''; computeError = false;
     cancelReachJob();
-    reachNetwork = null; clearNetworkObjects();
+    reachNetwork = null; resetRouteStructure();
     placeMarker(startMarker, null); placeMarker(targetMarker, null);
     updateHud();
   };
@@ -409,11 +529,15 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     primaryGoal = goals[0] ?? null;
     placeMarker(startMarker, tAnchor.pos);
     placeMarker(targetMarker, primaryGoal ? primaryGoal.pos : null);
+    if (reachNetwork && primaryGoal) {
+      const targetNode = findZeStructureTargetNode(reachNetwork, primaryGoal.pos);
+      if (!routeStructure || structureNetwork !== reachNetwork || structureTargetNode !== targetNode) pendingStructureBuild = true;
+    }
     const now = Date.now();
     if (world.revision !== lastRevisionSeen) { lastRevisionSeen = world.revision; revisionChangedAt = now; }
     const trace = readTrace(host);
     if (!primaryGoal || !trace) {
-      cancelReachJob(); reachNetwork = null; builtKey = ''; builtRevision = ''; clearNetworkObjects(); updateHud(); return;
+      cancelReachJob(); reachNetwork = null; builtKey = ''; builtRevision = ''; resetRouteStructure(); updateHud(); return;
     }
     const navOptions = readNavOptions(host);
     const radius = networkRadiusFor(tAnchor.pos, primaryGoal.pos);
@@ -432,7 +556,7 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     }
     const refresh = key === builtKey && !!reachNetwork;
     cancelReachJob();
-    if (!refresh) { reachNetwork = null; clearNetworkObjects(); }
+    if (!refresh) { reachNetwork = null; resetRouteStructure(); }
     builtKey = ''; builtRevision = '';
     computeError = false;
     reachJob = startZeReachability({ start: tAnchor.pos, goal: primaryGoal.pos, trace, world, navOptions, radius });
@@ -442,7 +566,7 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
     if (reachJob.done) {
       const result = reachJob.result();
       reachJob = null; buildProgress = null;
-      if (result) { reachNetwork = result; builtKey = activeKey; builtRevision = activeRevision; renderNetwork(); }
+      if (result) { reachNetwork = result; builtKey = activeKey; builtRevision = activeRevision; pendingStructureBuild = true; }
       else computeError = true;
       activeKey = '';
       activeRevision = '';
@@ -452,6 +576,7 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
 
   const animate = (now: number): void => {
     if (disposed || !visible) return;
+    let finishedJobThisFrame = false;
     if (reachJob) {
       const finished = reachJob.step(REACH_FRAME_BUDGET_MS);
       buildProgress = reachJob.progress;
@@ -460,12 +585,22 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
         const doneKey = activeKey;
         const doneRevision = activeRevision;
         reachJob = null; buildProgress = null; activeKey = ''; activeRevision = '';
-        if (result) { reachNetwork = result; builtKey = doneKey; builtRevision = doneRevision; renderNetwork(); }
-        else { reachNetwork = null; builtKey = ''; builtRevision = ''; computeError = true; }
+        finishedJobThisFrame = true;
+        if (result) { reachNetwork = result; builtKey = doneKey; builtRevision = doneRevision; pendingStructureBuild = true; }
+        else { reachNetwork = null; builtKey = ''; builtRevision = ''; computeError = true; resetRouteStructure(); }
         updateHud();
       } else {
         updateHud();
       }
+    }
+    if (!finishedJobThisFrame && !reachJob && pendingStructureBuild) {
+      pendingStructureBuild = false;
+      buildRouteStructureNow();
+      pendingStructureRender = true;
+    } else if (!finishedJobThisFrame && !reachJob && pendingStructureRender) {
+      pendingStructureRender = false;
+      renderStructure();
+      updateHud();
     }
     const pulse = 0.5 + 0.5 * Math.sin(now * 0.0045);
     if (startMarker) {
@@ -478,7 +613,8 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
       targetMarker.gem.scale.setScalar(s); targetMarker.gem.position.y = 62 + (1 - pulse) * 5;
       targetMarker.ring.material.opacity = 0.68 + (1 - pulse) * 0.26;
     }
-    if (networkLines) networkLines.material.opacity = 0.36 + pulse * 0.1;
+    for (const line of zoneLines) line.material.opacity = 0.055 + pulse * 0.02;
+    for (const line of backboneLines) line.material.opacity = 0.9 + pulse * 0.1;
   };
 
   ensureHud(); ensureGroup(); scan();
@@ -496,7 +632,7 @@ export function createZeRouteOverlay(host: ZeRouteOverlayHost): ZeRouteOverlayHa
       disposed = true;
       if (timer !== 0) window.clearInterval(timer);
       if (raf !== 0) cancelAnimationFrame(raf);
-      clearNetworkObjects();
+      resetRouteStructure();
       cancelReachJob();
       if (startMarker) { disposeMarker(startMarker); startMarker = null; }
       if (targetMarker) { disposeMarker(targetMarker); targetMarker = null; }

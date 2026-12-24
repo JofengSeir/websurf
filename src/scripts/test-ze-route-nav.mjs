@@ -22,6 +22,7 @@ const built = await esbuild.build({
   entryPoints: [
     path.join(root, 'src/ts-shared/gameplay/ze-route-nav.ts'),
     path.join(root, 'src/ts-shared/gameplay/ze-route-reachability.ts'),
+    path.join(root, 'src/ts-shared/gameplay/ze-route-structure.ts'),
   ],
   outdir: tmpDir,
   bundle: true, platform: 'node', format: 'esm', target: 'node20', write: false, logLevel: 'silent',
@@ -33,6 +34,7 @@ for (const file of built.outputFiles) {
 }
 const { ZePathSearch } = await import(pathToFileURL(navFile).href);
 const { buildZeReachableNetwork, startZeReachability, isZeTargetReachable } = await import(pathToFileURL(path.join(tmpDir, 'ze-route-reachability.js')).href);
+const { buildZeRouteStructure } = await import(pathToFileURL(path.join(tmpDir, 'ze-route-structure.js')).href);
 
 function ground(xmin, xmax, zmin, zmax, top = 0) {
   return { min: [xmin, top - 300, zmin], max: [xmax, top, zmax] };
@@ -373,4 +375,60 @@ test('可达任务分片：小预算多步结果与同步一致，取消立即�
     assert.equal(cancelled.done, true);
     assert.equal(cancelled.result(), null);
   }
+});
+function routeNetwork(nodeCount, pairs) {
+  const nodes = Array.from({ length: nodeCount }, (_, i) => [i * 10, 0, 0]);
+  const edges = pairs.map(([from, to]) => ({ from, to, kind: 'walk' }));
+  return { nodes, edges, portals: [], startNode: 0, origins: 1, targetReachable: true, complete: true };
+}
+
+test('路线结构：分叉→汇合→再分叉生成两段并行分支，死路被裁剪', () => {
+  const network = routeNetwork(9, [
+    [0, 1], [0, 2], [1, 3], [2, 3],
+    [3, 4], [3, 5], [4, 6], [5, 6],
+    [1, 7],
+  ]);
+  const structure = buildZeRouteStructure({ network, target: [60, 0, 0] });
+  assert.equal(structure.reachable, true);
+  assert.deepEqual(structure.spine, [0, 3, 6]);
+  assert.equal(structure.stages.length, 2);
+  assert.deepEqual(structure.stages.map(stage => stage.branches.length), [2, 2]);
+  assert.ok(structure.stages.every(stage => stage.parallel));
+  assert.equal(structure.nodes.includes(7), false, '死路节点不得进入相关路线结构');
+  assert.deepEqual(structure.stages[0].branches.map(branch => branch.nodes.slice().sort((a, b) => a - b)), [[1], [2]]);
+  assert.deepEqual(structure.stages[1].branches.map(branch => branch.nodes.slice().sort((a, b) => a - b)), [[4], [5]]);
+  assert.ok(structure.edges.every(edge => edge.stage >= 0 && edge.branch >= 0), '相关边都应归入阶段分支');
+  assert.ok(structure.backbones.length > 0);
+  for (const stage of structure.stages) for (const branch of stage.branches) {
+    assert.ok(structure.backbones.some(edge => edge.branch === branch.id), '每个分支应有可渲染主干');
+  }
+});
+
+test('路线结构：走廊必经格点合并为单段，分支边界保留为并行段', () => {
+  const network = routeNetwork(7, [
+    [0, 1], [1, 2], [2, 3], [2, 4], [3, 5], [4, 5], [5, 6],
+  ]);
+  const structure = buildZeRouteStructure({ network, target: [60, 0, 0] });
+  assert.equal(structure.reachable, true);
+  assert.deepEqual(structure.stages.map(stage => [stage.from, stage.to]), [[0, 2], [2, 5], [5, 6]]);
+  assert.deepEqual(structure.stages.map(stage => stage.parallel), [false, true, false]);
+  assert.deepEqual(structure.stages.map(stage => stage.branches.length), [1, 2, 1]);
+});
+
+test('路线结构：传送边作为普通有向边参与分支；无向环不死循环', () => {
+  const nodes = [[0, 0, 0], [10, 0, 0], [20, 0, 0], [30, 0, 0], [40, 0, 0]];
+  const edges = [
+    { from: 0, to: 1, kind: 'walk' }, { from: 1, to: 2, kind: 'walk' },
+    { from: 0, to: 3, kind: 'portal' }, { from: 3, to: 4, kind: 'walk' },
+    { from: 4, to: 2, kind: 'walk' }, { from: 2, to: 1, kind: 'walk' },
+  ];
+  const network = { nodes, edges, portals: [], startNode: 0, origins: 1, targetReachable: true, complete: true };
+  const structure = buildZeRouteStructure({ network, target: [20, 0, 0] });
+  assert.equal(structure.reachable, true);
+  assert.equal(structure.stages.length, 1);
+  assert.equal(structure.stages[0].parallel, true);
+  assert.ok(structure.stages[0].branches.length >= 2);
+  assert.ok(structure.edges.some(edge => edge.kind === 'portal' && edge.stage === 0));
+  assert.ok(structure.backbones.some(edge => edge.kind === 'portal'), '环区分支主干应覆盖传送路径');
+  assert.ok(structure.backbones.length >= 3);
 });

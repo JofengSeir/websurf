@@ -1,7 +1,7 @@
 /** ZE 可达性：从 T 起点沿真实碰撞可通行边（步行/下落/跳跃）洪泛，并把可达的 T 传送出口并入同一张可达网络。 */
 
 import { ZePathSearch } from './ze-route-nav.js';
-import type { ZeNavNetwork, ZePathSearchOptions, ZeTraceRuntime, ZeVec3, ZeWorldPortal, ZeWorldSnapshot } from './ze-route-types.js';
+import type { ZeNavNetwork, ZeNavNetworkEdgeKind, ZePathSearchOptions, ZeTraceRuntime, ZeVec3, ZeWorldPortal, ZeWorldSnapshot } from './ze-route-types.js';
 
 export interface ZeReachablePortalLink {
   readonly triggerIndex: number;
@@ -9,12 +9,24 @@ export interface ZeReachablePortalLink {
   readonly destinationName: string;
   readonly entry: ZeVec3;
   readonly exit: ZeVec3;
+  readonly entryNode: number;
+  readonly exitNode: number;
+}
+
+export type ZeReachableEdgeKind = ZeNavNetworkEdgeKind | 'portal';
+
+export interface ZeReachableEdge {
+  readonly from: number;
+  readonly to: number;
+  readonly kind: ZeReachableEdgeKind;
+  readonly jump?: 'up' | 'gap';
 }
 
 export interface ZeReachableNetwork {
   readonly nodes: ZeVec3[];
-  readonly edges: ReadonlyArray<readonly [number, number]>;
+  readonly edges: ZeReachableEdge[];
   readonly portals: ZeReachablePortalLink[];
+  readonly startNode: number;
   readonly origins: number;
   readonly targetReachable: boolean;
   readonly complete: boolean;
@@ -51,7 +63,7 @@ export interface ZeReachabilityInput {
 const PORTAL_SLACK_HU = 36;
 const PORTAL_VERTICAL_SLACK_HU = 96;
 const TARGET_REACH_RADIUS_HU = 132;
-const EMPTY_NETWORK: ZeReachableNetwork = { nodes: [], edges: [], portals: [], origins: 0, targetReachable: false, complete: false };
+const EMPTY_NETWORK: ZeReachableNetwork = { nodes: [], edges: [], portals: [], startNode: -1, origins: 0, targetReachable: false, complete: false };
 
 function finiteVec(v: readonly number[] | null | undefined): v is readonly number[] {
   return !!v && v.length >= 3 && Number.isFinite(Number(v[0])) && Number.isFinite(Number(v[1])) && Number.isFinite(Number(v[2]));
@@ -78,25 +90,35 @@ export function isZeTargetReachable(network: ZeReachableNetwork, goal: readonly 
   return false;
 }
 
-/** 传送触发盒里若有可达落脚格点（或距离格点不超过一个步行步长），判定该传送门从当前可达网可达。 */
-function findPortalEntry(portal: ZeWorldPortal, nodes: readonly ZeVec3[]): ZeVec3 | null {
-  let best: ZeVec3 | null = null;
+/** 传送触发盒里若有可达落脚格点（或距离格点不超过一个步行步长），返回该格点索引。 */
+function findPortalEntry(portal: ZeWorldPortal, nodes: readonly ZeVec3[]): number {
+  let bestIndex = -1;
   let bestDist = Infinity;
   for (const box of portal.entryBoxes) {
     if (!finiteVec(box.mins) || !finiteVec(box.maxs)) continue;
     const minX = box.mins[0] - PORTAL_SLACK_HU; const maxX = box.maxs[0] + PORTAL_SLACK_HU;
     const minY = box.mins[1] - PORTAL_VERTICAL_SLACK_HU; const maxY = box.maxs[1] + PORTAL_VERTICAL_SLACK_HU;
     const minZ = box.mins[2] - PORTAL_SLACK_HU; const maxZ = box.maxs[2] + PORTAL_SLACK_HU;
-    for (const node of nodes) {
+    for (let index = 0; index < nodes.length; index++) {
+      const node = nodes[index];
       if (node[0] < minX || node[0] > maxX || node[1] < minY || node[1] > maxY || node[2] < minZ || node[2] > maxZ) continue;
       const dx = Math.max(box.mins[0] - node[0], 0, node[0] - box.maxs[0]);
       const dz = Math.max(box.mins[2] - node[2], 0, node[2] - box.maxs[2]);
       const dy = Math.max(box.mins[1] - node[1], 0, node[1] - box.maxs[1]);
       const dist = Math.hypot(dx, dz) + dy * 0.01;
-      if (dist < bestDist) { bestDist = dist; best = [node[0], node[1], node[2]]; }
+      if (dist < bestDist) { bestDist = dist; bestIndex = index; }
     }
   }
-  return best;
+  return bestIndex;
+}
+
+interface PortalRecord extends ZeReachablePortalLink {
+  exitNode: number;
+}
+
+interface OriginRequest {
+  readonly pos: ZeVec3;
+  readonly key: string;
 }
 
 class ZeReachabilityJobImpl implements ZeReachabilityJob {
@@ -107,13 +129,18 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
   private readonly radius: number;
   private readonly nodes: ZeVec3[] = [];
   private readonly nodeIndex = new Map<string, number>();
-  private readonly edges: Array<readonly [number, number]> = [];
+  private readonly edges: ZeReachableEdge[] = [];
   private readonly edgeSeen = new Set<string>();
-  private readonly portalLinks: ZeReachablePortalLink[] = [];
+  private readonly portalLinks: PortalRecord[] = [];
+  private readonly pendingPortalExits = new Map<string, number[]>();
+  private readonly originStartNode = new Map<string, number>();
   private readonly processedOrigins = new Set<string>();
   private readonly processedPortals = new Set<number>();
-  private readonly originQueue: ZeVec3[] = [];
+  private readonly originQueue: OriginRequest[] = [];
+  private readonly queuedOriginKeys = new Set<string>();
+  private startOriginKey = '';
   private localSteps: Generator<void, ZeNavNetwork, void> | null = null;
+  private currentOriginKey = '';
   private complete = true;
   private origins = 0;
   private targetReachable = false;
@@ -128,22 +155,38 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
     this.radius = input.radius !== undefined && Number.isFinite(input.radius) && input.radius > 0 ? input.radius : 0;
     this.goal = finiteVec(input.goal) ? [Number(input.goal[0]), Number(input.goal[1]), Number(input.goal[2])] : [NaN, NaN, NaN];
     if (!input.trace || !finiteVec(input.start) || !finiteVec(input.goal)) { this.failed = true; return; }
-    this.originQueue.push([Number(input.start[0]), Number(input.start[1]), Number(input.start[2])]);
+    const startPos: ZeVec3 = [Number(input.start[0]), Number(input.start[1]), Number(input.start[2])];
+    this.startOriginKey = pointKey(startPos);
+    this.originQueue.push({ pos: startPos, key: this.startOriginKey });
+    this.queuedOriginKeys.add(this.startOriginKey);
   }
 
   get done(): boolean { return this.finished || this.cancelled || this.failed; }
 
   get progress(): ZeReachabilityProgress {
     return {
-      nodes: this.nodes.length, edges: this.edges.length, portals: this.portalLinks.length,
+      nodes: this.nodes.length, edges: this.edges.length, portals: this.portalLinks.filter(link => link.exitNode >= 0).length,
       origins: this.origins, targetReachable: this.targetReachable, complete: this.complete && !this.failed && !this.cancelled,
     };
   }
 
   result(): ZeReachableNetwork | null {
     if (!this.finished || this.cancelled || this.failed) return null;
+    const edges = this.edges.slice();
+    const portals: ZeReachablePortalLink[] = [];
+    for (const link of this.portalLinks) {
+      if (link.exitNode < 0) continue;
+      portals.push({
+        triggerIndex: link.triggerIndex, triggerName: link.triggerName, destinationName: link.destinationName,
+        entry: link.entry, exit: link.exit, entryNode: link.entryNode, exitNode: link.exitNode,
+      });
+      const key = `${link.entryNode}>${link.exitNode}:portal`;
+      if (this.edgeSeen.has(key) || link.entryNode === link.exitNode) continue;
+      this.edgeSeen.add(key);
+      edges.push({ from: link.entryNode, to: link.exitNode, kind: 'portal' });
+    }
     return {
-      nodes: this.nodes, edges: this.edges, portals: this.portalLinks,
+      nodes: this.nodes, edges, portals, startNode: this.originStartNode.get(this.startOriginKey) ?? -1,
       origins: this.origins, targetReachable: this.targetReachable, complete: this.complete,
     };
   }
@@ -162,17 +205,18 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
     while (!this.done) {
       if (didWork && nowMs() >= deadline) break;
       if (!this.localSteps) {
-        let origin: ZeVec3 | undefined;
+        let request: OriginRequest | undefined;
         while (this.originQueue.length > 0) {
-          const candidate = this.originQueue.shift() as ZeVec3;
-          const key = pointKey(candidate);
-          if (this.processedOrigins.has(key)) continue;
-          this.processedOrigins.add(key);
-          origin = candidate;
+          const candidate = this.originQueue.shift() as OriginRequest;
+          if (this.processedOrigins.has(candidate.key)) continue;
+          this.processedOrigins.add(candidate.key);
+          this.currentOriginKey = candidate.key;
+          request = candidate;
           break;
         }
-        if (!origin) { this.finished = true; break; }
+        if (!request) { this.finished = true; break; }
         try {
+          const origin = request.pos;
           const localGoal: ZeVec3 = this.radius > 0 ? [origin[0], origin[1], origin[2]] : this.goal;
           const search = new ZePathSearch(origin, localGoal, this.trace, {
             ...this.navOptions, maxExpanded: Infinity, ...(this.radius > 0 ? { margin: this.radius } : {}),
@@ -196,12 +240,13 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
       if (!next.done) continue;
       const local = next.value;
       this.localSteps = null;
-      this.mergeLocal(local);
+      const originKey = this.currentOriginKey;
+      this.mergeLocal(local, originKey);
     }
     return this.done;
   }
 
-  private mergeLocal(local: ZeNavNetwork): void {
+  private mergeLocal(local: ZeNavNetwork, originKey: string): void {
     if (!local.start || local.nodes.length === 0) return;
     this.origins++;
     if (!local.complete) this.complete = false;
@@ -217,13 +262,23 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
       }
       localToGlobal.push(idx);
     }
+    if (originKey && localToGlobal.length > 0) {
+      if (!this.originStartNode.has(originKey)) this.originStartNode.set(originKey, localToGlobal[0]);
+      const startIndex = this.originStartNode.get(originKey) as number;
+      const pending = this.pendingPortalExits.get(originKey);
+      if (pending) {
+        for (const linkIndex of pending) this.portalLinks[linkIndex].exitNode = startIndex;
+        this.pendingPortalExits.delete(originKey);
+      }
+    }
     for (const edge of local.edges) {
       const a = localToGlobal[edge.from]; const b = localToGlobal[edge.to];
       if (a === undefined || b === undefined || a === b) continue;
-      const key = a < b ? `${a}|${b}` : `${b}|${a}`;
+      const key = `${a}>${b}:${edge.kind}`;
       if (this.edgeSeen.has(key)) continue;
       this.edgeSeen.add(key);
-      this.edges.push([a, b]);
+      if (edge.kind === 'jump') this.edges.push({ from: a, to: b, kind: 'jump', ...(edge.jump ? { jump: edge.jump } : {}) });
+      else this.edges.push({ from: a, to: b, kind: edge.kind });
     }
     if (!this.targetReachable) {
       for (const node of this.nodes) {
@@ -235,17 +290,29 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
     }
     for (const portal of this.world.portals) {
       if (!portalCandidate(portal) || this.processedPortals.has(portal.triggerIndex)) continue;
-      const entry = findPortalEntry(portal, this.nodes);
-      if (!entry) continue;
+      const entryIndex = findPortalEntry(portal, this.nodes);
+      if (entryIndex < 0) continue;
       this.processedPortals.add(portal.triggerIndex);
+      const entryPoint = this.nodes[entryIndex];
       const dest = portal.destinationPos as ZeVec3;
       const exit: ZeVec3 = [dest[0], dest[1], dest[2]];
       const exitKey = pointKey(exit);
-      if (!this.processedOrigins.has(exitKey)) this.originQueue.push(exit);
-      this.portalLinks.push({
+      if (!this.processedOrigins.has(exitKey) && !this.queuedOriginKeys.has(exitKey) && !this.originStartNode.has(exitKey)) {
+        this.queuedOriginKeys.add(exitKey);
+        this.originQueue.push({ pos: exit, key: exitKey });
+      }
+      const record: PortalRecord = {
         triggerIndex: portal.triggerIndex, triggerName: portal.triggerName,
-        destinationName: portal.destinationName, entry: [entry[0], entry[1], entry[2]], exit: [exit[0], exit[1], exit[2]],
-      });
+        destinationName: portal.destinationName, entry: [entryPoint[0], entryPoint[1], entryPoint[2]], exit: [exit[0], exit[1], exit[2]],
+        entryNode: entryIndex, exitNode: this.originStartNode.get(exitKey) ?? -1,
+      };
+      const linkIndex = this.portalLinks.length;
+      this.portalLinks.push(record);
+      if (record.exitNode < 0) {
+        const list = this.pendingPortalExits.get(exitKey) ?? [];
+        list.push(linkIndex);
+        this.pendingPortalExits.set(exitKey, list);
+      }
     }
   }
 }

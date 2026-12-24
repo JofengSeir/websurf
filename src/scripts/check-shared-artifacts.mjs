@@ -233,6 +233,7 @@ const APP_ONLY_ALLOW = {
   'src/ts-shared/gameplay/ze-route-nav.ts': ['debug'],
   'src/ts-shared/gameplay/ze-route-world.ts': ['debug'],
   'src/ts-shared/gameplay/ze-route-reachability.ts': ['debug'],
+  'src/ts-shared/gameplay/ze-route-structure.ts': ['debug'],
   'src/renderer-shared/scene/ze-route-overlay.ts': ['debug'],
 };
 
