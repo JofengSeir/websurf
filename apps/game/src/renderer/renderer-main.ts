@@ -1,6 +1,7 @@
 /** `apps/game` 主线程渲染器：主线程是唯一权威（物理、相机、场景与光照都在本线程）， Worker 只在 `renderMode === 'worker'` 时跑 OffscreenCanvas 渲染。 */
 
 import * as THREE from 'three';
+import type { AppRenderer } from '../../../../src/renderer-shared/render/create-renderer.js';
 import { PhysWorld, mosaic_decode, initSync } from '../../pkg/websurf_wasm.js';
 import { LOCKED_TICK_RATE, type RuntimeConfig } from '../config.js';
 import type { SceneDataMessage } from '../../../../src/ts-shared/world/scene-data.js';
@@ -38,7 +39,7 @@ const VIEW_PITCH_CLAMP = 89;
 /** 主线程渲染器（职责与数据流见文件头）；实例由 `apps/game/src/app.ts` 创建并驱动。 */
 export class RendererMain extends RendererMainBase {
   /** 共享渲染会话的本地别名（`init` 建会话；物理/探针/回放既有读点；只读，不另建实例）。 */
-  private renderer: THREE.WebGLRenderer | null = null;
+  private renderer: AppRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
   private frameOverlay: FrameOverlay | null = null;

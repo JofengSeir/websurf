@@ -48,12 +48,13 @@ function buildHullPlate(color: number, yOffset: number, depthTest: boolean): THR
         hw, yOffset, -hw,
         hw, yOffset, hw,
         -hw, yOffset, hw,
+        -hw, yOffset, -hw,
       ],
       3,
     ),
   );
   const outlineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthTest, depthWrite: depthTest });
-  g.add(new THREE.LineLoop(outlineGeo, outlineMat));
+  g.add(new THREE.Line(outlineGeo, outlineMat));
 
   const fillGeo = new THREE.PlaneGeometry(hw * 2, hw * 2);
   const fillMat = new THREE.MeshBasicMaterial({

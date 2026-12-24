@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { decodeGltfImageBitmap, type GltfImageParserLike } from '../environment/local-cubemaps.js';
 import { create2dCanvas } from '../render/create-renderer.js';
+import { createWindowImposterNodeMaterial } from '../tsl/fx-materials.js';
 
 interface WindowImposterMeta {
   img: number;
@@ -95,33 +96,10 @@ function sliceRawStripToCubeTexture(img: CanvasImageSource, size: number): THREE
   return tex;
 }
 
-const VERT_SHADER = /* glsl */ `
-varying vec3 vWorldDir;
-void main() {
-  vec4 wp = modelMatrix * vec4(position, 1.0);
-  vWorldDir = wp.xyz - cameraPosition;
-  gl_Position = projectionMatrix * viewMatrix * wp;
-}
-`;
-
-const FRAG_SHADER = /* glsl */ `
-uniform samplerCube tEnvMap;
-varying vec3 vWorldDir;
-void main() {
-  // WebSurf 世界坐标 = (src.x, src.z, -src.y) ⇒ 反推 Source Z-up 视线方向 (wx, -wz, wy)，
-  // 直接喂给原始 [px,nx,py,ny,pz,nz] VTF cubemap，与 Source windowimposter_ps20.fxc 完全等价。
-  vec3 dir = normalize(vWorldDir);
-  vec3 srcDir = vec3(dir.x, -dir.z, dir.y);
-  vec4 texel = textureCube(tEnvMap, srcDir);
-  gl_FragColor = vec4(texel.rgb, 1.0);
-  #include <colorspace_fragment>
-}
-`;
-
-/** 将带有 `vbsp_window_imposter` 元数据的材质替换为视线方向 cubemap 采样着色器。 */
+/** 将带有 `vbsp_window_imposter` 元数据的材质替换为视线方向 cubemap 采样 TSL 节点材质。 */
 export function applyWindowImposterShaders(root: THREE.Object3D): number {
   if (imposterTextures.size === 0) return 0;
-  const cache = new Map<number, THREE.ShaderMaterial>();
+  const cache = new Map<number, THREE.Material>();
   let replaced = 0;
 
   const convert = (mat: THREE.Material): THREE.Material => {
@@ -129,23 +107,20 @@ export function applyWindowImposterShaders(root: THREE.Object3D): number {
     if (!meta) return mat;
     const tex = imposterTextures.get(meta.img);
     if (!tex) return mat;
-    let shaderMat = cache.get(meta.img);
-    if (!shaderMat) {
-      shaderMat = new THREE.ShaderMaterial({
-        uniforms: { tEnvMap: { value: tex } },
-        vertexShader: VERT_SHADER,
-        fragmentShader: FRAG_SHADER,
-        side: mat.side,
-        fog: false,
-        toneMapped: false,
-        depthWrite: true,
-      });
-      shaderMat.name = mat.name || `window-imposter-${meta.img}`;
-      shaderMat.userData = { ...(mat.userData ?? {}), unlit: true };
-      cache.set(meta.img, shaderMat);
+    let nodeMat = cache.get(meta.img);
+    if (!nodeMat) {
+      const m = createWindowImposterNodeMaterial(tex);
+      m.side = mat.side;
+      m.fog = false;
+      m.toneMapped = false;
+      m.depthWrite = true;
+      m.name = mat.name || `window-imposter-${meta.img}`;
+      m.userData = { ...(mat.userData ?? {}), unlit: true };
+      nodeMat = m;
+      cache.set(meta.img, nodeMat);
     }
     replaced++;
-    return shaderMat;
+    return nodeMat;
   };
 
   root.traverse((obj) => {

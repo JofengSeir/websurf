@@ -5,7 +5,7 @@
  * WebGL2 下使用 1px 高度扫描线 + `PIXEL_PACK_BUFFER` + `fenceSync` 非阻塞异步读回，
  * 避免阻塞 GPU 渲染管线；WebGL1 降级为低频直接 `readPixels`。
  */
-import type * as THREE from 'three';
+import type { AppRenderer } from '../../../renderer-shared/render/create-renderer.js';
 
 const LIGHT_ENTER = 0.56;
 const LIGHT_EXIT = 0.44;
@@ -50,7 +50,7 @@ export class TopbarContrast {
   private readBuf = new Uint8Array(0);
 
   constructor(
-    private readonly renderer: THREE.WebGLRenderer,
+    private readonly renderer: AppRenderer,
     private readonly canvas: HTMLCanvasElement,
     private readonly buttons: readonly HTMLElement[],
   ) {
@@ -58,7 +58,8 @@ export class TopbarContrast {
   }
 
   tick(nowMs: number): void {
-    const gl = this.renderer.getContext();
+    const gl = (this.renderer.backend as { gl?: WebGL2RenderingContext | null } | undefined)?.gl ?? null;
+    if (!gl) return;
     const isGl2 = typeof WebGL2RenderingContext !== 'undefined' && gl instanceof WebGL2RenderingContext;
 
     if (isGl2 && this.sync) {
@@ -144,7 +145,8 @@ export class TopbarContrast {
   private applySlices(rgba: Uint8Array, spanStartX: number, spanWidth: number): void {
     const canvasRect = this.canvas.getBoundingClientRect();
     if (canvasRect.width <= 0) return;
-    const scaleX = this.renderer.getContext().drawingBufferWidth / canvasRect.width;
+    const bufW = (this.renderer.getContext() as { drawingBufferWidth?: number } | null)?.drawingBufferWidth ?? Math.round(canvasRect.width);
+    const scaleX = bufW / canvasRect.width;
 
     for (let i = 0; i < this.buttons.length; i++) {
       const btn = this.buttons[i];

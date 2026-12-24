@@ -1,13 +1,10 @@
 /** 折射 / 水下通路：屏幕空间折射 RT、深度/平面还原、水面材质注入、逐帧换帧与门面。 */
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import { cameraPosition, clamp, length, positionWorld, uniform, vec3 } from 'three/tsl';
+import type { AppRenderer } from '../../render/create-renderer.js';
 import { WATER_DUDV } from '../water-dudv-data.js';
-import {
-  WATER_ENV_BLOCK,
-  WATER_RIPPLE_BLOCK,
-  WATER_RIPPLE_INJECT,
-  WATER_VERTEX_HEADER,
-  WATER_VERTEX_PROJECT,
-} from './glsl.js';
+import { createWaterNodeMaterial, type WaterNodeHandles } from '../../tsl/water-material.js';
 import {
   MIRROR_SIZE,
   mirrorMeshes,
@@ -17,7 +14,6 @@ import {
   reflectOff,
   reflOnUniform,
   textureMatrix,
-  textureMatrixUniform,
 } from './planar-reflect.js';
 
 /** glTF extras `vbsp_water` 的形态（`gltf_builder.rs` 的 `push_material` 写）。 */
@@ -136,12 +132,8 @@ const g = globalThis as {
 
 /** 涟漪幅度（基色 ±，Source 的 `$refractamount` 乘在这里）。 */
 const waveOf = () => Math.max(0, num(g.__vbspWaterWave, 0.22));
-/** 涟漪滚动速率的整体倍率（0 = 用地图自带 `$scroll1`/`$scroll2` 的原值；>0 时按倍率缩放）。 */
-const flowOf = () => Math.max(0, num(g.__vbspWaterFlow, 0));
 /** 换帧速率（帧/秒）；缺省 0 = 静态单帧，不做帧动画。 */
 const frameRateOf = () => Math.max(0, num(g.__vbspWaterFrameRate, 0));
-/** 调试：强制不透明（配合 `__vbspWaterColor` 单独判断波纹形状）。 */
-const opaqueDebug = () => g.__vbspWaterOpaque === true;
 /** 波纹法线着色强度：缺省 0（按 SDK，水面没有 basetexture 时观感全部来自 lerp(refract, reflect, fresnel)；噪声失真图不是法线）。 */
 const shadeStrengthOf = () =>
   g.__vbspWaterDebugShade === true ? 1 : num(g.__vbspWaterShade, 0);
@@ -151,8 +143,8 @@ const fallbackFogEndOf = () => Math.max(1, num(g.__vbspWaterFallbackFogEnd, 2400
 const rippleSizeOf = () => Math.max(16, num(g.__vbspWaterRippleSize, 64));
 
 /** 读材质上的水面 extras；不是水面返回 `null`。 */
-function readWater(material: THREE.Material): WaterExtras | null {
-  const raw = (material.userData as { vbsp_water?: unknown }).vbsp_water;
+function readWater(material: THREE.Material | null | undefined): WaterExtras | null {
+  const raw = (material?.userData as { vbsp_water?: unknown } | undefined)?.vbsp_water;
   if (!raw || typeof raw !== 'object') return null;
   return raw as WaterExtras;
 }
@@ -246,13 +238,14 @@ function dudvTexture(): THREE.Texture | null {
 }
 
 /** 已注入的水面材质（每帧推进同一个时间 uniform + 涟漪 UV 偏移）。 */
-export const waterMaterials = new Set<THREE.MeshBasicMaterial>();
+export const waterMaterials = new Set<THREE.Material>();
+const waterHandles = new Map<THREE.Material, WaterNodeHandles>();
 /** 材质 → 所在水面块的镜面高度（折射 RT 只隐藏"相机正穿过的那层"，保留水底材质）。 */
 const materialHeight = new Map<THREE.Material, number>();
 /** 材质 → 水深 uniform 持有者（水深 = 同一水体的顶面与底面高度差）。 */
 const materialDepth = new Map<THREE.Material, { depth: { value: number }; use: { value: number } }>();
 /** 材质 → beneath 深色 uniform 持有者。 */
-const beneathFogHolders = new Map<THREE.MeshBasicMaterial, { value: THREE.Vector3 }>();
+const beneathFogHolders = new Map<THREE.Material, { value: THREE.Vector3 }>();
 /** `*_beneath` 类水底材质的（高度, $fogcolor 原值）候选表；R5 回落色按"最近下方"配对。 */
 const beneathFogCandidates: { y: number; fog: THREE.Color }[] = [];
 const timeUniform = { value: 0 };
@@ -262,10 +255,10 @@ const frameUniform = { value: 0 };
 // 屏幕空间折射 RT（源 `_rt_WaterRefraction` 的对应实现）源的水面是不透明的：它的颜色里已经包含"透过水看到的水底"（折射缓冲），片元里按 `lerp(refract, reflect, fresnel)` 合成。
 const REFR_SCALE = 0.5; // 折射 RT 相对画布的分辨率（会被 DU/DV 扰动，降分辨率看不出来）
 /** 折射颜色 RT：单缓冲、同帧写入后立刻采样。 */
-let refrRT: THREE.WebGLRenderTarget | null = null;
+let refrRT: THREE.RenderTarget | null = null;
 /** 深度 RT：把到相机的视线距离直接写进颜色通道（`vec3(dist/scale)`）。 */
-let depthRT: THREE.WebGLRenderTarget | null = null;
-let depthMat: THREE.ShaderMaterial | null = null;
+let depthRT: THREE.RenderTarget | null = null;
+let depthMat: MeshBasicNodeMaterial | null = null;
 // 深度 pass 的量程（世界单位）。量程过小会把远处水面采样 clamp，反推命中点跑到水面之上
 // ⇒ 竖直深度=0 ⇒ 远处没有蓝色，且超量程的是哪块水面取决于站位。
 const DEPTH_RANGE = 16384;
@@ -349,7 +342,7 @@ const waterMeshes = new Map<THREE.Mesh, number>();
 const waterBoxes = new Map<THREE.Mesh, THREE.Box3>();
 const _waterBox = new THREE.Box3();
 /** 装配期预筛的 `*_beneath` 水下底面材质 → 水位高度，避免每帧对全部水材质跑正则。 */
-const beneathMaterials = new Map<THREE.MeshBasicMaterial, number>();
+const beneathMaterials = new Map<THREE.Material, number>();
 /** 装配期预筛的非水体半透明网格 + 世界包围盒底面 y，用于在折射 RT 中跳过水面之上的玻璃/透明物。 */
 const aboveRefrCandidates: Array<{ mesh: THREE.Mesh; minY: number }> = [];
 /** 当前场景最低一层水面的高度（仅最低层在多面水中会落回 depthRT 测深）。 */
@@ -383,7 +376,7 @@ export function needsRefractionDepthPass(visibleHeights: Set<number> | null): bo
 
 /** 渲染折射 RT：隐藏水面材质后把同一相机看到的场景渲进 color+depth。 */
 export function renderRefraction(
-  renderer: THREE.WebGLRenderer,
+  renderer: AppRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   skipDepthPass = false,
@@ -401,8 +394,8 @@ export function renderRefraction(
   ) {
     refrRT?.dispose();
     depthRT?.dispose();
-    const mkRT = (): THREE.WebGLRenderTarget => {
-      const t = new THREE.WebGLRenderTarget(w, h);
+    const mkRT = (): THREE.RenderTarget => {
+      const t = new THREE.RenderTarget(w, h);
       t.texture.colorSpace = THREE.NoColorSpace;
       return t;
     };
@@ -426,32 +419,10 @@ export function renderRefraction(
     refrUniform.value = refrRT.texture;
     sceneDistUniform.value = depthRT ? depthRT.texture : null;
     if (!depthMat) {
-      depthMat = new THREE.ShaderMaterial({
-        uniforms: { uScale: { value: DEPTH_RANGE } },
-        vertexShader: `
-          varying float vDist;
-          void main() {
-            vec4 mv = modelViewMatrix * vec4( position, 1.0 );
-            vDist = length( mv.xyz );
-            gl_Position = projectionMatrix * mv;
-          }`,
-        fragmentShader: `
-          uniform float uScale;
-          varying float vDist;
-          void main() {
-            // **三通道 24 位**打包：范围 16384 单位（原 2000 太小 —— 超过量程的水面采样被 clamp，
-            // 反推的命中点会跑到水面之上 ⇒ 竖直深度取 0 ⇒ 远处完全没有蓝色，且哪部分超量程取决于
-            // 站位 ⇒ 表现为"换个视角远处就不蓝了"）。
-            // value = r + g/255 + b/65025，覆盖 [0,1]，精度 ≈ 1/1.6e7（16384 单位下 ≈ 0.001）。
-            float d = clamp( vDist / uScale, 0.0, 1.0 );
-            float s = d * 255.0;
-            float r = floor( s ) / 255.0;
-            float g = floor( fract( s ) * 255.0 ) / 255.0;
-            float b = fract( fract( s ) * 255.0 );
-            gl_FragColor = vec4( r, g, b, 1.0 );
-          }`,
-        side: THREE.FrontSide,
-      });
+      const uScale = uniform(DEPTH_RANGE);
+      const d = clamp(length(cameraPosition.sub(positionWorld)).div(uScale), 0.0, 1.0);
+      depthMat = new MeshBasicNodeMaterial({ side: THREE.FrontSide });
+      depthMat.colorNode = vec3(d, d, d);
     }
   }
   // 只隐藏相机正穿过的那层水面：按"材质所在块的高度 = 最近水面高度"判定。
@@ -554,7 +525,7 @@ export function renderRefraction(
 /** 只刷新折射用的相机矩阵/屏幕尺寸 uniform（不重渲 RT）。 */
 export function updateRefrUniforms(
   camera: THREE.Camera,
-  renderer: THREE.WebGLRenderer,
+  renderer: AppRenderer,
   enableRefr = true,
 ): void {
   if (enableRefr) refrOnUniform.value = 1;
@@ -649,7 +620,7 @@ export function waterStats(): {
     const k = [
       m.name || '(anon)',
       map ? map.uuid.slice(0, 6) : '-',
-      m.color.getHexString(),
+      ((m as unknown as { color?: THREE.Color }).color?.getHexString() ?? 'ffffff'),
       String(m.side),
       String(m.alphaTest),
       String(m.opacity),
@@ -706,6 +677,15 @@ export function advanceWaterAnimation(): void {
   if (frozen !== null) return;
   const t = pin !== null ? pin : (typeof performance !== 'undefined' ? performance.now() / 1000 : 0);
   timeUniform.value = t;
+  for (const h of waterHandles.values()) {
+    h.uniforms.time.value = t;
+    h.uniforms.textureMatrix.value.copy(textureMatrix);
+    h.uniforms.reflOn.value = reflOnUniform.value;
+    h.uniforms.refrOn.value = refrOnUniform.value;
+    h.setMirrorTexture(mirrorUniform.value);
+    h.setRefractTexture(refrUniform.value);
+    h.setDepthTexture(depthTexUniform.value);
+  }
   frameUniform.value = t;
   const n = dudvFrameCount;
   const rate = frameRateOf();
@@ -730,241 +710,66 @@ export function advanceWaterAnimation(): void {
 
 /** 水面注入：涟漪（基色/不透明度）+ 菲涅尔反射 + 距离雾色。 */
 
-function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
-  // 兜底色同样是泛白（与 Rust 侧 `WATER_COLOR` 同口径；extras 缺 `fog` 时才用到）
+function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): THREE.Material {
   const fog = new THREE.Color().fromArray(w.fog ?? [0.87, 0.91, 0.93]);
   const refract = num(w.refractAmount, 0.6);
-  const wave = waveOf() * Math.max(0.25, refract);
-  // 涟漪滚动速率：优先地图自带的 `$scroll1`/`$scroll2`，按地图作者写的原值使用（换帧按 30fps 推进，不额外放大滚动）。
-  const flow = flowOf();
-  const scrollScale = flow > 0 ? flow / 0.012 : 1;
-  const scroll1 = (w.scroll1 ?? [0.01, 0.01]).map((v) => v * scrollScale) as [number, number];
-  const scroll2 = (w.scroll2 ?? [-0.025, 0.025]).map((v) => v * scrollScale) as [number, number];
-  // `$scale`（地图自带的水面贴图缩放）：直接乘在平铺密度上
-  const scale = Math.max(0.05, ((w.scale?.[0] ?? 1) + (w.scale?.[1] ?? 1)) / 2);
-  // `$bumpmap` / `$normalmap` / `$bumptransform`：地图声明的失真图与变换。
-  // 本工程只内嵌了 `dev/water_dudv` 的动画帧 ⇒ 声明别的图时告警并回退（不静默改行为）。
-  const bump = (w.bumpmap ?? '').toString().replace(/\\/g, '/').toLowerCase();
-  if (bump && !bump.includes('water_dudv')) {
-    console.warn(`[water] 材质声明 $bumpmap="${w.bumpmap}"，本工程未内嵌该失真图 ⇒ 回退 dev/water_dudv`);
-  }
-  const bumpRotate = (num(w.bumpRotate, 0) * Math.PI) / 180;
-  const bumpScaleX = num(w.bumpScale?.[0], 1);
-  const bumpScaleY = num(w.bumpScale?.[1], 1);
+  const darkFog = (fog.r + fog.g + fog.b) / 3 < 0.25;
+  const fogLinear = fog.clone().convertSRGBToLinear();
+  const beneathFogHolder = { value: new THREE.Vector3(fogLinear.r * 0.25, fogLinear.g * 0.25, fogLinear.b * 0.25) };
 
-  // 水面基色 = `$refracttint` 与 `$fogcolor`（sRGB 分支）的混合：源里水面颜色来自折射出的
-  // 水下环境（青蓝），`$fogcolor` 正是那条环境色。纯 `$refracttint` 接近白色 ⇒ 会变成奶白。
-  // 有折射 RT 时，水面像源一样是不透明合成（颜色里已含折射出的水底）；beneath 材质仍半透明。
-  const opaque = opaqueDebug();
-  // 水面始终半透明：近处近似透明、厚处泛蓝，靠 `alpha = mix(nearAlpha, farAlpha, blueT)` 实现；
-  // 材质若不透明则 alpha 被强制 1，近处变成一块白且薄处无法透出水底。折射颜色已含水下内容，透明合成无碍。
-  material.opacity = 1;
-  material.transparent = !opaque;
-  material.depthWrite = false;
-  // 水体色不能一律用 `$fogcolor`：666 的 `$fogcolor` 是暗棕 (22,20,10)，用它当基色能压住亮地板；boreas 的 `$fogcolor` 是亮蓝，直接当基色 + 常量 tint 会把“按深度 fog、表层透明、近岸过渡”整片染蓝。
-  const fogPeak = Math.max(fog.r, fog.g, fog.b);
-  const darkFog = Array.isArray(w.fog) && w.fog.length >= 3 && fogPeak < 0.3;
-  if (w.waterThickness !== undefined) {
-    const list = ((globalThis as { __vbspWaterVolumeThickness?: unknown[] }).__vbspWaterVolumeThickness ??= []);
-    list.push({ name: material.name, thickness: w.waterThickness });
-  }
-  const baseColor = darkFog ? fog.clone().convertSRGBToLinear() : new THREE.Color(0.12, 0.52, 0.72);
-  const tintDefault = darkFog ? 0.03 : 0;
-  const alphaFloorDefault = darkFog ? 0.18 : 0;
-  // 亮色 fog（boreas）走反射强度/深度 gate；暗色 fog（666）线性水下走柔和反射与通透。
-  const reflectDefault = darkFog ? 0.85 : 0.12;
-  const depthGateDefault = darkFog ? 0 : 1;
-  material.color.copy(baseColor);
-  // 调试：覆盖基色（isolate 判断波纹形状时用明显颜色）
-  const colorOverride = g.__vbspWaterColor;
-  if (Array.isArray(colorOverride) && colorOverride.length >= 3) {
-    material.color.fromArray(colorOverride as [number, number, number]);
-  }
-  const shadeStrength = shadeStrengthOf();
+  const scroll1: [number, number] = w.scroll1 ? [w.scroll1[0], w.scroll1[1]] : [0.02, 0.01];
+  const scroll2: [number, number] = w.scroll2 ? [w.scroll2[0], w.scroll2[1]] : [-0.015, 0.02];
+  const bumpScaleX = w.bumpScale ? w.bumpScale[0] : 1;
+  const bumpScaleY = w.bumpScale ? w.bumpScale[1] : 1;
+  const bumpRotate = num(w.bumpRotate, 0);
+  const scale = w.scale ? Math.max(0.1, (w.scale[0] + w.scale[1]) * 0.5) : 1;
+  const baseColorHex = darkFog ? 0x1e333c : 0x3d6b78;
+  const reflectDefault = darkFog ? 0.56 : 0.45;
+  const reflStrength = Math.min(1, Math.max(0, num(g.__vbspWaterReflectStrength, reflectDefault)));
+  const distort = (darkFog ? 0.015 : 0.012) * Math.max(0.1, num(w.reflectAmount, 0.8));
 
-  // 五条规则参数（亮雾流；暗雾流取中性值，保持线性水下观感）
-  // R2 折射内容提亮：乘性、只作用于已有内容，不叠加常量色。
-  const lift = darkFog ? 1.0 : Math.max(1, num(g.__vbspWaterLift, 1.35));
-  // R3 掠射采样稳定：位移 × att，视线越接近水平越收紧（只动采样坐标，不补偿任何观感量）。
-  const grazAtt = darkFog ? 1.0 : Math.min(1, Math.max(0, num(g.__vbspWaterGrazAtt, 0.35)));
-  // R4 反射限幅：混合权重 clamp 上限；暗雾流线性水放宽至 0.48 增强液体反射质感，亮雾流保持 0.25。
-  const reflCap = darkFog
-    ? Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.56)))
-    : Math.min(1, Math.max(0, num(g.__vbspWaterReflCap, 0.25)));
-  // R5 真·打空像素：只在亮雾流启用；回落色缺省 = 本材质 fog 线性值 ×0.25，
-  // 装配完成后按「最近下方 beneath 材质的 $fogcolor 原值（按线性使用）」回填。
-  const r5on = darkFog ? 0 : 1;
-  const fogLin0 = fog.clone().convertSRGBToLinear();
-  const beneathFogHolder = { value: new THREE.Vector3(fogLin0.r * 0.25, fogLin0.g * 0.25, fogLin0.b * 0.25) };
+  const dudv = dudvTexture()!;
+  const handle = createWaterNodeMaterial({
+    dudvTexture: dudv,
+    mirrorTexture: mirrorUniform.value,
+    refractTexture: refrUniform.value,
+    depthTexture: depthTexUniform.value,
+    fogColor: fogLinear.getHex(),
+    baseColor: baseColorHex,
+    scatterColor: new THREE.Color(0.035, 0.3, 0.6).getHex(),
+    refractTint: new THREE.Color().fromArray(w.refractTint ?? [1, 1, 1]).getHex(),
+    rippleScale: (1 / rippleSizeOf()) * scale,
+    bumpScale: [bumpScaleX, bumpScaleY],
+    bumpRotate,
+    scroll1,
+    scroll2,
+    frameCount: Math.max(1, dudvFrameCount),
+    reflStrength,
+    distort,
+    refractAmount: Math.max(0.05, refract) * 0.08,
+    depthRange: 180.0,
+    shoreWidth: Math.max(1, num(g.__vbspWaterShoreWidth, darkFog ? 40 : 60)),
+    nearAlpha: Math.min(1, Math.max(0, num(g.__vbspWaterNearAlpha, 0.15))),
+    farAlpha: Math.min(1, Math.max(0, num(g.__vbspWaterFarAlpha, 0.97))),
+    shadeStrength: shadeStrengthOf(),
+  });
+  handle.uniforms.fogMax.value = Math.min(1, Math.max(0, num(g.__vbspWaterFogMax, darkFog ? 0.15 : 0.3)));
+  handle.uniforms.dudvOn.value = (g as { __vbspWaterDudvOff?: unknown }).__vbspWaterDudvOff === true ? 0 : 1;
+
+  const nodeMat = handle.material;
+  nodeMat.name = material.name;
+  nodeMat.userData = { ...(material.userData ?? {}), __vbspReplacedMaterial: material };
+  (nodeMat as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject = true;
+  (material as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject = true;
+
+  const patchDepth = num(w.waterDepth, 0);
+  materialDepth.set(nodeMat, { depth: { value: patchDepth }, use: { value: patchDepth > 0 ? 1 : 0 } });
   beneathFogHolders.set(material, beneathFogHolder);
-
-  material.onBeforeCompile = (shader) => {
-    shader.uniforms.vbspWaterTime = timeUniform;
-    shader.uniforms.vbspWaterWave = { value: wave };
-    // ⚠️ VMT 里的 `$fogcolor` 是 gamma/sRGB 空间的数值（boreas 水面 120,200,255 ⇒ 0.47,0.78,1）。
-    // 直接当线性值喂给 three，输出时再做 linear→sRGB ⇒ 颜色被提亮成近白（颜色偏离目标 30%+）。
-    // 先转换到线性空间，出屏才等于材质声明的那个颜色。
-    const fogLinear = fog.clone().convertSRGBToLinear();
-    shader.uniforms.vbspWaterFog = {
-      value: new THREE.Vector3(fogLinear.r, fogLinear.g, fogLinear.b),
-    };
-    // 平面反射（three `Water.js` 手法）：镜像 RT + 共享纹理矩阵 + 法线扭曲 + 菲涅尔混合
-    shader.uniforms.vbspWaterMirror = mirrorUniform;
-    shader.uniforms.vbspWaterTextureMatrix = textureMatrixUniform;
-    shader.uniforms.vbspWaterReflOn = reflOnUniform;
-    // 反射 UV 的位移幅度（源的 `scale.xy = $reflectamount`），再乘一个可调的反射强度。
-    shader.uniforms.vbspWaterDistort = { value: (darkFog ? 0.015 : 0.012) * Math.max(0.1, num(w.reflectAmount, 0.8)) };
-    shader.uniforms.vbspWaterReflStrength = {
-      value: Math.min(1, Math.max(0, num(g.__vbspWaterReflectStrength, reflectDefault))),
-    };
-    // 诊断：`__vbspWaterDepthGateOff` ⇒ 不再按“水浅”把 Fresnel 归零；用于确认浅水/模型容器里“没有反射”是不是 depth gate 造成的。
-    shader.uniforms.vbspWaterDepthGate = {
-      value: g.__vbspWaterDepthGateOff === true
-        ? 0
-        : Math.max(0, Math.min(1, num(g.__vbspWaterDepthGate, depthGateDefault))),
-    };
-    // 暗色 fog（666）：浅水 alpha 下限 0.25、上限 0.90，且启用 RT γ2.2 解码消除二次编码泛白；
-    // 亮色 fog（boreas）：下限 0、上限 1.0、RT 不解码，保持原深度泛蓝观感。
-    shader.uniforms.vbspWaterAlphaFloor = {
-      value: Math.max(0, Math.min(1, num(g.__vbspWaterAlphaFloor, alphaFloorDefault))),
-    };
-    shader.uniforms.vbspWaterAlphaCap = {
-      value: Math.min(1, Math.max(0.05, num(g.__vbspWaterAlphaCap, darkFog ? 0.90 : 1.0))),
-    };
-    shader.uniforms.vbspWaterRtDecode = {
-      value: num(g.__vbspWaterRtDecode, darkFog ? 1 : 0),
-    };
-    shader.uniforms.vbspWaterSurfaceVeil = {
-      value: darkFog ? Math.max(0, Math.min(0.25, num((g as { __vbspWaterSurfaceVeil?: unknown }).__vbspWaterSurfaceVeil, 0.012))) : 0,
-    };
-    // 水体色（最终往它收敛）+ 收敛强度
-    shader.uniforms.vbspWaterBaseColor = { value: new THREE.Vector3(baseColor.r, baseColor.g, baseColor.b) };
-    shader.uniforms.vbspWaterTintStrength = {
-      value: Math.min(1, Math.max(0, num(g.__vbspWaterTint, tintDefault))),
-    };
-    // 深水色：线性值对应 sRGB 约 rgb(42,145,211)
-    // （0.035→≈0.22/56、0.30→≈0.62/158、0.60→≈0.81/207）。
-    shader.uniforms.vbspWaterScatter = { value: new THREE.Vector3(0.035, 0.30, 0.60) };
-    shader.uniforms.vbspWaterSceneDist = sceneDistUniform;
-  shader.uniforms.vbspWaterDepthTex = depthTexUniform;
-  shader.uniforms.vbspWaterDepthTexOn = depthTexOn;
-  shader.uniforms.vbspWaterProjInv = refrProjInv;
-    shader.uniforms.vbspWaterDepthRange = { value: DEPTH_RANGE };
-    // 用深度 pass 的真实"到地形距离"当水厚（缺省开：目标要的是"水底离水面多远"）。
-    // 想退回常数膜厚模型：`__vbspWaterUseDepthPass=false`。
-    shader.uniforms.vbspWaterUseDepthPass = { value: g.__vbspWaterUseDepthPass === false ? 0 : 1 };
-    // 「水底太蓝了，浅一些」：fogMix 上限 + 中段软化曲线。
-    // R1：雾罩封顶挂亮雾流 —— 亮雾流 0.30（boreas 不变）；暗雾流 0.22 呈现轻微湿润水感。
-    shader.uniforms.vbspWaterFogMax = {
-      value: Math.min(1, Math.max(0, num(g.__vbspWaterFogMax, darkFog ? 0.15 : 0.30))),
-    };
-    // 「稍微白点、近似透明」：水色下限（tp-more 用的是 0）
-    shader.uniforms.vbspWaterFogFloor = {
-      value: Math.min(1, Math.max(0, num(g.__vbspWaterFogFloor, 0.0))),
-    };
-    shader.uniforms.vbspWaterFogCurve = { value: Math.max(0.2, num(g.__vbspWaterFogCurve, 1.35)) };
-    // tp-more 那档：折射内容亮度上限 0.78
-    shader.uniforms.vbspWaterContentMax = { value: Math.max(0.05, num(g.__vbspWaterContentMax, 0.78)) };
-    // 岸边透明带：宽度（世界单位，竖直深度口径）与"岸边反射可见度"。
-    // 亮雾流 60（岸线过渡更缓）；暗雾流 40。
-    shader.uniforms.vbspWaterShoreWidth = {
-      value: Math.max(1, num(g.__vbspWaterShoreWidth, darkFog ? 40 : 60)),
-    };
-    shader.uniforms.vbspWaterShoreRefl = { value: Math.min(1, Math.max(0, num(g.__vbspWaterShoreRefl, 1.0))) };
-    // 近处近乎透明（看得清水底）、远处带蓝且更不透（"水底形如蓝天"）
-    shader.uniforms.vbspWaterNearAlpha = { value: Math.min(1, Math.max(0, num(g.__vbspWaterNearAlpha, 0.15))) };
-    shader.uniforms.vbspWaterFarAlpha = { value: Math.min(1, Math.max(0, num(g.__vbspWaterFarAlpha, 0.97))) };
-    shader.uniforms.vbspWaterReflTint = { value: new THREE.Vector3().fromArray(w.reflectTint ?? [1, 1, 1]) };
-    // 深水像素合成（触发集：深度有效且 depthV ≥ 阈值）；暗雾流恒 0，不改变线性水下观感。
-    shader.uniforms.vbspWaterVoidMode = {
-      value: darkFog ? 0 : Math.min(3, Math.max(0, Math.round(num(g.__vbspWaterVoidMode, 0)))),
-    };
-    shader.uniforms.vbspWaterDeepV = { value: Math.min(1, Math.max(0, num(g.__vbspWaterDeepV, 0.5))) };
-    // 暗内容曝光倍率（1=不变；>1 越暗提越多，黑区岩壁显露）。
-    shader.uniforms.vbspWaterContentLift = { value: Math.max(1, num(g.__vbspWaterContentLift, 1)) };    // 涟漪滚动速率：优先地图自带的 `$scroll1`/`$scroll2`
-    shader.uniforms.vbspWaterScroll1 = { value: new THREE.Vector2(scroll1[0], scroll1[1]) };
-    shader.uniforms.vbspWaterScroll2 = { value: new THREE.Vector2(scroll2[0], scroll2[1]) };
-    shader.uniforms.vbspWaterRippleScale = { value: (1 / rippleSizeOf()) * scale };
-    // `$bumptransform` 的 scale/rotate：作用在主采样 UV 上（SDK 的 `cBumpTexCoordTransform`）
-    shader.uniforms.vbspWaterBumpScale = { value: new THREE.Vector2(bumpScaleX, bumpScaleY) };
-    shader.uniforms.vbspWaterBumpRotate = { value: bumpRotate };
-    // 真·DU/DV 动画帧（起源水面的失真场，`$bumpmap dev/water_dudv`）
-    shader.uniforms.vbspWaterDudv = dudvUniform;
-    shader.uniforms.vbspWaterFrameA = dudvFrameA;
-    shader.uniforms.vbspWaterFrameB = dudvFrameB;
-    shader.uniforms.vbspWaterFrameInv = dudvFrameInv;
-    shader.uniforms.vbspWaterFrameMix = dudvFrameMix;
-    shader.uniforms.vbspWaterFrameOn = dudvFrameOn;
-    // `__vbspWaterDudvOff`：诊断用 —— 关掉 DU/DV 失真场（slope 归零），
-    // 用来把"网格/斜纹是失真场带来的还是别处"分离出来。
-    const dudvOff = (g as { __vbspWaterDudvOff?: unknown }).__vbspWaterDudvOff === true;
-    shader.uniforms.vbspWaterDudvOn = { value: dudvOff ? 0 : 1 };
-    dudvTexture(); // 触发解码（失败时会就地换成兜底图）
-    // 屏幕空间折射（源 `_rt_WaterRefraction` 的对应实现）
-    shader.uniforms.vbspWaterRefr = refrUniform;
-    shader.uniforms.vbspWaterRefrOn = refrOnUniform;
-    shader.uniforms.vbspWaterScreen = refrScreen;
-    shader.uniforms.vbspWaterProjInv = refrProjInv;
-    shader.uniforms.vbspWaterRefractTint = { value: new THREE.Vector3().fromArray(w.refractTint ?? [1, 1, 1]) };
-    shader.uniforms.vbspWaterRefractAmt = { value: Math.max(0.05, refract) };
-    shader.uniforms.vbspWaterDepthScale = depthScaleUniform;
-    shader.uniforms.vbspWaterPlanesA = planeA;
-    shader.uniforms.vbspWaterPlanesB = planeB;
-    shader.uniforms.vbspWaterPlaneCount = planeCount;
-    // `$waterdepth`（地图给的每块水深）：优先用作"水层深度"。
-    // 拿不到时由 `applyWaterShaders` 用顶面/底面高度差补上（同一水体的 `_beneath` 面）。
-    const patchDepth = num(w.waterDepth, 0);
-    const depthHolder = { depth: { value: patchDepth }, use: { value: patchDepth > 0 ? 1 : 0 } };
-    materialDepth.set(material, depthHolder);
-    shader.uniforms.vbspWaterPatchDepth = depthHolder.depth;
-    shader.uniforms.vbspWaterUsePatchDepth = depthHolder.use;
-    shader.uniforms.vbspWaterDefaultDepth = { value: Math.min(1, Math.max(0, num(g.__vbspWaterDefaultDepth, 0.35))) };
-    shader.uniforms.vbspWaterShadeStrength = { value: shadeStrength };
-    shader.uniforms.vbspWaterDebugDepth = { value: Math.max(0, num(g.__vbspWaterDebugDepth, 0)) };
-    // 1 = 只测 ripple 段（品红）、2 = 只测 env 段（红）；数字方便区分两段是否都执行。
-    shader.uniforms.vbspWaterCanary = { value: Math.max(0, num(g.__vbspWaterCanary, 0)) };
-    // 五条规则的 uniforms（参数在 onBeforeCompile 装配前算好）。
-    shader.uniforms.vbspWaterLift = { value: lift };
-    shader.uniforms.vbspWaterGrazAtt = { value: grazAtt };
-    shader.uniforms.vbspWaterReflCap = { value: reflCap };
-    shader.uniforms.vbspWaterBeneathFog = beneathFogHolder;
-    shader.uniforms.vbspWaterR5On = { value: r5on };
-
-    // 顶点：自带 uv / 视空间法线与视线 / 视距 / 镜像 UV 全部自算，不用 three 的 `vViewPosition` / `vNormal`：`meshbasic_frag` 里前者只在 USE_ENVMAP 时才声明
-    shader.vertexShader =
-      WATER_VERTEX_HEADER +
-      shader.vertexShader.replace('#include <project_vertex>', WATER_VERTEX_PROJECT);
-
-    // 片元：涟漪 + 雾色（接在 albedo 之后）
-    let frag = shader.fragmentShader.replace(
-      '#include <common>',
-      '#include <common>\n#include <packing>\n' + WATER_RIPPLE_BLOCK,
-    );
-    // ⚠️ 锚点必须是运行时真的存在的那一个：`#include <map_fragment>` 会被前置的光照/世界过渡阶段改造掉，
-    // 锚点不存在时 `replace` 静默失败，整段涟漪/折射/alpha 不会编译进去（只剩 envmap 段）。
-    if (!frag.includes('#include <envmap_fragment>')) {
-      console.warn('[water] 片元里找不到 envmap_fragment 锚点 ⇒ 水面注入可能不生效');
-    }
-
-    // 反射：菲涅尔调制（正视≈不反射，掠射≈全反射）+ 涟漪扰动反射方向
-    frag = frag.replace('#include <envmap_fragment>', WATER_RIPPLE_INJECT + '\n' + WATER_ENV_BLOCK);
-    // 涟漪/扭曲取样点与反射块在同一个作用域（`vbspSlope` 等定义在上面那段注入里）
-    // 涟漪/折射（`rippleInject`）+ 反射（`envBlock`）一起插在 envmap 锚点处：
-    // 前者必须先执行（它算 `vbspSlope` / `vbspRefrColor` / alpha），后者用到那些变量。
-
-    shader.fragmentShader = frag;
-    dbg.sheen = frag.includes('vbspWaterRefr'); // 折射 RT 代码是否进程序
-    // 把实际交给 three 编译的片元源码存一份（验收时能确认注入真的进了程序，而不是只在字符串里）
-    (globalThis as { __vbspWaterFrag?: string }).__vbspWaterFrag = frag;
-    dbg.scroll1 = [scroll1[0], scroll1[1], scroll2[0], scroll2[1]];
-    dbg.dudvReal = dudvFrameCount > 0; // 真图（帧图集）是否就位
-    dbg.injected++;
-    (material as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject = true;
-  };
-  material.needsUpdate = true;
-  waterMaterials.add(material);
+  waterHandles.set(nodeMat, handle);
+  waterMaterials.add(nodeMat);
   (globalThis as { __vbspWaterStats?: unknown }).__vbspWaterStats = waterStats;
   advanceWaterAnimation();
+  return nodeMat;
 }
 
 /** 体检用：材质 `side` 的可读名（FrontSide / BackSide / DoubleSide）。 */
@@ -989,7 +794,7 @@ export function applyWaterShaders(
   refrOnUniform.value = refrOff ? 0 : 1;
   depthScaleUniform.value = depthScaleOf();
   if (g.__vbspWaterOff === true) return 0;
-  const seen = new Set<THREE.Material>();
+  const seen = new Map<THREE.Material, THREE.Material>();
   /** 链路检查：每个水面块的镜面高度 vs 几何真实 y 范围（合并块上 `center+position` 是否成立）。 */
   const planes: { y: number; yMin: number; yMax: number; posY: number; mats: string[] }[] = [];
   /** 体检清单①：水下几何/材质 + 朝向。 */
@@ -1010,15 +815,21 @@ export function applyWaterShaders(
     const mesh = obj as THREE.Mesh;
     if (!mesh.isMesh) return;
     const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-    for (const m of mats) {
-      if (seen.has(m)) continue;
+    for (let i = 0; i < mats.length; i++) {
+      const m = mats[i];
+      if (!m) continue;
+      const cached = seen.get(m);
+      if (cached) {
+        if (Array.isArray(mesh.material)) mesh.material[i] = cached;
+        else mesh.material = cached;
+        continue;
+      }
       const w = readWater(m);
       if (!w) continue;
-      seen.add(m);
-      injectWater(m as THREE.MeshBasicMaterial, w);
-      // 在这里打标记（而不是等 `onBeforeCompile` 里第一帧编译才打）：
-      // 后面的 `applyBumpShaders` 要据此让位，它跑在任何一次渲染前。
-      (m as unknown as { __vbspWaterInject?: boolean }).__vbspWaterInject = true;
+      const repl = injectWater(m as THREE.MeshBasicMaterial, w);
+      seen.set(m, repl);
+      if (Array.isArray(mesh.material)) mesh.material[i] = repl;
+      else mesh.material = repl;
       injected++;
     }
     // 镜像驱动挂在水面块上（块里只要有一槽是水就算），高度取包围球中心
@@ -1137,7 +948,7 @@ export function applyWaterShaders(
     );
     // 诊断：把解析到的水面参数摊在 `globalThis` 上（验收脚本据此确认走的是地图自带参数还是兜底泛白值；两者必须能区分，否则无法判断解析链通没通）。
     const byName = new Map<string, unknown>();
-    for (const m of seen) {
+    for (const [m] of seen) {
       const w = readWater(m);
       if (w && !byName.has(m.name)) byName.set(m.name, { name: m.name, ...w });
     }
@@ -1236,6 +1047,7 @@ export function hasRefractionTarget(): boolean {
 /** 换图/卸载：清空材质登记、释放折射/深度 RT、复位折射相关 uniform 与 pass 标志。 */
 export function resetRefractionState(): void {
   waterMaterials.clear();
+  waterHandles.clear();
   waterMeshes.clear();
   refrMeshes.clear();
   refrBoxes.clear();

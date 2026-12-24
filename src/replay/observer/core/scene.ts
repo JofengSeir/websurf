@@ -1,5 +1,6 @@
 /** ViewerScene：viewer 端的薄壳——只保留 viewer 特有功能（自由飞行、回放轨道挂载、拾取/量测用的 `worldBox`），渲染装配与每帧绘制全部委托共享 `RenderSession`。 */
 import * as THREE from 'three';
+import type { AppRenderer } from '../../../renderer-shared/render/create-renderer.js';
 import type { MapFogParams } from '../../../renderer-shared/environment/render-sky-pass.js';
 import type { SkyCameraParams } from '../../../renderer-shared/environment/miniature-sky.js';
 import {
@@ -78,7 +79,7 @@ export class ViewerScene {
   }
 
   /** three 渲染器（回放/HUD 读 `domElement` 用；只读）。 */
-  get renderer(): THREE.WebGLRenderer {
+  get renderer(): AppRenderer {
     return this.session.renderer;
   }
 

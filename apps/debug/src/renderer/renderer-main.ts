@@ -4,6 +4,7 @@ import { preferences, simulating } from '../../../../src/ts-shared/app/profile.j
 import { installPoseEntry, cameraPoseOf, yawPitchRadOf } from '../../../../src/renderer-shared/camera/pose-entry.js';
 import { installGameFrameProbe } from '../../../../src/renderer-shared/render/frame-probe.js';
 import * as THREE from 'three';
+import type { AppRenderer } from '../../../../src/renderer-shared/render/create-renderer.js';
 // mosaic 画质切换：使用主线程 wasm 模块（main-wasm 懒初始化）
 import { ensureMainWasm, mosaic_decode } from '../main-wasm.js';
 // 主线程唯一物理线：PhysWorld 与 BspProcessor 同模块（main-wasm 已 initSync）
@@ -118,7 +119,7 @@ export class RendererMain extends RendererMainBase {
   /** 可交互实体 UI（准星 F/G 提示 + G 关联浮层 + 完整信息抽屉）；DOM 常驻，换图只 reset。 */
   private interactUi: InteractUi | null = null;
   /** 会话字段的本地别名（物理/可视化/探针既有读点；只读，不另建实例）。 */
-  private renderer: THREE.WebGLRenderer | null = null;
+  private renderer: AppRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
   /** 核心武器在场景主渲染之后追加的第一人称叠加层（例如枪模）；null 表示零成本。 */

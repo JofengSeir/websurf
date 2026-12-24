@@ -38,6 +38,7 @@ const APPS = ['apps/debug', 'apps/game', 'apps/viewer'];
 /** 只许出现在共享层 / 只许由共享会话调用的渲染步骤。 */
 const FORBIDDEN = [
   ['new THREE.WebGLRenderer', '渲染器构造'],
+  ['new WebGPURenderer(', '渲染器构造'],
   ['createRenderer(', '渲染器构造'],
   ['precompileScene(', '着色器预编译'],
   ['installRenderProbe(', '只读渲染探针'],

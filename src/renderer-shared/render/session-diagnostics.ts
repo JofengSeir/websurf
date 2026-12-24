@@ -7,6 +7,8 @@ import type { VisibilityController, VisibilityUpdateResult } from '../scene/visi
 import type { ClusterIndexStats } from '../scene/cluster-filter.js';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 
+import type { AppRenderer } from './create-renderer.js';
+
 export interface SpikeRecord {
   at: number;
   dt: number;
@@ -96,15 +98,16 @@ export class SessionSpikeRecorder {
 
 /** 帧末调试耗时镜像（仅在 `__vbspDrawDebug.on` 开启时写入 `__vbspDraws` 与 `__vbspFrameLog`）。 */
 export function recordFrameDebugTimings(
-  renderer: THREE.WebGLRenderer,
+  renderer: AppRenderer,
   tFrame: number,
   times: Record<string, number>,
 ): void {
   times.frame = +(performance.now() - tFrame).toFixed(2);
+  const infoRender = renderer.info.render as { drawCalls?: number; calls?: number; triangles: number };
   (globalThis as { __vbspDraws?: unknown }).__vbspDraws = {
-    total: renderer.info.render.calls,
-    tris: renderer.info.render.triangles,
-    programs: renderer.info.programs?.length ?? 0,
+    total: infoRender.drawCalls ?? infoRender.calls ?? 0,
+    tris: infoRender.triangles,
+    programs: (renderer.info as { programs?: unknown[] }).programs?.length ?? 0,
     textures: renderer.info.memory.textures,
     geometries: renderer.info.memory.geometries,
     times,

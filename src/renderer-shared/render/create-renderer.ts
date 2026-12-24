@@ -1,6 +1,9 @@
-/** 三端唯一的渲染器构造点与预编译包装。 */
+/** 三端唯一的渲染器构造点与预编译包装（WebGPU 主后端，自动回退 WebGL2）。 */
 import * as THREE from 'three';
+import { WebGPURenderer } from 'three/webgpu';
 import { readRenderPrefs } from '../config/render-prefs.js';
+
+export type AppRenderer = WebGPURenderer;
 
 /** 画布兼容层：统一主线程 `HTMLCanvasElement` 与渲染 Worker `OffscreenCanvas`。 */
 export type RenderCanvas = HTMLCanvasElement | OffscreenCanvas;
@@ -21,15 +24,16 @@ export interface RendererContextAttrs {
   desynchronized: boolean;
 }
 
-export function getRendererContextAttrs(renderer: THREE.WebGLRenderer): RendererContextAttrs {
-  const attrs = renderer.getContext()?.getContextAttributes() as
+export function getRendererContextAttrs(renderer: AppRenderer): RendererContextAttrs {
+  const backend = renderer.backend as { gl?: WebGL2RenderingContext | null; parameters?: { alpha?: boolean; antialias?: boolean } } | undefined;
+  const attrs = backend?.gl?.getContextAttributes?.() as
     | (WebGLContextAttributes & { desynchronized?: boolean })
     | null
     | undefined;
   return {
-    alpha: Boolean(attrs?.alpha),
-    antialias: Boolean(attrs?.antialias),
-    desynchronized: Boolean(attrs?.desynchronized),
+    alpha: Boolean(attrs?.alpha ?? backend?.parameters?.alpha ?? false),
+    antialias: Boolean(attrs?.antialias ?? backend?.parameters?.antialias ?? false),
+    desynchronized: Boolean(attrs?.desynchronized ?? false),
   };
 }
 
@@ -43,26 +47,19 @@ export interface CreateRendererOptions {
   dpr?: number;
 }
 
-/** 三端唯一的 `WebGLRenderer` 构造点：上下文参数与输出链参数一起定死。 */
-export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer {
+/** 三端唯一的 `WebGPURenderer` 构造点（自动 WebGPU → WebGL2 回退）。 */
+export function createRenderer(opts: CreateRendererOptions): AppRenderer {
   const canvasEl = opts.canvas as unknown as HTMLCanvasElement;
   const { antialias } = readRenderPrefs().present;
-  const baseAttrs: WebGLContextAttributes = {
+  const forceWebGL = (globalThis as { __vbspForceWebGL?: boolean }).__vbspForceWebGL === true;
+  const renderer = new WebGPURenderer({
+    canvas: canvasEl,
     alpha: false,
     depth: true,
     stencil: false,
     antialias,
-    premultipliedAlpha: true,
-    preserveDrawingBuffer: false,
     powerPreference: 'high-performance',
-  };
-  const gl = canvasEl.getContext('webgl2', baseAttrs);
-  const renderer = new THREE.WebGLRenderer({
-    canvas: canvasEl,
-    ...(gl ? { context: gl } : {}),
-    alpha: false,
-    antialias,
-    powerPreference: 'high-performance',
+    forceWebGL,
   });
   const raw = opts.dpr ?? (typeof window !== 'undefined' ? window.devicePixelRatio : 1);
   renderer.setPixelRatio(Math.min(Number.isFinite(raw) && raw > 0 ? raw : 1, 2));
@@ -72,17 +69,32 @@ export function createRenderer(opts: CreateRendererOptions): THREE.WebGLRenderer
   return renderer;
 }
 
-/** 预编译着色器程序（三端唯一实现）：把「首次可见才编译」的卡顿挪到场景加载期。失败不致命（three 仍按需编译），故只告警；耗时日志的三端口径也在这里定死。 */
+/** 异步初始化 `WebGPURenderer` 后端并返回实际启用的后端标识。 */
+export async function initRenderer(renderer: AppRenderer): Promise<'webgpu' | 'webgl2'> {
+  await renderer.init();
+  const isWebGpu = Boolean((renderer.backend as { isWebGPUBackend?: boolean } | undefined)?.isWebGPUBackend);
+  const kind: 'webgpu' | 'webgl2' = isWebGpu ? 'webgpu' : 'webgl2';
+  (globalThis as { __vbspRendererBackend?: string }).__vbspRendererBackend = kind;
+  console.info(`[render] 渲染后端已就绪：${kind}`);
+  return kind;
+}
+
+/** 异步预编译着色器管线（三端唯一实现）：失败不致命，仅打印告警。 */
 export function precompileScene(
-  renderer: THREE.WebGLRenderer,
+  renderer: AppRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
 ): void {
-  try {
-    const t0 = performance.now();
-    renderer.compile(scene, camera);
-    console.info(`[render] 着色器程序预编译耗时 ${(performance.now() - t0).toFixed(0)}ms`);
-  } catch (err) {
-    console.warn('[render] 预编译着色器失败（不影响按需编译）:', err);
+  const t0 = performance.now();
+  const task = renderer.compileAsync?.(scene, camera);
+  if (task && typeof task.then === 'function') {
+    task.then(
+      () => {
+        console.info(`[render] 着色器管线预编译耗时 ${(performance.now() - t0).toFixed(0)}ms`);
+      },
+      (err: unknown) => {
+        console.warn('[render] 预编译着色器失败（不影响按需编译）:', err);
+      },
+    );
   }
 }

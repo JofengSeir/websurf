@@ -5,7 +5,9 @@ import { resetWindowImposterTextures } from '../shader/window-imposter.js';
 import {
   createRenderer,
   getRendererContextAttrs,
+  initRenderer,
   precompileScene,
+  type AppRenderer,
   type RendererContextAttrs,
 } from '../render/create-renderer.js';
 import type { RenderCanvas } from '../render/create-renderer.js';
@@ -234,7 +236,9 @@ const EMPTY_TIMES: Record<string, number> = {};
 
 export class RenderSession {
   readonly app: RenderSessionApp;
-  readonly renderer: THREE.WebGLRenderer;
+  readonly renderer: AppRenderer;
+  private rendererReady = false;
+  private readonly rendererReadyPromise: Promise<'webgpu' | 'webgl2'>;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   readonly nearPlane = new NearPlaneController();
@@ -383,6 +387,10 @@ export class RenderSession {
       height: opts.height,
       dpr: opts.dpr,
     });
+    this.rendererReadyPromise = initRenderer(this.renderer).then((backend) => {
+      this.rendererReady = true;
+      return backend;
+    });
     // 静态光照呈现参数：共享层唯一呈现档（含本端作用域）
     applyRenderPrefs(readRenderPrefs());
 
@@ -427,6 +435,11 @@ export class RenderSession {
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       document.addEventListener('visibilitychange', this.onVisibilityChange);
     }
+  }
+
+  /** 等待渲染后端初始化完成。 */
+  ready(): Promise<'webgpu' | 'webgl2'> {
+    return this.rendererReadyPromise;
   }
 
   /** 当前主模型根（供端特有功能挂射线/碰撞/拾取用；不要在这里改材质/可见性）。 */
@@ -477,6 +490,7 @@ export class RenderSession {
 
   /** 装载一张图：三端唯一顺序（见文件头）。重复调用会先释放上一张图。 */
   async loadScene(input: RenderSceneInput): Promise<RenderSceneResult> {
+    await this.ready();
     // 换图先把控制器打回干净状态：上一张图的 60 帧窗口/稳定计数只会误导新图，
     // 而载图前后的长帧也不该算进新图的预算；档位清零让新图从默认画质起评。
     this.budget.reset();
@@ -846,7 +860,7 @@ export class RenderSession {
     // 近平面的滞回状态（上一帧是否已有网格）跨图沿用会让新图首帧跳过 TriGrid 预建。
     this.nearPlane.invalidateCache();
     clearSceneEnvironment(this.scene, { disposeBackground: true });
-    this.renderer.renderLists.dispose();
+    (this.renderer as unknown as { renderLists?: { dispose(): void } }).renderLists?.dispose();
     this.pvs = null;
     setWorldLightsPropCubeGainActive(false);
     this.clusterIndex = null;
@@ -1258,6 +1272,7 @@ export class RenderSession {
 
   /** 每帧绘制：可见性 → 近平面贴墙（隔帧）→ 起源两遍法（天空相机 + 主相机）。 */
   frame(opts: RenderFrameOptions = {}): VisibilityUpdateResult | null {
+    if (!this.rendererReady) return null;
     // 帧预算控制器：rAF 只有 320Hz 一档（3.125ms/帧），一帧渲染提交只要超过 3.125ms 就会被推到 6.25ms 槽 ⇒ 观感「320/160 交替」。
     const tBudget = performance.now();
     const budgetDt = this.budget.lastStart > 0 ? tBudget - this.budget.lastStart : 0;

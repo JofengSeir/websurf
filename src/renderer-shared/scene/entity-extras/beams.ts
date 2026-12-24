@@ -1,6 +1,22 @@
 /** `env_beam` 的加法光束（面向相机的四边形带）。 */
 
 import * as THREE from 'three';
+import { MeshBasicNodeMaterial } from 'three/webgpu';
+import {
+  abs,
+  attribute,
+  clamp,
+  exp,
+  float,
+  max,
+  mix,
+  pow,
+  sin,
+  smoothstep,
+  uniform,
+  uv,
+  vec3,
+} from 'three/tsl';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
 import { sourceToWorld } from '../../../ts-shared/coords.js';
@@ -11,46 +27,44 @@ const DEFAULT_BOLT_WIDTH = 2;
 /** 画在透明光效层最后（lasers 13 之后）。 */
 const BEAM_RENDER_ORDER = 14;
 
-/** `env_beam` 发光能量束着色器：炽热白核 + 饱和等离子外晕 + 动态能量脉动 + 两端柔化收口（单 draw call）。 */
-const BEAM_VERT = /* glsl */ `
-attribute vec2 aBeamParams;
-varying vec2 vUv;
-varying vec4 vColor;
-varying vec2 vParams;
-void main() {
-	vUv = uv;
-	vColor = color;
-	vParams = aBeamParams;
-	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+/** 创建 `env_beam` 发光能量束 TSL 材质：炽热白核 + 饱和等离子外晕 + 动态能量脉动 + 两端柔化收口。 */
+function createEnergyBeamMaterial() {
+  const uTime = uniform(0);
+  const vUv = uv(0);
+  const vColor = attribute('color', 'vec4');
+  const vParams = attribute('aBeamParams', 'vec2');
+
+  const d = abs(vUv.x.mul(2.0).sub(1.0));
+  const edge = max(0.0, float(1.0).sub(d.mul(d)));
+  const endFade = smoothstep(0.0, 0.04, vUv.y).mul(smoothstep(1.0, 0.96, vUv.y));
+  const scroll = vParams.x;
+  const noiseAmp = vParams.y;
+  const wave = sin(vUv.y.mul(18.0).sub(uTime.mul(float(2.6).add(scroll.mul(0.45))))).mul(0.5).add(0.5);
+  const ripple = sin(vUv.y.mul(41.0).add(uTime.mul(float(4.2).add(scroll.mul(0.7))))).mul(0.5).add(0.5);
+  const pulse = mix(
+    float(1.0),
+    float(0.78).add(wave.mul(0.65).add(ripple.mul(0.35)).mul(0.22)),
+    clamp(float(0.28).add(noiseAmp.mul(0.06)), 0.28, 0.85),
+  );
+  const hotCore = exp(d.mul(d).mul(-18.0)).mul(0.85);
+  const outerPlasma = pow(edge, 1.85).mul(0.65);
+  const intensity = hotCore.add(outerPlasma).mul(endFade).mul(pulse);
+  const baseCol = vColor.rgb;
+  const col = mix(baseCol, max(baseCol, vec3(1.0)), clamp(hotCore.mul(0.72), 0.0, 0.72)).mul(intensity);
+
+  const material = new MeshBasicNodeMaterial({
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    fog: false,
+    toneMapped: false,
+    alphaTest: 0.002,
+  });
+  material.colorNode = col;
+  material.opacityNode = intensity;
+  return { material, uTime };
 }
-`;
-
-const BEAM_FRAG = /* glsl */ `
-uniform float uTime;
-varying vec2 vUv;
-varying vec4 vColor;
-varying vec2 vParams;
-void main() {
-	float d = abs(vUv.x * 2.0 - 1.0);
-	float edge = max(0.0, 1.0 - d * d);
-	// 沿光束轴向柔和收口，消除在墙面/锚点处的硬切边界。
-	float endFade = smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
-	float scroll = vParams.x;
-	float noiseAmp = vParams.y;
-	float wave = sin(vUv.y * 18.0 - uTime * (2.6 + scroll * 0.45)) * 0.5 + 0.5;
-	float ripple = sin(vUv.y * 41.0 + uTime * (4.2 + scroll * 0.7)) * 0.5 + 0.5;
-	float pulse = mix(1.0, 0.78 + 0.22 * (wave * 0.65 + ripple * 0.35), clamp(0.28 + noiseAmp * 0.06, 0.28, 0.85));
-
-	float hotCore = exp(-d * d * 18.0) * 0.85;
-	float outerPlasma = pow(edge, 1.85) * 0.65;
-	float intensity = (hotCore + outerPlasma) * endFade * pulse;
-	if (intensity <= 0.002) discard;
-
-	vec3 baseCol = vColor.rgb;
-	vec3 col = mix(baseCol, max(baseCol, vec3(1.0)), clamp(hotCore * 0.72, 0.0, 0.72)) * intensity;
-	gl_FragColor = vec4(col, intensity);
-}
-`;
 
 /** 一条 `env_beam`（两端已换算到 Y-up 世界坐标）。 */
 export interface BeamEntity {
@@ -144,7 +158,7 @@ export class Beams {
   private positionsDirty = false;
   private readonly texture: THREE.Texture | null;
   private readonly geometry: THREE.BufferGeometry | null;
-  private readonly material: THREE.ShaderMaterial | null;
+  private readonly material: THREE.Material | null;
   private readonly positions: Float32Array;
   private readonly viewDir = new THREE.Vector3();
   private readonly beamDir = new THREE.Vector3();
@@ -214,20 +228,9 @@ export class Beams {
     geometry.setIndex(indices);
     geometry.setDrawRange(0, quads * 6);
     this.geometry = geometry;
-    const material = new THREE.ShaderMaterial({
-      vertexShader: BEAM_VERT,
-      fragmentShader: BEAM_FRAG,
-      uniforms: {
-        uTime: { value: 0 },
-      },
-      vertexColors: true,
-      transparent: true,
-      blending: THREE.AdditiveBlending,
-      depthWrite: false,
-      side: THREE.DoubleSide,
-      fog: false,
-      toneMapped: false,
-    });
+    const built = createEnergyBeamMaterial();
+    const material = built.material;
+    (material.userData as Record<string, unknown>).__vbspTimeUniform = built.uTime;
     this.material = material;
     const mesh = new THREE.Mesh(geometry, material);
     mesh.frustumCulled = false;
@@ -359,7 +362,8 @@ export class Beams {
     pvs: { isVisible(clusterId: number): boolean; getClusterAt(pos: { x: number; y: number; z: number }): number } | null = null,
   ): void {
     if (this.beams.length === 0 && this.dynamicBeams.size === 0) return;
-    if (this.material) this.material.uniforms.uTime.value = performance.now() * 0.001;
+    const tu = this.material?.userData?.__vbspTimeUniform as { value: number } | undefined;
+    if (tu) tu.value = performance.now() * 0.001;
     camera.getWorldDirection(this.viewDir);
     if (this.dynamicBeams.size > 0) {
       for (const dyn of this.dynamicBeams.values()) {

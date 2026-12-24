@@ -18,6 +18,7 @@ import {
 } from '../shader/window-imposter.js';
 import { collectLocalCubemaps } from '../environment/local-cubemaps.js';
 import { applyWaterShaders } from '../shader/water.js';
+import { createRiverFallbackNodeMaterial } from '../tsl/fx-materials.js';
 import { registerRefractMesh, unregisterRefractMesh } from '../shader/water/refract-underwater.js';
 import { mergeWaterSurfaces } from './water-merge.js';
 import { fullbrightUnlitLitMaterials } from '../shader/lightmap-shader.js';
@@ -71,89 +72,21 @@ export interface AssembleSceneResult {
 /** 三端唯一的装配序列；顺序即契约（见文件头）。 */
 /** 河流水面的兜底着色。 */
 /** 河流/折射水面的自研兜底材质。 */
-const RIVER_SHADER_VERT = /* glsl */ `
-varying vec2 vUv;
-varying vec3 vWPos;
-varying vec3 vViewW;
-void main() {
-  vUv = uv;
-  vec4 wp = modelMatrix * vec4(position, 1.0);
-  // BSP 导出的世界几何没有 normal 顶点属性（只有 POSITION/TEXCOORD/_VBSP_*），
-  // 法线改在片元用屏幕空间导数求（见 RIVER_SHADER_FRAG），这里只传世界坐标。
-  vWPos = wp.xyz;
-  vViewW = normalize(cameraPosition - wp.xyz);
-  gl_Position = projectionMatrix * viewMatrix * wp;
-}
-`;
-
-const RIVER_SHADER_FRAG = /* glsl */ `
-uniform vec3 uDeep;
-uniform vec3 uShallow;
-uniform float uAlpha;
-uniform float uTime;
-uniform sampler2D uMap;
-uniform float uHasMap;
-varying vec2 vUv;
-varying vec3 vWPos;
-varying vec3 vViewW;
-void main() {
-  // 水面几何是平面片：用屏幕空间导数 cross(dFdx, dFdy) 得到逐像素的世界几何法线。
-  // 不依赖顶点 normal 属性——BSP→GLTF 世界块不导 NORMAL，未绑定 attribute 恒为 0，
-  // normalize(0) 未定义 ⇒ 菲涅尔可能 NaN。WebGL2 下 dFdx/dFdy 是核心功能，
-  // 与 lightmap-shader 的片元导数光斑同一条路子，无需 #extension。
-  vec3 nrm = cross(dFdx(vWPos), dFdy(vWPos));
-  float nlen = length(nrm);
-  // 退化（极掠射/投影面积趋零）时导数为零向量，用 up 兜底，避免 normalize(0) 的 NaN。
-  vec3 nW = nlen > 1e-8 ? nrm / nlen : vec3(0.0, 1.0, 0.0);
-  float ndv = abs(dot(nW, normalize(vViewW)));
-  float fres = pow(1.0 - ndv, 3.0);
-  vec3 col = mix(uDeep, uShallow, clamp(fres * 0.85, 0.0, 1.0));
-  if (uHasMap > 0.5) {
-    vec2 flow = vec2(sin(uTime * 0.08 + vUv.y * 7.0), cos(uTime * 0.06 + vUv.x * 5.0)) * 0.012;
-    vec3 tex = texture2D(uMap, vUv + flow).rgb;
-    col = mix(col, col * 1.15 + tex * 0.06, 0.6);
-  }
-  float alpha = mix(uAlpha, min(1.0, uAlpha + 0.4), fres);
-  gl_FragColor = vec4(col, alpha);
-  #include <colorspace_fragment>
-}
-`;
-
-function makeRiverFallbackMaterial(src: THREE.MeshBasicMaterial): THREE.ShaderMaterial {
-  const mat = new THREE.ShaderMaterial({
-    uniforms: {
-      uDeep: { value: new THREE.Color(0x3d6b78) },
-      uShallow: { value: new THREE.Color(0xc2e2e8) },
-      uAlpha: { value: 0.58 },
-      uTime: { value: 0 },
-      uMap: { value: src.map ?? null },
-      uHasMap: { value: src.map ? 1 : 0 },
-    },
-    vertexShader: RIVER_SHADER_VERT,
-    fragmentShader: RIVER_SHADER_FRAG,
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  });
-  mat.name = src.name;
-  // 被整槽替换下的 MeshBasicMaterial 不再被任何 mesh 引用；挂到替换材质的 userData 上，
-  // 交给 `disposeObject` 在换图时递归释放（连同它的 11 个贴图槽位，含被 uMap 复用的 src.map）。
-  // 不登记的话每次换图都会在显存里留下残留水材质的贴图。
-  (mat.userData as Record<string, unknown>).__vbspReplacedMaterial = src;
-  // 用 onBeforeRender 推进时间，避免依赖渲染循环改动
-  mat.onBeforeRender = () => {
-    mat.uniforms.uTime.value = performance.now() / 1000;
+function makeRiverFallbackMaterial(src: THREE.MeshBasicMaterial): THREE.Material {
+  const { material, timeUniform } = createRiverFallbackNodeMaterial(src.map ?? null);
+  material.name = src.name;
+  (material.userData as Record<string, unknown>).__vbspReplacedMaterial = src;
+  material.onBeforeRender = () => {
+    timeUniform.value = performance.now() / 1000;
   };
-  return mat;
+  return material;
 }
 
 function seedRiverWater(root: THREE.Object3D): number {
-  // 第一遍：按材质实例去重，建立「原材质 → 兜底 ShaderMaterial」映射。
-  const replacements = new Map<THREE.Material, THREE.ShaderMaterial>();
+  const replacements = new Map<THREE.Material, THREE.Material>();
   const isRiver = (mat: THREE.Material | undefined): mat is THREE.MeshBasicMaterial => {
     if (!mat || !mat.transparent || !/river/i.test(mat.name || '')) return false;
-    // 已经是兜底 shader（重复 seed）就不要再包一层。
-    return (mat as unknown as { isShaderMaterial?: boolean }).isShaderMaterial !== true;
+    return (mat.userData as { __vbspReplacedMaterial?: unknown } | undefined)?.__vbspReplacedMaterial === undefined;
   };
   root.traverse((o) => {
     const mesh = o as THREE.Mesh;

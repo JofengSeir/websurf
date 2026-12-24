@@ -1,6 +1,7 @@
 /** 载图期「整帧预热」流水线。 */
 import * as THREE from 'three';
 import { renderWaterFramePasses } from '../shader/water.js';
+import type { AppRenderer } from '../render/create-renderer.js';
 import type { NearPlaneController } from '../camera/near-plane.js';
 import type { VisibilityController } from './visibility-controller.js';
 import type { FrameBudgetController } from './frame-budget.js';
@@ -9,7 +10,7 @@ import type { RenderFrameContext } from './render-context.js';
 /** 预热需要的会话能力子集（结构类型，`RenderSession` 直接满足）。 */
 export interface PrewarmHost {
   readonly app: string;
-  readonly renderer: THREE.WebGLRenderer;
+  readonly renderer: AppRenderer;
   readonly scene: THREE.Scene;
   readonly camera: THREE.PerspectiveCamera;
   /** 当前图根（会话里是私有字段，走访问器以免结构类型撞私有成员）。 */
@@ -103,7 +104,7 @@ export function runPrewarmPasses(h: PrewarmHost): void {
     // autoReset=false + reset 才能让 info.render.calls 累计整帧（含折射/镜像/泛光各 pass）。
     const info = h.renderer.info;
     const prevAutoReset = info.autoReset;
-    const progsBefore = info.programs?.length ?? 0;
+    const progsBefore = (info as { programs?: unknown[] }).programs?.length ?? 0;
     // 水面 pass 计数（water.ts 的 `__vbspWaterRefrRenders` / `__vbspWaterMirrorRenders`）：
     // 预热帧到底跑没跑折射/镜面直接看这两个增量，不用靠猜。
     const waterCounters = globalThis as {
@@ -177,7 +178,7 @@ export function runPrewarmPasses(h: PrewarmHost): void {
       }
     }
     const total = +(performance.now() - t0).toFixed(1);
-    const programs = h.renderer.info.programs?.length ?? null;
+    const programs = (h.renderer.info as { programs?: unknown[] }).programs?.length ?? null;
     const refrDelta = (waterCounters.__vbspWaterRefrRenders ?? 0) - refrBefore;
     const mirrorDelta = (waterCounters.__vbspWaterMirrorRenders ?? 0) - mirrorBefore;
     g.__vbspPrewarmPasses = {

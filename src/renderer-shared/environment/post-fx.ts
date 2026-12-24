@@ -1,5 +1,11 @@
 /** 屏幕后处理：泛光（bloom）——起源式「光效会晕开」的那一层。 */
 import * as THREE from 'three';
+import type { AppRenderer } from '../render/create-renderer.js';
+import {
+  createBloomBlurNodeMaterial,
+  createBloomExtractNodeMaterial,
+  createBloomOverlayNodeMaterial,
+} from '../tsl/post-fx-nodes.js';
 import {
   clampBudgetLevel,
   clampLastFrameDt,
@@ -55,77 +61,24 @@ function lastFrameDt(frame?: RenderFrameContext | null): number {
   return frame ? clampLastFrameDt(frame.lastFrameDtMs) : readLastFrameDtEscapeHatch();
 }
 
-const VERTEX_SHADER = /* glsl */ `
-varying vec2 vUv;
-void main() {
-	vUv = uv;
-	gl_Position = vec4(position.xy, 0.0, 1.0);
-}
-`;
-
-/** 可分离 9 抽头高斯（权重和 ≈ 1）。 */
-const BLUR_FRAGMENT = /* glsl */ `
-uniform sampler2D tDiffuse;
-uniform vec2 uDirection;
-varying vec2 vUv;
-void main() {
-	vec3 s = texture2D(tDiffuse, vUv).rgb * 0.2270;
-	s += (texture2D(tDiffuse, vUv + uDirection * 1.0).rgb + texture2D(tDiffuse, vUv - uDirection * 1.0).rgb) * 0.1945;
-	s += (texture2D(tDiffuse, vUv + uDirection * 2.0).rgb + texture2D(tDiffuse, vUv - uDirection * 2.0).rgb) * 0.1216;
-	s += (texture2D(tDiffuse, vUv + uDirection * 3.0).rgb + texture2D(tDiffuse, vUv - uDirection * 3.0).rgb) * 0.0540;
-	s += (texture2D(tDiffuse, vUv + uDirection * 4.0).rgb + texture2D(tDiffuse, vUv - uDirection * 4.0).rgb) * 0.0162;
-	gl_FragColor = vec4(s, 1.0);
-}
-`;
-
-/** 亮部提取（只保留明显亮于阈值的部分；宽而暗的雾层不会整屏泛白）。 */
-const BRIGHT_FRAGMENT = /* glsl */ `
-uniform sampler2D tDiffuse;
-uniform float uThreshold;
-varying vec2 vUv;
-void main() {
-	vec3 c = texture2D(tDiffuse, vUv).rgb;
-	float m = max(c.r, max(c.g, c.b));
-	float k = smoothstep(uThreshold, uThreshold * 1.6, m);
-	gl_FragColor = vec4(c * k, 1.0);
-}
-`;
-
-/** 叠加：把两级晕（线性）编码到显示空间后加法叠到画面。 */
-const OVERLAY_FRAGMENT = /* glsl */ `
-uniform sampler2D tBloomNear;
-uniform sampler2D tBloomFar;
-uniform float uNearWeight;
-uniform float uFarWeight;
-uniform float uStrength;
-varying vec2 vUv;
-
-vec3 linearToSrgb(vec3 c) {
-	return pow(c, vec3(1.0 / 2.2));
-}
-
-void main() {
-	vec3 bloom = texture2D(tBloomNear, vUv).rgb * uNearWeight
-		+ texture2D(tBloomFar, vUv).rgb * uFarWeight;
-	gl_FragColor = vec4(linearToSrgb(clamp(bloom, 0.0, 1.0)) * uStrength, 1.0);
-}
-`;
-
 /** 泛光后处理实例。 */
 export class BloomPostFx {
-  private readonly renderer: THREE.WebGLRenderer;
+  private readonly renderer: AppRenderer;
   private readonly baseScene = new THREE.Scene();
   private readonly quadCamera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly baseQuad: THREE.Mesh;
   private readonly blurQuad: THREE.Mesh;
-  private readonly blurMaterial: THREE.ShaderMaterial;
-  private readonly brightMaterial: THREE.ShaderMaterial;
-  private readonly overlayMaterial: THREE.ShaderMaterial;
-  private glowTarget: THREE.WebGLRenderTarget;
-  private nearTarget: THREE.WebGLRenderTarget;
-  private nearScratch: THREE.WebGLRenderTarget;
-  private farTarget: THREE.WebGLRenderTarget;
-  private farScratch: THREE.WebGLRenderTarget;
+  private readonly blurNode: ReturnType<typeof createBloomBlurNodeMaterial>;
+  private readonly brightNode: ReturnType<typeof createBloomExtractNodeMaterial>;
+  private readonly overlayNode: ReturnType<typeof createBloomOverlayNodeMaterial>;
+  private readonly blurMaterial: THREE.Material;
+  private readonly brightMaterial: THREE.Material;
+  private readonly overlayMaterial: THREE.Material;
+  private glowTarget: THREE.RenderTarget;
+  private nearTarget: THREE.RenderTarget;
+  private nearScratch: THREE.RenderTarget;
+  private farTarget: THREE.RenderTarget;
+  private farScratch: THREE.RenderTarget;
   private width = 0;
   private height = 0;
   /** 已应用的光晕分辨率除数（`__vbspBloomDiv` 覆盖时用于触发重建）。 */
@@ -161,47 +114,27 @@ export class BloomPostFx {
   /** 帧运行期上下文。`RenderSession` 在构造后调 `setFrameContext` 注入； null = 还没接上，读预算/dt 时回落 `globalThis.__vbsp*` 逃生舱。 */
   private frameCtx: RenderFrameContext | null = null;
 
-  constructor(renderer: THREE.WebGLRenderer, params: BloomParams = DEFAULT_BLOOM_PARAMS) {
+  constructor(renderer: AppRenderer, params: BloomParams = DEFAULT_BLOOM_PARAMS) {
     this.renderer = renderer;
     this.params = { ...params };
-    const type = renderer.capabilities.isWebGL2 ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    const type = THREE.HalfFloatType;
     this.glowTarget = this.makeTarget(type, true);
     this.nearTarget = this.makeTarget(type, false);
     this.nearScratch = this.makeTarget(type, false);
     this.farTarget = this.makeTarget(type, false);
     this.farScratch = this.makeTarget(type, false);
-    this.blurMaterial = new THREE.ShaderMaterial({
-      uniforms: { tDiffuse: { value: null }, uDirection: { value: new THREE.Vector2(1, 0) } },
-      vertexShader: VERTEX_SHADER,
-      fragmentShader: BLUR_FRAGMENT,
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.NoBlending,
-    });
-    this.brightMaterial = new THREE.ShaderMaterial({
-      uniforms: { tDiffuse: { value: null }, uThreshold: { value: BLOOM_THRESHOLD } },
-      vertexShader: VERTEX_SHADER,
-      fragmentShader: BRIGHT_FRAGMENT,
-      depthTest: false,
-      depthWrite: false,
-      blending: THREE.NoBlending,
-    });
-    this.overlayMaterial = new THREE.ShaderMaterial({
-      uniforms: {
-        tBloomNear: { value: this.nearTarget.texture },
-        tBloomFar: { value: this.farTarget.texture },
-        uNearWeight: { value: params.nearWeight },
-        uFarWeight: { value: params.farWeight },
-        uStrength: { value: params.strength },
-      },
-      vertexShader: VERTEX_SHADER,
-      fragmentShader: OVERLAY_FRAGMENT,
-      depthTest: false,
-      depthWrite: false,
-      // 叠在已画好的画面上：加法混合 + 不写深度。
-      blending: THREE.AdditiveBlending,
-      transparent: true,
-    });
+    this.blurNode = createBloomBlurNodeMaterial();
+    this.brightNode = createBloomExtractNodeMaterial();
+    this.brightNode.uThreshold.value = BLOOM_THRESHOLD;
+    this.overlayNode = createBloomOverlayNodeMaterial();
+    this.overlayNode.uNearWeight.value = this.params.nearWeight;
+    this.overlayNode.uFarWeight.value = this.params.farWeight;
+    this.overlayNode.uStrength.value = this.params.strength;
+    this.blurMaterial = this.blurNode.material;
+    this.brightMaterial = this.brightNode.material;
+    this.overlayMaterial = this.overlayNode.material;
+    this.overlayNode.tBloomNear.value = this.nearTarget.texture;
+    this.overlayNode.tBloomFar.value = this.farTarget.texture;
     this.baseQuad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), this.blurMaterial);
     this.baseQuad.frustumCulled = false;
     this.baseScene.add(this.baseQuad);
@@ -212,8 +145,8 @@ export class BloomPostFx {
 
   private readonly blurScene = new THREE.Scene();
 
-  private makeTarget(type: THREE.TextureDataType, withDepth: boolean): THREE.WebGLRenderTarget {
-    const rt = new THREE.WebGLRenderTarget(1, 1, {
+  private makeTarget(type: THREE.TextureDataType, withDepth: boolean): THREE.RenderTarget {
+    const rt = new THREE.RenderTarget(1, 1, {
       type,
       colorSpace: THREE.NoColorSpace,
       depthBuffer: withDepth,
@@ -232,9 +165,9 @@ export class BloomPostFx {
   /** 运行期改参数。 */
   setParams(params: Partial<BloomParams>): void {
     this.params = { ...this.params, ...params };
-    (this.overlayMaterial.uniforms.uNearWeight as { value: number }).value = this.params.nearWeight;
-    (this.overlayMaterial.uniforms.uFarWeight as { value: number }).value = this.params.farWeight;
-    (this.overlayMaterial.uniforms.uStrength as { value: number }).value = this.params.strength;
+    this.overlayNode.uNearWeight.value = this.params.nearWeight;
+    this.overlayNode.uFarWeight.value = this.params.farWeight;
+    this.overlayNode.uStrength.value = this.params.strength;
   }
 
   get enabled(): boolean {
@@ -461,7 +394,7 @@ export class BloomPostFx {
   }
 
   /** 亮部提取 + 两级模糊，最后加法叠加到目标缓冲（默认主画布）。仅在 `glowTarget` 有更新时重跑前 6 趟模糊。 */
-  overlay(target: THREE.WebGLRenderTarget | null = null): void {
+  overlay(target: THREE.RenderTarget | null = null): void {
     if (!this.enabled) return;
     // 本帧判定在 `renderGlow` 开头算好（同帧两趟共享）：捷径帧连 bright/blur/overlay 三趟都不做。
     // 主画面已是本帧新画的（`renderSkyPass` 每帧 clear + 重画）⇒ 不黑屏；本帧未叠加 ⇒ 无残留。
@@ -474,15 +407,15 @@ export class BloomPostFx {
     if (this.blurDirty) {
       this.blurDirty = false;
       // 光效缓冲 → 亮部提取 + 1/2
-      (this.brightMaterial.uniforms.tDiffuse as { value: THREE.Texture }).value = this.glowTarget.texture;
+      this.brightNode.tInput.value = this.glowTarget.texture;
       this.baseQuad.material = this.brightMaterial;
       this.renderer.setRenderTarget(this.nearTarget);
       this.renderer.render(this.baseScene, this.quadCamera);
       // 近晕模糊
       this.blur(this.nearTarget);
       // 1/4 远晕
-      (this.blurMaterial.uniforms.tDiffuse as { value: THREE.Texture }).value = this.nearTarget.texture;
-      (this.blurMaterial.uniforms.uDirection as { value: THREE.Vector2 }).value.set(0, 0);
+      this.blurNode.tInput.value = this.nearTarget.texture;
+      this.blurNode.uDir.value.set(0, 0);
       this.renderer.setRenderTarget(this.farTarget);
       this.renderer.render(this.baseScene, this.quadCamera);
       this.blur(this.farTarget);
@@ -517,17 +450,17 @@ export class BloomPostFx {
     this.renderer.setRenderTarget(prevTarget);
   }
 
-  private blur(target: THREE.WebGLRenderTarget): void {
+  private blur(target: THREE.RenderTarget): void {
     // 步长按分辨率除数缩放：div 越大同样像素数的模糊在屏幕空间越宽，乘 2/div 保持光晕半径。
     const stepScale = 2 / Math.max(1, this.appliedGlowDiv);
     const scratch = target === this.farTarget ? this.farScratch : this.nearScratch;
-    (this.blurMaterial.uniforms.tDiffuse as { value: THREE.Texture }).value = target.texture;
-    (this.blurMaterial.uniforms.uDirection as { value: THREE.Vector2 }).value.set((1 / target.width) * stepScale, 0);
+    this.blurNode.tInput.value = target.texture;
+    this.blurNode.uDir.value.set((1 / target.width) * stepScale, 0);
     this.baseQuad.material = this.blurMaterial;
     this.renderer.setRenderTarget(scratch);
     this.renderer.render(this.baseScene, this.quadCamera);
-    (this.blurMaterial.uniforms.tDiffuse as { value: THREE.Texture }).value = scratch.texture;
-    (this.blurMaterial.uniforms.uDirection as { value: THREE.Vector2 }).value.set(0, (1 / target.height) * stepScale);
+    this.blurNode.tInput.value = scratch.texture;
+    this.blurNode.uDir.value.set(0, (1 / target.height) * stepScale);
     this.renderer.setRenderTarget(target);
     this.renderer.render(this.baseScene, this.quadCamera);
   }

@@ -1,6 +1,11 @@
 /** `KHR_lights_punctual` 里 spot 光源的可见光柱 + 灯头光晕 + 运行期父级跟随。 */
 import * as THREE from 'three';
 import type { EntityBlockRecords } from './particles.js';
+import {
+	createSpotBeamNodeMaterial,
+	createSpotGlareNodeMaterial,
+	createSpotMotesNodeMaterial,
+} from '../tsl/fx-materials.js';
 
 export interface PunctualSpot {
 	position: [number, number, number];
@@ -93,188 +98,6 @@ export function collectPunctualSpots(json: unknown): PunctualSpot[] {
 	return out;
 }
 
-/** 真 3D 体积光柱顶点：传出世界位置、圆台法线与沿光轴进度。 */
-const BEAM_VERT = `
-varying vec3 vWorldPos;
-varying vec3 vWorldNormal;
-varying float vAlong;
-void main() {
-	vAlong = uv.y;
-	vec4 world = modelMatrix * vec4(position, 1.0);
-	vWorldPos = world.xyz;
-	vWorldNormal = normalize(mat3(modelMatrix) * normal);
-	gl_Position = projectionMatrix * viewMatrix * world;
-}
-`;
-
-/** 连续饱满的 3D 体积光柱片元：双瓣实心光学厚度 + 逆光米氏前向散射增强 + 极细腻 3D 空气薄雾流动，无人工假条纹。 */
-const BEAM_FRAG = `
-uniform vec3 uColor;
-uniform vec3 uSpotDir;
-uniform float uPeak;
-uniform float uTime;
-uniform float uSeed;
-varying vec3 vWorldPos;
-varying vec3 vWorldNormal;
-varying float vAlong;
-void main() {
-	vec3 toCam = cameraPosition - vWorldPos;
-	float camDist = max(1.0, length(toCam));
-	vec3 viewDir = toCam / camDist;
-	// 3D 实心圆锥光学厚度近似：轮廓切线处自然归零，中心光学路程最厚、温润饱满。
-	float ndv = abs(dot(normalize(vWorldNormal), viewDir));
-	float edgeSoft = smoothstep(0.0, 0.08, ndv);
-	if (edgeSoft <= 0.001) discard;
-	float coreColumn = pow(ndv, 3.0) * 0.74;
-	float outerMist = pow(ndv, 1.35) * 0.42;
-	float profile = (coreColumn + outerMist) * edgeSoft;
-
-	// 面对光源（逆光迎射）时空气悬浮微粒的米氏前向散射显著增强。
-	float fwdScatter = pow(max(0.0, dot(normalize(uSpotDir), viewDir)), 2.2);
-	float mieBoost = 1.0 + fwdScatter * 0.85;
-
-	// 极细腻连续的 3D 空气薄雾流动（绝不把光柱切碎成假条纹）。
-	float drift = uTime * 0.16;
-	float hazeA = sin(vWorldPos.x * 0.015 + vWorldPos.z * 0.013 + vWorldPos.y * 0.011 - drift + uSeed * 6.2831);
-	float hazeB = cos(vWorldPos.z * 0.021 - vWorldPos.x * 0.018 + vWorldPos.y * 0.009 + drift * 0.7);
-	float airMist = 0.90 + 0.10 * (hazeA * hazeB);
-
-	// 灯口柔和渐入 + 沿光轴舒展的物理反比衰减，末端平滑收束衔接地面光池。
-	float mouthRamp = smoothstep(0.0, 0.008, vAlong);
-	float axialFalloff = (1.0 / (1.0 + vAlong * 1.85)) * (1.0 - smoothstep(0.68, 1.0, vAlong) * 0.75);
-	float nearHotCore = exp(-vAlong * 3.6) * pow(ndv, 2.0);
-	float camFade = smoothstep(8.0, 48.0, camDist);
-
-	float a = uPeak * profile * mieBoost * airMist * mouthRamp * axialFalloff * camFade;
-	if (a <= 0.001) discard;
-	// 灯口与光核中心偏暖白炽热，外围保留灯具原本的柔和散射色温。
-	vec3 tint = mix(uColor, vec3(1.0), clamp(nearHotCore * 0.62 + coreColumn * 0.20 + fwdScatter * 0.16, 0.0, 0.78));
-	gl_FragColor = vec4(tint * a, 0.0);
-}
-`;
-
-/** 光柱内部受光悬浮微尘顶点：粒子在光锥体内缓慢漂浮循环，亮度随径向深度与轴向距离自然调制。 */
-const MOTES_VERT = `
-attribute vec3 aMoteParams;
-uniform float uTime;
-uniform float uLength;
-uniform float uHalfStart;
-uniform float uHalfEnd;
-varying float vMoteAlpha;
-void main() {
-	// position.xyz 存放 (径向比例 0..1, 初始方位角 0..2pi, 轴向进度 0..1)
-	float radNorm = position.x;
-	float angle = position.y + uTime * aMoteParams.x;
-	float along = fract(position.z + uTime * aMoteParams.y);
-	float y = along * uLength;
-	float coneR = mix(uHalfStart, uHalfEnd, along);
-	float r = radNorm * coneR * 0.92;
-	vec3 localPos = vec3(cos(angle) * r, y, sin(angle) * r);
-	vec4 mvPos = modelViewMatrix * vec4(localPos, 1.0);
-	float dist = max(12.0, -mvPos.z);
-	float radialFade = 1.0 - smoothstep(0.45, 1.0, radNorm);
-	float axialFade = smoothstep(0.02, 0.12, along) * (1.0 - smoothstep(0.75, 1.0, along));
-	float twinkle = 0.65 + 0.35 * sin(uTime * 1.4 + aMoteParams.z * 6.2831);
-	vMoteAlpha = radialFade * axialFade * twinkle * smoothstep(20.0, 70.0, dist) * (1.0 - smoothstep(900.0, 2200.0, dist));
-	gl_PointSize = clamp((aMoteParams.z * 2.6 + 1.4) * (220.0 / dist), 1.2, 5.5);
-	gl_Position = projectionMatrix * mvPos;
-}
-`;
-
-/** 受光浮尘片元：柔和圆形光点。 */
-const MOTES_FRAG = `
-uniform vec3 uColor;
-uniform float uGain;
-varying float vMoteAlpha;
-void main() {
-	vec2 p = gl_PointCoord * 2.0 - 1.0;
-	float r2 = dot(p, p);
-	if (r2 >= 1.0) discard;
-	float dotGlow = exp(-r2 * 6.5) * (1.0 - r2);
-	float a = dotGlow * vMoteAlpha * uGain;
-	if (a <= 0.004) discard;
-	vec3 col = mix(uColor, vec3(1.0), 0.42) * a;
-	gl_FragColor = vec4(col, a);
-}
-`;
-
-/** 物理光学灯头眩光顶点：侧看克制紧凑，近距离直视光源轴向时自然展开大气光幕与镜头晕（Optical Veiling Glare）。 */
-const GLARE_VERT = `
-uniform vec3 uSpotDir;
-uniform float uAspect;
-varying vec2 vUv;
-varying float vFacing;
-varying float vBulb;
-varying float vGlare;
-varying float vClose;
-varying float vCamFade;
-void main() {
-	vUv = uv;
-	vec4 worldOrigin = modelMatrix * vec4(0.0, 0.0, 0.0, 1.0);
-	vec3 toCam = cameraPosition - worldOrigin.xyz;
-	float dist = max(1.0, length(toCam));
-	vec3 viewDir = toCam / dist;
-	vFacing = dot(normalize(uSpotDir), viewDir);
-	vClose = smoothstep(380.0, 40.0, dist);
-	vCamFade = smoothstep(4.0, 18.0, dist);
-	vec4 clip = projectionMatrix * viewMatrix * worldOrigin;
-	if (clip.w <= 0.1) {
-		vBulb = 0.0;
-		vGlare = 0.0;
-		gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-		return;
-	}
-	vec2 ndc = clip.xy / clip.w;
-	float aimFactor = exp(-dot(ndc, ndc) * 1.45);
-	float fwd = max(0.0, vFacing);
-	vBulb = pow(fwd, 1.35);
-	vGlare = pow(fwd, 2.4) * (0.30 + 0.70 * aimFactor);
-	// 侧看保持小巧灯头光晕；直视光源轴向且靠近时适度展开，避免贴脸铺满全屏产生暗环。
-	float distScale = clamp(240.0 / (dist + 180.0), 0.10, 0.72);
-	float scale = mix(0.10 * distScale, 0.28 * distScale + 0.05 * vClose, vGlare);
-	vec2 halfExt = vec2(scale / max(0.5, uAspect), scale);
-	gl_Position = vec4(ndc + position.xy * 2.0 * halfExt, 0.0, 1.0);
-}
-`;
-
-/** 物理光学灯头眩光片元：HDR 白炽热核（自然驱动全场景 3 级 HDR 泛光）+ 米氏大气光幕 + 直视克制镜头衍射晕环。 */
-const GLARE_FRAG = `
-uniform vec3 uColor;
-uniform float uGain;
-uniform float uVis;
-uniform float uSeed;
-varying vec2 vUv;
-varying float vFacing;
-varying float vBulb;
-varying float vGlare;
-varying float vClose;
-varying float vCamFade;
-void main() {
-	if (uVis <= 0.002) discard;
-	vec2 p = vUv * 2.0 - 1.0;
-	float r2 = dot(p, p);
-	if (r2 >= 1.0) discard;
-	float r = sqrt(r2);
-	float edge = 1.0 - r2;
-	float edge2 = edge * edge;
-
-	// 近距离正视光源的光学增益（侧看时自动回落，不干扰正常环境）
-	float directDazzle = vGlare * (0.40 + 0.65 * vClose);
-
-	// ① HDR 白炽灯芯：直视时自然驱动全场景宽域 HDR 泛光，限幅避免 HalfFloat 过曝暗环
-	float core = (1.0 / (1.0 + r2 * 64.0)) * (0.62 + 0.82 * vBulb + 0.45 * directDazzle) * edge;
-	// ② 中层暖光晕 + 柔和广域大气光幕（无硬边衍射暗环）
-	float innerHalo = exp(-r2 * 7.8) * (0.24 + 0.30 * vBulb + 0.20 * directDazzle) * edge;
-	float outerVeil = exp(-r2 * 2.8) * (0.10 + 0.18 * directDazzle) * edge2;
-
-	float sideBase = mix(0.28, 0.72, smoothstep(-0.35, 0.35, vFacing));
-	float mainIntensity = core * (0.48 + 0.52 * sideBase) + innerHalo * (0.45 + 0.55 * sideBase) + outerVeil;
-	vec3 coreTint = mix(uColor, vec3(1.0), clamp(core * 0.78, 0.0, 0.88));
-	vec3 col = min(coreTint * mainIntensity * uGain * vCamFade * uVis, vec3(3.0));
-	if (max(col.r, max(col.g, col.b)) <= 0.002) discard;
-	gl_FragColor = vec4(col, 0.0);
-}
-`;
 
 export interface SpotDLightEntry {
 	position: [number, number, number];
@@ -286,7 +109,7 @@ interface RigEntry {
 	spot: PunctualSpot;
 	dlight: SpotDLightEntry | null;
 	beam: THREE.Mesh;
-	glare: THREE.Mesh;
+	glare: THREE.Sprite;
 	baseOrigin: THREE.Vector3;
 	baseDir: THREE.Vector3;
 	length: number;
@@ -439,10 +262,10 @@ export class SpotBeamRig {
 		const alpha = 1 - Math.exp(-dt * 18.0);
 		for (const entry of this.entries) {
 			if (entry.beam.visible) {
-				const beamMat = entry.beam.material as THREE.ShaderMaterial;
-				if (beamMat.uniforms?.uTime) beamMat.uniforms.uTime.value = timeSec;
-				const motesMat = entry.beam.userData.motesMat as THREE.ShaderMaterial | undefined;
-				if (motesMat?.uniforms?.uTime) motesMat.uniforms.uTime.value = timeSec;
+				const beamTime = entry.beam.userData.beamTime as { value: number } | undefined;
+				if (beamTime) beamTime.value = timeSec;
+				const motesTime = entry.beam.userData.motesTime as { value: number } | undefined;
+				if (motesTime) motesTime.value = timeSec;
 			}
 			if (!entry.glare.visible) continue;
 			entry.visCurrent += (entry.visTarget - entry.visCurrent) * alpha;
@@ -450,9 +273,9 @@ export class SpotBeamRig {
 				entry.glare.visible = false;
 				continue;
 			}
-			const glareMat = entry.glare.material as THREE.ShaderMaterial;
-			if (glareMat.uniforms?.uVis) glareMat.uniforms.uVis.value = entry.visCurrent;
-			if (glareMat.uniforms?.uAspect) glareMat.uniforms.uAspect.value = aspect;
+			const glareMat = entry.glare.material;
+			glareMat.opacity = entry.visCurrent;
+			void aspect;
 		}
 	}
 
@@ -477,10 +300,8 @@ export class SpotBeamRig {
 					const hdrScale = Number.isFinite(hdrRaw) && hdrRaw > 0 ? Math.min(2.0, Math.max(0.25, hdrRaw)) : 1;
 					const vehicleScale = entry.spot.parentName ? 0.55 : 1.0;
 					const gain = amt * hdrScale * vehicleScale;
-					const beamMat = entry.beam.material as THREE.ShaderMaterial;
-					if (beamMat.uniforms?.uPeak) beamMat.uniforms.uPeak.value = BEAM_PEAK * gain;
-					const glareMat = entry.glare.material as THREE.ShaderMaterial;
-					if (glareMat.uniforms?.uGain) glareMat.uniforms.uGain.value = gain;
+					entry.beam.userData.peakGain = BEAM_PEAK * gain;
+					entry.glare.userData.gain = gain;
 				}
 			}
 			entry.ancestors.length = 0;
@@ -569,10 +390,6 @@ export class SpotBeamRig {
 		entry.glare.position.copy(pos);
 		entry.glare.updateMatrix();
 		entry.glare.updateMatrixWorld(true);
-		const glareMat = entry.glare.material as THREE.ShaderMaterial;
-		if (glareMat.uniforms?.uSpotDir) {
-			(glareMat.uniforms.uSpotDir.value as THREE.Vector3).copy(dir);
-		}
 		entry.spot.position[0] = pos.x;
 		entry.spot.position[1] = pos.y;
 		entry.spot.position[2] = pos.z;
@@ -700,25 +517,17 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 		geometry.setIndex(vertIndices);
 
 		const spotSeed = ((s.entityIndex ?? activeSpots.length) * 1.6180339) % 1.0;
-		const material = new THREE.ShaderMaterial({
-			uniforms: {
-				uColor: { value: color },
-				uSpotDir: { value: axis.clone() },
-				uPeak: { value: BEAM_PEAK * (isVehicleSpot ? 0.42 : 1.0) },
-				uTime: { value: 0 },
-				uSeed: { value: spotSeed },
-			},
-			vertexShader: BEAM_VERT,
-			fragmentShader: BEAM_FRAG,
-			transparent: true,
-			depthWrite: false,
-			depthTest: true,
-			blending: THREE.AdditiveBlending,
-			side: THREE.DoubleSide,
-			fog: false,
+		const beamBuilt = createSpotBeamNodeMaterial({
+			color,
+			direction: axis.clone(),
+			peak: BEAM_PEAK * (isVehicleSpot ? 0.42 : 1.0),
+			seed: spotSeed,
 		});
+		const material = beamBuilt.material;
+		material.fog = false;
 
 		const beam = new THREE.Mesh(geometry, material);
+		beam.userData.beamTime = beamBuilt.timeUniform;
 		beam.position.copy(origin);
 		beam.quaternion.setFromUnitVectors(up, axis);
 		beam.frustumCulled = false;
@@ -745,29 +554,19 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 			const moteGeo = new THREE.BufferGeometry();
 			moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
 			moteGeo.setAttribute('aMoteParams', new THREE.BufferAttribute(moteParams, 3));
-			const moteMat = new THREE.ShaderMaterial({
-				uniforms: {
-					uColor: { value: color },
-					uTime: { value: 0 },
-					uLength: { value: length },
-					uHalfStart: { value: halfStart },
-					uHalfEnd: { value: halfEnd },
-					uGain: { value: 0.72 },
-				},
-				vertexShader: MOTES_VERT,
-				fragmentShader: MOTES_FRAG,
-				transparent: true,
-				depthWrite: false,
-				depthTest: true,
-				blending: THREE.AdditiveBlending,
-				fog: false,
+			const motesBuilt = createSpotMotesNodeMaterial({
+				color,
+				length,
+				halfStart,
+				halfEnd,
 			});
-			const motes = new THREE.Points(moteGeo, moteMat);
+			motesBuilt.material.fog = false;
+			const motes = new THREE.Points(moteGeo, motesBuilt.material);
 			motes.frustumCulled = false;
 			motes.renderOrder = 11;
 			motes.userData.vbspNoGlow = true;
 			beam.add(motes);
-			beam.userData.motesMat = moteMat;
+			beam.userData.motesTime = motesBuilt.timeUniform;
 		}
 		group.add(beam);
 
@@ -784,25 +583,11 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 		);
 		glareGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
 		glareGeo.setIndex([0, 1, 2, 1, 3, 2]);
-		const glareMat = new THREE.ShaderMaterial({
-			uniforms: {
-				uColor: { value: color },
-				uSpotDir: { value: axis.clone() },
-				uAspect: { value: 16 / 9 },
-				uGain: { value: 1.0 },
-				uVis: { value: 1.0 },
-				uSeed: { value: ((s.entityIndex ?? activeSpots.length) * 1.6180339) % 1.0 },
-			},
-			vertexShader: GLARE_VERT,
-			fragmentShader: GLARE_FRAG,
-			transparent: true,
-			depthWrite: false,
-			depthTest: false,
-			blending: THREE.AdditiveBlending,
-			side: THREE.DoubleSide,
-			fog: false,
-		});
-		const glare = new THREE.Mesh(glareGeo, glareMat);
+		const glareBuilt = createSpotGlareNodeMaterial(color, 1.0);
+		glareBuilt.material.depthTest = false;
+		glareBuilt.material.fog = false;
+		const glare = new THREE.Sprite(glareBuilt.material);
+		glare.scale.set(halfStart * 4, halfStart * 4, 1);
 		glare.position.copy(origin);
 		glare.frustumCulled = false;
 		glare.renderOrder = 15;

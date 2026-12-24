@@ -7,6 +7,7 @@
  *   2. 静止门控：相机未移动且当前可见 RT 均已就绪时直接复用（0 GPU 开销，无画面差异）。
  */
 import * as THREE from 'three';
+import type { AppRenderer } from '../render/create-renderer.js';
 import { optimizeFlag } from '../config/optimize-flags.js';
 import {
   readWaterForcePassEscapeHatch,
@@ -111,7 +112,7 @@ function pickMirrorPlane(
 
 /** 视野内无水面时，若存在可见 `Refract` 材质（瀑布/光束/传送门），仍需刷新共享折射 RT。 */
 function renderRefractOnlyPass(
-  renderer: THREE.WebGLRenderer,
+  renderer: AppRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   frame?: RenderFrameContext,
@@ -128,7 +129,7 @@ function renderRefractOnlyPass(
 }
 
 export function renderWaterFramePasses(
-  renderer: THREE.WebGLRenderer,
+  renderer: AppRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   frame?: RenderFrameContext,

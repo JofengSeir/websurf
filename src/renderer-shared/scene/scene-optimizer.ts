@@ -928,6 +928,7 @@ function extractSlotGeometry(
 function materialMergeKey(mat: THREE.Material): string {
   if (
     mat.type !== 'MeshBasicMaterial' ||
+    (mat as { isNodeMaterial?: boolean }).isNodeMaterial === true ||
     mat.onBeforeCompile !== THREE.Material.prototype.onBeforeCompile
   ) {
     return mat.uuid;

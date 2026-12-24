@@ -1,5 +1,6 @@
 /** 平面反射：镜像相机 + 斜裁剪/纹理矩阵 + 每层水面一张 RT。 */
 import * as THREE from 'three';
+import type { AppRenderer } from '../../render/create-renderer.js';
 
 const g = globalThis as {
   __vbspWaterMeshes?: () => unknown;
@@ -11,7 +12,7 @@ export const MIRROR_SIZE = 512;
 /** 每个水面高度一张镜像 RT。 */
 export interface MirrorPlane {
   height: number;
-  rt: THREE.WebGLRenderTarget | null;
+  rt: THREE.RenderTarget | null;
   texture: THREE.Texture | null;
   matrix: THREE.Matrix4;
   camera: THREE.PerspectiveCamera;
@@ -105,14 +106,14 @@ export function applyObliqueWaterClip(
 
 /** 渲染某一层水面的镜像 RT（每层每帧一次；在该层第一个水面 mesh 的 `onBeforeRender` 里调用）。 */
 export function renderMirrorPlane(
-  renderer: THREE.WebGLRenderer,
+  renderer: AppRenderer,
   scene: THREE.Scene,
   camera: THREE.Camera,
   plane: MirrorPlane,
-  waterMaterials: ReadonlySet<THREE.MeshBasicMaterial>,
+  waterMaterials: ReadonlySet<THREE.Material>,
 ): void {
   if (!plane.rt) {
-    plane.rt = new THREE.WebGLRenderTarget(MIRROR_SIZE, MIRROR_SIZE);
+    plane.rt = new THREE.RenderTarget(MIRROR_SIZE, MIRROR_SIZE);
     plane.texture = plane.rt.texture;
   }
   const height = plane.height;

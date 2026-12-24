@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import type { GLTFLoader, GLTFParser } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
+import type { AppRenderer } from '../render/create-renderer.js';
+
 export const VDXT_MIME = 'application/x-vbsp-dxt';
 export const VDXT_HEADER_BYTES = 16;
 
@@ -34,17 +36,20 @@ export interface VbspDxtStats {
   mipCountTotal: number;
 }
 
-/** 检测 WebGLRenderer 是否同时支持 S3TC 与 S3TC_SRGB（Three.js 0.165 sRGB 压缩纹理必须两者兼具）。 */
-export function detectDxtCapabilities(webglRenderer?: THREE.WebGLRenderer | null): DxtCapabilities {
-  const maxAnisotropy = Math.min(8, Math.max(1, webglRenderer?.capabilities?.getMaxAnisotropy?.() ?? 1));
+/** 检测渲染器是否支持 BC1 / BC2 / BC3（S3TC + S3TC_SRGB）压缩纹理直通。 */
+export function detectDxtCapabilities(renderer?: AppRenderer | null): DxtCapabilities {
+  const maxAnisotropy = Math.min(8, Math.max(1, renderer?.getMaxAnisotropy?.() ?? 1));
   if ((globalThis as { __vbspDxtCpuFallback?: boolean }).__vbspDxtCpuFallback === true) {
     return { s3tc: false, s3tcSrgb: false, maxAnisotropy };
   }
-  const exts = webglRenderer?.extensions;
-  if (!exts) return { s3tc: false, s3tcSrgb: false, maxAnisotropy };
+  if (!renderer) return { s3tc: false, s3tcSrgb: false, maxAnisotropy };
+  const hasBc = Boolean(renderer.hasFeature?.('texture-compression-bc'));
+  if (hasBc) {
+    return { s3tc: true, s3tcSrgb: true, maxAnisotropy };
+  }
   return {
-    s3tc: Boolean(exts.get('WEBGL_compressed_texture_s3tc')),
-    s3tcSrgb: Boolean(exts.get('WEBGL_compressed_texture_s3tc_srgb')),
+    s3tc: Boolean(renderer.hasFeature?.('WEBGL_compressed_texture_s3tc')),
+    s3tcSrgb: Boolean(renderer.hasFeature?.('WEBGL_compressed_texture_s3tc_srgb')),
     maxAnisotropy,
   };
 }

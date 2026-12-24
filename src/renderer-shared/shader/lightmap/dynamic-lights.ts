@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { syncTslDLights, syncTslSpotLights, syncTslSpotScale } from '../../tsl/shared-uniforms.js';
 
 // spot 光源（起源 `point_spotlight` / `light_spot`）的有界直接光烘焙 lightmap 只含静态灯的贡献；`point_spotlight` 由引擎运行时生成，烘焙里没有。
 const SPOT_MAX = 8;
@@ -25,6 +26,7 @@ const spotUniforms = {
 /** 诊断用：直接改 spot 直接光的全局强度（0 = 关闭）。供页面里做「开灯 / 关灯」的 A/B 截图，不参与正式逻辑。 */
 export function setSpotScale(v: number): void {
 	spotUniforms.vbspSpotScale.value = v;
+	syncTslSpotScale(v);
 }
 if (typeof window !== 'undefined') {
 	(window as unknown as { __vbspSetSpotScale?: (v: number) => void }).__vbspSetSpotScale = setSpotScale;
@@ -58,6 +60,7 @@ export function setSpotLights(list: SpotLightInput[]): void {
 		spotUniforms.vbspSpotCosInner.value[i] = s.cosInner;
 	}
 	spotUniforms.vbspSpotCount.value = n;
+	syncTslSpotLights(list);
 }
 
 /** 供渲染端：填入 `point_spotlight` 命中点的 dlight（宽而软的光斑）。 */
@@ -76,6 +79,7 @@ export function setDLights(list: DLightInput[]): void {
 		spotUniforms.vbspDLightRange.value[i] = d.range;
 	}
 	spotUniforms.vbspDLightCount.value = n;
+	syncTslDLights(list);
 }
 
 export {

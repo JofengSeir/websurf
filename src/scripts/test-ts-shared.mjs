@@ -3868,7 +3868,7 @@ test('viewer visuals: 极简 Source AABB 幽灵尺寸 32×32、不随偏航旋�
   const rig = buildGhost(0xe6c35c);
   let lineLoops = 0;
   rig.root.traverse((obj) => {
-    if (obj instanceof THREE.LineLoop) {
+    if (obj instanceof THREE.Line && !(obj instanceof THREE.LineSegments) && obj.geometry.getAttribute('position')?.count === 5) {
       lineLoops++;
       const attr = obj.geometry.getAttribute('position');
       let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;

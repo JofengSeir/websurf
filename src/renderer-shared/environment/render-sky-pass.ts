@@ -1,5 +1,6 @@
 /** 两遍法（主世界 + 3D 天空层）与地图雾的唯一实现。 */
 import * as THREE from 'three';
+import type { AppRenderer } from '../render/create-renderer.js';
 import { optimizeFlag } from '../config/optimize-flags.js';
 import { getMapFogMaxDensity, setActiveFogMaxDensity, setFogMaxDensity } from '../shader/lightmap-shader.js';
 import { syncSkyCamera, type SkyCameraParams } from './miniature-sky.js';
@@ -15,7 +16,7 @@ export interface MapFogParams {
 
 /** 一帧两遍法所需的全部状态：渲染器/场景/主相机 + 本端自己的天空层引用。 */
 export interface SkyPassInput {
-  renderer: THREE.WebGLRenderer | null;
+  renderer: AppRenderer | null;
   scene: THREE.Scene | null;
   camera: THREE.PerspectiveCamera | null;
   /** 天空相机（`createSkyCamera`）；为 null 表示无 3D 天空盒。 */

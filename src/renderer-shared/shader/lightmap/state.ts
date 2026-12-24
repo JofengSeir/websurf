@@ -1,4 +1,13 @@
 import * as THREE from 'three';
+import {
+	syncTslAmbientScale,
+	syncTslBakedMix,
+	syncTslExposure,
+	syncTslFogMaxDensity,
+	syncTslLightFloor,
+	syncTslLightGamma,
+	syncTslVhvLinear,
+} from '../../tsl/shared-uniforms.js';
 
 // 光照模式（面板「预烘焙 / 纯纹理」）
 /** 光照模式（面板「预烘焙 / 纯纹理」）——运行期性能旋钮，不是加载开关。 */
@@ -16,6 +25,7 @@ const vhvLinearUniform: { value: number } = { value: 0 };
 /** 设置 vhv 项的伽马处理：`true` = 伽马空间直接乘（去 2.2 幂），`false` = 现状。 */
 export function setVhvLinear(on: boolean): void {
 	vhvLinearUniform.value = on ? 1 : 0;
+	syncTslVhvLinear(on);
 }
 
 /** 当前 vhv 伽马处理（面板回填用）。 */
@@ -27,6 +37,7 @@ export function getVhvLinear(): boolean {
 export function setLightingMode(mode: LightingMode): void {
 	lightingMode = mode === 'texture' ? 'texture' : 'baked';
 	bakedMixUniform.value = lightingMode === 'baked' ? 1 : 0;
+	syncTslBakedMix(lightingMode === 'baked');
 }
 
 /** 当前光照模式。 */
@@ -112,7 +123,10 @@ function readVertexLightingOff(): boolean {
 
 /** 设置暗部抬升下限（0 = 关闭）。 */
 export function setLightFloor(v: number): void {
-	if (Number.isFinite(v) && v >= 0) lightFloorUniform.value = v;
+	if (Number.isFinite(v) && v >= 0) {
+		lightFloorUniform.value = v;
+		syncTslLightFloor(v);
+	}
 }
 
 /** 诊断：只输出 albedo（贴图原色，不施加 lightmap）——`window.__vbspDebugAlbedoOnly`。 */
@@ -142,6 +156,7 @@ export function setLightGamma(value: number): void {
 	if (!Number.isFinite(value) || value <= 0 || value > 8) return; // 窗口 (0,8]：γ>1 才是抬高暗部，超出窗口的值被忽略（2.2 是常用值）
 	if (readGammaOverride() !== null) return;
 	lightGammaUniform.value = value;
+	syncTslLightGamma(value);
 }
 
 /** 读取当前光照项 gamma（诊断用）。 */
@@ -165,6 +180,7 @@ export function setExposure(value: number): void {
 	if (readExposureOverride() !== null) return;
 	userExposure = value;
 	exposureUniform.value = userExposure * mapExposureScale;
+	syncTslExposure(exposureUniform.value);
 }
 
 /** 地图级 `env_tonemap_controller` 曝光倍率（换图重置为 1.0；与用户曝光滑块相乘）。 */
@@ -173,6 +189,7 @@ export function setMapExposureScale(scale: number): void {
 	if (readExposureOverride() !== null) return;
 	mapExposureScale = Math.min(2.0, Math.max(0.25, scale));
 	exposureUniform.value = userExposure * mapExposureScale;
+	syncTslExposure(exposureUniform.value);
 }
 
 /** 读取当前地图级 `env_tonemap_controller` 曝光倍率（供不吃 lightmap 的加色自发光材质同步衰减）。 */
@@ -199,6 +216,7 @@ export function setAmbientScale(value: number): void {
 	if (!Number.isFinite(value) || value < 0) return;
 	if (readAmbientScaleOverride() !== null) return;
 	ambientScaleUniform.value = value;
+	syncTslAmbientScale(value);
 }
 
 /** 当前地图（主世界）的雾密度上限（1 = 不加限）。 */
@@ -228,7 +246,9 @@ export function setFogMaxDensity(v: number): void {
 
 /** 供两遍渲染临时切换当前遍的雾密度上限（不覆写主世界登记值）。 */
 export function setActiveFogMaxDensity(v: number): void {
-	fogMaxDensityUniform.value = Number.isFinite(v) && v > 0 ? Math.min(1, v) : 1;
+	const next = Number.isFinite(v) && v > 0 ? Math.min(1, v) : 1;
+	fogMaxDensityUniform.value = next;
+	syncTslFogMaxDensity(next);
 }
 
 /** 读取主世界登记的雾密度上限（供天空遍结束后恢复）。 */

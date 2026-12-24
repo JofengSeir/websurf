@@ -1,6 +1,7 @@
 /** 粒子/光效独立预览页（不加载地图、不吃预烘焙光照）。 */
 
 import * as THREE from 'three';
+import { createRenderer, initRenderer, type AppRenderer } from '../../../src/renderer-shared/render/create-renderer.js';
 import { ParticleSystems, type ParticleEntity } from '../../../src/renderer-shared/scene/particles.js';
 import { createPreviewExtras, type PreviewExtras } from '../../../src/debug-tools/preview-extras.js';
 
@@ -9,9 +10,14 @@ const effectName = params.get('effect') ?? 'tendies_endparticle01';
 const paused = params.get('paused') === '1';
 
 const canvasHost = document.body;
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, preserveDrawingBuffer: true });
-renderer.setPixelRatio(1);
-renderer.setSize(window.innerWidth, window.innerHeight, false);
+const canvas = document.createElement('canvas');
+const renderer = createRenderer({
+  canvas,
+  width: window.innerWidth,
+  height: window.innerHeight,
+  dpr: 1,
+});
+void initRenderer(renderer);
 renderer.setClearColor(0x05060a, 1);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
@@ -101,7 +107,7 @@ requestAnimationFrame(tick);
 interface PreviewApi {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
-  renderer: THREE.WebGLRenderer;
+  renderer: AppRenderer;
   systems: ParticleSystems;
   /** 符文盘 + 烟幕近似层（截图时可用 setVisible 单独开关对照）。 */
   extras: PreviewExtras;

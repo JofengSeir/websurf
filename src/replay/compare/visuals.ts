@@ -9,6 +9,7 @@
  * 两条轨迹线归回放原生 ReplayVisuals 绘制，这里不再叠加第二条轨迹。
  */
 import * as THREE from 'three';
+import type { AppRenderer } from '../../renderer-shared/render/create-renderer.js';
 import type { ReplaySceneHost } from '../visuals.js';
 import { HULL_HALF_WIDTH } from '../support/constants.js';
 import {
@@ -442,7 +443,7 @@ export class CompareVisuals {
    * 在 RenderSession 完成整帧后把 A / B 徽章直接叠到最终画布。
    * 不改主场景的透明排序、不经过天空/反射/泛光通道；无可见徽章时不发出额外的渲染提交。
    */
-  renderOverlay(renderer: THREE.WebGLRenderer, camera: THREE.PerspectiveCamera): void {
+  renderOverlay(renderer: AppRenderer, camera: THREE.PerspectiveCamera): void {
     const visibleA = this.labelA?.visible === true;
     const visibleB = this.labelB?.visible === true;
     if (!visibleA && !visibleB) return;
