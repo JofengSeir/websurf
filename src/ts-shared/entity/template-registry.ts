@@ -3,6 +3,14 @@ import type { CloneEntitySpec, Entity, EntityRuntime } from './base-entity.js';
 import { namesMatch } from './entity-list.js';
 import type { KeyValuePair } from './map-data.js';
 import type { EntityBrushVolume, Vec3 } from './types.js';
+import {
+  sourceAnglesToWorldQuat,
+  worldQuatConjugate,
+  worldQuatMultiply,
+  worldQuatRotate,
+  worldQuatToSourceAngles,
+  worldQuatToThreeEuler,
+} from '../coords.js';
 
 /** SF_POINTTEMPLATE_DONTREMOVE_TEMPLATEENTITIES（point_template.cpp）。 */
 export const SPAWNFLAG_DONTREMOVE_TEMPLATE_ENTITIES = 0x0001;
@@ -19,6 +27,8 @@ interface TemplateMemberBlueprint {
   readonly props: readonly KeyValuePair[];
   readonly volumes: readonly EntityBrushVolume[];
   readonly origin: Vec3;
+  /** Source `angles`（度，pitch/yaw/roll），模板快照时的静态朝向。 */
+  readonly angles: Vec3;
   readonly targetname: string;
   readonly kind: TemplateMemberKind;
   readonly hasVisualOrPhys: boolean;
@@ -27,6 +37,7 @@ interface TemplateMemberBlueprint {
 interface ManagedTemplate {
   readonly templateName: string;
   readonly templateOrigin: Vec3;
+  readonly templateAngles: Vec3;
   readonly preserveNames: boolean;
   readonly members: readonly TemplateMemberBlueprint[];
 }
@@ -74,9 +85,10 @@ export function registryFor(runtime: EntityRuntime): TemplateRegistry {
   return registry;
 }
 
-/** point_template::InputForceSpawn：按蓝图克隆一组新实例（可选 `spawnOrigin` 落点偏移）。 */
-export function forceSpawnTemplate(template: Entity, spawnOrigin?: Vec3): boolean {
-  return registryFor(template.runtime).forceSpawn(template, spawnOrigin);
+/** point_template::InputForceSpawn / CreateInstance：按蓝图克隆一组新实例。
+ * `spawnOrigin`/`spawnAngles` 缺省 = 模板自身 `GetAbsOrigin/GetAbsAngles`（原地实例，delta 为单位变换）。 */
+export function forceSpawnTemplate(template: Entity, spawnOrigin?: Vec3, spawnAngles?: Vec3): boolean {
+  return registryFor(template.runtime).forceSpawn(template, spawnOrigin, spawnAngles);
 }
 
 export class TemplateRegistry {
@@ -126,6 +138,7 @@ export class TemplateRegistry {
           props: entity.props.map((p) => ({ key: p.key, value: p.value })),
           volumes: cloneVolumes(entity.volumes),
           origin: [entity.origin[0], entity.origin[1], entity.origin[2]],
+          angles: [entity.angles[0], entity.angles[1], entity.angles[2]],
           targetname: entity.targetname.trim(),
           kind,
           hasVisualOrPhys: hasVisualOrPhysChannel(entity, kind),
@@ -135,6 +148,7 @@ export class TemplateRegistry {
       const entry: ManagedTemplate = {
         templateName: name,
         templateOrigin: [template.origin[0], template.origin[1], template.origin[2]],
+        templateAngles: [template.angles[0], template.angles[1], template.angles[2]],
         preserveNames: template.hasSpawnFlags(SPAWNFLAG_PRESERVE_NAMES),
         members: blueprints,
       };
@@ -203,18 +217,20 @@ export class TemplateRegistry {
     }
   }
 
-  /** ForceSpawn：按蓝图克隆一批新实例并偏移到 `spawnOrigin`（缺省原地克隆）。 */
-  forceSpawn(template: Entity, spawnOrigin?: Vec3): boolean {
+  /** `CPointTemplate::CreateInstance(spawnOrigin, spawnAngles)`：
+   * 刚体变换 `R = Qspawn · Qtemplate⁻¹`；每个成员原点绕模板原点转 + 平移，朝向乘同一 R，体积同变。 */
+  forceSpawn(template: Entity, spawnOriginArg?: Vec3, spawnAnglesArg?: Vec3): boolean {
     const entry = this.lookupBlueprint(template);
     if (!entry) return false;
 
-    const delta: Vec3 = spawnOrigin
-      ? [
-          spawnOrigin[0] - entry.templateOrigin[0],
-          spawnOrigin[1] - entry.templateOrigin[1],
-          spawnOrigin[2] - entry.templateOrigin[2],
-        ]
-      : [0, 0, 0];
+    const spawnOrigin = spawnOriginArg ?? template.origin;
+    const spawnAngles = spawnAnglesArg ?? template.angles;
+    const qDelta = worldQuatMultiply(
+      sourceAnglesToWorldQuat(spawnAngles),
+      worldQuatConjugate(sourceAnglesToWorldQuat(entry.templateAngles)),
+    );
+    const deltaRot = worldQuatToThreeEuler(qDelta);
+    const hasRotation = Math.abs(deltaRot[0]) > 1e-7 || Math.abs(deltaRot[1]) > 1e-7 || Math.abs(deltaRot[2]) > 1e-7;
 
     let suffix = '';
     if (!entry.preserveNames) {
@@ -227,17 +243,35 @@ export class TemplateRegistry {
       if (m.targetname) memberNames.add(m.targetname.toLowerCase());
     }
 
-    const specs: CloneEntitySpec[] = entry.members.map((m) => ({
-      srcIndex: m.srcIndex,
-      classname: m.classname,
-      props: m.props,
-      volumes: m.volumes,
-      origin: m.origin,
-      delta,
-      suffix,
-      memberNames,
-      hasVisualOrPhys: m.hasVisualOrPhys,
-    }));
+    const specs: CloneEntitySpec[] = entry.members.map((m) => {
+      const rel: Vec3 = [
+        m.origin[0] - entry.templateOrigin[0],
+        m.origin[1] - entry.templateOrigin[1],
+        m.origin[2] - entry.templateOrigin[2],
+      ];
+      const rotated = worldQuatRotate(qDelta, rel);
+      const delta: Vec3 = [
+        spawnOrigin[0] + rotated[0] - m.origin[0],
+        spawnOrigin[1] + rotated[1] - m.origin[1],
+        spawnOrigin[2] + rotated[2] - m.origin[2],
+      ];
+      const newAngles = hasRotation
+        ? worldQuatToSourceAngles(worldQuatMultiply(qDelta, sourceAnglesToWorldQuat(m.angles)))
+        : m.angles;
+      return {
+        srcIndex: m.srcIndex,
+        classname: m.classname,
+        props: m.props,
+        volumes: m.volumes,
+        origin: m.origin,
+        delta,
+        suffix,
+        memberNames,
+        hasVisualOrPhys: m.hasVisualOrPhys,
+        angles: newAngles as Vec3,
+        rotation: hasRotation ? deltaRot : undefined,
+      };
+    });
 
     this.runtime.spawnClonedEntities?.(specs);
     this.spawnedInstances += 1;

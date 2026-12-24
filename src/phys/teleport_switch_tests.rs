@@ -498,3 +498,136 @@ fn phys_world_team_setter_defaults_and_survives_world_rebuild() {
     assert_eq!(pw.teleport.player_name, "Alice", "重建世界不重置玩家名");
     assert_eq!(pw.teleport.triggers[0].filter_team, Some(2));
 }
+
+
+/// 传送目的地运行期变更（Kill / 改名 / 复原 / 重名回退）的最小合成夹具。
+fn two_duplicate_destinations_json() -> &'static str {
+    r#"{
+        "teleports": [
+            { "index": 901, "targetname": "dup", "origin": [100.0, 200.0, 300.0], "angles": [0.0, 0.0, 0.0] },
+            { "index": 902, "targetname": "dup", "origin": [900.0, 800.0, 700.0], "angles": [0.0, 90.0, 0.0] }
+        ],
+        "triggers": [{
+            "index": 50, "classname": "trigger_teleport", "target": "dup",
+            "origin": [0.0, 0.0, 0.0], "model_mins": [-10.0, -10.0, -10.0],
+            "model_maxs": [10.0, 10.0, 10.0], "spawnflags": 1
+        }]
+    }"#
+}
+
+#[test]
+fn killed_destination_is_skipped_and_duplicate_takes_over() {
+    let mut m = TeleportManager::from_json(two_duplicate_destinations_json()).unwrap();
+    let first = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("首轮应命中先出现的同名目的地");
+    assert_eq!((first.index, first.origin), (901, [100.0, 200.0, 300.0]));
+
+    assert_eq!(m.set_destination_active(901, false), 1);
+    assert_eq!(m.set_destination_active(901, false), 0, "重复标记不应计数");
+    assert_eq!(m.set_destination_active(999, false), 0, "未知实体不应计数");
+    assert_eq!(m.set_destination_active(-1, true), 0);
+    m.reset_cooldown();
+    let second = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("首个目的地失效后应回退到同名存活项");
+    assert_eq!((second.index, second.origin), (902, [900.0, 800.0, 700.0]));
+
+    assert_eq!(m.set_destination_active(902, false), 1);
+    m.reset_cooldown();
+    assert!(
+        m.check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0).is_none(),
+        "同名目的地全部失效后不得再落到旧点"
+    );
+
+    assert_eq!(m.set_destination_active(901, true), 1);
+    m.reset_cooldown();
+    let restored = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("首个目的地复原后应重新可用");
+    assert_eq!(restored.index, 901, "复原后仍按原实体顺序优先");
+
+    assert_eq!(m.set_destination_active(901, false), 1);
+    assert_eq!(m.set_destination_active(902, true), 1);
+    m.reset_cooldown();
+    let fallback = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("仅第二个目的地存活时应命中它");
+    assert_eq!(fallback.index, 902);
+}
+
+#[test]
+fn destination_rename_and_trigger_retarget_resolve_live_names() {
+    let json = r#"{
+        "teleports": [{ "index": 900, "targetname": "old_dest", "origin": [4096.0, 512.0, 512.0], "angles": [0.0, 90.0, 0.0] }],
+        "triggers": [{
+            "index": 50, "classname": "trigger_teleport", "target": "old_dest",
+            "origin": [0.0, 0.0, 0.0], "model_mins": [-10.0, -10.0, -10.0],
+            "model_maxs": [10.0, 10.0, 10.0], "spawnflags": 1
+        }]
+    }"#;
+    let mut m = TeleportManager::from_json(json).unwrap();
+    let initial = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("初始目的地应可用");
+    assert_eq!(initial.index, 900);
+
+    assert_eq!(m.set_destination_name(900, "new_dest"), 1);
+    assert_eq!(m.set_destination_name(900, "new_dest"), 0, "同名重复写入不应计数");
+    m.reset_cooldown();
+    assert!(
+        m.check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0).is_none(),
+        "目的地改名后，仍指向旧名的触发器不得落到旧点"
+    );
+
+    assert_eq!(m.set_trigger_target(50, "new_dest"), 1);
+    assert_eq!(m.set_trigger_target(50, "New_Dest"), 0, "仅大小写变化视为幂等");
+    m.reset_cooldown();
+    let renamed = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("入口改到新名后应解析到改名后的目的地");
+    assert_eq!(renamed.index, 900);
+    assert_eq!(renamed.targetname, "new_dest");
+
+    assert_eq!(m.set_trigger_target(50, "missing_dest"), 1);
+    m.reset_cooldown();
+    assert!(m.check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0).is_none());
+    assert_eq!(m.set_trigger_target(50, "new_dest"), 1);
+    m.reset_cooldown();
+    assert!(m.check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0).is_some());
+
+    // 复原：名字与入口各自回到初始值后，按初始数据工作。
+    assert_eq!(m.set_destination_name(900, "old_dest"), 1);
+    assert_eq!(m.set_trigger_target(50, "old_dest"), 1);
+    m.reset_cooldown();
+    let restored = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("名称与入口复原后应重新可用");
+    assert_eq!((restored.index, restored.origin), (900, [4096.0, 512.0, 512.0]));
+}
+
+#[test]
+fn destination_origin_updates_by_entity_index_and_name_match_is_case_insensitive() {
+    let json = r#"{
+        "teleports": [{ "index": 900, "targetname": "Level_Tp", "origin": [1.0, 2.0, 3.0], "angles": [0.0, 0.0, 0.0] }],
+        "triggers": [{
+            "index": 50, "classname": "trigger_teleport", "target": "level_tp",
+            "origin": [0.0, 0.0, 0.0], "model_mins": [-10.0, -10.0, -10.0],
+            "model_maxs": [10.0, 10.0, 10.0], "spawnflags": 1
+        }]
+    }"#;
+    let mut m = TeleportManager::from_json(json).unwrap();
+    let initial = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("实体名匹配应忽略 ASCII 大小写");
+    assert_eq!((initial.index, initial.origin), (900, [1.0, 2.0, 3.0]));
+
+    assert_eq!(m.set_destination_origin(900, 1234.0, 567.0, 890.0), 1);
+    assert_eq!(m.set_destination_origin(900, 1234.0, 567.0, 890.0), 0);
+    assert_eq!(m.set_destination_origin(999, 1.0, 2.0, 3.0), 0);
+    m.reset_cooldown();
+    let moved = m
+        .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
+        .expect("落点移动后应仍可触发");
+    assert_eq!(moved.origin, [1234.0, 567.0, 890.0]);
+}

@@ -1,12 +1,11 @@
 /** `entity-extras` 的程序化贴图（不依赖 PAK / mtz：实体 lump 里只有贴图路径，实际 `.spr`/`.vmt`/`.vtf` 不在本工程的资产管线里）。 */
 
 import * as THREE from 'three';
+import { create2dCanvas } from '../../render/create-renderer.js';
 
 /** 径向光晕：物理反平方白炽核心 + 米氏大气软尾（无圆盘硬边）。 */
 export function makeGlowTexture(size = 128): THREE.Texture {
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  const canvas = create2dCanvas(size, size);
   const ctx = canvas.getContext('2d');
   if (!ctx) return new THREE.Texture();
   const image = ctx.createImageData(size, size);
@@ -37,9 +36,7 @@ export function makeGlowTexture(size = 128): THREE.Texture {
 
 /** 光束横截面：U 向双层高斯+幂次柔边剖面、V 向恒定。 */
 export function makeBeamTexture(width = 64, height = 8): THREE.Texture {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
+  const canvas = create2dCanvas(width, height);
   const ctx = canvas.getContext('2d');
   if (!ctx) return new THREE.Texture();
   const image = ctx.createImageData(width, height);
@@ -96,12 +93,10 @@ function fbm2d(x: number, y: number): number {
 
 /** 四倍频 FBM 体积云团烟雾贴图（供 `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 使用，具备自然蓬松云絮与半球顶光层次）。 */
 export function makeSmokeCloudTexture(size = 128): THREE.Texture {
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
+  const canvas = create2dCanvas(size * 2, size);
   const ctx = canvas.getContext('2d');
   if (!ctx) return new THREE.Texture();
-  const image = ctx.createImageData(size, size);
+  const image = ctx.createImageData(size * 2, size);
   const half = (size - 1) * 0.5;
   for (let y = 0; y < size; y++) {
     const dy = (y - half) / half;
@@ -119,11 +114,16 @@ export function makeSmokeCloudTexture(size = 128): THREE.Texture {
       // 伪半球自阴影：云团顶部与外缘略微受光提亮，底部微沉，呈现立体厚度。
       const hemi = Math.max(-1, Math.min(1, -dy * 0.75 + (n - 0.5) * 0.7));
       const shade = Math.round(224 + 31 * (hemi * 0.5 + 0.5));
-      const offset = (y * size + x) * 4;
+      const offset = (y * size * 2 + x) * 4;
       image.data[offset] = shade;
       image.data[offset + 1] = shade;
       image.data[offset + 2] = shade;
       image.data[offset + 3] = alpha;
+      // 图集右侧为拖尾粒子，保留较宽的云絮边缘与透明空隙。
+      const trail = offset + size * 4;
+      const puff = Math.max(0, Math.min(1, (n * 0.6 + detail * 0.4 - 0.28) * 3.5));
+      image.data[trail] = image.data[trail + 1] = image.data[trail + 2] = 255;
+      image.data[trail + 3] = Math.round(255 * puff * edge);
     }
   }
   ctx.putImageData(image, 0, 0);

@@ -14,7 +14,7 @@ import {
   vlightGateAccepts,
 } from './vlight-gate.js';
 
-/** 平均边长超过该值（HU）才细分。 */
+/** 中位边长超过该值（HU）才细分。 */
 const SUBDIV_EDGE_L1 = 96;
 const SUBDIV_EDGE_L2 = 256;
 /** 单个几何最多细分出的索引数，防爆。 */
@@ -46,6 +46,33 @@ function medianEdge(geom: THREE.BufferGeometry, triCount: number): number {
   if (edges.length === 0) return 0;
   edges.sort((x, y) => x - y);
   return edges[Math.floor(edges.length / 2)];
+}
+
+/** 小零件能主导合批后的边数。按面积补偿采样范围，保持原细分级别，避免曲面边缘新增顶点采到不连续的邻域。 */
+function resampleScale(geom: THREE.BufferGeometry, triCount: number, median: number): number {
+  if (median > SUBDIV_EDGE_L1 || triCount * 16 > SUBDIV_MAX_INDICES) return median;
+  const pos = geom.getAttribute('position');
+  const idx = geom.getIndex()!;
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const areas = new Float64Array(triCount);
+  const c = new THREE.Vector3();
+  let total = 0;
+  for (let i = 0; i < triCount; i++) {
+    a.fromBufferAttribute(pos, idx.getX(i * 3));
+    b.fromBufferAttribute(pos, idx.getX(i * 3 + 1));
+    c.fromBufferAttribute(pos, idx.getX(i * 3 + 2));
+    areas[i] = b.sub(a).cross(c.sub(a)).length();
+    total += areas[i];
+  }
+  let remaining = total / 2;
+  for (const area of areas.sort()) {
+    remaining -= area;
+    if (remaining > 0) continue;
+    const scale = Math.sqrt(area);
+    return scale > SUBDIV_EDGE_L1 ? scale : median;
+  }
+  return median;
 }
 
 /** 统一 1→4 细分一层：每个三角形按三边中点拆成 4 个，属性线性插值。 */
@@ -176,7 +203,7 @@ export function subdivideVertexLit(geom: THREE.BufferGeometry): number {
     perf.capture += performance.now() - tc;
     if (sparse.count > 1) {
       const tr = performance.now();
-      resampleFast(geom, sparse, edge);
+      resampleFast(geom, sparse, resampleScale(geom, triCount, edge));
       perf.resample += performance.now() - tr;
     }
     perf.chunks++;
@@ -623,7 +650,8 @@ export function prepareSubdivideVertexLit(geom: THREE.BufferGeometry): PreparedV
 
   const posAfter = geom.getAttribute('position');
   if (!posAfter) return null;
-  const R = Math.min(RESAMPLE_RADIUS_MAX, Math.max(RESAMPLE_RADIUS_MIN, edge * RESAMPLE_EDGE_SCALE));
+  const scale = levels === 0 ? resampleScale(geom, triCount, edge) : edge;
+  const R = Math.min(RESAMPLE_RADIUS_MAX, Math.max(RESAMPLE_RADIUS_MIN, scale * RESAMPLE_EDGE_SCALE));
   const invR = 1 / R;
   const count = fastSparse.count;
   const cells = buildSampleCells(fastSparse, invR);

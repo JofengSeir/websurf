@@ -497,6 +497,8 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       skyCamera,
       entityIoJson: bundle.entityIoJson,
       colorCorrectionsJson: bundle.colorCorrectionsJson,
+      teleportJson: bundle.teleportJson,
+      mapName: currentMapName,
     });
 
     // 主线程物理世界（唯一物理世界）

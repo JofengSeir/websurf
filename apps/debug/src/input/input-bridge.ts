@@ -7,6 +7,7 @@ import type { RuntimeConfig } from '../config.js';
 import { applyConfigPatch } from '../config.js';
 import { buildDebugPredictionParams } from '../../../../src/debug-tools/physics/prediction-params.js';
 import { PhysicsParams } from '../../../../src/debug-tools/physics/physics-params.js';
+import { PHYSICS_PARAM_DEFAULTS } from '../../../../src/ts-shared/phys/param-defaults.js';
 import type { RendererMain } from '../renderer/renderer-main.js';
 
 /** 面板参数与碰撞箱的唯一主线程实例；面板改动即时写渲染物理并回传快照。 */
@@ -61,6 +62,19 @@ export class InputBridge extends BaseInputBridge<RuntimeConfig, RendererMain> {
   sendResetPhysicsParam(name?: string): void {
     this.physicsParams.resetParam(name);
     this.emitSnapshot();
+  }
+
+  /** 面板/地图覆盖后的跳跃物理快照，供 ZE 路线与玩家用同一份跳高、重力、地速验证可达跳跃。 */
+  getJumpSimulationParams(): { apexHu: number; gravity: number; maxHorizontalSpeed: number } {
+    const values = new Map(this.physicsParams.snapshot().map(p => [p.name, p.value]));
+    const num = (name: string, fallback: number): number => {
+      const value = values.get(name);
+      return typeof value === 'number' && Number.isFinite(value) ? value : fallback;
+    };
+    const apexHu = Math.max(1, num('jumpHeight', PHYSICS_PARAM_DEFAULTS.jumpHeight));
+    const gravity = Math.max(1, num('gravity', PHYSICS_PARAM_DEFAULTS.gravity));
+    const maxHorizontalSpeed = Math.max(0, num('maxSpeed', PHYSICS_PARAM_DEFAULTS.maxSpeed));
+    return { apexHu, gravity, maxHorizontalSpeed };
   }
 
   sendSetHull(hull: { halfWidth: number; standHeight: number; duckHeight: number }): void {

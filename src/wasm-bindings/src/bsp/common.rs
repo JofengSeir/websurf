@@ -167,7 +167,8 @@ impl BspProcessor {
 // （`skip_serializing_if`），避免 game 的 JSON 多出无用的调试字段。
 
 /// `export_brushes_planes_impl` 的行为开关：debug 与 game 只有这两处差异。
-pub(crate) struct BrushPlanesOpts {
+pub(crate) struct BrushPlanesOpts<'a> {
+    pub processor: &'a BspProcessor,
     /// 平面是否额外输出 `is_real_face` / `is_bevel` 两个 debug 诊断键。
     pub debug_plane_flags: bool,
     /// 控制台统计是否带九分支自证（game 端）；不启用时只打 total/exported/skipped。
@@ -707,5 +708,9 @@ pub(crate) fn extract_brushes_planes(
         );
     }
 
+    #[cfg(all(feature = "phys", any(feature = "glb-lite", feature = "debug-tools")))]
+    if filter.include_solid {
+        super::colliders_impl::append_prop_hulls(bsp, opts.processor, &mut brushes_out);
+    }
     Ok(brushes_out)
 }

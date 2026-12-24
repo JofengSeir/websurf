@@ -164,9 +164,11 @@ export class WeaponController implements WeaponControllerLike {
       ? 'off'
       : !this.state.isEquipped
         ? (this.debugGrant ? 'hint' : 'off')
-        : this.state.reloading
-          ? 'reload'
-          : `ammo:${this.state.magazine}/${WEAPON_ELITE.magazineSize}`;
+        : this.state.infinite
+          ? 'infinite'
+          : this.state.reloading
+            ? 'reload'
+            : `ammo:${this.state.magazine}/${WEAPON_ELITE.magazineSize}`;
     if (key === this.lastHudKey) return;
     this.lastHudKey = key;
     this.visuals?.setReloading?.(this.state.reloading);
@@ -197,6 +199,17 @@ export class WeaponController implements WeaponControllerLike {
       this.hudBarTrack.style.display = 'block';
       this.hudBarFill.style.backgroundColor = 'rgba(196,224,238,.45)';
       this.hudBarFill.style.transform = 'scaleX(0.35)';
+    } else if (key === 'infinite') {
+      this.wakeHud(false);
+      root.style.borderRightColor = 'rgba(196,224,238,.55)';
+      this.hudNameEl.textContent = WEAPON_ELITE.displayName;
+      this.hudCurEl.style.fontSize = '21px';
+      this.hudCurEl.style.color = 'rgba(236,245,250,.92)';
+      this.hudCurEl.textContent = '∞';
+      this.hudMaxEl.textContent = '';
+      this.hudBarTrack.style.display = 'block';
+      this.hudBarFill.style.backgroundColor = 'rgba(196,224,238,.68)';
+      this.hudBarFill.style.transform = 'scaleX(1)';
     } else {
       const ratio = Math.max(0, Math.min(1, this.state.magazine / WEAPON_ELITE.magazineSize));
       const empty = this.state.magazine === 0;
@@ -441,6 +454,14 @@ export class WeaponController implements WeaponControllerLike {
     this.onStateChange?.();
   }
 
+  /** 调试面板开关无限子弹（不扣弹匣、不换弹）。 */
+  setInfiniteAmmo(enabled: boolean): void {
+    this.state.setInfinite(enabled);
+    this.lastHudKey = '';
+    this.syncHud();
+    this.onStateChange?.();
+  }
+
   getSnapshot(): WeaponSnapshot {
     return {
       loaded: this.loaded,
@@ -448,6 +469,7 @@ export class WeaponController implements WeaponControllerLike {
       reloading: this.state.reloading,
       magazine: this.state.magazine,
       magazineSize: WEAPON_ELITE.magazineSize,
+      infiniteAmmo: this.state.infinite,
       showModel: this.showModel,
       showEffects: this.showEffects,
       items: this.inventory.items(),

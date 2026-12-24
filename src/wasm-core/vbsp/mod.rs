@@ -16,8 +16,7 @@
 //!   最大 leaf 索引决定，而这个索引只能从 `nodes` 的负 `children` 反推。
 //! - **leaf 表不能排序**：`Node::children` 存的是按位取反的 leaf 绝对下标，重排会让树遍历落到
 //!   错误的 leaf；cluster 分组在 `clusters()` 调用时按需排序，不常驻第二份副本。
-//! - 光照 lump 与叶环境光**不是同一条择一规则**：前者按"HDR 是否非空"，后者按"HDR 是否严格
-//!   长于 LDR"（见 `prop_ambient_cube`）。
+//! - 叶环境光的索引和样本必须成对，优先与实际使用的光照 lump 同模式。
 //! - 四条叶环境光 lump 走 `unwrap_or_default()`：读失败与"该图没有这条 lump"都落成空 `Vec`，
 //!   调用方无法区分这两者。
 //! - `AMBIENT_SCALE` 是本模块内 prop ambient cube 唯一的量级乘子。
@@ -633,7 +632,6 @@ impl Bsp {
             .find(data)
             .ok_or(ValidationError::NoStaticPropLump)??;
         // Leaf ambient light：HDR 组先读、LDR 组后读，lump 缺失或读取失败都落成空 vec。
-        // 组的选择不在这里——prop_ambient_cube 另行按"哪组更长"挑，与光照 lump 的规则不同。
         let leaf_ambient_lighting_hdr = bsp_file
             .lump_reader(LumpType::LeafAmbientLightingHdr)
             .and_then(|mut r| r.read_vec(|r| r.read()))
@@ -727,9 +725,7 @@ impl Bsp {
     /// - `prop_index` 越界 / 该图没有静态道具 → `NEUTRAL_AMBIENT`；
     /// - 查询点：`StaticPropLump::flags` 的 `0x2` 位置位时取 `lighting_origin`，否则取 `origin`；
     ///   直接拿这三个 Source 坐标分量，不做坐标旋转；
-    /// - LDR / HDR 组选择按**长度比较**：只有 `leaf_ambient_lighting_hdr.len()` **严格大于**
-    ///   `leaf_ambient_lighting.len()` 才用 HDR 组，相等或更短都用 LDR 组——与 `Bsp::read` 选光照
-    ///   lump 的"HDR 非空即 HDR"不是同一条规则；
+    /// - 叶环境光表选择与 PVS 导出共用 [`Self::leaf_ambient_tables`]；
     /// - leaf 定位走 **BSP 树遍历**：从 `nodes[0]` 起，`plane.normal · p - plane.dist >= 0` 走
     ///   `children[0]`，否则走 `children[1]`，遇到负 child 取 `!child` 当 leaf 下标；最多循环 256 次，
     ///   用尽仍未落到 leaf 即放弃（按 leaf bounds 线性筛选会命中相邻 leaf，故不这么做）；
@@ -824,16 +820,20 @@ impl Bsp {
         Some((out, li))
     }
 
-    /// 采样 leaf ambient 并保留命中 leaf 下标；没有环境光数据时返回中性灰和 `None`。
-    fn ambient_cube_with_leaf_at_point(&self, p: [f32; 3]) -> Option<([f32; 18], Option<usize>)> {
-        // 组选择：HDR 采样表与索引表均非空即用 HDR（与 lighting / world_lights 规则一致）
-        let use_hdr =
-            !self.leaf_ambient_lighting_hdr.is_empty() && !self.leaf_ambient_indices_hdr.is_empty();
-        let (indices, samples) = if use_hdr {
+    /// 仅有 LDR 光图的地图也可能带完整的 HDR 占位表。只在配对表缺失时跨模式回退，保留真实黑样本。
+    pub fn leaf_ambient_tables(&self) -> (&[LeafAmbientIndex], &[LeafAmbientSample]) {
+        let hdr = !self.leaf_ambient_indices_hdr.is_empty() && !self.leaf_ambient_lighting_hdr.is_empty();
+        let ldr = !self.leaf_ambient_indices.is_empty() && !self.leaf_ambient_lighting.is_empty();
+        if hdr && (!ldr || self.lighting.as_ref().is_none_or(|light| light.is_hdr)) {
             (&self.leaf_ambient_indices_hdr, &self.leaf_ambient_lighting_hdr)
         } else {
             (&self.leaf_ambient_indices, &self.leaf_ambient_lighting)
-        };
+        }
+    }
+
+    /// 采样 leaf ambient 并保留命中 leaf 下标；没有环境光数据时返回中性灰和 `None`。
+    fn ambient_cube_with_leaf_at_point(&self, p: [f32; 3]) -> Option<([f32; 18], Option<usize>)> {
+        let (indices, samples) = self.leaf_ambient_tables();
         if indices.is_empty() || samples.is_empty() {
             return Some((NEUTRAL_AMBIENT, None));
         }
@@ -2163,6 +2163,21 @@ mod tests {
         let mut no_geometry = [0.0f32; 18];
         empty.apply_world_lights(&mut no_geometry, p, &[light], None, 0x01);
         assert_cube_close(&no_geometry, &[0.0f32; 18]);
+    }
+
+    #[test]
+    fn leaf_ambient_follows_lightmap_mode_and_falls_back_as_a_pair() {
+        let mut bsp = build_test_sky_world(false, false);
+        bsp.leaf_ambient_indices_hdr = bsp.leaf_ambient_indices.clone();
+        bsp.leaf_ambient_lighting_hdr = bsp.leaf_ambient_lighting.clone();
+        bsp.lighting = Some(LightingLump {
+            is_hdr: false, data: vec![0; 4], ldr: Default::default(), hdr: Default::default(),
+        });
+        assert!(std::ptr::eq(bsp.leaf_ambient_tables().1, bsp.leaf_ambient_lighting.as_slice()));
+        bsp.lighting.as_mut().unwrap().is_hdr = true;
+        assert!(std::ptr::eq(bsp.leaf_ambient_tables().1, bsp.leaf_ambient_lighting_hdr.as_slice()));
+        bsp.leaf_ambient_indices_hdr.clear();
+        assert!(std::ptr::eq(bsp.leaf_ambient_tables().1, bsp.leaf_ambient_lighting.as_slice()));
     }
 
     #[test]

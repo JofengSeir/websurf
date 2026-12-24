@@ -97,6 +97,8 @@ export interface ZoneEntityLike {
 
 /** 最小传送落点输入面（Y-up，yaw 为 CS 口径度）。 */
 export interface ZoneDestLike {
+  /** 对应 BSP 实体编号（`teleportJson` 最新契约带 `index`；旧夹具缺省时不参与运行期同步）。 */
+  index?: number;
   targetname: string;
   origin: { x: number; y: number; z: number };
   yaw: number;
@@ -104,10 +106,12 @@ export interface ZoneDestLike {
 
 interface RawTeleportJson {
   teleports?: Array<{
+    index?: number;
     targetname?: string;
     origin?: [number, number, number];
     angles?: [number, number, number];
   }>;
+  triggers?: Array<{ index?: number }>;
 }
 
 /** 从 `teleportJson` 解析落点表（Y-up，angles[1] 经 `bspYawToCsYaw` 换算）。 */
@@ -120,11 +124,33 @@ export function parseDestinationsFromTeleportJson(teleportJson?: string | null):
     for (const d of data.teleports) {
       if (!d || typeof d.targetname !== 'string' || !Array.isArray(d.origin) || d.origin.length < 3) continue;
       const yawRaw = Array.isArray(d.angles) && typeof d.angles[1] === 'number' ? d.angles[1] : 0;
-      out.push({
+      const dest: ZoneDestLike = {
         targetname: d.targetname,
         origin: { x: d.origin[0], y: d.origin[1], z: d.origin[2] },
         yaw: bspYawToCsYaw(yawRaw),
-      });
+      };
+      if (typeof d.index === 'number' && Number.isFinite(d.index) && d.index >= 0) dest.index = d.index;
+      out.push(dest);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** 从 `teleportJson` 解析传送触发器实体编号（按原顺序去重；运行期按编号同步启停/目标/landmark）。 */
+export function parseTeleportTriggerIndicesFromJson(teleportJson?: string | null): number[] {
+  if (!teleportJson) return [];
+  try {
+    const data = JSON.parse(teleportJson) as RawTeleportJson;
+    if (!Array.isArray(data.triggers)) return [];
+    const seen = new Set<number>();
+    const out: number[] = [];
+    for (const t of data.triggers) {
+      if (!t || typeof t.index !== 'number' || !Number.isFinite(t.index) || t.index < 0) continue;
+      if (seen.has(t.index)) continue;
+      seen.add(t.index);
+      out.push(t.index);
     }
     return out;
   } catch {

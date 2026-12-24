@@ -244,6 +244,16 @@ jobs:
       - name: TS shared unit tests (node:test)
         run: node src/scripts/test-ts-shared.mjs
 
+      # ZE 僵尸进攻路线纯逻辑单测（动态 T 传送锚点 / 目标选择 / 网格寻路）。
+      - name: ZE route guide tests (node:test)
+        run: node src/scripts/test-ze-route.mjs
+
+      # ZE 可达路径：局部碰撞可达网与运行期传送世界快照。
+      - name: ZE route nav tests (node:test)
+        run: node src/scripts/test-ze-route-nav.mjs
+      - name: ZE route world tests (node:test)
+        run: node src/scripts/test-ze-route-world.mjs
+
       # 实体 I/O 合成自测（A 组 20 例不依赖地图夹具）；test/maps 缺失时 B/C 组自行 SKIP 并 exit 0，
       # 与 check-glb-parity.mjs 的缺夹具约定一致。
       - name: Entity I/O selftest (synthetic; map groups SKIP without fixtures)

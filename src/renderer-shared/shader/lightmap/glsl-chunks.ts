@@ -81,7 +81,7 @@ export const PROP_LIGHTMAP_UV_ATTR = '_vbsp_proplm_uv';
 /** three `envmap_fragment` chunk 的原始 include 锚点（r170+ 已把 cube X 轴翻转并入 envMapRotation，无 flipEnvMap）。 */
 const ENVMAP_INCLUDE_SRC = '#include <envmap_fragment>';
 
-/** 替换用：与 three 的 chunk 同构，但把反射项乘上本路径的光照项（Source 语义）。 */
+/** 命名反射图已有自身亮度，按材质 tint 独立叠加。局部探针沿用各光照路径的调制。 */
 const ENVMAP_MODULATED = (termExpr: string): string =>
 	[
 		'#ifdef USE_ENVMAP',
@@ -96,7 +96,11 @@ const ENVMAP_MODULATED = (termExpr: string): string =>
 			termExpr +
 			', 0.0, 1.0 ) );',
 		'\t#elif defined( ENVMAP_BLENDING_ADD )',
+		'\t#ifdef VBSP_NAMED_ENVMAP',
+		'\t\toutgoingLight += envColor.xyz * specularStrength * vbspNamedTint;',
+		'\t#else',
 		'\t\toutgoingLight += envColor.xyz * specularStrength * reflectivity * ' + termExpr + ';',
+		'\t#endif',
 		'\t#endif',
 		'#endif',
 	].join('\n');

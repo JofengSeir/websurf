@@ -154,6 +154,19 @@ export class WeaponAmmoState {
   private ammo = 0;
   private cooldown = 0;
   private reloadLeft = 0;
+  private infiniteAmmo = false;
+
+  get infinite(): boolean {
+    return this.infiniteAmmo;
+  }
+
+  setInfinite(enabled: boolean): void {
+    this.infiniteAmmo = enabled;
+    if (enabled && this.equipped) {
+      this.reloadLeft = 0;
+      this.ammo = WEAPON_ELITE.magazineSize;
+    }
+  }
 
   get isEquipped(): boolean {
     return this.equipped;
@@ -185,20 +198,22 @@ export class WeaponAmmoState {
   }
 
   canFire(): boolean {
-    return this.equipped && this.cooldown <= 0 && this.reloadLeft <= 0 && this.ammo > 0;
+    return this.equipped && this.cooldown <= 0 && this.reloadLeft <= 0 && (this.infiniteAmmo || this.ammo > 0);
   }
 
   consumeShot(): boolean {
     if (!this.canFire()) return false;
-    this.ammo -= 1;
     this.cooldown = WEAPON_ELITE.fireInterval;
-    if (this.ammo === 0) this.reloadLeft = WEAPON_ELITE.reloadTime;
+    if (!this.infiniteAmmo) {
+      this.ammo -= 1;
+      if (this.ammo === 0) this.reloadLeft = WEAPON_ELITE.reloadTime;
+    }
     return true;
   }
 
   /** 主动换弹：已装备、未在换弹且弹匣未满时进入换弹倒计时。 */
   reload(): boolean {
-    if (!this.equipped || this.reloadLeft > 0 || this.ammo >= WEAPON_ELITE.magazineSize) return false;
+    if (!this.equipped || this.infiniteAmmo || this.reloadLeft > 0 || this.ammo >= WEAPON_ELITE.magazineSize) return false;
     this.reloadLeft = WEAPON_ELITE.reloadTime;
     return true;
   }

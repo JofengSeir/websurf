@@ -46,6 +46,7 @@ export interface WeaponSnapshot {
   reloading: boolean;
   magazine: number;
   magazineSize: number;
+  infiniteAmmo: boolean;
   showModel: boolean;
   showEffects: boolean;
   items: readonly InventoryItem[];
@@ -63,6 +64,7 @@ export interface WeaponControllerLike {
   unequipWeapon(): boolean;
   testFireVisual(): boolean;
   setVisualOptions(opts: { showModel?: boolean; showEffects?: boolean }): void;
+  setInfiniteAmmo?(enabled: boolean): void;
   getSnapshot(): WeaponSnapshot;
   setOnStateChange(cb: (() => void) | null): void;
   dispose(): void;

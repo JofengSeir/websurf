@@ -468,6 +468,12 @@ export const EnvBeamClass: EntityClass = {
     START_ON: SF_BEAM_STARTON,
   },
   inputs: [
+    input('Width', FIELD_FLOAT, (e, d) => {
+      const width = d.value.float();
+      if (Number.isFinite(width) && width >= 0) {
+        e.runtime.emit({ kind: 'beam-width', entityIndex: e.index, detail: String(width) });
+      }
+    }),
     input('TurnOn', FIELD_VOID, (e) => {
       e.set('beamactive', true);
       e.runtime.host.setBeamVisible?.(e.index, true);

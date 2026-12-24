@@ -56,13 +56,16 @@ export class TeleportManager {
       });
     }
 
+    // 与 Rust TeleportManager::check 对齐：同名目的地按实体顺序取首个（并非末个），
+    // 名字比较忽略 ASCII 大小写。
     const destByName = new Map<string, number>();
     this.destinations.forEach((d, i) => {
-      destByName.set(d.targetname, i);
+      const key = d.targetname.toLowerCase();
+      if (!destByName.has(key)) destByName.set(key, i);
     });
 
     for (const t of data.triggers) {
-      const destIdx = destByName.has(t.target) ? destByName.get(t.target)! : -1;
+      const destIdx = destByName.get(t.target.toLowerCase()) ?? -1;
       this.triggers.push({
         index: t.index,
         classname: t.classname,

@@ -158,6 +158,7 @@ impl BspProcessor {
                 bsp,
                 filter_json,
                 super::common::BrushPlanesOpts {
+                    processor: self,
                     debug_plane_flags: false,
                     detailed_skip_log: true,
                 },
@@ -336,6 +337,7 @@ impl BspProcessor {
             bsp,
             filter_json,
             super::common::BrushPlanesOpts {
+                processor: self,
                 debug_plane_flags: false,
                 detailed_skip_log: true,
             },
@@ -452,8 +454,10 @@ impl BspProcessor {
         /// orphan_triggers, orphan_dests }`。
         ///
         /// - `teleports[]`：`index`（实体序号）/ `targetname` / `origin`（Y-up）/ `angles`（原样）/
-        ///   `origin_raw` / `angles_raw`。只收 `info_teleport_destination` 与
-        ///   `info_teleport_destination_*`；缺 `targetname` 的不入列表，`origin` 解析失败按 `[0,0,0]` 计。
+        ///   `origin_raw` / `angles_raw`。标准 `info_teleport_destination` / `info_teleport_destination_*`
+        ///   全部按实体顺序保留（同名重复项各占一条，供运行期 Kill 后回退下一个）；其他有 origin 的
+        ///   命名实体（如 `info_target`、`point_spotlight`）被普通 trigger 的 `target` 命中时也收入。
+        ///   标准落点缺 `targetname` 的不入列表，`origin` 解析失败按 `[0,0,0]` 计。
         /// - `triggers[]`：`index` / `classname` / `target` / `origin`（Y-up）/ `model` /
         ///   `model_mins` / `model_maxs`（世界 AABB，Y-up）/ `model_planes`（世界凸包平面
         ///   `[nx,ny,nz,dist]`，朝外）/ `spawnflags` / `start_disabled` /
@@ -462,7 +466,7 @@ impl BspProcessor {
         ///   `origin_raw` / `model_raw`。
         ///   只收 `trigger_teleport` / `trigger_teleport_random` / `trigger_teleport_relative`；
         ///   缺 `target` 的不入列表，`spawnflags` 缺失或解析失败按 1 计。
-        /// - `links[]`：`trigger_idx` → `dest_idx`，逐对比较 `trigger.target == dest.targetname`；
+        /// - `links[]`：`trigger_idx` → `dest_idx`，逐对按 ASCII 大小写不敏感比较 `trigger.target` 与 `dest.targetname`；
         ///   `orphan_triggers` / `orphan_dests` 是两边各自没配上对的数量。
         ///
         /// 触发区域几何按 `model` 的 `*N` 取 BSP 模型：逐个 brush 单独算局部 AABB 与凸包平面，再按
@@ -882,4 +886,3 @@ impl BspMetadata {
         serde_json::to_string(self).map_err(|e| to_js_err(e, "序列化 BSP 元数据失败"))
     }
 }
-

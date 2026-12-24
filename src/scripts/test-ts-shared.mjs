@@ -143,6 +143,7 @@ const { mergeIntoChunks, mergeOpaqueByMaterial, mergeOrderIndependentByMaterial,
 const { mergeWaterSurfaces } = await loadTsBundle('src/renderer-shared/scene/water-merge.ts', 'water-merge');
 const { SpriteGlows } = await loadTsBundle('src/renderer-shared/scene/entity-extras/sprites.ts', 'entity-sprites');
 const { Beams } = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'entity-beams');
+const { DynamicPointLights } = await loadTsBundle('src/renderer-shared/scene/entity-extras/dynamic-lights-rig.ts', 'entity-lights');
 const { prepareClusterIndex, applyClusterIndex } = await loadTsBundle('src/renderer-shared/scene/cluster-filter.ts', 'cluster-filter');
 const { PlaneInspector } = await loadTsBundle('src/debug-tools/plane-inspector.ts', 'plane-inspector');
 const { applyWaterShaders, renderWaterFramePasses, resetWaterShaders } = await loadTsBundle('src/renderer-shared/shader/water.ts', 'water');
@@ -1202,6 +1203,35 @@ test('beams: collectBeamEntities 解析 SF_BEAM_SHADEIN / SF_BEAM_SHADEOUT 标�
   assert.equal(beams[1].visible, false);
 });
 
+test('命名反射贴图只供显式引用的材质使用，卸图时释放', async () => {
+  const cubes = await loadTsBundle('src/renderer-shared/environment/local-cubemaps.ts', 'named-cubes');
+  const oldBitmap = globalThis.createImageBitmap, oldCanvas = globalThis.OffscreenCanvas;
+  globalThis.createImageBitmap = async () => ({ close() {} });
+  globalThis.OffscreenCanvas = class {
+    getContext() { return { drawImage() {}, save() {}, translate() {}, rotate() {}, restore() {} }; }
+  };
+  try {
+    const name = 'materials/example metal/reflect.vtf';
+    const gltf = {
+      asset: { extras: { vbsp_cubemaps: [{ path: name, img: 0, size: 4 }] } },
+      parser: { json: { images: [{ bufferView: 0 }] }, getDependency: async () => new ArrayBuffer(1) },
+    };
+    assert.equal(await cubes.collectLocalCubemaps(gltf, new THREE.Group()), 1);
+    assert.equal(cubes.findNearestLocalCubemap(new THREE.Vector3()), null);
+    let disposed = 0;
+    cubes.findNamedCubemap(name).texture.addEventListener('dispose', () => disposed++);
+    cubes.resetLocalCubemaps();
+    assert.equal(disposed, 1);
+    assert.equal(cubes.findNamedCubemap(name), undefined);
+  } finally {
+    cubes.resetLocalCubemaps();
+    if (oldBitmap === undefined) delete globalThis.createImageBitmap;
+    else globalThis.createImageBitmap = oldBitmap;
+    if (oldCanvas === undefined) delete globalThis.OffscreenCanvas;
+    else globalThis.OffscreenCanvas = oldCanvas;
+  }
+});
+
 test('dynamic-ambient: 移动重采样保留 prop cube gain 并叠加 WorldLights', async () => {
   const shim = path.join(tmpDir, 'ambient-tracker-shim.ts');
   const srcDir = path.join(root, 'src/renderer-shared').replaceAll('\\', '/');
@@ -1244,6 +1274,30 @@ test('dynamic-ambient: 移动重采样保留 prop cube gain 并叠加 WorldLight
   for (const face of uniform.value) {
     assert.ok(Math.abs(face.x - 0.5 * 2.44) < 0.01, `重采样写回应为 raw*gain，实际 ${face.x}`);
   }
+  const a = group.clone(true), b = group.clone(true);
+  a.position.x = 100;
+  b.position.x = -100;
+  tracker.registerClone(8, a);
+  tracker.registerClone(9, b);
+  const mat = a.children[0].material;
+  tracker.registerClone(8, a);
+  assert.equal(a.children[0].material, mat);
+  tracker.update({
+    hasLeafAmbient: () => true,
+    getLitAmbientCubeAt(pos, out) { out.fill(pos.x > 0 ? 1 : 0.1); return true; },
+  }, now);
+  const own = getAmbientCubeUniform(mat);
+  assert.ok(Math.abs(own.value[0].x - 2.44) < 0.001);
+  assert.ok(Math.abs(getAmbientCubeUniform(b.children[0].material).value[0].x - 0.244) < 0.001);
+  assert.ok(Math.abs(uniform.value[0].x - 1.22) < 0.001);
+  const shader = { ...THREE.ShaderLib.basic, uniforms: {} };
+  mat.onBeforeCompile(shader);
+  assert.equal(shader.uniforms.vbspAmbCube, own);
+  let disposed = 0;
+  mat.addEventListener('dispose', () => disposed++);
+  tracker.remove(8);
+  tracker.clear();
+  assert.equal(disposed, 1);
 });
 
 const { effectivePropCubeGain, setWorldLightsPropCubeGainActive } = await loadTsBundle(
@@ -1852,9 +1906,28 @@ test('TransparentSorter 共面跳过排序且非共面走局部空间扁平重�
   assert.deepEqual(Array.from(glassGeom.index.array), [0, 1, 2, 3, 4, 5]);
 });
 
-test('SpriteGlows 与 Beams 静止视角零重传且全隐时置 visible=false', () => {
-  const prevDoc = globalThis.document;
-  globalThis.document = {
+test('回合复原同时清除动态灯的直接位移与父级变换', () => {
+  const lights = new DynamicPointLights([
+    { targetname: 'pivot', origin: '0 0 0' },
+    { classname: 'light_dynamic', origin: '12 0 0', parentname: 'pivot' },
+    { classname: 'light_dynamic', origin: '0 0 30' },
+  ]);
+  const positions = () => lights.update(0).map(l => [...l.position]);
+  const initial = positions();
+  assert.equal(initial.length, 2);
+  lights.setEntityOffset(0, [100, 200, 300]);
+  lights.setEntityRotation(0, [0, 90, 0]);
+  lights.setEntityOffset(2, [10, 20, 30]);
+  assert.notDeepEqual(positions(), initial);
+  lights.setEntityActive(1, false);
+  lights.resetRoundState();
+  assert.deepEqual(positions(), initial);
+  lights.setEntityOffset(0, [0, 0, 0]);
+  assert.deepEqual(positions(), initial);
+});
+
+function effectCanvasDocument() {
+  return {
     createElement() {
       return {
         width: 64,
@@ -1875,6 +1948,52 @@ test('SpriteGlows 与 Beams 静止视角零重传且全隐时置 visible=false',
       };
     },
   };
+}
+
+test('渲染 Worker 无 document 时仍能构造光晕、光束和烟雾贴图', async () => {
+  const { makeGlowTexture, makeBeamTexture, makeSmokeCloudTexture } =
+    await loadTsBundle('src/renderer-shared/scene/entity-extras/textures.ts', 'worker-effect-textures');
+  const prevDoc = globalThis.document, prevCanvas = globalThis.OffscreenCanvas;
+  delete globalThis.document;
+  globalThis.OffscreenCanvas = class {
+    constructor(width, height) { this.width = width; this.height = height; }
+    getContext() { return effectCanvasDocument().createElement().getContext(); }
+  };
+  try {
+    const textures = [makeGlowTexture(16), makeBeamTexture(32, 8), makeSmokeCloudTexture(16)];
+    assert.deepEqual(textures.map(t => [t.image.width, t.image.height]), [[16, 16], [32, 8], [32, 16]]);
+    for (const texture of textures) texture.dispose();
+  } finally {
+    if (prevDoc !== undefined) globalThis.document = prevDoc;
+    if (prevCanvas === undefined) delete globalThis.OffscreenCanvas;
+    else globalThis.OffscreenCanvas = prevCanvas;
+  }
+});
+
+test('粒子回合复原按每个发射器的初值纠正 Start 和 Stop', async () => {
+  const { ParticleSystems } = await loadTsBundle('src/renderer-shared/scene/particles.ts', 'round-particles');
+  const prevDoc = globalThis.document;
+  globalThis.document = effectCanvasDocument();
+  try {
+    const systems = new ParticleSystems([false, true].map((startActive, entityIndex) => ({
+      entityIndex, startActive, origin: [0, 0, 0], effect: 'test_effect',
+    })));
+    systems.setEntityActive(0, true);
+    systems.setEntityActive(1, false);
+    assert.deepEqual(systems.pcfFields.map(f => f.active), [true, false]);
+    systems.resetRoundState();
+    assert.deepEqual(systems.pcfFields.map(f => f.active), [false, true]);
+    assert.deepEqual([0, 1].map(i => systems.isEntityActive(i)), [false, true]);
+    systems.dispose();
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});
+
+test('SpriteGlows 与 Beams 静止视角零重传且全隐时置 visible=false', () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = effectCanvasDocument();
   try {
     const cam = new THREE.PerspectiveCamera(75, 1, 1, 1000);
     cam.position.set(0, 0, 50);
@@ -1920,6 +2039,7 @@ test('SpriteGlows 与 Beams 静止视角零重传且全隐时置 visible=false',
 
     // Beams：PVS 不可见时置 visible=false 且零上传；可见且视角未变时零上传
     const beams = new Beams([{
+      entityIndex: 2,
       start: new THREE.Vector3(0, 0, 0),
       end: new THREE.Vector3(0, 100, 0),
       width: 4,
@@ -1945,6 +2065,26 @@ test('SpriteGlows 与 Beams 静止视角零重传且全隐时置 visible=false',
     const bvHidden = beamPosAttr.version;
     beams.update(cam, pvs);
     assert.equal(beamPosAttr.version, bvHidden, 'Beams 全隐后不应重传顶点');
+
+    const byPosition = { getClusterAt: p => p.x > 50 ? 2 : 1, isVisible: c => c === 1 };
+    sprites.setEntityVisible(1, true);
+    sprites.setEntityOffset(1, [100, 0, 0]);
+    beams.setEntityOffset(2, [100, 0, 0]);
+    beams.setWidth(2, 79);
+    sprites.update(cam, byPosition);
+    beams.update(cam, byPosition);
+    assert.equal(spriteMesh.visible, false);
+    assert.equal(beamMesh.visible, false);
+    sprites.setEntityVisible(1, false);
+    beams.setEntityVisible(2, false);
+    sprites.resetRoundState();
+    beams.resetRoundState();
+    sprites.update(cam, byPosition);
+    beams.update(cam, byPosition);
+    assert.equal(spriteMesh.visible, true);
+    assert.equal(beamMesh.visible, true);
+    assert.equal(beams.beams[0].width, 4);
+    assert.equal(beams.beams[0].end.x, 0);
 
     sprites.dispose();
     beams.dispose();
@@ -2155,6 +2295,250 @@ test('mergeOpaqueByMaterial 隔离 wireframe 与不同 userData extras 的 MeshB
   assert.equal(stats.drawCallsAfter, 4, `solidA+solidB 应合并为 1 draw，其余 3 个特殊材质各自隔离，实际 ${stats.drawCallsAfter}`);
 });
 
+test('PlaneInspector 实例包围盒覆盖模板以外的实例与盒内起点', () => {
+  const mesh = new THREE.InstancedMesh(new THREE.BoxGeometry(2, 2, 2), new THREE.MeshBasicMaterial(), 2);
+  mesh.setMatrixAt(0, new THREE.Matrix4().makeTranslation(80, 0, -10));
+  mesh.setMatrixAt(1, new THREE.Matrix4().makeTranslation(80, 0, 50));
+  const inspector = new PlaneInspector();
+  const hit = inspector.cast(new THREE.Vector3(80, 0, 0), new THREE.Vector3(0, 0, -1), mesh, [], [], [], 10);
+  assert.equal(hit?.distance, 9);
+});
+
+const { drawSkyRoom } = await loadTsBundle('src/renderer-shared/environment/sky-room.ts', 'sky-room');
+test('天空内壁只在盒外遮蔽内部物件，保留关卡显隐与开口结构', () => {
+  const root = new THREE.Group(), shell = new THREE.Group(), prop = new THREE.Group();
+  prop.add(new THREE.Mesh(new THREE.BoxGeometry()));
+  root.add(shell, prop);
+  for (const axis of ['x', 'y', 'z']) for (const sign of [-1, 1]) {
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(20, 20));
+    plane.position[axis] = 10 * sign;
+    plane.lookAt(0, 0, 0);
+    shell.add(plane);
+  }
+  const draw = (x, expected) => drawSkyRoom(root, [0, 0, 0], new THREE.Vector3(x, 0, 0),
+    () => assert.equal(prop.visible, expected));
+  draw(15, false);
+  assert.ok(shell.visible && prop.visible);
+  draw(5, true);
+  shell.visible = false;
+  draw(15, true);
+  shell.visible = true;
+  shell.remove(shell.children[0]);
+  const open = root.clone();
+  drawSkyRoom(open, [0, 0, 0], new THREE.Vector3(15, 0, 0), () => assert.ok(open.children[1].visible));
+});
+const smokeModule = await loadTsBundle('src/renderer-shared/scene/entity-extras/volumetric-smoke.ts', 'smoke-clone');
+test('烟尾粒子保留出生位置、独立于克隆，出生色按剩余寿命衰减', () => {
+  const old = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => null }) };
+  try {
+    const smoke = new smokeModule.VolumetricSmoke(smokeModule.collectVolumetricSmokeEmitters([{
+      classname: 'env_smoketrail', origin: '0 0 0', startcolor: '255 0 0', endcolor: '0 0 255',
+      lifetime: '1', spawnrate: '10', spawnradius: '0', minspeed: '0', maxspeed: '0',
+    }]));
+    const camera = new THREE.PerspectiveCamera();
+    smoke.update(camera, null, 0.05);
+    for (let i = 0; i < 10; i++) smoke.update(camera, null, 0.1);
+    smoke.setEntityOffset(0, [100, 0, 0]);
+    smoke.cloneEntity(0, 1, [200, 0, 0]);
+    smoke.update(camera, null, 0.1);
+    const { position, color } = smoke.root.children[0].geometry.attributes;
+    const centerX = i => (position.getX(i * 4) + position.getX(i * 4 + 2)) / 2;
+    assert.ok(Math.abs(centerX(0) - 50) < 1e-4, '帧中途出生的粒子保留当时的发射位置');
+    assert.ok(Math.abs(centerX(3)) < 1e-4);
+    assert.ok(Math.abs(centerX(10) - 200) < 1e-4);
+    assert.equal(color.getW(13 * 4), 0, '新克隆不应继承源实体已经发出的烟团');
+    assert.equal(color.getZ(36), 0);
+    for (const p of [0, 4, 9]) {
+      const red = new THREE.Color(color.getX(p * 4), 0, 0).convertLinearToSRGB().r;
+      assert.ok(Math.abs(red - (0.95 - p / 10)) < 1e-4);
+    }
+    assert.ok(color.getW(16) > color.getW(0) && color.getW(16) > color.getW(36));
+    smoke.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+test('天空烟雾在天空相机位置计算距离并响应 opacity，主世界 PVS 不屏蔽天空', async () => {
+  const { EntityExtras } = await loadTsBundle('src/renderer-shared/scene/entity-extras/index.ts', 'sky-extras');
+  const old = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => null }) };
+  try {
+    const camera = new THREE.PerspectiveCamera();
+    camera.position.set(0, 0, 5000);
+    camera.updateMatrixWorld();
+    const extras = EntityExtras.fromBlocks([
+      { classname: 'env_smoketrail', origin: '5000 0 0', opacity: '0', lifetime: '1' },
+    ], undefined, undefined, undefined, { camera, contains: p => p[2] === 5000 });
+    const main = new THREE.PerspectiveCamera();
+    const pvs = { getClusterAt: () => 1, isVisible: () => false };
+    extras.update(main, pvs, 0.1);
+    const mesh = extras.root.children[0].children[0];
+    assert.ok(mesh.layers.isEnabled(1) && !mesh.layers.isEnabled(0));
+    const attrs = mesh.geometry.attributes.color;
+    assert.equal(attrs.getW(0), 0);
+    extras.setEffectSize('smoke-opacity', 0, 1);
+    extras.update(main, pvs, 0.1);
+    assert.ok(attrs.getW(0) > 0);
+    extras.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+
+test('并发烟尾不挤掉后续实例，回收后仍能继续发射', () => {
+  const old = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => null }) };
+  try {
+    const smoke = new smokeModule.VolumetricSmoke(smokeModule.collectVolumetricSmokeEmitters([{
+      classname: 'env_smoketrail', origin: '0 0 0', spawnrate: '80', lifetime: '1',
+    }]));
+    for (let i = 1; i <= 32; i++) assert.ok(smoke.cloneEntity(0, i, [i, 0, 0]));
+    assert.ok(smoke.removeEntity(12));
+    assert.ok(smoke.cloneEntity(0, 33, [33, 0, 0]));
+    smoke.update(new THREE.PerspectiveCamera(), null, 0.05);
+    smoke.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+test('烟雾模板隐藏后副本独立移动、重新查询 PVS 并回收槽位', () => {
+  const old = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => null }) };
+  try {
+    const smoke = new smokeModule.VolumetricSmoke(smokeModule.collectVolumetricSmokeEmitters([
+      { classname: 'env_smoketrail', origin: '10 20 30' },
+    ]));
+    smoke.setEntityActive(0, false);
+    assert.ok(smoke.cloneEntity(0, 10, [1, 2, 3]));
+    assert.ok(smoke.cloneEntity(0, 11, [4, 5, 6]));
+    const points = [];
+    const pvs = { getClusterAt: p => points.push(Object.values(p)), isVisible: () => true };
+    const camera = new THREE.PerspectiveCamera();
+    smoke.update(camera, pvs);
+    assert.deepEqual(points, [[21, 32, 13], [24, 35, 16]]);
+    assert.ok(smoke.removeEntity(10));
+    smoke.setEntityOffset(11, [0, 8, 0]);
+    smoke.update(camera, pvs);
+    assert.deepEqual(points.at(-1), [24, 43, 16]);
+    assert.equal(smoke.isEntityActive(10), null);
+    assert.equal(smoke.isEntityActive(0), false);
+    const initialAlpha = smoke.byEntity.get(0).emitter.alpha;
+    smoke.setOpacity(0, 0);
+    smoke.resetRoundState();
+    assert.equal(smoke.isEntityActive(0), true);
+    assert.equal(smoke.byEntity.get(0).emitter.alpha, initialAlpha);
+    smoke.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+const beamModule = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'beam-anchors');
+test('SF_BEAM_RING 保持闭环直径、克隆锚点与直线光束的独立索引', () => {
+  const flags = { classname: 'env_beam', LightningStart: 'a', LightningEnd: 'b' };
+  const beams = new beamModule.Beams(beamModule.collectBeamEntities([
+    { targetname: 'a', origin: '-40 0 0' }, { targetname: 'b', origin: '40 0 0' },
+    { ...flags, spawnflags: '9' }, { ...flags, spawnflags: '1' }, { ...flags, spawnflags: '8' },
+  ]));
+  const camera = new THREE.PerspectiveCamera();
+  beams.cloneEntity(4, 10, [0, 0, 0], [11, 12], [0, Math.PI / 2, 0], [0, 0, 0]);
+  assert.equal(beams.isEntityVisible(10), false);
+  beams.setEntityVisible(10, true);
+  beams.setEntityOffset(11, [0, -300, 0]);
+  beams.setEntityOffset(12, [0, 300, 0]);
+  beams.update(camera);
+  const geom = beams.root.children[1].geometry;
+  const p = geom.attributes.position;
+  const midpoint = (attr, i) => new THREE.Vector3().fromBufferAttribute(attr, i)
+    .add(new THREE.Vector3().fromBufferAttribute(attr, i + 1)).multiplyScalar(0.5);
+  assert.ok(p.count > 8 && geom.index.array.slice(-6).includes(0));
+  assert.ok(midpoint(p, 0).distanceTo(new THREE.Vector3(40, 300, 0)) < 1e-4);
+  assert.ok(Math.abs(midpoint(p, p.count / 4).z - Math.hypot(40, 300)) < 1e-4);
+  const batch = beams.root.children[0].geometry.attributes.position;
+  assert.equal(midpoint(batch, p.count).z, -40);
+  assert.equal(midpoint(batch, p.count + 2).z, 40);
+  assert.ok(Math.abs(midpoint(batch, p.count / 4).x + 40) < 1e-4);
+  camera.position.set(100, 0, 0);
+  beams.update(camera);
+  assert.ok(Math.abs(batch.getY(p.count) - batch.getY(p.count + 1)) > 0);
+  camera.position.set(0, 100, 0);
+  beams.update(camera);
+  assert.ok(Math.abs(batch.getX(p.count) - batch.getX(p.count + 1)) > 0);
+  beams.update(camera, { getClusterAt: () => 3, isVisible: () => false });
+  assert.equal(beams.root.children[1].visible, false);
+  beams.dispose();
+});
+test('光束模板每一批的两个端点独立跟随，回收后可复用', () => {
+  const beams = new beamModule.Beams([{ start: new THREE.Vector3(), end: new THREE.Vector3(0, 0, 80),
+    width: 10, color: new THREE.Color(), entityIndex: 1 }]);
+  beams.cloneEntity(1, 4, [1, 0, 0], [2, 3]);
+  beams.cloneEntity(1, 7, [2, 0, 0], [5, 6]);
+  beams.setEntityOffset(2, [0, 60, 0]);
+  beams.setEntityOffset(3, [0, -60, 0]);
+  beams.setWidth(4, 120);
+  const points = [];
+  const pvs = { getClusterAt: p => points.push(p.toArray()), isVisible: () => true };
+  beams.update(new THREE.PerspectiveCamera(), pvs);
+  assert.deepEqual(points.slice(0, 4), [[1, 60, 0], [1, -60, 80], [2, 0, 0], [2, 0, 80]]);
+  const pos = beams.root.children[1].geometry.attributes.position;
+  const side = new THREE.Vector3().fromBufferAttribute(pos, 0).sub(new THREE.Vector3().fromBufferAttribute(pos, 1));
+  assert.ok(Math.abs(side.length() - 120) < 1e-4);
+  assert.ok(Math.abs(side.dot(new THREE.Vector3(1, 60, 0))) < 1e-3);
+  assert.ok(Math.abs(side.dot(new THREE.Vector3(0, -120, 80))) < 1e-3);
+  assert.ok(beams.removeEntity(4));
+  assert.equal(beams.isEntityVisible(4), null);
+  beams.dispose();
+});
+const ropeModule = await loadTsBundle('src/renderer-shared/scene/entity-extras/ropes.ts', 'rope-curve');
+test('绳段按 Slack 偏置求形，跨簇取并集且恢复原始索引', () => {
+  const { chains } = ropeModule.collectRopeChains([
+    { classname: 'move_rope', origin: '0 0 240', NextKey: 'end', Slack: '60', Type: '0', Width: '2' },
+    { classname: 'keyframe_rope', origin: '648 -135 248', targetname: 'end' },
+  ]);
+  const segment = chains[0].segments[0];
+  const curve = ropeModule.settleRope(segment);
+  assert.equal(segment.nodes, 10);
+  assert.ok(curve.getPoint(0.5).y > 210 && curve.getPoint(0.5).y < 244);
+  assert.ok(curve.getPoint(1).distanceTo(segment.end) < 1e-5);
+  const ropes = new ropeModule.Ropes(chains);
+  const g = ropes.root.children[0].geometry;
+  const original = g.index.array.slice();
+  const pvs = { visibleRowVersion: 1, getClusterAt: p => p.z > 300 ? 2 : 1, isVisible: c => c === 2 };
+  ropes.updateVisibility(pvs);
+  assert.equal(g.drawRange.count, original.length);
+  ropes.updateVisibility({ ...pvs, isVisible: () => false });
+  assert.equal(g.drawRange.count, 0);
+  ropes.updateVisibility(null);
+  assert.equal(g.drawRange.count, original.length);
+  assert.deepEqual(g.index.array, original);
+  ropes.dispose();
+});
+
+const vlightSubdiv = await loadTsBundle('src/renderer-shared/scene/vlight-subdivide.ts', 'vlight-scale');
+test('混合尺度网格扩大光照采样范围，同时保留原顶点和来源区间', () => {
+  const g = new THREE.BufferGeometry();
+  const positions = [0,0,0, 512,0,0, 0,512,0, 1,1,0, 2,1,0, 1,2,0];
+  g.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  const colors = positions.map((_, i) => i >= 3 && i < 6 ? 1 : 0.5);
+  g.setAttribute('_vbsp_vlight', new THREE.Float32BufferAttribute(colors, 3));
+  g.setIndex([0,1,2, 3,4,5, 3,4,5, 3,4,5]);
+  g.userData.websurfMergeSourceTable = { ranges: [{ start: 0, count: 3 }, { start: 3, count: 9 }] };
+  const workerGeometry = g.clone();
+  assert.equal(vlightSubdiv.subdivideVertexLit(g), 0);
+  assert.ok(g.getAttribute('_vbsp_vlight').getX(1) < 1);
+  assert.equal(g.getAttribute('position').count, 6);
+  assert.equal(g.userData.websurfMergeSourceTable.ranges[1].start, 3);
+  const prepared = vlightSubdiv.prepareSubdivideVertexLit(workerGeometry);
+  assert.ok(prepared);
+  assert.equal(workerGeometry.getAttribute('position').count, 6);
+  workerGeometry.dispose();
+  g.dispose();
+});
+
 test('PlaneInspector 仅对可见网格做射线包围盒前向排序，跳过隐藏块', () => {
   const inspector = new PlaneInspector();
   const root = new THREE.Group();
@@ -2247,9 +2631,138 @@ test('EntityGameplay update 复用传入 state 且预索引同步 trigger_telepo
   assert.equal(stateReads, readsAfterLoad, '传入 rawState 时不应重复回调 getPlayerState()');
   assert.deepEqual(teleportCalls, [[0, false]], 'StartDisabled=1 的 trigger_teleport 应同步为 false');
 
-  gp.system.getEntity(0).disabled = false;
+  gp.system.acceptInputOn('tp1', 'Enable');
   gp.update(1 / 1000, { posX: 10, posY: 20, posZ: 30, velX: 0, velY: 0, velZ: 0, onGround: true });
   assert.deepEqual(teleportCalls, [[0, false], [0, true]], 'Enable 后应同步为 true');
+  gp.system.acceptInputOn('tp1', 'Toggle');
+  gp.update(0.01);
+  assert.deepEqual(teleportCalls, [[0, false], [0, true], [0, false]], 'Toggle 只翻 triggerSolidFlag，Rust 也必须同步关闭');
+  gp.system.acceptInputOn('tp1', 'Toggle');
+  gp.update(0.01);
+  assert.deepEqual(teleportCalls, [[0, false], [0, true], [0, false], [0, true]], 'Toggle 再次打开后应同步恢复');
+  gp.system.acceptInputOn('tp1', 'Kill');
+  gp.update(0.01);
+  gp.update(0.01);
+  assert.deepEqual(teleportCalls, [[0, false], [0, true], [0, false], [0, true], [0, false]], 'Kill 必须关闭物理传送且不重复写入');
+  assert.equal(gp.teleportEnabledOf(0), false);
+  gp.dispose();
+});
+
+test('EntityGameplay 按 teleportJson 触发区编号追踪传送触发器：缺失/模板摘除项关闭，Toggle 状态同步', () => {
+  const calls = [];
+  const phys = {
+    set_teleport_enabled: (idx, enabled) => calls.push(['en', idx, enabled]),
+    set_teleport_target: (idx, target) => calls.push(['target', idx, target]),
+    set_teleport_landmark: (idx, has, x, y, z) => calls.push(['lm', idx, has, x, y, z]),
+    set_teleport_destination_active: (idx, active) => calls.push(['dest:active', idx, active]),
+    set_teleport_destination_name: (idx, name) => calls.push(['dest:name', idx, name]),
+    set_teleport_destination_origin: (idx, x, y, z) => calls.push(['dest:origin', idx, x, y, z]),
+  };
+  const gp = new EntityGameplay({ getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }), getPhys: () => phys });
+  const entityIo = JSON.stringify({
+    entities_text: [
+      '{\n"classname" "trigger_teleport"\n"targetname" "tp_vis"\n"target" "dest"\n"spawnflags" "1"\n}',
+      '{\n"classname" "info_teleport_destination"\n"targetname" "dest"\n"origin" "10 20 30"\n}',
+    ].join('\n'),
+    volumes: [],
+  });
+  const teleportJson = JSON.stringify({
+    teleports: [{ index: 1, targetname: 'dest', origin: [20, 30, 10], angles: [0, 0, 0] }],
+    triggers: [{ index: 0, target: 'dest' }, { index: 0, target: 'dest' }, { index: 7, target: 'dest' }],
+  });
+  gp.load(entityIo, teleportJson, 'tele-index-test');
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true };
+  gp.update(1 / 64, raw);
+  assert.deepEqual(calls.filter((c) => c[0] === 'en'), [['en', 0, true], ['en', 7, false]], '按编号去重同步；实体表中不存在的触发区（如模板摘除源）必须关闭');
+  assert.equal(gp.teleportEnabledOf(7), false);
+  gp.system.acceptInputOn('tp_vis', 'Toggle');
+  gp.update(1 / 64, raw);
+  assert.equal(gp.teleportEnabledOf(0), false, 'Toggle 关闭后 Rust 也关闭');
+  gp.system.acceptInputOn('tp_vis', 'Toggle');
+  gp.update(1 / 64, raw);
+  assert.equal(gp.teleportEnabledOf(0), true, 'Toggle 再次打开后 Rust 恢复');
+  gp.dispose();
+});
+
+test('EntityGameplay 同步传送目的地存活/改名/入口改目标/非标准索引并在复原后回到初始数据', () => {
+  const calls = [];
+  const phys = {
+    respawn: () => {},
+    set_teleport_enabled: (idx, enabled) => calls.push(['enabled', idx, enabled]),
+    set_teleport_target: (idx, target) => calls.push(['target', idx, target]),
+    set_teleport_landmark: (idx, has, x, y, z) => calls.push(['landmark', idx, has, x, y, z]),
+    set_teleport_destination_active: (idx, active) => calls.push(['dest:active', idx, active]),
+    set_teleport_destination_name: (idx, name) => calls.push(['dest:name', idx, name]),
+    set_teleport_destination_origin: (idx, x, y, z) => calls.push(['dest:origin', idx, x, y, z]),
+  };
+  const gp = new EntityGameplay({ getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }), getPhys: () => phys });
+  const entityIo = JSON.stringify({
+    entities_text: [
+      '{\n"classname" "trigger_teleport"\n"targetname" "tp_main"\n"target" "dest_a"\n"spawnflags" "1"\n}',
+      '{\n"classname" "info_teleport_destination"\n"targetname" "dest_a"\n"origin" "100 200 300"\n"angles" "0 30 0"\n}',
+      '{\n"classname" "info_teleport_destination"\n"targetname" "dest_b"\n"origin" "400 500 600"\n"angles" "0 0 0"\n}',
+      '{\n"classname" "point_spotlight"\n"targetname" "spot"\n"origin" "700 800 900"\n"angles" "90 0 0"\n}',
+      '{\n"classname" "info_target"\n"targetname" "dup"\n"origin" "10 20 30"\n}',
+      '{\n"classname" "info_target"\n"targetname" "dup"\n"origin" "40 50 60"\n}',
+    ].join('\n'),
+    volumes: [],
+  });
+  const teleportJson = JSON.stringify({
+    teleports: [
+      { index: 1, targetname: 'dest_a', origin: [200, 300, 100], angles: [0, 30, 0] },
+      { index: 2, targetname: 'dest_b', origin: [500, 600, 400], angles: [0, 0, 0] },
+      { index: 3, targetname: 'spot', origin: [800, 900, 700], angles: [90, 0, 0] },
+      { index: 4, targetname: 'dup', origin: [20, 30, 10], angles: [0, 0, 0] },
+      { index: 5, targetname: 'dup', origin: [50, 60, 40], angles: [0, 0, 0] },
+    ],
+    triggers: [],
+  });
+  gp.load(entityIo, teleportJson, 'tele-sync-test');
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true };
+  const step = (dt = 0.016) => gp.update(dt, raw);
+  const values = (kind, idx) => calls.filter((c) => c[0] === kind && c[1] === idx).map((c) => c[2]);
+  step();
+  for (const idx of [1, 2, 3, 4, 5]) {
+    assert.deepEqual(values('dest:active', idx), [true], `目的地 ${idx} 首帧应同步存活，非标准实体也不能漏`);
+    const ent = gp.system.getEntity(idx);
+    assert.deepEqual(values('dest:name', idx), [ent.targetname], `目的地 ${idx} 首帧应同步当前名字`);
+    const originCalls = calls.filter((c) => c[0] === 'dest:origin' && c[1] === idx);
+    assert.equal(originCalls.length, 1, `目的地 ${idx} 首帧应同步初始坐标`);
+    assert.deepEqual(originCalls[0].slice(2), ent.origin, `目的地 ${idx} 坐标应与实体层一致`);
+  }
+
+  gp.system.getEntity(3).kill();
+  step();
+  assert.deepEqual(values('dest:active', 3), [true, false], 'Kill 非标准目的地后应下发生效状态 false');
+  gp.system.getEntity(4).kill();
+  step();
+  assert.deepEqual(values('dest:active', 4), [true, false], 'Kill 同名目的地第一个后应单独失效');
+  assert.deepEqual(values('dest:active', 5), [true], '同名第二个目的地仍存活，不应被连坐');
+
+  gp.system.getEntity(2).keyValue('targetname', 'renamed_b');
+  gp.system.getEntity(0).set('target', 'renamed_b');
+  step();
+  assert.deepEqual(values('dest:name', 2), ['dest_b', 'renamed_b'], 'AddOutput targetname 后应同步新名字');
+  assert.deepEqual(values('target', 0), ['dest_a', 'renamed_b'], '入口 target 变化应同步到物理表');
+
+  calls.length = 0;
+  assert.equal(gp.resetCurrentStage(), true);
+  for (const idx of [1, 2, 3, 4, 5]) {
+    assert.deepEqual(values('dest:active', idx), [true], `复原后目的地 ${idx} 应重新存活`);
+    const ent = gp.system.getEntity(idx);
+    assert.deepEqual(values('dest:name', idx), [ent.targetname], `复原后目的地 ${idx} 名字应恢复初始`);
+    const originCalls = calls.filter((c) => c[0] === 'dest:origin' && c[1] === idx);
+    assert.equal(originCalls.length, 1, `复原后目的地 ${idx} 坐标应重新下发`);
+    assert.deepEqual(originCalls[0].slice(2), ent.origin);
+  }
+  assert.equal(gp.system.getEntity(2).targetname, 'dest_b');
+  assert.equal(gp.system.getEntity(3).classname, 'point_spotlight');
+  assert.deepEqual(values('target', 0), ['dest_a'], '复原后入口目标应恢复初始 dest_a');
+  // 读档复位把 physRef 置空，下一拍会按镜像整体重放一次；再下一拍进入稳态不再重复下发。
+  step();
+  calls.length = 0;
+  step();
+  assert.equal(calls.filter((c) => c[0].startsWith('dest:')).length, 0, '复原后稳态不应重复下发目的地状态');
   gp.dispose();
 });
 
@@ -2306,6 +2819,44 @@ test('water: 解耦版每帧直出半分辨率折射+单层 512² 镜像（无�
   renderWaterFramePasses(mockRenderer, scene, camera);
   assert.equal(renders, 3, '相机移动时应立即刷新折射（颜色+深度回退）与 1 层镜像（0 延后）');
   resetWaterShaders();
+});
+test('water: merged 多层水 mesh 用 bbox 顶面选隐藏层（不能拿包围球中心把水面留进折射 RT）', () => {
+  resetWaterShaders();
+  try {
+    const scene = new THREE.Scene();
+    const mat = new THREE.MeshBasicMaterial({ name: 'water_merged_multilevel' });
+    mat.userData.vbsp_water = { fog: [0.1, 0.2, 0.3], aboveWater: true };
+    // 高度 4：bbox 顶面 y=2，包围球中心 y=0；两者相差 2 HU → 旧逻辑的 1.5 HU 容差匹配不上，水不会被隐藏。
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(200, 4, 200), mat);
+    mesh.position.set(0, 0, -200);
+    mesh.updateMatrixWorld(true);
+    scene.add(mesh);
+    assert.equal(applyWaterShaders(scene), 1);
+    const camera = new THREE.PerspectiveCamera(75, 16 / 9, 1, 5000);
+    camera.position.set(0, 120, 100);
+    camera.lookAt(0, 25, -200);
+    camera.updateMatrixWorld(true);
+    let hiddenAtRender = false;
+    const mockRenderer = {
+      capabilities: { isWebGL2: true },
+      extensions: { has: () => true },
+      getDrawingBufferSize: (v) => v.set(640, 360),
+      getRenderTarget: () => null,
+      setRenderTarget: () => {},
+      getClearColor: (c) => c,
+      getClearAlpha: () => 1,
+      setClearColor: () => {},
+      clear: () => {},
+      render: () => { if (!mesh.visible) hiddenAtRender = true; },
+      xr: { enabled: false },
+      shadowMap: { autoUpdate: false },
+    };
+    renderWaterFramePasses(mockRenderer, scene, camera);
+    assert.equal(hiddenAtRender, true, '折射/深度 pass 必须隐藏 bbox 顶面所在的水面 mesh，否则 RT 会采到水自身');
+    assert.equal(mesh.visible, true, '渲染后必须恢复 mesh.visible');
+  } finally {
+    resetWaterShaders();
+  }
 });
 
 test('PlaneInspector.cast 无分配标量 rayAabbTmin / castTriggerAABB 保持精确命中与未命中', () => {
@@ -5836,6 +6387,91 @@ test('point-template: Template01..16 蓝图登记，母版摘除与 ForceSpawn �
   }
 });
 
+test('point_template: 两组测量装置分别移动自己的伤害体，外部参照保持共享', () => {
+  const raw = { posX: 500, posY: 500, posZ: 500, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({
+      entities_text: [
+        ['classname', 'worldspawn'],
+        ['classname', 'point_template', 'targetname', 'tpl', 'Template01', 'tip', 'Template02', 'hurt', 'Template03', 'measure'],
+        ['classname', 'info_target', 'targetname', 'tip', 'origin', '0 0 0'],
+        ['classname', 'trigger_hurt', 'targetname', 'hurt', 'model', '*1', 'origin', '0 0 0'],
+        ['classname', 'logic_measure_movement', 'targetname', 'measure', 'MeasureTarget', 'tip', 'MeasureReference', 'measure', 'Target', 'hurt', 'TargetReference', 'external', 'origin', '0 0 0'],
+        ['classname', 'info_target', 'targetname', 'external', 'origin', '0 0 10'],
+      ].map(s6Block).join('\n'),
+      volumes: [{ index: 3, model: '*1', origin: [0, 0, 0], brushes: [{ mins: [-1,-1,-1], maxs: [1,1,1], planes: [] }] }],
+    }), null, 'measure');
+    for (const suffix of ['&0001', '&0002']) {
+      gp.system.acceptInputOn('tpl', 'ForceSpawn');
+      const m = gp.system.entList.findFirstByName('measure' + suffix);
+      assert.equal(m.getString('MeasureTarget'), 'tip' + suffix);
+      assert.equal(m.getString('MeasureReference'), 'measure' + suffix);
+      assert.equal(m.getString('TargetReference'), 'external');
+      gp.system.entList.findFirstByName('tip' + suffix).origin[1] = suffix === '&0001' ? 20 : 50;
+    }
+    for (let i = 0; i < 5; i++) gp.update(0.025, raw);
+    for (const [suffix, y] of [['&0001', 30], ['&0002', 60]]) {
+      const hurt = gp.system.entList.findFirstByName('hurt' + suffix);
+      assert.equal(hurt.origin[1], y);
+      assert.equal(hurt.volumes[0].mins[1], y - 1);
+    }
+  } finally { gp.dispose(); }
+});
+
+test('point-template: CreateInstance 刚体变换（env_entity_maker 的角度 + anchor 动态旋转，含 volume）', () => {
+  const { host } = createRecordingHost();
+  const sys = new EntitySystem({ host });
+  const io = {
+    entities_text: [
+      ['classname', 'point_template', 'targetname', 'tpl_rot', 'origin', '0 0 0', 'Template01', 'm_rot'],
+      ['classname', 'func_brush', 'targetname', 'm_rot', 'origin', '10 0 0', 'angles', '0 0 0'],
+      ['classname', 'env_entity_maker', 'targetname', 'mk_rot', 'EntityTemplate', 'tpl_rot', 'origin', '0 0 0', 'angles', '0 90 0'],
+      ['classname', 'info_target', 'targetname', 'anchor_rot', 'origin', '0 0 0', 'angles', '0 90 0'],
+      ['classname', 'env_entity_maker', 'targetname', 'mk_anchor', 'EntityTemplate', 'tpl_rot', 'origin', '0 0 0'],
+    ].map(s6Block).join('\n'),
+    volumes: [{ index: 1, model: '*1', origin: [0, 0, 0], brushes: [{ mins: [-1, -1, 9], maxs: [1, 1, 12], planes: [] }] }],
+  };
+  try {
+    sys.load(io);
+    // Source env_entity_maker::SpawnEntity：maker 的绝对 angles 是 spawnAngles；模板角度为 0。
+    assert.equal(sys.acceptInputOn('mk_rot', 'ForceSpawn'), 1);
+    const c = sys.entList.findFirstByName('m_rot&0001');
+    assert.ok(c);
+    assert.deepEqual(c.origin.map((n) => (Math.round(n * 1000) / 1000) || 0), [10, 0, 0], 'yaw 90：源 X 转到 world X');
+    assert.deepEqual(c.angles.map((n) => (Math.round(n * 1000) / 1000) || 0), [0, 90, 0], '克隆体 angles = Qdelta * Qmember');
+    assert.deepEqual(c.volumes[0].mins.map((n) => (Math.round(n * 1000) / 1000) || 0), [9, -1, -1], 'volume 随刚体变换');
+    assert.deepEqual(c.volumes[0].maxs.map((n) => (Math.round(n * 1000) / 1000) || 0), [12, 1, 1], 'volume 随刚体变换');
+
+    // ForceSpawnAtEntityOrigin 用 anchor 的有效角度；再叠加实体上由 func_rotating 传播的动态增量。
+    assert.equal(sys.acceptInputOn('mk_anchor', 'ForceSpawnAtEntityOrigin', Variant.fromString('anchor_rot')), 1);
+    const c2 = sys.entList.findFirstByName('m_rot&0002');
+    assert.ok(c2);
+    assert.deepEqual(c2.origin.map((n) => Math.round(n)), [10, 0, 0]);
+    sys.getEntity(sys.entList.findFirstByName('anchor_rot').index).set('brushRotationRad', [0, Math.PI / 2, 0]);
+    assert.equal(sys.acceptInputOn('mk_anchor', 'ForceSpawnAtEntityOrigin', Variant.fromString('anchor_rot')), 1);
+    const c3 = sys.entList.findFirstByName('m_rot&0003');
+    assert.ok(c3);
+    assert.deepEqual(c3.origin.map((n) => (Math.round(n * 1000) / 1000) || 0), [0, 0, -10], 'anchor yaw 90 + 动态 yaw 90 -> 总 yaw 180');
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('coords: Source angles ↔ world quaternion ↔ three XYZ 欧拉的刚体等式', async () => {
+  const { sourceAnglesToWorldQuat, worldQuatRotate, worldQuatToSourceAngles, threeEulerToWorldQuat, worldQuatToThreeEuler } = await loadTsBundle('src/ts-shared/coords.ts', 'coords-rigid');
+  const forward = worldQuatRotate(sourceAnglesToWorldQuat([0, 90, 0]), [0, 0, 1]);
+  assert.ok(Math.abs(forward[0] - 1) < 1e-6 && Math.abs(forward[1]) < 1e-6 && Math.abs(forward[2]) < 1e-6, 'yaw+90 将 Source +X 转到 world +X');
+  for (const a of [[0, 90, 0], [10, 20, 30], [0, -135, 0], [-45, 170, 20]]) {
+    const back = worldQuatToSourceAngles(sourceAnglesToWorldQuat(a));
+    for (let i = 0; i < 3; i++) assert.ok(Math.abs(back[i] - a[i]) < 1e-5, `Source angles 往返: ${a} → ${back}`);
+  }
+  const q = threeEulerToWorldQuat([0.3, -0.8, 0.2]);
+  const v = worldQuatRotate(q, [2, 3, 4]);
+  const e = worldQuatToThreeEuler(q);
+  const v2 = worldQuatRotate(threeEulerToWorldQuat(e), [2, 3, 4]);
+  assert.ok(Math.hypot(v[0] - v2[0], v[1] - v2[1], v[2] - v2[2]) < 1e-5, 'three XYZ 欧拉 ↔ 四元数同一旋转');
+});
 test('point-template: spawnflags bit0 保留原件且可克隆，多站点与无站点模板按蓝图处理', () => {
   const { sys, calls } = s6Load([
     ['classname', 'logic_relay', 'targetname', 'src_keep', 'OnTrigger', 'tmpl_keep,ForceSpawn,,0,-1'],
@@ -6012,8 +6648,48 @@ test('brush-entity-visibility: cloneEntityGroup / removeEntityGroup 与 refresh 
   vis.dispose();
 });
 
+test('移动父级同步时保留子转轴的独立角度和孙级公转', () => {
+  const gp = new EntityGameplay({
+    getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }),
+    getPhys: () => null,
+  });
+  gp.load(JSON.stringify({ entities_text: [
+    '{"classname" "func_movelinear" "targetname" "lift" "origin" "0 0 0" "movedir" "-90 0 0" "speed" "100" "movedistance" "200"}',
+    '{"classname" "func_rotating" "targetname" "axis" "origin" "0 0 0" "parentname" "lift" "maxspeed" "90"}',
+    '{"classname" "env_smoketrail" "targetname" "tip" "origin" "100 0 0" "parentname" "axis"}',
+  ].join('\n'), volumes: [] }));
+  gp.system.acceptInputOn('lift', 'Open');
+  gp.system.acceptInputOn('axis', 'StartForward');
+  for (let i = 0; i < 50; i++) gp.update(0.02);
+  const [x, y, z] = gp.system.entList.findFirstByName('tip').origin;
+  assert.ok(Math.abs(x) > 98 && y > 95 && Math.abs(z) < 6, JSON.stringify([x, y, z]));
+  gp.dispose();
+});
+
+test('保留同名的模板实例分别沿自己的轨道运动，行程按模拟时间计算', () => {
+  const gp = new EntityGameplay({
+    getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }),
+    getPhys: () => null,
+  });
+  gp.load(JSON.stringify({ entities_text: [
+    '{"classname" "point_template" "targetname" "tpl" "spawnflags" "2" "Template01" "start" "Template02" "end" "Template03" "train"}',
+    '{"classname" "path_track" "targetname" "start" "origin" "0 0 0" "target" "end"}',
+    '{"classname" "path_track" "targetname" "end" "origin" "0 0 200"}',
+    '{"classname" "func_tracktrain" "targetname" "train" "target" "start" "speed" "100"}',
+    '{"classname" "env_entity_maker" "targetname" "left" "EntityTemplate" "tpl" "origin" "0 50 0"}',
+    '{"classname" "env_entity_maker" "targetname" "right" "EntityTemplate" "tpl" "origin" "0 150 0"}',
+  ].join('\n'), volumes: [] }));
+  for (const name of ['left', 'right']) gp.system.acceptInputOn(name, 'ForceSpawn');
+  gp.system.acceptInputOn('train', 'StartForward');
+  for (let i = 0; i < 10; i++) gp.update(0.05);
+  const trains = gp.system.entList.entities.filter(e => e.targetname === 'train' && !e.markedForDeletion);
+  assert.deepEqual(trains.map(e => e.origin.map(Math.round)), [[50, 50, 0], [150, 50, 0]]);
+  gp.dispose();
+});
+
 test('entity-gameplay: brush:clone / brush:remove 与物理实例重建重放顺序', async () => {
   const ops = [];
+  const removed = [];
   let phys = {
     clone_brush_entity: (src, dst, x, y, z) => { ops.push(`clone:${src}->${dst}:${x},${y},${z}`); return 1; },
     remove_brush_entity: (e) => { ops.push(`remove:${e}`); return 1; },
@@ -6023,6 +6699,7 @@ test('entity-gameplay: brush:clone / brush:remove 与物理实例重建重放顺
   const gp = new EntityGameplay({
     getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }),
     getPhys: () => phys,
+    onBrushRemove: index => removed.push(index),
   });
   const io = JSON.stringify({
     entities_text: [
@@ -6044,6 +6721,17 @@ test('entity-gameplay: brush:clone / brush:remove 与物理实例重建重放顺
   gp.update(0.016);
   const replayCloneIdx = ops.findIndex((s) => s.startsWith('clone:'));
   assert.ok(replayCloneIdx >= 0, '物理重建时重放 clone_brush_entity');
+  for (const action of ['resetCurrentStage', 'startNextRound', 'restartMap']) {
+    if (!gp.brushClones.size) gp.system.acceptInputOn('mk', 'ForceSpawn');
+    const ids = [...gp.brushClones.keys()];
+    assert.ok(ids.length > 0);
+    ops.length = 0;
+    removed.length = 0;
+    assert.equal(gp[action](), true);
+    assert.deepEqual(removed, ids, action);
+    assert.deepEqual(ops.filter(op => op.startsWith('remove:')), ids.map(id => 'remove:' + id), action);
+    assert.equal(gp.brushClones.size, 0);
+  }
   gp.dispose();
 });
 
@@ -8346,6 +9034,9 @@ test('prop: func_movelinear SetPosition 不再覆写 startposition（ROADMAP #18
       assert.equal(ml.getNumber('startposition'), 0.25);
 
       sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(0.75));
+      sys.frame(0.25);
+      approxOffset(offsets.at(-1)[1], [0, 0, 25], '半程按速度推进');
+      sys.frame(0.25);
       assert.equal(offsets[offsets.length - 1][0], 0);
       approxOffset(offsets[offsets.length - 1][1], [0, 0, 50], 'movedir 0 0 0 -> +Z，offset=100*(0.75-0.25)');
       assert.equal(ml.getNumber('startposition'), 0.25, 'SetPosition 不得覆写 startposition（旧实现写成 0.75）');
@@ -8353,17 +9044,20 @@ test('prop: func_movelinear SetPosition 不再覆写 startposition（ROADMAP #18
       assert.equal(ml.getNumber('toggleState'), 0);
 
       sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(1));
+      sys.frame(3.1);
       assert.equal(offsets[offsets.length - 1][0], 0);
       approxOffset(offsets[offsets.length - 1][1], [0, 0, 75], 'SetPosition(1) 满行程');
       assert.equal(ml.getNumber('toggleState'), 2, 'value>=1 -> TS_AT_TOP=2');
 
       sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(-5));
+      sys.frame(3.1);
       assert.equal(offsets[offsets.length - 1][0], 0);
       approxOffset(offsets[offsets.length - 1][1], [0, 0, -25], 'SetPosition 必须 clamp 到 [0,1]');
       assert.equal(ml.getNumber('toggleState'), 0);
       assert.equal(ml.getNumber('startposition'), 0.25, '越界输入也不得改写 startposition');
 
       sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(2));
+      sys.frame(3.1);
       assert.equal(offsets[offsets.length - 1][0], 0);
       approxOffset(offsets[offsets.length - 1][1], [0, 0, 75], 'SetPosition(1) 满行程');
     } finally {
@@ -8371,6 +9065,17 @@ test('prop: func_movelinear SetPosition 不再覆写 startposition（ROADMAP #18
     }
   }
 
+  {
+    const { sys, offsets } = makeLinear('-90 0 0', 1000, 0);
+    sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(0.1));
+    sys.frame(1);
+    approxOffset(offsets.at(-1)[1], [0, 100, 0], '部分行程');
+    sys.acceptInputOn('ml', 'Open');
+    sys.acceptInputOn('ml', 'SetSpeed', Variant.fromFloat(200));
+    sys.frame(1);
+    approxOffset(offsets.at(-1)[1], [0, 300, 0], '途中改速按剩余距离重算');
+    sys.dispose();
+  }
   // 属性：随机 StartPosition / SetPosition 序列，偏移恒为 distance*(clamp(v)-start)，startposition 不变。
   const rng = makePrng(0x18f17e);
   for (let iter = 0; iter < 4; iter += 1) {
@@ -8382,6 +9087,7 @@ test('prop: func_movelinear SetPosition 不再覆写 startposition（ROADMAP #18
       for (let k = 0; k < 5; k += 1) {
         const value = w15Range(rng, -0.5, 1.5);
         sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(value));
+        sys.frame(3.1);
         const clamped = Math.max(0, Math.min(1, value));
         const expectedOffset = distance * (clamped - startPosition);
         assert.ok(Math.abs(offsets[offsets.length - 1][1][2] - expectedOffset) < 1e-9);
@@ -8406,6 +9112,7 @@ test('prop: func_movelinear SetPosition 不再覆写 startposition（ROADMAP #18
     const { sys, offsets } = makeLinear(movedir, 100, 0.25);
     try {
       sys.acceptInputOn('ml', 'SetPosition', Variant.fromFloat(0.75));
+      sys.frame(3.1);
       const expected = dirVector(movedir).map((component) => component * 50);
       const actual = offsets[offsets.length - 1][1];
       for (let k = 0; k < 3; k += 1) {
@@ -8960,6 +9667,55 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
 
 
 const { computeCameraPhaseAlpha, RendererMainBase } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
+
+test('地图重力和移速倍率按面板基准计算，重开后复用的物理世界不保留倍率', () => {
+  const renderer = new RendererMainBase();
+  const state = {};
+  const phys = { set_params: json => Object.assign(state, JSON.parse(json)), state: () => ({}) };
+  renderer.getPredictionPhys = () => phys;
+  const base = { gravity: 600, run_speed: 300, walk_speed: 150, crouch_speed: 90 };
+  renderer.setPredictionParams(base);
+  renderer.setupGameplayHost(JSON.stringify({ entities_text: '{"classname" "worldspawn"}' }), {});
+  const gp = renderer.gameplay;
+  for (const action of ['resetCurrentStage', 'startNextRound', 'restartMap']) {
+    gp.system.host.setPlayerGravity(0.5);
+    gp.system.host.setPlayerSpeedMod(0.5, false);
+    assert.deepEqual(state, { gravity: 300, run_speed: 150, walk_speed: 75, crouch_speed: 45 });
+    renderer.setPredictionParams({ run_speed: 320, gravity: 700 });
+    assert.equal(state.run_speed, 160);
+    assert.equal(state.gravity, 350);
+    assert.equal(gp[action](), true);
+    assert.deepEqual(state, { ...base, run_speed: 320, gravity: 700 });
+    renderer.setPredictionParams(base);
+  }
+  gp.dispose();
+  renderer.disposeCoreFeatures();
+});
+
+test('回合切换立即同步复原位姿，Worker 不接收跨回合插值', () => {
+  const renderer = new RendererMainBase();
+  renderer.getPredictionPhys = () => null;
+  renderer.simClock = { running: true, pendingMs: 0 };
+  const commands = [];
+  renderer.setupGameplayHost(JSON.stringify({
+    entities_text: '{\n"classname" "worldspawn"\n}\n{\n"classname" "func_brush"\n"targetname" "platform"\n}',
+  }), { onRenderEntityCmd: cmd => commands.push(cmd) });
+  for (const action of ['resetCurrentStage', 'startNextRound', 'restartMap']) {
+    renderer.gameplay.applyBrushOffset(1, [100, 0, 0]);
+    renderer.gameplay.applyBrushRotation(1, [0, 1, 0]);
+    renderer.commitBrushInterpStep(false);
+    renderer.interpolateBrushTransforms(1);
+    commands.length = 0;
+    assert.equal(renderer.gameplay[action](), true);
+    renderer.commitBrushInterpStep(false);
+    renderer.interpolateBrushTransforms(0.5);
+    const transforms = commands.filter(c => c.entity === 1 && (c.offset || c.angles));
+    assert.deepEqual(transforms.map(c => c.offset ?? c.angles), [[0, 0, 0], [0, 0, 0]], action);
+    assert.ok(commands.findIndex(c => c.kind === 'round-reset') >= 0);
+  }
+  renderer.gameplay.dispose();
+  renderer.disposeCoreFeatures();
+});
 const { vFovToHFov, hFovToVFov, formatAspectRatio } = await loadTsBundle('src/renderer-shared/config/render-panel-ui.ts', 'render-panel-ui-fov');
 
 test('render-panel-ui: 水平/垂直 FOV 按画布比例双向换算与比例格式化', () => {
@@ -9987,6 +10743,27 @@ test('player-presentation: 仅 requiresPreTickState 的游戏层在 tick 前抓 
   assert.notEqual(calls[0].pre, calls[0].post, 'preState 必须是独立快照，不能被 tick 原地改写');
 });
 
+test('PlayerLifecycle: 无敌拦截致死、移除和脚本扣血，允许治疗并保持回合重生', () => {
+  const life = new CorePlayerLifecycle({ health: 30 });
+  const fields = { health: 30, teamnum: 3 };
+  const entity = { get: k => fields[k], set: (k, v) => { fields[k] = v; } };
+  life.invulnerable = true;
+  life.syncFromEntity(entity);
+  assert.equal(life.damage(999999), false);
+  assert.equal(life.removePlayer(), false);
+  assert.ok(life.heal(70));
+  fields.health = 0;
+  life.syncFromEntity(entity);
+  assert.equal(fields.health, 100);
+  fields.health = 250;
+  life.syncFromEntity(entity);
+  assert.equal(life.health, 250);
+  life.respawn();
+  assert.equal(life.damage(101), false);
+  life.invulnerable = false;
+  assert.ok(life.damage(101));
+  assert.equal(life.alive, false);
+});
 test('PlayerLifecycle: 扣血/治疗/死亡/移除/重生及 AddOutput 外部写入', () => {
   const life = new CorePlayerLifecycle();
   assert.deepEqual(life.snapshot(), { health: 100, maxHealth: 100, team: 3, alive: true });
@@ -10183,6 +10960,73 @@ test('EntityGameplay: 伤害事件同步生命/alive/team，到点重开重置�
     gp.dispose();
   }
 });
+const { DamageTargetLines } = await loadTsBundle('src/debug-tools/damage-target-lines.ts', 'damage-targets');
+const { damageTargetLabel } = await loadTsBundle('src/debug-tools/damage-target-health.ts', 'target-health');
+test('受击提示只读当前击数与分段计数，忽略并行的技能计数', () => {
+  const { sys } = s6Load([
+    ['classname', 'func_breakable', 'targetname', 'hitbox', 'health', '999999', 'OnHealthChanged', 'hits,Subtract,1,0,-1'],
+    ['classname', 'math_counter', 'targetname', 'hits', 'max', '1000', 'startvalue', '50',
+      'OnHitMin', 'bars,Subtract,1,0,-1', 'OnHitMin', 'phase,Subtract,1,0,-1'],
+    ['classname', 'math_counter', 'targetname', 'bars', 'max', '10', 'startvalue', '10', 'OnHitMin', 'hits,Kill,,0,-1'],
+    ['classname', 'math_counter', 'targetname', 'phase', 'max', '3', 'startvalue', '3'],
+  ]);
+  try {
+    const target = sys.entList.findFirstByName('hitbox');
+    assert.equal(damageTargetLabel(sys, target), '剩 50 击 · 10 段');
+    sys.acceptInputOn('hitbox', 'RemoveHealth', Variant.fromFloat(1000));
+    sys.serviceEventsNow();
+    assert.equal(target.getNumber('health'), 998999);
+    assert.equal(damageTargetLabel(sys, target), '剩 49 击 · 10 段');
+  } finally { sys.unload(); }
+});
+test('运行期 SetParent 保留升降高度与光炮朝向，后代随新轴旋转', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname', 'func_brush', 'targetname', 'axis', 'origin', '0 0 0'],
+      ['classname', 'func_movelinear', 'targetname', 'gun', 'origin', '10 0 0'],
+      ['classname', 'env_beam', 'parentname', 'gun', 'origin', '40 0 0'],
+    ].map(s6Block).join('\n'), volumes: [] }));
+    const { host } = gp.system;
+    const position = i => gp.system.getEntity(i).origin.map(v => Math.round(v) || 0);
+    host.setBrushOffset(1, [0, 160, 0]);
+    host.setBrushRotation(0, [0, Math.PI / 4, 0]);
+    gp.fireEntityInput('gun', 'SetParent', 'axis');
+    gp.update(0.02, raw);
+    assert.deepEqual(position(1), [0, 160, 10]);
+    assert.deepEqual(position(2), [0, 160, 40]);
+    host.setBrushRotation(0, [0, 3 * Math.PI / 4, 0]);
+    gp.update(0.02, raw);
+    assert.deepEqual(position(1), [10, 160, 0]);
+    assert.deepEqual(position(2), [40, 160, 0]);
+    gp.fireEntityInput('gun', 'ClearParent');
+    gp.update(0.02, raw);
+    host.setBrushRotation(0, [0, 0, 0]);
+    gp.update(0.02, raw);
+    assert.deepEqual(position(2), [40, 160, 0]);
+  } finally { gp.dispose(); }
+});
+test('旋转父体与移动门的行程先合成再传递给发射器，更新顺序不影响位置', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname', 'func_brush', 'targetname', 'rotor', 'origin', '0 0 0'],
+      ['classname', 'func_door', 'targetname', 'arm', 'parentname', 'rotor', 'origin', '10 0 0'],
+      ['classname', 'env_entity_maker', 'parentname', 'arm', 'origin', '12 0 0'],
+    ].map(s6Block).join('\n'), volumes: [] }));
+    const { host } = gp.system;
+    const position = () => gp.system.getEntity(2).origin.map(v => Math.round(v) || 0);
+    host.setBrushRotation(0, [0, Math.PI / 2, 0]);
+    host.setBrushOffset(1, [0, 0, 100]);
+    assert.deepEqual(position(), [112, 0, 0]);
+    host.setBrushRotation(0, [0, Math.PI, 0]);
+    assert.deepEqual(position(), [0, 0, -112]);
+    host.setBrushOffset(1, [0, 0, 50]);
+    assert.deepEqual(position(), [0, 0, -62]);
+  } finally { gp.dispose(); }
+});
 test('EntityGameplay: 零血或 trigger-only 破坏物不可被普通射击摧毁，AddHealth 后恢复受伤', () => {
   const entities = [
     ['classname', 'info_target', 'targetname', 'dummy'],
@@ -10210,11 +11054,23 @@ test('EntityGameplay: 零血或 trigger-only 破坏物不可被普通射击摧�
     assert.equal(sys.pickDamageableFromView([200, 0, 60], [0, 0, -1], 100), null, 'SF_BREAK_TRIGGER_ONLY 实体同样不可被普通射击选中');
     assert.equal(sys.pickDamageableFromView([400, 0, 60], [0, 0, -1], 100), sys.getEntity(3));
     assert.equal(sys.pickDamageableFromView([600, 0, 60], [0, 0, -1], 100), sys.getEntity(4));
+    const lines = new DamageTargetLines(), scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera();
+    camera.position.set(400, 0, 60);
+    lines.enabled = true;
+    lines.update(scene, camera, sys);
+    assert.deepEqual(scene.children.map(o => o.name), ['damage-target-3', 'damage-target-4']);
+    assert.equal(scene.children[0].material.color.getHex(), 0x36ff68);
+    assert.equal(scene.children[1].material.color.getHex(), 0xff3895);
 
     sys.acceptInputOn('zero_box', 'AddHealth', Variant.fromFloat(100), null, null);
     assert.equal(zero.getNumber('health', 0), 100);
     assert.equal(sys.damageFromView([0, 0, 60], [0, 0, -1], 25, 100), 1, 'AddHealth 回到正血后可被普通射击命中');
     assert.equal(zero.getNumber('health', 0), 75);
+    lines.update(scene, camera, sys);
+    assert.equal(scene.children.length, 3);
+    lines.enabled = false;
+    lines.update(scene, camera, sys);
+    assert.equal(scene.children.length, 0);
   } finally {
     gp.dispose();
   }
@@ -11260,6 +12116,8 @@ test('env_laser: 初始熄灭项保留，TurnOn/TurnOff/Toggle 经共享 beam �
   assert.equal(inst._lastKeyValid, false, '切换可见性必须使静态帧缓存失效');
   assert.equal(manager.setBeamVisible(999, true), false, '未知实体不得被误记为可见');
   assert.equal(inst.isEntityVisible(999), null);
+  manager.resetRoundState();
+  assert.equal(inst.isEntityVisible(2), false);
 
   const calls = [];
   const { sys } = w15LoadSystem(
@@ -11319,6 +12177,31 @@ test('EntitySystem: Kill 静态 brush 同时关闭碰撞与显示，trigger 不�
   } finally {
     sys.dispose();
   }
+});
+
+test('EntityGameplay: prop_dynamic 隐藏保留 PHY，Kill 移除碰撞，复原后可站立', () => {
+  const calls = [];
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const phys = { respawn() {}, set_brush_solid: (id, solid) => calls.push([id, solid]) };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => phys });
+  try {
+    const entities = [
+      ['classname', 'info_target'],
+      ['classname', 'prop_dynamic', 'targetname', 'floor', 'model', 'models/floor.mdl', 'solid', '6'],
+      ['classname', 'prop_dynamic', 'targetname', 'floor', 'model', 'models/decor.mdl', 'solid', '0'],
+    ];
+    gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes: [] }), null, 'floor');
+    gp.system.acceptInputOn('floor', 'TurnOff');
+    gp.update(0.01, raw);
+    assert.equal(gp.brushSolidOf(1), undefined);
+    gp.system.acceptInputOn('floor', 'Kill');
+    gp.update(0.01, raw);
+    assert.equal(gp.brushSolidOf(1), false);
+    assert.equal(gp.brushSolidOf(2), undefined);
+    assert.ok(calls.some(([id, solid]) => id === 1 && !solid));
+    gp.resetCurrentStage();
+    assert.equal(gp.brushSolidOf(1), true);
+  } finally { gp.dispose(); }
 });
 
 test('EntityGameplay: 回合重开恢复被 Kill 的静态 brush 碰撞与显示', () => {
@@ -11412,6 +12295,39 @@ test('PluginHost: 挂载失败隔离、监听器异常隔离与逆序清理', as
   assert.equal(trace.length, 5, 'dispose 幂等且卸载后不再分发');
 });
 
+test('screen-fade: 重负载推迟首帧时保留完整的白闪时长', async t => {
+  const { createScreenFade } = await loadTsBundle('src/renderer-shared/render/screen-fade.ts', 'screen-fade-paint');
+  const saved = { document: globalThis.document, requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame };
+  let now = 0, frame;
+  const element = { style: {}, remove() {} };
+  const clock = t.mock.method(performance, 'now', () => now);
+  globalThis.document = { createElement: () => element, body: { appendChild() {} } };
+  globalThis.requestAnimationFrame = fn => { frame = fn; return 1; };
+  globalThis.cancelAnimationFrame = () => {};
+  const fade = createScreenFade();
+  try {
+    fade.onEvent({ kind: 'env_fade', detail: JSON.stringify({
+      color: { r: 255, g: 255, b: 255, a: 35 }, duration: 1, hold: 0, flags: 17,
+    }) });
+    now = 1300;
+    frame();
+    assert.equal(Number(element.style.opacity), 35 / 255);
+    now += 500;
+    frame();
+    assert.equal(Number(element.style.opacity), 17.5 / 255);
+    now += 500;
+    frame();
+    assert.equal(Number(element.style.opacity), 0);
+  } finally {
+    fade.dispose();
+    clock.mock.restore();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete globalThis[key];
+      else globalThis[key] = value;
+    }
+  }
+});
 test('screen-fade: env_fade 时间线采样与结束判定', async () => {
   const { parseFadeDetail, buildTimeline, sampleTimeline, isTimelineFinished } = await loadTsBundle(
     'src/renderer-shared/render/screen-fade.ts',
@@ -11505,6 +12421,15 @@ test('tonemap-exposure: 显式 maxExposure<1 仍只暴露单一曝光区间', ()
   const narrow = tonemapExposureFromEntityIo(map(['@tonemap,SetAutoExposureMax,0.4,0,-1']));
   assert.deepEqual(narrow, { minExposure: 0.4, maxExposure: 0.4, bloomScale: 1.0 });
   assert.equal('scale' in narrow, false, '唯一来源结果不携带旧 map scale，调用方无从再乘一次');
+  assert.equal(tonemapExposureScaleFromEntityIo(map(['@tonemap,SetBloomScale,1,0,-1'])).authoredBloom, true);
+  assert.equal(tonemapExposureScaleFromEntityIo(map([])).authoredBloom, false);
+  assert.deepEqual(tonemapExposureFromEntityIo(map(['@tonemap,SetBloomScale,3,9,-1'])), tonemapExposureFromEntityIo(map([])));
+  assert.deepEqual(tonemapExposureFromEntityIo(map(['@tonemap,SetAutoExposureMin,3,0,-1'])
+    .replace('logic_auto', 'logic_relay').replace('OnMapSpawn', 'OnTrigger')), tonemapExposureFromEntityIo(map([])));
+  assert.deepEqual(tonemapExposureMod.resolveExposureRange(3, null), { minExposure: 3, maxExposure: 3 });
+  assert.deepEqual(tonemapExposureMod.resolveExposureRange(3, 4), { minExposure: 3, maxExposure: 4 });
+  assert.equal(tonemapExposureScaleFromEntityIo(map(['@tonemap,SetBloomScale,2,0,-1'])
+    .replace('logic_auto', 'logic_relay').replace('OnMapSpawn', 'OnTrigger')).authoredBloom, false);
 
   // 显式 0.2..0.8 原样保留（不乘旧 scale=0.4），兼容字段仍为旧调用方保留。
   const low = tonemapExposureScaleFromEntityIo(map([
@@ -11863,4 +12788,112 @@ test('admin-stage-persistence: worldspawn OnUser1 与 func_physbox 物理触发�
   sys.frame(0.05, ps);
   sys.frame(0.05, ps);
   assert.equal(onUser1.getActionList().length, 0, '一次性 OnUser1 应被 physbox_rtv 触发并消费');
+});
+test('roundRestart: 旧待处理延迟 Kill/AddOutput targetname 不跨回合命中复用编号的新实体', async () => {
+  const { EntitySystem } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'round-delayed-ent');
+  const { createObservingHost } = await loadTsBundle('src/ts-shared/entity/host.ts', 'round-delayed-host');
+  const { Variant } = await loadTsBundle('src/ts-shared/entity/variant.ts', 'round-delayed-variant');
+  const ps = { origin: [0, 0, 0], hullMins: [-16, -16, 0], hullMaxs: [16, 16, 72], angles: [0, 0, 0], velocity: [0, 0, 0], onGround: true, alive: true };
+  const sys = new EntitySystem({ host: createObservingHost(() => ps) });
+  const payload = {
+    entities_text: [
+      '{ "classname" "worldspawn" }',
+      '{ "classname" "info_target" "targetname" "victim" "origin" "0 0 0" }',
+      '{ "classname" "logic_relay" "targetname" "src_relay" }',
+    ].join('\n'),
+    volumes: [],
+  };
+  sys.load(JSON.stringify(payload));
+  const victimIndex = sys.entList.findFirstByName('victim').index;
+  const oldRelay = sys.entList.findFirstByName('src_relay');
+  sys.eventQueue.addEventByName('victim', 'AddOutput', Variant.fromString('targetname renamed_by_old'), 0.25, oldRelay, oldRelay);
+  sys.eventQueue.addEventByName('victim', 'Kill', Variant.void(), 0.4, oldRelay, oldRelay);
+  assert.equal(sys.eventQueue.pendingCount, 2, '旧回合延迟改名与 Kill 应已入队');
+  sys.setLoadOptions({ roundRestart: true });
+  sys.load(JSON.stringify(payload));
+  assert.equal(sys.eventQueue.pendingCount, 0, '回合重开必须清空旧回合的延迟事件与旧实体引用');
+  const newVictim = sys.getEntity(victimIndex);
+  assert.ok(newVictim && !newVictim.markedForDeletion, '同编号新实例应存在');
+  assert.equal(newVictim.targetname, 'victim', '新实例按地图初始数据恢复名字');
+  for (let i = 0; i < 12; i++) sys.frame(0.05, ps);
+  assert.equal(sys.getEntity(victimIndex)?.markedForDeletion, false, '旧 Kill 不得命中复用编号的新实体');
+  assert.equal(sys.getEntity(victimIndex)?.targetname, 'victim', '旧 AddOutput targetname 不得改新实体名');
+  sys.eventQueue.addEventByName('victim', 'AddOutput', Variant.fromString('targetname renamed_new'), 0.1, newVictim, newVictim);
+  sys.frame(0.2, ps);
+  assert.equal(sys.getEntity(victimIndex)?.targetname, 'renamed_new', '重开后的新延迟事件应正常执行');
+});
+test('game/debug 接线：loadScene 载荷与 setupGameplayHost 都必须传递 teleportJson（防目的地同步空转）', () => {
+  const gameApp = readFileSync(path.join(root, 'apps/game/src/app.ts'), 'utf8');
+  const gameMain = readFileSync(path.join(root, 'apps/game/src/renderer/renderer-main.ts'), 'utf8');
+  const debugMain = readFileSync(path.join(root, 'apps/debug/src/renderer/renderer-main.ts'), 'utf8');
+  assert.match(gameApp, /teleportJson:\s*bundle\.teleportJson/, 'game 载图载荷必须带 teleportJson');
+  assert.match(gameApp, /mapName:\s*currentMapName/, 'game 载图载荷必须带地图名');
+  const gameWired = gameMain.match(/this\.setupGameplay\(\s*data\.entityIoJson,\s*data\.teleportJson/g) ?? [];
+  assert.ok(gameWired.length >= 2, 'game 的 Worker 与主线程两条 loadScene 分支都必须传 teleportJson');
+  assert.match(gameMain, /private setupGameplay\([^)]*teleportJson[^)]*\)/, 'game setupGameplay 必须接收 teleportJson');
+  assert.match(gameMain, /setupGameplayHost\([\s\S]*?teleportJson,[\s\S]*?mapName,/, 'game setupGameplayHost 选项必须透传 teleportJson 与 mapName');
+  assert.match(debugMain, /this\.setupGameplay\(\s*data\.entityIoJson,\s*\(data as \{ teleportJson\?: string \}\)\.teleportJson/, 'debug 原有接线不得回退');
+});
+test('rotated parent: trigger hurt volume AABB/planes follow runtime brushRotation around the child origin', async () => {
+  const { brushIntersectsAabb } = await loadTsBundle('src/ts-shared/entity/entity-system.ts', 'a3-rot-touch-geom');
+  const gp = new EntityGameplay({ getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0, onGround: true }), getPhys: () => null });
+  const entityIo = JSON.stringify({
+    entities_text: [
+      '{\n"classname" "info_target"\n"targetname" "pivot"\n"origin" "0 0 0"\n}',
+      '{\n"classname" "trigger_hurt"\n"targetname" "hurt"\n"parentname" "pivot"\n"origin" "0 0 0"\n"damage" "0"\n"spawnflags" "1"\n}',
+    ].join('\n'),
+    volumes: [{
+      index: 1, model: '*1', origin: [0, 0, 0],
+      brushes: [{
+        mins: [-10, -10, -10], maxs: [10, 10, 10],
+        planes: [[1, 0, 0, 10], [-1, 0, 0, 10], [0, 1, 0, 10], [0, -1, 0, 10], [0, 0, 1, 10], [0, 0, -1, 10]],
+      }],
+    }],
+  });
+  gp.load(entityIo, null, 'rot-volume-test');
+  const hurt = gp.system.getEntity(1);
+  assert.ok(hurt, 'trigger_hurt 应装配');
+  assert.equal(hurt.origin[0], 0);
+  assert.ok(brushIntersectsAabb(hurt.volumes[0], [9, 0, 9], [9, 0, 9]), '旋转前角落点应命中原始 20×20 边界');
+  gp.applyBrushRotation(0, [0, Math.PI / 4, 0]);
+  gp.propagateBrushMotion(0, true);
+  const v = hurt.volumes[0];
+  const extentX = v.maxs[0] - v.mins[0];
+  const extentZ = v.maxs[2] - v.mins[2];
+  assert.ok(Math.abs(extentX - 20 * (Math.SQRT1_2 + Math.SQRT1_2)) < 1e-3, `45° 旋转后 world AABB X 应扩到约 28.28，实际 ${extentX}`);
+  assert.ok(Math.abs(extentZ - 20 * (Math.SQRT1_2 + Math.SQRT1_2)) < 1e-3, `45° 旋转后 world AABB Z 应扩到约 28.28，实际 ${extentZ}`);
+  assert.ok(v.planes.some((p) => Math.abs(Math.abs(p[0]) - Math.SQRT1_2) < 1e-3 && Math.abs(Math.abs(p[2]) - Math.SQRT1_2) < 1e-3), '凸包平面法线必须随旋转更新，实际仍是未旋转轴对齐法线');
+  assert.equal(brushIntersectsAabb(v, [9, 0, 9], [9, 0, 9]), false, '旋转后原角落点应被旋转后的凸包排除，不能按旧平面误伤');
+  // 平移与旋转叠加：父级移动后体积中心跟随 origin，朝向仍保持旋转后的增量。
+  gp.applyBrushOffset(0, [5, 0, 0]);
+  gp.propagateBrushMotion(0, true);
+  assert.ok(Math.abs((v.mins[0] + v.maxs[0]) / 2 - 5) < 1e-6, '平移+旋转后体积中心应跟随实体 origin 的 X');
+  assert.ok(Math.abs(v.maxs[0] - v.mins[0] - 20 * (Math.SQRT1_2 + Math.SQRT1_2)) < 1e-3, '平移不应丢掉旋转后的 AABB 尺寸');
+  // 转回 0 度必须恢复初始轴对齐平面与 AABB，不能残留上一帧旋转法线。
+  gp.applyBrushRotation(0, [0, 0, 0]);
+  gp.propagateBrushMotion(0, true);
+  assert.ok(Math.abs(v.maxs[0] - v.mins[0] - 20) < 1e-6, '回转后 AABB 应恢复 20');
+  assert.ok(v.planes.every((p) => Math.abs(p[0]) < 1e-6 || Math.abs(p[1]) < 1e-6 || Math.abs(p[2]) < 1e-6), '回转后法线应恢复轴对齐');
+  assert.ok(brushIntersectsAabb(v, [9 + 5, 0, 9], [9 + 5, 0, 9]), '回转并平移后角落点应重新命中');
+  gp.dispose();
+});
+test('round reload clears moving-platform velocity mirrors so no stale speed carries into the new round', () => {
+  const phys = { respawn: () => {}, set_brush_offset: () => {}, set_brush_solid: () => {} };
+  const gp = new EntityGameplay({ getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0, onGround: true }), getPhys: () => phys });
+  const entityIo = JSON.stringify({
+    entities_text: '{\n"classname" "func_movelinear"\n"targetname" "plat"\n"origin" "0 0 0"\n}',
+    volumes: [{ index: 0, model: '*1', origin: [0, 0, 0], brushes: [{ mins: [-16, -16, -16], maxs: [16, 16, 16], planes: [[1,0,0,16],[-1,0,0,16],[0,1,0,16],[0,-1,0,16],[0,0,1,16],[0,0,-1,16]] }] }],
+  });
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true };
+  gp.load(entityIo, null, 'platform-velocity-reset-test');
+  gp.update(0.02, raw);
+  gp.applyBrushOffset(0, [10, 0, 0]);
+  assert.ok((gp.brushVelocity.get(0)?.[0] ?? 0) > 100, '移动平台应记录本拍速度镜像');
+  gp.standingPlatformVel = [123, 0, 456];
+  gp.wasOnGround = true;
+  assert.equal(gp.resetCurrentStage(), true, '复原当前关应重载实体');
+  assert.equal(gp.brushVelocity.size, 0, '重开后平台速度镜像必须清零');
+  assert.deepEqual(gp.standingPlatformVel, [0, 0, 0], '重开后站立平台速度必须清零');
+  assert.equal(gp.wasOnGround, false, '重开后着地沿必须复位，离地不叠加旧平台速度');
+  gp.dispose();
 });

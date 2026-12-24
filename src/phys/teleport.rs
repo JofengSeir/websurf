@@ -11,8 +11,8 @@
 //!
 //! 触发几何：`TeleportTrigger.planes` 是 `[nx, ny, nz, dist]` 四元组，法线朝外、Y-up，
 //! 凸包内部 = `dot(n, p) - dist <= 0`；`planes` 为空时判定回退到 `mins` / `maxs` 的 AABB。
-//! 一个 trigger 对应模型的一个 brush 区域，`from_json` 把 `dest_index` 指向
-//! `destinations` 的**数组下标**（没有同名目标则为 -1）。
+//! 一个 trigger 对应模型的一个 brush 区域；`check` 命中时按该 trigger 当前 `target`
+//! 在 `destinations` 中顺序查找首个 `active` 且同名（ASCII 大小写不敏感）的落点。
 //!
 //! 检测语义（三条，都在 `check` 里）：
 //! - **A 路径**（`in_trigger_zone`，任何状态）：玩家竖直线段
@@ -74,10 +74,9 @@ fn bsp_yaw_to_cs_yaw(bsp_yaw: f64) -> f64 {
 }
 
 /// 传送落点（`teleports[]` 的一项）：`origin` 已是 Y-up 世界坐标，`yaw` 已换算成本
-/// 物理口径。`targetname` 供 `src/phys/mod.rs` 的 `PhysWorld::step_core` 填传送事件；
-/// `index`（BSP 实体编号）当前工作区内无读取方。
+/// 物理口径。`targetname` 供 `check` 按名字匹配并由 `step_core` 填传送事件；
+/// `index` 是 BSP 实体编号，运行期按它同步下落点坐标、名字与存活状态。
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // index/targetname 为 parse_teleports JSON 契约字段
 pub struct TeleportDestination {
     pub index: usize,
     pub targetname: String,
@@ -86,6 +85,9 @@ pub struct TeleportDestination {
     pub yaw: f64,
     /// `trigger_teleport_relative` 语义：只平移位置，保留玩家速度与视角朝向。
     pub preserve_vel_and_angles: bool,
+    /// 实体是否仍在场：初值为 true；实体 Kill 后由宿主同步为 false，复原时回到 true。
+    /// 仅 `active` 项参与 `check` 的目标解析，同名实体按 `destinations` 顺序取首个存活项。
+    pub active: bool,
 }
 
 /// 门控节点（与 wasm 导出 `ResolvedFilterNode` 对齐，由 JSON 的 `filter_multi` 字段承载）。
@@ -141,7 +143,7 @@ pub struct TeleportTrigger {
     pub index: usize,
     /// 实体 classname。当前无读取方。
     pub classname: String,
-    /// 目标实体名：`from_json` 用它查 `dest_index`，之后不再被读。
+    /// 目标实体名：`check` 每拍按它解析存活目的地，宿主用 `set_trigger_target` 运行期更新。
     pub target: String,
     /// 实体 origin（Y-up、HU）：当前无读取方（判定用的是 `planes` / `mins` / `maxs`）。
     pub origin: V3,
@@ -154,8 +156,6 @@ pub struct TeleportTrigger {
     pub mins: Option<V3>,
     /// 世界空间 AABB 上界（JSON 的 `model_maxs`；缺失为 `None`）。
     pub maxs: Option<V3>,
-    /// `destinations` 的数组下标；-1 = 没有同名目标（孤儿 trigger，`check` 直接跳过）。
-    pub dest_index: i32,
     /// 客户端位掩码：`check` 在"值非 0，且 0x01 与 0x40 两位都不含"时跳过该 trigger；
     /// JSON 缺该字段时 `from_json` 取 1。
     pub spawnflags: u32,
@@ -190,8 +190,10 @@ pub struct TeleportTrigger {
     /// 是否已进入过该区域。**没有任何判定读它**：写入点只有 `from_json` 的初值 false、
     /// `on_teleported` 的统一清零、以及种子面 `seed_trigger_inside`。
     pub inside: bool,
-    /// `trigger_teleport_relative` 的相对位移（Y-up，HU）；`Some` 时不查 `dest_index`。
+    /// `trigger_teleport_relative` 的相对位移（Y-up，HU）；`Some` 时不查目的地。
     pub teleport_offset: Option<V3>,
+    /// 普通 `trigger_teleport` 的 `landmark` 世界坐标（Y-up，HU）；`Some` 时按实时落点计算偏移。
+    pub landmark_origin: Option<V3>,
 }
 
 /// 一张地图的全部 trigger / destination，加一个共享的冷却计时器。
@@ -210,7 +212,7 @@ pub struct TeleportManager {
     /// 玩家队伍编号（实体层 `teamnum`），默认 3（CT）；供 `filter_activator_team` 判定。
     pub player_team: u32,
     /// 门控总开关（默认开）：关掉时 `check` 忽略全部 filter 门控（含无法展开的 filter 图），
-    /// 视为通过（仍受 `enabled`、客户端位掩码与 `dest_index` 检查约束）。供
+    /// 视为通过（仍受 `enabled`、客户端位掩码与存活目的地检查约束）。供
     /// `__vbspTeleportFilterOff` 关闭。
     pub filter_enabled: bool,
     /// 无法展开的 filter 告警每实例只写一次，避免每 tick 刷屏。
@@ -244,13 +246,12 @@ impl TeleportManager {
     /// 缺字段的默认值：`model_planes` → 空（判定回退 AABB）、`spawnflags` → 1、
     /// `start_disabled` → false。
     ///
-    /// 链接规则：`dest_by_name` 的键是 `targetname`、值是**数组下标**（`enumerate` 得到，
-    /// 不是 BSP 实体的 `index` —— 后者是跳跃、非连续的编号，当数组下标会越界）；
-    /// trigger 用 `target` 查表，查不到则 `dest_index = -1`。
-    /// 同一个 `targetname` 出现多次时保留数组中的第一条（实体列表顺序优先）。
+    /// 目的地按 JSON 原顺序全量保留（同名重复项都保留，各自带 `active = true`）；
+    /// trigger 不在建表时缓存目标下标，`check` 命中时按当前 `target` 顺序查找首个
+    /// `active` 且同名（ASCII 大小写不敏感）的落点——下标缓存会在目的地 Kill / 改名后失真。
     ///
     /// 参数：`json` 解析失败返回 `Err(String)`。返回值：两张表的顺序与 JSON 一致，
-    /// `cooldown = 0.0`、所有 `inside = false`。
+    /// `cooldown = 0.0`、所有 `inside = false`、所有目的地 `active = true`。
     /// 不做几何校验（凸包退化、AABB 颠倒都会按原值收下），也不校验 `target` 是否为空。
     pub fn from_json(json: &str) -> Result<Self, String> {
         // serde_json 直接解析；WasmTeleportReport 的字段结构在此内联定义
@@ -292,6 +293,8 @@ impl TeleportManager {
             filter_multi: Option<TeleportFilterNode>,
             #[serde(default)]
             teleport_offset: Option<[f64; 3]>,
+            #[serde(default)]
+            landmark_origin: Option<[f64; 3]>,
         }
         #[derive(serde::Deserialize)]
         struct WasmTeleportReport {
@@ -310,23 +313,12 @@ impl TeleportManager {
                 origin: t.origin,
                 yaw: bsp_yaw_to_cs_yaw(t.angles[1]),
                 preserve_vel_and_angles: false,
+                active: true,
             });
-        }
-        // 值必须是数组下标（enumerate 得到），不能用 d.index —— 那是 BSP 实体原始编号，
-        // 跳跃、非连续；当数组下标用会取到别的落点或越界。
-        // 缺目标名的 trigger 在下面落到 dest_index = -1，由 check 直接跳过。
-        let mut dest_by_name: std::collections::HashMap<&str, usize> =
-            std::collections::HashMap::new();
-        for (i, d) in destinations.iter().enumerate() {
-            dest_by_name.entry(d.targetname.as_str()).or_insert(i);
         }
 
         let mut triggers = Vec::with_capacity(data.triggers.len());
         for t in &data.triggers {
-            let dest_idx = dest_by_name
-                .get(t.target.as_str())
-                .map(|&i| i as i32)
-                .unwrap_or(-1);
             // 地图 `trigger_teleport` 的 `StartDisabled`：建表时只记初始值，运行期由
             // 实体 I/O `Enable`/`Disable` 切换 `enabled`（见 `set_trigger_enabled`）。
             let start_disabled = t.start_disabled.unwrap_or(false);
@@ -344,7 +336,6 @@ impl TeleportManager {
                     .collect(),
                 mins: t.model_mins.map(|m| [m[0], m[1], m[2]]),
                 maxs: t.model_maxs.map(|m| [m[0], m[1], m[2]]),
-                dest_index: dest_idx,
                 spawnflags: t.spawnflags.unwrap_or(1),
                 start_disabled,
                 enabled: !start_disabled,
@@ -357,6 +348,7 @@ impl TeleportManager {
                 filter_multi: t.filter_multi.clone(),
                 inside: false,
                 teleport_offset: t.teleport_offset,
+                landmark_origin: t.landmark_origin,
             });
         }
 
@@ -400,7 +392,8 @@ impl TeleportManager {
             .any(|t| t.index as i64 == entity as i64 && t.enabled)
     }
 
-    /// 运行期更新 `info_teleport_destination` 落点世界坐标（Y-up，响应 `AddOutput origin`）。
+    /// 运行期更新目的地落点实体的世界坐标（Y-up，响应 `AddOutput origin`）。
+    /// 按 BSP 实体编号更新所有同编号记录；`active` 与否都同步，复原时可直接回到初始值。
     pub fn set_destination_origin(&mut self, entity: i32, x: f64, y: f64, z: f64) -> usize {
         if entity < 0 || !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return 0;
@@ -420,24 +413,75 @@ impl TeleportManager {
         changed
     }
 
+    /// 运行期更新目的地实体的 targetname（响应 `AddOutput targetname`）。
+    /// 只改名字，不改 `active`；`check` 按最新名字解析，旧名字立即失效。
+    pub fn set_destination_name(&mut self, entity: i32, targetname: &str) -> usize {
+        if entity < 0 {
+            return 0;
+        }
+        let mut changed = 0;
+        for d in &mut self.destinations {
+            if d.index as i64 == entity as i64 && d.targetname != targetname {
+                d.targetname = targetname.to_string();
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// 运行期标记目的地实体是否存活（实体 Kill / 重开复原由宿主同步）。
+    /// 失效目的地被 `check` 跳过；同名实体按顺序回退到下一个存活项，全部失效则不传送。
+    pub fn set_destination_active(&mut self, entity: i32, active: bool) -> usize {
+        if entity < 0 {
+            return 0;
+        }
+        let mut changed = 0;
+        for d in &mut self.destinations {
+            if d.index as i64 == entity as i64 && d.active != active {
+                d.active = active;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
     /// 运行期更新 `trigger_teleport` 的目标落点名（响应 `AddOutput target` / `SetRemoteDestination`）。
+    /// 目的地解析发生在 `check`，这里只写 trigger 当前的 `target` 字符串。
     pub fn set_trigger_target(&mut self, entity: i32, target: &str) -> usize {
         if entity < 0 {
             return 0;
         }
-        let new_dest = self
-            .destinations
-            .iter()
-            .position(|d| d.targetname.eq_ignore_ascii_case(target))
-            .map(|i| i as i32)
-            .unwrap_or(-1);
         let mut changed = 0;
         for t in &mut self.triggers {
-            if t.index as i64 == entity as i64
-                && (t.dest_index != new_dest || !t.target.eq_ignore_ascii_case(target))
-            {
+            if t.index as i64 == entity as i64 && !t.target.eq_ignore_ascii_case(target) {
                 t.target = target.to_string();
-                t.dest_index = new_dest;
+                changed += 1;
+            }
+        }
+        changed
+    }
+
+    /// 运行期更新或清空 `trigger_teleport` 的 `landmark` 世界坐标（Y-up，对应 `AddOutput landmark`）。
+    pub fn set_trigger_landmark(
+        &mut self,
+        entity: i32,
+        has_landmark: bool,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> usize {
+        if entity < 0 {
+            return 0;
+        }
+        let next = if has_landmark && x.is_finite() && y.is_finite() && z.is_finite() {
+            Some([x, y, z])
+        } else {
+            None
+        };
+        let mut changed = 0;
+        for t in &mut self.triggers {
+            if t.index as i64 == entity as i64 && t.landmark_origin != next {
+                t.landmark_origin = next;
                 changed += 1;
             }
         }
@@ -458,10 +502,12 @@ impl TeleportManager {
     /// `Enable`/`Disable` 切换）、filter 门控（`filter_unknown` 保守拒绝无法展开的循环引用；
     /// 名称/类/队伍等匹配结果按 `filter_negated` 决定是否放行，节点式门控按
     /// `filter_multi` 树求值；`filter_enabled=false` 时整段跳过）、
-    /// `spawnflags` 非 0 且 0x01 / 0x40 两位都不含、`dest_index < 0`（孤儿）、
-    /// `dest_index` 越界；全部通过后才试 A 路径
+    /// `spawnflags` 非 0 且 0x01 / 0x40 两位都不含；全部通过后才试 A 路径
     /// （`in_trigger_zone`）、再试 B 路径（`grounded && probe_below_foot`）。
-    /// 命中即写 `cooldown = TRIGGER_COOLDOWN`（0.5 s）并返回目标点克隆。
+    /// 命中后：relative 直接返回偏移；其余按当前 `target` 在 `destinations` 中顺序取
+    /// 首个 `active` 且同名（ASCII 大小写不敏感）的落点，找不到则 `continue` 试下一 trigger
+    /// （不写冷却、不算命中）。取到后 landmark 按实时相对位移返回，否则返回目标点克隆。
+    /// 命中即写 `cooldown = TRIGGER_COOLDOWN`（0.5 s）。
     ///
     /// 参数语义：`pos` 是玩家 origin（HU、Y-up），A / B 两条路径都读它；
     /// `ground_ticks` 唯一用途是算 `grounded`（调用方 `src/phys/mod.rs` 的
@@ -470,7 +516,6 @@ impl TeleportManager {
     /// `body_top` 是碰撞箱上沿相对 origin 的高度（站立 72 / 蹲伏 55，调用方传
     /// `Player::maxs()[1]`，同一处 `step_core`）。
     ///
-    /// 命中时 `destinations.get(...)` 恒为 `Some`：越界已在过滤阶段排除。
     /// 本函数不写 trigger 的 `inside`，不清速度、不改位置。
     pub fn check(
         &mut self,
@@ -496,8 +541,9 @@ impl TeleportManager {
                 continue;
             }
             let is_relative = t.teleport_offset.is_some();
+            let is_landmark = t.landmark_origin.is_some();
             // 滑行中不触发普通传送区（避免贴坡时误触回卷）；landmark/relative 传送门不受限
-            if surfing && !is_relative {
+            if surfing && !is_relative && !is_landmark {
                 continue;
             }
             // 门控：无法展开的 filter 图（循环引用）在开启判定时保守拒绝（每实例告警一次）；
@@ -540,21 +586,13 @@ impl TeleportManager {
             if t.spawnflags != 0 && (t.spawnflags & 0x01) == 0 && (t.spawnflags & 0x40) == 0 {
                 continue;
             }
-            if !is_relative {
-                if t.dest_index < 0 {
-                    continue; // 孤儿触发器
-                }
-                if (t.dest_index as usize) >= self.destinations.len() {
-                    continue; // 越界防御（dest_by_name 已用数组下标，正常不会触发）
-                }
-            }
             // A 路径：整条身体线段与凸包相交（gap 只在"落地 + 斜面"时生效）
             // B 路径：落地才探测脚底下方（落地是启用条件，不是触发事件本身）
             let hit = in_trigger_zone(pos, body_top, t, grounded)
                 || (grounded && probe_below_foot(pos, t));
             if hit {
-                self.cooldown = TRIGGER_COOLDOWN;
                 if let Some(off) = t.teleport_offset {
+                    self.cooldown = TRIGGER_COOLDOWN;
                     return Some(TeleportDestination {
                         index: t.index,
                         targetname: if t.target.is_empty() {
@@ -565,9 +603,33 @@ impl TeleportManager {
                         origin: [pos[0] + off[0], pos[1] + off[1], pos[2] + off[2]],
                         yaw: 0.0,
                         preserve_vel_and_angles: true,
+                        active: true,
                     });
                 }
-                return self.destinations.get(t.dest_index as usize).cloned();
+                // 目标按实体顺序动态解析：同名首个失活后回退到下一个存活项，改名立即生效。
+                let Some(dest) = self
+                    .destinations
+                    .iter()
+                    .find(|d| d.active && d.targetname.eq_ignore_ascii_case(&t.target))
+                else {
+                    continue;
+                };
+                self.cooldown = TRIGGER_COOLDOWN;
+                if let Some(lm) = t.landmark_origin {
+                    return Some(TeleportDestination {
+                        index: dest.index,
+                        targetname: dest.targetname.clone(),
+                        origin: [
+                            dest.origin[0] + pos[0] - lm[0],
+                            dest.origin[1] + pos[1] - lm[1],
+                            dest.origin[2] + pos[2] - lm[2],
+                        ],
+                        yaw: dest.yaw,
+                        preserve_vel_and_angles: true,
+                        active: true,
+                    });
+                }
+                return Some(dest.clone());
             }
         }
         None

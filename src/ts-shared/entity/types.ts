@@ -239,8 +239,9 @@ export interface EntityHost {
   setBrushOffset?(entityIndex: number, offset: Vec3): void;
   /** 运行期旋转实体 brush 的渲染几何（`func_rotating` / `func_door_rotating`）。 */
   setBrushRotation?(entityIndex: number, angles: Vec3): void;
-  /** 运行期克隆模板成员的 brush / prop 几何与碰撞体到新实体下标并平移 `offset`。 */
-  cloneBrushEntity?(srcEntityIndex: number, dstEntityIndex: number, offset: Vec3): void;
+  /** 运行期克隆模板成员的 brush / prop 几何与碰撞体到新实体下标并平移 `offset`；
+   * `rotation` 为相对模板的 three 欧拉 XYZ（弧度），绕源实体 origin 旋转。 */
+  cloneBrushEntity?(srcEntityIndex: number, dstEntityIndex: number, offset: Vec3, rotation?: Vec3): void;
   /** 运行期移除动态克隆实体的 brush / prop 几何与碰撞体。 */
   removeBrushEntity?(entityIndex: number): void;
   /** `trigger_gravity` 改玩家重力倍数；不实现时该 trigger 只记录状态。 */
@@ -312,6 +313,8 @@ export interface EntityEventData {
   x?: number;
   y?: number;
   z?: number;
+  /** `brush:clone` 的刚体旋转（three 欧拉 XYZ，弧度）；缺省 = 无旋转。 */
+  rotation?: number[];
   /** `vscript` 事件：接收脚本的实体是否为玩家及脚本文本。 */
   isPlayer?: boolean;
   code?: string;

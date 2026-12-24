@@ -61,6 +61,7 @@ pub struct VmtInfo {
     /// 消费方据此给材质挂环境反射（`env_cubemap` 的近似）；`None` = 该材质未声明 `$envmap`。
     pub bumpmap: Option<String>, // `$bumpmap` 的值（同上归一化：`\`→`/`、去首尾 `/` 与 `.vtf` 后缀）；None = 该材质未声明 `$bumpmap`（用于判定是否取法线贴图）
     pub envmap_tint: Option<[f32; 3]>,
+    pub envmap_path: Option<String>,
     /// `[$envmapcontrast, $envmapsaturation]`（缺省 `[0.0, 1.0]`），仅当 VMT 声明任一项时有值。
     pub envmap_params: Option<[f32; 2]>,
     /// Source `$phong 1` 参数：`[boost, exponent, tintR, tintG, tintB]`；`None` = 未启用 `$phong`。
@@ -311,6 +312,12 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
             "$envmap" => {
                 if val != "0" && !val.is_empty() {
                     envmap = true;
+                    let path = val.replace('\\', "/").to_ascii_lowercase();
+                    let path = path.trim_matches('/');
+                    let path = path.strip_prefix("materials/").unwrap_or(path);
+                    let path = path.strip_suffix(".vtf").unwrap_or(path);
+                    info.envmap_path = (!path.is_empty() && path != "env_cubemap")
+                        .then(|| format!("materials/{path}.vtf"));
                 }
             }
             "$envmaptint" => {
@@ -730,6 +737,13 @@ mod tests {
         assert!((info.detail_scale - 6.5).abs() < 1e-4);
         assert!((info.detail_blend_factor - 0.7).abs() < 1e-4);
         assert_eq!(info.detail_blend_mode, 0);
+    }
+
+    #[test]
+    fn named_envmap_preserves_spaces_and_skips_local_probe_keyword() {
+        let named = parse_vmt(r#""$envmap" "Environment Maps\CubeMap.VTF""#);
+        assert_eq!(named.envmap_path.as_deref(), Some("materials/environment maps/cubemap.vtf"));
+        assert!(parse_vmt(r#""$envmap" "env_cubemap""#).envmap_path.is_none());
     }
 
     #[test]

@@ -20,6 +20,7 @@ import type {
 import { getClass, installEntityClasses, invokeEndTouch, invokeStartTouch, invokeTouch, resolveClassChain } from './classes/index.js';
 import { globalStates, mapLoad, type MapLoadType } from './classes/logic.js';
 import { ENV_ENTITY_MAKER_AUTOSPAWN, registryFor, type TemplateSummary } from './template-registry.js';
+import { threeEulerToWorldQuat, worldQuatRotate } from '../coords.js';
 
 const TOUCH_EPS = 1e-4;
 
@@ -271,23 +272,43 @@ export class EntitySystem implements EntityRuntime {
       const fixedProps = fixupEntityProps(spec.props, spec.suffix, spec.memberNames);
       const chain = resolveClassChain(spec.classname, (m) => this.log(m));
       const entity = new Entity(dstIndex, spec.classname, fixedProps, chain, this);
-      entity.volumes = translateVolumes(spec.volumes, spec.delta);
+      entity.volumes = spec.rotation
+        ? transformVolumes(spec.volumes, spec.origin, spec.delta, spec.rotation)
+        : translateVolumes(spec.volumes, spec.delta);
       entity.parseMapData(fixedProps);
       entity.origin = [
         spec.origin[0] + spec.delta[0],
         spec.origin[1] + spec.delta[1],
         spec.origin[2] + spec.delta[2],
       ];
+      if (spec.rotation) entity.set('templateRotationRad', spec.rotation);
+      if (spec.angles) {
+        entity.angles = [spec.angles[0], spec.angles[1], spec.angles[2]];
+        const formatted = spec.angles.map((n) => String(Number(n.toFixed(6)))).join(' ');
+        for (const p of entity.props) {
+          if (stripHammerDuplicateSuffix(p.key).toLowerCase() === 'angles') p.value = formatted;
+        }
+      }
       fixupEntityOutputs(entity, spec.suffix, spec.memberNames);
       this.entList.add(entity);
       this.entityByIndex.set(entity.index, entity);
       created.push(entity);
     }
 
+    // Preserve Names 允许多列车同时保留相同的轨道名。实例内引用优先，外部 I/O 仍用全局名字。
+    if (created.some(e => e.classname === 'func_tracktrain')) {
+      const tracks = new Map<string, Entity>();
+      for (const e of created) {
+        if (e.classname === 'path_track' && e.targetname) tracks.set(e.targetname.toLowerCase(), e);
+      }
+      for (const e of created) {
+        if (e.classname === 'func_tracktrain') e.set('instanceTracks', tracks);
+      }
+    }
     for (let i = 0; i < created.length; i++) {
       const spec = specs[i];
       if (spec.hasVisualOrPhys) {
-        this.host.cloneBrushEntity?.(spec.srcIndex, created[i].index, spec.delta);
+        this.host.cloneBrushEntity?.(spec.srcIndex, created[i].index, spec.delta, spec.rotation);
       }
     }
 
@@ -793,6 +814,10 @@ export class EntitySystem implements EntityRuntime {
           // 静态 brush 没有可移除的克隆组；只摘逻辑会让母版继续挡路，必须同时关闭碰撞与显隐。
           this.host.setBrushEnabled?.(entity.index, false);
         } else if (cls.startsWith('prop_dynamic') || cls.startsWith('prop_physics')) {
+          // Kill 同步移除实体所属的 PHY 凸体，普通 TurnOff 仍只隐藏模型。
+          if (cls.startsWith('prop_dynamic') && entity.getRaw('solid')?.trim() === '6') {
+            this.host.setBrushEnabled?.(entity.index, false);
+          }
           this.host.setPropVisible?.(entity.index, false);
         } else if (cls.startsWith('env_sprite')) {
           this.host.setSpriteVisible?.(entity.index, false);
@@ -1064,7 +1089,13 @@ export class EntitySystem implements EntityRuntime {
     entity.use(this.playerEntity, this.playerEntity, 0);
   }
 
-  /** 玩家射击选靶：从视线选最近的可受击实体（`func_breakable` / `func_physbox*` / 带 Damage activates 的 `func_button`）。 */
+  /** 射击射线与调试线框共用同一套受击资格判定。 */
+  isDamageTarget(entity: Entity): boolean {
+    if (entity === this.playerEntity || entity.markedForDeletion || entity.disabled) return false;
+    if (!entity.volumes.length || entity.getBool('broken', false)) return false;
+    return isDamageableBreakable(entity) || (entity.classname === 'func_button' && entity.hasSpawnFlags(512));
+  }
+
   pickDamageableFromView(eye: Vec3, dir: Vec3, reach = 4096): Entity | null {
     this.bindGlobals();
     const len = Math.hypot(dir[0], dir[1], dir[2]);
@@ -1073,10 +1104,7 @@ export class EntitySystem implements EntityRuntime {
     let best: Entity | null = null;
     let bestDist = Number.POSITIVE_INFINITY;
     for (const entity of this.entList.entities) {
-      if (entity === this.playerEntity || entity.markedForDeletion || entity.disabled) continue;
-      if (entity.volumes.length === 0 || entity.getBool('broken', false)) continue;
-      const isDamageButton = entity.classname === 'func_button' && entity.hasSpawnFlags(512);
-      if (!isDamageableBreakable(entity) && !isDamageButton) continue;
+      if (!this.isDamageTarget(entity)) continue;
       const yaw = entity.getNumber('visualYawRad', 0);
       let rayEye = eye;
       let rayDir = d;
@@ -1267,6 +1295,9 @@ const ENTITY_REF_KEYS = new Set([
   'lasertarget',
   'lightningstart',
   'lightningend',
+  'measuretarget',
+  'measurereference',
+  'targetreference',
 ]);
 
 function translateVolumes(volumes: readonly EntityBrushVolume[], delta: Vec3): EntityBrushVolume[] {
@@ -1281,6 +1312,52 @@ function translateVolumes(volumes: readonly EntityBrushVolume[], delta: Vec3): E
       (p[3] ?? 0) + p[0] * dx + p[1] * dy + p[2] * dz,
     ]),
   }));
+}
+
+/** 平移 + 绕源实体 origin 的刚体旋转（与模板 `CreateInstance` 的成员变换一致）。 */
+function transformVolumes(
+  volumes: readonly EntityBrushVolume[],
+  origin: Vec3,
+  delta: Vec3,
+  rotation: Vec3,
+): EntityBrushVolume[] {
+  const q = threeEulerToWorldQuat(rotation);
+  const dest: Vec3 = [origin[0] + delta[0], origin[1] + delta[1], origin[2] + delta[2]];
+  return volumes.map((v) => {
+    let minX = Infinity, minY = Infinity, minZ = Infinity;
+    let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+    for (let xi = 0; xi < 2; xi++) {
+      for (let yi = 0; yi < 2; yi++) {
+        for (let zi = 0; zi < 2; zi++) {
+          const p = worldQuatRotate(q, [
+            (xi ? v.maxs[0] : v.mins[0]) - origin[0],
+            (yi ? v.maxs[1] : v.mins[1]) - origin[1],
+            (zi ? v.maxs[2] : v.mins[2]) - origin[2],
+          ]);
+          const x = p[0] + dest[0], y = p[1] + dest[1], z = p[2] + dest[2];
+          if (x < minX) minX = x;
+          if (y < minY) minY = y;
+          if (z < minZ) minZ = z;
+          if (x > maxX) maxX = x;
+          if (y > maxY) maxY = y;
+          if (z > maxZ) maxZ = z;
+        }
+      }
+    }
+    return {
+      mins: [minX, minY, minZ],
+      maxs: [maxX, maxY, maxZ],
+      planes: v.planes.map((p) => {
+        const n = worldQuatRotate(q, [p[0], p[1], p[2]]);
+        const d = p[3] ?? 0;
+        return [
+          n[0], n[1], n[2],
+          d - p[0] * origin[0] - p[1] * origin[1] - p[2] * origin[2]
+            + n[0] * dest[0] + n[1] * dest[1] + n[2] * dest[2],
+        ];
+      }),
+    };
+  });
 }
 
 function fixupEntityProps(

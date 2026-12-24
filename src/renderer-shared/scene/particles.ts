@@ -1015,6 +1015,7 @@ export class ParticleSystems {
   private readonly pcfFields: PcfEffectField[] = [];
   /** 被 I/O `Stop`（或初态 `start_active=0`）关掉的 `info_particle_system` 实体：不推进模拟、槽位全塌、顶层对象强制不可见；`Start` 从集合里移除即可恢复（模拟状态未销毁）。 */
   private readonly suppressed = new Set<number>();
+  private readonly initiallySuppressed: ReadonlySet<number>;
   /** rope 底部光球/底光斑的静态参数（合批后每帧按相机基向量摆 quad）。 */
   private readonly ropeBillboards: {
     ribbon: RopeRibbon;
@@ -1198,12 +1199,22 @@ export class ParticleSystems {
         pcf.deactivate();
       }
     }
+    this.initiallySuppressed = new Set(this.suppressed);
     // 所有光效对象都是「实体挂件」，不进合并块 ⇒ 块级 PVS/距离剔除管不到它们，
     // 由 `update` 里按视锥 + 距离做粗剔除。包围球必须等第一帧模拟跑完再算：
     // 构造时 rope/尾迹的顶点缓冲还是空的，算出来的包围球贴在原点，会把整片光效误剔除。
   }
 
-  /** 运行期 I/O `Start` / `Stop`（`particle_system.cpp:117-118`）：只改门控集合，不销毁模拟状态。 */
+  resetRoundState(): void {
+    this.suppressed.clear();
+    for (const index of this.initiallySuppressed) this.suppressed.add(index);
+    for (const field of this.pcfFields) {
+      if (this.suppressed.has(field.entityIndex)) field.deactivate();
+      else field.activate();
+    }
+  }
+
+  /** 运行期 I/O `Start` / `Stop` 控制门控集合及 PCF 发射器。 */
   setEntityActive(entityIndex: number, active: boolean): boolean {
     const owned =
       this.ropes.some((r) => r.entityIndex === entityIndex) ||

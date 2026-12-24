@@ -150,6 +150,7 @@ pub struct InMemoryResources {
     /// 渲染端据此挂 env_cubemap 近似反射。
     pub material_bumpmap: std::collections::HashMap<String, String>, // `材质名 → 法线贴图表键`：键指向 `textures` 里的 `$bumpmap` PNG；`push_material` 据此推贴图并把纹理下标写进 extras `vbsp_bumpmap`
     pub material_envmap: std::collections::HashMap<String, [f32; 3]>,
+    pub material_envmap_paths: std::collections::HashMap<String, String>,
     pub material_envmap_params: std::collections::HashMap<String, [f32; 2]>,
     pub material_phong: std::collections::HashMap<String, [f32; 5]>,
     pub material_detail_tex: std::collections::HashMap<String, String>,
@@ -902,6 +903,9 @@ impl ModelIntegrator {
             // `$envmap` 材质：把 `$envmaptint` 交给渲染端（`material.userData.vbsp_envmap`）。
             if let Some(t) = self.in_memory.material_envmap.get(&material_name) {
                 ex.insert("vbsp_envmap".into(), serde_json::json!(t));
+            }
+            if let Some(path) = self.in_memory.material_envmap_paths.get(&material_name) {
+                ex.insert("vbsp_envmap_path".into(), serde_json::json!(path));
             }
             if let Some(ep) = self.in_memory.material_envmap_params.get(&material_name) {
                 ex.insert("vbsp_envmap_params".into(), serde_json::json!(ep));

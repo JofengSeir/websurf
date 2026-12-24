@@ -340,20 +340,22 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
             group as Parameters<NonNullable<typeof session>['registerDynamicEntityGroup']>[1],
           );
         });
-        const cloned = brushVisibility?.cloneEntityGroup(c.srcEntity, c.dstEntity, c.offset);
+        const cloned = brushVisibility?.cloneEntityGroup(c.srcEntity, c.dstEntity, c.offset, c.rotation);
         if (cloned && session) {
           session.registerDynamicEntityGroup(
             c.dstEntity,
             cloned as Parameters<typeof session.registerDynamicEntityGroup>[1],
           );
         }
-        session?.cloneExtraEntity(c.srcEntity, c.dstEntity, c.offset);
+        session?.cloneExtraEntity(c.srcEntity, c.dstEntity, c.offset, c.anchors, c.rotation, c.pivot);
       } else if (c.kind === 'brush-remove') {
         brushVisibility?.removeEntityGroup(c.entity);
         session?.unregisterDynamicEntityGroup(c.entity);
         session?.removeExtraEntity(c.entity);
       } else if (c.kind === 'sprite-visible') {
         session?.setSpriteVisible(c.entity, c.visible);
+      } else if (c.kind === 'beam-width' || c.kind === 'smoke-size' || c.kind === 'smoke-opacity') {
+        session?.setEffectSize(c.kind, c.entity, c.size);
       } else if (c.kind === 'beam-visible') {
         session?.setBeamVisible(c.entity, c.visible);
       } else if (c.kind === 'dlight-active') {

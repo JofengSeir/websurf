@@ -933,6 +933,25 @@ export function getAmbientCubeUniform(mat: THREE.Material): AmbientCubeUniform |
 	return ambCubeUniformByMat.get(mat);
 }
 
+/** 保留注入链和程序缓存键，但每份材质独占可写的六向光照。 */
+export function cloneLitMaterial(source: THREE.Material): THREE.Material {
+	const copy = source.clone();
+	if (source.defines) copy.defines = { ...source.defines };
+	const cube = getAmbientCubeUniform(source);
+	copy.customProgramCacheKey = () => source.customProgramCacheKey();
+	if (!cube) {
+		copy.onBeforeCompile = source.onBeforeCompile;
+		return copy;
+	}
+	const own = { gain: cube.gain, value: cube.value.map(v => v.clone()) };
+	ambCubeUniformByMat.set(copy, own);
+	copy.onBeforeCompile = (shader, renderer) => {
+		source.onBeforeCompile(shader, renderer);
+		shader.uniforms.vbspAmbCube = own;
+	};
+	return copy;
+}
+
 /** prop 静态光照：leaf ambient cube（6 面线性 RGB）按法线平方加权乘入 fullbright 材质；`ambientGain` 是 cube 路径共享的量级补偿。 */
 function applyAmbientCubeIfAny(mesh: THREE.Mesh, mat: THREE.MeshBasicMaterial, ambientGain = 1): void {
 	// cube 写在 node extras 上（`src/wasm-core/model_integrator/mod.rs` 里把 `ambient_cube` 写成 `extras.ambientCube` 的那一段），而 mul

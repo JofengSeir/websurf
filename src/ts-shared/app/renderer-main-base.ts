@@ -7,7 +7,7 @@ import {
 } from './compute-cap.js';
 import type { PredictionPhysState } from './player-presentation.js';
 import type { SimClock } from './sim-clock.js';
-import { EntityGameplay, type VScriptRuntimeLike } from '../gameplay/entity-gameplay.js';
+import { BASE_MOVE_SPEEDS, EntityGameplay, type VScriptRuntimeLike } from '../gameplay/entity-gameplay.js';
 import type { EntitySystemStats } from '../entity/entity-system.js';
 import type { RawPlayerState } from '../entity/host.js';
 import type { EntityEvent, ThrusterState, WorldTextUpdate } from '../entity/types.js';
@@ -200,6 +200,7 @@ export abstract class RendererMainBase {
   protected defaultAutobhop = true;
   protected defaultBhopSpeedClamp = false;
   protected defaultGravity = 800;
+  private readonly baseSpeeds = { ...BASE_MOVE_SPEEDS };
 
   /** 移动刷子/旋转实体的三槽插值轨迹：与相机共用同一固定步长相位，适配 60Hz/144Hz/240Hz 等所有刷新率。 */
   private readonly brushOffsetTracks = new Map<number, {
@@ -540,9 +541,14 @@ export abstract class RendererMainBase {
   /** 物理参数同步到物理实例，并把反算的 `jump_height` 同步给共享实体宿主。 */
   setPredictionParams(params: Record<string, unknown>): void {
     try {
-      this.getPredictionPhys()?.set_params(JSON.stringify(params));
+      this.getPredictionPhys()?.set_params(JSON.stringify(this.gameplay?.withMovementScales(params) ?? params));
     } catch (err) {
       console.error('[renderer] set_params 失败:', err);
+      return;
+    }
+    for (const key of Object.keys(this.baseSpeeds) as (keyof typeof BASE_MOVE_SPEEDS)[]) {
+      const value = params[key];
+      if (typeof value === 'number' && Number.isFinite(value)) this.baseSpeeds[key] = value;
     }
     const jumpHeight = params.jump_height;
     if (typeof jumpHeight === 'number' && Number.isFinite(jumpHeight) && jumpHeight > 0) {
@@ -685,6 +691,7 @@ export abstract class RendererMainBase {
     this.brushOffsetTracks.clear();
     this.brushRotTracks.clear();
     this.gameplay = new EntityGameplay({
+      baseSpeeds: this.baseSpeeds,
       getPlayerState: () =>
         ((this.getPredictionPhys()?.state() as RawPlayerState | undefined) ?? { posX: 0, posY: 0, posZ: 0 }),
       // EntityGameplay 期望完整 PhysWorld；此处按结构透传，物理侧实为 PhysWorld 实例。
@@ -694,6 +701,11 @@ export abstract class RendererMainBase {
       defaultBhopSpeedClamp: this.defaultBhopSpeedClamp,
       initialUserSpeedCap: opts.initialUserSpeedCap,
       onEntityEvent: (event) => {
+        if (event.kind === 'beam-width' || event.kind === 'smoke-size' || event.kind === 'smoke-opacity') {
+          const size = Number(event.detail);
+          this.session?.setEffectSize(event.kind, event.entityIndex, size);
+          emitCmd?.({ kind: event.kind, entity: event.entityIndex, size });
+        }
         this.screenFade?.onEvent(event);
         this.gameTextOverlay?.onEvent(event);
         this.runtimeTeleport?.onEntityEvent(event);
@@ -715,7 +727,12 @@ export abstract class RendererMainBase {
         this.onRoundStateChange?.(state);
       },
       onRoundTransition: (kind, info) => {
+        // 新回合会复用实体编号，首个位姿必须直达主线程和 Worker，不能与旧样本插值。
+        this.brushOffsetTracks.clear();
+        this.brushRotTracks.clear();
         this.weapons?.onRoundTransition?.(kind, info.playerAlive);
+        this.screenFade?.onMapLoad();
+        this.gameTextOverlay?.onMapLoad();
         this.session?.resetRoundVisualState();
         emitCmd?.({ kind: 'round-reset' });
       },
@@ -743,7 +760,7 @@ export abstract class RendererMainBase {
       },
       onBrushOffsetChange: (entity, offset) => {
         const copy: [number, number, number] = [offset[0], offset[1], offset[2]];
-        if (!this.simClock?.running) {
+        if (!this.simClock?.running || this.isPoseHeld()) {
           this.brushOffsetTracks.delete(entity);
           this.brushVisibility?.setEntityOffset(entity, copy);
           this.session?.setEntityOffset(entity, copy);
@@ -768,7 +785,7 @@ export abstract class RendererMainBase {
       },
       onBrushRotationChange: (entity, angles) => {
         const copy: [number, number, number] = [angles[0], angles[1], angles[2]];
-        if (!this.simClock?.running) {
+        if (!this.simClock?.running || this.isPoseHeld()) {
           this.brushRotTracks.delete(entity);
           this.brushVisibility?.setEntityRotation(entity, copy);
           this.session?.setEntityRotation(entity, copy);
@@ -795,17 +812,32 @@ export abstract class RendererMainBase {
         this.brushVisibility?.setEntityHidden(entity, !visible);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !visible });
       },
-      onBrushClone: (srcEntity, dstEntity, offset) => {
-        const cloned = this.brushVisibility?.cloneEntityGroup(srcEntity, dstEntity, offset);
+      onBrushClone: (srcEntity, dstEntity, offset, rotation) => {
+        const cloned = this.brushVisibility?.cloneEntityGroup(srcEntity, dstEntity, offset, rotation);
         if (cloned) {
           this.session?.registerDynamicEntityGroup(dstEntity, cloned as Parameters<RenderSession['registerDynamicEntityGroup']>[1]);
         }
-        this.session?.cloneExtraEntity(srcEntity, dstEntity, offset);
+        const system = this.gameplay?.system;
+        const copy = system?.getEntity(dstEntity);
+        // Resolve after template name fixup so simultaneous shots track their own movers.
+        const anchor = (key: string) => {
+          const name = copy?.getRaw(key)?.trim();
+          return name ? system?.entList.findFirstByName(name)?.index ?? null : null;
+        };
+        const anchors = copy?.classname === 'env_beam'
+          ? [anchor('LightningStart'), anchor('LightningEnd')] as const : undefined;
+        // 源实体 origin = 克隆后 origin − 本次平移；旋转绕它进行（与模版 CreateInstance 等价）。
+        const pivot: [number, number, number] | undefined = copy
+          ? [copy.origin[0] - offset[0], copy.origin[1] - offset[1], copy.origin[2] - offset[2]]
+          : undefined;
+        this.session?.cloneExtraEntity(srcEntity, dstEntity, offset, anchors, rotation, pivot);
         emitCmd?.({
-          kind: 'brush-clone',
+          kind: 'brush-clone', anchors,
           srcEntity,
           dstEntity,
           offset: [offset[0], offset[1], offset[2]],
+          rotation: rotation ? [rotation[0], rotation[1], rotation[2]] : undefined,
+          pivot,
         });
       },
       onBrushRemove: (entity) => {

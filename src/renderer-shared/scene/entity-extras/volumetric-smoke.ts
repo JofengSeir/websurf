@@ -8,11 +8,16 @@ import { parseEntityColor } from './colors.js';
 import type { DustVolumeBox } from './dustmotes.js';
 import type { EntityExtrasPvs } from './index.js';
 import { makeSmokeCloudTexture } from './textures.js';
+import { threeEulerToWorldQuat, worldQuatRotate } from '../../../ts-shared/coords.js';
 
 const SMOKE_RENDER_ORDER = 11;
 const MAX_TOTAL_PUFFS = 420;
 const MAX_PER_EMITTER = 56;
+// 动态烟尾可能同时标示多条伤害轨迹，独立预留满密度实例，避免先发的烟团耗尽静态预算。
+const DYNAMIC_PUFF_CAPACITY = 32 * MAX_PER_EMITTER;
 const MIN_PER_EMITTER = 6;
+const CLOUD_UV = { u0: 0, u1: 0.5, v0: 0, v1: 1 };
+const TRAIL_UV = { u0: 0.5, u1: 1, v0: 0, v1: 1 };
 
 export type SmokeEmitterKind = 'smokestack' | 'steam' | 'smoketrail' | 'smokevolume' | 'dustcloud';
 
@@ -161,7 +166,7 @@ export function collectVolumetricSmokeEmitters(
       parseEntityColor(kv(block, 'startcolor', 'startcolor'), undefined, color1, [160, 165, 175]);
       parseEntityColor(kv(block, 'endcolor', 'endcolor'), undefined, color2, [90, 95, 105]);
       const opacity = numKv(block, 'opacity', 'opacity', 0.5);
-      const alpha = Math.min(0.45, Math.max(0.06, opacity * 0.45));
+      const alpha = Math.min(1, Math.max(0, opacity));
       out.push({
         entityIndex,
         kind: 'smoketrail',
@@ -277,8 +282,18 @@ interface PuffSeed {
 
 interface CompiledSmokeEmitter {
   emitter: VolumetricSmokeEmitter;
+  baseOrigin: [number, number, number];
+  initialActive: boolean;
+  initialAlpha: number;
+  initialSize: number;
   slotStart: number;
   puffs: PuffSeed[];
+  clonePuffs: PuffSeed[];
+  /** 每个烟尾实例独占发射历史，模板只共享不可变的随机种子。 */
+  trail?: { origin: [number, number, number]; size: number }[];
+  lastUpdate?: number;
+  lastOrigin?: [number, number, number];
+  startedAt?: number;
   /** 正交基向量，用于点发射类垂直于 dir 的扩散。 */
   sideA: [number, number, number];
   sideB: [number, number, number];
@@ -310,6 +325,8 @@ export class VolumetricSmoke {
   private readonly texture: THREE.Texture;
   private readonly batch: BillboardQuadBatch;
   private readonly basis: BillboardBasis = { rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
+  private readonly spin: BillboardBasis = { ...this.basis };
+  private readonly trailTint = new THREE.Color();
   private readonly camPos = new THREE.Vector3();
   private elapsed = 0;
 
@@ -327,7 +344,7 @@ export class VolumetricSmoke {
         const est = Math.round(Math.cbrt(vol) / 14);
         return Math.min(MAX_PER_EMITTER, Math.max(MIN_PER_EMITTER, est));
       }
-      return Math.min(MAX_PER_EMITTER, Math.max(MIN_PER_EMITTER, Math.round(e.rate * e.lifetime * 0.45)));
+      return Math.min(MAX_PER_EMITTER, Math.max(MIN_PER_EMITTER, Math.round(e.rate * e.lifetime * (e.kind === 'smoketrail' ? 1 : 0.45))));
     });
     const totalDesired = desired.reduce((a, b) => a + b, 0);
     const scale = totalDesired > MAX_TOTAL_PUFFS ? MAX_TOTAL_PUFFS / totalDesired : 1;
@@ -338,7 +355,9 @@ export class VolumetricSmoke {
       const n = Math.max(4, Math.floor(desired[i] * scale));
       const rng = mulberry32(e.entityIndex * 1597334677 + 31);
       const puffs: PuffSeed[] = [];
-      for (let p = 0; p < n; p++) {
+      // 模板副本使用独立预算，按发射率与寿命还原烟尾密度。
+      const seedCount = e.kind === 'smoketrail' ? desired[i] : n;
+      for (let p = 0; p < seedCount; p++) {
         puffs.push({
           phase0: (p + rng() * 0.7) / n,
           u0: rng(),
@@ -353,8 +372,13 @@ export class VolumetricSmoke {
       const ortho = orthoBasis(e.dir);
       const compiled: CompiledSmokeEmitter = {
         emitter: e,
+        baseOrigin: [...e.origin],
+        initialActive: e.active,
+        initialAlpha: e.alpha,
+        initialSize: e.startSize,
         slotStart: totalSlots,
-        puffs,
+        puffs: seedCount === n ? puffs : puffs.slice(0, n),
+        clonePuffs: puffs,
         sideA: ortho.a,
         sideB: ortho.b,
         cluster: null,
@@ -365,13 +389,34 @@ export class VolumetricSmoke {
       totalSlots += n;
     }
 
-    this.batch = new BillboardQuadBatch(this.texture, Math.max(1, totalSlots), SMOKE_RENDER_ORDER, 'normal');
+    this.batch = new BillboardQuadBatch(this.texture, totalSlots + DYNAMIC_PUFF_CAPACITY, SMOKE_RENDER_ORDER, 'normal');
     this.batch.mesh.name = 'volumetric-smoke-batch';
     this.root.add(this.batch.mesh);
   }
 
   get draws(): number {
     return this.emitters.length > 0 ? this.batch.draws : 0;
+  }
+
+  resetRoundState(): void {
+    for (const item of this.emitters) {
+      item.emitter.active = item.initialActive;
+      item.emitter.alpha = item.initialAlpha;
+      item.emitter.startSize = item.initialSize;
+      this.setEntityOffset(item.emitter.entityIndex, [0, 0, 0]);
+      item.trail = item.lastOrigin = item.lastUpdate = undefined;
+      item.startedAt = this.elapsed;
+    }
+  }
+
+  setOpacity(index: number, opacity: number): void {
+    const item = this.byEntity.get(index);
+    if (item && Number.isFinite(opacity)) item.emitter.alpha = Math.min(1, Math.max(0, opacity));
+  }
+
+  setStartSize(entityIndex: number, size: number): void {
+    const item = this.byEntity.get(entityIndex);
+    if (item) item.emitter.startSize = size;
   }
 
   setEntityActive(entityIndex: number, active: boolean): boolean {
@@ -386,16 +431,81 @@ export class VolumetricSmoke {
     return item ? item.emitter.active : null;
   }
 
+  // Template suppression changes live state only. Each clone starts from the authored state.
+  cloneEntity(
+    src: number,
+    dst: number,
+    offset: readonly [number, number, number],
+    rotation?: readonly [number, number, number],
+    pivot?: readonly [number, number, number],
+  ): boolean {
+    const source = this.byEntity.get(src);
+    if (!source || src === dst) return false;
+    if (this.byEntity.has(dst) && !this.removeEntity(dst)) return false;
+    const last = this.emitters[this.emitters.length - 1];
+    const slotStart = last.slotStart + last.puffs.length;
+    const firstClone = this.emitters[this.count];
+    if (firstClone && slotStart + source.clonePuffs.length - firstClone.slotStart > DYNAMIC_PUFF_CAPACITY) return false;
+    const origin: [number, number, number] = [
+      source.baseOrigin[0] + offset[0], source.baseOrigin[1] + offset[1], source.baseOrigin[2] + offset[2],
+    ];
+    const dir: [number, number, number] = [source.emitter.dir[0], source.emitter.dir[1], source.emitter.dir[2]];
+    let box = source.emitter.box;
+    if (rotation && pivot) {
+      const q = threeEulerToWorldQuat([rotation[0], rotation[1], rotation[2]]);
+      const d = worldQuatRotate(q, dir);
+      dir[0] = d[0]; dir[1] = d[1]; dir[2] = d[2];
+      if (box) {
+        let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (let xi = 0; xi < 2; xi++) for (let yi = 0; yi < 2; yi++) for (let zi = 0; zi < 2; zi++) {
+          const r = worldQuatRotate(q, [
+            (xi ? box.maxs[0] : box.mins[0]) - pivot[0],
+            (yi ? box.maxs[1] : box.mins[1]) - pivot[1],
+            (zi ? box.maxs[2] : box.mins[2]) - pivot[2],
+          ]);
+          const x = r[0] + pivot[0] + offset[0], y = r[1] + pivot[1] + offset[1], z = r[2] + pivot[2] + offset[2];
+          if (x < minX) minX = x; if (x > maxX) maxX = x;
+          if (y < minY) minY = y; if (y > maxY) maxY = y;
+          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+        }
+        const bb = { mins: [minX, minY, minZ] as [number, number, number], maxs: [maxX, maxY, maxZ] as [number, number, number] };
+        origin[0] = (minX + maxX) / 2; origin[1] = (minY + maxY) / 2; origin[2] = (minZ + maxZ) / 2;
+        box = bb;
+      }
+    }
+    const emitter = { ...source.emitter, entityIndex: dst, active: source.initialActive, origin, dir, box };
+    const ortho = rotation && pivot ? orthoBasis(dir) : { a: source.sideA, b: source.sideB };
+    const clone: CompiledSmokeEmitter = {
+      ...source, emitter, puffs: source.clonePuffs, trail: undefined, lastUpdate: undefined, lastOrigin: undefined, startedAt: this.elapsed,
+      baseOrigin: [...origin], sideA: ortho.a, sideB: ortho.b, slotStart, cluster: null, wasVisible: true,
+    };
+    this.emitters.push(clone);
+    this.byEntity.set(dst, clone);
+    return true;
+  }
+
+  removeEntity(index: number): boolean {
+    const item = this.byEntity.get(index);
+    if (!item) return false;
+    const pos = this.emitters.indexOf(item, this.count);
+    if (pos < 0) return false;
+    this.byEntity.delete(index);
+    this.emitters.splice(pos, 1);
+    let end = item.slotStart;
+    for (let i = pos; i < this.emitters.length; i++) {
+      const moved = this.emitters[i];
+      moved.slotStart = end;
+      moved.wasVisible = true;
+      end += moved.puffs.length;
+    }
+    for (let i = 0; i < item.puffs.length; i++) this.batch.collapseAt(end + i);
+    return true;
+  }
+
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     const item = this.byEntity.get(entityIndex);
     if (!item) return;
-    const base = item.emitter as VolumetricSmokeEmitter & { baseOrigin?: [number, number, number] };
-    if (!base.baseOrigin) {
-      base.baseOrigin = [item.emitter.origin[0], item.emitter.origin[1], item.emitter.origin[2]];
-    }
-    item.emitter.origin[0] = base.baseOrigin[0] + offset[0];
-    item.emitter.origin[1] = base.baseOrigin[1] + offset[1];
-    item.emitter.origin[2] = base.baseOrigin[2] + offset[2];
+    for (let i = 0; i < 3; i++) item.emitter.origin[i] = item.baseOrigin[i] + offset[i];
     item.cluster = null;
   }
 
@@ -442,18 +552,19 @@ export class VolumetricSmoke {
             this.batch.collapseAt(entry.slotStart + p);
           }
           entry.wasVisible = false;
+          entry.lastOrigin = undefined;
         }
         continue;
       }
       entry.wasVisible = true;
 
       if (e.box) {
-        const minX = e.box.mins[0];
-        const minY = e.box.mins[1];
-        const minZ = e.box.mins[2];
-        const spanX = Math.max(1, e.box.maxs[0] - minX);
-        const spanY = Math.max(1, e.box.maxs[1] - minY);
-        const spanZ = Math.max(1, e.box.maxs[2] - minZ);
+        const spanX = Math.max(1, e.box.maxs[0] - e.box.mins[0]);
+        const spanY = Math.max(1, e.box.maxs[1] - e.box.mins[1]);
+        const spanZ = Math.max(1, e.box.maxs[2] - e.box.mins[2]);
+        const minX = e.origin[0] - spanX / 2;
+        const minY = e.origin[1] - spanY / 2;
+        const minZ = e.origin[2] - spanZ / 2;
         for (let p = 0; p < entry.puffs.length; p++) {
           const pf = entry.puffs[p];
           const phase = (pf.phase0 + t / e.lifetime) % 1;
@@ -478,8 +589,11 @@ export class VolumetricSmoke {
             g,
             b,
             e.alpha * lifeFade * distFade,
+            CLOUD_UV,
           );
         }
+      } else if (e.kind === 'smoketrail') {
+        this.writeTrail(entry, distFade);
       } else {
         for (let p = 0; p < entry.puffs.length; p++) {
           const pf = entry.puffs[p];
@@ -513,11 +627,70 @@ export class VolumetricSmoke {
             e.color1.g,
             e.color1.b,
             e.alpha * lifeFade * distFade,
+            CLOUD_UV,
           );
         }
       }
     }
     this.batch.end(true);
+  }
+
+  private writeTrail(entry: CompiledSmokeEmitter, distFade: number): void {
+    const { emitter: e, puffs } = entry;
+    const trail = entry.trail ??= puffs.map(() => ({ origin: [...e.origin] as [number, number, number], size: e.startSize }));
+    const elapsed = this.elapsed - (entry.lastUpdate ?? this.elapsed);
+    const previous = entry.lastOrigin ??= [...e.origin];
+    entry.lastUpdate = this.elapsed;
+    const basis = this.basis;
+    // 从新到旧绘制，收缩的深色烟芯覆盖外层。相位回绕时才从发射器取新的位置与尺寸。
+    const duration = this.elapsed - (entry.startedAt ?? 0);
+    const cycle = duration / e.lifetime * puffs.length;
+    const first = (puffs.length - Math.floor(cycle) % puffs.length) % puffs.length;
+    for (let p = 0; p < puffs.length; p++) {
+      const index = (first + p) % puffs.length;
+      const seed = puffs[index];
+      const particle = trail[index];
+      const phase = (p + cycle % 1) / puffs.length;
+      const age = phase * e.lifetime;
+      if (p > cycle) {
+        this.batch.collapseAt(entry.slotStart + p);
+        continue;
+      }
+      if (age < elapsed) {
+        // 一帧中可能发射多颗粒子，按各自出生时刻采样，避免高速移动时叠成断点。
+        const t = age / elapsed;
+        for (let axis = 0; axis < 3; axis++) {
+          particle.origin[axis] = e.origin[axis] + (previous[axis] - e.origin[axis]) * t;
+        }
+        particle.size = e.startSize;
+      }
+      const angle = seed.spreadAngle + age * (seed.u0 - 0.5);
+      const ca = Math.cos(angle), sa = Math.sin(angle);
+      const spin = this.spin;
+      spin.rx = basis.rx * ca + basis.ux * sa;
+      spin.ry = basis.ry * ca + basis.uy * sa;
+      spin.rz = basis.rz * ca + basis.uz * sa;
+      spin.ux = basis.ux * ca - basis.rx * sa;
+      spin.uy = basis.uy * ca - basis.ry * sa;
+      spin.uz = basis.uz * ca - basis.rz * sa;
+      const radial = (e.baseSpread + e.spreadSpeed * age) * seed.spreadMag;
+      const travel = e.speed * age;
+      const size = (particle.size + (e.endSize - particle.size) * phase) * seed.sizeJitter;
+      // CSmokeParticle 按剩余寿命衰减出生色的 RGB 字节，透明度独立走正弦包络。
+      const tint = this.trailTint.copy(e.color1).convertLinearToSRGB()
+        .multiplyScalar(1 - phase).convertSRGBToLinear();
+      this.batch.billboardAt(
+        entry.slotStart + p,
+        particle.origin[0] + e.dir[0] * travel + radial * (entry.sideA[0] * ca + entry.sideB[0] * sa),
+        particle.origin[1] + e.dir[1] * travel + radial * (entry.sideA[1] * ca + entry.sideB[1] * sa),
+        particle.origin[2] + e.dir[2] * travel + radial * (entry.sideA[2] * ca + entry.sideB[2] * sa),
+        size, size, spin,
+        tint.r, tint.g, tint.b,
+        e.alpha * Math.sin(Math.PI * phase) * distFade,
+        TRAIL_UV,
+      );
+    }
+    for (let axis = 0; axis < 3; axis++) previous[axis] = e.origin[axis];
   }
 
   dispose(): void {

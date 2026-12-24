@@ -70,6 +70,8 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         model_raw: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         teleport_offset: Option<[f32; 3]>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        landmark_origin: Option<[f32; 3]>,
     }
 
     #[derive(serde::Serialize)]
@@ -254,20 +256,57 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         out
     }
 
-    let mut teleports: Vec<TeleportDest> = Vec::new();
-    let mut triggers: Vec<TeleportTrigger> = Vec::new();
-    let mut dest_names_added: std::collections::HashSet<String> = std::collections::HashSet::new();
+    #[derive(Clone)]
+    struct DestEntity {
+        index: usize,
+        targetname: String,
+        origin: [f32; 3],
+        origin_raw: String,
+        angles: [f32; 3],
+        angles_raw: Option<String>,
+    }
 
-    // 供 landmark 相对传送与非 info_teleport_destination 落点（如 trigger_multiple / info_target）查询：
-    // targetname(小写) -> (entity_index, origin_yup, angles, origin_raw, angles_raw, is_dest)
-    let mut entity_origins: std::collections::HashMap<
-        String,
-        (usize, [f32; 3], [f32; 3], String, Option<String>, bool),
-    > = std::collections::HashMap::new();
+    let mut triggers: Vec<TeleportTrigger> = Vec::new();
+    // 标准 info_teleport_destination* 全部保留（含同名重复）；其他命名实体只有被普通
+    // trigger_teleport 的 target 命中时才成为目的地（不同 BSP 可能用 info_target /
+    // point_spotlight 等非标准类作落点）。clock 顺序保持 BSP 实体顺序供同名回退使用。
+    let mut standard_dests: Vec<DestEntity> = Vec::new();
+    let mut named_dests: std::collections::HashMap<String, Vec<DestEntity>> =
+        std::collections::HashMap::new();
+    // 供 landmark 相对传送查询：targetname(小写) -> 首个同名实体的 Y-up origin。
+    let mut entity_origins: std::collections::HashMap<String, [f32; 3]> =
+        std::collections::HashMap::new();
     for (idx, ent) in bsp.entities.iter().enumerate() {
         let Ok(tname) = ent.prop("targetname") else {
             continue;
         };
+        let classname = ent.prop("classname").unwrap_or("");
+        let is_standard_dest = classname == "info_teleport_destination"
+            || classname.starts_with("info_teleport_destination_");
+        if is_standard_dest {
+            let origin_raw = ent.prop("origin").unwrap_or("").to_string();
+            let parsed_origin = parse_vec3(&origin_raw);
+            let key = tname.trim().to_ascii_lowercase();
+            if let (false, Some(origin)) = (key.is_empty(), parsed_origin) {
+                entity_origins
+                    .entry(key)
+                    .or_insert_with(|| rotate_yup(origin));
+            }
+            let angles_raw = ent.prop("angles").ok().map(|s| s.to_string());
+            let angles = angles_raw
+                .as_ref()
+                .and_then(|s| parse_vec3(s))
+                .unwrap_or([0.0, 0.0, 0.0]);
+            standard_dests.push(DestEntity {
+                index: idx,
+                targetname: tname.to_string(),
+                origin: parsed_origin.unwrap_or([0.0, 0.0, 0.0]),
+                origin_raw,
+                angles,
+                angles_raw,
+            });
+            continue;
+        }
         let key = tname.trim().to_ascii_lowercase();
         if key.is_empty() {
             continue;
@@ -278,29 +317,23 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         let Some(origin) = parse_vec3(origin_raw) else {
             continue;
         };
-        let classname = ent.prop("classname").unwrap_or("");
-        let is_dest = classname == "info_teleport_destination"
-            || classname.starts_with("info_teleport_destination_");
-        // 同名实体保留实体列表顺序的第一条（含重复 info_teleport_destination）。
-        if entity_origins.contains_key(&key) {
-            continue;
-        }
+        // 同名实体在 landmark 查询中保留实体列表顺序第一条。
+        entity_origins
+            .entry(key.clone())
+            .or_insert_with(|| rotate_yup(origin));
         let angles_raw = ent.prop("angles").ok().map(|s| s.to_string());
         let angles = angles_raw
             .as_ref()
             .and_then(|s| parse_vec3(s))
             .unwrap_or([0.0, 0.0, 0.0]);
-        entity_origins.insert(
-            key,
-            (
-                idx,
-                rotate_yup(origin),
-                angles,
-                origin_raw.to_string(),
-                angles_raw,
-                is_dest,
-            ),
-        );
+        named_dests.entry(key).or_default().push(DestEntity {
+            index: idx,
+            targetname: tname.to_string(),
+            origin,
+            origin_raw: origin_raw.to_string(),
+            angles,
+            angles_raw,
+        });
     }
 
     // filter 定义表：支持名称 / 类 / 队伍；未知引用标 `filter_unknown` 交运行期保守拒绝。
@@ -311,35 +344,6 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         let Ok(classname) = ent.prop("classname") else {
             continue;
         };
-        // 只认 info_teleport_destination 与 info_teleport_destination_<后缀> 两种名字；
-        // info_target 等同族实体不算传送目标点。
-        if classname == "info_teleport_destination"
-            || classname.starts_with("info_teleport_destination_")
-        {
-            let Ok(targetname) = ent.prop("targetname") else {
-                continue;
-            };
-            let targetname = targetname.to_string();
-            let origin_raw = ent.prop("origin").unwrap_or("").to_string();
-            let origin = parse_vec3(&origin_raw).unwrap_or([0.0, 0.0, 0.0]);
-            let angles_raw = ent.prop("angles").ok().map(|s| s.to_string());
-            let angles = angles_raw
-                .as_ref()
-                .and_then(|s| parse_vec3(s))
-                .unwrap_or([0.0, 0.0, 0.0]);
-            // 同名信息落点保留实体顺序第一条，后续重复项不再产出。
-            if !dest_names_added.insert(targetname.to_ascii_lowercase()) {
-                continue;
-            }
-            teleports.push(TeleportDest {
-                index: idx,
-                targetname,
-                origin: rotate_yup(origin),
-                angles,
-                origin_raw,
-                angles_raw,
-            });
-        }
         // 只收这三种 classname；通用触发器（trigger_multiple 等）不入列表。
         if classname == "trigger_teleport"
             || classname == "trigger_teleport_random"
@@ -359,43 +363,27 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                 Err(_) if is_relative_class => String::new(),
                 Err(_) => continue,
             };
-            let target_lower = target.trim().to_ascii_lowercase();
             let teleport_offset = if is_relative_class {
                 ent.prop("teleportoffset")
                     .ok()
                     .and_then(parse_vec3)
                     .map(rotate_yup)
-            } else if let Some(lm_key) = landmark_name.as_deref() {
-                let lm_pos = entity_origins
-                    .get(lm_key)
-                    .map(|e| e.1)
-                    .or_else(|| {
-                        let self_name = ent.prop("targetname").ok()?.trim().to_ascii_lowercase();
-                        (self_name == lm_key).then_some(origin_yup)
-                    });
-                let dest_pos = entity_origins.get(&target_lower).map(|e| e.1);
-                match (lm_pos, dest_pos) {
-                    (Some(lm), Some(dest)) => {
-                        Some([dest[0] - lm[0], dest[1] - lm[1], dest[2] - lm[2]])
-                    }
-                    _ => None,
-                }
             } else {
                 None
             };
-            if teleport_offset.is_none() && !target_lower.is_empty() && !dest_names_added.contains(&target_lower) {
-                if let Some((d_idx, d_pos, d_ang, d_oraw, d_araw, _)) = entity_origins.get(&target_lower) {
-                    dest_names_added.insert(target_lower.clone());
-                    teleports.push(TeleportDest {
-                        index: *d_idx,
-                        targetname: target.clone(),
-                        origin: *d_pos,
-                        angles: *d_ang,
-                        origin_raw: d_oraw.clone(),
-                        angles_raw: d_araw.clone(),
-                    });
-                }
-            }
+            let landmark_origin = if is_relative_class {
+                None
+            } else if let Some(lm_key) = landmark_name.as_deref() {
+                entity_origins
+                    .get(lm_key)
+                    .copied()
+                    .or_else(|| {
+                        let self_name = ent.prop("targetname").ok()?.trim().to_ascii_lowercase();
+                        (self_name == lm_key).then_some(origin_yup)
+                    })
+            } else {
+                None
+            };
             if is_relative_class && teleport_offset.is_none() && target.is_empty() {
                 continue;
             }
@@ -527,6 +515,7 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                     origin_raw,
                     model_raw,
                     teleport_offset,
+                    landmark_origin,
                 });
             } else {
                 // 每个 brush 区域生成一个 trigger 条目（共享 target/origin/标志位）
@@ -556,20 +545,53 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
                         origin_raw: origin_raw.clone(),
                         model_raw: model_raw.clone(),
                         teleport_offset,
+                        landmark_origin,
                     });
                 }
             }
         }
     }
 
-    // 构建链接：trigger.target ↔ dest.targetname
+    // 组装目的地表：标准落点全部保留；非标准命名实体只保留被普通 trigger 目标名命中的项。
+    // 同名重复项都保留并按实体下标排序：运行期按顺序取首个存活项，Kill 首个后可回退到下一个。
+    let needed_names: std::collections::HashSet<String> = triggers
+        .iter()
+        .filter(|t| t.teleport_offset.is_none())
+        .map(|t| t.target.trim().to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    let mut dest_by_index: std::collections::BTreeMap<usize, DestEntity> =
+        std::collections::BTreeMap::new();
+    for d in standard_dests {
+        dest_by_index.insert(d.index, d);
+    }
+    for name in &needed_names {
+        if let Some(list) = named_dests.get(name) {
+            for d in list {
+                dest_by_index.entry(d.index).or_insert_with(|| d.clone());
+            }
+        }
+    }
+    let teleports: Vec<TeleportDest> = dest_by_index
+        .into_values()
+        .map(|d| TeleportDest {
+            index: d.index,
+            targetname: d.targetname,
+            origin: rotate_yup(d.origin),
+            angles: d.angles,
+            origin_raw: d.origin_raw,
+            angles_raw: d.angles_raw,
+        })
+        .collect();
+
+    // 构建链接：trigger.target ↔ dest.targetname（与运行期一致，ASCII 大小写不敏感）
     let mut links: Vec<TeleportLink> = Vec::new();
     let mut linked_dests = std::collections::HashSet::new();
     let mut linked_triggers = std::collections::HashSet::new();
 
     for (t_idx, trigger) in triggers.iter().enumerate() {
         for (d_idx, dest) in teleports.iter().enumerate() {
-            if dest.targetname == trigger.target {
+            if dest.targetname.eq_ignore_ascii_case(&trigger.target) {
                 links.push(TeleportLink {
                     trigger_idx: t_idx,
                     dest_idx: d_idx,
@@ -763,12 +785,7 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
     };
 
     // ---- 5. 紧凑导出每 leaf 的 ambient cube（25B/leaf: valid + 6x ColorRgbExp32），与 Bsp::ambient_cube_at_point 同 HDR/LDR 口径 ----
-    let use_hdr = !bsp.leaf_ambient_lighting_hdr.is_empty() && !bsp.leaf_ambient_indices_hdr.is_empty();
-    let (amb_indices, amb_samples) = if use_hdr {
-        (&bsp.leaf_ambient_indices_hdr, &bsp.leaf_ambient_lighting_hdr)
-    } else {
-        (&bsp.leaf_ambient_indices, &bsp.leaf_ambient_lighting)
-    };
+    let (amb_indices, amb_samples) = bsp.leaf_ambient_tables();
     let leaf_ambient_b64 = if !amb_indices.is_empty() && !amb_samples.is_empty() {
         let mut raw = vec![0u8; bsp.leaves.len() * 25];
         for (li, idx) in amb_indices.iter().take(bsp.leaves.len()).enumerate() {
@@ -875,25 +892,80 @@ pub(crate) fn export_model_phy_colliders_data(
     bsp: &vbsp::Bsp,
     pak: &PakfileModels,
 ) -> Result<Vec<TriMeshData>, JsValue> {
+    let mut out = Vec::new();
+    for_each_phy_mesh(bsp, pak, None, |_, mesh| out.push(mesh));
+    Ok(out)
+}
+
+/// 无父级的刚性 prop 使用实体编号控制碰撞，不能并入永久生效的静态三角网格。
+#[cfg(all(feature = "phys", any(feature = "glb-lite", feature = "debug-tools")))]
+pub(crate) fn append_prop_hulls(
+    bsp: &vbsp::Bsp,
+    processor: &super::BspProcessor,
+    out: &mut Vec<super::common::WasmBrush>,
+) {
+    use super::common::{WasmBrush, WasmBrushPlane};
+    use websurf_phys::phys::{phy_hulls, world::TriMesh};
+    let ids: std::collections::HashSet<u32> = bsp.entities.iter().enumerate()
+        .filter(|(_, e)| {
+            matches!(e.prop("classname").ok(), Some("prop_dynamic" | "prop_dynamic_override"))
+                && e.prop("solid").ok() == Some("6")
+                && e.prop("parentname").unwrap_or("").is_empty()
+                && e.prop("defaultanim").unwrap_or("").is_empty()
+                && e.prop("randomanimation").ok() != Some("1")
+        })
+        .map(|(id, _)| id as u32).collect();
+    if ids.is_empty() { return; }
+    let Ok(pak) = processor.collect_models_for(bsp, websurf_wasm_core::render_bundle::VhvLog::Always) else { return; };
+    let entities: Vec<_> = model_integrator::collect_model_entities(bsp).into_iter()
+        .filter(|e| ids.contains(&e.source.entity_index)).collect();
+    for_each_phy_mesh(bsp, &pak, Some(&entities), |id, mesh| {
+        let Some(id) = id else { return; };
+        let tri = TriMesh {
+            name: mesh.name,
+            vertices: mesh.vertices.into_iter().map(|v| v.map(f64::from)).collect(),
+            indices: mesh.indices,
+            min: mesh.min.map(f64::from),
+            max: mesh.max.map(f64::from),
+        };
+        let (pieces, _, _) = phy_hulls::mesh_to_brushes(&tri);
+        for piece in pieces {
+            out.push(WasmBrush {
+                entity: id as i32,
+                start_solid: true,
+                is_solid: true,
+                is_ladder: false,
+                min: piece.min.map(|v| v as f32),
+                max: piece.max.map(|v| v as f32),
+                planes: piece.planes.into_iter().map(|p| WasmBrushPlane {
+                    normal: p.normal.map(|v| v as f32),
+                    dist: p.dist as f32,
+                    is_real_face: None,
+                    is_bevel: None,
+                }).collect(),
+            });
+        }
+    });
+}
+
+#[cfg(any(feature = "glb-lite", feature = "debug-tools"))]
+fn for_each_phy_mesh(
+    bsp: &vbsp::Bsp,
+    pak: &PakfileModels,
+    entities: Option<&[model_integrator::ModelEntity]>,
+    mut emit: impl FnMut(Option<u32>, TriMeshData),
+) {
     let models = &pak.models;
-    let static_props = &pak.static_props;
-    if models.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let no_entities: Vec<model_integrator::Entity> = Vec::new();
-
+    let static_props = if entities.is_some() { &[][..] } else { pak.static_props.as_slice() };
     const MAX_TRI_TOTAL: usize = 200_000;
-    let mut out: Vec<TriMeshData> = Vec::new();
     let mut tri_total = 0usize;
 
     for m in models {
         if tri_total >= MAX_TRI_TOTAL {
             break;
         }
-        // 只处理被 static_props 引用的模型；无 .phy 条目或解析失败即跳过该模型
         let placements =
-            model_integrator::resolve_placements(&m.name, &no_entities, static_props);
+            model_integrator::resolve_placements(&m.name, entities.unwrap_or_default(), static_props);
         let placements: Vec<_> = placements
             .into_iter()
             .filter(|p| p.solid != Some(0))
@@ -981,7 +1053,7 @@ pub(crate) fn export_model_phy_colliders_data(
                 continue;
             }
             tri_total += tris.len();
-            out.push(TriMeshData {
+            emit(p.source.as_ref().map(|src| src.entity_index), TriMeshData {
                 name: m.name.clone(),
                 surfaceprop: Some(sprop.clone()),
                 vertices: verts,
@@ -992,7 +1064,6 @@ pub(crate) fn export_model_phy_colliders_data(
         }
     }
 
-    Ok(out)
 }
 
 /// JSON 出口（对外字符串契约不变）。

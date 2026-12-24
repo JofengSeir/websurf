@@ -363,7 +363,7 @@ export class BrushEntityVisibility {
   /** 运行期克隆出来的动态实体组（只含克隆体，不含原生母版）。 */
   private readonly clonedGroups = new Map<number, GroupLike>();
   /** 期望的克隆体映射（dstEntity -> { src, offset }），用于 refresh() 重放。 */
-  private readonly desiredClones = new Map<number, { src: number; offset: [number, number, number] }>();
+  private readonly desiredClones = new Map<number, { src: number; offset: [number, number, number]; rotation?: [number, number, number] }>();
   /** 克隆体创建/重放后的宿主回调（同步注册到 RenderSession.dynGroups）。 */
   private onGroupCloned: ((entityIndex: number, group: GroupLike) => void) | null = null;
   /** 每组的出生位置（组位移 = 出生位置 + 绝对偏移；restoreAll 归位用）。 */
@@ -628,13 +628,18 @@ export class BrushEntityVisibility {
     this.onGroupCloned = observer;
   }
 
-  /** 运行期克隆动态实体组到 `dstEntityIndex` 并平移 `offset`。 */
+  /** 运行期克隆动态实体组到 `dstEntityIndex` 并平移 `offset`；`rotation`（three 欧拉 XYZ 弧度）绕副本枢轴旋转。 */
   cloneEntityGroup(
     srcEntityIndex: number,
     dstEntityIndex: number,
     offset: [number, number, number],
+    rotation?: [number, number, number],
   ): GroupLike | null {
-    this.desiredClones.set(dstEntityIndex, { src: srcEntityIndex, offset: [offset[0], offset[1], offset[2]] });
+    this.desiredClones.set(dstEntityIndex, {
+      src: srcEntityIndex,
+      offset: [offset[0], offset[1], offset[2]],
+      rotation: rotation ? [rotation[0], rotation[1], rotation[2]] : undefined,
+    });
     if (this.clonedGroups.has(dstEntityIndex)) {
       this.removeClonedGroupOnly(dstEntityIndex);
     }
@@ -660,7 +665,7 @@ export class BrushEntityVisibility {
       srcBase[2] + offset[2],
     ];
     cloned.position.set(base[0], base[1], base[2]);
-    cloned.rotation?.set(0, 0, 0);
+    cloned.rotation?.set(rotation ? rotation[0] : 0, rotation ? rotation[1] : 0, rotation ? rotation[2] : 0);
     cloned.visible = true;
     const parent = srcGroup.parent ?? (this.root as Object3DLike | null);
     parent?.add?.(cloned);
@@ -727,7 +732,7 @@ export class BrushEntityVisibility {
     this.sceneLoaded = root !== null;
     if (root) this.collectGroups(root);
     for (const [dst, spec] of this.desiredClones) {
-      this.cloneEntityGroup(spec.src, dst, spec.offset);
+      this.cloneEntityGroup(spec.src, dst, spec.offset, spec.rotation);
     }
     root?.traverse((object) => {
       if (!object || object.isMesh === false) return;

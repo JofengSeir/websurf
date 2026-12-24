@@ -134,6 +134,7 @@ fn export_glb_impl(
         material_additive: materials.additive,
         material_nocull: materials.nocull,
         material_envmap: materials.envmap_tints,
+        material_envmap_paths: materials.envmap_paths,
         material_envmap_params: materials.envmap_params,
         material_phong: materials.phong,
         material_bumpmap: materials.bumpmaps,

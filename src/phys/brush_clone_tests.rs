@@ -29,6 +29,19 @@ fn setup_world(entity: i32, start_solid: bool) -> PhysWorld {
 }
 
 #[test]
+fn rotated_clone_keeps_its_planes_when_moved() {
+    let mut pw = setup_world(5, false);
+    assert_eq!(pw.clone_brush_entity_rotated(5, 100, 300., 0., 0., 400., 0., 0.,
+        0., std::f64::consts::FRAC_PI_2, 0.), 1);
+    let free = |pw: &mut PhysWorld, p| pw.world.is_position_free(&p, &[-1.; 3], &[1.; 3]);
+    assert!(free(&mut pw, [300., 50., 0.]));
+    assert!(!free(&mut pw, [400., 50., 100.]));
+    pw.set_brush_offset(100, 0., -200., 0.);
+    assert!(free(&mut pw, [400., 50., 100.]));
+    assert!(!free(&mut pw, [400., -150., 100.]));
+}
+
+#[test]
 fn clone_entity_translates_collision_and_leaves_suppressed_source_passable() {
     let mut pw = setup_world(5, false);
 

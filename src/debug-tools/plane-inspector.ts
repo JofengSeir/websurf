@@ -97,10 +97,14 @@ export class PlaneInspector {
 				const mesh = obj as THREE.Mesh;
 				const geom = mesh.geometry as THREE.BufferGeometry | undefined;
 				if (geom) {
-					if (!geom.boundingBox) geom.computeBoundingBox();
-					if (geom.boundingBox) {
-						this._worldBox.copy(geom.boundingBox).applyMatrix4(mesh.matrixWorld);
-						if (this._raycaster.ray.intersectBox(this._worldBox, this._boxHit)) {
+					// 实例位移在 instanceMatrix 中，模板几何的包围盒不包含它。
+					const bounds = (mesh as THREE.InstancedMesh).isInstancedMesh ? mesh as THREE.InstancedMesh : geom;
+					if (!bounds.boundingBox) bounds.computeBoundingBox();
+					if (bounds.boundingBox) {
+						this._worldBox.copy(bounds.boundingBox).applyMatrix4(mesh.matrixWorld);
+						if (this._worldBox.containsPoint(origin)) {
+							candidates.push({ mesh, tSq: 0 });
+						} else if (this._raycaster.ray.intersectBox(this._worldBox, this._boxHit)) {
 							const tSq = origin.distanceToSquared(this._boxHit);
 							if (tSq <= maxDistSq) candidates.push({ mesh, tSq });
 						}
@@ -136,7 +140,8 @@ export class PlaneInspector {
 		// 元数据写在合并期：块 mesh 由 renderer-main 的 optimizeScene 新建、不带 name/userData，
 		// 真正被指到的来源几何（名 + collectMetadata 的分类元数据）按 `faceIndex` 存在几何上。
 		// 未被合并的 mesh（多材质烘焙保留、或分块开关关闭）没有这张表，退回读 mesh 自身。
-		const source = lookupMergeSource(mesh.geometry, resolveOriginalFaceIndex(mesh, hit.faceIndex));
+		const originalFace = resolveOriginalFaceIndex(mesh, hit.faceIndex);
+		const source = lookupMergeSource(mesh.geometry, originalFace);
 		const meta = (source?.vbsp ?? mesh.userData?.vbsp) as
 			| {
 					isTools?: boolean;
@@ -163,8 +168,8 @@ export class PlaneInspector {
 			meshName: source?.meshName || mesh.name || '(unnamed mesh)',
 			bspFace: source?.faceIndex ?? null,
 			sourceTri:
-				source && hit.faceIndex !== null && hit.faceIndex !== undefined
-					? Math.floor((hit.faceIndex * 3 - source.start) / 3)
+				source && originalFace != null
+					? Math.floor((originalFace * 3 - source.start) / 3)
 					: -1,
 			materialName: meta?.materialName ?? '',
 			textureName: meta?.textureName ?? '',

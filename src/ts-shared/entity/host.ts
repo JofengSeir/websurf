@@ -22,8 +22,8 @@ export interface EntityEffectSink {
   brushOffset?(entityIndex: number, offset: Vec3): void;
   /** 旋转 brush（`func_rotating` / 旋转门）的 three 欧拉角（弧度，绕实体 origin）。 */
   brushRotation?(entityIndex: number, angles: Vec3): void;
-  /** 运行期克隆模板成员的 brush / prop 到新实体下标并平移 `offset`。 */
-  brushClone?(srcEntityIndex: number, dstEntityIndex: number, offset: Vec3): void;
+  /** 运行期克隆模板成员的 brush / prop 到新实体下标并平移 `offset`；`rotation` 为 three 欧拉 XYZ 弧度。 */
+  brushClone?(srcEntityIndex: number, dstEntityIndex: number, offset: Vec3, rotation?: Vec3): void;
   /** 运行期移除动态克隆实体的 brush / prop。 */
   brushRemove?(entityIndex: number): void;
   /** `env_sprite` 的 ShowSprite / HideSprite / ToggleSprite。 */
@@ -82,7 +82,7 @@ export function createObservingHost(
     setBrushEnabled: (entityIndex, enabled) => sink.brushEnabled?.(entityIndex, enabled),
     setBrushOffset: (entityIndex, offset) => sink.brushOffset?.(entityIndex, offset),
     setBrushRotation: (entityIndex, angles) => sink.brushRotation?.(entityIndex, angles),
-    cloneBrushEntity: (src, dst, offset) => sink.brushClone?.(src, dst, offset),
+    cloneBrushEntity: (src, dst, offset, rotation) => sink.brushClone?.(src, dst, offset, rotation),
     removeBrushEntity: (entityIndex) => sink.brushRemove?.(entityIndex),
     setSpriteVisible: (entityIndex, visible) => sink.spriteVisible?.(entityIndex, visible),
     setBeamVisible: (entityIndex, visible) => sink.beamVisible?.(entityIndex, visible),

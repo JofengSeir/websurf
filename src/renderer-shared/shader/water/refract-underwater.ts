@@ -626,7 +626,10 @@ function nearestWaterHeight(camera: THREE.Camera): number | null {
   let aboveD = Infinity;
   let any: number | null = null;
   let anyD = Infinity;
-  for (const [mesh, h] of mirrorMeshes) {
+  // 选要隐藏的水面层时用 `waterMeshes` 的 bbox 顶面（与 renderRefraction 的 top 同源）。
+  // mirrorMeshes 存的是 merged mesh 的包围球中心；ze_grau 的 water-merged 有 3 个高度，
+  // 中心 -2677.97 ≠ 顶面 -2652 ⇒ 虚报 >1.5 HU，水面从不被隐藏，折射/深度 RT 会采到自己。
+  for (const [mesh, h] of waterMeshes) {
     if (!mesh.visible) continue;
     const d = Math.abs(camY - h);
     if (d < anyD) { anyD = d; any = h; }
@@ -887,7 +890,10 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     // 近处近乎透明（看得清水底）、远处带蓝且更不透（"水底形如蓝天"）
     shader.uniforms.vbspWaterNearAlpha = { value: Math.min(1, Math.max(0, num(g.__vbspWaterNearAlpha, 0.15))) };
     shader.uniforms.vbspWaterFarAlpha = { value: Math.min(1, Math.max(0, num(g.__vbspWaterFarAlpha, 0.97))) };
-    shader.uniforms.vbspWaterReflTint = { value: new THREE.Vector3().fromArray(w.reflectTint ?? [1, 1, 1]) };
+    // Source `water.cpp` 对 `$reflecttint` 用 `SetPixelShaderConstantGammaToLinear`；VMT 里写的是 gamma 值。
+    // 本地平面反射 RT 没有 Source HDR 反射通道的 0.25 预乘，因此不做那一路的 *4 overbright。
+    const reflectTintLinear = new THREE.Color().fromArray(w.reflectTint ?? [1, 1, 1]).convertSRGBToLinear();
+    shader.uniforms.vbspWaterReflTint = { value: new THREE.Vector3(reflectTintLinear.r, reflectTintLinear.g, reflectTintLinear.b) };
     // 深水像素合成（触发集：深度有效且 depthV ≥ 阈值）；暗雾流恒 0，不改变线性水下观感。
     shader.uniforms.vbspWaterVoidMode = {
       value: darkFog ? 0 : Math.min(3, Math.max(0, Math.round(num(g.__vbspWaterVoidMode, 0)))),
@@ -918,7 +924,9 @@ function injectWater(material: THREE.MeshBasicMaterial, w: WaterExtras): void {
     shader.uniforms.vbspWaterRefrOn = refrOnUniform;
     shader.uniforms.vbspWaterScreen = refrScreen;
     shader.uniforms.vbspWaterProjInv = refrProjInv;
-    shader.uniforms.vbspWaterRefractTint = { value: new THREE.Vector3().fromArray(w.refractTint ?? [1, 1, 1]) };
+    // 同 `$reflecttint`：Source 把 `$refracttint` 也是 gamma→linear 后上传（`water.cpp` 常量 1）。
+    const refractTintLinear = new THREE.Color().fromArray(w.refractTint ?? [1, 1, 1]).convertSRGBToLinear();
+    shader.uniforms.vbspWaterRefractTint = { value: new THREE.Vector3(refractTintLinear.r, refractTintLinear.g, refractTintLinear.b) };
     shader.uniforms.vbspWaterRefractAmt = { value: Math.max(0.05, refract) };
     shader.uniforms.vbspWaterDepthScale = depthScaleUniform;
     shader.uniforms.vbspWaterPlanesA = planeA;
@@ -1077,7 +1085,8 @@ export function applyWaterShaders(
       for (const mm of mats) {
         const wb = readWater(mm);
         if (wb && /beneath/i.test(mm.name) && Array.isArray(wb.fog) && wb.fog.length >= 3 && beneathFogCandidates.length < 8) {
-          beneathFogCandidates.push({ y: h, fog: new THREE.Color(wb.fog[0], wb.fog[1], wb.fog[2]) });
+          // VMT 的 $fogcolor 是 gamma 值；R5 写入 shader 的 vbspWaterBeneathFog 是线性量，这里与 vbspWaterFog 同口径转换。
+          beneathFogCandidates.push({ y: h, fog: new THREE.Color(wb.fog[0], wb.fog[1], wb.fog[2]).convertSRGBToLinear() });
         }
       }
       // 体检清单①：水下几何/材质清单 —— 记下每个水面块用的材质、朝向（法线 y 均值）、

@@ -1,6 +1,7 @@
 /** `move_rope` / `keyframe_rope` 的绳索（`NextKey` 链 + `Slack` 下垂 + 自定义 `RopeMaterial` 丝带贴图）。 */
 
 import * as THREE from 'three';
+import type { EntityExtrasPvs } from './index.js';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
 import { getMapExposureScale } from '../../shader/lightmap/state.js';
@@ -11,6 +12,7 @@ export interface RopeSegment {
   end: THREE.Vector3;
   /** `Slack` 键（Source 单位）；缺失/非法按 0。 */
   slack: number;
+  nodes: number;
   /** `RopeMaterial` 原文。 */
   material: string;
   /** `Width` 键（Source 单位，缺省 2）。 */
@@ -218,10 +220,12 @@ export function collectRopeChains(blocks: EntityBlockRecords): RopeCollectResult
       visited.add(nextIndex);
       used.add(nextIndex);
       const next = entities[nextIndex];
+      const type = propCI(current.block, 'type');
       chain.segments.push({
         start: current.origin.clone(),
         end: next.origin.clone(),
-        slack: parsePositiveFloat(propCI(current.block, 'slack'), 0),
+        slack: Number.parseInt(propCI(current.block, 'slack') ?? '0', 10) || 0,
+        nodes: type == null ? 5 : Number(type) === 0 ? 10 : Number(type) === 1 ? 4 : 2,
         material: (propCI(current.block, 'ropematerial') ?? '').trim(),
         width: parsePositiveFloat(propCI(current.block, 'width'), 2),
         textureScale: parsePositiveFloat(propCI(current.block, 'texturescale'), 1),
@@ -245,13 +249,53 @@ function ropeColor(material: string): THREE.Color {
   return new THREE.Color(0x8a7a64);
 }
 
-/** 一整类绳索：普通细线合为一个 `LineSegments`；自定义贴图绳索（串灯/剪纸拉花）按材质合并成垂挂丝带 `Mesh`。 */
+/** Source 的 Slack 带 100 HU 偏置。按 50 Hz 约束松弛求静态绳形，端点固定，短绳不允许负弹簧长度。 */
+export function settleRope({ start, end, nodes, slack }: RopeSegment): THREE.CatmullRomCurve3 {
+  const last = nodes - 1;
+  const rest = Math.max(0, Math.floor(start.distanceTo(end)) + slack - 100) / last;
+  const points = Array.from({ length: nodes }, (_, i) => start.clone().lerp(end, i / last));
+  const prev = points.map(p => p.clone());
+  const delta = new THREE.Vector3();
+  for (let step = 0; step < 200 && last > 1 && rest > 0; step++) {
+    for (let i = 1; i < last; i++) {
+      delta.subVectors(points[i], prev[i]);
+      prev[i].copy(points[i]);
+      points[i].addScaledVector(delta, 0.98);
+      points[i].y -= 0.5 * 1500 / (50 * 50);
+    }
+    for (let pass = 0; pass < 3; pass++) {
+      for (let i = 0; i < last; i++) {
+        delta.subVectors(points[i + 1], points[i]);
+        const len = delta.length();
+        if (len <= rest) continue;
+        delta.multiplyScalar(0.5 * (1 - rest / len));
+        points[i].add(delta);
+        points[i + 1].sub(delta);
+      }
+      points[0].copy(start);
+      points[last].copy(end);
+    }
+  }
+  return new THREE.CatmullRomCurve3(points);
+}
+
+interface RopeRange {
+  start: number;
+  count: number;
+  points: THREE.Vector3[];
+  clusters?: number[];
+}
+
+/** 绳索按材质合批，同一批内按绳段保留 PVS 索引区间。 */
 export class Ropes {
   readonly root = new THREE.Group();
   readonly chains: number;
   readonly segmentCount: number;
   private readonly lineGeometry: THREE.BufferGeometry | null;
-  private readonly lineMaterial: THREE.LineBasicMaterial | null;
+  private readonly lineMaterial: THREE.MeshBasicMaterial | null;
+  private readonly batches: { geometry: THREE.BufferGeometry; indices: number[]; ranges: RopeRange[] }[] = [];
+  private lastPvs: EntityExtrasPvs | null = null;
+  private rowVersion?: number;
   private readonly ribbonGeometries: THREE.BufferGeometry[] = [];
   private readonly ribbonMaterials: THREE.MeshBasicMaterial[] = [];
   private readonly ownedTextures: THREE.Texture[] = [];
@@ -261,9 +305,11 @@ export class Ropes {
     this.root.name = 'entity-ropes';
     const linePositions: number[] = [];
     const lineColors: number[] = [];
+    const lineIndices: number[] = [];
+    const lineRanges: RopeRange[] = [];
     const ribbonBuckets = new Map<
       string,
-      { spec: RopeTextureSpec; positions: number[]; uvs: number[]; indices: number[] }
+      { spec: RopeTextureSpec; positions: number[]; uvs: number[]; indices: number[]; ranges: RopeRange[] }
     >();
     let segmentCount = 0;
 
@@ -281,14 +327,15 @@ export class Ropes {
           MAX_SAMPLES,
           Math.max(MIN_SAMPLES, Math.round(span / SAMPLE_STEP_HU)),
         );
-        const sag = Math.sqrt(Math.max(0, segment.slack) * span * 0.375);
+        const curve = settleRope(segment);
+        const points = curve.getPoints(samples);
         const matKey = normalizeRopeMaterialKey(segment.material);
         const spec = ropeMaterials?.get(matKey);
 
         if (spec) {
           let bucket = ribbonBuckets.get(matKey);
           if (!bucket) {
-            bucket = { spec, positions: [], uvs: [], indices: [] };
+            bucket = { spec, positions: [], uvs: [], indices: [], ranges: [] };
             ribbonBuckets.set(matKey, bucket);
           }
           const halfH = Math.max(1, segment.width) * 0.5;
@@ -300,18 +347,13 @@ export class Ropes {
           // `$basetexturetransform` 先缩放再旋转：沿绳轴在旋转前始终是 V（`scale[1]`）。
           const alongScale = Math.max(0.25, Math.abs(spec.scale[1]));
           const baseVertex = bucket.positions.length / 3;
+          bucket.ranges.push({ start: bucket.indices.length, count: samples * 6, points });
           let cumDist = 0;
           let prevX = 0;
           let prevY = 0;
           let prevZ = 0;
           for (let sample = 0; sample <= samples; sample++) {
-            const t = sample / samples;
-            const x = segment.start.x + (segment.end.x - segment.start.x) * t;
-            const y =
-              segment.start.y +
-              (segment.end.y - segment.start.y) * t -
-              4 * sag * t * (1 - t);
-            const z = segment.start.z + (segment.end.z - segment.start.z) * t;
+            const { x, y, z } = points[sample];
             if (sample > 0) {
               cumDist += Math.hypot(x - prevX, y - prevY, z - prevZ);
             }
@@ -338,25 +380,17 @@ export class Ropes {
         }
 
         const color = ropeColor(segment.material);
-        let prevX = 0;
-        let prevY = 0;
-        let prevZ = 0;
-        for (let sample = 0; sample <= samples; sample++) {
-          const t = sample / samples;
-          const x = segment.start.x + (segment.end.x - segment.start.x) * t;
-          const y =
-            segment.start.y +
-            (segment.end.y - segment.start.y) * t -
-            4 * sag * t * (1 - t);
-          const z = segment.start.z + (segment.end.z - segment.start.z) * t;
-          if (sample > 0) {
-            linePositions.push(prevX, prevY, prevZ, x, y, z);
-            lineColors.push(color.r, color.g, color.b, color.r, color.g, color.b);
-          }
-          prevX = x;
-          prevY = y;
-          prevZ = z;
+        const tube = new THREE.TubeGeometry(curve, samples, segment.width / 2, 5, false);
+        const base = linePositions.length / 3;
+        const index = tube.getIndex()!;
+        lineRanges.push({ start: lineIndices.length, count: index.count, points });
+        for (let i = 0; i < index.count; i++) lineIndices.push(base + index.getX(i));
+        const pos = tube.getAttribute('position');
+        for (let i = 0; i < pos.count; i++) {
+          linePositions.push(pos.getX(i), pos.getY(i), pos.getZ(i));
+          lineColors.push(color.r, color.g, color.b);
         }
+        tube.dispose();
         segmentCount++;
       }
     }
@@ -366,7 +400,9 @@ export class Ropes {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute('position', new THREE.Float32BufferAttribute(linePositions, 3));
       geometry.setAttribute('color', new THREE.Float32BufferAttribute(lineColors, 3));
-      const material = new THREE.LineBasicMaterial({
+      geometry.setIndex(lineIndices);
+      this.batches.push({ geometry, indices: lineIndices, ranges: lineRanges });
+      const material = new THREE.MeshBasicMaterial({
         vertexColors: true,
         transparent: false,
         depthWrite: true,
@@ -375,7 +411,7 @@ export class Ropes {
       });
       this.lineGeometry = geometry;
       this.lineMaterial = material;
-      const lines = new THREE.LineSegments(geometry, material);
+      const lines = new THREE.Mesh(geometry, material);
       lines.frustumCulled = false;
       lines.userData.vbspNoCull = true;
       this.root.add(lines);
@@ -390,6 +426,7 @@ export class Ropes {
       geom.setAttribute('position', new THREE.Float32BufferAttribute(bucket.positions, 3));
       geom.setAttribute('uv', new THREE.Float32BufferAttribute(bucket.uvs, 2));
       geom.setIndex(bucket.indices);
+      this.batches.push({ geometry: geom, indices: bucket.indices, ranges: bucket.ranges });
       const spec = bucket.spec;
       const isTranslucent = spec.translucent || spec.additive;
       const tint = new THREE.Color().setRGB(
@@ -422,6 +459,27 @@ export class Ropes {
     }
   }
 
+  updateVisibility(pvs: EntityExtrasPvs | null): void {
+    if (this.lastPvs === pvs && (!pvs || (this.rowVersion !== undefined && this.rowVersion === pvs.visibleRowVersion))) return;
+    for (const { geometry, indices, ranges } of this.batches) {
+      const index = geometry.getIndex()!;
+      let count = 0;
+      for (const range of ranges) {
+        if (pvs) {
+          if (pvs !== this.lastPvs || !range.clusters) {
+            range.clusters = [...new Set(range.points.map(p => pvs.getClusterAt(p)).filter(c => c >= 0))];
+          }
+          if (range.clusters.length && !range.clusters.some(c => pvs.isVisible(c))) continue;
+        }
+        for (let i = 0; i < range.count; i++) index.setX(count++, indices[range.start + i]);
+      }
+      geometry.setDrawRange(0, count);
+      index.needsUpdate = true;
+    }
+    this.lastPvs = pvs;
+    this.rowVersion = pvs?.visibleRowVersion;
+  }
+
   get draws(): number {
     return (this.lineGeometry ? 1 : 0) + this.ribbonGeometries.length;
   }
@@ -436,5 +494,6 @@ export class Ropes {
     this.ribbonMaterials.length = 0;
     this.ownedTextures.length = 0;
     this.root.clear();
+    this.batches.length = 0;
   }
 }

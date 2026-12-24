@@ -18,6 +18,8 @@ export interface DebugRoundPanelOptions {
   getItems: () => readonly InventoryItem[];
   getTeam: () => number;
   getHealth?: () => number;
+  isInvulnerable: () => boolean;
+  onToggleInvulnerability: () => void;
   onSetTeam: (team: number) => boolean;
   onStartNextRound: () => boolean;
   onResetCurrentStage: () => boolean;
@@ -27,6 +29,9 @@ export interface DebugRoundPanelOptions {
   getTDummyCount?: () => number;
   onSpawnTDummy?: () => number;
   onClearTDummies?: () => number;
+  getTimeScale?: () => number;
+  onSetTimeScale?: (scale: number) => number;
+  onFastForward?: (seconds: number) => boolean;
 }
 
 export type RoundControlAction =
@@ -143,6 +148,8 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
   };
   const timerRow = document.createElement('div');
   timerRow.className = 'btn-row ctrl-full';
+  const godBtn = makeBtn('roundGodBtn', '无敌关', '保护当前玩家并补满生命，换图后关闭。仍允许回合正常结束');
+  teamRow.append(godBtn);
   const endBtn = makeBtn('roundEndBtn', '结束当前回合', '立即进入回合结束阶段，延时到点后自动开下一回合');
   const skipFreezeBtn = makeBtn('roundSkipFreezeBtn', '跳过冻结', '直接结束冻结期进入进行阶段');
   const pauseBtn = makeBtn('roundPauseBtn', '暂停计时', '暂停/恢复回合计时（不影响玩家物理与实体）');
@@ -189,7 +196,32 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
   clearTBtn.title = '移除所有手动生成的 T 阵营测试人物';
 
   botRow.append(spawnTBtn, clearTBtn);
-  host.append(title, statusEl, itemsEl, teamRow, btnRow, timerRow, cvarRow, botRow);
+
+  const speedRow = document.createElement('div');
+  speedRow.className = 'btn-row ctrl-full';
+  const SPEED_VALUES = [1, 2, 4, 8, 16] as const;
+  const speedBtns = SPEED_VALUES.map((val) => {
+    const b = makeBtn(`simSpeed${val}Btn`, `${val}×`, `时间加速倍率 ${val}×（固定物理步长多步推进）`);
+    b.addEventListener('click', () => {
+      options.onSetTimeScale?.(val);
+      sync();
+    });
+    speedRow.append(b);
+    return { val, btn: b };
+  });
+  const ff10Btn = makeBtn('simFf10Btn', '快进+10s', '按固定物理步长同步快进 10 秒');
+  const ff30Btn = makeBtn('simFf30Btn', '快进+30s', '按固定物理步长同步快进 30 秒');
+  ff10Btn.addEventListener('click', () => {
+    options.onFastForward?.(10);
+    sync();
+  });
+  ff30Btn.addEventListener('click', () => {
+    options.onFastForward?.(30);
+    sync();
+  });
+  speedRow.append(ff10Btn, ff30Btn);
+
+  host.append(title, statusEl, itemsEl, teamRow, btnRow, timerRow, speedRow, cvarRow, botRow);
 
   let cvarSig = '';
   const syncInputs = (state: RoundState): void => {
@@ -203,11 +235,23 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
 
   const sync = (): void => {
     const snap = getSnapshot();
+    const protectedPlayer = options.isInvulnerable();
+    godBtn.disabled = !snap;
+    godBtn.classList.toggle('active', protectedPlayer);
+    godBtn.setAttribute('aria-pressed', String(protectedPlayer));
+    godBtn.textContent = protectedPlayer ? '无敌开' : '无敌关';
     const team = getTeam();
     ctBtn.classList.toggle('active', team !== 2);
     tBtn.classList.toggle('active', team === 2);
     const dummyCount = getTDummyCount ? getTDummyCount() : 0;
     clearTBtn.textContent = dummyCount > 0 ? `清空 T 人物 (${dummyCount})` : '清空 T 人物';
+    const curScale = options.getTimeScale?.() ?? 1;
+    for (const { val, btn } of speedBtns) {
+      btn.disabled = !options.onSetTimeScale;
+      btn.classList.toggle('active', Math.abs(curScale - val) < 0.01);
+    }
+    ff10Btn.disabled = !options.onFastForward || !snap;
+    ff30Btn.disabled = !options.onFastForward || !snap;
     if (!snap) {
       statusEl.textContent = '载入地图后可切换阵营、回合、复原当前关或原地重载归零';
       itemsEl.textContent = '';
@@ -242,7 +286,7 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
     applyCvarBtn.disabled = !canControl;
     syncInputs(state);
     const levelText = levelCounter !== null ? ` · 关卡计数 ${levelCounter}` : '';
-    const hpText = getHealth ? ` · HP ${getHealth()}` : '';
+    const hpText = getHealth ? ` · HP ${getHealth()}${protectedPlayer ? '（无敌）' : ''}` : '';
     statusEl.textContent = `第 ${state.roundNumber} 回合 · ${phaseText}（${timerText}）${levelText} · ${teamLabel(team)}${hpText}`;
     itemsEl.textContent = `持有装备/道具：${formatItems(getItems())}`;
     ctBtn.disabled = false;
@@ -281,6 +325,10 @@ export function mountDebugRoundPanel(options: DebugRoundPanelOptions): DebugRoun
   endBtn.addEventListener('click', () => control({ kind: 'end' }));
   skipFreezeBtn.addEventListener('click', () => control({ kind: 'skip-freeze' }));
   pauseBtn.addEventListener('click', () => control({ kind: 'toggle-pause' }));
+  godBtn.addEventListener('click', () => {
+    options.onToggleInvulnerability();
+    sync();
+  });
   subTimeBtn.addEventListener('click', () => control({ kind: 'add-time', seconds: -30 }));
   addTimeBtn.addEventListener('click', () => control({ kind: 'add-time', seconds: 30 }));
   applyCvarBtn.addEventListener('click', () => {

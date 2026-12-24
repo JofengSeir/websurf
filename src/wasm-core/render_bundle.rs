@@ -66,6 +66,7 @@ pub struct PakMaterials {
     pub bumpmaps: HashMap<String, String>,
     /// `材质名 → $envmaptint`（仅 `$envmap` 材质）：渲染端据此挂 env_cubemap 近似反射。
     pub envmap_tints: HashMap<String, [f32; 3]>,
+    pub envmap_paths: HashMap<String, String>,
     pub envmap_params: HashMap<String, [f32; 2]>,
     pub phong: HashMap<String, [f32; 5]>,
     pub detail_textures: HashMap<String, String>,
@@ -551,6 +552,7 @@ pub fn resolve_pakfile_materials(
                         }
                         if info.envmap_tint.is_none() {
                             info.envmap_tint = base_info.envmap_tint;
+                            info.envmap_path = base_info.envmap_path;
                         }
                         if info.envmap_params.is_none() {
                             info.envmap_params = base_info.envmap_params;
@@ -589,6 +591,9 @@ pub fn resolve_pakfile_materials(
             }
             if let Some(t) = info.envmap_tint {
                 out.envmap_tints.insert(tex.name.clone(), t);
+            }
+            if let Some(path) = &info.envmap_path {
+                out.envmap_paths.insert(tex.name.clone(), path.clone());
             }
             if let Some(ep) = info.envmap_params {
                 out.envmap_params.insert(tex.name.clone(), ep);
@@ -974,13 +979,24 @@ pub fn model_classnames(bsp: &vbsp::Bsp) -> Vec<Option<String>> {
     m
 }
 
-/// 模型下标 → 该 `*N` 子模型在物理层是否**永久无碰撞**（worldspawn `model[0]` 为 `false`）。
+/// 仅用于玩家碰撞导出。可穿过的运动控制器仍需保留实体体积、父子关系和渲染。
+fn player_passable(cls: &str, flags: i64) -> bool {
+    let mask = match cls {
+        "func_rotating" => 64,
+        "func_movelinear" | "func_tracktrain" => 8,
+        "func_door" | "func_door_rotating" => 4 | 8,
+        _ => 0,
+    };
+    flags & mask != 0
+}
+
+/// 模型下标 → 该 `*N` 子模型在玩家物理层是否**永久无碰撞**（worldspawn `model[0]` 为 `false`）。
 ///
 /// 以下三类子模型均返回 `true`（物理碰撞导出直接跳过，不影响渲染可见性）：
 /// 1. **孤立子模型**：没有任何实体引用 `model="*N"`（EntSpy / Stripper 等编辑实体 lump 删掉触发器
 ///    实体后残留的 `*N` 模型）；Source 引擎中只有实体调用 `SetModel("*N")` 才会装入物理世界。
 /// 2. **无碰撞实体类**：[`entity_is_non_solid`] 命中（`trigger_*` / `func_illusionary` / `func_buyzone` 等）。
-/// 3. **`func_brush` 且 `Solidity == 1`（Never Solid）**：视觉仍可见，但物理层永不实心。
+/// 3. **永不阻挡玩家**：`func_brush` 的 Never Solid 或运动实体各自的穿透标志。
 pub fn model_is_non_solid(bsp: &vbsp::Bsp) -> Vec<bool> {
     let mut non_solid = vec![true; bsp.models.len()];
     if !non_solid.is_empty() {
@@ -1010,7 +1026,10 @@ pub fn model_is_non_solid(bsp: &vbsp::Bsp) -> Vec<bool> {
                 .ok()
                 .and_then(|v| v.trim().parse::<i64>().ok())
                 == Some(1);
-        non_solid[mi] = entity_is_non_solid(cls) || never_solid_brush;
+        let flags = ent.prop("spawnflags").ok()
+            .and_then(|v| v.trim().parse::<i64>().ok())
+            .unwrap_or(0);
+        non_solid[mi] = entity_is_non_solid(cls) || never_solid_brush || player_passable(cls, flags);
     }
     non_solid
 }
@@ -1617,6 +1636,22 @@ fn collect_nut_scripts_with_limits<R: std::io::Read + std::io::Seek>(
 #[cfg(test)]
 mod tests {
     use super::{collect_nut_scripts, entity_is_non_solid, eval_entity_start_solid, export_entity_io_data};
+
+    #[test]
+    fn moving_brush_passability_is_class_specific() {
+        for (cls, mask, other) in [
+            ("func_rotating", 64, 6),
+            ("func_movelinear", 8, 0),
+            ("func_tracktrain", 8, 515),
+            ("func_door", 8, 4096),
+            ("func_door_rotating", 4, 4098),
+        ] {
+            assert!(super::player_passable(cls, other | mask));
+            assert!(!super::player_passable(cls, other));
+        }
+        assert!(!super::player_passable("func_water_analog", 8));
+        assert!(!super::player_passable("func_brush", 64));
+    }
 
     /// 跨端契约夹具（Rust `eval_entity_start_solid` ↔ TS `entityStartSolidRaw`）：
     /// 同一份 JSON 也被 `src/scripts/check-entity-start-solid.mjs` 读取，两侧必须逐条一致；

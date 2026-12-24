@@ -45,6 +45,7 @@ impl BspProcessor {
                 bsp,
                 filter_json,
                 super::common::BrushPlanesOpts {
+                    processor: self,
                     debug_plane_flags: true,
                     detailed_skip_log: false,
                 },
@@ -603,6 +604,7 @@ impl BspProcessor {
                 material_additive: std::collections::HashSet::new(),
                 material_nocull: std::collections::HashSet::new(),
                 material_envmap: std::collections::HashMap::new(),
+                material_envmap_paths: std::collections::HashMap::new(),
                 material_envmap_params: std::collections::HashMap::new(),
                 material_phong: std::collections::HashMap::new(),
                 material_bumpmap: std::collections::HashMap::new(),
@@ -902,6 +904,7 @@ impl BspProcessor {
             bsp,
             filter_json,
             super::common::BrushPlanesOpts {
+                processor: self,
                 debug_plane_flags: true,
                 detailed_skip_log: false,
             },

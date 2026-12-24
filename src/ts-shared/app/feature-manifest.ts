@@ -39,13 +39,17 @@ export const FEATURE_REGISTRY = {
     entry: 'src/ts-shared/app/feature-panels.ts',
     anchor: 'mountFeaturePanels(',
   },
+  zeRouteGuide: {
+    entry: 'src/renderer-shared/scene/ze-route-overlay.ts',
+    anchor: 'createZeRouteOverlay(',
+  },
 } as const satisfies Record<string, FeatureSpec>;
 
 export type FeatureId = keyof typeof FEATURE_REGISTRY;
 
 /** 各端启用的共享能力子集；任意删减端都必须是 `debug` 的子集。 */
 export const APP_FEATURES: Record<string, readonly FeatureId[]> = {
-  debug: ['renderPanel', 'practice', 'chatOverlay', 'observer', 'deployFreshness', 'featurePanels'],
+  debug: ['renderPanel', 'practice', 'chatOverlay', 'observer', 'deployFreshness', 'featurePanels', 'zeRouteGuide'],
   game: ['renderPanel', 'practice', 'chatOverlay', 'deployFreshness', 'featurePanels'],
   viewer: ['observer'],
 };

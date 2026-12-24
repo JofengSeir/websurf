@@ -85,6 +85,7 @@ export interface DustMoteVolume {
   speedMax: number;
   distMax: number;
   frozen: boolean;
+  active?: boolean;
 }
 
 function kv(block: Record<string, string>, lowerKey: string, exactKey?: string): string | undefined {
@@ -108,7 +109,7 @@ export function collectDustMoteVolumes(
     const block = blocks[entityIndex];
     const cls = (block['classname'] ?? '').toLowerCase();
     if (cls !== 'func_dustmotes') continue;
-    if ((kv(block, 'startdisabled', 'StartDisabled') ?? '0').trim() === '1') continue;
+    const active = (kv(block, 'startdisabled', 'StartDisabled') ?? '0').trim() !== '1';
 
     let mins: [number, number, number];
     let maxs: [number, number, number];
@@ -163,6 +164,7 @@ export function collectDustMoteVolumes(
       speedMax,
       distMax,
       frozen,
+      active,
     });
   }
   return out;
@@ -184,6 +186,7 @@ interface MoteParticle {
 
 interface CompiledVolume {
   vol: DustMoteVolume;
+  initialActive: boolean;
   slotStart: number;
   particles: MoteParticle[];
   spanX: number;
@@ -214,6 +217,17 @@ export class DustMotes {
   private readonly basis: BillboardBasis = { rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
   private readonly camPos = new THREE.Vector3();
   private elapsed = 0;
+
+  resetRoundState(): void {
+    for (const entry of this.volumes) entry.vol.active = entry.initialActive;
+  }
+
+  setEntityActive(index: number, active: boolean): boolean {
+    const entry = this.volumes.find(v => v.vol.entityIndex === index);
+    if (!entry) return false;
+    entry.vol.active = active;
+    return true;
+  }
 
   constructor(vols: DustMoteVolume[]) {
     this.root.name = 'entity-extras:dustmotes';
@@ -258,6 +272,7 @@ export class DustMotes {
       }
       this.volumes.push({
         vol,
+        initialActive: vol.active !== false,
         slotStart: totalSlots,
         particles,
         spanX: Math.max(1, vol.maxs[0] - vol.mins[0]),
@@ -300,7 +315,7 @@ export class DustMotes {
       const vol = entry.vol;
 
       // 1. PVS 体积剔除
-      let visible = true;
+      let visible = vol.active !== false;
       if (pvs) {
         if (entry.cluster === null) {
           entry.cluster = pvs.getClusterAt({

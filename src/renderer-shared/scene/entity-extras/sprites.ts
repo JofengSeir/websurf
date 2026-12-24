@@ -265,6 +265,18 @@ export class SpriteGlows {
     return dyn ? dyn.visible : null;
   }
 
+  resetRoundState(): void {
+    for (let i = 0; i < this.entities.length; i++) {
+      const entity = this.entities[i];
+      this.visible[i] = entity.startVisible;
+      for (let axis = 0; axis < 3; axis++) entity.origin[axis] = this.baseOrigins[i][axis];
+    }
+    this.movedSlots.clear();
+    this.clusters = null;
+    this.positionsDirty = true;
+    this.elapsed = 0;
+  }
+
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     const slot = this.slotByEntity.get(entityIndex);
     if (slot !== undefined) {

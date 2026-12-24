@@ -193,6 +193,17 @@ export class DynamicPointLights {
     return true;
   }
 
+  resetRoundState(): void {
+    this.offsets.clear();
+    this.rotations.clear();
+    this.elapsed = 0;
+    for (const entry of this.entries) {
+      entry.active = entry.startActive;
+      entry.directOffset = null;
+      this.recomputePosition(entry);
+    }
+  }
+
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     const direct = this.byEntity.get(entityIndex);
     if (direct && direct.ancestors.length === 0) {

@@ -252,6 +252,10 @@ export class LaserBeams {
     this.root.add(this.mesh);
   }
 
+  resetRoundState(): void {
+    for (const beam of this.beams) this.setEntityVisible(beam.entityIndex, beam.startOn);
+  }
+
   /** 运行期开关一条 `env_laser`（与 `env_beam` 的 `setBeamVisible` 同语义）。 */
   setEntityVisible(entityIndex: number, visible: boolean): boolean {
     if (!this.visibleByEntity.has(entityIndex)) return false;

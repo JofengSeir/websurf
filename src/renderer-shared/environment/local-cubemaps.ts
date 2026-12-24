@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { create2dCanvas } from '../render/create-renderer.js';
 
 interface CubemapEntryJson {
+	path?: string | null;
 	pos?: [number, number, number] | null;
 	img?: number;
 	size?: number;
@@ -42,6 +43,11 @@ export async function decodeGltfImageBitmap(
 const POLE_TURNS_CW: Record<number, number> = { 2: 1, 3: 3 };
 
 let localCubemaps: LocalCubemapRecord[] = [];
+const namedCubemaps = new Map<string, LocalCubemapRecord>();
+
+export function findNamedCubemap(path: unknown): LocalCubemapRecord | undefined {
+	return typeof path === 'string' ? namedCubemaps.get(path) : undefined;
+}
 let defaultLocalCubemap: LocalCubemapRecord | null = null;
 
 export function sliceStripToCubeTexture(
@@ -107,9 +113,10 @@ export async function collectLocalCubemaps(
 				);
 			}
 			const rec: LocalCubemapRecord = { id: loaded, pos, texture };
+			if (item.path) namedCubemaps.set(item.path, rec);
 			if (pos) {
 				localCubemaps.push(rec);
-			} else if (!defaultLocalCubemap) {
+			} else if (!item.path && !defaultLocalCubemap) {
 				defaultLocalCubemap = rec;
 			}
 			loaded++;
@@ -126,7 +133,7 @@ export async function collectLocalCubemaps(
 }
 
 export function hasLocalCubemaps(): boolean {
-	return localCubemaps.length > 0 || defaultLocalCubemap !== null;
+	return localCubemaps.length > 0 || defaultLocalCubemap !== null || namedCubemaps.size > 0;
 }
 
 /** 查找距离给定世界坐标最近的局部 cubemap；无局部数据时返回 null（调用方回落全局天空盒）。 */
@@ -165,6 +172,10 @@ export function computeMeshWorldCenter(mesh: THREE.Mesh, out = new THREE.Vector3
 
 /** 换图时释放全部局部 cubemap 纹理。 */
 export function resetLocalCubemaps(): void {
+	for (const rec of namedCubemaps.values()) {
+		if (!rec.pos) rec.texture.dispose();
+	}
+	namedCubemaps.clear();
 	for (const rec of localCubemaps) {
 		rec.texture.dispose();
 	}

@@ -37,9 +37,19 @@ export class SceneExtrasManager {
     );
   }
 
+  setEffectSize(kind: 'beam-width' | 'smoke-size' | 'smoke-opacity', entityIndex: number, size: number): void {
+    this.entityExtras?.setEffectSize(kind, entityIndex, size);
+  }
+
   setBeamVisible(entityIndex: number, visible: boolean): boolean {
     if (this.entityExtras?.setBeamVisible(entityIndex, visible)) return true;
     return this.laserBeams?.setEntityVisible(entityIndex, visible) ?? false;
+  }
+
+  resetRoundState(): void {
+    this.entityExtras?.resetRoundState();
+    this.laserBeams?.resetRoundState();
+    this.particleSystems?.resetRoundState();
   }
 
   setSmokeActive(entityIndex: number, active: boolean): boolean {
@@ -62,6 +72,7 @@ export class SceneExtrasManager {
     ropeMaterials?: Map<string, RopeTextureSpec>,
     volumeBoxes?: Map<number, DustVolumeBox>,
     mapPcfProfiles?: ReadonlyMap<string, PcfEffectProfile>,
+    sky?: Parameters<typeof EntityExtras.fromBlocks>[4],
   ): void {
     this.dispose(scene);
     if (!entityBlocks || entityBlocks.length === 0) return;
@@ -101,6 +112,7 @@ export class SceneExtrasManager {
             },
             ropeMaterials,
             volumeBoxes,
+            sky,
           );
       if (this.entityExtras) {
         scene.add(this.entityExtras.root);
@@ -218,8 +230,15 @@ export class SceneExtrasManager {
     return this.entityExtras ? this.entityExtras.setDynamicLightActive(entityIndex, active) : false;
   }
 
-  cloneExtraEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
-    return this.entityExtras ? this.entityExtras.cloneEntity(srcIndex, dstIndex, offset) : false;
+  cloneExtraEntity(
+    srcIndex: number,
+    dstIndex: number,
+    offset: readonly [number, number, number],
+    anchors?: readonly [number | null, number | null],
+    rotation?: readonly [number, number, number],
+    pivot?: readonly [number, number, number],
+  ): boolean {
+    return this.entityExtras ? this.entityExtras.cloneEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot) : false;
   }
 
   removeExtraEntity(entityIndex: number): boolean {

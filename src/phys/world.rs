@@ -1495,6 +1495,24 @@ fn ladder_is_active(ladder: &LadderVolume, entity_solid: &[bool]) -> bool {
         .unwrap_or(true)
 }
 
+/// 克隆已平移至目标原点。绕该点旋转精确平面，包围盒只用于粗筛。
+fn rotate_clone(planes: &mut [Plane], min: &mut V3, max: &mut V3, pivot: V3, axes: [V3; 3]) {
+    let rotate = |v: V3| -> V3 { axes.map(|row| dot(&row, &v)) };
+    for p in planes {
+        let before = p.normal;
+        p.normal = rotate(before);
+        p.dist += dot(&sub(&p.normal, &before), &pivot);
+    }
+    let center = std::array::from_fn(|i| (min[i] + max[i]) * 0.5 - pivot[i]);
+    let half = std::array::from_fn(|i| (max[i] - min[i]) * 0.5);
+    let rotated = rotate(center);
+    for i in 0..3 {
+        let radius = dot(&axes[i].map(f64::abs), &half);
+        min[i] = pivot[i] + rotated[i] - radius;
+        max[i] = pivot[i] + rotated[i] + radius;
+    }
+}
+
 fn translate_brush(base: &Brush, entity: i32, offset: V3) -> Brush {
     let mut planes = base.planes.clone();
     for plane in &mut planes {
@@ -1740,7 +1758,7 @@ impl World {
     /// 运行期克隆 `src_entity` 的全部动态 brush / 梯子到 `dst_entity` 并平移 `offset`。
     /// 克隆体以新位置为自身 `set_entity_offset` 基准（`entity_offsets[dst] = [0,0,0]`），
     /// 且默认实心（`entity_solid[dst] = true`）；不重建 `static_grid` / `tri_grid`。
-    pub fn clone_entity_brushes(&mut self, src_entity: i32, dst_entity: i32, offset: V3) -> usize {
+    pub fn clone_entity_brushes(&mut self, src_entity: i32, dst_entity: i32, offset: V3, rotation: Option<(V3, [V3; 3])>) -> usize {
         if src_entity < 0
             || dst_entity < 0
             || src_entity == dst_entity
@@ -1773,7 +1791,10 @@ impl World {
 
         let mut cloned_count = 0usize;
         for base in &src_solids {
-            let cloned = translate_brush(base, dst_entity, offset);
+            let mut cloned = translate_brush(base, dst_entity, offset);
+            if let Some((pivot, axes)) = rotation {
+                rotate_clone(&mut cloned.planes, &mut cloned.min, &mut cloned.max, pivot, axes);
+            }
             let slot = if let Some(free) = self.free_solid_slots.pop() {
                 self.solids[free] = cloned.clone();
                 free
@@ -1787,7 +1808,11 @@ impl World {
             cloned_count += 1;
         }
         for base in &src_ladders {
-            let cloned = translate_ladder(base, dst_entity, offset);
+            let mut cloned = translate_ladder(base, dst_entity, offset);
+            if let Some((pivot, axes)) = rotation {
+                rotate_clone(&mut cloned.planes, &mut cloned.min, &mut cloned.max, pivot, axes);
+                cloned.facing = axes.map(|row| dot(&row, &cloned.facing));
+            }
             let slot = if let Some(free) = self.free_ladder_slots.pop() {
                 self.ladders[free] = cloned.clone();
                 free

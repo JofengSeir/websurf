@@ -193,6 +193,7 @@ const dom = {
 	showTriggersChk: document.getElementById('showTriggers') as HTMLInputElement | null,
 	showPushTriggersChk: document.getElementById('showPushTriggers') as HTMLInputElement | null,
 	showOtherTriggersChk: document.getElementById('showOtherTriggers') as HTMLInputElement | null,
+	showDamageTargetsChk: document.getElementById('showDamageTargets') as HTMLInputElement | null,
 	showZoneBoxesChk: document.getElementById('showZoneBoxes') as HTMLInputElement | null,
 	triggerViewDistanceRange: document.getElementById('triggerViewDistance') as HTMLInputElement | null,
 	triggerViewDistanceNum: document.getElementById('triggerViewDistanceNum') as HTMLInputElement | null,
@@ -405,6 +406,7 @@ async function main(): Promise<void> {
 
 	// 地图 servercommand 物理参数：写入面板参数表（来源记地图）并刷新快照。
 	rendererMain.onMapPhysicsParam = (name, value) => inputBridge?.sendSetMapPhysicsParam(name, value);
+	rendererMain.getRouteJumpParams = () => inputBridge?.getJumpSimulationParams() ?? null;
 	rendererMain.onZonesLoaded = (layout) => applyLoadedZones(layout);
 	rendererMain.onActiveZonesChange = (zones) => game.onActiveZonesChange(zones);
 
@@ -532,6 +534,11 @@ async function onSceneReadyUi(
 		};
 		if (dom.showPushTriggersChk) dom.showPushTriggersChk.checked = readFlag('vbsp:debug:pushTriggers');
 		if (dom.showOtherTriggersChk) dom.showOtherTriggersChk.checked = readFlag('vbsp:debug:otherTriggers');
+		if (dom.showDamageTargetsChk) {
+			const enabled = preferences().getItem('vbsp:debug:damageTargets') === '1';
+			dom.showDamageTargetsChk.checked = enabled;
+			rendererMain?.setDamageTargetsVisible(enabled);
+		}
 		if (dom.showZoneBoxesChk) {
 			const zoneBoxesOn = preferences().getItem('vbsp:debug:zoneBoxes') === '1';
 			dom.showZoneBoxesChk.checked = zoneBoxesOn;
@@ -1163,10 +1170,15 @@ function setupFeaturePanels(): void {
 		getItems: () => rendererMain?.getWeaponController()?.getSnapshot().items ?? [],
 		getTeam: () => rendererMain?.getPlayerTeam() ?? 3,
 		getHealth: () => rendererMain?.getPlayerHealth() ?? 100,
+		isInvulnerable: () => rendererMain?.playerInvulnerable ?? false,
+		onToggleInvulnerability: () => rendererMain?.togglePlayerInvulnerability(),
 		onSetTeam: (team) => rendererMain?.setPlayerTeam(team) ?? false,
 		getTDummyCount: () => rendererMain?.listTDummies().length ?? 0,
 		onSpawnTDummy: () => (rendererMain?.spawnTDummy() ? (rendererMain?.listTDummies().length ?? 0) : 0),
 		onClearTDummies: () => rendererMain?.clearTDummies() ?? 0,
+		getTimeScale: () => rendererMain?.getTimeScale() ?? 1,
+		onSetTimeScale: (scale) => rendererMain?.setTimeScale(scale) ?? 1,
+		onFastForward: (seconds) => rendererMain?.fastForward(seconds) ?? false,
 		onControlRound: (action) => rendererMain?.controlRound((round) => {
 			switch (action.kind) {
 				case 'end': return round.endRound();
@@ -1204,6 +1216,8 @@ function setupFeaturePanels(): void {
 	debugWeaponPanelHandle = mountDebugWeaponPanel({
 		host: document.getElementById('weaponSlot'),
 		getController: () => rendererMain?.getWeaponController() ?? null,
+		onDamageOptions: (damage, showHealth, burstCount) => rendererMain?.setDamageOptions(damage, showHealth, burstCount),
+		onFireBurst: (count) => rendererMain?.fireBurstFromView(count),
 		onSync: () => debugRoundPanelHandle?.sync(),
 	});
 }
@@ -1452,6 +1466,9 @@ function bindUI(): void {
 	};
 	dom.showPushTriggersChk?.addEventListener('change', applyEntityTriggerVisibility);
 	dom.showOtherTriggersChk?.addEventListener('change', applyEntityTriggerVisibility);
+	dom.showDamageTargetsChk?.addEventListener('change', () => {
+		rendererMain?.setDamageTargetsVisible(!!dom.showDamageTargetsChk?.checked);
+	});
 	dom.showZoneBoxesChk?.addEventListener('change', (e) => {
 		rendererMain?.setZoneBoxesVisible((e.target as HTMLInputElement).checked);
 	});
@@ -1561,6 +1578,8 @@ function bindUI(): void {
 			if (dom.showPushTriggersChk) dom.showPushTriggersChk.checked = false;
 			if (dom.showOtherTriggersChk) dom.showOtherTriggersChk.checked = false;
 			rendererMain?.setEntityTriggerVisibility(false, false);
+			if (dom.showDamageTargetsChk) dom.showDamageTargetsChk.checked = false;
+			rendererMain?.setDamageTargetsVisible(false);
 			if (dom.showZoneBoxesChk) dom.showZoneBoxesChk.checked = false;
 			rendererMain?.setZoneBoxesVisible(false);
 			uiVhvLinear = false;

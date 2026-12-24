@@ -61,3 +61,94 @@ export function worldPoseToSourceAngles(yawDeg: number, pitchDeg: number): { pit
     yawDeg: normalizeSignedYaw(yawDeg - 180),
   };
 }
+
+/** 世界坐标 Y-up 的旋转四元数 `[x, y, z, w]`（右手系，与 three.js 一致）。 */
+export type WorldQuat = readonly [number, number, number, number];
+
+const DEG_TO_RAD = Math.PI / 180;
+const RAD_TO_DEG = 180 / Math.PI;
+
+export function worldQuatMultiply(a: WorldQuat, b: WorldQuat): WorldQuat {
+  return [
+    a[3] * b[0] + a[0] * b[3] + a[1] * b[2] - a[2] * b[1],
+    a[3] * b[1] - a[0] * b[2] + a[1] * b[3] + a[2] * b[0],
+    a[3] * b[2] + a[0] * b[1] - a[1] * b[0] + a[2] * b[3],
+    a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2],
+  ];
+}
+
+export function worldQuatConjugate(q: WorldQuat): WorldQuat {
+  return [-q[0], -q[1], -q[2], q[3]];
+}
+
+/** 用四元数旋转向量（`q * v * q⁻¹`）。 */
+export function worldQuatRotate(q: WorldQuat, v: readonly [number, number, number]): [number, number, number] {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  const tx = 2 * (y * v[2] - z * v[1]);
+  const ty = 2 * (z * v[0] - x * v[2]);
+  const tz = 2 * (x * v[1] - y * v[0]);
+  return [
+    v[0] + w * tx + (y * tz - z * ty),
+    v[1] + w * ty + (z * tx - x * tz),
+    v[2] + w * tz + (x * ty - y * tx),
+  ];
+}
+
+/** Source 实体 `angles`（度，`[pitch, yaw, roll]`）→ Y-up 世界旋转。
+ * 与渲染端 `angles_to_quat` 同序：`yaw * pitch * roll`（R = Ry·Rx·Rz）。 */
+export function sourceAnglesToWorldQuat(angles: readonly [number, number, number]): WorldQuat {
+  const hx = (angles[0] * DEG_TO_RAD) / 2;
+  const hy = (angles[1] * DEG_TO_RAD) / 2;
+  const hz = (angles[2] * DEG_TO_RAD) / 2;
+  const qx: WorldQuat = [Math.sin(hx), 0, 0, Math.cos(hx)];
+  const qy: WorldQuat = [0, Math.sin(hy), 0, Math.cos(hy)];
+  const qz: WorldQuat = [0, 0, Math.sin(hz), Math.cos(hz)];
+  return worldQuatMultiply(worldQuatMultiply(qy, qx), qz);
+}
+
+function clampUnit(v: number): number {
+  return v < -1 ? -1 : v > 1 ? 1 : v;
+}
+
+/** Y-up 世界旋转 → Source `[pitch, yaw, roll]`（度）；与 `sourceAnglesToWorldQuat` 互逆（同一万向锁分支约定）。 */
+export function worldQuatToSourceAngles(q: WorldQuat): [number, number, number] {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  const r00 = 1 - 2 * (y * y + z * z);
+  const r02 = 2 * (x * z + w * y);
+  const r10 = 2 * (x * y + w * z);
+  const r11 = 1 - 2 * (x * x + z * z);
+  const r12 = 2 * (y * z - w * x);
+  const r20 = 2 * (x * z - w * y);
+  const r22 = 1 - 2 * (x * x + y * y);
+  const pitch = Math.asin(clampUnit(-r12));
+  if (Math.abs(r12) < 0.9999999) {
+    return [pitch * RAD_TO_DEG, Math.atan2(r02, r22) * RAD_TO_DEG, Math.atan2(r10, r11) * RAD_TO_DEG];
+  }
+  return [pitch * RAD_TO_DEG, Math.atan2(-r20, r00) * RAD_TO_DEG, 0];
+}
+
+/** three.js `Euler(x, y, z, 'XYZ')`（弧度）→ 四元数（R = Rx·Ry·Rz）。 */
+export function threeEulerToWorldQuat(euler: readonly [number, number, number]): WorldQuat {
+  const hx = euler[0] / 2, hy = euler[1] / 2, hz = euler[2] / 2;
+  const qx: WorldQuat = [Math.sin(hx), 0, 0, Math.cos(hx)];
+  const qy: WorldQuat = [0, Math.sin(hy), 0, Math.cos(hy)];
+  const qz: WorldQuat = [0, 0, Math.sin(hz), Math.cos(hz)];
+  return worldQuatMultiply(worldQuatMultiply(qx, qy), qz);
+}
+
+/** 四元数 → three.js `Euler(x, y, z, 'XYZ')`（弧度）；与 `threeEulerToWorldQuat` 一致。 */
+export function worldQuatToThreeEuler(q: WorldQuat): [number, number, number] {
+  const x = q[0], y = q[1], z = q[2], w = q[3];
+  const m13 = 2 * (x * z + w * y);
+  const m23 = 2 * (y * z - w * x);
+  const m33 = 1 - 2 * (x * x + y * y);
+  const m12 = 2 * (x * y - w * z);
+  const m11 = 1 - 2 * (y * y + z * z);
+  const m32 = 2 * (y * z + w * x);
+  const m22 = 1 - 2 * (x * x + z * z);
+  const ey = Math.asin(clampUnit(m13));
+  if (Math.abs(m13) < 0.9999999) {
+    return [Math.atan2(-m23, m33), ey, Math.atan2(-m12, m11)];
+  }
+  return [Math.atan2(m32, m22), ey, 0];
+}

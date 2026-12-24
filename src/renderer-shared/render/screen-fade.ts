@@ -200,14 +200,18 @@ export function createScreenFade(log: (message: string) => void = (message) => c
     lastPayload = payload;
     lastSummary = `rgba(${payload.color.r},${payload.color.g},${payload.color.b},${payload.color.a})` +
       ` ${payload.duration}s/hold ${payload.hold}s/flags ${payload.flags}`;
-    const now = performance.now();
-    const timeline = buildTimeline(payload, now);
+    const timeline = buildTimeline(payload, 0);
     target.timeline = timeline;
     target.element.style.background = `rgb(${timeline.colorRgb})`;
     target.element.style.mixBlendMode = (payload.flags & FFADE_MODULATE) !== 0 ? 'multiply' : 'normal';
     target.element.style.opacity = String(clamp01(timeline.fromAlpha));
     if (rafId) cancelAnimationFrame(rafId);
-    rafId = requestAnimationFrame(tick);
+    // 同帧生成模板可能阻塞主线程，淡屏时长从首个可绘制帧开始计算。
+    rafId = requestAnimationFrame(() => {
+      if (target.timeline !== timeline) return;
+      target.timeline = { ...timeline, startedAt: performance.now() };
+      tick();
+    });
   };
 
   return {

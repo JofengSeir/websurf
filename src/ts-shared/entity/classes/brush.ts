@@ -484,8 +484,11 @@ function moveLinearApplyOffset(entity: Entity, progress: number): void {
 
 /** 用 `setThink` 每 20ms 推进一步；到点调用 `done`（Source `SetMoveDone` 的定时器语义）。 */
 function moveLinearAnimate(entity: Entity, from: number, to: number, done: () => void): void {
-  const duration = moveLinearDuration(entity);
-  if (!(duration > 0.05)) {
+  const duration = moveLinearDuration(entity) * Math.abs(to - from);
+  entity.clearThink();
+  entity.set('moveLinearGoal', to);
+  entity.set('moveLinearDone', done);
+  if (!(duration > 0)) {
     moveLinearApplyOffset(entity, to);
     done();
     return;
@@ -504,7 +507,7 @@ function moveLinearAnimate(entity: Entity, from: number, to: number, done: () =>
 /** Open：状态机 TS_GOING_UP → TS_AT_TOP，走完才 fire OnFullyOpen（Source MoveDone 语义）。 */
 function moveLinearOpen(entity: Entity, activator: Entity | null): void {
   const state = entity.getNumber('toggleState', TS_AT_BOTTOM);
-  if (state === TS_AT_TOP || state === TS_GOING_UP) return; // 重复 Open 被 MoveTo 忽略
+  if (entity.getNumber('moveLinearProgress', 0) === 1 || (state === TS_GOING_UP && entity.getNumber('moveLinearGoal', 1) === 1)) return;
   entity.set('toggleState', TS_GOING_UP);
   entity.set('activator', activator);
   fire(entity, 'OnOpen', activator);
@@ -518,7 +521,7 @@ function moveLinearOpen(entity: Entity, activator: Entity | null): void {
 /** Close：状态机 TS_GOING_DOWN → TS_AT_BOTTOM，走完才 fire OnFullyClosed。 */
 function moveLinearClose(entity: Entity, activator: Entity | null): void {
   const state = entity.getNumber('toggleState', TS_AT_BOTTOM);
-  if (state === TS_AT_BOTTOM || state === TS_GOING_DOWN) return;
+  if (entity.getNumber('moveLinearProgress', 0) === 0 || (state === TS_GOING_DOWN && entity.getNumber('moveLinearGoal', 0) === 0)) return;
   entity.set('toggleState', TS_GOING_DOWN);
   entity.set('activator', activator);
   fire(entity, 'OnClose', activator);
@@ -547,17 +550,26 @@ export const FuncMovelinearClass: EntityClass = {
       if (state === TS_AT_BOTTOM) moveLinearOpen(e, d.activator as Entity | null);
       else if (state === TS_AT_TOP) moveLinearClose(e, d.activator as Entity | null);
     }),
-    { name: 'SetSpeed', type: FIELD_FLOAT, key: 'speed' },
+    input('SetSpeed', FIELD_FLOAT, (e, data) => {
+      e.set('speed', data.value.float());
+      const from = e.getNumber('moveLinearProgress', 0);
+      const to = e.getNumber('moveLinearGoal', from);
+      const done = e.get<() => void>('moveLinearDone');
+      if (done && from !== to) moveLinearAnimate(e, from, to, done);
+    }),
     {
       name: 'SetPosition',
       type: FIELD_FLOAT,
       handler: (e, data) => {
         const value = Math.min(1, Math.max(0, data.value.float()));
-        // 只更新当前位移比例：`startposition` 是出生时的参考位置，覆写它会让
-        // offset = movedistance * (value - startposition) 归零（几何弹回 BSP 原点），
-        // 且随后 Close 从 1→0 会反向多走一程。
-        moveLinearApplyOffset(e, value);
-        e.set('toggleState', value >= 1 ? TS_AT_TOP : TS_AT_BOTTOM);
+        const from = e.getNumber('moveLinearProgress', 0);
+        e.set('toggleState', value > from ? TS_GOING_UP : TS_GOING_DOWN);
+        moveLinearAnimate(e, from, value, () => {
+          e.set('toggleState', value >= 1 ? TS_AT_TOP : TS_AT_BOTTOM);
+          if (value !== from && (value === 1 || value === 0)) {
+            fire(e, value === 1 ? 'OnFullyOpen' : 'OnFullyClosed', e);
+          }
+        });
       },
     },
   ],
@@ -1056,7 +1068,7 @@ function updateBreakableHealth(
 /** 纯几何 / 无 I/O 的 brush 实体：仍注册为 brush 类，保证体积可查询。 */
 const PLAIN_BRUSH = [
   'func_wall', 'func_illusionary',
-  'func_areaportal', 'func_occluder', 'func_dustmotes', 'func_dustcloud',
+  'func_areaportal', 'func_occluder', 'func_dustcloud',
   'func_precipitation', 'func_lod', 'func_ladderendpoint', 'func_buyzone',
   'func_bomb_target', 'func_hostage_rescue', 'func_nobuild', 'func_nogrenades',
   'func_smokevolume', 'func_soundscape', 'func_detail', 'func_viscluster',
@@ -1103,9 +1115,10 @@ function trackTrainEmitOffset(entity: Entity): void {
 }
 
 function trackTrainResolveTrack(entity: Entity, name: string): Entity | null {
-  void entity;
   const trimmed = name.trim();
   if (!trimmed) return null;
+  const own = entity.get<Map<string, Entity>>('instanceTracks')?.get(trimmed.toLowerCase());
+  if (own) return own.markedForDeletion ? null : own;
   return (g_Runtime.entList?.findFirstByName(trimmed) as Entity | null) ?? null;
 }
 
@@ -1121,6 +1134,9 @@ function trackTrainStep(entity: Entity): void {
     return;
   }
   const speed = Math.abs(entity.getNumber('trainSpeed', 100));
+  const now = entity.runtime.now();
+  const elapsed = Math.max(0, now - entity.getNumber('trainLastTime', now));
+  entity.set('trainLastTime', now);
   if (!(speed > 0)) {
     entity.setThink(() => trackTrainStep(entity), TRACKTRAIN_DT);
     return;
@@ -1129,7 +1145,7 @@ function trackTrainStep(entity: Entity): void {
   const dy = next.origin[1] - entity.origin[1];
   const dz = next.origin[2] - entity.origin[2];
   const dist = Math.hypot(dx, dy, dz);
-  const move = speed * TRACKTRAIN_DT;
+  const move = speed * elapsed;
   if (dist <= move || dist <= 1e-4) {
     entity.origin = [next.origin[0], next.origin[1], next.origin[2]];
     entity.set('trainCurrentTrack', next);
@@ -1163,6 +1179,8 @@ function trackTrainStart(entity: Entity): void {
     entity.set('trainNextTrack', next);
   }
   if (!next) return;
+  if (entity.getBool('trainMoving', false)) return;
+  entity.set('trainLastTime', entity.runtime.now());
   entity.set('trainMoving', true);
   entity.setThink(() => trackTrainStep(entity), TRACKTRAIN_DT);
 }
@@ -1274,5 +1292,12 @@ export function registerBrushClasses(): void {
       },
     });
   }
+  registerClass({
+    name: 'func_dustmotes', base: 'base', brush: true,
+    inputs: [
+      input('TurnOn', FIELD_VOID, e => e.runtime.host.setSmokeActive?.(e.index, true)),
+      input('TurnOff', FIELD_VOID, e => e.runtime.host.setSmokeActive?.(e.index, false)),
+    ],
+  });
   for (const name of PLAIN_BRUSH) registerClass({ name, base: 'base', brush: true });
 }

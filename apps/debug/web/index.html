@@ -122,6 +122,12 @@
     }
     #sidebar::-webkit-scrollbar { display: none; }
     #previewArea { flex: 1; position: relative; overflow: hidden; background: var(--bg); min-width: 0; }
+    .damage-target-health {
+      position: absolute; transform: translate(-50%, calc(-100% - 6px)); pointer-events: none;
+      white-space: nowrap; padding: 2px 6px; border-radius: 3px; font: 600 12px/1.4 monospace;
+      background: #150f16dc; color: #ffadd3; border-bottom: 2px solid #ff3895;
+    }
+    .damage-target-health.picked { color: #beffce; border-color: #36ff68; z-index: 1; }
     #preview { width: 100%; height: 100%; display: block; cursor: pointer; }
 
     /* 状态行 / 错误行（侧栏顶部） */
@@ -1190,6 +1196,10 @@
               <button id="zoneTeleportBtn" disabled title="传送到选中关卡/奖励关起点">传送</button>
             </div>
             <div class="hint diagnostic-only hidden" id="zoneSummary"></div>
+            <div class="ctrl-checkbox-row ctrl-full" id="zeRouteEnableRow">
+              <input type="checkbox" id="zeRouteEnable" />
+              <label for="zeRouteEnable" title="仅 debug 按需启用：在 ze_* 地图上显示当前 T 传送落点到人类目标的进攻路线与 3D 箭头；取消勾选立即释放">ZE 僵尸进攻路线</label>
+            </div>
             <div id="noclipSlot" class="acc-divider" data-feature-slot="noclip"></div>
             <div id="savepointSlot" class="acc-divider" data-feature-slot="savepoint"></div>
             <div id="roundSlot" class="ctrl-grid acc-divider diagnostic-only"></div>
@@ -1386,6 +1396,10 @@
               <div class="ctrl-checkbox-row ctrl-full">
                 <input type="checkbox" id="showOtherTriggers" />
                 <label for="showOtherTriggers" title="其它实体 trigger 体积线框（黄色，trigger_multiple 等）">其它 trigger</label>
+              </div>
+              <div class="ctrl-checkbox-row ctrl-full diagnostic-only">
+                <input type="checkbox" id="showDamageTargets" />
+                <label for="showDamageTargets" title="粉色为当前可射击的破坏物和按钮，绿色为准星命中的实体。显示范围 4096 HU">可击打实体</label>
               </div>
               <div class="ctrl-checkbox-row ctrl-full diagnostic-only">
                 <input type="checkbox" id="showZoneBoxes" />

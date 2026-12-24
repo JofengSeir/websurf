@@ -28,6 +28,8 @@ function readFinite(value: unknown): number | null {
 }
 
 export class PlayerLifecycle {
+  /** 仅保护存活玩家，重生保留，创建新地图的生命周期时关闭。 */
+  invulnerable = false;
   readonly maxHealth: number;
   private _health: number;
   private _team: number;
@@ -56,6 +58,7 @@ export class PlayerLifecycle {
 
   /** 正数扣血、负数治疗；死亡后不再接受治疗。允许外部超上限血量（ZE 奶杖/僵尸）不被普通扣血截断。 */
   damage(amount: number): boolean {
+    if (this.invulnerable && amount > 0) return false;
     if (!Number.isFinite(amount) || amount === 0 || !this._alive) return false;
     const cap = Math.max(this.maxHealth, this._health);
     const next = amount > 0
@@ -76,6 +79,7 @@ export class PlayerLifecycle {
   }
 
   kill(): boolean {
+    if (this.invulnerable) return false;
     if (!this._alive && this._health === 0) return false;
     this._health = 0;
     this._alive = false;
@@ -114,7 +118,7 @@ export class PlayerLifecycle {
     const rawHealth = readFinite(entity.get('health'));
     if (rawHealth !== null && (this.lastEntityHealth === null || rawHealth !== this.lastEntityHealth)) {
       // Source 的 AddOutput health / SetHealth 允许超过默认 maxHealth（如 ZE 奶杖 250 HP、僵尸数千 HP）。
-      const next = Math.max(0, rawHealth);
+      const next = Math.max(this.invulnerable && this._alive ? this._health : 0, rawHealth);
       this._health = next;
       this._alive = next > 0;
     }

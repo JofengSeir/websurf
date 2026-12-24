@@ -1,7 +1,7 @@
 /** 动态实体的实时 BSP leaf ambient cube 采样追踪器（节流 + 平滑插值，零热路径分配）。 */
 import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
-import { getAmbientCubeUniform, type AmbientCubeUniform } from '../shader/lightmap/material-patch.js';
+import { cloneLitMaterial, getAmbientCubeUniform, type AmbientCubeUniform } from '../shader/lightmap/material-patch.js';
 
 type AmbCubeUniform = AmbientCubeUniform;
 
@@ -28,7 +28,7 @@ const LERP_RATE = 6.0;
 const CONVERGE_EPS = 0.0015;
 
 export class DynamicAmbientTracker {
-	private readonly entries: TrackedEntityAmbient[] = [];
+	private readonly owned = new Map<number, THREE.Material[]>();
 	private readonly byEntity = new Map<number, TrackedEntityAmbient>();
 	private readonly probePos = { x: 0, y: 0, z: 0 };
 	private readonly probeBuf = new Float32Array(18);
@@ -37,65 +37,97 @@ export class DynamicAmbientTracker {
 	collect(dynGroups: ReadonlyMap<number, THREE.Group>): number {
 		this.clear();
 		if (dynGroups.size === 0) return 0;
+		for (const [id, group] of dynGroups) this.track(id, group, false);
+		return this.byEntity.size;
+	}
+
+	registerClone(entityIndex: number, group: THREE.Group): void {
+		if (this.byEntity.get(entityIndex)?.group === group) return;
+		this.remove(entityIndex);
+		const copies = new Map<THREE.Material, THREE.Material>();
+		const isolate = (mat: THREE.Material) => {
+			if (!getAmbientCubeUniform(mat)) return mat;
+			let copy = copies.get(mat);
+			if (!copy) {
+				copy = cloneLitMaterial(mat);
+				copies.set(mat, copy);
+			}
+			return copy;
+		};
+		group.traverse(obj => {
+			const mesh = obj as THREE.Mesh;
+			if (!mesh.isMesh) return;
+			mesh.material = Array.isArray(mesh.material) ? mesh.material.map(isolate) : isolate(mesh.material);
+		});
+		if (!copies.size) return;
+		this.owned.set(entityIndex, [...copies.values()]);
+		this.track(entityIndex, group, true);
+	}
+
+	remove(entityIndex: number): void {
+		this.byEntity.delete(entityIndex);
+		const copies = this.owned.get(entityIndex);
+		if (!copies) return;
+		for (const mat of copies) mat.dispose();
+		this.owned.delete(entityIndex);
+	}
+
+	private track(entityIndex: number, group: THREE.Group, spawned: boolean): void {
 		const box = new THREE.Box3();
 		const center = new THREE.Vector3();
-		for (const [entityIndex, group] of dynGroups) {
-			const uniformSet = new Set<AmbCubeUniform>();
-			group.traverse((obj) => {
-				const mesh = obj as THREE.Mesh;
-				if (!mesh.isMesh) return;
-				const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-				for (const mat of mats) {
-					if (!mat) continue;
-					const u = getAmbientCubeUniform(mat);
-					if (
-						u
-						&& Array.isArray(u.value)
-						&& u.value.length === 6
-						&& u.value.every((v) => v && typeof v.set === 'function')
-					) {
-						uniformSet.add(u);
-					}
+		const uniformSet = new Set<AmbCubeUniform>();
+		group.traverse((obj) => {
+			const mesh = obj as THREE.Mesh;
+			if (!mesh.isMesh) return;
+			const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+			for (const mat of mats) {
+				if (!mat) continue;
+				const u = getAmbientCubeUniform(mat);
+				if (
+					u
+					&& Array.isArray(u.value)
+					&& u.value.length === 6
+					&& u.value.every((v) => v && typeof v.set === 'function')
+				) {
+					uniformSet.add(u);
 				}
-			});
-			if (uniformSet.size === 0) continue;
-
-			const uniforms = [...uniformSet];
-			const first = uniforms[0].value;
-			const gain = Number.isFinite(uniforms[0].gain) && uniforms[0].gain > 0 ? uniforms[0].gain : 1;
-			const current = new Float32Array(18);
-			const target = new Float32Array(18);
-			for (let j = 0; j < 6; j++) {
-				current[j * 3] = first[j].x;
-				current[j * 3 + 1] = first[j].y;
-				current[j * 3 + 2] = first[j].z;
 			}
-			target.set(current);
+		});
+		if (uniformSet.size === 0) return;
 
-			group.updateMatrixWorld(true);
-			box.setFromObject(group);
-			if (box.isEmpty()) center.copy(group.position);
-			else box.getCenter(center);
-
-			const entry: TrackedEntityAmbient = {
-				entityIndex,
-				group,
-				uniforms,
-				gain,
-				baseCenter: center.clone(),
-				baseGroupPos: group.position.clone(),
-				lastSampleGroupPos: group.position.clone(),
-				current,
-				target,
-				initialized: true,
-				dirty: false,
-				converging: false,
-				nextSampleMs: 0,
-			};
-			this.entries.push(entry);
-			this.byEntity.set(entityIndex, entry);
+		const uniforms = [...uniformSet];
+		const first = uniforms[0].value;
+		const gain = Number.isFinite(uniforms[0].gain) && uniforms[0].gain > 0 ? uniforms[0].gain : 1;
+		const current = new Float32Array(18);
+		const target = new Float32Array(18);
+		for (let j = 0; j < 6; j++) {
+			current[j * 3] = first[j].x;
+			current[j * 3 + 1] = first[j].y;
+			current[j * 3 + 2] = first[j].z;
 		}
-		return this.entries.length;
+		target.set(current);
+
+		group.updateMatrixWorld(true);
+		box.setFromObject(group);
+		if (box.isEmpty()) center.copy(group.position);
+		else box.getCenter(center);
+
+		const entry: TrackedEntityAmbient = {
+			entityIndex,
+			group,
+			uniforms,
+			gain,
+			baseCenter: center.clone(),
+			baseGroupPos: group.position.clone(),
+			lastSampleGroupPos: group.position.clone(),
+			current,
+			target,
+			initialized: !spawned,
+			dirty: spawned,
+			converging: false,
+			nextSampleMs: 0,
+		};
+		this.byEntity.set(entityIndex, entry);
 	}
 
 	markMoved(entityIndex: number): void {
@@ -104,12 +136,12 @@ export class DynamicAmbientTracker {
 	}
 
 	update(pvs: PvsManager | null, nowMs: number): void {
-		if (this.entries.length === 0 || !pvs || !pvs.hasLeafAmbient()) return;
+		if (this.byEntity.size === 0 || !pvs || !pvs.hasLeafAmbient()) return;
 		const dt = this.lastTickMs > 0 ? Math.min(0.1, Math.max(0, (nowMs - this.lastTickMs) / 1000)) : 1 / 60;
 		this.lastTickMs = nowMs;
 		const alpha = 1 - Math.exp(-dt * LERP_RATE);
 
-		for (const entry of this.entries) {
+		for (const entry of this.byEntity.values()) {
 			const gp = entry.group.position;
 			const movedSq =
 				(gp.x - entry.lastSampleGroupPos.x) ** 2
@@ -132,6 +164,10 @@ export class DynamicAmbientTracker {
 				}
 				if (ok) {
 					for (let k = 0; k < 18; k++) entry.target[k] = this.probeBuf[k] * entry.gain;
+					if (!entry.initialized) {
+						entry.current.set(entry.target);
+						entry.initialized = true;
+					}
 					entry.converging = true;
 				}
 			}
@@ -162,7 +198,7 @@ export class DynamicAmbientTracker {
 	}
 
 	clear(): void {
-		this.entries.length = 0;
+		for (const id of this.owned.keys()) this.remove(id);
 		this.byEntity.clear();
 		this.lastTickMs = 0;
 	}

@@ -1,9 +1,9 @@
-/** `env_beam` 的加法光束（面向相机的四边形带）。 */
+/** `env_beam` 的加法光束（直线与闭环光带）。 */
 
 import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from '../particles.js';
-import { sourceToWorld } from '../../../ts-shared/coords.js';
+import { sourceToWorld, threeEulerToWorldQuat, worldQuatRotate } from '../../../ts-shared/coords.js';
 import { parseEntityColor } from './colors.js';
 
 /** `BoltWidth` 缺失时的宽度（HU，Source 默认 2）。 */
@@ -14,6 +14,9 @@ const BEAM_RENDER_ORDER = 14;
 /** `env_beam` 发光能量束着色器：支持 `SF_BEAM_SHADEIN`/`SF_BEAM_SHADEOUT` 雾化淡出尾迹、炽热白核与动态能量脉动（单 draw call）。 */
 const BEAM_VERT = /* glsl */ `
 attribute vec4 aBeamParams;
+attribute vec3 aCenter;
+uniform float uViewportHeight;
+varying float vCoverage;
 varying vec2 vUv;
 varying vec4 vColor;
 varying vec4 vParams;
@@ -21,12 +24,19 @@ void main() {
 	vUv = uv;
 	vColor = color;
 	vParams = aBeamParams;
-	gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+	vec4 view = modelViewMatrix * vec4(position, 1.0);
+	vec3 side = mat3(modelViewMatrix) * (position - aCenter);
+	// 远处窄光带至少覆盖一组像素，片元亮度仍按实际覆盖率衰减。
+	float pixels = length(side.xy) * uViewportHeight * projectionMatrix[1][1] / max(0.001, -view.z);
+	vCoverage = min(1.0, pixels / 3.0);
+	view.xyz += side * (1.0 / max(vCoverage, 0.001) - 1.0);
+	gl_Position = projectionMatrix * view;
 }
 `;
 
 const BEAM_FRAG = /* glsl */ `
 uniform float uTime;
+varying float vCoverage;
 varying vec2 vUv;
 varying vec4 vColor;
 varying vec4 vParams;
@@ -34,7 +44,7 @@ void main() {
 	float d = abs(vUv.x * 2.0 - 1.0);
 	float edge = max(0.0, 1.0 - d * d);
 	// 沿光束轴向柔和收口，消除在墙面/锚点处的硬切边界。
-	float endFade = smoothstep(0.0, 0.04, vUv.y) * smoothstep(1.0, 0.96, vUv.y);
+	float endFade = smoothstep(0.0, 0.04, vUv.y) * (1.0 - smoothstep(0.96, 1.0, vUv.y));
 	float scroll = vParams.x;
 	float noiseAmp = vParams.y;
 	float shadeIn = vParams.z;
@@ -68,7 +78,7 @@ void main() {
 
 	vec3 baseCol = vColor.rgb;
 	vec3 col = mix(baseCol, max(baseCol, vec3(1.0)), coreMix) * intensity;
-	gl_FragColor = vec4(col, intensity);
+	gl_FragColor = vec4(col, intensity * vCoverage);
 }
 `;
 
@@ -92,6 +102,8 @@ export interface BeamEntity {
   shadeIn?: boolean;
   /** `SF_BEAM_SHADEOUT` (bit 8 = 256)：终点雾化渐出。 */
   shadeOut?: boolean;
+  /** SF_BEAM_RING 的两个锚点是圆的直径端点。 */
+  ring?: boolean;
 }
 
 /** 从实体键值块里收集 `env_beam`。 */
@@ -142,12 +154,13 @@ export function collectBeamEntities(blocks: EntityBlockRecords): BeamEntity[] {
     const noiseAmplitude = Number.parseFloat(block['NoiseAmplitude'] ?? block['noiseamplitude'] ?? '0') || 0;
     const shadeIn = (spawnflags & 128) !== 0;
     const shadeOut = (spawnflags & 256) !== 0;
-    out.push({ start, end, width, color, entityIndex, visible: (spawnflags & 1) !== 0, scrollRate, noiseAmplitude, shadeIn, shadeOut });
+    out.push({ start, end, width, color, entityIndex, ring: (spawnflags & 8) !== 0, visible: (spawnflags & 1) !== 0, scrollRate, noiseAmplitude, shadeIn, shadeOut });
   }
   return out;
 }
 
 interface DynamicBeamEntry {
+  anchors?: readonly [number | null, number | null];
   mesh: THREE.Mesh;
   geometry: THREE.BufferGeometry;
   positions: Float32Array;
@@ -156,18 +169,75 @@ interface DynamicBeamEntry {
   start: THREE.Vector3;
   end: THREE.Vector3;
   width: number;
+  ring: boolean;
   hasShade: boolean;
   visible: boolean;
 }
 
-/** 一整类 `env_beam`：所有光束一个加法 ribbon mesh，1 次 draw；每帧按视线重写加宽方向。 */
+const circle = Array.from({ length: 96 }, (_, i) => {
+  const angle = i * Math.PI * 2 / 96;
+  return { cos: Math.cos(angle), sin: Math.sin(angle) };
+});
+
+function makeBeamGeometry(beams: readonly BeamEntity[]) {
+  const offsets = [0];
+  for (const beam of beams) offsets.push(offsets[offsets.length - 1] + (beam.ring ? circle.length * 2 : 4));
+  const count = offsets[beams.length];
+  const positions = new Float32Array(count * 3);
+  const uvs = new Float32Array(count * 2);
+  const colors = new Float32Array(count * 4);
+  const beamParams = new Float32Array(count * 4);
+  const indices: number[] = [];
+  beams.forEach((beam, i) => {
+    const v = offsets[i];
+    if (beam.ring) {
+      // 闭环没有首尾，沿轴取中点以避开端点淡出。
+      for (let j = v; j < offsets[i + 1]; j += 2) {
+        const next = j + 2 === offsets[i + 1] ? v : j + 2;
+        uvs.set([0, 0.5, 1, 0.5], j * 2);
+        indices.push(j, j + 1, next + 1, j, next + 1, next);
+      }
+    } else {
+      uvs.set([0, 0, 1, 0, 1, 1, 0, 1], v * 2);
+      indices.push(v, v + 1, v + 2, v, v + 2, v + 3);
+    }
+    const color = [beam.color.r, beam.color.g, beam.color.b, 1];
+    const params = [beam.scrollRate ?? 0, beam.noiseAmplitude ?? 0, beam.shadeIn ? 1 : 0, beam.shadeOut ? 1 : 0];
+    for (let j = v; j < offsets[i + 1]; j++) {
+      colors.set(color, j * 4);
+      beamParams.set(params, j * 4);
+    }
+  });
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setAttribute('aCenter', new THREE.BufferAttribute(new Float32Array(positions.length), 3));
+  geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
+  geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 4));
+  geometry.setIndex(indices);
+  return { geometry, positions, offsets };
+}
+
+function uploadBeamPositions(geometry: THREE.BufferGeometry): void {
+  const positions = geometry.getAttribute('position') as THREE.BufferAttribute;
+  const centers = geometry.getAttribute('aCenter') as THREE.BufferAttribute;
+  for (let i = 0; i < positions.array.length; i += 6) {
+    for (let axis = i; axis < i + 3; axis++) {
+      centers.array[axis] = centers.array[axis + 3] = (positions.array[axis] + positions.array[axis + 3]) * 0.5;
+    }
+  }
+  positions.needsUpdate = centers.needsUpdate = true;
+}
+
 export class Beams {
   readonly root = new THREE.Group();
   readonly count: number;
   private readonly beams: BeamEntity[];
   private readonly baseStarts: THREE.Vector3[];
   private readonly baseEnds: THREE.Vector3[];
+  private readonly followers = new Map<number, Set<DynamicBeamEntry>>();
   private readonly startVisible: boolean[];
+  private readonly baseWidths: number[];
   private readonly visible: Uint8Array;
   private readonly slotByEntity = new Map<number, number>();
   private readonly dynamicBeams = new Map<number, DynamicBeamEntry>();
@@ -177,7 +247,40 @@ export class Beams {
   private readonly geometry: THREE.BufferGeometry | null;
   private readonly material: THREE.ShaderMaterial | null;
   private readonly positions: Float32Array;
+  private readonly offsets: number[];
+  private readonly radiusAxis = new THREE.Vector3();
+  private readonly crossAxis = new THREE.Vector3();
+  private readonly tangent = new THREE.Vector3();
+  private readonly point = new THREE.Vector3();
+
+  private writeRing(out: Float32Array, vertex: number, beam: Pick<BeamEntity, 'start' | 'end' | 'width'>): void {
+    const { start, end, width } = beam;
+    const a = this.radiusAxis.subVectors(end, start).multiplyScalar(0.5);
+    // 第二条半径水平且垂直于直径，保留近竖直直径在 XZ 上的朝向。
+    const b = this.crossAxis.set(-a.z, 0, a.x);
+    if (b.lengthSq() < 1e-12) b.set(1, 0, 0);
+    b.setLength(a.length());
+    for (const { cos, sin } of circle) {
+      const p = this.point.copy(start).addScaledVector(a, 1 + cos).addScaledVector(b, sin);
+      this.tangent.copy(b).multiplyScalar(cos).addScaledVector(a, -sin);
+      const side = this.perp.crossVectors(this.rayAt(p), this.tangent);
+      if (side.lengthSq() < 1e-12) side.copy(a).multiplyScalar(cos).addScaledVector(b, sin);
+      side.setLength(width * 0.5);
+      p.sub(side).toArray(out, vertex * 3);
+      p.addScaledVector(side, 2).toArray(out, vertex * 3 + 3);
+      vertex += 2;
+    }
+  }
   private readonly viewDir = new THREE.Vector3();
+  private readonly eye = new THREE.Vector3();
+  private readonly lastEye = new THREE.Vector3(Number.NaN, Number.NaN, Number.NaN);
+  private readonly ray = new THREE.Vector3();
+  private perspective = false;
+  private lastPerspective = false;
+
+  private rayAt(point: THREE.Vector3): THREE.Vector3 {
+    return this.perspective ? this.ray.subVectors(point, this.eye) : this.viewDir;
+  }
   private readonly beamDir = new THREE.Vector3();
   private readonly perp = new THREE.Vector3();
   private startClusters: Int32Array | null = null;
@@ -192,6 +295,7 @@ export class Beams {
     this.baseStarts = beams.map((b) => b.start.clone());
     this.baseEnds = beams.map((b) => b.end.clone());
     this.startVisible = beams.map((b) => b.visible !== false);
+    this.baseWidths = beams.map((b) => b.width);
     this.count = beams.length;
     this.visible = new Uint8Array(beams.length);
     for (let i = 0; i < beams.length; i++) {
@@ -200,59 +304,17 @@ export class Beams {
       if (entityIndex !== undefined) this.slotByEntity.set(entityIndex, i);
     }
     this.root.name = 'entity-beams';
-    const quads = Math.max(1, beams.length);
-    this.positions = new Float32Array(quads * 12);
-    const colors = new Float32Array(quads * 16);
-    const uvs = new Float32Array(quads * 8);
-    const beamParams = new Float32Array(quads * 16);
-    const indices: number[] = [];
-    for (let q = 0; q < quads; q++) {
-      const v = q * 4;
-      const uvOffset = q * 8;
-      // 顶点顺序 p0/p1/p2/p3 = 起点-半宽 / 起点+半宽 / 终点+半宽 / 终点-半宽。
-      uvs[uvOffset] = 0;
-      uvs[uvOffset + 1] = 0;
-      uvs[uvOffset + 2] = 1;
-      uvs[uvOffset + 3] = 0;
-      uvs[uvOffset + 4] = 1;
-      uvs[uvOffset + 5] = 1;
-      uvs[uvOffset + 6] = 0;
-      uvs[uvOffset + 7] = 1;
-      indices.push(v, v + 1, v + 2, v, v + 2, v + 3);
-      if (q < beams.length) {
-        const color = beams[q].color;
-        const scroll = beams[q].scrollRate ?? 0;
-        const noise = beams[q].noiseAmplitude ?? 0;
-        const shadeIn = beams[q].shadeIn ? 1 : 0;
-        const shadeOut = beams[q].shadeOut ? 1 : 0;
-        const colorOffset = q * 16;
-        for (let vert = 0; vert < 4; vert++) {
-          const c = colorOffset + vert * 4;
-          colors[c] = color.r;
-          colors[c + 1] = color.g;
-          colors[c + 2] = color.b;
-          colors[c + 3] = 1;
-          beamParams[c] = scroll;
-          beamParams[c + 1] = noise;
-          beamParams[c + 2] = shadeIn;
-          beamParams[c + 3] = shadeOut;
-        }
-      }
-    }
+    const { geometry, positions, offsets } = makeBeamGeometry(beams);
+    this.positions = positions;
+    this.offsets = offsets;
     this.texture = null;
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(this.positions, 3));
-    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
-    geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 4));
-    geometry.setIndex(indices);
-    geometry.setDrawRange(0, quads * 6);
     this.geometry = geometry;
     const material = new THREE.ShaderMaterial({
       vertexShader: BEAM_VERT,
       fragmentShader: BEAM_FRAG,
       uniforms: {
         uTime: { value: 0 },
+        uViewportHeight: { value: 1 },
       },
       vertexColors: true,
       transparent: true,
@@ -262,6 +324,10 @@ export class Beams {
       fog: false,
       toneMapped: false,
     });
+    const viewport = new THREE.Vector4();
+    material.onBeforeRender = renderer => {
+      material.uniforms.uViewportHeight.value = renderer.getCurrentViewport(viewport).w;
+    };
     this.material = material;
     const mesh = new THREE.Mesh(geometry, material);
     mesh.frustumCulled = false;
@@ -309,7 +375,35 @@ export class Beams {
     return dyn ? dyn.visible : null;
   }
 
+  resetRoundState(): void {
+    for (let i = 0; i < this.beams.length; i++) {
+      const beam = this.beams[i];
+      beam.start.copy(this.baseStarts[i]);
+      beam.end.copy(this.baseEnds[i]);
+      beam.width = this.baseWidths[i];
+      this.visible[i] = this.startVisible[i] ? 1 : 0;
+    }
+    this.movedSlots.clear();
+    this.startClusters = this.endClusters = null;
+    this.positionsDirty = true;
+  }
+
+  setWidth(entityIndex: number, size: number): void {
+    const dyn = this.dynamicBeams.get(entityIndex);
+    if (dyn) dyn.width = size;
+    const slot = this.slotByEntity.get(entityIndex);
+    if (slot !== undefined) {
+      this.beams[slot].width = size;
+      this.positionsDirty = true;
+    }
+  }
+
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
+    const followers = this.followers.get(entityIndex);
+    if (followers) for (const beam of followers) {
+      if (beam.anchors?.[0] === entityIndex) beam.start.copy(beam.baseStart).add(this.beamDir.fromArray(offset));
+      if (beam.anchors?.[1] === entityIndex) beam.end.copy(beam.baseEnd).add(this.beamDir.fromArray(offset));
+    }
     const slot = this.slotByEntity.get(entityIndex);
     if (slot !== undefined) {
       const bs = this.baseStarts[slot];
@@ -322,44 +416,38 @@ export class Beams {
     }
     const dyn = this.dynamicBeams.get(entityIndex);
     if (dyn) {
-      dyn.start.set(dyn.baseStart.x + offset[0], dyn.baseStart.y + offset[1], dyn.baseStart.z + offset[2]);
-      dyn.end.set(dyn.baseEnd.x + offset[0], dyn.baseEnd.y + offset[1], dyn.baseEnd.z + offset[2]);
+      if (dyn.anchors?.[0] == null) dyn.start.set(dyn.baseStart.x + offset[0], dyn.baseStart.y + offset[1], dyn.baseStart.z + offset[2]);
+      if (dyn.anchors?.[1] == null) dyn.end.set(dyn.baseEnd.x + offset[0], dyn.baseEnd.y + offset[1], dyn.baseEnd.z + offset[2]);
     }
   }
 
-  cloneEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
+  cloneEntity(
+    srcIndex: number,
+    dstIndex: number,
+    offset: readonly [number, number, number],
+    anchors?: readonly [number | null, number | null],
+    rotation?: readonly [number, number, number],
+    pivot?: readonly [number, number, number],
+  ): boolean {
     const srcSlot = this.slotByEntity.get(srcIndex);
     if (srcSlot === undefined || !this.material) return false;
     if (this.dynamicBeams.has(dstIndex)) this.removeEntity(dstIndex);
     const src = this.beams[srcSlot];
     const delta = new THREE.Vector3(offset[0], offset[1], offset[2]);
-    const baseStart = this.baseStarts[srcSlot].clone().add(delta);
-    const baseEnd = this.baseEnds[srcSlot].clone().add(delta);
-    const positions = new Float32Array(12);
-    const uvs = new Float32Array([0, 0, 1, 0, 1, 1, 0, 1]);
-    const colors = new Float32Array(16);
-    const beamParams = new Float32Array(16);
-    const scroll = src.scrollRate ?? 0;
-    const noise = src.noiseAmplitude ?? 0;
-    const shadeIn = src.shadeIn ? 1 : 0;
-    const shadeOut = src.shadeOut ? 1 : 0;
-    for (let vert = 0; vert < 4; vert++) {
-      const c = vert * 4;
-      colors[c] = src.color.r;
-      colors[c + 1] = src.color.g;
-      colors[c + 2] = src.color.b;
-      colors[c + 3] = 1;
-      beamParams[c] = scroll;
-      beamParams[c + 1] = noise;
-      beamParams[c + 2] = shadeIn;
-      beamParams[c + 3] = shadeOut;
+    const baseStart = this.baseStarts[srcSlot].clone();
+    const baseEnd = this.baseEnds[srcSlot].clone();
+    if (rotation && pivot) {
+      const q = threeEulerToWorldQuat([rotation[0], rotation[1], rotation[2]]);
+      const rotate = (v: THREE.Vector3): void => {
+        const r = worldQuatRotate(q, [v.x - pivot[0], v.y - pivot[1], v.z - pivot[2]]);
+        v.set(r[0] + pivot[0], r[1] + pivot[1], r[2] + pivot[2]);
+      };
+      rotate(baseStart);
+      rotate(baseEnd);
     }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    geometry.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
-    geometry.setAttribute('color', new THREE.BufferAttribute(colors, 4));
-    geometry.setAttribute('aBeamParams', new THREE.BufferAttribute(beamParams, 4));
-    geometry.setIndex([0, 1, 2, 0, 2, 3]);
+    baseStart.add(delta);
+    baseEnd.add(delta);
+    const { geometry, positions } = makeBeamGeometry([src]);
     const mesh = new THREE.Mesh(geometry, this.material);
     mesh.frustumCulled = false;
     mesh.renderOrder = BEAM_RENDER_ORDER;
@@ -367,7 +455,8 @@ export class Beams {
     const visible = this.startVisible[srcSlot];
     mesh.visible = visible;
     this.root.add(mesh);
-    this.dynamicBeams.set(dstIndex, {
+    const entry: DynamicBeamEntry = {
+      anchors,
       mesh,
       geometry,
       positions,
@@ -376,9 +465,17 @@ export class Beams {
       start: baseStart.clone(),
       end: baseEnd.clone(),
       width: src.width,
+      ring: !!src.ring,
       hasShade: Boolean(src.shadeIn || src.shadeOut),
       visible,
-    });
+    };
+    this.dynamicBeams.set(dstIndex, entry);
+    for (const id of anchors ?? []) {
+      if (id == null) continue;
+      let group = this.followers.get(id);
+      if (!group) this.followers.set(id, group = new Set());
+      group.add(entry);
+    }
     return true;
   }
 
@@ -387,11 +484,17 @@ export class Beams {
     if (!dyn) return false;
     this.root.remove(dyn.mesh);
     dyn.geometry.dispose();
+    for (const id of dyn.anchors ?? []) {
+      if (id == null) continue;
+      const group = this.followers.get(id);
+      group?.delete(dyn);
+      if (!group?.size) this.followers.delete(id);
+    }
     this.dynamicBeams.delete(entityIndex);
     return true;
   }
 
-  /** 每帧按视线方向重写加宽方向（`Cross(viewForward, beamDir)`），与 `lasers.ts` 同口径，并按 PVS 剔除不可见房间光束。 */
+  /** 透视投影按每条光束处的视线加宽，避免屏幕边缘的光束侧对相机而消失。 */
   update(
     camera: THREE.Camera,
     pvs: { isVisible(clusterId: number): boolean; getClusterAt(pos: { x: number; y: number; z: number }): number } | null = null,
@@ -399,6 +502,8 @@ export class Beams {
     if (this.beams.length === 0 && this.dynamicBeams.size === 0) return;
     if (this.material) this.material.uniforms.uTime.value = performance.now() * 0.001;
     camera.getWorldDirection(this.viewDir);
+    this.perspective = (camera as THREE.PerspectiveCamera).isPerspectiveCamera === true;
+    this.eye.setFromMatrixPosition(camera.matrixWorld);
     if (this.dynamicBeams.size > 0) {
       for (const dyn of this.dynamicBeams.values()) {
         const pvsCulled = pvs !== null && (() => {
@@ -412,8 +517,14 @@ export class Beams {
           dyn.mesh.visible = false;
           continue;
         }
+        if (dyn.ring) {
+          this.writeRing(dyn.positions, 0, dyn);
+          uploadBeamPositions(dyn.geometry);
+          dyn.mesh.visible = true;
+          continue;
+        }
         this.beamDir.multiplyScalar(1 / len);
-        this.perp.crossVectors(this.viewDir, this.beamDir);
+        this.perp.crossVectors(this.rayAt(dyn.start), this.beamDir);
         if (this.perp.lengthSq() < 1e-8) this.perp.set(1, 0, 0);
         this.perp.normalize().multiplyScalar(dyn.width * (dyn.hasShade ? 1.65 : 1) * 0.5);
         const { x: px, y: py, z: pz } = this.perp;
@@ -423,7 +534,7 @@ export class Beams {
         dyn.positions[3] = s.x + px; dyn.positions[4] = s.y + py; dyn.positions[5] = s.z + pz;
         dyn.positions[6] = e.x + px; dyn.positions[7] = e.y + py; dyn.positions[8] = e.z + pz;
         dyn.positions[9] = e.x - px; dyn.positions[10] = e.y - py; dyn.positions[11] = e.z - pz;
-        (dyn.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+        uploadBeamPositions(dyn.geometry);
         dyn.mesh.visible = true;
       }
     }
@@ -472,7 +583,8 @@ export class Beams {
       !this.positionsDirty
       && visHash === this.lastVisHash
       && visibleCount === this.lastVisibleCount
-      && this.viewDir.dot(this.lastViewDir) > 0.999999
+      && this.perspective === this.lastPerspective
+      && (this.perspective ? this.eye.equals(this.lastEye) : this.viewDir.dot(this.lastViewDir) > 0.999999)
     ) {
       if (this.mesh) this.mesh.visible = true;
       return;
@@ -491,10 +603,10 @@ export class Beams {
           && !pvs.isVisible(this.endClusters[i]));
       this.beamDir.subVectors(beam.end, beam.start);
       const length = this.beamDir.length();
-      const v = i * 4;
+      const v = this.offsets[i];
       if (pvsCulled || !(length > 1e-3)) {
         // 退化或 PVS 不可见光束：塌成零面积。
-        for (let vert = 0; vert < 4; vert++) {
+        for (let vert = 0; vert < this.offsets[i + 1] - v; vert++) {
           const p = (v + vert) * 3;
           this.positions[p] = beam.start.x;
           this.positions[p + 1] = beam.start.y;
@@ -502,8 +614,12 @@ export class Beams {
         }
         continue;
       }
+      if (beam.ring) {
+        this.writeRing(this.positions, v, beam);
+        continue;
+      }
       this.beamDir.multiplyScalar(1 / length);
-      this.perp.crossVectors(this.viewDir, this.beamDir);
+      this.perp.crossVectors(this.rayAt(beam.start), this.beamDir);
       if (this.perp.lengthSq() < 1e-8) {
         // 视线与梁几乎平行：退化成一个方向（保证有面积，不产生 NaN）。
         this.perp.set(1, 0, 0);
@@ -524,16 +640,19 @@ export class Beams {
       write(3, e.x - px, e.y - py, e.z - pz);
     }
     if (this.geometry) {
-      (this.geometry.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+      uploadBeamPositions(this.geometry);
     }
     if (this.mesh) this.mesh.visible = true;
     this.lastViewDir.copy(this.viewDir);
+    this.lastEye.copy(this.eye);
+    this.lastPerspective = this.perspective;
     this.lastVisHash = visHash;
     this.lastVisibleCount = visibleCount;
   }
 
   dispose(): void {
     for (const dyn of this.dynamicBeams.values()) dyn.geometry.dispose();
+    this.followers.clear();
     this.dynamicBeams.clear();
     this.geometry?.dispose();
     this.material?.dispose();

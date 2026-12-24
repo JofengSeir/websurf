@@ -257,7 +257,7 @@ export class RendererMain extends RendererMainBase {
       this.pendingInjectReport = res.applied;
       this.onSceneLoaded?.(res.deathThresholdY);
       this.lastEntityIoJson = data.entityIoJson;
-      this.setupGameplay(data.entityIoJson);
+      this.setupGameplay(data.entityIoJson, data.teleportJson, data.mapName ?? data.metadata?.mapName);
       return;
     }
     if (!this.session) return;
@@ -281,7 +281,7 @@ export class RendererMain extends RendererMainBase {
     this.brushVisibility?.dispose();
     this.brushVisibility = new BrushEntityVisibility();
     this.brushVisibility.build(this.scene);
-    this.setupGameplay(data.entityIoJson);
+    this.setupGameplay(data.entityIoJson, data.teleportJson, data.mapName ?? data.metadata?.mapName);
   }
 
   /** 从宿主按名字注入一条输入（调试 / 未来 +use 接线的入口）。 */
@@ -521,9 +521,11 @@ export class RendererMain extends RendererMainBase {
     return this.predPhys;
   }
 
-  private setupGameplay(entityIoJson?: string): void {
+  private setupGameplay(entityIoJson?: string, teleportJson?: string, mapName?: string): void {
     this.setupGameplayHost(entityIoJson, {
       initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
+      teleportJson,
+      mapName,
       onEntityEvent: (event) => this.onEntityEvent?.(event),
       onChatMessage: (text) => this.onChatMessage?.(text),
       onMapPhysicsParam: (name, value) => this.onMapPhysicsParam?.(name, value),

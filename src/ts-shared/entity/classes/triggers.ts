@@ -160,11 +160,13 @@ function teleportTouch(entity: Entity, other: Entity): void {
   if (!passesTriggerFilters(entity, other)) return;
   if (!other.isPlayer()) return;
 
-  const targetName = entity.getString('target', '') || entity.getRaw('target') || '';
+  const rawTarget = entity.get<string>('target');
+  const targetName = rawTarget !== undefined ? String(rawTarget) : (entity.getRaw('target') ?? '');
   const target = findByName(targetName);
   if (!target) return;
 
-  const landmarkName = entity.getString('landmark', '') || entity.getRaw('landmark') || '';
+  const rawLandmark = entity.get<string>('landmark');
+  const landmarkName = rawLandmark !== undefined ? String(rawLandmark) : (entity.getRaw('landmark') ?? '');
   const landmark = landmarkName ? findByName(landmarkName) : null;
 
   const isLocalPlayer = other === entity.runtime.getPlayer();
@@ -172,7 +174,10 @@ function teleportTouch(entity: Entity, other: Entity): void {
   const pos: Vec3 = [target.origin[0], target.origin[1], target.origin[2]];
 
   if (landmark) {
-    const srcOrigin = isLocalPlayer ? state.origin : other.origin;
+    // 用接触判定的 pre-tick 原点（playerEntity.origin），不能用 host.getPlayerState() 的 post-tick 值：
+    // 物理 tick 已先按 landmark 偏移传送过一次，post 原点已经是落点；再用它减 landmark 会把
+    // 同一段偏移加第二遍（st3_last_tp_3 会被甩到地图外）。
+    const srcOrigin = other.origin;
     // 保持相对 landmark 的偏移，角度与速度都不改
     pos[0] += srcOrigin[0] - landmark.origin[0];
     pos[1] += srcOrigin[1] - landmark.origin[1];

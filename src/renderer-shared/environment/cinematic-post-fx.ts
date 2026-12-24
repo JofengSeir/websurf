@@ -389,6 +389,7 @@ uniform float uExposureEnabled;
 uniform vec2 uInvRes;
 uniform float uThreshold;
 uniform float uKnee;
+uniform bool uAuthoredBloom;
 varying vec2 vUv;
 
 float sceneExposure() {
@@ -424,6 +425,10 @@ void main() {
 	float rq = clamp(br - uThreshold + uKnee, 0.0, 2.0 * uKnee);
 	rq = (rq * rq) / max(1e-4, 4.0 * uKnee);
 	float contrib = max(rq, br - uThreshold) / max(br, 1e-4);
+	// Source 亮度加权保留低于高光阈值的大片亮面，同时保留窄束高光。
+	if (uAuthoredBloom) {
+		contrib = max(contrib, clamp(dot(c, vec3(0.30, 0.59, 0.11)), 0.0, 1.0));
+	}
 	vec3 outCol = min(c * contrib, vec3(2.5));
 	gl_FragColor = vec4(outCol, 1.0);
 }
@@ -627,7 +632,8 @@ export interface CinematicTonemapParams {
 	minExposure?: number;
 	/** 自动曝光倍率上限。 */
 	maxExposure?: number;
-	/** 泛光强度倍率：无调试覆盖时 `uBloomStrength = 0.32 × bloomScale`。 */
+	/** 地图显式控制泛光时采用 Source 亮度加权与地图倍率。 */
+	authoredBloom?: boolean;
 	bloomScale?: number;
 }
 
@@ -781,6 +787,7 @@ export class CinematicPostFx {
 	private minExposure = AUTO_EXPOSURE_DEFAULT_MIN;
 	private maxExposure = AUTO_EXPOSURE_DEFAULT_MAX;
 	private bloomScale = 1.0;
+	private authoredBloom = false;
 	private exposureFrames = 0;
 	private exposureSnapPending = true;
 	private lastExposureTimeMs = 0;
@@ -865,6 +872,7 @@ export class CinematicPostFx {
 				uInvRes: { value: new THREE.Vector2(1 / 1280, 1 / 720) },
 				uThreshold: { value: 0.88 },
 				uKnee: { value: 0.22 },
+				uAuthoredBloom: { value: false },
 			},
 			depthTest: false,
 			depthWrite: false,
@@ -1038,9 +1046,10 @@ export class CinematicPostFx {
 	/**
 	 * 注入地图 tonemap 控制器参数；未给出的字段保持当前值。
 	 * keyValue 限定 [0.005, 8]（默认 0.18），曝光倍率限定 [0.05, 64]（默认 [0.55, 6]），
-	 * bloomScale 限定 [0, 8]（默认 1，uBloomStrength = 0.32 × bloomScale）。
+	 * bloomScale 限定 [0, 8]（默认 1）。
 	 */
 	setTonemapParams(params: CinematicTonemapParams): void {
+		if (params.authoredBloom !== undefined) this.authoredBloom = params.authoredBloom;
 		if (params.keyValue !== undefined) {
 			this.keyValue = clampNumber(
 				finitePositive(params.keyValue, this.keyValue),
@@ -1154,7 +1163,8 @@ export class CinematicPostFx {
 			0,
 			BLOOM_SCALE_MAX,
 		);
-		let bloomStrength = BLOOM_BASE_STRENGTH * bloomScale * bloomGain;
+		const base = this.authoredBloom ? (this.renderer.capabilities.isWebGL2 ? 1 : 0.3) : BLOOM_BASE_STRENGTH;
+		let bloomStrength = base * bloomScale * bloomGain;
 		if (typeof dbg.sceneBloom === 'number' && Number.isFinite(dbg.sceneBloom)) {
 			bloomStrength = Math.max(0, dbg.sceneBloom);
 		}
@@ -1491,6 +1501,7 @@ export class CinematicPostFx {
 		if (sceneBloomStrength > 0.001) {
 			(this.brightMat.uniforms.tScene as { value: THREE.Texture }).value = this.sceneTarget.texture;
 			(this.brightMat.uniforms.uInvRes as { value: THREE.Vector2 }).value.set(1 / Math.max(1, this.width), 1 / Math.max(1, this.height));
+			this.brightMat.uniforms.uAuthoredBloom.value = this.authoredBloom;
 			this.quadMesh.material = this.brightMat;
 			this.renderer.setRenderTarget(this.bloom0);
 			this.renderer.render(this.quadScene, this.quadCamera);

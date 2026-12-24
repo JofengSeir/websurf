@@ -141,7 +141,7 @@ function planeIntersect(
 }
 
 /** 从 brush 平面重建凸包顶点：枚举全部三平面组合求交，保留对所有平面都满足 dot(n,p)-dist <= `HULL_EPS` 的交点，再按 `VERT_DUP_SQ` 去重（线性扫描，未用空间哈希）。 */
-function computeBrushHull(brush: Brush): [number, number, number][] {
+export function computeBrushHull(brush: Brush): [number, number, number][] {
 	const ps = brush.planes;
 	if (ps.length < 4) return [];
 	const verts: [number, number, number][] = [];
@@ -294,7 +294,7 @@ function clipPolyAxis(
 }
 
 /** 把凸包按面画成线框：每个面沿其有序顶点闭合连边（相邻顶点两两成段，末点连回首点）。 */
-function pushBrushWireframe(
+export function pushBrushWireframe(
 	positions: number[],
 	colors: number[],
 	brush: Brush,
@@ -357,7 +357,7 @@ function pushBrushFill(
 }
 
 /** 把 AABB 的 12 条棱推入 positions/colors（单色；凸包退化或触发器无平面时用它回退）。 */
-function pushAabbEdges(
+export function pushAabbEdges(
 	positions: number[],
 	colors: number[],
 	min: { x: number; y: number; z: number },

@@ -213,9 +213,10 @@ export type RenderEntityCmd =
   | { kind: 'brush-hidden'; entity: number; hidden: boolean }
   | { kind: 'brush-offset'; entity: number; offset: [number, number, number] }
   | { kind: 'brush-rotation'; entity: number; angles: [number, number, number] }
-  | { kind: 'brush-clone'; srcEntity: number; dstEntity: number; offset: [number, number, number] }
+  | { kind: 'brush-clone'; srcEntity: number; dstEntity: number; anchors?: readonly [number | null, number | null]; offset: [number, number, number]; rotation?: [number, number, number]; pivot?: [number, number, number] }
   | { kind: 'brush-remove'; entity: number }
   | { kind: 'sprite-visible'; entity: number; visible: boolean }
+  | { kind: 'beam-width' | 'smoke-size' | 'smoke-opacity'; entity: number; size: number }
   | { kind: 'beam-visible'; entity: number; visible: boolean }
   | { kind: 'dlight-active'; entity: number; active: boolean }
   | { kind: 'lightstyle'; style: number; pattern: string }

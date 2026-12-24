@@ -2,6 +2,7 @@
 import * as THREE from 'three';
 import { optimizeFlag } from '../config/optimize-flags.js';
 import { getMapFogMaxDensity, setActiveFogMaxDensity, setFogMaxDensity } from '../shader/lightmap-shader.js';
+import { drawSkyRoom } from './sky-room.js';
 import { syncSkyCamera, type SkyCameraParams } from './miniature-sky.js';
 
 /** 地图线性雾参数（`env_fog_controller`）；三端 `fogParams` 的结构同形。 */
@@ -153,7 +154,7 @@ export function renderSkyPass(input: SkyPassInput): THREE.Fog | null {
   renderer.autoClear = false;
   renderer.clear();
   const tSky = measure ? performance.now() : 0;
-  renderSceneWithFogColorSpace(renderer, scene, skyCamera);
+  drawSkyRoom(skyGroup, skyParams.origin, skyCamera.position, () => renderSceneWithFogColorSpace(renderer, scene, skyCamera));
   const skyMs = measure ? performance.now() - tSky : 0;
   // 分段 draw 计数（仅 `__vbspDrawDebug.on` 时写）：天空遍和主遍各画了多少 —— three 每次
   // `render` 都会重置 `info.render.calls`，只有在这里夹住才能分别读到。

@@ -140,8 +140,8 @@ export const WATER_VERTEX_HEADER =
       'vec3 vbspLightDir = normalize( vec3( 0.45, 0.72, 0.53 ) );',
       'vec3 vbspWaveN = normalize( vec3( vbspSlope * 1.7, 1.0 ) );',
       'float vbspDiff = max( dot( vbspWaveN, vbspLightDir ), 0.0 );',
-      'float vbspSpec = pow( max( dot( reflect( -vbspLightDir, vbspWaveN ), normalize( vbspWaterV ) ), 0.0 ), 28.0 );',
-      'vec3 vbspShaded = diffuseColor.rgb * ( 0.55 + 0.65 * vbspDiff ) + vec3( vbspSpec ) * 0.9;',
+      // 只保留波纹明暗；不叠固定方向光的镜面高光（水面亮斑只来自平面反射 / envmap）。
+      'vec3 vbspShaded = diffuseColor.rgb * ( 0.55 + 0.65 * vbspDiff );',
       'diffuseColor.rgb = mix( diffuseColor.rgb, vbspShaded, vbspWaterShadeStrength );',
       // 水层深度（源：`_rt_WaterRefraction.a`，归一化 0..1）⚠️ 必须先算深度再算位移：位移公式要用它（水浅位移更小）。
       'float vbspDepthRaw = -1.0;',
@@ -358,7 +358,14 @@ export const WATER_VERTEX_HEADER =
       '	}',
       // 调试：`__vbspWaterDebugDepth` 时把中间量直接输出成颜色（R=raw depth, G=厚度/深度尺度,
       // B=视距/深度尺度），用来量化深度还原到底错在哪（不靠肉眼猜）。
-      '	if ( vbspWaterCanary > 1.5 ) {',
+       // 9 = 深度归因：R=vbspVoidR5（无效深度为 1）, G=distValid, B=NoGeom。
+     '	if ( vbspWaterDebugDepth > 10.5 ) {',
+     '		outgoingLight = vec3( vbspDepthV, vbspVoidR5, vbspWaterR5On );',
+     '		diffuseColor.a = 1.0;',
+     '	} else if ( vbspWaterDebugDepth > 8.5 ) {',
+     '		outgoingLight = vec3( vbspVoidR5, vbspDistValid ? 1.0 : 0.0, vbspNoGeom ? 1.0 : 0.0 );',
+     '		diffuseColor.a = 1.0;',
+     '	} else if ( vbspWaterCanary > 1.5 ) {',
       // 金丝雀：强制纯红不透明，确认注入确实控制屏幕上的水。
       // 取 2 与 ripple 段的 1 区分：1=品红（只在 ripple 段），2=红（只在 env 段）；
       // 两段都会执行，后执行的会覆盖先执行的，所以必须分开取值。

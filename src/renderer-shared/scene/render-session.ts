@@ -29,7 +29,7 @@ import {
   type ColorCorrectionDebugState,
 } from '../environment/color-correction.js';
 import { ScreenOverlayFx } from '../environment/screen-overlay-fx.js';
-import { createSkyCamera, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
+import { createSkyCamera, syncSkyCamera, SKY_LAYER, type SkyCameraParams } from '../environment/miniature-sky.js';
 import {
   CULL_DISTANCE_PVS_DEFAULT,
   VisibilityController,
@@ -108,6 +108,7 @@ import {
   DEFAULT_TONEMAP_MAX_EXPOSURE,
   DEFAULT_TONEMAP_MIN_EXPOSURE,
   computeDirectMapExposureScale,
+  resolveExposureRange,
   tonemapExposureFromEntityIo,
   tonemapExposureScaleFromEntityIo,
 } from '../environment/tonemap-exposure.js';
@@ -318,11 +319,13 @@ export class RenderSession {
   private mapAtmosphere: MapAtmosphereParams = { ...DEFAULT_MAP_ATMOSPHERE };
   /** 地图 env_tonemap_controller 的自动曝光范围与 bloom 倍率；换图时由 loadScene 重填。 */
   private mapTonemap = {
+    authoredBloom: false,
     minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
     maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
     bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
   };
   private initialMapTonemap = {
+    authoredBloom: false,
     minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
     maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
     bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
@@ -513,8 +516,8 @@ export class RenderSession {
     const legacyScale = computeDirectMapExposureScale(this.mapTonemapCustomMin, this.mapTonemapCustomMax);
     // 无 env_tonemap_controller 的地图保持 1.0× 中性曝光，避免满屏白雪/亮雾被默认 0.55× 压暗发青。
     this.mapTonemap = hasTonemapController
-      ? tonemap
-      : { ...tonemap, minExposure: 1.0, maxExposure: 1.0 };
+      ? { ...tonemap, authoredBloom: legacyInfo.authoredBloom }
+      : { ...tonemap, minExposure: 1.0, maxExposure: 1.0, authoredBloom: false };
     this.initialMapTonemap = { ...this.mapTonemap };
     // 即使性能预设关掉 Bloom，也先建 CinematicPostFx（随后由帧循环切到轻量模式），
     // 让自动曝光 / 色调映射始终走同一条路径。
@@ -830,6 +833,7 @@ export class RenderSession {
     this.mapTonemapCustomMin = null;
     this.mapTonemapCustomMax = null;
     this.mapTonemap = {
+      authoredBloom: false,
       minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
       maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
       bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
@@ -919,7 +923,14 @@ export class RenderSession {
     volumeBoxes?: Map<number, DustVolumeBox>,
     mapPcfProfiles?: ReadonlyMap<string, PcfEffectProfile>,
   ): void {
-    this.extras.setup(this.app, this.scene, this.camera, this.root, entityBlocks, ropeMaterials, volumeBoxes, mapPcfProfiles);
+    const pvs = this.pvs;
+    const origin = this.skyParams?.origin;
+    const cluster = origin && pvs ? pvs.getClusterAt({ x: origin[0], y: origin[1], z: origin[2] }) : -1;
+    const sky = this.skyCamera && pvs && cluster >= 0 ? {
+      camera: this.skyCamera,
+      contains: ([x, y, z]: readonly number[]) => pvs.getClusterAt({ x, y, z }) === cluster,
+    } : undefined;
+    this.extras.setup(this.app, this.scene, this.camera, this.root, entityBlocks, ropeMaterials, volumeBoxes, mapPcfProfiles, sky);
     this.mapAtmosphere = extractMapAtmosphere(entityBlocks);
     this.cinematicFx?.setAtmosphere(this.mapAtmosphere);
     this.decorHiddenByOpt = false;
@@ -947,6 +958,10 @@ export class RenderSession {
   }
 
   /** 运行期 `TurnOn` / `TurnOff`；未知下标（不是 env_beam）返回 false。 */
+  setEffectSize(kind: 'beam-width' | 'smoke-size' | 'smoke-opacity', entityIndex: number, size: number): void {
+    this.extras.setEffectSize(kind, entityIndex, size);
+  }
+
   setBeamVisible(entityIndex: number, visible: boolean): boolean {
     return this.extras.setBeamVisible(entityIndex, visible);
   }
@@ -957,8 +972,15 @@ export class RenderSession {
   }
 
   /** 运行期克隆 `light_dynamic` / `env_sprite` / `env_beam` 模板成员。 */
-  cloneExtraEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
-    return this.extras.cloneExtraEntity(srcIndex, dstIndex, offset);
+  cloneExtraEntity(
+    srcIndex: number,
+    dstIndex: number,
+    offset: readonly [number, number, number],
+    anchors?: readonly [number | null, number | null],
+    rotation?: readonly [number, number, number],
+    pivot?: readonly [number, number, number],
+  ): boolean {
+    return this.extras.cloneExtraEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot);
   }
 
   /** 运行期移除动态克隆的 `light_dynamic` / `env_sprite` / `env_beam`。 */
@@ -993,6 +1015,7 @@ export class RenderSession {
 
   /** 回合重开时复位 tonemap、自动曝光、color_correction 与动态光照样式到本图初始状态。 */
   resetRoundVisualState(): void {
+    this.extras.resetRoundState();
     this.mapTonemap = { ...this.initialMapTonemap };
     this.mapTonemapCustomMin = this.initialMapTonemapCustomMin;
     this.mapTonemapCustomMax = this.initialMapTonemapCustomMax;
@@ -1010,33 +1033,27 @@ export class RenderSession {
     if (change.resetExposure) {
       this.mapTonemapCustomMin = null;
       this.mapTonemapCustomMax = null;
-      next.minExposure = DEFAULT_TONEMAP_MIN_EXPOSURE;
-      next.maxExposure = DEFAULT_TONEMAP_MAX_EXPOSURE;
     } else {
       if (change.minExposure === null) {
         this.mapTonemapCustomMin = null;
-        next.minExposure = DEFAULT_TONEMAP_MIN_EXPOSURE;
       } else if (typeof change.minExposure === 'number' && Number.isFinite(change.minExposure) && change.minExposure > 0) {
         this.mapTonemapCustomMin = change.minExposure;
-        next.minExposure = change.minExposure;
       }
       if (change.maxExposure === null) {
         this.mapTonemapCustomMax = null;
-        next.maxExposure = DEFAULT_TONEMAP_MAX_EXPOSURE;
       } else if (typeof change.maxExposure === 'number' && Number.isFinite(change.maxExposure) && change.maxExposure > 0) {
         this.mapTonemapCustomMax = change.maxExposure;
-        next.maxExposure = change.maxExposure;
       }
     }
-    if (next.minExposure > next.maxExposure) {
-      const swap = next.minExposure;
-      next.minExposure = next.maxExposure;
-      next.maxExposure = swap;
+    if (change.resetExposure || change.minExposure !== undefined || change.maxExposure !== undefined) {
+      Object.assign(next, resolveExposureRange(this.mapTonemapCustomMin, this.mapTonemapCustomMax));
     }
     if (change.resetBloom || change.bloomScale === null) {
       next.bloomScale = DEFAULT_TONEMAP_BLOOM_SCALE;
+      next.authoredBloom = false;
     } else if (typeof change.bloomScale === 'number' && Number.isFinite(change.bloomScale) && change.bloomScale >= 0) {
       next.bloomScale = change.bloomScale;
+      next.authoredBloom = true;
     }
     this.mapTonemap = next;
     this.cinematicFx?.setTonemapParams(this.mapTonemap);
@@ -1090,6 +1107,7 @@ export class RenderSession {
   registerDynamicEntityGroup(entityIndex: number, group: THREE.Group): void {
     group.matrixAutoUpdate = true;
     group.updateMatrixWorld(true);
+    this.dynamicAmbient.registerClone(entityIndex, group);
     this.dynGroups.set(entityIndex, group);
     this.dirtyDynamicEntities.add(entityIndex);
     this.nearPlane.invalidateCache();
@@ -1097,6 +1115,7 @@ export class RenderSession {
 
   /** 注销运行期移除的动态实体组。 */
   unregisterDynamicEntityGroup(entityIndex: number): void {
+    this.dynamicAmbient.remove(entityIndex);
     this.dynGroups.delete(entityIndex);
     this.dirtyDynamicEntities.delete(entityIndex);
     this.nearPlane.invalidateCache();
@@ -1395,6 +1414,7 @@ export class RenderSession {
       if (this.rotButtons.length > 0) updateRotButtons(this.rotButtons, dt);
       if (!skipDecor && this.extras.hasAny) {
         const viewH = this.renderer.domElement.height / Math.max(1, this.renderer.getPixelRatio());
+        if (this.skyCamera && this.skyParams) syncSkyCamera(this.skyCamera, this.camera, this.skyParams);
         this.extras.update(animDt, this.camera, activePvs, viewH);
       }
     }

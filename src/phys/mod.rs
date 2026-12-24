@@ -20,8 +20,8 @@
 //!   都以 `path = "../../../../src"` 指到本目录。`apps/viewer` 是纯查看器，
 //!   其 `crates/wasm` 只依赖 `websurf-wasm-core`，不含 `websurf-phys`。
 //!
-//! 导出面：本文件 `#[wasm_bindgen] impl PhysWorld` 共 **45 个 `pub fn`**（含 `new`）；默认构建
-//! （不开 `phys-debug`）**33 个**：主 impl 32 个（含 `new` 与 `build_world_binary`，后者与
+//! 导出面：本文件 `#[wasm_bindgen] impl PhysWorld` 共 **53 个 `pub fn`**（含 `new`）；默认构建
+//! （不开 `phys-debug`）**41 个**：主 impl 40 个（含 `new` 与 `build_world_binary`，后者与
 //! `build_world` 共用装配），加文件末尾独立 impl 的 `set_auto_restore_hull`。
 //! 此外 12 个仅 debug 的导出放在 `#[cfg(feature = "phys-debug")] impl` 块里（`set_state_ex` / `state_full_json` /
 //! `gate_veto_count` / `debug_trace` / `debug_position_probe` / `debug_collide_attrib` /
@@ -736,6 +736,7 @@ impl PhysWorld {
     /// 具体复位哪些状态（速度/着地/蹲伏等）由 `Player::respawn` 决定，本方法不加额外判断。
     pub fn respawn(&mut self) {
         self.player.respawn(&self.spawn);
+        self.teleport.on_teleported();
         self.teleport.reset_cooldown();
     }
 
@@ -1095,7 +1096,26 @@ impl PhysWorld {
             return 0;
         }
         self.world
-            .clone_entity_brushes(src_entity, dst_entity, [ox, oy, oz])
+            .clone_entity_brushes(src_entity, dst_entity, [ox, oy, oz], None)
+    }
+
+    /// 目标实体原点与 three XYZ 欧拉角（弧度），与模板渲染副本共用 Y-up 世界坐标。
+    pub fn clone_brush_entity_rotated(
+        &mut self, src: i32, dst: i32, ox: f64, oy: f64, oz: f64,
+        px: f64, py: f64, pz: f64, rx: f64, ry: f64, rz: f64,
+    ) -> usize {
+        if !all_finite(&[ox, oy, oz, px, py, pz, rx, ry, rz]) {
+            return 0;
+        }
+        let (sx, cx) = rx.sin_cos();
+        let (sy, cy) = ry.sin_cos();
+        let (sz, cz) = rz.sin_cos();
+        let axes = [
+            [cy*cz, -cy*sz, sy],
+            [cx*sz + sx*sy*cz, cx*cz - sx*sy*sz, -sx*cy],
+            [sx*sz - cx*sy*cz, sx*cz + cx*sy*sz, cx*cy],
+        ];
+        self.world.clone_entity_brushes(src, dst, [ox, oy, oz], Some(([px, py, pz], axes)))
     }
 
     /// 运行期移除 `entity` 的全部动态 brush / 梯子并回收槽位。
@@ -1164,9 +1184,19 @@ impl PhysWorld {
         self.teleport.trigger_enabled(entity)
     }
 
-    /// 运行期更新传送落点实体坐标（Y-up，对应 `AddOutput origin` 移动 `info_teleport_destination`）。
+    /// 运行期更新传送落点实体坐标（Y-up，对应 `AddOutput origin` 移动目的地实体）。
     pub fn set_teleport_destination_origin(&mut self, entity: i32, x: f64, y: f64, z: f64) -> bool {
         self.teleport.set_destination_origin(entity, x, y, z) > 0
+    }
+
+    /// 运行期更新目的地实体存活状态（实体 Kill / 重开复原由宿主同步）；失效后同名项按实体顺序回退。
+    pub fn set_teleport_destination_active(&mut self, entity: i32, active: bool) -> bool {
+        self.teleport.set_destination_active(entity, active) > 0
+    }
+
+    /// 运行期更新目的地实体的 targetname（`AddOutput targetname` 后由宿主同步）。
+    pub fn set_teleport_destination_name(&mut self, entity: i32, name: &str) -> bool {
+        self.teleport.set_destination_name(entity, name) > 0
     }
 
     /// 运行期更新传送触发器目标落点名（对应 `AddOutput target` / `SetRemoteDestination`）。
@@ -1174,8 +1204,22 @@ impl PhysWorld {
         self.teleport.set_trigger_target(entity, target) > 0
     }
 
+    /// 运行期更新或清空 `trigger_teleport` 的 `landmark` 世界坐标（Y-up，对应 `AddOutput landmark`）。
+    pub fn set_teleport_landmark(
+        &mut self,
+        entity: i32,
+        has_landmark: bool,
+        x: f64,
+        y: f64,
+        z: f64,
+    ) -> bool {
+        self.teleport
+            .set_trigger_landmark(entity, has_landmark, x, y, z)
+            > 0
+    }
+
     /// 门控总开关（默认开，`from_json` 置 true）。`false` = 忽略所有 filter 门控（含未知 filter），
-    /// 触碰即传送（仍受启用状态、客户端掩码与 `dest_index` 约束）；供 `__vbspTeleportFilterOff` 逃生舱使用。
+    /// 触碰即传送（仍受启用状态、客户端掩码与存活目的地约束）；供 `__vbspTeleportFilterOff` 逃生舱使用。
     pub fn set_teleport_filter_enabled(&mut self, enabled: bool) {
         self.teleport.filter_enabled = enabled;
     }

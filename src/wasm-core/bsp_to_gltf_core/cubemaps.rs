@@ -29,6 +29,7 @@ const SOURCE_TO_THREE_FACE: [usize; 6] = [1, 0, 4, 5, 3, 2];
 pub struct CubemapExport {
     /// `map_coords` 变换后的位置（Root 局部空间）；`None` 表示 `cubemapdefault.vtf` 兜底。
     pub pos: Option<[f32; 3]>,
+    pub path: Option<String>,
     pub image_index: u32,
     pub size: u32,
 }
@@ -256,6 +257,13 @@ pub fn collect_and_push_cubemaps(
     buffer: &mut Vec<u8>,
     gltf: &mut Root,
 ) -> Vec<CubemapExport> {
+    // 只打包实际引用的命名反射图，不能把它们当作全图默认探针。
+    let named: std::collections::HashSet<String> = gltf.materials.iter().filter_map(|m| {
+        let raw = m.extras.as_ref()?.get();
+        if !raw.contains("vbsp_envmap_path") { return None; }
+        let obj: serde_json::Value = serde_json::from_str(raw).ok()?;
+        Some(obj.get("vbsp_envmap_path")?.as_str()?.to_owned())
+    }).collect();
     let zip = bsp.pack.clone().into_zip();
     let entries: Vec<(String, Option<[f32; 3]>)> = {
         let Ok(guard) = zip.lock() else {
@@ -263,9 +271,13 @@ pub fn collect_and_push_cubemaps(
         };
         let mut list: Vec<(String, Option<[f32; 3]>)> = guard
             .file_names()
-            .filter_map(|name| parse_cubemap_path(name).map(|pos| (name.to_string(), pos)))
+            .filter_map(|name| {
+                let pos = parse_cubemap_path(name);
+                (pos.is_some() || named.contains(&name.to_ascii_lowercase()))
+                    .then(|| (name.to_owned(), pos.flatten()))
+            })
             .collect();
-        list.sort_by(|a, b| a.0.cmp(&b.0));
+        list.sort_by_cached_key(|(name, _)| (!named.contains(&name.to_ascii_lowercase()), name.clone()));
         list
     };
 
@@ -318,6 +330,7 @@ pub fn collect_and_push_cubemaps(
         });
 
         exports.push(CubemapExport {
+            path: named.get(&name.to_ascii_lowercase()).cloned(),
             pos: src_pos.map(map_coords),
             image_index,
             size,
@@ -353,6 +366,7 @@ pub fn inject_cubemaps_json(json: &str, cubemaps: &[CubemapExport]) -> Result<St
         .map(|c| {
             serde_json::json!({
                 "pos": c.pos,
+                "path": c.path,
                 "img": c.image_index,
                 "size": c.size,
             })

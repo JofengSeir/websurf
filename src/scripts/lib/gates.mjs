@@ -23,6 +23,9 @@ export const L1_STATIC_GATES = [
 /** L2：TS 共享内核单测与实体 I/O 行为门禁（~1s、无跨用例状态写盘、可并行）。 */
 export const L2_LOGIC_TESTS = [
   { id: 'ts-shared', kind: 'node', label: 'TS shared unit tests (test-ts-shared.mjs)', args: ['src/scripts/test-ts-shared.mjs'] },
+  { id: 'ze-route', kind: 'node', label: 'ZE route guide tests (test-ze-route.mjs)', args: ['src/scripts/test-ze-route.mjs'] },
+  { id: 'ze-route-nav', kind: 'node', label: 'ZE route nav tests (test-ze-route-nav.mjs)', args: ['src/scripts/test-ze-route-nav.mjs'] },
+  { id: 'ze-route-world', kind: 'node', label: 'ZE route world tests (test-ze-route-world.mjs)', args: ['src/scripts/test-ze-route-world.mjs'] },
   { id: 'entity-io', kind: 'node', label: 'Entity I/O selftest (check-entity-io.mjs)', args: ['src/scripts/check-entity-io.mjs'] },
   { id: 'start-solid', kind: 'node', label: 'Entity start_solid contract (check-entity-start-solid.mjs)', args: ['src/scripts/check-entity-start-solid.mjs'] },
   { id: 'vscript', kind: 'node', label: 'VScript interpreter tests (test-vscript.mjs)', args: ['src/scripts/test-vscript.mjs'] },

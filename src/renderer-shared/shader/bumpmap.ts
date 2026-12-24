@@ -1,7 +1,8 @@
 /** `$bumpmap`（法线贴图）渲染端注入 —— 冰面/岩石/金属的凹凸高光与 Fresnel 质感。 */
 import * as THREE from 'three';
+import { cloneLitMaterial } from './lightmap/material-patch.js';
 import { registerInjection } from './injection-registry.js';
-import { computeMeshWorldCenter, findNearestLocalCubemap, hasLocalCubemaps } from '../environment/local-cubemaps.js';
+import { computeMeshWorldCenter, findNamedCubemap, findNearestLocalCubemap, hasLocalCubemaps } from '../environment/local-cubemaps.js';
 
 const BUMP_TEXTURE_KEY = 'vbsp_bumpmap';
 const bumpByTexIndex = new Map<number, THREE.Texture>();
@@ -258,15 +259,8 @@ export function applyBumpToMaterial(
 				.replace('#ifdef ENVMAP_BLENDING_MULTIPLY', envToneAdjust);
 		}
 
-		if (isTranslucentEnv && frag.includes('#include <opaque_fragment>')) {
-			const glassSpec = [
-				'\tvec3 vbspGlassH1 = normalize(vbspBumpV + normalize(vec3(0.28, 0.86, 0.42)));',
-				'\tvec3 vbspGlassH2 = normalize(vbspBumpV + normalize(vec3(-0.40, 0.72, -0.55)));',
-				'\tfloat vbspGlassSpec = pow(abs(dot(vbspWorldN, vbspGlassH1)), 96.0) * 0.24 + pow(abs(dot(vbspWorldN, vbspGlassH2)), 72.0) * 0.11;',
-				'\toutgoingLight += vec3(0.88, 0.94, 1.0) * vbspGlassSpec * (0.28 + 0.75 * vbspBumpFres);',
-			].join('\n');
-			frag = frag.replace('#include <opaque_fragment>', glassSpec + '\n\t#include <opaque_fragment>');
-		} else if (!isTranslucentEnv && frag.includes('#include <opaque_fragment>')) {
+		// 半透明玻璃不叠加任何虚构方向光高光：玻璃亮部只来自 $envmap 反射（局部 cubemap）与烘焙光照。
+		if (!isTranslucentEnv && frag.includes('#include <opaque_fragment>')) {
 			// 不透明材质的法线微浮雕调制：仅对法线偏离几何面的凹凸边缘做零均值明暗强化，保持全局曝光稳定
 			// 若 world-transition 已注入 vbspSsBumpTex，则不再重复叠 ssbump（避免与 WVT 同名变量冲突或双倍加深）
 			const hasWvtSsBump = frag.includes('vbspSsBumpTex');
@@ -369,14 +363,6 @@ function applyTranslucentGlassToMaterial(material: THREE.Material): void {
 			);
 		}
 
-		const glassSpec = [
-			'\tvec3 vbspGlassH1 = normalize(vbspGlassV + normalize(vec3(0.28, 0.86, 0.42)));',
-			'\tvec3 vbspGlassH2 = normalize(vbspGlassV + normalize(vec3(-0.40, 0.72, -0.55)));',
-			'\tfloat vbspGlassSpec = pow(abs(dot(vbspGlassN, vbspGlassH1)), 88.0) * 0.65 + pow(abs(dot(vbspGlassN, vbspGlassH2)), 64.0) * 0.28;',
-			'\toutgoingLight += vec3(0.88, 0.95, 1.0) * vbspGlassSpec * (0.35 + 0.95 * vbspGlassFres);',
-		].join('\n');
-		frag = frag.replace(opaqueAnchor, glassSpec + '\n\t' + opaqueAnchor);
-
 		shader.fragmentShader = frag;
 	};
 	material.needsUpdate = true;
@@ -423,20 +409,20 @@ export function applyBumpShaders(root: THREE.Object3D): number {
 				if ((m as unknown as { __vbspRefractInject?: boolean }).__vbspRefractInject === true) continue;
 				const ud = (m.userData ?? {}) as Record<string, unknown>;
 				if (!(m as THREE.MeshBasicMaterial).envMap && !ud.vbsp_envmap) continue;
-				if (!computed) {
+				const named = findNamedCubemap(ud.vbsp_envmap_path);
+				if (!named && !computed) {
 					computeMeshWorldCenter(mesh, center);
 					localCm = findNearestLocalCubemap(center);
 					computed = true;
 				}
-				if (!localCm) continue;
-				const key = `${m.uuid}|cm${localCm.id}`;
+				const selected = named ?? localCm;
+				if (!selected) continue;
+				const key = `${m.uuid}|cm${selected.id}`;
 				let bound = clonedByKey.get(key);
 				if (!bound) {
-					bound = m.clone();
-					bound.onBeforeCompile = m.onBeforeCompile;
-					bound.customProgramCacheKey = m.customProgramCacheKey;
+					bound = cloneLitMaterial(m);
 					const bm = bound as THREE.MeshBasicMaterial;
-					bm.envMap = localCm.texture;
+					bm.envMap = selected.texture;
 					// applyBumpShaders 若在天空盒 setReflectionEnvMap 前执行，材质可能尚未配置 AddOperation/reflectivity；
 					// 若保留 Three.js 默认 MultiplyOperation + reflectivity=1.0，会在高光照区触发 mix() 越界外推产生红/黄/黑反色斑。
 					bm.combine = THREE.AddOperation;
@@ -459,6 +445,16 @@ export function applyBumpShaders(root: THREE.Object3D): number {
 					}
 					if (tintVec) {
 						(bound.userData as Record<string, unknown>).__vbspEnvTint = tintVec;
+					}
+					if (named && tintVec && typeof ov !== 'number') {
+						const tintRgb = new THREE.Vector3().fromArray(tintVec);
+						const compile = bound.onBeforeCompile;
+						bound.defines = { ...bound.defines, VBSP_NAMED_ENVMAP: 1 };
+						bound.onBeforeCompile = function (shader, renderer) {
+							compile.call(this, shader, renderer);
+							shader.uniforms.vbspNamedTint = { value: tintRgb };
+							shader.fragmentShader = 'uniform vec3 vbspNamedTint;\n' + shader.fragmentShader;
+						};
 					}
 					bound.needsUpdate = true;
 					clonedByKey.set(key, bound);

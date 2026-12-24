@@ -6,6 +6,21 @@ import { g_Runtime, type InputData } from '../types.js';
 import { findAllByName, findByName, fire, fireValue, input } from './common.js';
 import { forceSpawnTemplate } from '../template-registry.js';
 import { registerClass } from './registry.js';
+import {
+  sourceAnglesToWorldQuat,
+  threeEulerToWorldQuat,
+  worldQuatMultiply,
+  worldQuatToSourceAngles,
+} from '../../coords.js';
+
+/** 实体的有效 `GetAbsAngles()`：静态 angles 再叠加 `func_rotating` 传播来的动态旋转（three 欧拉，弧度）。 */
+function effectiveSourceAngles(entity: Entity): [number, number, number] {
+  const dynamic = entity.get<[number, number, number]>('brushRotationRad');
+  if (!dynamic) return entity.angles;
+  return worldQuatToSourceAngles(
+    worldQuatMultiply(threeEulerToWorldQuat(dynamic), sourceAnglesToWorldQuat(entity.angles)),
+  );
+}
 
 // 引擎全局状态（对应 gGlobalState / GlobalEntity_*）
 export interface GlobalStateEntry {
@@ -676,7 +691,7 @@ export const PointTemplateClass: EntityClass = {
     input('ForceSpawn', FIELD_VOID, (e, d) => {
       // 单实例闭环：先把出生时摘除的成员恢复成出生状态（多站点模板不接管，保持原行为）。
       // 实例克隆（同模板多份并发）尚未实现。
-      forceSpawnTemplate(e);
+      forceSpawnTemplate(e, e.origin, effectiveSourceAngles(e));
       e.runtime.emit({ kind: 'templateSpawn', detail: e.targetname });
       fire(e, 'OnEntitySpawned', d.activator as Entity | null);
     }),
@@ -702,6 +717,7 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
     return;
   }
   let spawnOrigin = maker.origin;
+  let spawnAngles = effectiveSourceAngles(maker);
   if (originName) {
     // SDK 先 FindEntityByName(anchor)，找不到就整次不生成；找到才用它的 origin。
     const anchor = findByName(originName);
@@ -710,8 +726,9 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
       return;
     }
     spawnOrigin = anchor.origin;
+    spawnAngles = effectiveSourceAngles(anchor);
   }
-  forceSpawnTemplate(template, spawnOrigin);
+  forceSpawnTemplate(template, spawnOrigin, spawnAngles);
   template.runtime.emit({ kind: 'templateSpawn', detail: template.targetname });
   fire(template, 'OnEntitySpawned', maker);
   fire(maker, 'OnEntitySpawned', maker);
@@ -766,9 +783,17 @@ function measureMovementThink(e: Entity): void {
       const baseX = tRef ? tRef.origin[0] : 0;
       const baseY = tRef ? tRef.origin[1] : 0;
       const baseZ = tRef ? tRef.origin[2] : 0;
-      dst.origin[0] = baseX + dx;
-      dst.origin[1] = baseY + dy;
-      dst.origin[2] = baseZ + dz;
+      const x = baseX + dx, y = baseY + dy, z = baseZ + dz;
+      if (dst.origin[0] !== x || dst.origin[1] !== y || dst.origin[2] !== z) {
+        dst.origin[0] = x;
+        dst.origin[1] = y;
+        dst.origin[2] = z;
+        // 触发体的平面和包围盒由宿主按出生位置的绝对偏移更新。
+        const origin = dst.spawnOrigin;
+        if (origin && dst.volumes.length > 0) {
+          dst.runtime.host.setBrushOffset?.(dst.index, [x - origin[0], y - origin[1], z - origin[2]]);
+        }
+      }
       dst.angles[0] = src.angles[0];
       dst.angles[1] = src.angles[1];
       dst.angles[2] = src.angles[2];

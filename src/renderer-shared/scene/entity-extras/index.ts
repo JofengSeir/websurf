@@ -1,6 +1,7 @@
 /** 地图资产实体图元（`entity-extras`）：从实体 lump 装配 env_sprite / env_lightglow / env_sun / point_worldtext / move_rope+keyframe_rope / env_beam / func_dustmotes / env_smokestack / env_steam / func_smokevolume / func_dustcloud / light_dynamic 等资产图元，三端共用。 */
 
 import * as THREE from 'three';
+import { SKY_LAYER } from '../../environment/miniature-sky.js';
 
 import type { DLightInput } from '../../shader/lightmap-shader.js';
 import type { EntityBlockRecords } from '../particles.js';
@@ -85,6 +86,7 @@ interface EntityExtrasCounts {
 
 /** 供场景扩展图元（sprite / beam / lightglow / smoke）做 PVS 房间剔除的最小查询接口。 */
 export interface EntityExtrasPvs {
+  readonly visibleRowVersion?: number;
   isVisible(clusterId: number): boolean;
   getClusterAt(pos: { x: number; y: number; z: number }): number;
 }
@@ -101,6 +103,9 @@ export class EntityExtras {
   private readonly lightGlows: LightGlows | null;
   private readonly volumetricSmoke: VolumetricSmoke | null;
   private readonly dynamicLights: DynamicPointLights | null;
+  private skySmoke: VolumetricSmoke | null = null;
+  private skyDust: DustMotes | null = null;
+  private skyCamera: THREE.Camera | null = null;
   private activeDlights: readonly DLightInput[] = [];
 
   private constructor(parts: EntityExtrasParts, counts: EntityExtrasCounts) {
@@ -149,6 +154,7 @@ export class EntityExtras {
     onWarn?: (label: string, err: unknown) => void,
     ropeMaterials?: Map<string, RopeTextureSpec>,
     volumeBoxes?: Map<number, DustVolumeBox>,
+    sky?: { camera: THREE.Camera; contains(point: readonly number[]): boolean },
   ): EntityExtras | null {
     if (blocks.length === 0) return null;
     const attempt = <T>(label: string, build: () => T): T | null => {
@@ -204,14 +210,19 @@ export class EntityExtras {
         : null;
     const beams =
       beamEntities.length > 0 ? attempt('env_beam build', () => new Beams(beamEntities)) : null;
+    // 天空层与主世界使用不同相机，不能在同一批次做距离衰减和 PVS。
+    const skyDust = sky ? dustMoteVolumes.filter(v => sky.contains(v.center)) : [];
+    const skySmoke = sky ? smokeEmitters.filter(e => sky.contains(e.origin)) : [];
+    const worldDust = dustMoteVolumes.filter(v => !skyDust.includes(v));
+    const worldSmoke = smokeEmitters.filter(e => !skySmoke.includes(e));
     const dustMotes =
-      dustMoteVolumes.length > 0 ? attempt('func_dustmotes build', () => new DustMotes(dustMoteVolumes)) : null;
+      worldDust.length > 0 ? attempt('func_dustmotes build', () => new DustMotes(worldDust)) : null;
     const lightGlows =
       lightglowCount > 0 ? attempt('env_lightglow build', () => new LightGlows(glowAndSun.glows, glowAndSun.suns)) : null;
     const volumetricSmoke =
-      smokeEmitters.length > 0 ? attempt('volumetric-smoke build', () => new VolumetricSmoke(smokeEmitters)) : null;
+      worldSmoke.length > 0 ? attempt('volumetric-smoke build', () => new VolumetricSmoke(worldSmoke)) : null;
 
-    return new EntityExtras(
+    const extras = new EntityExtras(
       { sprites, worldTexts, ropes, beams, dustMotes, lightGlows, volumetricSmoke, dynamicLights },
       {
         sprite: spriteEntities.length,
@@ -226,6 +237,16 @@ export class EntityExtras {
         ropeSegments: ropes ? ropes.segmentCount : ropeResult.segmentCount,
       },
     );
+    if (sky) {
+      extras.skyCamera = sky.camera;
+      if (skyDust.length) extras.skyDust = attempt('sky dust', () => new DustMotes(skyDust));
+      if (skySmoke.length) extras.skySmoke = attempt('sky smoke', () => new VolumetricSmoke(skySmoke));
+      for (const batch of [extras.skySmoke, extras.skyDust]) {
+        batch?.root.traverse(obj => obj.layers.set(SKY_LAYER));
+        if (batch) extras.root.add(batch.root);
+      }
+    }
+    return extras;
   }
 
   /** 运行期 `ShowSprite` / `HideSprite` / `ToggleSprite`。 */
@@ -245,6 +266,14 @@ export class EntityExtras {
     return this.worldTexts ? this.worldTexts.setEntityText(entityIndex, update) : false;
   }
 
+  setEffectSize(kind: 'beam-width' | 'smoke-size' | 'smoke-opacity', entityIndex: number, size: number): void {
+    if (kind === 'beam-width') this.beams?.setWidth(entityIndex, size);
+    else for (const smoke of [this.volumetricSmoke, this.skySmoke]) {
+      if (kind === 'smoke-opacity') smoke?.setOpacity(entityIndex, size);
+      else smoke?.setStartSize(entityIndex, size);
+    }
+  }
+
   setBeamVisible(entityIndex: number, visible: boolean): boolean {
     return this.beams ? this.beams.setEntityVisible(entityIndex, visible) : false;
   }
@@ -253,12 +282,23 @@ export class EntityExtras {
     return this.lightGlows ? this.lightGlows.setEntityVisible(entityIndex, visible) : false;
   }
 
+  resetRoundState(): void {
+    this.beams?.resetRoundState();
+    this.sprites?.resetRoundState();
+    this.dynamicLights?.resetRoundState();
+    this.volumetricSmoke?.resetRoundState();
+    this.skySmoke?.resetRoundState();
+    this.dustMotes?.resetRoundState();
+    this.skyDust?.resetRoundState();
+  }
+
   setSmokeActive(entityIndex: number, active: boolean): boolean {
-    return this.volumetricSmoke ? this.volumetricSmoke.setEntityActive(entityIndex, active) : false;
+    return !!(this.volumetricSmoke?.setEntityActive(entityIndex, active) || this.skySmoke?.setEntityActive(entityIndex, active)
+      || this.dustMotes?.setEntityActive(entityIndex, active) || this.skyDust?.setEntityActive(entityIndex, active));
   }
 
   smokeActive(entityIndex: number): boolean | null {
-    return this.volumetricSmoke ? this.volumetricSmoke.isEntityActive(entityIndex) : null;
+    return this.volumetricSmoke?.isEntityActive(entityIndex) ?? this.skySmoke?.isEntityActive(entityIndex) ?? null;
   }
 
   setDynamicLightActive(entityIndex: number, active: boolean): boolean {
@@ -273,6 +313,7 @@ export class EntityExtras {
     this.dynamicLights?.setEntityOffset(entityIndex, offset);
     this.sprites?.setEntityOffset(entityIndex, offset);
     this.beams?.setEntityOffset(entityIndex, offset);
+    this.skySmoke?.setEntityOffset(entityIndex, offset);
     this.volumetricSmoke?.setEntityOffset(entityIndex, offset);
   }
 
@@ -280,18 +321,27 @@ export class EntityExtras {
     this.dynamicLights?.setEntityRotation(entityIndex, angles);
   }
 
-  cloneEntity(srcIndex: number, dstIndex: number, offset: readonly [number, number, number]): boolean {
+  cloneEntity(
+    srcIndex: number,
+    dstIndex: number,
+    offset: readonly [number, number, number],
+    anchors?: readonly [number | null, number | null],
+    rotation?: readonly [number, number, number],
+    pivot?: readonly [number, number, number],
+  ): boolean {
     const a = this.dynamicLights?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
     const b = this.sprites?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
-    const c = this.beams?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
-    return a || b || c;
+    const c = this.beams?.cloneEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot) ?? false;
+    const d = this.volumetricSmoke?.cloneEntity(srcIndex, dstIndex, offset, rotation, pivot) || this.skySmoke?.cloneEntity(srcIndex, dstIndex, offset, rotation, pivot) || false;
+    return a || b || c || d;
   }
 
   removeEntity(entityIndex: number): boolean {
     const a = this.dynamicLights?.removeEntity(entityIndex) ?? false;
     const b = this.sprites?.removeEntity(entityIndex) ?? false;
     const c = this.beams?.removeEntity(entityIndex) ?? false;
-    return a || b || c;
+    const d = this.volumetricSmoke?.removeEntity(entityIndex) || this.skySmoke?.removeEntity(entityIndex) || false;
+    return a || b || c || d;
   }
 
   /** 返回当前帧活跃的 `light_dynamic` 列表供 `SpotLightSelector` 合并写入着色器。 */
@@ -300,12 +350,17 @@ export class EntityExtras {
   }
 
   update(camera: THREE.Camera, pvs: EntityExtrasPvs | null = null, dt = 1 / 64): void {
+    this.ropes?.updateVisibility(pvs);
     this.sprites?.update(camera, pvs, dt);
     this.worldTexts?.update(camera, dt);
     this.beams?.update(camera, pvs);
     this.dustMotes?.update(camera, pvs, dt);
     this.lightGlows?.update(camera, pvs);
     this.volumetricSmoke?.update(camera, pvs, dt);
+    if (this.skyCamera) {
+      this.skySmoke?.update(this.skyCamera, null, dt);
+      this.skyDust?.update(this.skyCamera, null, dt);
+    }
     if (this.dynamicLights) {
       this.activeDlights = this.dynamicLights.update(dt);
     }
@@ -319,6 +374,8 @@ export class EntityExtras {
     this.dustMotes?.dispose();
     this.lightGlows?.dispose();
     this.volumetricSmoke?.dispose();
+    this.skySmoke?.dispose();
+    this.skyDust?.dispose();
     this.activeDlights = [];
     this.root.clear();
   }

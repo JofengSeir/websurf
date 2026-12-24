@@ -2,8 +2,7 @@
  * 从地图实体原文解析 `env_tonemap_controller` 的自动曝光范围与 bloom 倍率。
  *
  * 初始状态取 `logic_auto` 的 `OnMapSpawn` 输出（引擎里后列的输出先触发，首个相关设置最终生效）；
- * `logic_relay`/`trigger_*` 等后续事件输出只在生成期完全没有配置对应类别时作兜底，
- * 避免把 `st3_boss_kill` 这类中后期事件的范围从开局就套到整张图上。
+ * 延迟输出和关卡事件由实体队列按实际时序处理，不能提前写进重开基线。
  *
  * 曝光唯一来源是 `TonemapExposureParams.minExposure/maxExposure/bloomScale`；
  * 旧调用方的 `scale/min/max` 兼容字段不参与 CinematicPostFx 路径，不得再乘到曝光上。
@@ -30,6 +29,8 @@ export interface TonemapExposureParams {
  * 启用 CinematicPostFx 时 `setMapExposureScale` 必须固定 `1.0`，旧 `scale` 只留给不经后处理的绘制路径。
  */
 export interface TonemapExposureInfo extends TonemapExposureParams {
+  /** 只承认出生时已执行的 SetBloomScale，后续关卡的输出由运行期接管。 */
+  authoredBloom: boolean;
   /**
    * @deprecated 兼容字段：旧地图曝光预乘倍率，仅显式上限小于 1 时按折算式给出，否则 1.0。
    * 已由 minExposure/maxExposure + CinematicPostFx 承担曝光，不得再次相乘。
@@ -55,8 +56,7 @@ interface TonemapState {
   customMin: number | null;
   customMax: number | null;
   bloom: number;
-  exposureTouched: boolean;
-  bloomTouched: boolean;
+  authoredBloom: boolean;
 }
 
 const INPUT_SET_MIN = 'setautoexposuremin';
@@ -89,6 +89,7 @@ function parseOutput(raw: string): ParsedOutput | null {
   const target = parts[0].trim().toLowerCase();
   const input = parts[1].trim().toLowerCase();
   if (!target || !input) return null;
+  if (Number.parseFloat(parts[3] ?? '') > 0) return null;
   return { target, input, param: parts[2] ?? '' };
 }
 
@@ -114,8 +115,7 @@ function createState(): TonemapState {
     customMin: null,
     customMax: null,
     bloom: DEFAULT_TONEMAP_BLOOM_SCALE,
-    exposureTouched: false,
-    bloomTouched: false,
+    authoredBloom: false,
   };
 }
 
@@ -123,30 +123,29 @@ function createState(): TonemapState {
 function applyOutput(state: TonemapState, out: ParsedOutput): void {
   switch (out.input) {
     case INPUT_SET_MIN:
-      state.exposureTouched = true;
       state.customMin = parsePositive(out.param);
       break;
     case INPUT_SET_MAX:
-      state.exposureTouched = true;
       state.customMax = parsePositive(out.param);
       break;
     case INPUT_DEFAULT_EXPOSURE:
       if (voidParamEnabled(out.param)) {
         state.customMin = null;
         state.customMax = null;
-        state.exposureTouched = true;
       }
       break;
     case INPUT_SET_BLOOM: {
-      state.bloomTouched = true;
       const value = Number.parseFloat(out.param.trim());
-      if (Number.isFinite(value) && value >= 0) state.bloom = value;
+      if (Number.isFinite(value) && value >= 0) {
+        state.bloom = value;
+        state.authoredBloom = true;
+      }
       break;
     }
     case INPUT_DEFAULT_BLOOM:
       if (voidParamEnabled(out.param)) {
         state.bloom = DEFAULT_TONEMAP_BLOOM_SCALE;
-        state.bloomTouched = true;
+        state.authoredBloom = false;
       }
       break;
     default:
@@ -154,11 +153,24 @@ function applyOutput(state: TonemapState, out: ParsedOutput): void {
   }
 }
 
+/** 两个输入可分帧到达，只规范化显示区间，保留控制器两侧的原始设定。 */
+export function resolveExposureRange(customMin: number | null, customMax: number | null) {
+  let minExposure = customMin ?? DEFAULT_TONEMAP_MIN_EXPOSURE;
+  let maxExposure = customMax ?? DEFAULT_TONEMAP_MAX_EXPOSURE;
+  if (minExposure > maxExposure) {
+    if (customMin === null) minExposure = maxExposure;
+    else if (customMax === null) maxExposure = minExposure;
+    else [minExposure, maxExposure] = [maxExposure, minExposure];
+  }
+  return { minExposure, maxExposure };
+}
+
 function defaultInfo(): TonemapExposureInfo {
   return {
     minExposure: DEFAULT_TONEMAP_MIN_EXPOSURE,
     maxExposure: DEFAULT_TONEMAP_MAX_EXPOSURE,
     bloomScale: DEFAULT_TONEMAP_BLOOM_SCALE,
+    authoredBloom: false,
     scale: 1.0,
     min: null,
     max: null,
@@ -213,48 +225,22 @@ function resolveTonemapExposure(
   if (tonemapTargets.size === 0) return defaultInfo();
 
   const spawnOutputs: ParsedOutput[] = [];
-  const eventOutputs: ParsedOutput[] = [];
   for (const pairs of blocks) {
     const cls = (lastField(pairs, 'classname') ?? '').trim().toLowerCase();
-    if (cls === 'env_tonemap_controller') continue;
+    if (cls !== 'logic_auto') continue;
     for (const { key: rawKey, value: rawValue } of pairs) {
       const outputKey = stripHammerDuplicateSuffix(rawKey.trim()).toLowerCase();
-      if (!outputKey.startsWith('on')) continue;
+      if (outputKey !== 'onmapspawn') continue;
       const out = parseOutput(rawValue);
       if (!out || !tonemapTargets.has(out.target) || !HANDLED_INPUTS.has(out.input)) continue;
-      if (cls === 'logic_auto' && outputKey === 'onmapspawn') spawnOutputs.push(out);
-      else eventOutputs.push(out);
+      spawnOutputs.push(out);
     }
   }
 
   const state = createState();
   // Source 的 CEventAction 链表头插：实体原文里靠前的输出后触发，同帧内最终生效。
   for (let i = spawnOutputs.length - 1; i >= 0; i--) applyOutput(state, spawnOutputs[i]);
-  const primaryExposureTouched = state.exposureTouched;
-  const primaryBloomTouched = state.bloomTouched;
-  // 生成期未配置的类别才用其它实体的输出兜底；已由 OnMapSpawn 明确设置（含置 0/默认）的不受中后期事件影响。
-  if (!primaryExposureTouched || !primaryBloomTouched) {
-    for (let i = eventOutputs.length - 1; i >= 0; i--) {
-      const out = eventOutputs[i];
-      const isExposure = out.input !== INPUT_SET_BLOOM && out.input !== INPUT_DEFAULT_BLOOM;
-      if (isExposure ? primaryExposureTouched : primaryBloomTouched) continue;
-      applyOutput(state, out);
-    }
-  }
-
-  let minExposure = state.customMin ?? DEFAULT_TONEMAP_MIN_EXPOSURE;
-  let maxExposure = state.customMax ?? DEFAULT_TONEMAP_MAX_EXPOSURE;
-  if (minExposure > maxExposure) {
-    if (state.customMin !== null && state.customMax !== null) {
-      const low = maxExposure;
-      maxExposure = minExposure;
-      minExposure = low;
-    } else if (state.customMax !== null) {
-      minExposure = maxExposure;
-    } else {
-      maxExposure = minExposure;
-    }
-  }
+  const { minExposure, maxExposure } = resolveExposureRange(state.customMin, state.customMax);
 
   const legacyMin = state.customMin;
   const legacyMax = state.customMax;
@@ -264,6 +250,7 @@ function resolveTonemapExposure(
     minExposure,
     maxExposure,
     bloomScale: state.bloom,
+    authoredBloom: state.authoredBloom,
     scale,
     min: legacyMin,
     max: legacyMax,

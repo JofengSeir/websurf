@@ -71,6 +71,10 @@ export interface CloneEntitySpec {
   readonly volumes: readonly EntityBrushVolume[];
   readonly origin: Vec3;
   readonly delta: Vec3;
+  /** 刚体克隆后的最终 Source 实体角（`[pitch,yaw,roll]` 度）；缺省保持模板原角。 */
+  readonly angles?: Vec3;
+  /** 相对模板朝向的刚体旋转（three 欧拉 XYZ，弧度，绕源实体 origin）。 */
+  readonly rotation?: Vec3;
   readonly suffix: string;
   readonly memberNames: ReadonlySet<string>;
   readonly hasVisualOrPhys: boolean;
@@ -748,6 +752,12 @@ export const BaseEntityClass: EntityClass = {
         // （baseentity.cpp:7641-7649）。
         const action = s.slice(sp + 1).replace(/:/g, ',');
         e.keyValue(outName, action);
+        if (e.classname === 'env_smoketrail' && ['startsize', 'opacity'].includes(outName.toLowerCase())) {
+          const size = Number.parseFloat(action);
+          if (Number.isFinite(size) && size >= 0) {
+            e.runtime.emit({ kind: outName.toLowerCase() === 'opacity' ? 'smoke-opacity' : 'smoke-size', entityIndex: e.index, detail: String(size) });
+          }
+        }
       },
     },
     ...([1, 2, 3, 4] as const).map(

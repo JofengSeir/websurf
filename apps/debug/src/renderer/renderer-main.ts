@@ -37,6 +37,7 @@ import {
 } from '../../../../src/ts-shared/app/renderer-main-base.js';
 import { CameraController } from '../../../../src/debug-tools/camera-controller.js';
 import { FramePacer, installPacingDiag } from '../../../../src/renderer-shared/render/frame-pacer.js';
+import { DamageTargetLines } from '../../../../src/debug-tools/damage-target-lines.js';
 import { ColliderDebug } from '../../../../src/debug-tools/collider-debug.js';
 import { installDropRecorder, dropRecorderTick } from '../../../../src/debug-tools/drop-recorder.js';
 import type { MapZone, MapZoneLayout } from '../../../../src/ts-shared/gameplay/map-zones.js';
@@ -53,6 +54,7 @@ import { PlaneInspector } from '../../../../src/debug-tools/plane-inspector.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
 import { BrushEntityVisibility } from '../../../../src/renderer-shared/scene/brush-entity-visibility.js';
+import { createZeRouteOverlay, type ZeRouteOverlayHandle } from '../../../../src/renderer-shared/scene/ze-route-overlay.js';
 import { InteractVisualizer } from '../../../../src/debug-tools/interact-visualizer.js';
 import { InteractUi } from '../../../../src/debug-tools/interact-ui.js';
 import { collectEntityChain, entityDisplayName, entityHasOutputs, resolveTargetEntities } from '../../../../src/debug-tools/entity-chain.js';
@@ -121,6 +123,11 @@ export class RendererMain extends RendererMainBase {
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
   private camera: THREE.PerspectiveCamera | null = null;
+  /** ZE 进攻路线图层（当前地图为 ZE 时显示；换图释放）。 */
+  private zeRouteEnabled = false;
+  private zeRouteOverlay: ZeRouteOverlayHandle | null = null;
+  /** 当前地图元数据名，供 ZE 路线识别。 */
+  private loadedMapName = '';
   /** 核心武器在场景主渲染之后追加的第一人称叠加层（例如枪模）；null 表示零成本。 */
   private frameOverlay: FrameOverlay | null = null;
   /** 地上未拾取 `weapon_*` 的三维世界枪模管理器（仅 debug 模式启用）。 */
@@ -157,6 +164,68 @@ export class RendererMain extends RendererMainBase {
     markNeedsRender: () => { this.needsRender = true; },
     showFlightStatus: () => this.config.debug.showFlightStatus,
   });
+  private readonly damageTargets = new DamageTargetLines();
+  private damageHost: HTMLElement | null = null;
+  private shotDamage = 0;
+  private shotBurstCount = 1;
+  private timeScale = 1;
+  setDamageOptions(damage: number, showHealth: boolean, burstCount?: number): void {
+    this.shotDamage = !simulating && Number.isFinite(damage) ? Math.max(0, Math.min(1000, Math.round(damage))) : 0;
+    if (burstCount !== undefined) {
+      this.shotBurstCount = !simulating && Number.isFinite(burstCount) ? Math.max(1, Math.min(200, Math.round(burstCount))) : 1;
+    }
+    this.damageTargets.showHealth = !simulating && showHealth;
+    this.needsRender = true;
+  }
+  getTimeScale(): number {
+    return simulating ? 1 : this.timeScale;
+  }
+  setTimeScale(scale: number): number {
+    const clamped = !simulating && Number.isFinite(scale) ? Math.max(0.25, Math.min(16, scale)) : 1;
+    this.timeScale = clamped;
+    return clamped;
+  }
+  /** 仅 debug：按固定物理步长同步快进指定秒数（单次上限 60s），便于跳过地图漫长等待。 */
+  fastForward(seconds: number): boolean {
+    if (simulating || !this.running || !this.predReady || !this.predPhys) return false;
+    if (this.replayMode || this.stepGated) return false;
+    const presentation = this.presentation;
+    if (!presentation || !Number.isFinite(seconds) || seconds <= 0) return false;
+    const step = 1 / this.physicsTickHz();
+    const totalSteps = Math.min(3840, Math.max(1, Math.round(Math.min(seconds, 60) / step)));
+    const savedDx = this.pendingDx;
+    const savedDy = this.pendingDy;
+    const savedViewDx = this.viewDx;
+    const savedViewDy = this.viewDy;
+    this.pendingDx = 0;
+    this.pendingDy = 0;
+    this.viewDx = 0;
+    this.viewDy = 0;
+    const now = performance.now();
+    try {
+      for (let i = 0; i < totalSteps; i++) {
+        presentation.step(step, now);
+      }
+    } finally {
+      this.pendingDx = savedDx;
+      this.pendingDy = savedDy;
+      this.viewDx = savedViewDx;
+      this.viewDy = savedViewDy;
+    }
+    this.physicsAccumulator = 0;
+    this.updateCamera(now);
+    this.needsRender = true;
+    return true;
+  }
+  setDamageTargetsVisible(enabled: boolean): void {
+    this.damageTargets.enabled = enabled;
+    try {
+      preferences().setItem('vbsp:debug:damageTargets', enabled ? '1' : '0');
+    } catch {
+      // 存储不可用时仍保留当前会话状态。
+    }
+    this.needsRender = true;
+  }
   /** 碰撞体/触发器/三角面可视化；`hasDebugWork` 为假时 `tick` 跳过它的 `update`。 */
   private readonly colliderDebug = new ColliderDebug();
   /** 准星射线检测器：从相机前方发射，与 mesh/碰撞体/触发器求交，结果经 `getPlaneInfo` 给 HUD。 */
@@ -286,6 +355,8 @@ export class RendererMain extends RendererMainBase {
 
   /** 地图 `servercommand` 映射出的物理参数（`sv_airaccelerate` / `sv_enablebunnyhopping` 等）→ app.ts 写入面板参数表（来源记「地图」）；主线程物理已由共享宿主直接写入。 */
   onMapPhysicsParam: ((name: string, value: number | boolean) => void) | null = null;
+  /** ZE 路线跳跃物理读取口（由 debug app 绑定到面板/地图覆盖后的物理快照）。 */
+  getRouteJumpParams: (() => { apexHu: number; gravity: number; maxHorizontalSpeed: number } | null) | null = null;
 
   /** config 默认起跳高度（HU）：`jumpSpeed²/(2·gravity)`，debug 默认 302/800 = 57。 */
 
@@ -418,6 +489,7 @@ export class RendererMain extends RendererMainBase {
       getCapHz: () => this.computeRateCap,
       maxPumpMs: 1.5,
     });
+    this.bindZeRouteToggle();
   }
 
   /** 物理固定步长（Hz，48–128，与 game 的 tickRate 同量程）；面板参数迁主线程后由此落地。 */
@@ -457,6 +529,38 @@ export class RendererMain extends RendererMainBase {
     return this.poseHold !== null || super.isPoseHeld();
   }
 
+  /** 绑定侧栏「ZE 僵尸进攻路线」开关；默认关闭，只有勾选后才创建图层（仅 debug 可用）。 */
+  private bindZeRouteToggle(): void {
+    const chk = document.getElementById('zeRouteEnable') as HTMLInputElement | null;
+    if (!chk || chk.dataset.bound === '1') return;
+    chk.dataset.bound = '1';
+    chk.checked = this.zeRouteEnabled;
+    chk.addEventListener('change', () => this.setZeRouteEnabled(!!chk.checked));
+  }
+
+  /** 按需启用路线图层：勾选后为当前/之后加载的 ZE 地图挂载，取消勾选立即卸载 HUD 与场景箭头。 */
+  setZeRouteEnabled(enabled: boolean): void {
+    this.zeRouteEnabled = enabled;
+    const chk = document.getElementById('zeRouteEnable') as HTMLInputElement | null;
+    if (chk && chk.checked !== enabled) chk.checked = enabled;
+    this.mountZeRouteOverlay();
+  }
+
+  private mountZeRouteOverlay(): void {
+    this.zeRouteOverlay?.dispose();
+    this.zeRouteOverlay = null;
+    if (!this.zeRouteEnabled || !this.gameplay || !this.scene) return;
+    this.zeRouteOverlay = createZeRouteOverlay({
+      getGameplay: () => this.gameplay,
+      getPhys: () => this.predPhys,
+      getSceneRoot: () => this.scene,
+      getMapName: () => this.loadedMapName,
+      getPlayerState: () => this.predPhys?.state() as { posX?: number; posY?: number; posZ?: number } | null ?? null,
+      getPlayerEntityIndex: () => this.gameplay?.system?.getPlayer()?.index ?? null,
+      getJumpPhysics: () => this.getRouteJumpParams?.() ?? null,
+    });
+  }
+
   private setupGameplay(entityIoJson?: string, teleportJson?: string, mapName?: string): void {
     this.setupGameplayHost(entityIoJson, {
       initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
@@ -485,6 +589,7 @@ export class RendererMain extends RendererMainBase {
       onActiveZonesChange: (activeZones) => this.onActiveZonesChange?.(activeZones),
     });
     this.colliderDebug.setEntityTriggerBoxes(this.gameplay!.entityTriggerBoxes());
+    this.mountZeRouteOverlay();
   }
 
   protected override updateCamera(_now: number, overshootSec = 0): void {
@@ -540,12 +645,14 @@ export class RendererMain extends RendererMainBase {
 
     // 主线程单权威：计算时钟仍按 computeRateCap 泵，但 PhysWorld 只在累计到
     // 1/physicsTickHz 时步进，保持固定 tick 物理的加速/滑行/连跳手感。
+    const scale = simulating ? 1 : this.timeScale;
     const step = 1 / this.physicsTickHz();
-    this.physicsAccumulator += dt;
-    const maxAccumulator = step * 8;
+    this.physicsAccumulator += dt * scale;
+    const maxSteps = Math.max(8, Math.ceil(8 * scale));
+    const maxAccumulator = step * maxSteps;
     if (this.physicsAccumulator > maxAccumulator) this.physicsAccumulator = maxAccumulator;
     let steps = 0;
-    while (this.physicsAccumulator + 1e-9 >= step && steps < 8) {
+    while (this.physicsAccumulator + 1e-9 >= step && steps < maxSteps) {
       presentation.step(step, now);
       this.physicsAccumulator -= step;
       steps++;
@@ -557,6 +664,7 @@ export class RendererMain extends RendererMainBase {
 
   /** 初始化渲染器、场景、相机与子管理器：设定光照模式，建 `WebGLRenderer`/`Scene`/ `PerspectiveCamera`（视场角 `FOV`，near/far 在 `loadScene` 中按场景尺寸重算）、 `CameraController` 与碰撞可视化，并把 config 里的四组调试开关灌下去。 */
   init(canvas: HTMLCanvasElement, width: number, height: number, dpr: number, config: RuntimeConfig): void {
+    this.damageHost = canvas.parentElement;
     this.config = config;
     // 物理固定步长跟 physics.tickRate 走（与 game 同口径，默认 64Hz）。
     this.setPhysicsTickRate(config.physics.tickRate);
@@ -651,6 +759,7 @@ export class RendererMain extends RendererMainBase {
     };
 
     this.colliderDebug.init(this.scene);
+    this.damageTargets.enabled = readLocalDebugFlag('vbsp:debug:damageTargets', false);
     this.colliderDebug.setDebugFlags(
       config.debug.showSolids,
       config.debug.showTriggers,
@@ -680,6 +789,8 @@ export class RendererMain extends RendererMainBase {
 
   /** 卸载当前地图的渲染资源与本地状态（`loadScene` 开头、app.ts 的换图入口都会调用）。 */
   disposeScene(): void {
+    this.zeRouteOverlay?.dispose();
+    this.zeRouteOverlay = null;
     // 实体副作用宿主（含实体系统）先释放：它持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
@@ -703,6 +814,7 @@ export class RendererMain extends RendererMainBase {
     this.ladders = [];
     this.triggers = [];
     // 碰撞可视化清空（group 与 scene 引用保留，新地图直接复用）
+    this.damageTargets.clear();
     this.colliderDebug.clearAll();
 
     // 渲染物理线状态清零（待喂输入一并清掉）
@@ -751,6 +863,7 @@ export class RendererMain extends RendererMainBase {
   /** 加载一副地图：GLB → lightmap atlas → 空间分块合并 → 包围盒与 near/far → 可见性/PVS/ 传送触发器/贴图 manifest/碰撞体，返回共享会话校准出的对角线与剔除距离（`diagonal` / `defaultCull` / `maxCull`）。 */
   async loadScene(data: SceneDataMessage): Promise<{ diagonal: number; defaultCull: number; maxCull: number } | null> {
     if (!this.session) return null;
+    this.loadedMapName = data.metadata?.mapName ?? '';
 
     const result = await this.session.loadScene({
       glb: data.glb,
@@ -950,6 +1063,7 @@ export class RendererMain extends RendererMainBase {
     if (vis?.changed) this.needsRender = true;
 
     // ③ 碰撞体/触发器/三角面可视化
+    if (this.damageTargets.update(this.scene, this.camera, this.gameplay?.system, this.damageHost)) this.needsRender = true;
     if (this.colliderDebug.hasDebugWork) {
       if (this.colliderDebug.update(camPos, this.colliders, this.config)) {
         this.needsRender = true;
@@ -1118,6 +1232,21 @@ export class RendererMain extends RendererMainBase {
     return this.attackAttempt(damage, reach).hit;
   }
 
+  /** 仅 debug：沿当前准星一次性打出多发子弹（每次都走完整受击与计数逻辑）。 */
+  fireBurstFromView(count = 100, damage?: number, reach = 4096): AttackResult {
+    if (!this.camera || !this.gameplay || !this.gameplay.playerAlive) return { fired: false, hit: 0 };
+    const n = simulating ? 1 : Math.max(1, Math.min(200, Math.round(count || 1)));
+    const dmg = damage ?? (this.shotDamage || 24);
+    let totalHit = 0;
+    for (let i = 0; i < n; i++) {
+      const r = this.attackAttempt(dmg, reach);
+      if (!r.fired) break;
+      totalHit += r.hit;
+    }
+    if (totalHit > 0) this.needsRender = true;
+    return { fired: true, hit: totalHit };
+  }
+
   /** 核心武器控制器用的开火尝试：区分「没有发射」（未就绪/玩家死亡）和「已发射但未命中」。 */
   attackAttempt(damage = 25, reach = 4096): AttackResult {
     if (!this.camera || !this.gameplay || !this.gameplay.playerAlive) return { fired: false, hit: 0 };
@@ -1163,6 +1292,17 @@ export class RendererMain extends RendererMainBase {
     return this.tDummies.list();
   }
 
+  get playerInvulnerable(): boolean {
+    return this.gameplay?.playerLifecycle.invulnerable ?? false;
+  }
+
+  togglePlayerInvulnerability(): void {
+    const life = this.gameplay?.playerLifecycle;
+    if (!life) return;
+    life.invulnerable = !life.invulnerable;
+    if (life.invulnerable) life.heal(life.maxHealth);
+  }
+
   /** 仅 debug：读取当前玩家生命值（供面板直观观察奶杖/扣血效果）。 */
   getPlayerHealth(): number {
     return Math.round(this.gameplay?.playerHealth ?? 100);
@@ -1174,7 +1314,13 @@ export class RendererMain extends RendererMainBase {
     if (!this.worldWeapons) this.worldWeapons = new WorldWeaponVisuals();
     return new WeaponController({
       host: {
-        attack: (damage, reach) => this.attackAttempt(damage, reach),
+        attack: (damage, reach) => {
+          const effDamage = this.shotDamage || damage;
+          if (!simulating && this.shotBurstCount > 1) {
+            return this.fireBurstFromView(this.shotBurstCount, effDamage, reach);
+          }
+          return this.attackAttempt(effDamage, reach);
+        },
         viewRay: () => this.getViewRay(),
         raycastView: (maxDistance) => this.raycastView(maxDistance),
         setFrameOverlay: (overlay) => this.setFrameOverlay(overlay),
