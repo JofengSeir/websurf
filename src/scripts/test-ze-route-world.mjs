@@ -42,6 +42,7 @@ function mockEntity(index, classname, opts = {}) {
     origin: opts.origin ? [...opts.origin] : [0, 0, 0],
     angles: opts.angles ? [...opts.angles] : [0, 0, 0],
     disabled: !!opts.disabled,
+    triggerSolidFlag: opts.triggerSolidFlag ?? true,
     markedForDeletion: !!opts.markedForDeletion,
     getRaw(key) { return raw.get(String(key).toLowerCase()); },
     get(key) {
@@ -474,4 +475,20 @@ test('只实现 getRaw 的最小实体面也能工作；大量无关实体不改
   const crowded = scanZeWorld(entities, 'ze_minimal');
   assert.equal(crowded.revision, small.revision);
   assert.equal(crowded.portals.length, 1);
+});
+
+test('触发开关 triggerSolidFlag 与 func_wall_toggle 纳入 portal.enabled/revision', () => {
+  const dest = mockEntity(20, 'info_target', { targetname: 'dest_toggle', origin: [300, 0, 300] });
+  const trigger = mockEntity(30, 'trigger_teleport', { targetname: 'tp_toggle', origin: [10, 0, 10], keys: { target: 'dest_toggle' } });
+  const on = scanZeWorld([dest, trigger], 'ze_toggle');
+  trigger.triggerSolidFlag = false;
+  const off = scanZeWorld([dest, trigger], 'ze_toggle');
+  assert.equal(portalByIndex(on, 30).enabled, true);
+  assert.equal(portalByIndex(off, 30).enabled, false);
+  assert.notEqual(off.revision, on.revision);
+  const wall = mockEntity(40, 'func_wall_toggle', { fields: { brushOn: true } });
+  const a = scanZeWorld([wall], 'ze_toggle');
+  wall.setField('brushOn', false);
+  const b = scanZeWorld([wall], 'ze_toggle');
+  assert.notEqual(b.revision, a.revision);
 });

@@ -70,6 +70,19 @@ function makeTrace(boxes) {
     return best < 1 - 1e-9 ? [best, bestN[0], bestN[1], bestN[2]] : [1, 0, 0, 0];
   };
 }
+function makeProbe(boxes) {
+  return (x, y, z) => {
+    const minX = x - 16; const maxX = x + 16;
+    const minY = y; const maxY = y + 72;
+    const minZ = z - 16; const maxZ = z + 16;
+    for (const b of boxes) {
+      if (minX < b.max[0] && maxX > b.min[0] && minY < b.max[1] && maxY > b.min[1] && minZ < b.max[2] && maxZ > b.min[2]) {
+        return [0, 1, 0, 0, 0, 0];
+      }
+    }
+    return [1, 1, 0, 0, 0, 0];
+  };
+}
 function run(start, goal, trace, options) {
   const search = new ZePathSearch(start, goal, trace, options);
   const path = search.runSync();
@@ -389,6 +402,45 @@ test('可达任务分片：小预算多步结果与同步一致，取消立即�
     assert.equal(cancelled.result(), null);
   }
 });
+
+test('真实步高一致：20/30 HU 中格矮墙不可平地穿过，10 HU 可迈台阶仍通行', () => {
+  const base = ground(-300, 1000, -200, 200);
+  const options = { maxDrop: 1024, jumpUp: 0, maxJumpDistance: 0, maxExpanded: 3000 };
+  for (const height of [20, 30]) {
+    const boxes = [base, box(175, 185, 0, height, -200, 200)];
+    const trace = { line: makeTrace(boxes), probe: makeProbe(boxes) };
+    const r = run([0, 0, 0], [360, 0, 0], trace, options);
+    assert.notEqual(r.status, 'found', `${height} HU 矮墙超过 18 HU 真实步高，不应作为平地通过`);
+  }
+  const stepBoxes = [base, box(175, 185, 0, 10, -200, 200)];
+  const stepTrace = { line: makeTrace(stepBoxes), probe: makeProbe(stepBoxes) };
+  const step = run([0, 0, 0], [360, 0, 0], stepTrace, options);
+  assert.equal(step.status, 'found', '10 HU 台阶低于真实步高应可通行');
+});
+
+test('身体体积采样：52..66 HU 中格横梁与 2×2 HU 细柱都阻断走廊', () => {
+  const base = ground(-300, 1000, -200, 200);
+  const options = { maxDrop: 1024, jumpUp: 0, maxJumpDistance: 0, maxExpanded: 3000 };
+  const beamBoxes = [base, box(175, 185, 52, 66, -200, 200)];
+  const beam = run([0, 0, 0], [360, 0, 0], { line: makeTrace(beamBoxes), probe: makeProbe(beamBoxes) }, options);
+  assert.notEqual(beam.status, 'found', '中格横梁位于两条水平线之间也必须阻断');
+  const poleBoxes = [ground(-300, 1000, -20, 20), box(175, 177, 0, 200, 4, 6)];
+  const pole = run([0, 0, 0], [360, 0, 0], { line: makeTrace(poleBoxes), probe: makeProbe(poleBoxes) }, options);
+  assert.notEqual(pole.status, 'found', '2×2 细柱不得落在足迹采样间漏过');
+});
+
+test('48 HU 台沿下降归为 fall，不再作为直弦 walk', () => {
+  const trace = { line: makeTrace([box(-300, 40, -68, 0, -300, 300), box(40, 500, -68, -48, -300, 300)]) };
+  const options = { maxDrop: 1024, jumpUp: 0, maxJumpDistance: 0 };
+  const search = new ZePathSearch([0, 0, 0], [72, -48, 0], trace, options);
+  const net = search.buildReachableNetwork({ includeJumps: false });
+  const targetIdx = net.nodes.findIndex(p => Math.abs(p[0] - 72) < 1 && Math.abs(p[1] + 48) < 1);
+  assert.ok(targetIdx > 0, '应包含 48 HU 下台节点');
+  const edge = net.edges.find(e => e.to === targetIdx && Math.abs(net.nodes[e.from][1]) < 1);
+  assert.ok(edge, '下台应产生可达边');
+  assert.equal(edge.kind, 'fall', '台沿下落应为 fall 而不是直弦 walk');
+});
+
 function routeNetwork(nodeCount, pairs) {
   const nodes = Array.from({ length: nodeCount }, (_, i) => [i * 10, 0, 0]);
   const edges = pairs.map(([from, to]) => ({ from, to, kind: 'walk' }));
@@ -444,4 +496,111 @@ test('路线结构：传送边作为普通有向边参与分支；无向环不�
   assert.ok(structure.edges.some(edge => edge.kind === 'portal' && edge.stage === 0));
   assert.ok(structure.backbones.some(edge => edge.kind === 'portal'), '环区分支主干应覆盖传送路径');
   assert.ok(structure.backbones.length >= 3);
+});
+
+function assertBackboneIsSimplePath(structure, stage, branch) {
+  const edges = structure.backbones.filter(edge => edge.branch === branch.id);
+  assert.ok(edges.length > 0, `分支 ${branch.id} 需要主干`);
+  const next = new Map();
+  for (const edge of edges) {
+    assert.equal(next.has(edge.from), false, `主干节点 ${edge.from} 不应分叉`);
+    next.set(edge.from, edge);
+  }
+  let cur = stage.from; const seen = new Set(); let used = 0;
+  while (cur !== stage.to && !seen.has(cur)) {
+    seen.add(cur);
+    const edge = next.get(cur);
+    assert.ok(edge, `主干应在节点 ${cur} 延续到出口 ${stage.to}`);
+    cur = edge.to; used++;
+  }
+  assert.equal(cur, stage.to, '主干必须抵达本段出口');
+  assert.equal(used, edges.length, '主干不得含旁路/环边');
+}
+
+test('路线结构：双向直走廊不误报并行区，主干只含单向简单路径且保留回边', () => {
+  const network = routeNetwork(4, [
+    [0, 1], [1, 0], [1, 2], [2, 1], [2, 3], [3, 2],
+  ]);
+  const structure = buildZeRouteStructure({ network, target: [30, 0, 0] });
+  assert.equal(structure.reachable, true);
+  assert.equal(structure.stages.length, 1);
+  assert.equal(structure.stages[0].parallel, false);
+  assert.equal(structure.stages[0].branches.length, 1);
+  assert.equal(structure.stages[0].branches[0].kind, 'corridor');
+  assert.equal(structure.edges.length, 6, '跨阶段/反向回边不得静默丢弃');
+  assert.equal(structure.edges.filter(edge => edge.stage < 0).length, 2);
+  assert.equal(structure.backbones.length, 3);
+  assert.deepEqual(structure.backbones.map(edge => [edge.from, edge.to]), [[0, 1], [1, 2], [2, 3]]);
+  assert.deepEqual(structure.nodes, [0, 1, 2, 3]);
+  for (const stage of structure.stages) for (const branch of stage.branches) {
+    assertBackboneIsSimplePath(structure, stage, branch);
+  }
+});
+
+test('路线结构：双向网格的分支节点端点闭合、主干为入口到出口简单路径', () => {
+  const coords = []; for (let row = 0; row < 2; row++) for (let col = 0; col < 4; col++) coords.push([col * 10, 0, row * 10]);
+  const pairs = [];
+  const link = (a, b) => { pairs.push([a, b], [b, a]); };
+  for (let row = 0; row < 2; row++) for (let col = 0; col < 4; col++) {
+    const i = row * 4 + col;
+    if (col + 1 < 4) link(i, i + 1);
+    if (row + 1 < 2) link(i, i + 4);
+  }
+  const network = routeNetwork(coords.length, pairs); network.nodes = coords;
+  const structure = buildZeRouteStructure({ network, target: coords[7] });
+  assert.equal(structure.reachable, true);
+  assert.equal(structure.edges.length, pairs.length, '相关子图边应完整保留');
+  for (const stage of structure.stages) {
+    for (const branch of stage.branches) {
+      assertBackboneIsSimplePath(structure, stage, branch);
+      for (const edge of structure.edges) {
+        if (edge.stage !== stage.index || edge.branch !== branch.id) continue;
+        for (const id of [edge.from, edge.to]) {
+          if (id === stage.from || id === stage.to) continue;
+          assert.ok(branch.nodes.includes(id), `分支 ${branch.id} 的边端点 ${id} 应在节点闭包内`);
+        }
+      }
+    }
+  }
+});
+
+test('可达任务 result 幂等，空网/无落脚面不得标 complete', () => {
+  const trace = { line: makeTrace([ground(-300, 300, -300, 300), ground(1000, 1400, -300, 300)]) };
+  const portal = { triggerIndex: 7, triggerName: 'tp_lr', allowT: true, allowCt: false, teamConfidence: 'explicit', enabled: true, special: false, targetName: 'dest', destinationIndex: 8, destinationName: 'dest', destinationPos: [1200, 0, 0], entryBoxes: [{ mins: [40, -16, -40], maxs: [100, 48, 40] }], origin: [72, 0, 0] };
+  const world = { mapName: 'ze_test', isZe: true, revision: 'r1', tSpawns: [], ctSpawns: [], portals: [portal] };
+  const job = startZeReachability({ start: [0, 0, 0], goal: [1200, 0, 0], trace, world, navOptions: { jumpUp: 50, maxJumpDistance: 180, jumpApex: 52.5625, jumpGravity: 800, maxDrop: 4096 } });
+  job.step(Infinity);
+  const first = job.result(); const second = job.result();
+  assert.ok(first && second);
+  assert.deepEqual(second.edges, first.edges);
+  assert.ok(first.edges.some(e => e.kind === 'portal'));
+  const empty = startZeReachability({ start: [0, 0, 0], goal: [10, 0, 0], trace: { line: () => [1, 0, 0, 0] }, world, navOptions: { maxDrop: 4096 } });
+  empty.step(Infinity);
+  assert.equal(empty.result()?.complete ?? false, false, '找不到起点时应标不完整');
+});
+
+test('目标可达校验真实连通：墙后与高台不再仅凭 132/96 HU 邻近误判', () => {
+  const wallTrace = { line: makeTrace([ground(-300, 300, -200, 200), box(40, 50, 0, 200, -200, 200)]) };
+  const options = { jumpUp: 50, maxJumpDistance: 180, jumpApex: 52.5625, jumpGravity: 800, maxDrop: 4096 };
+  const wallWorld = { mapName: 'ze_test', isZe: true, revision: 'r', tSpawns: [], ctSpawns: [], portals: [] };
+  const wallNet = buildZeReachableNetwork({ start: [0, 0, 0], goal: [130, 0, 0], trace: wallTrace, world: wallWorld, navOptions: options, radius: 512 });
+  assert.equal(isZeTargetReachable(wallNet, [130, 0, 0]), true, '旧邻近口径会误判墙后目标');
+  assert.equal(isZeTargetReachable(wallNet, [130, 0, 0], wallTrace, options), false, '有 trace 时墙后目标应不可达');
+  const ledgeTrace = { line: makeTrace([ground(-300, 300, -200, 200), box(100, 220, 0, 80, -200, 200)]) };
+  const ledgeNet = buildZeReachableNetwork({ start: [0, 0, 0], goal: [120, 80, 0], trace: ledgeTrace, world: wallWorld, navOptions: options, radius: 512 });
+  assert.equal(isZeTargetReachable(ledgeNet, [120, 80, 0], ledgeTrace, options), false, '高 80 HU 台沿目标不能因竖直容差误判可达');
+});
+
+test('传送入口需真实接触：隔墙触发盒与悬空 90 HU 触发盒不并入出口', () => {
+  const baseOptions = { jumpUp: 50, maxJumpDistance: 180, jumpApex: 52.5625, jumpGravity: 800, maxDrop: 4096 };
+  const world = { mapName: 'ze_test', isZe: true, revision: 'r', tSpawns: [], ctSpawns: [], portals: [] };
+  const makePortal = (box) => ({ triggerIndex: 7, triggerName: 'tp_wall', allowT: true, allowCt: false, teamConfidence: 'explicit', enabled: true, special: false, targetName: 'dest', destinationIndex: 8, destinationName: 'dest', destinationPos: [1000, 0, 0], entryBoxes: [box], origin: [45, 0, 0] });
+  const walled = { line: makeTrace([ground(-300, 300, -300, 300), box(10, 15, 0, 200, -300, 300)]) };
+  const p1 = makePortal({ mins: [30, -16, -40], maxs: [60, 48, 40] });
+  const r1 = buildZeReachableNetwork({ start: [0, 0, 0], goal: [1000, 0, 0], trace: walled, world: { ...world, portals: [p1] }, navOptions: baseOptions, radius: 512 });
+  assert.equal(r1.portals.length, 0, '隔墙触发盒不应并入出口');
+  const open = { line: makeTrace([ground(-300, 1200, -300, 300)]) };
+  const p2 = makePortal({ mins: [30, 90, -40], maxs: [60, 130, 40] });
+  const r2 = buildZeReachableNetwork({ start: [0, 0, 0], goal: [1000, 0, 0], trace: open, world: { ...world, portals: [p2] }, navOptions: baseOptions, radius: 512 });
+  assert.equal(r2.portals.length, 0, '玩家身体高度碰不到的悬空触发盒不应并入');
 });

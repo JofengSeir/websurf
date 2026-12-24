@@ -5,6 +5,7 @@ import type { ZeReachableEdge, ZeReachableEdgeKind, ZeReachableNetwork } from '.
 export interface ZeRouteStructureInput {
   readonly network: ZeReachableNetwork;
   readonly target: readonly number[];
+  readonly targetNode?: number;
 }
 
 export interface ZeRouteStructureEdge extends ZeReachableEdge {
@@ -74,6 +75,39 @@ const TARGET_REACH_VERTICAL_HU = 96;
 
 function emptyStructure(startNode = -1, targetNode = -1): ZeRouteStructure {
   return { reachable: false, startNode, targetNode, nodes: [], edges: [], backbones: [], stages: [], spine: [] };
+}
+
+/** 在一组有向边内找入口到出口的一条简单主干路径；找不到返回空数组。 */
+function simpleBackbonePath(
+  entry: number, exit: number, edgeIndices: readonly number[], edges: readonly CompactEdge[],
+): number[] {
+  const outgoing = new Map<number, number[]>();
+  for (const ei of edgeIndices) {
+    const e = edges[ei];
+    if (!e) continue;
+    const list = outgoing.get(e.from) ?? []; list.push(ei); outgoing.set(e.from, list);
+  }
+  const previous = new Map<number, { node: number; edge: number }>();
+  const queue = [entry]; const seen = new Set<number>([entry]);
+  for (let head = 0; head < queue.length; head++) {
+    const from = queue[head];
+    if (from === exit) break;
+    for (const ei of outgoing.get(from) ?? []) {
+      const to = edges[ei].to;
+      if (seen.has(to)) continue;
+      seen.add(to); previous.set(to, { node: from, edge: ei }); queue.push(to);
+    }
+  }
+  if (!seen.has(exit)) return [];
+  const path: number[] = [];
+  let cur = exit;
+  while (cur !== entry) {
+    const item = previous.get(cur);
+    if (!item) return [];
+    path.push(item.edge); cur = item.node;
+  }
+  path.reverse();
+  return path;
 }
 
 /** 从可达网中的节点里选离原始目标位置最近的可站立格点。 */
@@ -296,7 +330,8 @@ export function buildZeRouteStructure(input: ZeRouteStructureInput): ZeRouteStru
   const network = input.network;
   const totalNodes = network.nodes.length;
   const startOld = network.startNode;
-  const targetOld = findZeStructureTargetNode(network, input.target);
+  const targetOld = input.targetNode !== undefined && Number.isInteger(input.targetNode) && input.targetNode >= 0 && input.targetNode < totalNodes
+    ? input.targetNode : findZeStructureTargetNode(network, input.target);
   if (startOld < 0 || startOld >= totalNodes || targetOld < 0) return emptyStructure(startOld, targetOld);
   if (startOld === targetOld) {
     return { reachable: true, startNode: startOld, targetNode: targetOld, nodes: [startOld], edges: [], backbones: [], stages: [], spine: [startOld] };
@@ -374,7 +409,7 @@ export function buildZeRouteStructure(input: ZeRouteStructureInput): ZeRouteStru
   }
   const spineIndex = new Int32Array(n).fill(-1);
   for (let i = 0; i < spineComp.length; i++) spineIndex[spineComp[i]] = i;
-  const deepest = new Int16Array(n).fill(-1);
+  const deepest = new Int32Array(n).fill(-1);
   for (let i = 0; i < spineComp.length; i++) deepest[spineComp[i]] = i;
   const deepestOf = (v: number): number => {
     if (deepest[v] >= 0) return deepest[v];
@@ -518,15 +553,26 @@ export function buildZeRouteStructure(input: ZeRouteStructureInput): ZeRouteStru
         const inEdges = branchEntries.get(root) ?? [];
         const outEdges = branchExits.get(root) ?? [];
         const edgeIndices = [...group.edges, ...inEdges, ...outEdges];
-        const cyclic = group.edges.length >= group.nodes.length;
-        const parallel = groups.size > 1 || inEdges.length > 1 || outEdges.length > 1 || cyclic;
+        const parallel = groups.size > 1;
         branches.push({
           kind: parallel ? 'parallel' : 'corridor', nodes: group.nodes, edgeIndices,
-          backboneEdgeIndices: edgeIndices.slice(),
+          backboneEdgeIndices: simpleBackbonePath(entry, exit, edgeIndices, compactEdges),
           entryCount: inEdges.length, exitCount: outEdges.length,
         });
       }
     }
+    // 环区归属允许交叉边端点落在邻枝；分支节点集补齐为其内部边端点的闭包，计数与过滤才自洽。
+    branches = branches.map((branch) => {
+      const isDirect = branch.nodes.length === 2 && branch.nodes[0] === entry && branch.nodes[1] === exit;
+      if (isDirect) return branch;
+      const nodes = new Set<number>(branch.nodes);
+      for (const ei of branch.edgeIndices) {
+        const e = compactEdges[ei];
+        if (e.from !== entry && e.from !== exit) nodes.add(e.from);
+        if (e.to !== entry && e.to !== exit) nodes.add(e.to);
+      }
+      return nodes.size === branch.nodes.length ? branch : { ...branch, nodes: Array.from(nodes) };
+    });
     for (const ei of directEdges) {
       branches.push({
         kind: groups.size > 0 || directEdges.length > 1 ? 'parallel' : 'corridor',
@@ -542,8 +588,8 @@ export function buildZeRouteStructure(input: ZeRouteStructureInput): ZeRouteStru
     if (info.nontrivial) { boundaries.add(i); boundaries.add(i + 1); }
   }
   const sortedBounds = Array.from(boundaries).sort((a, b) => a - b);
-  const edgeStage = new Int16Array(compactEdges.length).fill(-1);
-  const edgeBranch = new Int16Array(compactEdges.length).fill(-1);
+  const edgeStage = new Int32Array(compactEdges.length).fill(-1);
+  const edgeBranch = new Int32Array(compactEdges.length).fill(-1);
   const edgeBackbone = new Uint8Array(compactEdges.length);
   const stages: ZeRouteStructureStage[] = [];
   let nextBranchId = 0;
@@ -565,7 +611,7 @@ export function buildZeRouteStructure(input: ZeRouteStructureInput): ZeRouteStru
     }
     stages.push({
       index: stages.length, from: compToOld[spineComp[i0]], to: compToOld[spineComp[i1]],
-      parallel: stageBranches.length > 1 || stageBranches.some(b => b.kind === 'parallel'),
+      parallel: stageBranches.length > 1,
       branches: stageBranches,
     });
   }
@@ -575,20 +621,13 @@ export function buildZeRouteStructure(input: ZeRouteStructureInput): ZeRouteStru
       : { from: compToOld[edge.from], to: compToOld[edge.to], kind: edge.kind };
     return { ...base, stage: edgeStage[ei], branch: edgeBranch[ei] };
   });
-  const usedNodes = new Set<number>(spineComp);
-  const activeEdges: ZeRouteStructureEdge[] = [];
   const backbones: ZeRouteStructureEdge[] = [];
   for (let ei = 0; ei < structureEdges.length; ei++) {
-    const edge = structureEdges[ei];
-    if (edge.stage < 0) continue;
-    activeEdges.push(edge);
-    if (edgeBackbone[ei]) backbones.push(edge);
-    usedNodes.add(oldToComp[edge.from]);
-    usedNodes.add(oldToComp[edge.to]);
+    if (edgeBackbone[ei] && structureEdges[ei].stage >= 0) backbones.push(structureEdges[ei]);
   }
   return {
     reachable: true, startNode: startOld, targetNode: targetOld,
-    nodes: compToOld.filter((_, index) => usedNodes.has(index)), edges: activeEdges, backbones, stages,
+    nodes: compToOld.slice(), edges: structureEdges, backbones, stages,
     spine: spineComp.map(v => compToOld[v]),
   };
 }

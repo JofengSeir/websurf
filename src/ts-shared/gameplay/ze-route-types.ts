@@ -16,6 +16,8 @@ export interface ZeRouteEntity {
   readonly origin: readonly number[];
   readonly disabled?: boolean;
   readonly markedForDeletion?: boolean;
+  /** 触发实体运行期开关（Toggle 只翻该字段，不改 disabled）。缺省按 true 处理。 */
+  readonly triggerSolidFlag?: boolean;
   readonly volumes?: readonly ZeBoxVolume[];
   getRaw(key: string): string | undefined;
   get?(key: string): unknown;

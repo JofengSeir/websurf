@@ -231,3 +231,10 @@ test('ZePathSearch 起终点无落脚面时直接失败，不伪造路线', () =
   assert.equal(search.snapshot().path, null);
   assert.equal(search.step(100).status, 'failed');
 });
+
+test('collectZeHumanTargets 读取运行期 teamnum/health 字段', () => {
+  const bot = { index: 30, classname: 'player', targetname: 'runtime_ct', origin: [80, 0, 80], getRaw() { return undefined; }, get(key) { return key === 'teamnum' ? 3 : key === 'health' ? 100 : undefined; } };
+  const dead = { index: 31, classname: 'player', targetname: 'dead_ct', origin: [90, 0, 90], getRaw(key) { return key === 'health' ? '100' : undefined; }, get(key) { return key === 'teamnum' ? 3 : key === 'health' ? 0 : undefined; } };
+  const out = collectZeHumanTargets([bot, dead], null);
+  assert.deepEqual(out.map(t => t.label), ['runtime_ct']);
+});

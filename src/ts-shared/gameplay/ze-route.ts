@@ -304,12 +304,25 @@ export function collectZeHumanTargets(
     if (entity.classname.toLowerCase() !== 'player') continue;
     if (entity.markedForDeletion || entity.disabled) continue;
     if (local && (entity.index === local.entityIndex || (local.team === 3 && local.alive && samePoint(entity.origin, local.pos)))) continue;
-    const rawTeam = (() => { try { return entity.getRaw('teamnum'); } catch { return undefined; } })();
-    const team = Number(rawTeam);
-    if (team !== 3) continue;
-    let health = 100;
-    try { health = Number(entity.getRaw('health')); } catch { /* 缺省视为存活 */ }
-    if (Number.isFinite(health) && health <= 0) continue;
+    const runtimeNumber = (key: string): number | null => {
+      try {
+        if (typeof entity.get === 'function') {
+          const value = entity.get(key);
+          if (value !== undefined && value !== null && value !== '') {
+            const n = Number(value); if (Number.isFinite(n)) return n;
+          }
+        }
+      } catch { /* 回退原始键 */ }
+      try {
+        if (typeof entity.getNumber === 'function') {
+          const n = Number(entity.getNumber(key, NaN)); if (Number.isFinite(n)) return n;
+        }
+      } catch { /* 回退原始键 */ }
+      try { const n = Number(entity.getRaw(key)); return Number.isFinite(n) ? n : null; } catch { return null; }
+    };
+    if (runtimeNumber('teamnum') !== 3) continue;
+    const health = runtimeNumber('health');
+    if (health !== null && health <= 0) continue;
     const pos = finiteVec(entity.origin);
     if (!pos) continue;
     out.push({ pos, label: shortLabel(text(entity.targetname), `人类 #${entity.index}`), kind: 'human', entityIndex: entity.index });

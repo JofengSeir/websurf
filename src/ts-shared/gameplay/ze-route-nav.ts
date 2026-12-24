@@ -6,7 +6,7 @@ import type {
 } from './ze-route-types.js';
 
 const DEFAULT_CELL_SIZE = 72;
-const DEFAULT_STEP_UP = 40;
+const DEFAULT_STEP_UP = 18;
 const DEFAULT_MAX_DROP = 280;
 const DEFAULT_INITIAL_DROP = 640;
 const DEFAULT_GOAL_RADIUS = 110;
@@ -14,7 +14,7 @@ const DEFAULT_MAX_EXPANDED = 5200;
 const DEFAULT_MARGIN_MIN = 2400;
 const DEFAULT_MARGIN_MAX = 4800;
 const VERTICAL_COST = 0.6;
-const SURFACE_TOLERANCE = 26;
+const SURFACE_TOLERANCE = 18;
 const SAMPLE_STEP_HU = 28;
 const MAX_SIMPLIFY_WINDOW = 256;
 const EPS = 1e-4;
@@ -27,11 +27,15 @@ const NEIGHBORS: ReadonlyArray<readonly [number, number]> = [
   [1, 0], [0, 1], [-1, 0], [0, -1],
 ];
 
-/** 身体横向采样：中心 + 轴向 ±8/±16 + 四角，覆盖约 32 HU 宽躯干（非单条中心线）。 */
+/** 身体横向采样：32 HU 碰撞箱内的 5 层轴向与角点，覆盖窄柱/薄壁并兼顾线扫成本。 */
 const FOOTPRINT: ReadonlyArray<readonly [number, number]> = [
-  [0, 0], [8, 0], [-8, 0], [0, 8], [0, -8],
+  [0, 0],
+  [4, 0], [-4, 0], [0, 4], [0, -4],
+  [8, 0], [-8, 0], [0, 8], [0, -8],
+  [12, 0], [-12, 0], [0, 12], [0, -12],
   [16, 0], [-16, 0], [0, 16], [0, -16],
   [11, 11], [11, -11], [-11, 11], [-11, -11],
+  [16, 16], [16, -16], [-16, 16], [-16, -16],
 ];
 
 interface NavNode {
@@ -110,7 +114,7 @@ function less(a: NavNode, b: NavNode): boolean {
  * 局部步行 A*。
  * - 起点/终点 XZ 不替换；允许按 ground 下落吸附 Y，但吸附后必须身体可站立、能接回实际起终点。
  * - 每条移动边（包括终点直连与压缩后的弦）都经过落脚面连续性 + 多高度/宽度身体扫掠；
- *   没有 hull 时退化为多偏移多高度线扫，优先使用可选 hull（debug_trace）检查水平段。
+ *   线扫不使用可选 hull：按 32 HU 碰撞箱足迹、身体截面竖柱与多高度扫掠近似，限制见文档。
  * - g/h 竖直系数一致，h 可采纳；closed 键包含 12 HU 高度桶以区分楼层。
  */
 export class ZePathSearch {
@@ -193,6 +197,14 @@ export class ZePathSearch {
   }
 
   get status(): ZePathStatus { return this.currentStatus; }
+
+  /** 已定位起点/终点之间是否可直接步行/下坡连通（含净空与探针），用于目标点精确归属。 */
+  canReachGoalDirectly(): boolean {
+    if (!this.trace || !this.startFloor || !this.goalFloor) return false;
+    const dy = this.goalFloor[1] - this.startFloor[1];
+    if (dy > this.stepUp + EPS || -dy > this.maxDrop + EPS) return false;
+    return this.segmentWalkable(this.startFloor, this.goalFloor);
+  }
 
   /** 已展开节点数（兼容旧观测口径）。 */
   get expanded(): number { return this.expandedCount; }
@@ -559,7 +571,7 @@ export class ZePathSearch {
         if (!hit) return false;
         if (hit.y < Math.min(ay, by) - SURFACE_TOLERANCE || hit.y > Math.max(ay, by) + SURFACE_TOLERANCE) return false;
         // 下降段要求中间落脚面随坡度连续过渡；只落在高低端范围内的远低层/平台外高层不算可走下去。
-        if (Math.abs(hit.y - expected) > Math.max(this.stepUp, SURFACE_TOLERANCE) + EPS) return false;
+        if (Math.abs(hit.y - expected) > Math.min(this.stepUp, 8) + EPS) return false;
       } else {
         const hit = this.rayFloor(x, z, expected + this.stepUp, expected - Math.max(this.maxDrop, 80));
         if (!hit) return false;
@@ -598,6 +610,30 @@ export class ZePathSearch {
     return f < 1 - TRACE_CLEAR_EPS;
   }
 
+  /** 可选精确玩家箱重叠探测；省略时继续用线扫近似。 */
+  private probeClearAt(x: number, y: number, z: number): boolean {
+    const probe = this.trace?.probe;
+    if (typeof probe !== 'function') return true;
+    const offsets: ReadonlyArray<readonly [number, number, number]> = [
+      [0, 0, 0], [0.35, 0, 0], [-0.35, 0, 0], [0, 0, 0.35], [0, 0, -0.35], [0, 0.08, 0], [0, -0.08, 0],
+    ];
+    for (const [ox, oy, oz] of offsets) {
+      this.traceCount++;
+      try {
+        const res = probe(x + ox, y + oy, z + oz);
+        if (res && res.length >= 1 && Number(res[0]) >= 0.5) return true;
+      } catch { /* 探测异常按不空闲处理 */ }
+    }
+    return false;
+  }
+
+  /** 站立移动探针：脚位不空闲时仅在「抬到步高以上」仍空闲才视为可迈台阶。 */
+  private probeStepClearAt(x: number, floorY: number, z: number): boolean {
+    if (typeof this.trace?.probe !== 'function') return true;
+    if (this.probeClearAt(x, floorY, z)) return true;
+    return this.probeClearAt(x, floorY + this.stepUp + 0.05, z);
+  }
+
   private bodyClearAt(x: number, floorY: number, z: number): boolean {
     if (!this.trace) return false;
     // 垂直方向检查站立点的头部/身体净空；中心 + 四个轴向边缘，避免只测单条中心线。
@@ -634,16 +670,26 @@ export class ZePathSearch {
     return true;
   }
 
+  /** 沿线段采样做 32 HU 足迹的竖向身体柱扫描；只检查步高以上空间，避免把可迈台阶当墙。 */
+  private bodyColumnClear(x: number, floorY: number, z: number, bottomOffset: number): boolean {
+    const top = floorY + 71;
+    const bottom = floorY + bottomOffset;
+    if (!(top > bottom)) return true;
+    for (const [ox, oz] of FOOTPRINT) {
+      if (this.lineBlocked(x + ox, top, z + oz, x + ox, bottom, z + oz)) return false;
+    }
+    return true;
+  }
+
   private bodySweepClear(
     ax: number, ay: number, az: number,
     bx: number, by: number, bz: number,
     drop: boolean,
   ): boolean {
     if (!this.trace) return false;
-    // 只做步高以上的多高度、多足迹线扫；不使用 swept hull：debug hull 扫掠在共面 brush 接缝处
-    // 会给出假阳性（同位置线段/立足体均畅通），把平路或低坎误判为墙并污染成跳跃捷径。
-    // 步高以内视为可迈上的地形，不参与阻挡；只检查躯干/头部空间。
-    const lower = Math.min(70, this.stepUp + 8);
+    // 先做墙/侧障碍的步高以上水平线扫；再在线段内部按 ≤16 HU 采样竖向身体柱，
+    // 覆盖悬空梁、夹层、低吊顶这类只查上/下两条水平线会漏掉的体积障碍。
+    const lower = Math.min(70, this.stepUp + 0.5);
     const heights = lower < 70 ? [lower, 71] : [71];
     for (const [ox, oz] of FOOTPRINT) {
       for (const h of heights) {
@@ -651,6 +697,16 @@ export class ZePathSearch {
         const toY = drop ? ay + h : by + h;
         if (this.lineBlocked(ax + ox, fromY, az + oz, bx + ox, toY, bz + oz)) return false;
       }
+    }
+    const horiz = Math.hypot(bx - ax, bz - az);
+    if (horiz < 1e-3) return true;
+    const samples = Math.max(1, Math.ceil(horiz / 16));
+    for (let s = 0; s <= samples; s++) {
+      const t = s / samples;
+      const x = ax + (bx - ax) * t; const z = az + (bz - az) * t;
+      const y = ay + (by - ay) * t;
+      if (!this.probeStepClearAt(x, y, z)) return false;
+      if (s > 0 && s < samples && !this.bodyColumnClear(x, y, z, lower)) return false;
     }
     return true;
   }
@@ -696,17 +752,22 @@ export class ZePathSearch {
     return this.pathBodySweepClear(points);
   }
 
-  /** 沿轨迹逐段扫掠完整脚印与脚底/躯干/头顶三层高度，捕捉墙、空气墙、夹层与地面。 */
+  /** 沿轨迹逐段扫掠完整脚印与脚底/头顶线，并在采样点做竖向身体柱检查；覆盖墙、空气墙、梁、夹层与地面。 */
   private pathBodySweepClear(points: readonly ZeVec3[]): boolean {
     if (!this.trace || points.length < 2) return false;
-    const lower = Math.min(70, this.stepUp + 8);
-    const heights = lower < 70 ? [2, lower, 71] : [2, 71];
     for (let i = 1; i < points.length; i++) {
       const a = points[i - 1]; const b = points[i];
       for (const [ox, oz] of FOOTPRINT) {
-        for (const h of heights) {
+        for (const h of [2, 71]) {
           if (this.lineBlocked(a[0] + ox, a[1] + h, a[2] + oz, b[0] + ox, b[1] + h, b[2] + oz)) return false;
         }
+      }
+      if (!this.bodyColumnClear(b[0], b[1], b[2], 2)) return false;
+      const dx = b[0] - a[0]; const dy = b[1] - a[1]; const dz = b[2] - a[2];
+      const sub = Math.max(1, Math.ceil(Math.abs(dy) / 24), Math.ceil(Math.hypot(dx, dz) / 16));
+      for (let k = 0; k < sub; k++) {
+        const t = k / sub;
+        if (!this.probeClearAt(a[0] + dx * t, a[1] + dy * t, a[2] + dz * t)) return false;
       }
     }
     return true;
@@ -752,4 +813,12 @@ export class ZePathSearch {
     return this.pathBodySweepClear(points);
   }
 
+}
+
+/** 从单个可达节点验证到目标的真实落脚/净空连通（使用与寻路相同的碰撞与探针）。 */
+export function zeGoalReachableFromNode(
+  from: readonly number[], goal: readonly number[], trace: ZeTraceRuntime, options?: ZePathSearchOptions,
+): boolean {
+  const search = new ZePathSearch(from, goal, trace, options);
+  return search.canReachGoalDirectly();
 }

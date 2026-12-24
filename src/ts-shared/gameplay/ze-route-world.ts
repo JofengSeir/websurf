@@ -24,6 +24,7 @@ const DYNAMIC_COLLISION_PREFIXES = [
   'func_breakable',
   'func_physbox',
   'func_tracktrain',
+  'func_wall_toggle',
 ] as const;
 
 /**
@@ -34,6 +35,7 @@ function dynamicStateKeys(cls: string): readonly string[] {
   if (cls.startsWith('func_door')) return ['doorProgress', 'rotDoorProgress', 'toggleState'];
   if (cls.startsWith('func_movelinear')) return ['moveLinearProgress', 'moveLinearGoal', 'toggleState'];
   if (cls.startsWith('func_brush')) return ['brushOn'];
+  if (cls.startsWith('func_wall_toggle')) return ['brushOn'];
   if (cls.startsWith('func_breakable')) return ['broken'];
   if (cls.startsWith('func_physbox')) return ['broken', 'motionEnabled', 'gravityEnabled'];
   return [];
@@ -390,7 +392,7 @@ export function scanZeWorld(
       allowT: team.allowT,
       allowCt: team.allowCt,
       teamConfidence: team.teamConfidence,
-      enabled: !trigger.disabled && !trigger.markedForDeletion,
+      enabled: !trigger.disabled && !trigger.markedForDeletion && trigger.triggerSolidFlag !== false,
       special: isSpecialName(triggerName) || isSpecialName(targetName) || isSpecialName(destinationName),
       targetName,
       destinationIndex: destination ? destination.index : null,

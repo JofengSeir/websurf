@@ -1,7 +1,7 @@
 /** ZE 可达性：从 T 起点沿真实碰撞可通行边（步行/下落/跳跃）洪泛，并把可达的 T 传送出口并入同一张可达网络。 */
 
-import { ZePathSearch } from './ze-route-nav.js';
-import type { ZeNavNetwork, ZeNavNetworkEdgeKind, ZePathSearchOptions, ZeTraceRuntime, ZeVec3, ZeWorldPortal, ZeWorldSnapshot } from './ze-route-types.js';
+import { ZePathSearch, zeGoalReachableFromNode } from './ze-route-nav.js';
+import type { ZeBoxVolume, ZeNavNetwork, ZeNavNetworkEdgeKind, ZePathSearchOptions, ZeTraceRuntime, ZeVec3, ZeWorldPortal, ZeWorldSnapshot } from './ze-route-types.js';
 
 export interface ZeReachablePortalLink {
   readonly triggerIndex: number;
@@ -61,7 +61,7 @@ export interface ZeReachabilityInput {
 }
 
 const PORTAL_SLACK_HU = 36;
-const PORTAL_VERTICAL_SLACK_HU = 96;
+const PORTAL_VERTICAL_SLACK_HU = 4;
 const TARGET_REACH_RADIUS_HU = 132;
 const EMPTY_NETWORK: ZeReachableNetwork = { nodes: [], edges: [], portals: [], startNode: -1, origins: 0, targetReachable: false, complete: false };
 
@@ -81,35 +81,72 @@ function nowMs(): number {
   return typeof performance !== 'undefined' && typeof performance.now === 'function' ? performance.now() : Date.now();
 }
 
-/** 目标是否落在当前可达网内（不重建网络即可随目标移动重新判定）。 */
-export function isZeTargetReachable(network: ZeReachableNetwork, goal: readonly number[]): boolean {
-  if (!finiteVec(goal)) return false;
-  for (const node of network.nodes) {
-    if (Math.abs(node[1] - goal[1]) <= 96 && Math.hypot(node[0] - goal[0], node[2] - goal[2]) <= TARGET_REACH_RADIUS_HU) return true;
+/** 返回最接近目标的真实连通节点；无 trace 时回退到网格邻近（兼容离线调用）。 */
+export function findZeReachableGoalNode(
+  network: ZeReachableNetwork, goal: readonly number[], trace?: ZeTraceRuntime, options?: ZePathSearchOptions,
+): number {
+  if (!finiteVec(goal)) return -1;
+  const candidates: Array<{ index: number; dist: number }> = [];
+  for (let index = 0; index < network.nodes.length; index++) {
+    const node = network.nodes[index];
+    const dy = Math.abs(node[1] - goal[1]);
+    if (dy > 96) continue;
+    const horiz = Math.hypot(node[0] - goal[0], node[2] - goal[2]);
+    if (horiz > TARGET_REACH_RADIUS_HU) continue;
+    candidates.push({ index, dist: horiz + dy * 0.5 });
   }
-  return false;
+  candidates.sort((a, b) => a.dist - b.dist);
+  if (!trace) return candidates[0]?.index ?? -1;
+  for (const candidate of candidates) {
+    if (zeGoalReachableFromNode(network.nodes[candidate.index], goal, trace, options)) return candidate.index;
+  }
+  return -1;
 }
 
-/** 传送触发盒里若有可达落脚格点（或距离格点不超过一个步行步长），返回该格点索引。 */
-function findPortalEntry(portal: ZeWorldPortal, nodes: readonly ZeVec3[]): number {
-  let bestIndex = -1;
-  let bestDist = Infinity;
+/** 目标是否落在当前可达网内；提供 trace 时还会校验节点到目标的实际碰撞/落脚连通。 */
+export function isZeTargetReachable(
+  network: ZeReachableNetwork, goal: readonly number[], trace?: ZeTraceRuntime, options?: ZePathSearchOptions,
+): boolean {
+  return findZeReachableGoalNode(network, goal, trace, options) >= 0;
+}
+
+/** 节点到传送盒最近接触点的直线路径无碰撞；三高度覆盖玩家躯干。 */
+function portalContactClear(trace: ZeTraceRuntime | undefined, node: ZeVec3, box: ZeBoxVolume): boolean {
+  if (!trace) return true;
+  const targetX = Math.max(box.mins[0], Math.min(node[0], box.maxs[0]));
+  const targetZ = Math.max(box.mins[2], Math.min(node[2], box.maxs[2]));
+  if (targetX === node[0] && targetZ === node[2]) return true;
+  for (const h of [12, 36, 60]) {
+    try {
+      const res = trace.line(node[0], node[1] + h, node[2], targetX, node[1] + h, targetZ);
+      if (!res || res.length < 1 || Number(res[0]) < 1 - 1e-3) return false;
+    } catch { return false; }
+  }
+  return true;
+}
+
+/** 传送触发盒里若有可达落脚格点（或距离格点不超过一个步行步长且接触路径无墙），返回该格点索引。 */
+function findPortalEntry(portal: ZeWorldPortal, nodes: readonly ZeVec3[], trace?: ZeTraceRuntime): number {
+  const candidates: Array<{ index: number; box: ZeBoxVolume; dist: number }> = [];
   for (const box of portal.entryBoxes) {
     if (!finiteVec(box.mins) || !finiteVec(box.maxs)) continue;
     const minX = box.mins[0] - PORTAL_SLACK_HU; const maxX = box.maxs[0] + PORTAL_SLACK_HU;
-    const minY = box.mins[1] - PORTAL_VERTICAL_SLACK_HU; const maxY = box.maxs[1] + PORTAL_VERTICAL_SLACK_HU;
     const minZ = box.mins[2] - PORTAL_SLACK_HU; const maxZ = box.maxs[2] + PORTAL_SLACK_HU;
     for (let index = 0; index < nodes.length; index++) {
       const node = nodes[index];
-      if (node[0] < minX || node[0] > maxX || node[1] < minY || node[1] > maxY || node[2] < minZ || node[2] > maxZ) continue;
+      // 玩家箱高 72：只有身体实际与触发盒竖直相交（含少量容差）才可能触碰。
+      if (node[0] < minX || node[0] > maxX || node[2] < minZ || node[2] > maxZ) continue;
+      if (node[1] + 72 < box.mins[1] - PORTAL_VERTICAL_SLACK_HU || node[1] > box.maxs[1] + PORTAL_VERTICAL_SLACK_HU) continue;
       const dx = Math.max(box.mins[0] - node[0], 0, node[0] - box.maxs[0]);
       const dz = Math.max(box.mins[2] - node[2], 0, node[2] - box.maxs[2]);
-      const dy = Math.max(box.mins[1] - node[1], 0, node[1] - box.maxs[1]);
-      const dist = Math.hypot(dx, dz) + dy * 0.01;
-      if (dist < bestDist) { bestDist = dist; bestIndex = index; }
+      candidates.push({ index, box, dist: Math.hypot(dx, dz) });
     }
   }
-  return bestIndex;
+  candidates.sort((a, b) => a.dist - b.dist);
+  for (const candidate of candidates) {
+    if (portalContactClear(trace, nodes[candidate.index], candidate.box)) return candidate.index;
+  }
+  return -1;
 }
 
 interface PortalRecord extends ZeReachablePortalLink {
@@ -174,6 +211,7 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
     if (!this.finished || this.cancelled || this.failed) return null;
     const edges = this.edges.slice();
     const portals: ZeReachablePortalLink[] = [];
+    const resultEdgeSeen = new Set(this.edgeSeen);
     for (const link of this.portalLinks) {
       if (link.exitNode < 0) continue;
       portals.push({
@@ -181,8 +219,8 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
         entry: link.entry, exit: link.exit, entryNode: link.entryNode, exitNode: link.exitNode,
       });
       const key = `${link.entryNode}>${link.exitNode}:portal`;
-      if (this.edgeSeen.has(key) || link.entryNode === link.exitNode) continue;
-      this.edgeSeen.add(key);
+      if (resultEdgeSeen.has(key) || link.entryNode === link.exitNode) continue;
+      resultEdgeSeen.add(key);
       edges.push({ from: link.entryNode, to: link.exitNode, kind: 'portal' });
     }
     return {
@@ -247,7 +285,7 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
   }
 
   private mergeLocal(local: ZeNavNetwork, originKey: string): void {
-    if (!local.start || local.nodes.length === 0) return;
+    if (!local.start || local.nodes.length === 0) { this.complete = false; return; }
     this.origins++;
     if (!local.complete) this.complete = false;
     const localToGlobal: number[] = [];
@@ -290,7 +328,7 @@ class ZeReachabilityJobImpl implements ZeReachabilityJob {
     }
     for (const portal of this.world.portals) {
       if (!portalCandidate(portal) || this.processedPortals.has(portal.triggerIndex)) continue;
-      const entryIndex = findPortalEntry(portal, this.nodes);
+      const entryIndex = findPortalEntry(portal, this.nodes, this.trace);
       if (entryIndex < 0) continue;
       this.processedPortals.add(portal.triggerIndex);
       const entryPoint = this.nodes[entryIndex];
