@@ -14,9 +14,14 @@ import type { EntityEvent, ThrusterState, WorldTextUpdate } from '../entity/type
 import type { MapLoadType } from '../entity/classes/logic.js';
 import type { MapZone, MapZoneLayout } from '../gameplay/map-zones.js';
 import type { RoundController, RoundState } from '../gameplay/round-controller.js';
-import type { RenderSession } from '../../renderer-shared/scene/render-session.js';
-import type { BrushEntityVisibility } from '../../renderer-shared/scene/brush-entity-visibility.js';
-import type { RenderEntityCmd } from '../../renderer-shared/render/render-sab.js';
+import type { RenderEntityCmd } from './render-entity-cmd.js';
+import type { LightingMode } from './lighting-mode.js';
+import type {
+  RendererBrushVisibilitySlot,
+  RendererBrushVisibilityHost,
+  RendererSessionHost,
+  RendererSessionSlot,
+} from './renderer-host.js';
 import { createScreenFade, type CoreScreenFade } from '../dom/screen-fade.js';
 import { createGameTextOverlay, type CoreGameTextOverlay } from '../dom/game-text-overlay.js';
 import type {
@@ -25,7 +30,7 @@ import type {
   ViewHit,
   ViewRay,
   WeaponControllerLike,
-} from '../../renderer-shared/weapon/types.js';
+} from '../gameplay/weapon-types.js';
 import { RuntimeTeleport } from '../gameplay/runtime-teleport.js';
 
 const DEG2RAD = Math.PI / 180;
@@ -221,8 +226,18 @@ export abstract class RendererMainBase {
   private emitRenderEntityCmd: ((cmd: RenderEntityCmd) => void) | undefined;
 
   /** 共享渲染会话与动态实体显隐/位移控制器。 */
-  protected session: RenderSession | null = null;
-  protected brushVisibility: BrushEntityVisibility | null = null;
+  protected session: RendererSessionSlot | null = null;
+  protected brushVisibility: RendererBrushVisibilitySlot | null = null;
+
+  /** 基座内部只通过最小宿主端口访问会话；完整程序中子类字段的静态类型仍是具体 RenderSession。 */
+  private get hostSession(): RendererSessionHost | null {
+    return this.session;
+  }
+
+  /** 基座内部只通过最小宿主端口访问刷子显隐控制器；完整程序中子类字段的静态类型仍是具体 BrushEntityVisibility。 */
+  private get hostBrushVisibility(): RendererBrushVisibilityHost | null {
+    return this.brushVisibility;
+  }
   /** 共享实体 I/O 与玩法宿主。 */
   protected gameplay: EntityGameplay | null = null;
   /** 核心运行时功能（地图/玩家语义，不再依赖插件宿主）。 */
@@ -371,8 +386,8 @@ export abstract class RendererMainBase {
     last[0] = offset[0];
     last[1] = offset[1];
     last[2] = offset[2];
-    this.brushVisibility?.setEntityOffset(entity, offset);
-    this.session?.setEntityOffset(entity, offset);
+    this.hostBrushVisibility?.setEntityOffset(entity, offset);
+    this.hostSession?.setEntityOffset(entity, offset);
     this.emitRenderEntityCmd?.({ kind: 'brush-offset', entity, offset: [offset[0], offset[1], offset[2]] });
     return true;
   }
@@ -382,8 +397,8 @@ export abstract class RendererMainBase {
     last[0] = angles[0];
     last[1] = angles[1];
     last[2] = angles[2];
-    this.brushVisibility?.setEntityRotation(entity, angles);
-    this.session?.setEntityRotation(entity, angles);
+    this.hostBrushVisibility?.setEntityRotation(entity, angles);
+    this.hostSession?.setEntityRotation(entity, angles);
     this.emitRenderEntityCmd?.({ kind: 'brush-rotation', entity, angles: [angles[0], angles[1], angles[2]] });
     return true;
   }
@@ -574,8 +589,8 @@ export abstract class RendererMainBase {
   }
 
   /** 当前光照模式（面板回填与诊断用；读共享会话）。 */
-  getLightingMode(): ReturnType<RenderSession['getLightingMode']> {
-    return this.session?.getLightingMode() ?? 'baked';
+  getLightingMode(): LightingMode {
+    return this.hostSession?.getLightingMode() ?? 'baked';
   }
 
   /** 读完整物理状态（位置/朝向/速度/着地），存点采样用；物理未建时返回全零。 */
@@ -679,11 +694,8 @@ export abstract class RendererMainBase {
     this.runtimeTeleport.onMapLoad();
     this.weapons = this.createWeaponController();
     this.weapons?.onMapLoad();
-    this.brushVisibility?.setCloneObserver((entityIndex, group) => {
-      this.session?.registerDynamicEntityGroup(
-        entityIndex,
-        group as Parameters<RenderSession['registerDynamicEntityGroup']>[1],
-      );
+    this.hostBrushVisibility?.setCloneObserver((entityIndex, group) => {
+      this.hostSession?.registerDynamicEntityGroup(entityIndex, group);
     });
     const emitCmd = opts.onRenderEntityCmd;
     this.emitRenderEntityCmd = emitCmd;
@@ -702,7 +714,7 @@ export abstract class RendererMainBase {
       onEntityEvent: (event) => {
         if (event.kind === 'beam-width' || event.kind === 'smoke-size' || event.kind === 'smoke-opacity') {
           const size = Number(event.detail);
-          this.session?.setEffectSize(event.kind, event.entityIndex, size);
+          this.hostSession?.setEffectSize(event.kind, event.entityIndex, size);
           emitCmd?.({ kind: event.kind, entity: event.entityIndex, size });
         }
         this.screenFade?.onEvent(event);
@@ -732,37 +744,36 @@ export abstract class RendererMainBase {
         this.weapons?.onRoundTransition?.(kind, info.playerAlive);
         this.screenFade?.onMapLoad();
         this.gameTextOverlay?.onMapLoad();
-        this.session?.resetRoundVisualState();
+        this.hostSession?.resetRoundVisualState();
         emitCmd?.({ kind: 'round-reset' });
       },
       onWorldTextChange: (entity, update) => {
-        this.session?.setWorldText(entity, update);
+        this.hostSession?.setWorldText(entity, update);
         emitCmd?.({ kind: 'worldtext', entity, update });
         opts.onWorldTextChange?.(entity, update);
       },
       onThrusterChange: (entity, state) => {
-        const session = this.session as (RenderSession & { setThruster?: (index: number, value: ThrusterState) => unknown }) | null;
-        session?.setThruster?.(entity, state);
+        this.hostSession?.setThruster?.(entity, state);
         opts.onThrusterChange?.(entity, state);
       },
       onColorCorrectionChange: (change) => {
-        this.session?.applyColorCorrectionChange(change);
+        this.hostSession?.applyColorCorrectionChange(change);
         emitCmd?.({ kind: 'color-correction', change });
       },
       onTonemapChange: (change) => {
-        this.session?.applyTonemapChange(change);
+        this.hostSession?.applyTonemapChange(change);
         emitCmd?.({ kind: 'tonemap', change });
       },
       onBrushSolidChange: (entity, solid) => {
-        this.brushVisibility?.setEntityHidden(entity, !solid);
+        this.hostBrushVisibility?.setEntityHidden(entity, !solid);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !solid });
       },
       onBrushOffsetChange: (entity, offset) => {
         const copy: [number, number, number] = [offset[0], offset[1], offset[2]];
         if (!this.simClock?.running || this.isPoseHeld()) {
           this.brushOffsetTracks.delete(entity);
-          this.brushVisibility?.setEntityOffset(entity, copy);
-          this.session?.setEntityOffset(entity, copy);
+          this.hostBrushVisibility?.setEntityOffset(entity, copy);
+          this.hostSession?.setEntityOffset(entity, copy);
           emitCmd?.({ kind: 'brush-offset', entity, offset: [copy[0], copy[1], copy[2]] });
           return;
         }
@@ -786,8 +797,8 @@ export abstract class RendererMainBase {
         const copy: [number, number, number] = [angles[0], angles[1], angles[2]];
         if (!this.simClock?.running || this.isPoseHeld()) {
           this.brushRotTracks.delete(entity);
-          this.brushVisibility?.setEntityRotation(entity, copy);
-          this.session?.setEntityRotation(entity, copy);
+          this.hostBrushVisibility?.setEntityRotation(entity, copy);
+          this.hostSession?.setEntityRotation(entity, copy);
           emitCmd?.({ kind: 'brush-rotation', entity, angles: [copy[0], copy[1], copy[2]] });
           return;
         }
@@ -808,13 +819,13 @@ export abstract class RendererMainBase {
         track.pending = copy;
       },
       onPropVisibleChange: (entity, visible) => {
-        this.brushVisibility?.setEntityHidden(entity, !visible);
+        this.hostBrushVisibility?.setEntityHidden(entity, !visible);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !visible });
       },
       onBrushClone: (srcEntity, dstEntity, offset, rotation) => {
-        const cloned = this.brushVisibility?.cloneEntityGroup(srcEntity, dstEntity, offset, rotation);
+        const cloned = this.hostBrushVisibility?.cloneEntityGroup(srcEntity, dstEntity, offset, rotation);
         if (cloned) {
-          this.session?.registerDynamicEntityGroup(dstEntity, cloned as Parameters<RenderSession['registerDynamicEntityGroup']>[1]);
+          this.hostSession?.registerDynamicEntityGroup(dstEntity, cloned);
         }
         const system = this.gameplay?.system;
         const copy = system?.getEntity(dstEntity);
@@ -829,7 +840,7 @@ export abstract class RendererMainBase {
         const pivot: [number, number, number] | undefined = copy
           ? [copy.origin[0] - offset[0], copy.origin[1] - offset[1], copy.origin[2] - offset[2]]
           : undefined;
-        this.session?.cloneExtraEntity(srcEntity, dstEntity, offset, anchors, rotation, pivot);
+        this.hostSession?.cloneExtraEntity(srcEntity, dstEntity, offset, anchors, rotation, pivot);
         emitCmd?.({
           kind: 'brush-clone', anchors,
           srcEntity,
@@ -842,37 +853,37 @@ export abstract class RendererMainBase {
       onBrushRemove: (entity) => {
         this.brushOffsetTracks.delete(entity);
         this.brushRotTracks.delete(entity);
-        this.brushVisibility?.removeEntityGroup(entity);
-        this.session?.unregisterDynamicEntityGroup(entity);
-        this.session?.removeExtraEntity(entity);
+        this.hostBrushVisibility?.removeEntityGroup(entity);
+        this.hostSession?.unregisterDynamicEntityGroup(entity);
+        this.hostSession?.removeExtraEntity(entity);
         emitCmd?.({ kind: 'brush-remove', entity });
       },
       onSpriteVisibleChange: (entity, visible) => {
-        this.session?.setSpriteVisible(entity, visible);
+        this.hostSession?.setSpriteVisible(entity, visible);
         emitCmd?.({ kind: 'sprite-visible', entity, visible });
       },
       onBeamVisibleChange: (entity, visible) => {
-        this.session?.setBeamVisible(entity, visible);
+        this.hostSession?.setBeamVisible(entity, visible);
         emitCmd?.({ kind: 'beam-visible', entity, visible });
       },
       onDynamicLightActiveChange: (entity, active) => {
-        this.session?.setDynamicLightActive(entity, active);
+        this.hostSession?.setDynamicLightActive(entity, active);
         emitCmd?.({ kind: 'dlight-active', entity, active });
       },
       onLightStyleChange: (style, pattern) => {
-        this.session?.setLightStyle(style, pattern);
+        this.hostSession?.setLightStyle(style, pattern);
         emitCmd?.({ kind: 'lightstyle', style, pattern });
       },
       onParticleActiveChange: (entity, active) => {
-        this.session?.setParticleActive(entity, active);
+        this.hostSession?.setParticleActive(entity, active);
         emitCmd?.({ kind: 'particle-active', entity, active });
       },
       onSmokeActiveChange: (entity, active) => {
-        this.session?.setSmokeActive(entity, active);
+        this.hostSession?.setSmokeActive(entity, active);
         emitCmd?.({ kind: 'smoke-active', entity, active });
       },
       onScriptOverlayChange: (material) => {
-        this.session?.setScriptOverlay(material);
+        this.hostSession?.setScriptOverlay(material);
         emitCmd?.({ kind: 'script-overlay', material });
       },
     });

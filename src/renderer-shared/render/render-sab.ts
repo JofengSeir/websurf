@@ -6,7 +6,7 @@ import type { FogParams } from '../environment/fog-controller.js';
 import type { SkyCameraParams } from '../environment/miniature-sky.js';
 import type { SkyboxFacePng } from '../environment/skybox.js';
 import type { LightingMode } from '../shader/lightmap-shader.js';
-import type { ColorCorrectionChange, TonemapChange, WorldTextUpdate } from '../../ts-shared/entity/types.js';
+import type { RenderEntityCmd } from '../../ts-shared/app/render-entity-cmd.js';
 
 export const RENDER_SAB_BYTES = 256;
 
@@ -209,25 +209,7 @@ export function resetRenderFrameSync(v: RenderSabViews): void {
   Atomics.store(v.i32, SLOT_FRAME_ACK, 0);
 }
 
-export type RenderEntityCmd =
-  | { kind: 'brush-hidden'; entity: number; hidden: boolean }
-  | { kind: 'brush-offset'; entity: number; offset: [number, number, number] }
-  | { kind: 'brush-rotation'; entity: number; angles: [number, number, number] }
-  | { kind: 'brush-clone'; srcEntity: number; dstEntity: number; anchors?: readonly [number | null, number | null]; offset: [number, number, number]; rotation?: [number, number, number]; pivot?: [number, number, number] }
-  | { kind: 'brush-remove'; entity: number }
-  | { kind: 'sprite-visible'; entity: number; visible: boolean }
-  | { kind: 'beam-width' | 'smoke-size' | 'smoke-opacity'; entity: number; size: number }
-  | { kind: 'beam-visible'; entity: number; visible: boolean }
-  | { kind: 'dlight-active'; entity: number; active: boolean }
-  | { kind: 'lightstyle'; style: number; pattern: string }
-  | { kind: 'particle-active'; entity: number; active: boolean }
-  | { kind: 'smoke-active'; entity: number; active: boolean }
-  | { kind: 'worldtext'; entity: number; update: WorldTextUpdate }
-  | { kind: 'script-overlay'; material: string | null }
-  | { kind: 'color-correction'; change: ColorCorrectionChange }
-  | { kind: 'tonemap'; change: TonemapChange }
-  | { kind: 'round-reset' }
-  | { kind: 'laser-clips'; fractions: number[] };
+export type { RenderEntityCmd } from '../../ts-shared/app/render-entity-cmd.js';
 
 export type RenderPrefsCmd =
   | { kind: 'render-prefs'; prefs: RenderPrefs }

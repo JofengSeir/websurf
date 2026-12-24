@@ -1,8 +1,8 @@
 import * as THREE from 'three';
+import type { LightingMode } from '../../../ts-shared/app/lighting-mode.js';
 
 // 光照模式（面板「预烘焙 / 纯纹理」）
-/** 光照模式（面板「预烘焙 / 纯纹理」）——运行期性能旋钮，不是加载开关。 */
-export type LightingMode = 'baked' | 'texture';
+export type { LightingMode } from '../../../ts-shared/app/lighting-mode.js';
 
 /** 当前光照模式（模块级；`applyLightmapToMeshes` 读它）。 */
 let lightingMode: LightingMode = 'baked';
