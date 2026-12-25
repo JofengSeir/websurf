@@ -8,7 +8,7 @@
 |---|---|
 | [渲染归属与同机位对照](render-parity.md) | 三端渲染共享边界、静态检查与同机位看图方法 |
 | [WebSurf 架构索引](architecture.md) | Cargo/npm 工作区、地图数据流、渲染与物理主链路 |
-| [多 Agent 工作流](agent-workflow.md) | 角色、卡片状态、派单/交接最小包与唯一卡片模板 |
+| [交付工作流](agent-workflow.md) | 结果优先的直接执行方式、可选并行、按需验证、提交与止损 |
 
 ## 仓库级入口
 
