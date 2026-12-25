@@ -606,6 +606,10 @@ impl TeleportManager {
                         active: true,
                     });
                 }
+                // 清空目标应断开链接，不能匹配同样被清空名字的落点。
+                if t.target.trim().is_empty() {
+                    continue;
+                }
                 // 目标按实体顺序动态解析：同名首个失活后回退到下一个存活项，改名立即生效。
                 let Some(dest) = self
                     .destinations

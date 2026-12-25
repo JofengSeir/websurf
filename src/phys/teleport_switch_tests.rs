@@ -589,6 +589,14 @@ fn destination_rename_and_trigger_retarget_resolve_live_names() {
     assert_eq!(renamed.index, 900);
     assert_eq!(renamed.targetname, "new_dest");
 
+    m.reset_cooldown();
+    assert_eq!(m.set_trigger_target(50, ""), 1);
+    assert_eq!(m.set_destination_name(900, ""), 1);
+    assert!(m.check(&[0.0; 3], 1, 0.016, false, false, 72.0).is_none());
+    assert_eq!(m.set_destination_name(900, "new_dest"), 1);
+    assert_eq!(m.set_trigger_target(50, "new_dest"), 1);
+    assert_eq!(m.check(&[0.0; 3], 1, 0.016, false, false, 72.0).unwrap().index, 900);
+
     assert_eq!(m.set_trigger_target(50, "missing_dest"), 1);
     m.reset_cooldown();
     assert!(m.check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0).is_none());

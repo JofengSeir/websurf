@@ -61,7 +61,7 @@ export class TeleportManager {
     const destByName = new Map<string, number>();
     this.destinations.forEach((d, i) => {
       const key = d.targetname.toLowerCase();
-      if (!destByName.has(key)) destByName.set(key, i);
+      if (key.trim() && !destByName.has(key)) destByName.set(key, i);
     });
 
     for (const t of data.triggers) {

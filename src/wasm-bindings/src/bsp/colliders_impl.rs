@@ -590,6 +590,9 @@ pub(crate) fn parse_teleports(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
     let mut linked_triggers = std::collections::HashSet::new();
 
     for (t_idx, trigger) in triggers.iter().enumerate() {
+        if trigger.target.trim().is_empty() {
+            continue;
+        }
         for (d_idx, dest) in teleports.iter().enumerate() {
             if dest.targetname.eq_ignore_ascii_case(&trigger.target) {
                 links.push(TeleportLink {
