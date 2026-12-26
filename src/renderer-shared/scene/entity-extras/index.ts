@@ -3,18 +3,19 @@
 import * as THREE from 'three';
 import { SKY_LAYER } from '../../environment/miniature-sky.js';
 
+import type { EntityExtrasPvs } from '../../effects/visibility.js';
 import type { DLightInput } from '../../shader/lightmap-shader.js';
-import type { EntityBlockRecords } from '../particles.js';
-import { Beams, collectBeamEntities } from './beams.js';
-import { DynamicPointLights } from './dynamic-lights-rig.js';
-import { collectDustMoteVolumes, DustMotes, parseEntityVolumeBoxes, type DustVolumeBox } from './dustmotes.js';
+import type { EntityBlockRecords } from '../../effects/entity-blocks.js';
+import { Beams, collectBeamEntities } from '../../effects/beams.js';
+import { DynamicPointLights } from '../../effects/dynamic-lights-rig.js';
+import { collectDustMoteVolumes, DustMotes, parseEntityVolumeBoxes, type DustVolumeBox } from '../../effects/dustmotes.js';
 export { parseEntityVolumeBoxes, type DustVolumeBox };
-import { collectLightGlowsAndSuns, LightGlows } from './lightglows.js';
-import { collectRopeChains, collectRopeMaterials, Ropes, type RopeCollectResult, type RopeTextureSpec } from './ropes.js';
+import { collectLightGlowsAndSuns, LightGlows } from '../../effects/lightglows.js';
+import { collectRopeChains, collectRopeMaterials, Ropes, type RopeCollectResult, type RopeTextureSpec } from '../../effects/ropes.js';
 export { collectRopeMaterials, type RopeTextureSpec };
-import { collectSpriteEntities, SpriteGlows } from './sprites.js';
-import { collectVolumetricSmokeEmitters, VolumetricSmoke } from './volumetric-smoke.js';
-import { collectWorldTextEntities, WorldTexts } from './worldtext.js';
+import { collectSpriteEntities, SpriteGlows } from '../../effects/sprites.js';
+import { collectVolumetricSmokeEmitters, VolumetricSmoke } from '../../effects/volumetric-smoke.js';
+import { collectWorldTextEntities, WorldTexts } from '../../effects/worldtext.js';
 import type { WorldTextUpdate } from '../../../ts-shared/entity/types.js';
 
 /** 验收/面板用的装配统计（`globalThis.__vbspEntityExtrasStats`）。 */
@@ -84,12 +85,7 @@ interface EntityExtrasCounts {
   ropeSegments: number;
 }
 
-/** 供场景扩展图元（sprite / beam / lightglow / smoke）做 PVS 房间剔除的最小查询接口。 */
-export interface EntityExtrasPvs {
-  readonly visibleRowVersion?: number;
-  isVisible(clusterId: number): boolean;
-  getClusterAt(pos: { x: number; y: number; z: number }): number;
-}
+
 
 export class EntityExtras {
   /** 挂到 `scene` 的根节点（三端共用；不挂 `this.root`，故不参与 chunk 剔除）。 */

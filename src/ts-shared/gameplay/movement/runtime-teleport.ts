@@ -1,5 +1,5 @@
 /** 核心运行时传送：把 `entity:teleport` 施加到物理实例，并过滤已被静态链处理的落点。 */
-import type { EntityEvent } from '../entity/types.js';
+import type { EntityEvent } from '../../entity/types.js';
 
 /** 「玩家已经在该落点附近」判定半径（HU）：说明另一条链已经传过，避免重复施加。 */
 const ALREADY_APPLIED_RADIUS_HU = 48;

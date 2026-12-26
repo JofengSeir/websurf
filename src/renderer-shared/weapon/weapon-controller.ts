@@ -1,7 +1,7 @@
 /** 核心第一人称武器控制器：拾取入队、连续射击、HUD 与三维叠加层注册（不再依赖插件宿主）。 */
 import type { EntityEvent } from '../../ts-shared/entity/types.js';
 import type { RoundTransitionKind } from '../../ts-shared/gameplay/round-controller.js';
-import { PlayerInventory, WEAPON_ELITE, WeaponAmmoState } from '../../ts-shared/gameplay/weapon-state.js';
+import { PlayerInventory, WEAPON_ELITE, WeaponAmmoState } from '../../ts-shared/gameplay/weapons/weapon-state.js';
 import type {
   AttackResult,
   FrameOverlay,

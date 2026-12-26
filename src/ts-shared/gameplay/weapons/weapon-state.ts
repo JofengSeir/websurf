@@ -1,5 +1,5 @@
 /** 枪械弹匣、射速与玩家跨回合装备/道具栏状态；纯状态机，不访问 DOM。 */
-import type { RoundTransitionKind } from './round-controller.js';
+import type { RoundTransitionKind } from '../round-controller.js';
 
 /** 只登记本图实际出现的武器；不照搬其它枪械的数值。 */
 export const WEAPON_ELITE = {

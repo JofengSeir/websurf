@@ -20,9 +20,9 @@ const tmpDir = mkdtempSync(path.join(tmpdir(), 'websurf-ze-route-nav-'));
 process.on('exit', () => { try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 清理失败不影响结论 */ } });
 const built = await esbuild.build({
   entryPoints: [
-    path.join(root, 'src/ts-shared/gameplay/ze-route-nav.ts'),
-    path.join(root, 'src/ts-shared/gameplay/ze-route-reachability.ts'),
-    path.join(root, 'src/ts-shared/gameplay/ze-route-structure.ts'),
+    path.join(root, 'src/ts-shared/gameplay/ze-route/ze-route-nav.ts'),
+    path.join(root, 'src/ts-shared/gameplay/ze-route/ze-route-reachability.ts'),
+    path.join(root, 'src/ts-shared/gameplay/ze-route/ze-route-structure.ts'),
   ],
   outdir: tmpDir,
   bundle: true, platform: 'node', format: 'esm', target: 'node20', write: false, logLevel: 'silent',

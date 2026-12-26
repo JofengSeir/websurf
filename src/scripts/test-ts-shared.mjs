@@ -141,9 +141,9 @@ const { applyObliqueWaterClip } = await loadTsBundle('src/renderer-shared/shader
 const { TransparentSorter } = await loadTsBundle('src/renderer-shared/scene/transparent-sorter.ts', 'transparent-sorter');
 const { mergeIntoChunks, mergeOpaqueByMaterial, mergeOrderIndependentByMaterial, mergeRigidPivotByMaterial } = await loadTsBundle('src/renderer-shared/scene/scene-optimizer.ts', 'scene-optimizer');
 const { mergeWaterSurfaces } = await loadTsBundle('src/renderer-shared/scene/water-merge.ts', 'water-merge');
-const { SpriteGlows } = await loadTsBundle('src/renderer-shared/scene/entity-extras/sprites.ts', 'entity-sprites');
-const { Beams } = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'entity-beams');
-const { DynamicPointLights } = await loadTsBundle('src/renderer-shared/scene/entity-extras/dynamic-lights-rig.ts', 'entity-lights');
+const { SpriteGlows } = await loadTsBundle('src/renderer-shared/effects/sprites.ts', 'entity-sprites');
+const { Beams } = await loadTsBundle('src/renderer-shared/effects/beams.ts', 'entity-beams');
+const { DynamicPointLights } = await loadTsBundle('src/renderer-shared/effects/dynamic-lights-rig.ts', 'entity-lights');
 const { prepareClusterIndex, applyClusterIndex } = await loadTsBundle('src/renderer-shared/scene/cluster-filter.ts', 'cluster-filter');
 const { PlaneInspector } = await loadTsBundle('src/debug-tools/plane-inspector.ts', 'plane-inspector');
 const { applyWaterShaders, renderWaterFramePasses, resetWaterShaders } = await loadTsBundle('src/renderer-shared/shader/water.ts', 'water');
@@ -1169,7 +1169,7 @@ test('render-sky-pass: 离屏 γ2.2 渲染目标下临时编码 fog.color 并在
 
 test('beams: collectBeamEntities 解析 SF_BEAM_SHADEIN / SF_BEAM_SHADEOUT 标志位', async () => {
   const { collectBeamEntities } = await loadTsBundle(
-    'src/renderer-shared/scene/entity-extras/beams.ts',
+    'src/renderer-shared/effects/beams.ts',
     'beams-shade-flags',
   );
   const beams = collectBeamEntities([
@@ -1952,7 +1952,7 @@ function effectCanvasDocument() {
 
 test('渲染 Worker 无 document 时仍能构造光晕、光束和烟雾贴图', async () => {
   const { makeGlowTexture, makeBeamTexture, makeSmokeCloudTexture } =
-    await loadTsBundle('src/renderer-shared/scene/entity-extras/textures.ts', 'worker-effect-textures');
+    await loadTsBundle('src/renderer-shared/effects/textures.ts', 'worker-effect-textures');
   const prevDoc = globalThis.document, prevCanvas = globalThis.OffscreenCanvas;
   delete globalThis.document;
   globalThis.OffscreenCanvas = class {
@@ -2327,7 +2327,7 @@ test('天空内壁只在盒外遮蔽内部物件，保留关卡显隐与开口�
   const open = root.clone();
   drawSkyRoom(open, [0, 0, 0], new THREE.Vector3(15, 0, 0), () => assert.ok(open.children[1].visible));
 });
-const smokeModule = await loadTsBundle('src/renderer-shared/scene/entity-extras/volumetric-smoke.ts', 'smoke-clone');
+const smokeModule = await loadTsBundle('src/renderer-shared/effects/volumetric-smoke.ts', 'smoke-clone');
 test('烟尾粒子保留出生位置、独立于克隆，出生色按剩余寿命衰减', () => {
   const old = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => null }) };
@@ -2437,7 +2437,7 @@ test('烟雾模板隐藏后副本独立移动、重新查询 PVS 并回收槽位
     else globalThis.document = old;
   }
 });
-const beamModule = await loadTsBundle('src/renderer-shared/scene/entity-extras/beams.ts', 'beam-anchors');
+const beamModule = await loadTsBundle('src/renderer-shared/effects/beams.ts', 'beam-anchors');
 test('SF_BEAM_RING 保持闭环直径、克隆锚点与直线光束的独立索引', () => {
   const flags = { classname: 'env_beam', LightningStart: 'a', LightningEnd: 'b' };
   const beams = new beamModule.Beams(beamModule.collectBeamEntities([
@@ -2493,7 +2493,7 @@ test('光束模板每一批的两个端点独立跟随，回收后可复用', ()
   assert.equal(beams.isEntityVisible(4), null);
   beams.dispose();
 });
-const ropeModule = await loadTsBundle('src/renderer-shared/scene/entity-extras/ropes.ts', 'rope-curve');
+const ropeModule = await loadTsBundle('src/renderer-shared/effects/ropes.ts', 'rope-curve');
 test('绳段按 Slack 偏置求形，跨簇取并集且恢复原始索引', () => {
   const { chains } = ropeModule.collectRopeChains([
     { classname: 'move_rope', origin: '0 0 240', NextKey: 'end', Slack: '60', Type: '0', Width: '2' },
@@ -11618,7 +11618,7 @@ test('EntitySystem: 可拾取武器共享 50ms 扫描，禁用或死亡时不拾
 
 test('枪械核心: 只装备 weapon_elite，受射速限制，打空后自动补弹', async () => {
   const { WeaponAmmoState, WEAPON_ELITE } = await loadTsBundle(
-    'src/ts-shared/gameplay/weapon-state.ts',
+    'src/ts-shared/gameplay/weapons/weapon-state.ts',
     'core-weapon-state',
   );
   const state = new WeaponAmmoState();
@@ -12400,7 +12400,7 @@ test('screen-fade: env_fade 时间线采样与结束判定', async () => {
 });
 
 test('RuntimeTeleport: 跳过已由静态链处理的位置，去重同落点并按图重置', async () => {
-  const { RuntimeTeleport } = await loadTsBundle('src/ts-shared/gameplay/runtime-teleport.ts', 'runtime-teleport-core');
+  const { RuntimeTeleport } = await loadTsBundle('src/ts-shared/gameplay/movement/runtime-teleport.ts', 'runtime-teleport-core');
   const calls = [];
   const logs = [];
   let clock = 1000;

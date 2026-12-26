@@ -1,7 +1,7 @@
 /** `entity-extras` 的程序化贴图（不依赖 PAK / mtz：实体 lump 里只有贴图路径，实际 `.spr`/`.vmt`/`.vtf` 不在本工程的资产管线里）。 */
 
 import * as THREE from 'three';
-import { create2dCanvas } from '../../render/create-renderer.js';
+import { create2dCanvas } from '../render/create-renderer.js';
 
 /** 径向光晕：物理反平方白炽核心 + 米氏大气软尾（无圆盘硬边）。 */
 export function makeGlowTexture(size = 128): THREE.Texture {

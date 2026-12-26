@@ -30,8 +30,8 @@ import type {
   ViewHit,
   ViewRay,
   WeaponControllerLike,
-} from '../gameplay/weapon-types.js';
-import { RuntimeTeleport } from '../gameplay/runtime-teleport.js';
+} from '../gameplay/weapons/weapon-types.js';
+import { RuntimeTeleport } from '../gameplay/movement/runtime-teleport.js';
 
 const DEG2RAD = Math.PI / 180;
 

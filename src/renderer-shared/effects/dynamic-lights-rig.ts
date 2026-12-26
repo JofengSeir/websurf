@@ -2,9 +2,9 @@
 
 import * as THREE from 'three';
 
-import { parseVec3, type EntityBlockRecords } from '../particles.js';
-import { sourceToWorld } from '../../../ts-shared/coords.js';
-import type { DLightInput } from '../../shader/lightmap-shader.js';
+import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
+import { sourceToWorld } from '../../ts-shared/coords.js';
+import type { DLightInput } from '../shader/lightmap-shader.js';
 
 /** Source Engine `lightstyle` 0..11 闪烁序列（`a`=0 .. `m`=1.0 .. `z`=2.0，10Hz 采样）。 */
 const LIGHTSTYLE_PATTERNS: readonly string[] = [

@@ -1,7 +1,7 @@
 /** 地图 point_worldtext 的纹理图集、运行期更新与朝向基选择。 */
 
 import * as THREE from 'three';
-import { parseVec3, type EntityBlockRecords } from '../particles.js';
+import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
 import {
   BillboardQuadBatch,
   billboardBasisOf,
@@ -9,7 +9,7 @@ import {
   type BillboardUv,
 } from './billboard-batch.js';
 import { parseEntityColorAlpha } from './colors.js';
-import type { WorldTextUpdate } from '../../../ts-shared/entity/types.js';
+import type { WorldTextUpdate } from '../../ts-shared/entity/types.js';
 
 const WORLDTEXT_RENDER_ORDER = 11;
 const DEFAULT_TEXT_SIZE = 10;

@@ -1,6 +1,6 @@
 /** 仅 debug 使用的回合与关卡调试子面板（下一回合 / 复原当前关 / 原地重载地图归零）。 */
 import type { RoundState } from '../ts-shared/gameplay/round-controller.js';
-import type { InventoryItem } from '../ts-shared/gameplay/weapon-state.js';
+import type { InventoryItem } from '../ts-shared/gameplay/weapons/weapon-state.js';
 
 export interface DebugRoundPanelHandle {
   sync(): void;

@@ -2,8 +2,8 @@
 
 import * as THREE from 'three';
 
-import { parseVec3, type EntityBlockRecords } from '../particles.js';
-import { sourceToWorld, threeEulerToWorldQuat, worldQuatRotate } from '../../../ts-shared/coords.js';
+import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
+import { sourceToWorld, threeEulerToWorldQuat, worldQuatRotate } from '../../ts-shared/coords.js';
 import { parseEntityColor } from './colors.js';
 
 /** `BoltWidth` 缺失时的宽度（HU，Source 默认 2）。 */

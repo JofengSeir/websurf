@@ -1,7 +1,7 @@
 /** 动态 brush 实体脱离静态合并。 */
 
 import * as THREE from 'three';
-import { resolveEntityBlocks, type EntityBlockRecords } from './particles.js';
+import { resolveEntityBlocks, type EntityBlockRecords } from '../effects/entity-blocks.js';
 
 /** mesh 上的标记：值 = 实体下标（与 `vbsp_entity_index` 同口径）。 */
 export const DYNAMIC_ENTITY_MESH_KEY = 'vbspDynamicEntity';

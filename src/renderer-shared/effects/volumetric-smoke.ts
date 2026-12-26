@@ -2,13 +2,13 @@
 
 import * as THREE from 'three';
 
-import { parseVec3, type EntityBlockRecords } from '../particles.js';
+import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
 import { BillboardQuadBatch, billboardBasisOf, type BillboardBasis } from './billboard-batch.js';
 import { parseEntityColor } from './colors.js';
 import type { DustVolumeBox } from './dustmotes.js';
-import type { EntityExtrasPvs } from './index.js';
+import type { EntityExtrasPvs } from './visibility.js';
 import { makeSmokeCloudTexture } from './textures.js';
-import { threeEulerToWorldQuat, worldQuatRotate } from '../../../ts-shared/coords.js';
+import { threeEulerToWorldQuat, worldQuatRotate } from '../../ts-shared/coords.js';
 
 const SMOKE_RENDER_ORDER = 11;
 const MAX_TOTAL_PUFFS = 420;

@@ -1,14 +1,14 @@
 /** ZE 可达路径图层（仅 debug 按需挂载）：从 T 起点沿真实可通行边洪泛并显示全部可达网络。 */
 
 import * as THREE from 'three';
-import { ZeAnchorTracker, collectZeHumanTargets, scanZeWorld } from '../../ts-shared/gameplay/ze-route.js';
-import { startZeReachability, findZeReachableGoalNode } from '../../ts-shared/gameplay/ze-route-reachability.js';
-import type { ZeReachableNetwork, ZeReachabilityJob, ZeReachabilityProgress } from '../../ts-shared/gameplay/ze-route-reachability.js';
-import { buildZeRouteStructure } from '../../ts-shared/gameplay/ze-route-structure.js';
-import type { ZeRouteStructure } from '../../ts-shared/gameplay/ze-route-structure.js';
+import { ZeAnchorTracker, collectZeHumanTargets, scanZeWorld } from '../../ts-shared/gameplay/ze-route/ze-route.js';
+import { startZeReachability, findZeReachableGoalNode } from '../../ts-shared/gameplay/ze-route/ze-route-reachability.js';
+import type { ZeReachableNetwork, ZeReachabilityJob, ZeReachabilityProgress } from '../../ts-shared/gameplay/ze-route/ze-route-reachability.js';
+import { buildZeRouteStructure } from '../../ts-shared/gameplay/ze-route/ze-route-structure.js';
+import type { ZeRouteStructure } from '../../ts-shared/gameplay/ze-route/ze-route-structure.js';
 import type {
   ZePathSearchOptions, ZeRouteAnchor, ZeRouteEntity, ZeRoutePlayer, ZeTraceRuntime,
-} from '../../ts-shared/gameplay/ze-route-types.js';
+} from '../../ts-shared/gameplay/ze-route/ze-route-types.js';
 
 export interface ZeRouteGameplayView {
   readonly system: {

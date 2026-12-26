@@ -18,7 +18,7 @@ import {
 import type { MapLoadType } from '../entity/classes/logic.js';
 import { dropHeldMapWeapons } from '../entity/classes/weapons.js';
 import { OutputTyped } from '../entity/entity-io.js';
-import { BrushState } from './brush-state.js';
+import { BrushState } from './movement/brush-state.js';
 import { entityStartsNonSolid } from '../entity/start-solid.js';
 import { Variant } from '../entity/variant.js';
 import { DEFAULT_HULL_MAXS, DEFAULT_HULL_MINS, type RawPlayerState } from '../entity/host.js';
@@ -27,7 +27,7 @@ import type { ColorCorrectionChange, EntityEvent, PlayerState, ThrusterState, To
 import { mapCvarsToPhysicsParams } from '../phys/map-cvars.js';
 import { PANEL_TO_RUST } from '../phys/param-names.js';
 import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler } from '../coords.js';
-import { ParentBinding } from './parent-binding.js';
+import { ParentBinding } from './movement/parent-binding.js';
 import { PlayerLifecycle } from './player-lifecycle.js';
 import { RoundController, type RoundState, type RoundTransitionKind } from './round-controller.js';
 import type { VScriptInvocation, VScriptResult, VScriptRuntime } from './vscript/types.js';

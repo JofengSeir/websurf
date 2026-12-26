@@ -1,6 +1,6 @@
 /** 仅 debug 使用的浏览器 F12 控制台诊断接口（挂载到 `window.__wsDebug`，不下放 game/viewer）。 */
 import type { RoundState } from '../ts-shared/gameplay/round-controller.js';
-import type { InventoryItem } from '../ts-shared/gameplay/weapon-state.js';
+import type { InventoryItem } from '../ts-shared/gameplay/weapons/weapon-state.js';
 import type { TDummySnapshot } from './t-dummy-manager.js';
 
 export interface DebugEntityRecord {

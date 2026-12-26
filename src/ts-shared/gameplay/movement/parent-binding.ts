@@ -1,6 +1,6 @@
-import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler } from '../coords.js';
-import type { Entity } from '../entity/base-entity.js';
-import type { Vec3 } from '../entity/types.js';
+import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler } from '../../coords.js';
+import type { Entity } from '../../entity/base-entity.js';
+import type { Vec3 } from '../../entity/types.js';
 
 /** SetParent 保留绑定瞬间的世界位姿。行程和模板朝向都已包含在该位姿内。 */
 export class ParentBinding {

@@ -1,6 +1,6 @@
 /** 第一人称武器控制器与各端渲染器之间的最小契约（纯类型，不暴露具体渲染器类；渲染层原路径保留兼容 re-export）。 */
-import type { EntityEvent } from '../entity/types.js';
-import type { RoundTransitionKind } from './round-controller.js';
+import type { EntityEvent } from '../../entity/types.js';
+import type { RoundTransitionKind } from '../round-controller.js';
 import type { InventoryItem } from './weapon-state.js';
 
 /** 当前第一人称视图基（世界坐标 Y-up，向量均为单位长度）。 */

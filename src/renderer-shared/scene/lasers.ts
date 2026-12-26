@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { create2dCanvas } from '../render/create-renderer.js';
 
-import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from './particles.js';
+import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from '../effects/entity-blocks.js';
 
 /** 屏幕空间最小全宽（px）：细梁在远处不足 1 px 时会随机闪烁甚至整条消失，这里按到梁中点的距离反算最小半宽保证 1 px。只保证可见，不加宽、不产生软边。 */
 const LASER_MIN_CORE_PX = 1;

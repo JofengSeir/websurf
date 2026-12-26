@@ -1,10 +1,10 @@
 /** `move_rope` / `keyframe_rope` 的绳索（`NextKey` 链 + `Slack` 下垂 + 自定义 `RopeMaterial` 丝带贴图）。 */
 
 import * as THREE from 'three';
-import type { EntityExtrasPvs } from './index.js';
+import type { EntityExtrasPvs } from './visibility.js';
 
-import { parseVec3, type EntityBlockRecords } from '../particles.js';
-import { getMapExposureScale } from '../../shader/lightmap/state.js';
+import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
+import { getMapExposureScale } from '../shader/lightmap/state.js';
 
 /** 一条绳段（含宽度与贴图平铺倍率）。 */
 export interface RopeSegment {

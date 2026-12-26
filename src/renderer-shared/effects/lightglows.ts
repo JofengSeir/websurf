@@ -2,10 +2,10 @@
 
 import * as THREE from 'three';
 
-import { parseVec3, type EntityBlockRecords } from '../particles.js';
+import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
 import { BillboardQuadBatch, billboardBasisOf, type BillboardBasis } from './billboard-batch.js';
 import { parseEntityColor } from './colors.js';
-import type { EntityExtrasPvs } from './index.js';
+import type { EntityExtrasPvs } from './visibility.js';
 import { makeGlowTexture } from './textures.js';
 
 const LIGHTGLOW_RENDER_ORDER = 12;

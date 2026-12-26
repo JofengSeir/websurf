@@ -1,6 +1,6 @@
 /** `KHR_lights_punctual` 里 spot 光源的可见光柱 + 灯头光晕 + 运行期父级跟随。 */
 import * as THREE from 'three';
-import type { EntityBlockRecords } from './particles.js';
+import type { EntityBlockRecords } from '../effects/entity-blocks.js';
 
 export interface PunctualSpot {
 	position: [number, number, number];

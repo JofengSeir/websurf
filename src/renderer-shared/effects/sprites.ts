@@ -2,8 +2,8 @@
 
 import * as THREE from 'three';
 
-import { parseVec3, type EntityBlockRecords } from '../particles.js';
-import { sourceToWorld } from '../../../ts-shared/coords.js';
+import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
+import { sourceToWorld } from '../../ts-shared/coords.js';
 import { BillboardQuadBatch, billboardBasisOf, type BillboardBasis, type BillboardBlend } from './billboard-batch.js';
 import { parseEntityColor } from './colors.js';
 import { spriteStartsVisible } from './entity-state.js';

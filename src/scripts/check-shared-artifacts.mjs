@@ -227,13 +227,13 @@ const APP_ONLY_ALLOW = {
   'src/renderer-shared/weapon/weapon-controller.ts': ['debug'],
   'src/renderer-shared/weapon/weapon-visuals.ts': ['debug'],
   'src/renderer-shared/weapon/world-weapon-visuals.ts': ['debug'],
-  'src/ts-shared/gameplay/weapon-state.ts': ['debug'],
+  'src/ts-shared/gameplay/weapons/weapon-state.ts': ['debug'],
   // ZE 进攻路线仅 debug 按需挂载（侧栏开关），不进 game/viewer 产物以节省空间。
-  'src/ts-shared/gameplay/ze-route.ts': ['debug'],
-  'src/ts-shared/gameplay/ze-route-nav.ts': ['debug'],
-  'src/ts-shared/gameplay/ze-route-world.ts': ['debug'],
-  'src/ts-shared/gameplay/ze-route-reachability.ts': ['debug'],
-  'src/ts-shared/gameplay/ze-route-structure.ts': ['debug'],
+  'src/ts-shared/gameplay/ze-route/ze-route.ts': ['debug'],
+  'src/ts-shared/gameplay/ze-route/ze-route-nav.ts': ['debug'],
+  'src/ts-shared/gameplay/ze-route/ze-route-world.ts': ['debug'],
+  'src/ts-shared/gameplay/ze-route/ze-route-reachability.ts': ['debug'],
+  'src/ts-shared/gameplay/ze-route/ze-route-structure.ts': ['debug'],
   'src/renderer-shared/scene/ze-route-overlay.ts': ['debug'],
 };
 

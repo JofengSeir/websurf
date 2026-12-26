@@ -19,7 +19,7 @@ const esbuild = createRequire(import.meta.url)(resolveEsbuild());
 const tmpDir = mkdtempSync(path.join(tmpdir(), 'websurf-ze-route-'));
 process.on('exit', () => { try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 清理失败不影响结论 */ } });
 const built = await esbuild.build({
-  entryPoints: [path.join(root, 'src/ts-shared/gameplay/ze-route.ts')],
+  entryPoints: [path.join(root, 'src/ts-shared/gameplay/ze-route/ze-route.ts')],
   bundle: true, platform: 'node', format: 'esm', target: 'node20', write: false, logLevel: 'silent',
 });
 const outFile = path.join(tmpDir, 'ze-route.mjs');
