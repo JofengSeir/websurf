@@ -1,5 +1,6 @@
 /** 地图 PCF 顶层的自定义效果场：按 profile 分层发射，渲染成单个 InstancedMesh 加法公告板。 */
 
+import { sourceAnglesToWorldQuat, threeEulerToWorldQuat } from '../../../ts-shared/coords.js';
 import * as THREE from 'three';
 import type { ParticleEntity, PcfEffectProfile, PcfLayerProfile } from '../particle-profiles.js';
 
@@ -51,13 +52,16 @@ export class PcfEffectField {
   private readonly position = new THREE.Vector3();
   private readonly scale = new THREE.Vector3();
   private readonly color = new THREE.Color();
+  private elapsed = 0;
+  private readonly orientation = new THREE.Quaternion();
+  private readonly velocity = new THREE.Vector3();
   private activeState = false;
   private disposed = false;
 
   constructor(
-    entity: ParticleEntity,
-    profile: PcfEffectProfile,
-    texture: THREE.Texture,
+    private readonly entity: ParticleEntity,
+    private readonly profile: PcfEffectProfile,
+    private readonly texture: THREE.Texture,
     fallback = false,
     random: () => number = Math.random,
   ) {
@@ -65,6 +69,7 @@ export class PcfEffectField {
     this.fallback = fallback;
     this.profileLabel = profile.label;
     this.random = random;
+    this.orientation.fromArray(sourceAnglesToWorldQuat(entity.angles));
     this.layers = profile.layers.map((layer) => ({
       profile: layer,
       colorMin: new THREE.Color(layer.colorMin),
@@ -105,6 +110,28 @@ export class PcfEffectField {
   private readonly originY: number;
   private readonly originZ: number;
 
+  private readonly offset = new THREE.Vector3();
+
+  cloneAt(index: number, delta: readonly [number, number, number], rotation?: readonly [number, number, number]): PcfEffectField {
+    // 模板 delta 已含绕枢轴转动后的出生点位移，后续位移相对此新原点。
+    const copy = new PcfEffectField({
+      ...this.entity, entityIndex: index, startActive: false,
+      origin: [this.originX + delta[0], this.originY + delta[1], this.originZ + delta[2]],
+    }, this.profile, this.texture, this.fallback);
+    if (rotation) copy.setRotation(rotation);
+    if (this.entity.startActive) copy.activate();
+    return copy;
+  }
+
+  setOffset(offset: readonly [number, number, number]): void {
+    this.offset.fromArray(offset);
+  }
+
+  setRotation(angles: readonly [number, number, number]): void {
+    this.orientation.fromArray(threeEulerToWorldQuat(angles))
+      .multiply(new THREE.Quaternion().fromArray(sourceAnglesToWorldQuat(this.entity.angles)));
+  }
+
   get active(): boolean {
     return this.activeState;
   }
@@ -117,11 +144,13 @@ export class PcfEffectField {
   activate(): void {
     if (this.disposed) return;
     this.activeState = true;
+    this.elapsed = 0;
     this.particles.length = 0;
     this.layerCounts.fill(0);
     for (let i = 0; i < this.layers.length; i++) {
       const layer = this.layers[i];
       layer.accumulator = layer.profile.rate > 0 ? 1 : 0;
+      if ((layer.profile.delay ?? 0) > 0) continue;
       const burst = Math.max(0, Math.floor(layer.profile.burst));
       for (let n = 0; n < burst; n++) this.spawn(i);
     }
@@ -149,10 +178,19 @@ export class PcfEffectField {
       return;
     }
     const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
+    const before = this.elapsed;
+    this.elapsed += step;
     for (let i = 0; i < this.layers.length; i++) {
       const layer = this.layers[i];
-      if (layer.profile.rate <= 0 || step === 0) continue;
-      layer.accumulator += layer.profile.rate * step;
+      const start = layer.profile.delay ?? 0;
+      const duration = layer.profile.duration ?? 0;
+      if (before < start && this.elapsed >= start) {
+        for (let n = 0; n < Math.min(layer.profile.burst, layer.profile.capacity); n++) this.spawn(i);
+      }
+      const end = duration > 0 ? start + duration : Infinity;
+      const emitting = Math.min(this.elapsed, end) - Math.max(before, start);
+      if (layer.profile.rate <= 0 || emitting <= 0) continue;
+      layer.accumulator += layer.profile.rate * emitting;
       let spawnBudget = Math.min(this.capacity, Math.floor(layer.accumulator));
       layer.accumulator -= spawnBudget;
       while (spawnBudget > 0) {
@@ -170,7 +208,10 @@ export class PcfEffectField {
         this.particles.pop();
         continue;
       }
-      p.vy += p.gravityY * step;
+      const gravity = this.layers[p.layerIndex].profile.gravity;
+      p.vx += (gravity?.[0] ?? 0) * step;
+      p.vy += (gravity?.[1] ?? p.gravityY) * step;
+      p.vz += (gravity?.[2] ?? 0) * step;
       if (p.drag > 0) {
         const damping = Math.exp(-p.drag * step);
         p.vx *= damping;
@@ -232,19 +273,26 @@ export class PcfEffectField {
     const dx = planar * Math.cos(phi);
     const dy = dirZ;
     const dz = planar * Math.sin(phi);
-    const spreadRadius = profile.spread * Math.cbrt(rand());
+    const spreadRadius = lerp(profile.spreadMin ?? 0, profile.spread, Math.cbrt(rand()));
+    const bias = profile.distanceBias;
+    const velocity = this.velocity.set(0, 0, 0);
+    if (profile.localVelocity) {
+      const [lo, hi] = profile.localVelocity;
+      velocity.set(lerp(lo[0], hi[0], rand()), lerp(lo[1], hi[1], rand()), lerp(lo[2], hi[2], rand()))
+        .applyQuaternion(this.orientation);
+    }
     const speed = lerp(profile.speedMin, profile.speedMax, rand());
     const offX = profile.spawnOffset ? profile.spawnOffset[0] : 0;
     const offY = profile.spawnOffset ? profile.spawnOffset[1] : 0;
     const offZ = profile.spawnOffset ? profile.spawnOffset[2] : 0;
     this.particles.push({
       layerIndex,
-      x: this.originX + offX + dx * spreadRadius,
-      y: this.originY + offY + dy * spreadRadius,
-      z: this.originZ + offZ + dz * spreadRadius,
-      vx: dx * speed,
-      vy: dy * speed,
-      vz: dz * speed,
+      x: this.originX + this.offset.x + offX + dx * spreadRadius * (bias?.[0] ?? 1),
+      y: this.originY + this.offset.y + offY + dy * spreadRadius * (bias?.[1] ?? 1),
+      z: this.originZ + this.offset.z + offZ + dz * spreadRadius * (bias?.[2] ?? 1),
+      vx: dx * speed + velocity.x,
+      vy: dy * speed + velocity.y,
+      vz: dz * speed + velocity.z,
       age: 0,
       life: lerp(profile.lifeMin, profile.lifeMax, rand()),
       size: lerp(profile.sizeMin, profile.sizeMax, rand()),

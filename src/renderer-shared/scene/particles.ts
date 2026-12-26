@@ -1,5 +1,7 @@
 /** PCF 粒子系统的 three.js 实现（最小子集）。 */
 
+import { SKY_LAYER } from '../environment/miniature-sky.js';
+import { sourceToWorld } from '../../ts-shared/coords.js';
 import * as THREE from 'three';
 
 import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from '../effects/entity-blocks.js';
@@ -52,7 +54,7 @@ export function collectParticleEntities(
       effect,
       entityIndex,
       startActive: particleStartsActive(block),
-      origin: [src[1], src[2], src[0]],
+      origin: sourceToWorld(src),
       angles,
     });
   }
@@ -966,6 +968,7 @@ export class ParticleSystems {
   /** 符文祭坛（alch）的两层 PCF 粒子（环几何由 brush 实体负责，不在这里）。 */
   private readonly alchFields: AlchParticleField[] = [];
   /** 地图 PCF 顶层效果的近似场；每个实体独占一个 InstancedMesh，未知 effect 走显式兜底。 */
+  private readonly sheetTextures = new Map<string, THREE.DataTexture>();
   private readonly pcfFields: PcfEffectField[] = [];
   /** 被 I/O `Stop`（或初态 `start_active=0`）关掉的 `info_particle_system` 实体：不推进模拟、槽位全塌、顶层对象强制不可见；`Start` 从集合里移除即可恢复（模拟状态未销毁）。 */
   private readonly suppressed = new Set<number>();
@@ -990,7 +993,8 @@ export class ParticleSystems {
   private readonly _cullSphere = new THREE.Sphere();
   private readonly _cullCam = new THREE.Vector3();
 
-  constructor(entities: ParticleEntity[], mapPcfProfiles?: ReadonlyMap<string, PcfEffectProfile>) {
+  constructor(entities: ParticleEntity[], mapPcfProfiles?: ReadonlyMap<string, PcfEffectProfile>,
+    private readonly sky?: { camera: THREE.Camera; contains(origin: readonly number[]): boolean }) {
     this.root.name = 'particle-systems';
     this.beamTexture = makeBeamTexture();
     this.glowTexture = makeGlowTexture();
@@ -1145,12 +1149,34 @@ export class ParticleSystems {
         continue;
       }
       const resolved = resolvePcfProfile(entity.effect, mapPcfProfiles);
-      const pcf = new PcfEffectField(entity, resolved.profile, this.glowTexture, resolved.fallback);
-      this.pcfFields.push(pcf);
-      this.root.add(pcf.mesh);
-      if (!startActive) {
-        this.suppressed.add(entityIndex);
-        pcf.deactivate();
+      const layers = resolved.profile.layers;
+      const groups = layers.some(l => l.sprite) ? layers.map(l => [l]) : [layers];
+      for (const group of groups) {
+        const sprite = group[0]?.sprite;
+        let texture: THREE.Texture = this.glowTexture;
+        if (sprite) {
+          let sheet = this.sheetTextures.get(sprite.rgba);
+          if (!sheet) {
+            const bytes = Uint8Array.from(atob(sprite.rgba), c => c.charCodeAt(0));
+            if (bytes.length === sprite.width * sprite.height * 4) {
+              sheet = new THREE.DataTexture(bytes, sprite.width, sprite.height);
+              sheet.flipY = true;
+              sheet.colorSpace = THREE.SRGBColorSpace;
+              sheet.magFilter = sheet.minFilter = THREE.LinearFilter;
+              sheet.needsUpdate = true;
+              this.sheetTextures.set(sprite.rgba, sheet);
+            }
+          }
+          texture = sheet ?? texture;
+        }
+        const field = new PcfEffectField(entity, { ...resolved.profile, layers: group }, texture, resolved.fallback);
+        if (sky?.contains(entity.origin)) field.mesh.layers.set(SKY_LAYER);
+        this.pcfFields.push(field);
+        this.root.add(field.mesh);
+        if (!startActive) {
+          this.suppressed.add(entityIndex);
+          field.deactivate();
+        }
       }
     }
     this.initiallySuppressed = new Set(this.suppressed);
@@ -1159,10 +1185,51 @@ export class ParticleSystems {
     // 构造时 rope/尾迹的顶点缓冲还是空的，算出来的包围球贴在原点，会把整片光效误剔除。
   }
 
+  private readonly clonedFields = new Set<number>();
+
+  cloneEntity(src: number, dst: number, delta: readonly [number, number, number], rotation?: readonly [number, number, number]): boolean {
+    const sources = this.pcfFields.filter(field => field.entityIndex === src);
+    if (!sources.length || src === dst) return false;
+    this.removeEntity(dst);
+    this.clonedFields.add(dst);
+    for (const source of sources) {
+      const copy = source.cloneAt(dst, delta, rotation);
+      copy.mesh.layers.mask = source.mesh.layers.mask;
+      this.pcfFields.push(copy);
+      this.root.add(copy.mesh);
+      if (!copy.active) this.suppressed.add(dst);
+    }
+    return true;
+  }
+
+  removeEntity(index: number): boolean {
+    if (!this.clonedFields.delete(index)) return false;
+    for (let i = this.pcfFields.length - 1; i >= 0; i--) {
+      const f = this.pcfFields[i];
+      if (f.entityIndex !== index) continue;
+      this.root.remove(f.mesh);
+      f.dispose();
+      this.pcfFields.splice(i, 1);
+    }
+    this.suppressed.delete(index);
+    return true;
+  }
+
+  setEntityOffset(index: number, offset: readonly [number, number, number]): void {
+    for (const f of this.pcfFields) if (f.entityIndex === index) f.setOffset(offset);
+  }
+
+  setEntityRotation(index: number, angles: readonly [number, number, number]): void {
+    for (const f of this.pcfFields) if (f.entityIndex === index) f.setRotation(angles);
+  }
+
   resetRoundState(): void {
+    for (const index of this.clonedFields) this.removeEntity(index);
     this.suppressed.clear();
     for (const index of this.initiallySuppressed) this.suppressed.add(index);
     for (const field of this.pcfFields) {
+      field.setOffset([0, 0, 0]);
+      field.setRotation([0, 0, 0]);
       if (this.suppressed.has(field.entityIndex)) field.deactivate();
       else field.activate();
     }
@@ -1386,7 +1453,7 @@ export class ParticleSystems {
     }
     for (const field of this.pcfFields) {
       if (this.suppressed.has(field.entityIndex)) field.collapse();
-      else field.update(dt, camera);
+      else field.update(dt, this.sky && field.mesh.layers.isEnabled(SKY_LAYER) ? this.sky.camera : camera);
     }
     this.ballBatch.end();
     this.spriteBatch.end();
@@ -1424,6 +1491,8 @@ export class ParticleSystems {
     const camPos = this._cullCam.setFromMatrixPosition(camera.matrixWorld);
     const maxDist = PARTICLE_CULL_DISTANCE;
     for (const child of this.root.children) {
+      // 动态 PCF 每帧更新实例包围球，由对应相机裁剪，不能复用旧帧的粗剔除盒。
+      if (child.userData.pcfEntityIndex !== undefined) continue;
       const bound = child.userData.cullBound as { center: THREE.Vector3; radius: number } | undefined;
       if (!bound) continue;
       if (camPos.distanceTo(bound.center) - bound.radius > maxDist) {
@@ -1469,6 +1538,8 @@ export class ParticleSystems {
     this.alchFields.length = 0;
     for (const field of this.pcfFields) field.dispose();
     this.pcfFields.length = 0;
+    for (const texture of this.sheetTextures.values()) texture.dispose();
+    this.sheetTextures.clear();
     this.ballBatch.dispose();
     this.spriteBatch.dispose();
     this.trailBatch.dispose();

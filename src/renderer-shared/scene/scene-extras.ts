@@ -85,7 +85,7 @@ export class SceneExtrasManager {
       }
       const entities = collectParticleEntities(entityBlocks);
       if (entities.length > 0) {
-        const systems = new ParticleSystems(entities, mapPcfProfiles);
+        const systems = new ParticleSystems(entities, mapPcfProfiles, sky);
         if (systems.root.children.length > 0) {
           this.particleSystems = systems;
           scene.add(systems.root);
@@ -219,10 +219,12 @@ export class SceneExtrasManager {
   }
 
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
+    this.particleSystems?.setEntityOffset(entityIndex, offset);
     this.entityExtras?.setEntityOffset(entityIndex, offset);
   }
 
   setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
+    this.particleSystems?.setEntityRotation(entityIndex, angles);
     this.entityExtras?.setEntityRotation(entityIndex, angles);
   }
 
@@ -238,10 +240,12 @@ export class SceneExtrasManager {
     rotation?: readonly [number, number, number],
     pivot?: readonly [number, number, number],
   ): boolean {
+    if (this.particleSystems?.cloneEntity(srcIndex, dstIndex, offset, rotation)) return true;
     return this.entityExtras ? this.entityExtras.cloneEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot) : false;
   }
 
   removeExtraEntity(entityIndex: number): boolean {
+    if (this.particleSystems?.removeEntity(entityIndex)) return true;
     return this.entityExtras ? this.entityExtras.removeEntity(entityIndex) : false;
   }
 

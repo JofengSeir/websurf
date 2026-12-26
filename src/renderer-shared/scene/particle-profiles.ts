@@ -270,6 +270,13 @@ export interface PcfLayerProfile {
   spread: number;
   /** 出生点相对实体原点的固定偏移（Y-up，HU）。 */
   spawnOffset?: [number, number, number];
+  localVelocity?: [[number, number, number], [number, number, number]];
+  gravity?: [number, number, number];
+  distanceBias?: [number, number, number];
+  spreadMin?: number;
+  delay?: number;
+  duration?: number;
+  sprite?: { width: number; height: number; rgba: string };
   gravityY: number;
   drag?: number;
   /** 基础不透明度（0..1），再加淡入淡出包络。 */
@@ -404,6 +411,16 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
         speedMin: typeof l.speedMin === 'number' && Number.isFinite(l.speedMin) ? l.speedMin : 0,
         speedMax: typeof l.speedMax === 'number' && Number.isFinite(l.speedMax) ? l.speedMax : 0,
         spread: typeof l.spread === 'number' && Number.isFinite(l.spread) ? l.spread : 8,
+        delay: Number.isFinite(l.delay) ? l.delay : undefined,
+        duration: Number.isFinite(l.duration) ? l.duration : undefined,
+        spreadMin: Number.isFinite(l.spreadMin) ? l.spreadMin : undefined,
+        distanceBias: validVector(l.distanceBias) ? l.distanceBias : undefined,
+        gravity: validVector(l.gravity) ? l.gravity : undefined,
+        localVelocity: Array.isArray(l.localVelocity) && l.localVelocity.length === 2 &&
+          l.localVelocity.every(validVector) ? l.localVelocity : undefined,
+        sprite: l.sprite && typeof l.sprite.rgba === 'string' && Number.isInteger(l.sprite.width) &&
+          Number.isInteger(l.sprite.height) && l.sprite.width > 0 && l.sprite.height > 0 &&
+          l.sprite.width * l.sprite.height <= 65536 ? l.sprite : undefined,
         spawnOffset: Array.isArray(l.spawnOffset) && l.spawnOffset.length === 3
           ? [Number(l.spawnOffset[0]) || 0, Number(l.spawnOffset[1]) || 0, Number(l.spawnOffset[2]) || 0]
           : undefined,
@@ -435,4 +452,9 @@ export function resolvePcfProfile(
     return { profile: PCF_PROFILES[effect], fallback: false };
   }
   return { profile: PCF_FALLBACK_PROFILE, fallback: true };
+}
+
+
+function validVector(v: unknown): boolean {
+  return Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
 }

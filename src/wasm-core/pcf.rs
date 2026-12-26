@@ -29,6 +29,15 @@ pub struct PcfLayerExport {
     pub speed_min: f32,
     pub speed_max: f32,
     pub spread: f32,
+    pub spread_min: f32,
+    pub distance_bias: [f32; 3],
+    pub delay: f32,
+    pub duration: f32,
+    pub gravity: [f32; 3],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_velocity: Option<[[f32; 3]; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sprite: Option<SheetSprite>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spawn_offset: Option<[f32; 3]>,
     pub gravity_y: f32,
@@ -407,6 +416,12 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     let mut speed_min = 0.0f32;
     let mut speed_max = 0.0f32;
     let mut has_speed = false;
+    let mut local_velocity = None;
+    let mut gravity = [0.; 3];
+    let mut delay = 0.;
+    let mut duration = 0.;
+    let mut spread_min = 0.;
+    let mut distance_bias = [1.; 3];
     let mut spread = 8.0f32;
     let mut spawn_offset: Option<[f32; 3]> = None;
     let mut gravity_y = 0.0f32;
@@ -424,6 +439,7 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 .and_then(|v| v.as_str())
                 .unwrap_or(op.name.as_str())
                 .to_ascii_lowercase();
+            delay = op.attrs.get("start_time").and_then(DmxValue::as_f32).unwrap_or(0.).max(0.);
             if fn_name.contains("instantaneously") {
                 if let Some(n) = op.attrs.get("num_to_emit").and_then(|v| v.as_i32()) {
                     if n > 0 {
@@ -431,11 +447,9 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                     }
                 }
             } else if fn_name.contains("continuously") {
-                if let Some(r) = op.attrs.get("emission_rate").and_then(|v| v.as_f32()) {
-                    if r > 0.0 {
-                        rate += r;
-                    }
-                }
+                // PCF 可省略默认发射率；显式零仍表示不发射。
+                rate += op.attrs.get("emission_rate").and_then(DmxValue::as_f32).unwrap_or(100.).max(0.);
+                duration = op.attrs.get("emission_duration").and_then(DmxValue::as_f32).unwrap_or(0.).max(0.);
             }
         }
     }
@@ -449,6 +463,11 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 .and_then(|v| v.as_str())
                 .unwrap_or(op.name.as_str())
                 .to_ascii_lowercase();
+            let lo = op.attrs.get("speed_in_local_coordinate_system_min").and_then(DmxValue::as_vec3);
+            let hi = op.attrs.get("speed_in_local_coordinate_system_max").and_then(DmxValue::as_vec3);
+            if lo.is_some() || hi.is_some() {
+                local_velocity = Some([lo.unwrap_or_default(), hi.unwrap_or_default()].map(source_to_world_arr));
+            }
             if fn_name.contains("color random") {
                 let c1 = op.attrs.get("color1").and_then(|v| v.as_color());
                 let c2 = op.attrs.get("color2").and_then(|v| v.as_color());
@@ -477,31 +496,17 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 let s1 = op.attrs.get("random_speed_min").and_then(|v| v.as_f32()).unwrap_or(0.0);
                 let s2 = op.attrs.get("random_speed_max").and_then(|v| v.as_f32()).unwrap_or(0.0);
                 let mag_rand = s1.abs().max(s2.abs());
-                let lmin = op
-                    .attrs
-                    .get("speed_in_local_coordinate_system_min")
-                    .and_then(|v| v.as_vec3())
-                    .unwrap_or([0.0, 0.0, 0.0]);
-                let lmax = op
-                    .attrs
-                    .get("speed_in_local_coordinate_system_max")
-                    .and_then(|v| v.as_vec3())
-                    .unwrap_or([0.0, 0.0, 0.0]);
-                let mag_local = lmin
-                    .iter()
-                    .chain(lmax.iter())
-                    .fold(0.0f32, |acc, v| acc.max(v.abs()));
-                let max_spd = mag_rand.max(mag_local);
+                let max_spd = mag_rand;
                 if max_spd > 0.0 {
-                    speed_min = (max_spd * 0.2).max(0.0);
-                    speed_max = max_spd.min(600.0);
+                    speed_min = s1.abs().min(s2.abs());
+                    speed_max = max_spd;
                     has_speed = true;
                 }
             } else if fn_name.contains("position within sphere random") {
-                if let Some(dmax) = op.attrs.get("distance_max").and_then(|v| v.as_f32()) {
-                    if dmax > 0.0 {
-                        spread = dmax.min(512.0);
-                    }
+                spread_min = op.attrs.get("distance_min").and_then(DmxValue::as_f32).unwrap_or(0.).max(0.);
+                spread = op.attrs.get("distance_max").and_then(DmxValue::as_f32).unwrap_or(0.).max(spread_min);
+                if let Some(bias) = op.attrs.get("distance_bias").and_then(DmxValue::as_vec3) {
+                    distance_bias = source_to_world_arr(bias);
                 }
                 if !has_speed {
                     let s1 = op.attrs.get("speed_min").and_then(|v| v.as_f32()).unwrap_or(0.0);
@@ -509,7 +514,7 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                     let max_spd = s1.abs().max(s2.abs());
                     if max_spd > 0.0 {
                         speed_min = s1.abs().min(s2.abs());
-                        speed_max = max_spd.min(600.0);
+                        speed_max = max_spd;
                         has_speed = true;
                     }
                 }
@@ -547,6 +552,7 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                     let gy = g[2];
                     if start_fade_in <= 0.01 {
                         if !has_primary_gravity || gy.abs() > gravity_y.abs() {
+                            gravity = source_to_world_arr(g);
                             gravity_y = gy;
                             has_primary_gravity = true;
                         }
@@ -610,6 +616,7 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         speed_min,
         speed_max,
         spread,
+        spread_min, distance_bias, local_velocity, delay, duration, gravity, sprite: None,
         spawn_offset,
         gravity_y,
         drag,
@@ -619,17 +626,68 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     })
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct SheetSprite {
+    width: u32,
+    height: u32,
+    rgba: String,
+}
+
+// SpriteCard 静态序列：资源 0x10 的 sheet 表给出每个序列的 UV，不能把整张图集画成单个粒子。
+fn sheet_sprite(bsp: &Bsp, sys: &DmxElement) -> Option<SheetSprite> {
+    let sequence = sys.attrs.get("sequence_number")?.as_i32()?;
+    let path = sys.attrs.get("material")?.as_str()?.replace('\\', "/").to_ascii_lowercase();
+    let vmt = bsp.pack.get(&format!("materials/{path}")).ok()??;
+    let text = std::str::from_utf8(&vmt).ok()?.to_ascii_lowercase();
+    let mut tokens = text.split(|c: char| c.is_whitespace() || c == '"').filter(|s| !s.is_empty());
+    tokens.find(|s| *s == "$basetexture")?;
+    let texture = tokens.next()?.replace('\\', "/");
+    let data = bsp.pack.get(&format!("materials/{texture}.vtf")).ok()??;
+    let word = |i: usize| Some(u32::from_le_bytes(data.get(i..i+4)?.try_into().ok()?));
+    if data.get(..4)? != b"VTF\0" || word(4)? != 7 || word(8)? < 3 { return None; }
+    let resources = data.get(80..80 + 8 * word(68)?.min(64) as usize)?;
+    let sheet = resources.chunks_exact(8).find(|r| r[..4] == [16,0,0,0])?;
+    let start = u32::from_le_bytes(sheet[4..].try_into().ok()?) as usize;
+    let end = start.checked_add(4)?.checked_add(word(start)? as usize)?;
+    if end > data.len() || word(start+4)? != 1 { return None; }
+    let mut pos = start+12;
+    for _ in 0..word(start+8)?.min(4096) {
+        let frames = word(pos+8)? as usize;
+        if frames == 0 || frames > 4096 || pos + 16 + frames*68 > end { return None; }
+        if word(pos)? == sequence as u32 && frames == 1 {
+            let uv = |i: usize| Some(f32::from_bits(word(pos+20+i*4)?));
+            let vtf = crate::texture_utils::from_bytes(&data).ok()?;
+            let w = vtf.highres_image.width as u32;
+            let h = vtf.highres_image.height as u32;
+            if w > 4096 || h > 4096 { return None; }
+            let x = (uv(0)? * w as f32).round() as u32;
+            let y = (uv(1)? * h as f32).round() as u32;
+            let width = ((uv(2)? * w as f32).round() as u32).min(w).checked_sub(x)?;
+            let height = ((uv(3)? * h as f32).round() as u32).min(h).checked_sub(y)?;
+            if width == 0 || height == 0 || width * height > 65536 { return None; }
+            let img = vtf.highres_image.decode(0).ok()?.crop_imm(x,y,width,height).to_rgba8();
+            return Some(SheetSprite { width, height, rgba: crate::color_correction::base64_encode(img.as_raw()) });
+        }
+        pos += 16 + frames*68;
+    }
+    None
+}
+
 fn collect_system_layers(
     elems: &[DmxElement],
     sys_idx: usize,
     depth: usize,
+    delay: f32,
+    bsp: &Bsp,
     visited: &mut HashSet<usize>,
     out: &mut Vec<PcfLayerExport>,
 ) {
     if depth > MAX_CHILDREN_DEPTH || out.len() >= MAX_LAYERS_PER_EFFECT || !visited.insert(sys_idx) {
         return;
     }
-    if let Some(layer) = extract_layer_from_system(elems, sys_idx) {
+    if let Some(mut layer) = extract_layer_from_system(elems, sys_idx) {
+        layer.delay += delay;
+        layer.sprite = sheet_sprite(bsp, &elems[sys_idx]);
         out.push(layer);
     }
     let Some(sys) = elems.get(sys_idx) else { return };
@@ -638,7 +696,8 @@ fn collect_system_layers(
             let Some(child_wrapper) = elems.get(cid as usize) else { continue };
             if let Some(DmxValue::Element(target)) = child_wrapper.attrs.get("child") {
                 if *target >= 0 {
-                    collect_system_layers(elems, *target as usize, depth + 1, visited, out);
+                    let child_delay = child_wrapper.attrs.get("delay").and_then(DmxValue::as_f32).unwrap_or(0.);
+                    collect_system_layers(elems, *target as usize, depth + 1, delay + child_delay.max(0.), bsp, visited, out);
                 }
             }
         }
@@ -682,7 +741,7 @@ pub fn collect_map_pcf_profiles(bsp: &Bsp) -> BTreeMap<String, PcfEffectExport> 
             }
             let mut visited = HashSet::new();
             let mut layers = Vec::new();
-            collect_system_layers(&elems, idx, 0, &mut visited, &mut layers);
+            collect_system_layers(&elems, idx, 0, 0., bsp, &mut visited, &mut layers);
             if !layers.is_empty() {
                 out.insert(
                     key,
