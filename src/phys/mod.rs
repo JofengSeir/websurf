@@ -1109,14 +1109,7 @@ impl PhysWorld {
         if !all_finite(&[ox, oy, oz, px, py, pz, rx, ry, rz]) {
             return 0;
         }
-        let (sx, cx) = rx.sin_cos();
-        let (sy, cy) = ry.sin_cos();
-        let (sz, cz) = rz.sin_cos();
-        let axes = [
-            [cy*cz, -cy*sz, sy],
-            [cx*sz + sx*sy*cz, cx*cz - sx*sy*sz, -sx*cy],
-            [sx*sz - cx*sy*cz, sx*cz + cx*sy*sz, cx*cy],
-        ];
+        let axes = three_rotation_axes(rx, ry, rz);
         self.world.clone_entity_brushes(src, dst, [ox, oy, oz], Some(([px, py, pz], axes)))
     }
 
@@ -1184,6 +1177,23 @@ impl PhysWorld {
     /// 某个实体的传送触发区域当前是否启用（诊断 / 宿主回读用）。
     pub fn teleport_enabled(&self, entity: i32) -> bool {
         self.teleport.trigger_enabled(entity)
+    }
+
+    /// 只有原生几何和落点都可用的入口才由物理独占触碰传送。
+    pub fn owns_teleport(&self, entity: i32, target: &str) -> bool {
+        entity >= 0 && self.teleport.owns_entry(entity as usize, target)
+    }
+
+    /// 枢轴为未平移时的世界坐标，旋转使用 Three XYZ 欧拉角（弧度）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_teleport_rotation(
+        &mut self, entity: i32, px: f64, py: f64, pz: f64, rx: f64, ry: f64, rz: f64,
+    ) {
+        if entity < 0 || !all_finite(&[px, py, pz, rx, ry, rz]) {
+            return;
+        }
+        let axes = (rx != 0.0 || ry != 0.0 || rz != 0.0).then(|| three_rotation_axes(rx, ry, rz));
+        self.teleport.rotate_entry(entity as usize, [px, py, pz], axes);
     }
 
     /// 运行期更新传送落点实体坐标（Y-up，对应 `AddOutput origin` 移动目的地实体）。
@@ -1756,6 +1766,17 @@ fn set_f64(obj: &js_sys::Object, key: &str, v: f64) {
 /// 往 JS 对象写一个 boolean 属性；`Reflect::set` 的返回值同样被忽略。
 fn set_bool(obj: &js_sys::Object, key: &str, v: bool) {
     let _ = js_sys::Reflect::set(obj, &JsValue::from_str(key), &JsValue::from_bool(v));
+}
+
+fn three_rotation_axes(rx: f64, ry: f64, rz: f64) -> [[f64; 3]; 3] {
+    let (sx, cx) = rx.sin_cos();
+    let (sy, cy) = ry.sin_cos();
+    let (sz, cz) = rz.sin_cos();
+    [
+        [cy*cz, -cy*sz, sy],
+        [cx*sz + sx*sy*cz, cx*cz - sx*sy*sz, -sx*cy],
+        [sx*sz - cx*sy*cz, sx*cz + cx*sy*sz, cx*cy],
+    ]
 }
 
 /// 把俯仰角收进 `[-PITCH_CLAMP, PITCH_CLAMP]`。

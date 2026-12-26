@@ -162,6 +162,8 @@ function teleportTouch(entity: Entity, other: Entity): void {
 
   const rawTarget = entity.get<string>('target');
   const targetName = rawTarget !== undefined ? String(rawTarget) : (entity.getRaw('target') ?? '');
+  // 已编入物理世界的入口由同一条链负责命中、过滤和冷却，动态入口仍走实体系统。
+  if (other === entity.runtime.getPlayer() && entity.runtime.host.ownsTeleport?.(entity.index, targetName.trim())) return;
   const target = findByName(targetName);
   if (!target) return;
 

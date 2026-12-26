@@ -22,6 +22,7 @@ export interface ThrusterEventData extends EntityEventData {
 }
 
 export interface AttachEntityOptions {
+  ownsTeleport?(entity: number, target: string): boolean;
   /** `buildWorldBundle.entityIoJson`；缺省 / 空串 ⇒ 不装配。 */
   entityIoJson?: string;
   /** 每帧由宿主读取的真实玩家状态（Y-up）。 */
@@ -137,6 +138,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     tonemap: (change) => effect('tonemap', JSON.stringify(change)),
     endRound: (delay) => effect('entity:endRound', delay !== undefined ? String(delay) : ''),
   });
+  if (options.ownsTeleport) host.ownsTeleport = options.ownsTeleport;
   try {
     system = new EntitySystem({
       host,

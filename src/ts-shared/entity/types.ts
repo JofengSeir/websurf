@@ -202,6 +202,7 @@ export type PlayerPoseCommand = 'origin' | 'angles' | 'pose';
 
 /** 宿主必须提供的世界副作用。缺省方法表示「该端不实现这类表现」，实体逻辑照常走到调用点，只是没有可见效果（与 SDK 里 server-only 端的降级一致）。 */
 export interface EntityHost {
+  ownsTeleport?(entity: number, target: string): boolean;
   getPlayerState(): PlayerState;
   /** `CTriggerTeleport::Touch` 的 Teleport；`angles`/`velocity` 为 null 表示保留原值。 */
   teleportPlayer(origin: Vec3, angles: Vec3 | null, velocity: Vec3 | null, command?: PlayerPoseCommand): void;

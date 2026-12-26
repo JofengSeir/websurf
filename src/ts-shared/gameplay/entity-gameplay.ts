@@ -148,6 +148,8 @@ export interface GameplayPhysLike {
   brush_solid?(entity: number): boolean;
   /** 运行期开关某个实体的传送触发区域（`trigger_teleport` 的 `Enable`/`Disable`）。 */
   set_teleport_enabled?(entity: number, enabled: boolean): boolean;
+  owns_teleport?(entity: number, target: string): boolean;
+  set_teleport_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   /** 查询实体传送区域当前是否启用（诊断/重放用；实现缺失时视为未知）。 */
   teleport_enabled?(entity: number): boolean;
   /** 运行期更新传送目的地实体坐标（`AddOutput origin`；目的地由 teleport JSON 的实体编号识别）。 */
@@ -759,6 +761,7 @@ export class EntityGameplay {
       attached.load(entityIoJson);
     } else {
       attached = attachEntitySystem({
+        ownsTeleport: (index, target) => this.options.getPhys()?.owns_teleport?.(index, target) ?? false,
         entityIoJson: entityIoJson ?? undefined,
         getPlayerState: () => {
           if (this.stepPlayerState) return this.readPlayerStateIntoBuf(this.stepPlayerState);
@@ -843,6 +846,7 @@ export class EntityGameplay {
       if (previousRotated.length > 0) {
         for (const index of previousRotated) {
           if (!attached.getEntity(index) || this.brushRotation.has(index)) continue;
+          phys?.set_teleport_rotation?.(index, 0, 0, 0, 0, 0, 0);
           this.options.onBrushRotationChange?.(index, [0, 0, 0]);
         }
       }
@@ -947,6 +951,11 @@ export class EntityGameplay {
           }
           // 传送区开关镜像重放：`load` 后、物理实例建立前发生的阶段推进
           // （`tp_stage01/02` 的 Enable）要补到新世界。
+          for (const index of this.teleportTriggerIndices) {
+            const ent = this.entitySystem.getEntity(index);
+            const rotation = ent?.get<[number, number, number]>('brushRotationRad');
+            if (ent && rotation) phys.set_teleport_rotation?.(index, ...this.baseCoordsOf(ent).origin, ...rotation);
+          }
           for (const [entity, enabled] of this.teleportEnabled) {
             phys.set_teleport_enabled?.(entity, enabled);
           }
@@ -2419,7 +2428,7 @@ export class EntityGameplay {
     ));
   }
 
-  /** 把某实体的绝对旋转同时落到镜像与宿主渲染回调（旋转没有物理 setter：碰撞不随旋转）。渲染索引重建后由宿主按 `brushRotation` 镜像重放；这里不重复写事件队列。 */
+  /** 同步绝对旋转到逻辑体积、物理传送入口和渲染镜像。 */
   private setBrushRotationTotal(entity: number, angles: [number, number, number]): void {
     this.brushRotation.set(entity, angles);
     const ent = this.entitySystem?.getEntity(entity);
@@ -2432,7 +2441,11 @@ export class EntityGameplay {
       ent.set('visualYawRad', delta[1]);
       ent.set('brushRotationRad', delta);
       if (ent.classname.startsWith('trigger')) {
-        this.writeTriggerVolumes(ent, this.baseCoordsOf(ent), this.brushOffset.get(entity) ?? [0, 0, 0]);
+        const coords = this.baseCoordsOf(ent);
+        this.writeTriggerVolumes(ent, coords, this.brushOffset.get(entity) ?? [0, 0, 0]);
+        if (ent.classname.startsWith('trigger_teleport')) {
+          this.options.getPhys()?.set_teleport_rotation?.(entity, ...coords.origin, ...delta);
+        }
       }
     }
     this.options.onBrushRotationChange?.(entity, angles);

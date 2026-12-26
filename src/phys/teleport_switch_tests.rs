@@ -8,6 +8,33 @@
 use crate::phys::teleport::TeleportManager;
 
 #[test]
+fn rotating_entry_keeps_world_pivot_offset_cooldown_and_reset() {
+    let mut w = crate::phys::PhysWorld::new();
+    let json = r#"{"teleports":[{"index":9,"targetname":"exit","origin":[1000,0,0],"angles":[0,90,0]}],
+        "triggers":[{"index":7,"classname":"trigger_teleport","target":"exit","origin":[10,0,0],
+        "model_mins":[90,-8,-8],"model_maxs":[130,80,8],"spawnflags":1}]}"#;
+    w.build_world("[]", "[]", json, 0.0, 0.0, 0.0, 0.0).unwrap();
+    assert!(w.owns_teleport(7, "EXIT"));
+    assert!(!w.owns_teleport(7, "dynamic"));
+    assert!(!w.owns_teleport(8, "exit"));
+    let hit = |w: &mut crate::phys::PhysWorld, x, z| {
+        w.teleport.check(&[x, 0.0, z], 0, 0.016, false, false, 72.0).is_some()
+    };
+    for _ in 0..2 {
+        w.set_teleport_rotation(7, 10.0, 0.0, 0.0, 0.0, std::f64::consts::FRAC_PI_2, 0.0);
+    }
+    w.set_brush_offset(7, 10.0, 0.0, 0.0);
+    assert!(!hit(&mut w, 120.0, 0.0));
+    assert!(!hit(&mut w, 10.0, -100.0));
+    assert!(hit(&mut w, 20.0, -100.0));
+    assert!(!hit(&mut w, 20.0, -100.0));
+    w.teleport.reset_cooldown();
+    w.set_teleport_rotation(7, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+    assert!(!hit(&mut w, 20.0, -100.0));
+    assert!(hit(&mut w, 120.0, 0.0));
+}
+
+#[test]
 fn moving_trigger_without_solid_brush_uses_absolute_offset_for_all_regions() {
     let mut w = crate::phys::PhysWorld::new();
     let json = r#"{"teleports":[],"triggers":[

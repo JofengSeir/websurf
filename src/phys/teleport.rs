@@ -42,7 +42,7 @@
 //! 测试归属：本文件无内联 `#[test]`；`teleport_switch_tests` 覆盖运行期启用开关，
 //! `w2_invariants_tests` 覆盖触发区空 Y 区间等几何边界。
 
-use super::world::V3;
+use super::world::{dot, V3};
 
 /// 触发后的冷却时长（秒）：命中时把 `cooldown` 置成它，之后每 tick 递减 `dt`。
 /// 两个读点都在 `check` 的命中分支里；`reset_cooldown`（写 0.0）与 `seed_cooldown`
@@ -143,6 +143,7 @@ pub struct TeleportTrigger {
     pub index: usize,
     /// 入口相对编译几何的绝对平移，不参与相对传送的落点计算。
     entry_offset: V3,
+    base_planes: Option<Vec<[f64; 4]>>,
     /// 实体 classname。当前无读取方。
     pub classname: String,
     /// 目标实体名：`check` 每拍按它解析存活目的地，宿主用 `set_trigger_target` 运行期更新。
@@ -327,6 +328,7 @@ impl TeleportManager {
             triggers.push(TeleportTrigger {
                 index: t.index,
                 entry_offset: [0.0; 3],
+                base_planes: None,
                 classname: t.classname.clone(),
                 target: t.target.clone(),
                 origin: t.origin,
@@ -370,6 +372,48 @@ impl TeleportManager {
         for trigger in &mut self.triggers {
             if trigger.index == entity {
                 trigger.entry_offset = offset;
+            }
+        }
+    }
+
+    pub(super) fn owns_entry(&self, entity: usize, target: &str) -> bool {
+        self.triggers.iter().any(|t| {
+            t.index == entity && (!t.planes.is_empty() || (t.mins.is_some() && t.maxs.is_some()))
+                && (t.teleport_offset.is_some() || (!target.trim().is_empty()
+                    && t.target.eq_ignore_ascii_case(target)
+                    && self.destinations.iter().any(|d| d.active && d.targetname.eq_ignore_ascii_case(target))))
+        })
+    }
+
+    pub(super) fn rotate_entry(&mut self, entity: usize, pivot: V3, axes: Option<[V3; 3]>) {
+        for t in self.triggers.iter_mut().filter(|t| t.index == entity) {
+            let Some(rows) = axes else {
+                if let Some(base) = t.base_planes.take() {
+                    t.planes = base;
+                }
+                continue;
+            };
+            let base = t.base_planes.get_or_insert_with(|| std::mem::take(&mut t.planes));
+            t.planes.clear();
+            // 旋转法线和面距，保留玩家竖直线段与脚底探测的世界方向。
+            let mut rotate = |n: V3, d: f64| {
+                let r = rows.map(|row| dot(&row, &n));
+                t.planes.push([r[0], r[1], r[2], d - dot(&n, &pivot) + dot(&r, &pivot)]);
+            };
+            if base.is_empty() {
+                if let (Some(min), Some(max)) = (t.mins, t.maxs) {
+                    for axis in 0..3 {
+                        let mut n = [0.0; 3];
+                        n[axis] = 1.0;
+                        rotate(n, max[axis]);
+                        n[axis] = -1.0;
+                        rotate(n, -min[axis]);
+                    }
+                }
+            } else {
+                for &[x, y, z, d] in base.iter() {
+                    rotate([x, y, z], d);
+                }
             }
         }
     }
