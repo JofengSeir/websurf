@@ -54,6 +54,7 @@ export interface WeaponSnapshot {
 
 /** `RendererMainBase` 与 `debug` 武器控制器之间的结构接口，避免未开放武器功能的端引入控制器实现。 */
 export interface WeaponControllerLike {
+  step(dt: number): void;
   onMapLoad(): void;
   onRoundTransition?(kind: RoundTransitionKind, playerAlive: boolean): void;
   onEntityEvent(event: EntityEvent): void;

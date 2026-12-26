@@ -11706,7 +11706,7 @@ test('枪械核心: 只装备 weapon_elite，受射速限制，打空后自动�
   assert.equal(state.magazine, WEAPON_ELITE.magazineSize, '主动换弹完成后补满弹匣');
 
   const { WeaponController } = await loadTsBundle(
-    'src/renderer-shared/weapon/weapon-controller.ts',
+    'src/ts-shared/app/weapon-controller.ts',
     'core-weapon-controller-state',
   );
   const controller = new WeaponController({
@@ -11872,9 +11872,45 @@ function createWeaponPluginDom() {
   };
 }
 
+test('枪械核心: 固定步连射不依赖绘制频率，短按、失焦和回合清理', async () => {
+  const { WeaponSimulation } = await loadTsBundle('src/ts-shared/gameplay/weapons/weapon-simulation.ts', 'weapon-simulation');
+  const run = (hz) => {
+    const shots = [];
+    let tick = 0;
+    const sim = new WeaponSimulation((damage, reach) => {
+      shots.push([tick, damage, reach]);
+      return { fired: true, hit: 1 };
+    });
+    sim.inventory.pickup('weapon_elite');
+    sim.state.equip('weapon_elite');
+    for (let frame = 1; frame <= hz; frame++) {
+      while (tick < Math.floor(1000 * frame / hz)) {
+        if (tick === 0) { sim.trigger(true); sim.trigger(false); }
+        if (tick === 200) sim.trigger(true);
+        if (tick === 500) sim.cancelInput();
+        sim.step(0.001, true);
+        tick++;
+      }
+    }
+    assert.equal(sim.state.magazine, 26);
+    assert.equal(sim.requestReload(), true);
+    assert.equal(sim.state.reloading, false);
+    sim.step(0.001, true);
+    assert.equal(sim.state.reloading, true);
+    sim.step(10, true);
+    assert.equal(sim.state.magazine, 30);
+    sim.trigger(true);
+    sim.transition('next-round', true);
+    sim.step(0.001, true);
+    assert.equal(shots.length, 4);
+    return shots;
+  };
+  assert.deepEqual(run(30), run(144));
+});
+
 test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣弹与 DOM 反馈', async () => {
   const { WeaponController } = await loadTsBundle(
-    'src/renderer-shared/weapon/weapon-controller.ts',
+    'src/ts-shared/app/weapon-controller.ts',
     'core-weapon-controller-dom',
   );
   const { WeaponVisuals } = await loadTsBundle(
@@ -11927,12 +11963,15 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
   const controller = new WeaponController({ host, visuals: new WeaponVisuals(), debugGrant: true });
   const mouseDown = (button = 0) => {
     const event = { button, prevented: false, preventDefault() { this.prevented = true; } };
+    const before = calls.length;
     dom.dispatchWindow('mousedown', event);
+    assert.equal(calls.length, before, '输入回调只入队');
+    controller.step(0.001);
     return event;
   };
   try {
     controller.onMapLoad();
-    dom.advanceFrame(1000);
+    controller.step(0);
     const hud = dom.document.getElementById('weapons-hud');
     assert.ok(hud, '地图载入后立即创建武器 HUD');
     assert.equal(hud.style.display, 'block');
@@ -11978,7 +12017,7 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
 
     await new Promise((resolve) => setTimeout(resolve, 120));
     assert.equal(dom.crosshair.classList.contains('firing'), false, '准星亮斑会自动清理');
-    dom.advanceFrame(1120);
+    controller.step(0.12);
     nextResult = { fired: true, hit: 1 };
     mouseDown();
     assert.match(hud.textContent, /28 \/ 30/);
@@ -11988,26 +12027,26 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     dom.dispatchWindow('mouseup', { button: 0 });
 
     await new Promise((resolve) => setTimeout(resolve, 200));
-    dom.advanceFrame(1260);
+    controller.step(0.14);
     nextResult = { fired: false, hit: 0 };
     mouseDown();
     assert.match(hud.textContent, /28 \/ 30/, '死亡/未就绪返回未发射时不扣弹');
     assert.equal(dom.crosshair.classList.contains('firing'), false);
     dom.dispatchWindow('mouseup', { button: 0 });
 
-    dom.advanceFrame(1260);
+    controller.step(0.14);
     throwNext = true;
     mouseDown();
     assert.match(hud.textContent, /28 \/ 30/, '攻击抛异常不扣弹');
     assert.equal(dom.crosshair.classList.contains('firing'), false);
     dom.dispatchWindow('mouseup', { button: 0 });
 
-    dom.advanceFrame(1400);
+    controller.step(0.14);
     nextResult = { fired: true, hit: 0 };
     mouseDown();
     await new Promise((resolve) => setTimeout(resolve, 0));
-    dom.advanceFrame(1410);
-    dom.advanceFrame(1540);
+    controller.step(0.01);
+    controller.step(0.13);
     dom.dispatchWindow('mouseup', { button: 0 });
     assert.match(hud.textContent, /26 \/ 30/, '按住期间下一帧间隔后再次开火');
 
@@ -12031,7 +12070,7 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
 
 test('枪械核心: 视觉射线异常不打断扣弹', async () => {
   const { WeaponController } = await loadTsBundle(
-    'src/renderer-shared/weapon/weapon-controller.ts',
+    'src/ts-shared/app/weapon-controller.ts',
     'core-weapon-controller-visual-error',
   );
   const dom = createWeaponPluginDom();
@@ -12063,6 +12102,7 @@ test('枪械核心: 视觉射线异常不打断扣弹', async () => {
       prevented: false,
       preventDefault() { this.prevented = true; },
     });
+    controller.step(0.001);
     assert.match(dom.document.getElementById('weapons-hud').textContent, /29 \/ 30/);
     assert.ok(logs.some((message) => message.includes('枪械视觉反馈异常')));
     dom.dispatchWindow('mouseup', { button: 0 });

@@ -20,7 +20,7 @@ import { TeleportManager } from '../../../../src/debug-tools/world/teleport-mana
 import { adaptBrushes } from '../../../../src/debug-tools/world/collider-adapter.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
 import type { AttackResult, FrameOverlay, ViewHit, ViewRay, WeaponControllerLike } from '../../../../src/renderer-shared/weapon/types.js';
-import { WeaponController } from '../../../../src/renderer-shared/weapon/weapon-controller.js';
+import { WeaponController } from '../../../../src/ts-shared/app/weapon-controller.js';
 import { WeaponVisuals } from '../../../../src/renderer-shared/weapon/weapon-visuals.js';
 import { WorldWeaponVisuals } from '../../../../src/renderer-shared/weapon/world-weapon-visuals.js';
 import { TDummyManager, type TDummySnapshot } from '../../../../src/debug-tools/t-dummy-manager.js';
@@ -410,9 +410,11 @@ export class RendererMain extends RendererMainBase {
           // 诊断采样点：对比 input/tick 两阶段的水平速度。
           this.diagVelocity('input', now);
         },
-        afterTick: (now, _dt) => {
+        afterTick: (now, dt) => {
           this.diagVelocity('tick', now);
-          return this.applyPracticeHold();
+          const held = this.applyPracticeHold();
+          this.stepWeapons(dt);
+          return held;
         },
         onPhysEvent: (event) => {
           const ev = event as RenderPhysEvent;

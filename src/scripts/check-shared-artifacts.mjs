@@ -224,9 +224,10 @@ const APP_ONLY_ALLOW = {
   // 极简 Source AABB 玩家状态模型：viewer 与 debug 录制路线共用，game 不展示路线幽灵。
   'src/renderer-shared/scene/player-hull-ghost.ts': ['debug'],
   // 武器原型（控制器、第一人称 92FS 枪模与弹药状态）：当前暂留 debug 阶段验证，待定型后再决定是否下放 game / viewer。
-  'src/renderer-shared/weapon/weapon-controller.ts': ['debug'],
+  'src/ts-shared/app/weapon-controller.ts': ['debug'],
   'src/renderer-shared/weapon/weapon-visuals.ts': ['debug'],
   'src/renderer-shared/weapon/world-weapon-visuals.ts': ['debug'],
+  'src/ts-shared/gameplay/weapons/weapon-simulation.ts': ['debug'],
   'src/ts-shared/gameplay/weapons/weapon-state.ts': ['debug'],
   // ZE 进攻路线仅 debug 按需挂载（侧栏开关），不进 game/viewer 产物以节省空间。
   'src/ts-shared/gameplay/ze-route/ze-route.ts': ['debug'],

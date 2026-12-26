@@ -1,7 +1,7 @@
 /** 核心第一人称武器控制器：拾取入队、连续射击、HUD 与三维叠加层注册（不再依赖插件宿主）。 */
-import type { EntityEvent } from '../../ts-shared/entity/types.js';
-import type { RoundTransitionKind } from '../../ts-shared/gameplay/round-controller.js';
-import { PlayerInventory, WEAPON_ELITE, WeaponAmmoState } from '../../ts-shared/gameplay/weapons/weapon-state.js';
+import type { EntityEvent } from '../entity/types.js';
+import type { RoundTransitionKind } from '../gameplay/round-controller.js';
+import { WEAPON_ELITE } from '../gameplay/weapons/weapon-state.js';
 import type {
   AttackResult,
   FrameOverlay,
@@ -10,9 +10,9 @@ import type {
   WeaponControllerLike,
   WeaponSnapshot,
   WeaponVisualsLike,
-} from './types.js';
+} from '../gameplay/weapons/weapon-types.js';
 
-const FIRE_REACH = 4096;
+import { FIRE_REACH, WeaponSimulation } from '../gameplay/weapons/weapon-simulation.js';
 const HUD_ID = 'weapons-hud';
 
 /** 由端渲染器提供的攻击/视线能力；控制器不依赖具体渲染器类。 */
@@ -37,16 +37,14 @@ export interface WeaponControllerOptions {
 
 export class WeaponController implements WeaponControllerLike {
   private readonly host: WeaponControllerHost;
-  private readonly state = new WeaponAmmoState();
-  private readonly inventory = new PlayerInventory();
+  private readonly simulation: WeaponSimulation;
+  private get state() { return this.simulation.state; }
+  private get inventory() { return this.simulation.inventory; }
   private readonly visuals: WeaponVisualsLike | null;
   private readonly debugGrant: boolean;
   private readonly isLocked: () => boolean;
   private loaded = false;
   private disposed = false;
-  private firing = false;
-  private rafId = 0;
-  private lastFrame = 0;
   private hud: HTMLDivElement | null = null;
   private hudNameEl: HTMLDivElement | null = null;
   private hudCurEl: HTMLSpanElement | null = null;
@@ -66,6 +64,7 @@ export class WeaponController implements WeaponControllerLike {
 
   constructor(options: WeaponControllerOptions) {
     this.host = options.host;
+    this.simulation = new WeaponSimulation((damage, reach) => this.host.attack(damage, reach));
     this.visuals = options.visuals ?? null;
     this.debugGrant = options.debugGrant === true;
     this.isLocked = options.isPointerLocked ?? (() =>
@@ -76,7 +75,6 @@ export class WeaponController implements WeaponControllerLike {
       window.addEventListener('blur', this.stopFiring);
       window.addEventListener('keydown', this.onKeyDown);
       document.addEventListener('pointerlockchange', this.stopFiring);
-      this.rafId = requestAnimationFrame(this.tick);
     }
   }
 
@@ -261,19 +259,20 @@ export class WeaponController implements WeaponControllerLike {
     this.hitTimer = setTimeout(() => crosshair.classList.remove('hit'), 180);
   }
 
-  private tryFire(): void {
-    if (!this.state.canFire()) {
-      this.syncHud();
-      return;
-    }
-    let result: AttackResult | null = null;
+  step(dt: number): void {
+    if (this.disposed || !this.loaded) return;
+    const reloading = this.state.reloading;
+    let result: AttackResult | null;
     try {
-      result = this.host.attack(WEAPON_ELITE.damage, FIRE_REACH);
+      result = this.simulation.step(dt, this.isLocked());
     } catch (err) {
-      this.host.log(`枪械攻击异常：${String(err)}`);
+      this.host.log(`攻击失败 ${String(err)}`);
       return;
     }
-    if (!result?.fired || !this.state.consumeShot()) return;
+    if (!result) {
+      if (reloading !== this.state.reloading) this.syncHud();
+      return;
+    }
     try {
       this.flashCrosshair(result.hit > 0);
       if (this.visuals) {
@@ -293,16 +292,15 @@ export class WeaponController implements WeaponControllerLike {
   private readonly onMouseDown = (event: MouseEvent): void => {
     if (!this.loaded || !this.state.isEquipped || !this.isLocked() || event.button !== 0) return;
     event.preventDefault();
-    this.firing = true;
-    this.tryFire();
+    this.simulation.trigger(true);
   };
 
   private readonly onMouseUp = (event: MouseEvent): void => {
-    if (event.button === 0) this.firing = false;
+    if (event.button === 0) this.simulation.trigger(false);
   };
 
   private readonly stopFiring = (): void => {
-    this.firing = false;
+    this.simulation.cancelInput();
   };
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
@@ -310,43 +308,23 @@ export class WeaponController implements WeaponControllerLike {
     const target = event.target as Element | null;
     if (target && typeof target.closest === 'function' && target.closest('input, textarea, select, [contenteditable]')) return;
     if (event.code === 'KeyR' && this.state.isEquipped && this.isLocked()) {
-      if (this.state.reload()) {
-        this.firing = false;
-        this.syncHud();
-      }
+      this.reloadWeapon();
       return;
     }
     if (event.code === 'KeyG' && (this.state.isEquipped || this.inventory.items.length > 0) && this.isLocked()) {
       this.unequipWeapon();
       return;
     }
-    if (!this.debugGrant || event.code !== 'KeyB' || this.state.isEquipped) return;
-    if (!this.state.equip(WEAPON_ELITE.classname)) return;
-    this.inventory.pickup(WEAPON_ELITE.classname);
-    this.armOverlay();
-    this.host.log(`调试领取 ${WEAPON_ELITE.displayName}（按 B）`);
-    this.syncHud();
+    if (event.code === 'KeyB') this.grantDebugWeapon();
   };
 
-  private readonly tick = (now: number): void => {
-    if (this.disposed) return;
-    this.rafId = requestAnimationFrame(this.tick);
-    const dt = this.lastFrame === 0 ? 0 : Math.min(0.25, Math.max(0, (now - this.lastFrame) / 1000));
-    this.lastFrame = now;
-    this.state.update(dt);
-    if (this.loaded && this.firing && this.isLocked()) this.tryFire();
-    this.syncHud();
-  };
 
   /** 换图/重置时调用：收枪、清空装备栏与弹态并刷新 HUD。 */
   onMapLoad(): void {
     this.clearOverlay();
     this.loaded = true;
-    this.firing = false;
-    this.lastFrame = 0;
     this.lastHudKey = '';
-    this.inventory.reset();
-    this.state.reset();
+    this.simulation.reset();
     this.syncHud();
   }
 
@@ -358,16 +336,9 @@ export class WeaponController implements WeaponControllerLike {
    */
   onRoundTransition(kind: RoundTransitionKind, playerAlive: boolean): void {
     if (!this.loaded) return;
-    this.firing = false;
-    this.inventory.onRoundTransition(kind, playerAlive);
-    const keepElite = this.inventory.hasClass(WEAPON_ELITE.classname);
-    if (keepElite) {
-      this.state.equip(WEAPON_ELITE.classname);
-      this.armOverlay();
-    } else {
-      this.state.reset();
-      this.clearOverlay();
-    }
+    this.simulation.transition(kind, playerAlive);
+    if (this.state.isEquipped) this.armOverlay();
+    else this.clearOverlay();
     this.lastHudKey = '';
     this.syncHud();
     this.onStateChange?.();
@@ -381,9 +352,10 @@ export class WeaponController implements WeaponControllerLike {
     const targetname = typeof (event as { targetname?: unknown }).targetname === 'string'
       ? (event as { targetname: string }).targetname
       : '';
-    const item = this.inventory.pickup(classname, targetname);
-    if (!item) return;
-    if (this.state.equip(classname)) {
+    const pickup = this.simulation.pickup(classname, targetname);
+    if (!pickup) return;
+    const { item, equipped } = pickup;
+    if (equipped) {
       this.armOverlay();
       this.host.log(`已装备 ${WEAPON_ELITE.displayName}（${targetname || '未命名'}）`);
     } else {
@@ -400,8 +372,7 @@ export class WeaponController implements WeaponControllerLike {
   /** 面板按钮或快捷键触发调试领取双持贝瑞塔（仅 debugGrant 开启且已载图时生效）。 */
   grantDebugWeapon(): boolean {
     if (!this.debugGrant || !this.loaded || this.state.isEquipped) return false;
-    if (!this.state.equip(WEAPON_ELITE.classname)) return false;
-    this.inventory.pickup(WEAPON_ELITE.classname);
+    if (!this.simulation.pickup(WEAPON_ELITE.classname)?.equipped) return false;
     this.armOverlay();
     this.host.log(`调试领取 ${WEAPON_ELITE.displayName}`);
     this.syncHud();
@@ -411,20 +382,14 @@ export class WeaponController implements WeaponControllerLike {
   /** 面板按钮或快捷键触发主动换弹。 */
   reloadWeapon(): boolean {
     if (!this.loaded || !this.state.isEquipped) return false;
-    if (!this.state.reload()) return false;
-    this.firing = false;
-    this.syncHud();
-    return true;
+    return this.simulation.requestReload();
   }
 
   /** 丢出/收起当前持有的武器与绑定神器（地图武器会落到前方地面，冷却后可重新捡回）。 */
   unequipWeapon(): boolean {
     if (!this.loaded || (!this.state.isEquipped && this.inventory.items.length === 0)) return false;
-    this.firing = false;
     const dropped = this.host.dropWeapon?.() ?? 0;
-    this.inventory.removeByClass(WEAPON_ELITE.classname);
-    if (dropped > 0) this.inventory.reset();
-    this.state.reset();
+    this.simulation.unequip(dropped);
     this.clearOverlay();
     this.host.log(dropped > 0 ? '已丢出武器与绑定神器（落点在前方地面）' : `调试收起 ${WEAPON_ELITE.displayName}`);
     this.syncHud();
@@ -491,8 +456,6 @@ export class WeaponController implements WeaponControllerLike {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(this.rafId);
-    this.rafId = 0;
     if (this.shotTimer) clearTimeout(this.shotTimer);
     if (this.hitTimer) clearTimeout(this.hitTimer);
     if (this.hudFadeTimer) clearTimeout(this.hudFadeTimer);
@@ -519,7 +482,7 @@ export class WeaponController implements WeaponControllerLike {
     this.overlayArmed = false;
     this.visuals?.dispose();
     this.lastHudKey = '';
-    this.firing = false;
+    this.simulation.cancelInput();
     this.loaded = false;
     this.state.reset();
   }

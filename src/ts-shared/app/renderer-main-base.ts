@@ -245,6 +245,9 @@ export abstract class RendererMainBase {
   private gameTextOverlay: CoreGameTextOverlay | null = null;
   private runtimeTeleport: RuntimeTeleport | null = null;
   private weapons: WeaponControllerLike | null = null;
+  protected stepWeapons(dt: number): void {
+    this.weapons?.step(dt);
+  }
   /** 回合状态变化回调（端入口接聊天提示等）。 */
   onRoundStateChange: ((state: RoundState) => void) | null = null;
 
