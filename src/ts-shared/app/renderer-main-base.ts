@@ -80,6 +80,7 @@ export interface PhysWorldBuilder {
 
 /** 基座要用的物理实例侧能力（`PhysWorld` 结构满足，无需 import pkg）。 */
 export interface PredictionPhysApi {
+  debug_line_trace?(sx: number, sy: number, sz: number, ex: number, ey: number, ez: number): ArrayLike<number>;
   set_spawn_points(json: string): void;
   state(): unknown;
   set_max_horizontal_speed(limit: number): void;
@@ -262,8 +263,19 @@ export abstract class RendererMainBase {
   protected abstract attackAttempt(damage: number, reach: number): AttackResult;
   /** 子类实现：当前第一人称相机视图基；无相机返回 null。 */
   protected abstract getViewRay(): ViewRay | null;
-  /** 子类实现：沿当前视线查询静态世界表面；无世界碰撞返回 null。 */
-  protected abstract raycastView(maxDistance: number): ViewHit | null;
+  /** 弹着点与物理世界共用线段检测，避免开枪时遍历所有模型和调试碰撞面。 */
+  raycastView(maxDistance = 4096): ViewHit | null {
+    const phys = this.getPredictionPhys();
+    const ray = this.getViewRay();
+    if (!phys?.debug_line_trace || !ray || !Number.isFinite(maxDistance) || maxDistance <= 0) return null;
+    const { origin: o, forward: d } = ray;
+    const r = phys.debug_line_trace(o[0], o[1], o[2],
+      o[0] + d[0] * maxDistance, o[1] + d[1] * maxDistance, o[2] + d[2] * maxDistance);
+    if (!(r[0] >= 0 && r[0] < 1)) return null;
+    const distance = r[0] * maxDistance;
+    return { distance, point: [o[0] + d[0] * distance, o[1] + d[1] * distance, o[2] + d[2] * distance],
+      normal: [r[1], r[2], r[3]] };
+  }
   /** 子类实现：注册/注销主场景渲染后的第一人称叠加回调。 */
   protected abstract setFrameOverlay(overlay: FrameOverlay | null): void;
   /** 仅启用武器调试的端覆写返回控制器；未开放武器的端（如 game）默认返回 null，不打包武器逻辑与枪模。 */

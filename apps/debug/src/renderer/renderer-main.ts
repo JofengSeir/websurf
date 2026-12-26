@@ -1,3 +1,4 @@
+import { installDeadcorePractice } from '../../../../src/debug-tools/deadcore-practice.js';
 import { preferences, simulating } from '../../../../src/ts-shared/app/profile.js';
 /** WebSurf debug 工程的主线程渲染器 `RendererMain`：一帧内做的事固定为「推进本地物理 → 相机同步 → LOD/可见性剔除 → 雾与可视化（碰撞箱、触发器、准星射线）→ draw call」。 */
 
@@ -19,7 +20,7 @@ import type { TeleportTrigger } from '../../../../src/debug-tools/world/teleport
 import { TeleportManager } from '../../../../src/debug-tools/world/teleport-manager.js';
 import { adaptBrushes } from '../../../../src/debug-tools/world/collider-adapter.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
-import type { AttackResult, FrameOverlay, ViewHit, ViewRay, WeaponControllerLike } from '../../../../src/renderer-shared/weapon/types.js';
+import type { AttackResult, FrameOverlay, ViewRay, WeaponControllerLike } from '../../../../src/renderer-shared/weapon/types.js';
 import { WeaponController } from '../../../../src/ts-shared/app/weapon-controller.js';
 import { WeaponVisuals } from '../../../../src/renderer-shared/weapon/weapon-visuals.js';
 import { WorldWeaponVisuals } from '../../../../src/renderer-shared/weapon/world-weapon-visuals.js';
@@ -731,6 +732,11 @@ export class RendererMain extends RendererMainBase {
       getGhostStatus: () => this.getPathGhostStatus(),
     };
 
+    installDeadcorePractice(() => this.gameplay, (pos, yaw) => {
+      this.poseHold = null;
+      this.setPredictionNoclip(false);
+      this.resetTo(pos, yaw);
+    });
     this.cameraController = new CameraController(this.camera, config.input); installPoseEntry({ applyPose: (p) => { const [yawRad, pitchRad] = yawPitchRadOf(p); this.poseHold = { x: p.pos[0], y: p.pos[1], z: p.pos[2], yawRad, pitchRad }; }, readPose: () => cameraPoseOf(this.camera), releasePose: () => { this.poseHold = null; } }, 'debug'); (globalThis as unknown as { __vbspTextureQuality?: (q: 'original' | 'mini') => Promise<void> }).__vbspTextureQuality = (q) => this.applyTextureQuality(q);
     this.installFrameProbe();
     // 掉帧记录器（debug 专属，不进共享层）：常驻记录单帧超阈值时的现场，
@@ -1192,23 +1198,6 @@ export class RendererMain extends RendererMainBase {
       right: [right.x, right.y, right.z],
       up: [up.x, up.y, up.z],
     };
-  }
-
-  /** 从当前相机中心沿视线查询静态世界表面（不含触发器）。 */
-  raycastView(maxDistance = 4096): ViewHit | null {
-    if (!this.camera || !this.bspModelScene) return null;
-    const forward = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion).normalize();
-    const hit = this.planeInspector.cast(
-      this.camera.position,
-      forward,
-      this.bspModelScene,
-      this.solids,
-      this.ladders,
-      [],
-      maxDistance,
-    );
-    if (!hit) return null;
-    return { distance: hit.distance, point: hit.point, normal: hit.normal };
   }
 
   /** 准星射线检测：从相机位置沿相机前方发射，与 BSP mesh、碰撞体与触发器求交，结果存 `lastPlaneInfo` 供 HUD 读取。 */

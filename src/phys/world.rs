@@ -1424,7 +1424,7 @@ pub struct World {
     /// `set_entity_offset` 每次从它重算，避免逐帧累加漂移。`pub(crate)` 供
     /// `PhysWorld` 做「站在移动 brush 上的玩家随平台带走」判定
     /// （见 `PhysWorld::set_brush_offset`）。
-    pub(crate) dynamic_base_solids: Vec<(usize, Brush)>,
+    pub(crate) dynamic_base_solids: std::collections::HashMap<i32, Vec<(usize, Brush)>>,
     /// `ladders` 的基准快照（位移前），与 [`World::dynamic_base_solids`] 同口径：
     /// 只含 `entity >= 0` 的梯子，`set_entity_offset` 按绝对位移从它重算。
     pub(crate) dynamic_base_ladders: Vec<(usize, LadderVolume)>,
@@ -1577,7 +1577,7 @@ impl World {
             entity_offsets: Vec::new(),
             entity_rotations: Default::default(),
             dynamic_solid_indices: Vec::new(),
-            dynamic_base_solids: Vec::new(),
+            dynamic_base_solids: Default::default(),
             dynamic_base_ladders: Vec::new(),
             free_solid_slots: Vec::new(),
             free_ladder_slots: Vec::new(),
@@ -1645,7 +1645,7 @@ impl World {
         for k in 0..self.dynamic_solid_indices.len() {
             let index = self.dynamic_solid_indices[k];
             let base = self.solids[index].clone();
-            self.dynamic_base_solids.push((index, base));
+            self.dynamic_base_solids.entry(base.entity).or_default().push((index, base));
         }
     }
 
@@ -1671,7 +1671,7 @@ impl World {
     pub fn set_entity_rotation(&mut self, entity: i32, pivot: V3, axes: Option<[V3; 3]>) {
         if entity < 0 { return; }
         if let Some(rows) = axes {
-            if !self.dynamic_base_solids.iter().any(|(_, b)| b.entity == entity)
+            if !self.dynamic_base_solids.contains_key(&entity)
                 && !self.dynamic_base_ladders.iter().any(|(_, b)| b.entity == entity) {
                 return;
             }
@@ -1717,10 +1717,7 @@ impl World {
             (std::array::from_fn(|i| pivot[i] + offset[i]), *rows)
         });
         let mut moved = 0usize;
-        for (index, base) in &self.dynamic_base_solids {
-            if base.entity != entity {
-                continue;
-            }
+        for (index, base) in self.dynamic_base_solids.get(&entity).into_iter().flatten() {
             moved += 1;
             // 平移凸体：原地从 base 基准重算，避免每 tick clone Vec<Plane> 产生堆分配。
             let dst = &mut self.solids[*index];
@@ -1755,6 +1752,10 @@ impl World {
                 continue;
             }
             let dst = &mut self.ladders[*index];
+            dst.facing = match rotation {
+                Some((_, axes)) => axes.map(|row| dot(&row, &base.facing)),
+                None => base.facing,
+            };
             dst.min = [
                 base.min[0] + offset[0],
                 base.min[1] + offset[1],
@@ -1805,8 +1806,7 @@ impl World {
 
         let src_solids: Vec<Brush> = self
             .dynamic_base_solids
-            .iter()
-            .filter(|(_, b)| b.entity == src_entity)
+            .get(&src_entity).into_iter().flatten()
             .map(|(_, b)| b.clone())
             .collect();
         let src_ladders: Vec<LadderVolume> = self
@@ -1831,7 +1831,7 @@ impl World {
                 idx
             };
             self.dynamic_solid_indices.push(slot);
-            self.dynamic_base_solids.push((slot, cloned));
+            self.dynamic_base_solids.entry(dst_entity).or_default().push((slot, cloned));
             cloned_count += 1;
         }
         for base in &src_ladders {
@@ -1873,17 +1873,14 @@ impl World {
         }
         self.entity_rotations.remove(&entity);
         let mut removed = 0usize;
-        for (slot, base) in &self.dynamic_base_solids {
-            if base.entity == entity {
-                let b = &mut self.solids[*slot];
+        if let Some(brushes) = self.dynamic_base_solids.remove(&entity) {
+            removed = brushes.len();
+            for (slot, _) in brushes {
+                let b = &mut self.solids[slot];
                 b.planes.clear();
                 b.entity = -2;
-                self.free_solid_slots.push(*slot);
-                removed += 1;
+                self.free_solid_slots.push(slot);
             }
-        }
-        if removed > 0 {
-            self.dynamic_base_solids.retain(|(_, b)| b.entity != entity);
             let solids = &self.solids;
             self.dynamic_solid_indices
                 .retain(|&idx| solids[idx].entity >= 0 && !solids[idx].planes.is_empty());

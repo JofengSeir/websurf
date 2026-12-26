@@ -30,7 +30,7 @@ import {
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
 import { Variant } from '../../../../src/ts-shared/entity/variant.js';
 import type { EntityEvent } from '../../../../src/ts-shared/entity/types.js';
-import type { AttackResult, FrameOverlay, ViewHit, ViewRay } from '../../../../src/renderer-shared/weapon/types.js';
+import type { AttackResult, FrameOverlay, ViewRay } from '../../../../src/renderer-shared/weapon/types.js';
 
 /** 视觉俯仰钳制（度）：与 Rust `player::PITCH_CLAMP`（89）一致。 */
 const VIEW_PITCH_CLAMP = 89;
@@ -328,11 +328,6 @@ export class RendererMain extends RendererMainBase {
       right: [right.x, right.y, right.z],
       up: [up.x, up.y, up.z],
     };
-  }
-
-  /** 沿当前视线查询静态世界表面；worker 模式主线程无场景，返回 null。 */
-  raycastView(maxDistance = 4096): ViewHit | null {
-    return this.session?.raycastView(maxDistance) ?? null;
   }
 
   /** 注册/注销主场景渲染之后的第一人称叠加层。 */

@@ -960,10 +960,7 @@ impl PhysWorld {
             return false;
         }
         let feet = self.player.origin;
-        for (index, base) in &self.world.dynamic_base_solids {
-            if base.entity != entity {
-                continue;
-            }
+        for (index, _) in self.world.dynamic_base_solids.get(&entity).into_iter().flatten() {
             let brush = &self.world.solids[*index];
             let min: [f64; 3] = std::array::from_fn(|i| brush.min[i] - delta[i]);
             let max: [f64; 3] = std::array::from_fn(|i| brush.max[i] - delta[i]);
@@ -993,10 +990,7 @@ impl PhysWorld {
         let p_max = [origin[0] + maxs[0], origin[1] + maxs[1], origin[2] + maxs[2]];
         let mut push = [0.0_f64; 3];
         let mut hit = false;
-        for (index, base) in &self.world.dynamic_base_solids {
-            if base.entity != entity {
-                continue;
-            }
+        for (index, _) in self.world.dynamic_base_solids.get(&entity).into_iter().flatten() {
             let brush = &self.world.solids[*index];
             let (b_min, b_max) = (brush.min, brush.max);
             if p_max[0] <= b_min[0] || p_min[0] >= b_max[0] {
