@@ -909,18 +909,50 @@ pub(crate) fn append_prop_hulls(
 ) {
     use super::common::{WasmBrush, WasmBrushPlane};
     use websurf_phys::phys::{phy_hulls, world::TriMesh};
-    let ids: std::collections::HashSet<u32> = bsp.entities.iter().enumerate()
-        .filter(|(_, e)| {
-            matches!(e.prop("classname").ok(), Some("prop_dynamic" | "prop_dynamic_override"))
-                && e.prop("solid").ok() == Some("6")
-                && e.prop("defaultanim").unwrap_or("").is_empty()
-                && e.prop("randomanimation").ok() != Some("1")
-        })
-        .map(|(id, _)| id as u32).collect();
-    if ids.is_empty() { return; }
+    let mut boxes = std::collections::HashSet::new();
+    let mut ids = std::collections::HashSet::new();
+    for (index, e) in bsp.entities.iter().enumerate() {
+        if !matches!(e.prop("classname").ok(), Some("prop_dynamic" | "prop_dynamic_override")) {
+            continue;
+        }
+        match e.prop("solid").ok() {
+            Some("2") => { boxes.insert(index as u32); }
+            Some("6") if e.prop("defaultanim").unwrap_or("").is_empty()
+                && e.prop("randomanimation").ok() != Some("1") => { ids.insert(index as u32); }
+            _ => {}
+        }
+    }
+    if ids.is_empty() && boxes.is_empty() { return; }
     let Ok(pak) = processor.collect_models_for(bsp, websurf_wasm_core::render_bundle::VhvLog::Always) else { return; };
-    let entities: Vec<_> = model_integrator::collect_model_entities(bsp).into_iter()
-        .filter(|e| ids.contains(&e.source.entity_index)).collect();
+    let mut entities = model_integrator::collect_model_entities(bsp);
+    if !boxes.is_empty() {
+        // SOLID_BBOX 使用模型头的轴对齐 hull，不依赖 PHY，也不随初始模型角度旋转。
+        let boxed: Vec<_> = entities.iter().filter(|e| boxes.contains(&e.source.entity_index)).cloned().collect();
+        for model in &pak.models {
+            let placements = model_integrator::resolve_placements(&model.name, &boxed, &[]);
+            if placements.is_empty() { continue; }
+            let Ok(mdl) = websurf_wasm_core::vmdl::Mdl::read(&model.mdl) else { continue };
+            for p in placements {
+                let Some(src) = p.source else { continue };
+                let [min, max] = mdl.header.bounding_box.map(|v| {
+                    pakfile_models::place_point(model_integrator::map_coords([v.x, v.y, v.z]), p.translation, None, p.scale)
+                });
+                if !(0..3).all(|i| min[i].is_finite() && max[i].is_finite() && min[i] < max[i]) { continue; }
+                let mut planes = Vec::with_capacity(6);
+                for axis in 0..3 {
+                    for (sign, dist) in [(1.0, max[axis]), (-1.0, -min[axis])] {
+                        let mut normal = [0.0; 3];
+                        normal[axis] = sign;
+                        planes.push(WasmBrushPlane { normal, dist, is_real_face: None, is_bevel: None });
+                    }
+                }
+                out.push(WasmBrush { entity: src.entity_index as i32, min, max, planes,
+                    start_solid: true, is_solid: true, is_ladder: false });
+            }
+        }
+    }
+    entities.retain(|e| ids.contains(&e.source.entity_index));
+    if entities.is_empty() { return; }
     for_each_phy_mesh(bsp, &pak, Some(&entities), |id, mesh| {
         let Some(id) = id else { return; };
         let tri = TriMesh {

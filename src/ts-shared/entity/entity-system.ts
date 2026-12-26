@@ -744,8 +744,8 @@ export class EntitySystem implements EntityRuntime {
           // 静态 brush 没有可移除的克隆组；只摘逻辑会让母版继续挡路，必须同时关闭碰撞与显隐。
           this.host.setBrushEnabled?.(entity.index, false);
         } else if (cls.startsWith('prop_dynamic') || cls.startsWith('prop_physics')) {
-          // Kill 同步移除实体所属的 PHY 凸体，普通 TurnOff 仍只隐藏模型。
-          if (cls.startsWith('prop_dynamic') && entity.getRaw('solid')?.trim() === '6') {
+          // Kill 同步移除实体所属的碰撞体，普通 TurnOff 仍只隐藏模型。
+          if (cls.startsWith('prop_dynamic') && ['2', '6'].includes(entity.getRaw('solid')?.trim() ?? '')) {
             this.host.setBrushEnabled?.(entity.index, false);
           }
           this.host.setPropVisible?.(entity.index, false);
