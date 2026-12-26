@@ -231,6 +231,7 @@ const APP_ONLY_ALLOW = {
   'src/ts-shared/gameplay/weapons/weapon-state.ts': ['debug'],
   // ZE 进攻路线仅 debug 按需挂载（侧栏开关），不进 game/viewer 产物以节省空间。
   'src/ts-shared/gameplay/ze-route/ze-route.ts': ['debug'],
+  'src/ts-shared/gameplay/ze-route/ze-route-session.ts': ['debug'],
   'src/ts-shared/gameplay/ze-route/ze-route-nav.ts': ['debug'],
   'src/ts-shared/gameplay/ze-route/ze-route-world.ts': ['debug'],
   'src/ts-shared/gameplay/ze-route/ze-route-reachability.ts': ['debug'],

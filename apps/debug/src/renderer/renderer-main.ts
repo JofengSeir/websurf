@@ -55,6 +55,7 @@ import type { LightingMode } from '../../../../src/renderer-shared/shader/lightm
 import { RenderSession } from '../../../../src/renderer-shared/scene/render-session.js';
 import { BrushEntityVisibility } from '../../../../src/renderer-shared/scene/brush-entity-visibility.js';
 import { createZeRouteOverlay, type ZeRouteOverlayHandle } from '../../../../src/renderer-shared/scene/ze-route-overlay.js';
+import { createZeRouteSession } from '../../../../src/ts-shared/gameplay/ze-route/ze-route-session.js';
 import { InteractVisualizer } from '../../../../src/debug-tools/interact-visualizer.js';
 import { InteractUi } from '../../../../src/debug-tools/interact-ui.js';
 import { collectEntityChain, entityDisplayName, entityHasOutputs, resolveTargetEntities } from '../../../../src/debug-tools/entity-chain.js';
@@ -126,6 +127,7 @@ export class RendererMain extends RendererMainBase {
   /** ZE 进攻路线图层（当前地图为 ZE 时显示；换图释放）。 */
   private zeRouteEnabled = false;
   private zeRouteOverlay: ZeRouteOverlayHandle | null = null;
+  private zeRouteSession: ReturnType<typeof createZeRouteSession> | null = null;
   /** 当前地图元数据名，供 ZE 路线识别。 */
   private loadedMapName = '';
   /** 核心武器在场景主渲染之后追加的第一人称叠加层（例如枪模）；null 表示零成本。 */
@@ -549,13 +551,12 @@ export class RendererMain extends RendererMainBase {
   }
 
   private mountZeRouteOverlay(): void {
-    this.zeRouteOverlay?.dispose();
-    this.zeRouteOverlay = null;
+    this.disposeZeRoute();
     if (!this.zeRouteEnabled || !this.gameplay || !this.scene) return;
-    this.zeRouteOverlay = createZeRouteOverlay({
+    this.zeRouteOverlay = createZeRouteOverlay({ getSceneRoot: () => this.scene });
+    this.zeRouteSession = createZeRouteSession({
       getGameplay: () => this.gameplay,
       getPhys: () => this.predPhys,
-      getSceneRoot: () => this.scene,
       getMapName: () => this.loadedMapName,
       getPlayerState: () => this.predPhys?.state() as { posX?: number; posY?: number; posZ?: number } | null ?? null,
       getPlayerEntityIndex: () => this.gameplay?.system?.getPlayer()?.index ?? null,
@@ -563,8 +564,16 @@ export class RendererMain extends RendererMainBase {
     });
   }
 
+  private disposeZeRoute(): void {
+    this.zeRouteSession?.dispose();
+    this.zeRouteSession = null;
+    this.zeRouteOverlay?.dispose();
+    this.zeRouteOverlay = null;
+  }
+
   private setupGameplay(entityIoJson?: string, teleportJson?: string, mapName?: string): void {
     this.setupGameplayHost(entityIoJson, {
+      onRoundReset: () => this.zeRouteSession?.reset(),
       initialUserSpeedCap: this.config.physics.maxHorizontalSpeed,
       teleportJson,
       mapName,
@@ -791,8 +800,7 @@ export class RendererMain extends RendererMainBase {
 
   /** 卸载当前地图的渲染资源与本地状态（`loadScene` 开头、app.ts 的换图入口都会调用）。 */
   disposeScene(): void {
-    this.zeRouteOverlay?.dispose();
-    this.zeRouteOverlay = null;
+    this.disposeZeRoute();
     // 实体副作用宿主（含实体系统）先释放：它持有玩家实体与 I/O 队列，换图必须重建
     this.gameplay?.dispose();
     this.gameplay = null;
@@ -1022,6 +1030,7 @@ export class RendererMain extends RendererMainBase {
     else if (this.simClock?.running) this.simClock.pump(frameNow);
     // 渲染前补跑一次视觉线：消费本 rAF 新入队的鼠标增量，并按 VSync 相位扣减唤醒抖动。
     this.stepVisual(frameNow, pacing.overshootSec);
+    if (this.zeRouteSession) this.zeRouteOverlay?.update(this.zeRouteSession.step(now), now);
 
     if (this.pathRecorder.isRecording && this.predReady && !this.isPoseHeld() && Number.isFinite(this.lastCamPose.x)) {
       const dtRender = this.lastRenderRecordAtMs > 0

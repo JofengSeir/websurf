@@ -19,7 +19,10 @@ const esbuild = createRequire(import.meta.url)(resolveEsbuild());
 const tmpDir = mkdtempSync(path.join(tmpdir(), 'websurf-ze-route-'));
 process.on('exit', () => { try { rmSync(tmpDir, { recursive: true, force: true }); } catch { /* 清理失败不影响结论 */ } });
 const built = await esbuild.build({
-  entryPoints: [path.join(root, 'src/ts-shared/gameplay/ze-route/ze-route.ts')],
+  stdin: {
+    contents: "export * from './ze-route.ts'; export { createZeRouteSession } from './ze-route-session.ts';",
+    resolveDir: path.join(root, 'src/ts-shared/gameplay/ze-route'),
+  },
   bundle: true, platform: 'node', format: 'esm', target: 'node20', write: false, logLevel: 'silent',
 });
 const outFile = path.join(tmpDir, 'ze-route.mjs');
@@ -58,6 +61,36 @@ function buildMap(initial = {}) {
   });
   return { entities: [filterT, filterCt, dest1, dest2, tSpawn, ctSpawn, tp1, tp2, ctTp], filterT, filterCt, dest1, dest2, tSpawn, ctSpawn, tp1, tp2, ctTp };
 }
+
+test('ZE 会话重开取消分片任务，重建锚点，卸载后不再推进', () => {
+  const m = buildMap();
+  const jobs = [];
+  const session = route.createZeRouteSession({
+    getGameplay: () => ({ system: { entList: m }, playerTeam: 2, playerAlive: true }),
+    getPhys: () => ({ debug_line_trace: () => [] }),
+    getMapName: () => 'ze_test',
+    getPlayerState: () => ({ posX: 100, posY: 0, posZ: 100 }),
+  }, () => {
+    const job = { steps: 0, cancelled: 0, progress: {}, step() { this.steps++; return false; }, cancel() { this.cancelled++; } };
+    jobs.push(job);
+    return job;
+  });
+  assert.equal(session.step(0).tAnchor.kind, 't-spawn');
+  session.step(10);
+  assert.equal(jobs.length, 1);
+  m.tp1.disabled = false;
+  assert.equal(session.step(500).tAnchor.kind, 't-teleport');
+  assert.equal(jobs[0].cancelled, 1);
+  session.reset();
+  assert.equal(jobs[1].cancelled, 1);
+  assert.equal(session.step(501).tAnchor.kind, 't-spawn');
+  assert.equal(jobs[1].steps, 1);
+  session.dispose();
+  session.dispose();
+  assert.equal(session.step(2000).visible, false);
+  assert.equal(jobs.length, 3);
+  assert.equal(jobs[2].cancelled, 1);
+});
 
 test('isZeMapName 识别 ze_/路径/非 ZE 地图', () => {
   assert.equal(isZeMapName('ze_grau_s3_2'), true);

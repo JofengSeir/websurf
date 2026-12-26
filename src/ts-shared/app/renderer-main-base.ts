@@ -128,6 +128,7 @@ export interface GameplayHostOptions {
   onPlayerHealthChange?: (health: number, alive: boolean) => void;
   onPlayerTeamChange?: (team: number) => void;
   onRoundStateChange?: (state: RoundState) => void;
+  onRoundReset?: () => void;
   /** 运行期 worldtext 更新；默认已写入 RenderSession，再由该钩子转发到 Worker/宿主。 */
   onWorldTextChange?: (entity: number, update: WorldTextUpdate) => void;
   /** 运行期 thruster 状态；视觉侧方法或宿主钩子由上层接入。 */
@@ -742,6 +743,7 @@ export abstract class RendererMainBase {
         this.onRoundStateChange?.(state);
       },
       onRoundTransition: (kind, info) => {
+        opts.onRoundReset?.();
         // 新回合会复用实体编号，首个位姿必须直达主线程和 Worker，不能与旧样本插值。
         this.brushOffsetTracks.clear();
         this.brushRotTracks.clear();
