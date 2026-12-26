@@ -1141,12 +1141,13 @@ function trackTrainStep(entity: Entity): void {
     return;
   }
   const dx = next.origin[0] - entity.origin[0];
-  const dy = next.origin[1] - entity.origin[1];
+  const nextY = next.origin[1] + entity.getNumber('height', 0);
+  const dy = nextY - entity.origin[1];
   const dz = next.origin[2] - entity.origin[2];
   const dist = Math.hypot(dx, dy, dz);
   const move = speed * elapsed;
   if (dist <= move || dist <= 1e-4) {
-    entity.origin = [next.origin[0], next.origin[1], next.origin[2]];
+    entity.origin = [next.origin[0], nextY, next.origin[2]];
     entity.set('trainCurrentTrack', next);
     const nextName = next.getString('target', '');
     const following = trackTrainResolveTrack(entity, nextName);
@@ -1230,7 +1231,7 @@ export const FuncTrackTrainClass: EntityClass = {
     input('TeleportToPathTrack', FIELD_STRING, (e, d) => {
       const track = trackTrainResolveTrack(e, d.value.string());
       if (!track) return;
-      e.origin = [track.origin[0], track.origin[1], track.origin[2]];
+      e.origin = [track.origin[0], track.origin[1] + e.getNumber('height', 0), track.origin[2]];
       e.set('trainCurrentTrack', track);
       e.set('trainNextTrack', trackTrainResolveTrack(e, track.getString('target', '')));
       trackTrainEmitOffset(e);
@@ -1251,11 +1252,13 @@ export const FuncTrackTrainClass: EntityClass = {
     if (e.markedForDeletion) return;
     const first = trackTrainResolveTrack(e, e.getString('target', ''));
     if (!first) return;
-    e.origin = [first.origin[0], first.origin[1], first.origin[2]];
+    e.origin = [first.origin[0], first.origin[1] + e.getNumber('height', 0), first.origin[2]];
     e.set('trainCurrentTrack', first);
     e.set('trainNextTrack', trackTrainResolveTrack(e, first.getString('target', '')));
     trackTrainEmitOffset(e);
     first.fire('OnPass', e, first);
+    // 轨道解析后才能起步。speed 是速度上限，单独设置它的列车仍需等待启动输入。
+    if (e.getNumber('startspeed', 0) > 0) trackTrainStart(e);
   },
 };
 

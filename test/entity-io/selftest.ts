@@ -503,6 +503,24 @@ check('A21 point_template：蓝图快照摘除母版，ForceSpawn 克隆新实�
   sys.dispose();
 });
 
+check('轨道车按 startspeed 自动起步，保持轨道高度并派发终点输出', () => {
+  const { sys } = fixture([
+    block('path_track', [['targetname', 'begin'], ['target', 'end'], ['origin', '0 0 10']]),
+    block('path_track', [['targetname', 'end'], ['origin', '0 0 110'], ['OnPass', '!activator,Kill,,0,-1']]),
+    block('func_tracktrain', [['targetname', 'auto'], ['target', 'begin'], ['speed', '400'], ['startspeed', '100'], ['height', '4']]),
+    block('func_tracktrain', [['targetname', 'manual'], ['target', 'begin'], ['speed', '400']]),
+  ]);
+  const train = sys.entList.findFirstByName('auto')!;
+  eq(train.origin[1], 14, '起点离轨高度');
+  for (let i = 0; i < 32; i++) sys.frame(1 / 64);
+  eq(train.origin[1], 64, '按初速度推进');
+  eq(sys.entList.findFirstByName('manual')!.origin[1], 10, '仅设最大速度时静止');
+  for (let i = 0; i < 33; i++) sys.frame(1 / 64);
+  eq(train.origin[1], 114, '终点离轨高度');
+  assert(train.markedForDeletion, '终点 OnPass 清理列车');
+  sys.dispose();
+});
+
 check('A22 env_entity_maker：ForceSpawn / ForceSpawnAtEntityOrigin 按落点偏移克隆', () => {
   const blocks = [
     block('point_template', [['targetname', 'tpl_maker'], ['origin', '0 0 0'], ['Template01', 'm_brush']]),
