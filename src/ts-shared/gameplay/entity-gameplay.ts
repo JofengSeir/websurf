@@ -149,6 +149,7 @@ export interface GameplayPhysLike {
   /** 运行期开关某个实体的传送触发区域（`trigger_teleport` 的 `Enable`/`Disable`）。 */
   set_teleport_enabled?(entity: number, enabled: boolean): boolean;
   owns_teleport?(entity: number, target: string): boolean;
+  set_brush_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   set_teleport_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   /** 查询实体传送区域当前是否启用（诊断/重放用；实现缺失时视为未知）。 */
   teleport_enabled?(entity: number): boolean;
@@ -852,6 +853,7 @@ export class EntityGameplay {
         for (const index of previousRotated) {
           if (!attached.getEntity(index) || this.brushRotation.has(index)) continue;
           phys?.set_teleport_rotation?.(index, 0, 0, 0, 0, 0, 0);
+          phys?.set_brush_rotation?.(index, 0, 0, 0, 0, 0, 0);
           this.options.onBrushRotationChange?.(index, [0, 0, 0]);
         }
       }
@@ -953,6 +955,13 @@ export class EntityGameplay {
           // 地图 I/O 设过位置（例如出生即开启的门；movelinear 的初相位也走同一镜像）。
           for (const [entity, offset] of this.brushOffset) {
             phys.set_brush_offset?.(entity, offset[0], offset[1], offset[2]);
+          }
+          for (const index of this.brushRotation.keys()) {
+            const ent = this.entitySystem.getEntity(index);
+            const rotation = ent?.get<[number, number, number]>('brushRotationRad');
+            if (ent && rotation && !ent.classname.startsWith('trigger')) {
+              phys.set_brush_rotation?.(index, ...this.baseCoordsOf(ent).origin, ...rotation);
+            }
           }
           // 传送区开关镜像重放：`load` 后、物理实例建立前发生的阶段推进
           // （`tp_stage01/02` 的 Enable）要补到新世界。
@@ -2440,7 +2449,7 @@ export class EntityGameplay {
     ));
   }
 
-  /** 同步绝对旋转到逻辑体积、物理传送入口和渲染镜像。 */
+  /** 同步绝对旋转到逻辑体积、物理刷体、传送入口和渲染镜像。 */
   private setBrushRotationTotal(entity: number, angles: [number, number, number]): void {
     this.brushRotation.set(entity, angles);
     const ent = this.entitySystem?.getEntity(entity);
@@ -2457,6 +2466,8 @@ export class EntityGameplay {
         if (ent.classname.startsWith('trigger_teleport')) {
           this.options.getPhys()?.set_teleport_rotation?.(entity, ...coords.origin, ...delta);
         }
+      } else {
+        this.options.getPhys()?.set_brush_rotation?.(entity, ...this.baseCoordsOf(ent).origin, ...delta);
       }
     }
     this.options.onBrushRotationChange?.(entity, angles);

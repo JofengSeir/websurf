@@ -101,3 +101,19 @@ fn clone_rejects_invalid_inputs_without_mutating_world() {
     assert_eq!(pw.clone_brush_entity(1, 10, f64::NAN, 0.0, 0.0), 0);
     assert_eq!(pw.world.solids.len(), base_len);
 }
+
+#[test]
+fn live_rotation_tracks_moving_pivot_without_drift_and_resets() {
+    let mut pw = setup_world(5, true);
+    let free = |pw: &mut PhysWorld, p| pw.world.is_position_free(&p, &[-1.; 3], &[1.; 3]);
+    for _ in 0..2 {
+        pw.set_brush_rotation(5, 100., 50., 0., 0., 0., std::f64::consts::FRAC_PI_2);
+    }
+    assert!(free(&mut pw, [0., 50., 0.]));
+    assert!(!free(&mut pw, [100., -50., 0.]));
+    pw.set_brush_offset(5, 200., 0., 0.);
+    assert!(!free(&mut pw, [300., -50., 0.]));
+    pw.set_brush_rotation(5, 0., 0., 0., 0., 0., 0.);
+    assert!(free(&mut pw, [300., -50., 0.]));
+    assert!(!free(&mut pw, [200., 50., 0.]));
+}

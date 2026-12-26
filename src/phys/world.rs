@@ -1416,6 +1416,7 @@ pub struct World {
     /// 运行期移动 brush（`func_movelinear` / `func_door` 等）按**实体**整体平移，
     /// 见 [`World::set_entity_offset`]；`solids` 里存的是「基准几何 + 当前位移」的副本。
     pub entity_offsets: Vec<V3>,
+    entity_rotations: std::collections::HashMap<i32, (V3, [V3; 3])>,
     /// `entity >= 0` 的 brush 在 `solids` 里的原始下标（`build_index` /
     /// `capture_base_solids` 现扫）。它们不进静态网格，每次查询按扫掠盒 AABB 现场过滤。
     pub(crate) dynamic_solid_indices: Vec<usize>,
@@ -1574,6 +1575,7 @@ impl World {
             tri_meshes: Vec::new(),
             entity_solid: Vec::new(),
             entity_offsets: Vec::new(),
+            entity_rotations: Default::default(),
             dynamic_solid_indices: Vec::new(),
             dynamic_base_solids: Vec::new(),
             dynamic_base_ladders: Vec::new(),
@@ -1665,6 +1667,22 @@ impl World {
         self.capture_dynamic_base_ladders();
     }
 
+    /// 相对动态基准的绝对姿态。克隆时的旋转已经包含在基准中。
+    pub fn set_entity_rotation(&mut self, entity: i32, pivot: V3, axes: Option<[V3; 3]>) {
+        if entity < 0 { return; }
+        if let Some(rows) = axes {
+            if !self.dynamic_base_solids.iter().any(|(_, b)| b.entity == entity)
+                && !self.dynamic_base_ladders.iter().any(|(_, b)| b.entity == entity) {
+                return;
+            }
+            self.entity_rotations.insert(entity, (pivot, rows));
+        } else if self.entity_rotations.remove(&entity).is_none() {
+            return;
+        }
+        let offset = self.entity_offsets.get(entity as usize).copied().unwrap_or_default();
+        self.set_entity_offset(entity, offset);
+    }
+
     /// 运行期平移某个实体的全部 brush（电梯 / 移动平台 / 可移动门）。
     ///
     /// `offset` 是相对**基准几何**的位移（绝对量，不是增量）：每次按
@@ -1695,6 +1713,9 @@ impl World {
             self.entity_offsets.resize(entity_index + 1, [0.0; 3]);
         }
         self.entity_offsets[entity_index] = offset;
+        let rotation = self.entity_rotations.get(&entity).map(|(pivot, rows)| {
+            (std::array::from_fn(|i| pivot[i] + offset[i]), *rows)
+        });
         let mut moved = 0usize;
         for (index, base) in &self.dynamic_base_solids {
             if base.entity != entity {
@@ -1723,6 +1744,9 @@ impl World {
                     + base_plane.normal[1] * offset[1]
                     + base_plane.normal[2] * offset[2];
             }
+            if let Some((pivot, axes)) = rotation {
+                rotate_clone(&mut dst.planes, &mut dst.min, &mut dst.max, pivot, axes);
+            }
         }
         // 梯子也随所属实体一起平移（门的 LADDER 面、移动平台上的梯子等）：
         // 与 solids 同口径从动态基准快照原地重算，避免累加漂移与每 tick 堆分配。
@@ -1750,6 +1774,9 @@ impl World {
                     + base_plane.normal[0] * offset[0]
                     + base_plane.normal[1] * offset[1]
                     + base_plane.normal[2] * offset[2];
+            }
+            if let Some((pivot, axes)) = rotation {
+                rotate_clone(&mut dst.planes, &mut dst.min, &mut dst.max, pivot, axes);
             }
         }
         moved
@@ -1844,6 +1871,7 @@ impl World {
         if entity < 0 {
             return 0;
         }
+        self.entity_rotations.remove(&entity);
         let mut removed = 0usize;
         for (slot, base) in &self.dynamic_base_solids {
             if base.entity == entity {

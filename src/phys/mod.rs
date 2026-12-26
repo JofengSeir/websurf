@@ -941,9 +941,9 @@ impl PhysWorld {
         let delta = [x - previous[0], y - previous[1], z - previous[2]];
         let moved = self.world.set_entity_offset(entity, [x, y, z]);
         if moved > 0 && !self.noclip && (delta[0] != 0.0 || delta[1] != 0.0 || delta[2] != 0.0) {
-            let carried = self.carry_player_on_moved_brush(entity, previous, delta);
+            let carried = self.carry_player_on_moved_brush(entity, delta);
             if !carried && (delta[0].abs() > 1e-6 || delta[2].abs() > 1e-6) {
-                self.push_player_by_moved_brush(entity, [x, y, z], delta);
+                self.push_player_by_moved_brush(entity, delta);
             }
         }
         moved
@@ -952,28 +952,21 @@ impl PhysWorld {
     /// 玩家站在本次被移动的 brush 上时，把玩家一起带走（Source 的 `CBaseEntity` 载客语义
     /// 的等价近似）：只做平移，不改速度/视角；不在其上或悬空则不动。
     ///
-    /// 判定用**移动前**的几何（`dynamic_base_solids + previous`）：脚底 y 与 brush 顶面差 ≤ 2 HU、
+    /// 判定用**移动前**的几何（`当前包围盒减去本次位移`）：脚底 y 与 brush 顶面差 ≤ 2 HU、
     /// 水平位置落在 brush AABB 外扩 2 HU 内即视为「站在上面」。命中第一个这样的 brush 就
     /// 整段位移，忽略其余 brush。
-    fn carry_player_on_moved_brush(&mut self, entity: i32, previous: [f64; 3], delta: [f64; 3]) -> bool {
+    fn carry_player_on_moved_brush(&mut self, entity: i32, delta: [f64; 3]) -> bool {
         if !self.player.on_ground {
             return false;
         }
         let feet = self.player.origin;
-        for (_, base) in &self.world.dynamic_base_solids {
+        for (index, base) in &self.world.dynamic_base_solids {
             if base.entity != entity {
                 continue;
             }
-            let min = [
-                base.min[0] + previous[0],
-                base.min[1] + previous[1],
-                base.min[2] + previous[2],
-            ];
-            let max = [
-                base.max[0] + previous[0],
-                base.max[1] + previous[1],
-                base.max[2] + previous[2],
-            ];
+            let brush = &self.world.solids[*index];
+            let min: [f64; 3] = std::array::from_fn(|i| brush.min[i] - delta[i]);
+            let max: [f64; 3] = std::array::from_fn(|i| brush.max[i] - delta[i]);
             let on_top = (feet[1] - max[1]).abs() <= 2.0;
             let inside_x = feet[0] >= min[0] - 2.0 && feet[0] <= max[0] + 2.0;
             let inside_z = feet[2] >= min[2] - 2.0 && feet[2] <= max[2] + 2.0;
@@ -988,7 +981,7 @@ impl PhysWorld {
     }
 
     /// 水平移动的实心 brush 撞上玩家时把玩家沿前进方向往前挤开，避免矿车/移动门直接穿人。
-    fn push_player_by_moved_brush(&mut self, entity: i32, current: [f64; 3], delta: [f64; 3]) {
+    fn push_player_by_moved_brush(&mut self, entity: i32, delta: [f64; 3]) {
         let idx = entity as usize;
         if idx < self.world.entity_solid.len() && !self.world.entity_solid[idx] {
             return;
@@ -1000,20 +993,12 @@ impl PhysWorld {
         let p_max = [origin[0] + maxs[0], origin[1] + maxs[1], origin[2] + maxs[2]];
         let mut push = [0.0_f64; 3];
         let mut hit = false;
-        for (_, base) in &self.world.dynamic_base_solids {
+        for (index, base) in &self.world.dynamic_base_solids {
             if base.entity != entity {
                 continue;
             }
-            let b_min = [
-                base.min[0] + current[0],
-                base.min[1] + current[1],
-                base.min[2] + current[2],
-            ];
-            let b_max = [
-                base.max[0] + current[0],
-                base.max[1] + current[1],
-                base.max[2] + current[2],
-            ];
+            let brush = &self.world.solids[*index];
+            let (b_min, b_max) = (brush.min, brush.max);
             if p_max[0] <= b_min[0] || p_min[0] >= b_max[0] {
                 continue;
             }
@@ -1182,6 +1167,18 @@ impl PhysWorld {
     /// 只有原生几何和落点都可用的入口才由物理独占触碰传送。
     pub fn owns_teleport(&self, entity: i32, target: &str) -> bool {
         entity >= 0 && self.teleport.owns_entry(entity as usize, target)
+    }
+
+    /// 枢轴为未平移时的世界坐标，旋转使用 Three XYZ 欧拉角（弧度）。
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_brush_rotation(
+        &mut self, entity: i32, px: f64, py: f64, pz: f64, rx: f64, ry: f64, rz: f64,
+    ) {
+        if entity < 0 || !all_finite(&[px, py, pz, rx, ry, rz]) {
+            return;
+        }
+        let axes = (rx != 0.0 || ry != 0.0 || rz != 0.0).then(|| three_rotation_axes(rx, ry, rz));
+        self.world.set_entity_rotation(entity, [px, py, pz], axes);
     }
 
     /// 枢轴为未平移时的世界坐标，旋转使用 Three XYZ 欧拉角（弧度）。
