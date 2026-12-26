@@ -386,7 +386,8 @@ export class SpriteGlows {
         if (!dyn.sprite.visible) continue;
         let w = Math.max(0, dyn.width);
         let h = Math.max(0, dyn.height);
-        if (dyn.rendermode === 3 || dyn.rendermode === 9) {
+        // WorldGlow 使用地图给定的世界尺寸，按距离放大会让地下精灵边缘穿过地板。
+        if (dyn.rendermode === 3) {
           const dist = Math.hypot(dyn.origin[0] - camPos.x, dyn.origin[1] - camPos.y, dyn.origin[2] - camPos.z);
           const distBoost = 1 + Math.min(1.6, dist / 900);
           w *= distBoost;
@@ -439,8 +440,8 @@ export class SpriteGlows {
         }
         let halfW = Math.max(0, entity.width) * 0.5;
         let halfH = Math.max(0, entity.height) * 0.5;
-        // Source rendermode 3 (Glow) / 9 (WorldGlow)：远距适度保底缩放，避免路灯光晕在远处缩成亚像素闪烁。
-        if (entity.rendermode === 3 || entity.rendermode === 9) {
+        // 仅 Glow 补偿远距尺寸，WorldGlow 与动态精灵保持相同的世界尺寸。
+        if (entity.rendermode === 3) {
           const dist = Math.hypot(
             entity.origin[0] - camPos.x,
             entity.origin[1] - camPos.y,
