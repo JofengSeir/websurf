@@ -1,6 +1,6 @@
 /** `CGlobalEntityList` 的 1:1 复刻（引擎侧全局实体链表 + 名字查找）。 */
 import type { Entity } from './base-entity.js';
-import { g_Runtime, type EntityLike } from './types.js';
+import { type EntityLike } from './types.js';
 
 function asciiFoldUp(c: number): number {
   return c >= 97 && c <= 122 ? c - 32 : -1;
@@ -85,6 +85,8 @@ interface NameRecord {
 }
 
 export class EntityList {
+  constructor(private readonly player: () => Entity | null = () => null) {}
+
   /** `CEntInfo` 链表：实体按地图加载顺序排列，不可随意排序。 */
   readonly entities: Entity[] = [];
 
@@ -228,7 +230,7 @@ export class EntityList {
       case 'pvsplayer':
       case 'picker':
         // 结构槽只能约束到 EntityRef；装配方放的是具体 Entity。
-        return g_Runtime.player as Entity | null;
+        return this.player();
       case 'activator':
         return (activator as Entity | null) ?? null;
       case 'caller':

@@ -1,5 +1,5 @@
 /** `CEventAction` / `CBaseEntityOutput` / `COutput*` 家族的 1:1 复刻。 */
-import { g_Runtime, type EntityLike, type VariantLike } from './types.js';
+import { type IEventQueue, type EntityLike, type VariantLike } from './types.js';
 import {
   FIELD_BOOLEAN,
   FIELD_COLOR32,
@@ -73,6 +73,8 @@ export class EventAction {
 
 /** `CBaseEntityOutput`。`m_ActionList` 用数组表示，头插即 `unshift`。 */
 export class EntityOutput {
+  constructor(private readonly queue?: IEventQueue) {}
+
   /** `m_Value`：输出对象存的默认参数。 */
   protected value: Variant = new Variant();
   /** `m_ActionList`（单链表，头插）。 */
@@ -131,7 +133,7 @@ export class EntityOutput {
     let i = 0;
     while (i < this.actionList.length) {
       const ev = this.actionList[i];
-      const q = g_Runtime.eventQueue;
+      const q = this.queue;
       const target = ev.target ?? '';
       const input = ev.targetInput ?? '';
 
@@ -166,8 +168,8 @@ export class OutputEvent extends EntityOutput {
 
 /** `CEntityOutputTemplate<Type, fieldType>`：`Init` 只写值，`Set` 写值并 fire。子类决定默认参数的类型。 */
 export class OutputTyped extends EntityOutput {
-  constructor(private readonly outType: FieldType) {
-    super();
+  constructor(private readonly outType: FieldType, queue?: IEventQueue) {
+    super(queue);
   }
 
   init(value: unknown): void {
@@ -202,28 +204,28 @@ export class OutputTyped extends EntityOutput {
 }
 
 /** `COutputFloat` / `COutputInt` / ... 的工厂，与 SDK typedef 一一对应。 */
-export function makeOutput(kind: OutputKind): EntityOutput {
+export function makeOutput(kind: OutputKind, queue?: IEventQueue): EntityOutput {
   switch (kind) {
     case 'event':
-      return new OutputEvent();
+      return new OutputEvent(queue);
     case 'float':
-      return new OutputTyped(FIELD_FLOAT);
+      return new OutputTyped(FIELD_FLOAT, queue);
     case 'int':
-      return new OutputTyped(FIELD_INTEGER);
+      return new OutputTyped(FIELD_INTEGER, queue);
     case 'string':
-      return new OutputTyped(FIELD_STRING);
+      return new OutputTyped(FIELD_STRING, queue);
     case 'vector':
-      return new OutputTyped(FIELD_VECTOR);
+      return new OutputTyped(FIELD_VECTOR, queue);
     case 'color32':
-      return new OutputTyped(FIELD_COLOR32);
+      return new OutputTyped(FIELD_COLOR32, queue);
     case 'ehandle':
-      return new OutputTyped(FIELD_EHANDLE);
+      return new OutputTyped(FIELD_EHANDLE, queue);
     case 'variant':
       // COutputVariant = CEntityOutputTemplate<variant_t, FIELD_INPUT>。
       // SDK 的 variant_t::Set 没有 FIELD_INPUT 分支 ⇒ 落 default ⇒ FIELD_VOID（见 variant.ts 注释）。
-      return new OutputTyped(FIELD_INPUT);
+      return new OutputTyped(FIELD_INPUT, queue);
     default:
-      return new OutputEvent();
+      return new OutputEvent(queue);
   }
 }
 

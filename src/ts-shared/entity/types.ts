@@ -1,4 +1,4 @@
-/** Source 实体系统 —— 叶层数据结构、引擎全局量、公共类型与宿主接口（零内部 import，确保实体层无环）。 */
+/** Source 实体系统 —— 叶层数据结构、公共类型与宿主接口（零内部 import，确保实体层无环）。 */
 
 export type Vec3 = [number, number, number];
 
@@ -52,35 +52,6 @@ export interface IEventQueue {
   cancelEvents(caller: EntityRef | null): void;
 }
 
-/** 引擎全局量。对应 SDK 里的 `g_EventQueue`、`gEntList`、`gpGlobals->curtime`、`UTIL_PlayerByIndex(1)`。 */
-export interface RuntimeGlobals {
-  eventQueue: IEventQueue | null;
-  entList: IEntityList | null;
-  /** `!player` / `!picker` 的解析结果；viewer 这类无玩家端可为 null。 */
-  player: EntityRef | null;
-  /** `gpGlobals->curtime`（秒）。由 `EntitySystem.frame` 推进。 */
-  time: number;
-  /** `STRING` → 实体；`variant_t::Convert(FIELD_EHANDLE)` 用。 */
-  resolveEntityByName: ((name: string) => EntityRef | null) | null;
-}
-
-export const g_Runtime: RuntimeGlobals = {
-  eventQueue: null,
-  entList: null,
-  player: null,
-  time: 0,
-  resolveEntityByName: null,
-};
-
-/** 测试/重置用：把全局量恢复成未装配状态。 */
-export function resetRuntime(): void {
-  g_Runtime.eventQueue = null;
-  g_Runtime.entList = null;
-  g_Runtime.player = null;
-  g_Runtime.time = 0;
-  g_Runtime.resolveEntityByName = null;
-}
-
 export type FieldType =
   | 'void'
   | 'float'
@@ -117,7 +88,7 @@ export interface VariantLike {
   setColor32(r: number, g: number, b: number, a?: number): this;
   setFromField(ftype: FieldType, data: unknown): this;
   clone(): VariantLike;
-  convert(newType: FieldType): boolean;
+  convert(newType: FieldType, list?: IEntityList): boolean;
   toString(): string;
 }
 

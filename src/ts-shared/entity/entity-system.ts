@@ -3,7 +3,6 @@ import { Entity, TICK_NEVER_THINK, type CloneEntitySpec, type EntityRuntime } fr
 import { EventQueue, DEFAULT_MAX_EVENTS_PER_SERVICE } from './event-queue.js';
 import { makeOutput } from './entity-io.js';
 import { EntityList } from './entity-list.js';
-import { g_Runtime, resetRuntime } from './types.js';
 import { firstProp, parseEntityBlocks, stripHammerDuplicateSuffix, type KeyValuePair } from './map-data.js';
 import { entityStartsNonSolid } from './start-solid.js';
 import { Variant } from './variant.js';
@@ -144,8 +143,9 @@ const MAX_DIAG_EVENTS = 1024;
 export class EntitySystem implements EntityRuntime {
   readonly host: EntityHost;
   readonly allowDynamicOutputs: boolean;
-  readonly eventQueue = new EventQueue();
-  readonly entList = new EntityList();
+  private worldTime = 0;
+  readonly entList = new EntityList(() => this.playerEntity);
+  readonly eventQueue = new EventQueue(() => this.worldTime, this.entList);
   readonly events: EntityEvent[] = [];
 
   private readonly options: EntitySystemOptions;
@@ -181,7 +181,6 @@ export class EntitySystem implements EntityRuntime {
   private dynamicOutputCount = 0;
   private staticEntityCount = 0;
   private nextDynamicIndex = 0;
-  private readonly boundResolveByName = (name: string): Entity | null => this.entList.findFirstByName(name);
   private statsStructDirty = true;
   private cachedEntityCount = -1;
   private cachedDynOutputs = -1;
@@ -207,12 +206,10 @@ export class EntitySystem implements EntityRuntime {
       if (!names.has('health')) keyfields.push({ name: 'health', type: 'int', defaultValue: 100 });
       playerClass.keyfields = keyfields;
     }
-    this.bindGlobals();
     // SDK 里玩家是全局实体表的一员，但没有地图实体块；用 -1 作为伪序号。
     this.playerEntity = new Entity(-1, 'player', [], resolveClassChain('player'), this);
     this.entList.add(this.playerEntity);
     this.entityByIndex.set(this.playerEntity.index, this.playerEntity);
-    g_Runtime.player = this.playerEntity;
   }
 
   /** 当前地图的脚本文件表（键为 pak 内相对路径，值为 UTF-8 源码）。 */
@@ -359,7 +356,7 @@ export class EntitySystem implements EntityRuntime {
 
   // EntityRuntime 实现
   now(): number {
-    return g_Runtime.time;
+    return this.worldTime;
   }
   getPlayer(): Entity | null {
     return this.playerEntity;
@@ -388,7 +385,7 @@ export class EntitySystem implements EntityRuntime {
       targetname: event.targetname ?? '',
       activatorName: event.activatorName,
       detail: event.detail,
-      time: g_Runtime.time,
+      time: this.worldTime,
       data: event.data,
     };
     this.events.push(full);
@@ -400,18 +397,9 @@ export class EntitySystem implements EntityRuntime {
     this.options.onEvent?.(full);
   }
 
-  /** 把模块级全局量重新指向本系统。 */
-  bindGlobals(): void {
-    g_Runtime.eventQueue = this.eventQueue;
-    g_Runtime.entList = this.entList;
-    g_Runtime.player = this.playerEntity ?? null;
-    g_Runtime.resolveEntityByName = this.boundResolveByName;
-  }
-
   // 地图加载
   /** 解析无损实体原文 + brush 体积，按 SDK 顺序 Spawn → Activate。 `volumes[].index` 与 `parseEntityBlocks` 的块序号一一对应。 */
   load(payload: EntityIoPayload | string): void {
-    this.bindGlobals();
     const data: EntityIoPayload = typeof payload === 'string'
       ? JSON.parse(payload) as EntityIoPayload
       : payload;
@@ -498,7 +486,7 @@ export class EntitySystem implements EntityRuntime {
         for (const [key, conns] of persistedWorldOutputs) {
           let out = world.outputs.get(key);
           if (!out) {
-            out = makeOutput('event');
+            out = makeOutput('event', this.eventQueue);
             world.outputs.set(key, out);
           }
           for (let i = conns.length - 1; i >= 0; i--) out.addEventAction(conns[i]);
@@ -528,7 +516,6 @@ export class EntitySystem implements EntityRuntime {
 
   /** 卸载地图：保留玩家伪实体，其余状态全部复位。 */
   unload(): void {
-    this.bindGlobals();
     // 先释放模板登记（成员引用不能跨图存活），再清实体表。
     registryFor(this).reset();
     for (const entity of this.entList.entities) entity.touchLinks.clear();
@@ -555,7 +542,7 @@ export class EntitySystem implements EntityRuntime {
     this.statsStructDirty = true;
     globalStates.clear();
     this.mapScripts = {};
-    g_Runtime.time = 0;
+    this.worldTime = 0;
   }
 
   /** 把玩家伪实体复位到构造后的空白状态。 */
@@ -586,7 +573,7 @@ export class EntitySystem implements EntityRuntime {
     for (const cls of player.classChain) {
       for (const def of cls.outputs ?? []) {
         const name = def.name.toLowerCase();
-        if (!player.outputs.has(name)) player.outputs.set(name, makeOutput(def.kind));
+        if (!player.outputs.has(name)) player.outputs.set(name, makeOutput(def.kind, this.eventQueue));
       }
       for (const def of cls.keyfields ?? []) {
         if (def.defaultValue !== undefined && !player.fields.has(def.name.toLowerCase())) {
@@ -602,18 +589,16 @@ export class EntitySystem implements EntityRuntime {
     this.entList.refresh(player);
   }
 
-  /** 释放全局量（测试 / 热重载）。 */
+  /** 释放当前世界（测试 / 热重载）。 */
   dispose(): void {
     this.unload();
-    resetRuntime();
   }
 
   // 服务器帧
-  /** 推进一帧。`dt` 单位秒；所有延迟、think、timer 都以 `g_Runtime.time` 为基准。返回本帧 ServiceEvents 处理的事件数，便于宿主观测 I/O 活跃度。 */
+  /** 推进一帧。`dt` 单位秒；所有延迟、think、timer 都以 `this.worldTime` 为基准。返回本帧 ServiceEvents 处理的事件数，便于宿主观测 I/O 活跃度。 */
   frame(dt: number, touchState?: PlayerState): number {
-    this.bindGlobals();
-    g_Runtime.time += Math.max(0, dt);
-    const now = g_Runtime.time;
+    this.worldTime += Math.max(0, dt);
+    const now = this.worldTime;
 
     this.cleanupDeleteList();
     // Physics_RunThinkFunctions：只扫描有待执行 think 的活跃集合并按实体序号快照执行，
@@ -644,8 +629,7 @@ export class EntitySystem implements EntityRuntime {
 
   /** 不推进时间，只把当前到期事件跑完（加载后立刻冲一次 logic_auto 之外的链）。 */
   serviceEventsNow(): number {
-    this.bindGlobals();
-    return this.eventQueue.serviceEvents(g_Runtime.time, this.options.maxEventsPerService ?? DEFAULT_MAX_EVENTS_PER_SERVICE);
+    return this.eventQueue.serviceEvents(this.worldTime, this.options.maxEventsPerService ?? DEFAULT_MAX_EVENTS_PER_SERVICE);
   }
 
   /** 重建 touch broadphase 网格：把每个候选所有 brush 的 AABB 并集（外扩 `TOUCH_EPS`，与 `aabbOverlap` 容差对齐）落进静态均匀网格。 */
@@ -1022,7 +1006,6 @@ export class EntitySystem implements EntityRuntime {
     caller: Entity | null = null,
     delay = 0,
   ): void {
-    this.bindGlobals();
     this.eventQueue.addEventByName(targetName, inputName, value, delay, activator, caller);
   }
 
@@ -1034,7 +1017,6 @@ export class EntitySystem implements EntityRuntime {
     activator: Entity | null = null,
     caller: Entity | null = null,
   ): number {
-    this.bindGlobals();
     let count = 0;
     let cur: Entity | null = null;
     for (;;) {
@@ -1053,7 +1035,6 @@ export class EntitySystem implements EntityRuntime {
   }
 
   pickUseFromView(eye: Vec3, dir: Vec3, reach = 80): Entity | null {
-    this.bindGlobals();
     if (this.useCandidates.length === 0) return null;
     const len = Math.hypot(dir[0], dir[1], dir[2]);
     if (!Number.isFinite(len) || len < 1e-6) return null;
@@ -1085,7 +1066,6 @@ export class EntitySystem implements EntityRuntime {
 
   /** 按实体对象触发 `CBaseEntity::Use`（F 键选靶后由宿主调用）。 */
   useEntity(entity: Entity): void {
-    this.bindGlobals();
     entity.use(this.playerEntity, this.playerEntity, 0);
   }
 
@@ -1097,7 +1077,6 @@ export class EntitySystem implements EntityRuntime {
   }
 
   pickDamageableFromView(eye: Vec3, dir: Vec3, reach = 4096): Entity | null {
-    this.bindGlobals();
     const len = Math.hypot(dir[0], dir[1], dir[2]);
     if (!Number.isFinite(len) || len < 1e-6) return null;
     const d: Vec3 = [dir[0] / len, dir[1] / len, dir[2] / len];
@@ -1146,7 +1125,6 @@ export class EntitySystem implements EntityRuntime {
 
   /** 玩家 `+use`：直接调 `CBaseEntity::Use`，不经 AcceptInput。 */
   useByName(name: string): number {
-    this.bindGlobals();
     let count = 0;
     let cur: Entity | null = null;
     for (;;) {
@@ -1165,7 +1143,7 @@ export class EntitySystem implements EntityRuntime {
     return this.playerEntity;
   }
   get time(): number {
-    return g_Runtime.time;
+    return this.worldTime;
   }
 
   /** 本图被单实例接管的模板成员是否仍处于摘除态（EntityGameplay 装载期同步镜像用）。 */
@@ -1211,7 +1189,7 @@ export class EntitySystem implements EntityRuntime {
       volumeEntities: this.cachedVolumeEntities,
       pendingEvents: this.eventQueue.pendingCount,
       dynamicOutputs: this.dynamicOutputCount,
-      time: g_Runtime.time,
+      time: this.worldTime,
     };
   }
 }

@@ -2,6 +2,7 @@
 import type { EntityBrushVolume, EntityHost, EntityLike, InputData, VariantLike, Vec3 } from './types.js';
 import type { KeyValuePair } from './map-data.js';
 import { bspVec3ToYup, parseVec3, stripHammerDuplicateSuffix } from './map-data.js';
+import type { IEntityList, IEventQueue } from './types.js';
 import { makeOutput, type EntityOutput, type OutputKind } from './entity-io.js';
 import {
   FIELD_BOOLEAN,
@@ -107,7 +108,8 @@ export interface EntityRuntime {
   /** 批量克隆模板成员并执行 Spawn → Activate → 同步索引。 */
   spawnClonedEntities?(specs: readonly CloneEntitySpec[]): Entity[];
   /** 可选：访问当前全部实体列表（供爆炸/范围伤害结算非本地玩家实体）。 */
-  readonly entList?: { readonly entities: readonly Entity[] };
+  readonly eventQueue?: IEventQueue;
+  readonly entList?: IEntityList<Entity> & { readonly entities: readonly Entity[] };
 }
 
 /** `TICK_NEVER_THINK`：没有待执行的 think。 */
@@ -194,7 +196,7 @@ export class Entity implements EntityLike {
     for (const cls of classChain) {
       for (const def of cls.outputs ?? []) {
         const k = def.name.toLowerCase();
-        if (!this.outputs.has(k)) this.outputs.set(k, makeOutput(def.kind));
+        if (!this.outputs.has(k)) this.outputs.set(k, makeOutput(def.kind, runtime.eventQueue));
       }
       for (const def of cls.keyfields ?? []) {
         if (def.defaultValue !== undefined && !this.fields.has(def.name.toLowerCase())) {
@@ -351,7 +353,7 @@ export class Entity implements EntityLike {
     // 输出名按 PascalCase 命名：`On` 后紧跟大写字母或数字（OnTrigger / OnUser1）才是输出，`OnlyFallingPlayers` 不是；匹配区分大小写。
     if (this.runtime.allowDynamicOutputs && /^On[A-Z0-9]/.test(key)) {
       if (!this.outputs.has(lower)) {
-        this.outputs.set(lower, makeOutput('event'));
+        this.outputs.set(lower, makeOutput('event', this.runtime.eventQueue));
         this.runtime.log(`dynamic output ${this.classname}.${key}`);
       }
       this.outputs.get(lower)?.parseEventAction(rawValue);
@@ -378,7 +380,7 @@ export class Entity implements EntityLike {
         // 唯一豁免：FIELD_VOID → FIELD_STRING（允许空串）。
         if (value.fieldType() !== def.type) {
           if (!(value.fieldType() === FIELD_VOID && def.type === FIELD_STRING)) {
-            if (!value.convert(def.type)) {
+            if (!value.convert(def.type, this.runtime.entList)) {
               this.runtime.log(`bad input/output link: ${this.classname}.${name}`);
               return false;
             }

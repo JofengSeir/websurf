@@ -1,5 +1,5 @@
 /** `CEventQueue` 的 1:1 复刻（二叉最小堆实现）。 */
-import { g_Runtime, type EntityLike, type IEntityList } from './types.js';
+import { type EntityLike, type IEntityList } from './types.js';
 import { Variant } from './variant.js';
 
 export interface QueuedEvent {
@@ -24,9 +24,9 @@ function normalizeFireDelay(fireDelay: number): number {
 }
 
 /** `now` 非有限时退回当前引擎时间；再不行用 0，保证熔断过滤有确定的比较基准。 */
-function normalizeServiceTime(now: number): number {
+function normalizeServiceTime(now: number, fallback = 0): number {
   if (Number.isFinite(now)) return now;
-  return Number.isFinite(g_Runtime.time) ? g_Runtime.time : 0;
+  return Number.isFinite(fallback) ? fallback : 0;
 }
 
 /** 堆节点：冗余存 fireTime 与入队序号，避免比较时反复读 `event`。 */
@@ -43,6 +43,11 @@ function heapLess(a: HeapNode, b: HeapNode): boolean {
 }
 
 export class EventQueue {
+  constructor(
+    private readonly now: () => number = () => 0,
+    private readonly list?: IEntityList<EntityLike>,
+  ) {}
+
   /** 二叉最小堆（0 号是最早到期的节点）。 */
   private heap: HeapNode[] = [];
   /** 入队单调序号：同 fireTime 的 FIFO tie-break。 */
@@ -118,7 +123,7 @@ export class EventQueue {
 
   /** `curtime + fireDelay`：delay 非有限归一为 0，结果再保证是有限数。 */
   private fireTimeFor(fireDelay: number): number {
-    return normalizeServiceTime(g_Runtime.time + normalizeFireDelay(fireDelay));
+    return normalizeServiceTime(this.now() + normalizeFireDelay(fireDelay));
   }
 
   /** 入堆：O(log Q)。 */
@@ -173,8 +178,8 @@ export class EventQueue {
   }
 
   /** `ServiceEvents`：处理所有 `fireTime <= now` 的事件。每轮从堆顶取（从而同 tick 新事件本 tick 执行）。 */
-  serviceEvents(now: number = g_Runtime.time, maxEvents = DEFAULT_MAX_EVENTS_PER_SERVICE): number {
-    now = normalizeServiceTime(now);
+  serviceEvents(now: number = this.now(), maxEvents = DEFAULT_MAX_EVENTS_PER_SERVICE): number {
+    now = normalizeServiceTime(now, this.now());
     let processed = 0;
     while (this.heap.length > 0) {
       const top = this.heap[0];
@@ -196,7 +201,7 @@ export class EventQueue {
 
   private dispatch(pe: QueuedEvent): void {
     // 结构槽只能约束到 EntityRef；装配方（EntitySystem）放的是具体 EntityList<Entity>。
-    const list = g_Runtime.entList as IEntityList<EntityLike> | null;
+    const list = this.list;
     let targetFound = false;
 
     if (pe.targetName !== null && list) {

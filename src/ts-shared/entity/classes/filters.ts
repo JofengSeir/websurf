@@ -105,7 +105,7 @@ export const FilterMultipleClass: EntityClass = {
       const name = e.getString(key, '') || e.getRaw(key) || '';
       if (!name) continue;
       // SDK 用 FindEntityByName(NULL, ...) 只取第一个同名 filter。
-      const found = findAllByName(name).find(isFilter) ?? null;
+      const found = findAllByName(name, e).find(isFilter) ?? null;
       if (found) list.push(found);
     }
     e.set('__filters', list);

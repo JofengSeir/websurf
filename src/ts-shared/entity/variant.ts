@@ -1,5 +1,5 @@
 /** `variant_t` 的 1:1 复刻。 */
-import { g_Runtime, type Color32, type EntityRef, type FieldType, type VariantLike, type Vec3 } from './types.js';
+import { type IEntityList, type Color32, type EntityRef, type FieldType, type VariantLike, type Vec3 } from './types.js';
 
 export type { FieldType };
 
@@ -171,7 +171,7 @@ export class Variant implements VariantLike {
   }
 
   /** `variant_t::Convert`（`cbase.cpp:1390-1563`）；转换失败返回 false。 */
-  convert(newType: FieldType): boolean {
+  convert(newType: FieldType, list?: IEntityList): boolean {
     if (newType === this.type) return true;
     if (newType === FIELD_VOID) {
       this.setVoid();
@@ -232,8 +232,7 @@ export class Variant implements VariantLike {
           return true;
         }
         if (newType === FIELD_EHANDLE) {
-          const resolve = g_Runtime.resolveEntityByName;
-          this.setEntity(this.iszVal !== null && resolve ? resolve(this.iszVal) : null);
+          this.setEntity(this.iszVal !== null && list ? list.findFirstByName(this.iszVal) : null);
           return true;
         }
         break;

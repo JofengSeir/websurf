@@ -4,7 +4,7 @@ import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { bspYawToCsYaw } from '../../phys/angles.js';
 import { fire, input } from './common.js';
 import { registerClass } from './registry.js';
-import { g_Runtime, type Color32, type IEntityList, type Vec3 } from '../types.js';
+import { type Color32, type Vec3 } from '../types.js';
 
 const DEG2RAD = Math.PI / 180;
 
@@ -321,11 +321,11 @@ function findTeleportTarget(
   const name = rawName.trim();
   if (!name) return null;
   const lower = name.toLowerCase();
-  if (lower === '!player') return (g_Runtime.player as Entity | null) ?? localPlayer;
+  if (lower === '!player') return localPlayer;
   if (lower === '!activator') return activator;
   if (lower === '!caller') return caller;
   if (lower === '!self') return self;
-  const list = g_Runtime.entList as IEntityList<Entity> | null;
+  const list = self?.runtime.entList;
   return list ? list.findEntityByName(null, name, self, activator, caller) : null;
 }
 

@@ -1,6 +1,5 @@
 /** brush 实体与可交互实体家族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
-import { g_Runtime } from '../types.js';
 import { parseVec3 } from '../map-data.js';
 import { entityStartSolidRaw } from '../start-solid.js';
 import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
@@ -1119,7 +1118,7 @@ function trackTrainResolveTrack(entity: Entity, name: string): Entity | null {
   if (!trimmed) return null;
   const own = entity.get<Map<string, Entity>>('instanceTracks')?.get(trimmed.toLowerCase());
   if (own) return own.markedForDeletion ? null : own;
-  return (g_Runtime.entList?.findFirstByName(trimmed) as Entity | null) ?? null;
+  return (entity.runtime.entList?.findFirstByName(trimmed) as Entity | null) ?? null;
 }
 
 function trackTrainStep(entity: Entity): void {

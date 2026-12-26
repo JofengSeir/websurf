@@ -3,25 +3,20 @@ import type { Entity, InputDef } from '../base-entity.js';
 import { OutputTyped } from '../entity-io.js';
 import { FIELD_VOID } from '../variant.js';
 import type { FieldType } from '../variant.js';
-import { g_Runtime, type IEntityList, type InputData } from '../types.js';
-
-/** `g_Runtime.entList` 的结构类型只约束到 `EntityRef`（定义见 `types.ts`）；运行时它由 `EntitySystem` 装配，槽里始终是具体 `Entity`，这里按具体类型收窄一次。 */
-function concreteEntityList(): IEntityList<Entity> | null {
-  return g_Runtime.entList as IEntityList<Entity> | null;
-}
+import type { InputData } from '../types.js';
 
 /** `gEntList.FindEntityByName(NULL, name, ...)` —— 第一个同名实体。 */
-export function findByName(name: string): Entity | null {
+export function findByName(name: string, owner: Entity): Entity | null {
   if (!name) return null;
-  const list = concreteEntityList();
+  const list = owner.runtime.entList;
   if (!list) return null;
   return list.findEntityByName(null, name, null, null, null);
 }
 
 /** 遍历全部同名匹配（ServiceEvents 的语义）。 */
-export function findAllByName(name: string): Entity[] {
+export function findAllByName(name: string, owner: Entity): Entity[] {
   const out: Entity[] = [];
-  const list = concreteEntityList();
+  const list = owner.runtime.entList;
   if (!list || !name) return out;
   let cur: Entity | null = null;
   for (;;) {
@@ -33,9 +28,9 @@ export function findAllByName(name: string): Entity[] {
 }
 
 /** `gEntList.FindEntityByClassname` 的全部匹配。 */
-export function findAllByClassname(name: string): Entity[] {
+export function findAllByClassname(name: string, owner: Entity): Entity[] {
   const out: Entity[] = [];
-  const list = concreteEntityList();
+  const list = owner.runtime.entList;
   if (!list || !name) return out;
   let cur: Entity | null = null;
   for (;;) {
@@ -113,7 +108,7 @@ export function fireValue(
 /** 取 `filtername` 指向的 filter 实体（在 `Activate` 阶段解析，与 triggers.cpp:240-249 一致）。 */
 export function resolveFilter(entity: Entity): Entity | null {
   const name = entity.getString('filtername', '') || entity.getRaw('filtername') || '';
-  return name ? findByName(name) : null;
+  return name ? findByName(name, entity) : null;
 }
 
 /** 供类实现读宿主（不暴露给外部）。 */

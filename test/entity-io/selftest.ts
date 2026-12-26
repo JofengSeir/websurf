@@ -14,7 +14,6 @@ import {
   FIELD_BOOLEAN, FIELD_COLOR32, FIELD_FLOAT, FIELD_INPUT, FIELD_INTEGER,
   FIELD_STRING, FIELD_VECTOR, FIELD_VOID, Variant,
 } from '../../src/ts-shared/entity/variant.js';
-import { g_Runtime } from '../../src/ts-shared/entity/types.js';
 import {
   EntitySystem, brushIntersectsAabb, createRecordingHost,
   type EntitySystemOptions,
@@ -77,6 +76,27 @@ function fixture(blocks: string[], opts: Partial<EntitySystemOptions> = {}, volu
 }
 
 // ── A. SDK 硬语义 ──────────────────────────────────────────────────────────
+check('交替推进、嵌套回调和卸载不串用实体世界', () => {
+  const blocks = [block('logic_relay', [['targetname', 'relay'], ['OnTrigger', '!player,AddOutput,targetname hit,1,-1']])];
+  const { sys: b } = fixture(blocks);
+  const { sys: a } = fixture(blocks, { onEvent: () => b.frame(0.01) });
+  a.frame(0.1);
+  const relay = a.entList.findFirstByName('relay')!;
+  b.frame(1.2);
+  relay.outputs.get('ontrigger')!.fireOutput(Variant.void(), a.player, relay);
+  eq(a.eventQueue.snapshot()[0]?.fireTime, 1.1, '按所属世界计时');
+  eq(b.eventQueue.snapshot().length, 0, '另一个世界没有入队');
+  a.frame(0.01);
+  eq(a.player.targetname, '', '未提前执行');
+  b.unload();
+  a.frame(1);
+  eq(a.player.targetname, 'hit', '延迟事件解析本世界玩家');
+  eq(b.player.targetname, '', '另一个玩家不受影响');
+  assert(b.time > 0, '回调嵌套推进另一个世界');
+  b.dispose();
+  a.dispose();
+});
+
 check('A1 CEventAction：ESC 优先分隔，参数可带逗号', () => {
   const a = new EventAction('t1\x1bTrigger\x1bfoo,bar\x1b2.5\x1b0');
   eq(a.target, 't1', 'target');
@@ -112,7 +132,7 @@ check('A3 AddEventAction 是头插（触发顺序与书写顺序相反）', () =
 
 check('A4 FireOutput：参数覆盖分支不加 fDelay；无覆盖分支加 fDelay', () => {
   const { sys } = fixture([]);
-  const out = new EntityOutput();
+  const out = new EntityOutput(sys.eventQueue);
   out.parseEventAction('noOverride,InValue,,1,1');
   out.parseEventAction('override,InValue,X,2,1');
   out.fireOutput(Variant.fromFloat(7), null, null, 0.5);
@@ -132,7 +152,7 @@ check('A4 FireOutput：参数覆盖分支不加 fDelay；无覆盖分支加 fDel
 
 check('A5 FireOutput：timesToFire 递减到 0 当场删除 action', () => {
   const { sys } = fixture([]);
-  const out = new EntityOutput();
+  const out = new EntityOutput(sys.eventQueue);
   out.parseEventAction('t,Trigger,,0,2');
   out.fireOutput(Variant.void(), null, null);
   eq(out.numberOfElements(), 1, '第一次后仍在');

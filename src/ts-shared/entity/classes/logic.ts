@@ -2,7 +2,7 @@
 import type { Entity, EntityClass } from '../base-entity.js';
 import { FIELD_BOOLEAN, FIELD_FLOAT, FIELD_INTEGER, FIELD_INPUT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { OutputTyped } from '../entity-io.js';
-import { g_Runtime, type InputData } from '../types.js';
+import { type InputData } from '../types.js';
 import { findAllByName, findByName, fire, fireValue, input } from './common.js';
 import { forceSpawnTemplate } from '../template-registry.js';
 import { registerClass } from './registry.js';
@@ -54,7 +54,7 @@ export const LogicRelayClass: EntityClass = {
     input('Toggle', FIELD_VOID, (e) => e.set('disabled', !e.getBool('disabled', false))),
     { name: 'EnableRefire', type: FIELD_VOID, handler: (e) => e.set('waitForRefire', false) },
     input('CancelPending', FIELD_VOID, (e) => {
-      g_Runtime.eventQueue?.cancelEvents(e);
+      e.runtime.eventQueue?.cancelEvents(e);
       e.set('waitForRefire', false);
     }),
     input('Trigger', FIELD_VOID, (e, d) => {
@@ -66,7 +66,7 @@ export const LogicRelayClass: EntityClass = {
         e.remove();
       } else if (!e.hasSpawnFlags(SF_ALLOW_FAST_RETRIGGER)) {
         e.set('waitForRefire', true);
-        g_Runtime.eventQueue?.addEventForEntityVoid(e, 'EnableRefire', refireDelay, e, e);
+        e.runtime.eventQueue?.addEventForEntityVoid(e, 'EnableRefire', refireDelay, e, e);
       }
     }),
   ],
@@ -330,7 +330,7 @@ function updateBranchValue(entity: Entity, newValue: boolean, activator: Entity 
     entity.set('invalue', newValue);
     // 只有值真的变了才通知 listeners（logicentities.cpp:2308-2322）
     for (const listener of entity.get<Entity[]>('listeners') ?? []) {
-      g_Runtime.eventQueue?.addEventForEntityVoid(listener, '_OnLogicBranchChanged', 0, entity, entity);
+      entity.runtime.eventQueue?.addEventForEntityVoid(listener, '_OnLogicBranchChanged', 0, entity, entity);
     }
   }
   if (fireOutputs) fire(entity, newValue ? 'OnTrue' : 'OnFalse', activator);
@@ -418,7 +418,7 @@ export const LogicBranchListenerClass: EntityClass = {
     for (let i = 1; i <= 16; i++) {
       const name = e.getString(`branch${String(i).padStart(2, '0')}`, '');
       if (!name) continue;
-      for (const ent of findAllByName(name)) {
+      for (const ent of findAllByName(name, e)) {
         if (ent.classname !== 'logic_branch') continue;
         const listeners = ent.get<Entity[]>('listeners') ?? [];
         if (!listeners.includes(e)) listeners.push(e);
@@ -644,7 +644,7 @@ export const LogicMulticompareClass: EntityClass = {
       e.set('values', vals);
       if (!e.getBool('updatedThisFrame', false)) {
         e.set('updatedThisFrame', true);
-        g_Runtime.eventQueue?.addEventForEntityVoid(e, 'CompareValues', 0, d.activator as Entity, e);
+        e.runtime.eventQueue?.addEventForEntityVoid(e, 'CompareValues', 0, d.activator as Entity, e);
       }
     }),
     input('CompareValues', FIELD_VOID, (e, d) => {
@@ -704,7 +704,7 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
   const templateName = maker.getString('entitytemplate', '').trim();
   let template: Entity | null = null;
   if (templateName) {
-    for (const candidate of findAllByName(templateName)) {
+    for (const candidate of findAllByName(templateName, maker)) {
       if (candidate.classname.toLowerCase() === 'point_template') {
         template = candidate;
         break;
@@ -720,7 +720,7 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
   let spawnAngles = effectiveSourceAngles(maker);
   if (originName) {
     // SDK 先 FindEntityByName(anchor)，找不到就整次不生成；找到才用它的 origin。
-    const anchor = findByName(originName);
+    const anchor = findByName(originName, maker);
     if (!anchor) {
       maker.runtime.log('env_entity_maker ForceSpawnAtEntityOrigin 找不到 anchor: ' + originName);
       return;
@@ -771,11 +771,11 @@ function measureMovementThink(e: Entity): void {
   const targetName = e.getString('Target', '');
   const targetRefName = e.getString('TargetReference', '');
   if (measureTargetName && targetName) {
-    const src = findByName(measureTargetName);
-    const dst = findByName(targetName);
+    const src = findByName(measureTargetName, e);
+    const dst = findByName(targetName, e);
     if (src && dst && !src.markedForDeletion && !dst.markedForDeletion) {
-      const mRef = measureRefName ? findByName(measureRefName) : null;
-      const tRef = targetRefName ? findByName(targetRefName) : null;
+      const mRef = measureRefName ? findByName(measureRefName, e) : null;
+      const tRef = targetRefName ? findByName(targetRefName, e) : null;
       const scale = e.getNumber('TargetScale', 1) || 1;
       const dx = (src.origin[0] - (mRef ? mRef.origin[0] : 0)) * scale;
       const dy = (src.origin[1] - (mRef ? mRef.origin[1] : 0)) * scale;
