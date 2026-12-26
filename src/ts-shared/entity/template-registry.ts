@@ -4,10 +4,8 @@ import { namesMatch } from './entity-list.js';
 import type { KeyValuePair } from './map-data.js';
 import type { EntityBrushVolume, Vec3 } from './types.js';
 import {
-  sourceAnglesToWorldQuat,
-  worldQuatConjugate,
-  worldQuatMultiply,
-  worldQuatRotate,
+  mapEntityFrame,
+  worldVec3,
   worldQuatToSourceAngles,
   worldQuatToThreeEuler,
 } from '../coords.js';
@@ -225,11 +223,11 @@ export class TemplateRegistry {
 
     const spawnOrigin = spawnOriginArg ?? template.origin;
     const spawnAngles = spawnAnglesArg ?? template.angles;
-    const qDelta = worldQuatMultiply(
-      sourceAnglesToWorldQuat(spawnAngles),
-      worldQuatConjugate(sourceAnglesToWorldQuat(entry.templateAngles)),
+    const frame = mapEntityFrame(
+      { worldOrigin: worldVec3(...entry.templateOrigin), sourceAnglesDeg: entry.templateAngles },
+      { worldOrigin: worldVec3(...spawnOrigin), sourceAnglesDeg: spawnAngles },
     );
-    const deltaRot = worldQuatToThreeEuler(qDelta);
+    const deltaRot = worldQuatToThreeEuler(frame.rotation);
     const hasRotation = Math.abs(deltaRot[0]) > 1e-7 || Math.abs(deltaRot[1]) > 1e-7 || Math.abs(deltaRot[2]) > 1e-7;
 
     let suffix = '';
@@ -244,19 +242,10 @@ export class TemplateRegistry {
     }
 
     const specs: CloneEntitySpec[] = entry.members.map((m) => {
-      const rel: Vec3 = [
-        m.origin[0] - entry.templateOrigin[0],
-        m.origin[1] - entry.templateOrigin[1],
-        m.origin[2] - entry.templateOrigin[2],
-      ];
-      const rotated = worldQuatRotate(qDelta, rel);
-      const delta: Vec3 = [
-        spawnOrigin[0] + rotated[0] - m.origin[0],
-        spawnOrigin[1] + rotated[1] - m.origin[1],
-        spawnOrigin[2] + rotated[2] - m.origin[2],
-      ];
+      const point = frame.point(worldVec3(...m.origin));
+      const delta: Vec3 = [point[0] - m.origin[0], point[1] - m.origin[1], point[2] - m.origin[2]];
       const newAngles = hasRotation
-        ? worldQuatToSourceAngles(worldQuatMultiply(qDelta, sourceAnglesToWorldQuat(m.angles)))
+        ? worldQuatToSourceAngles(frame.orientation(m.angles))
         : m.angles;
       return {
         srcIndex: m.srcIndex,

@@ -10,7 +10,8 @@ import {
   sourceAnglesToWorldQuat,
   threeEulerToWorldQuat,
   worldQuatConjugate,
-  worldQuatRotate,
+  mapEntityFrame,
+  worldVec3,
   worldQuatToThreeEuler,
   worldQuatMultiply,
   worldQuatToSourceAngles,
@@ -779,20 +780,14 @@ function measureMovementThink(e: Entity): void {
     if (src && dst && !src.markedForDeletion && !dst.markedForDeletion) {
       const mRef = measureRefName ? findByName(measureRefName, e) : null;
       const tRef = targetRefName ? findByName(targetRefName, e) : null;
-      const scale = e.getNumber('TargetScale', 1) || 1;
-      // 在测量参考系求局部姿态，再映射到目标参考系。模板实例的朝向已包含生成旋转。
-      const reference = worldQuatMultiply(
-        sourceAnglesToWorldQuat(tRef ? effectiveSourceAngles(tRef) : [0, 0, 0]),
-        worldQuatConjugate(sourceAnglesToWorldQuat(mRef ? effectiveSourceAngles(mRef) : [0, 0, 0])),
+      const frame = mapEntityFrame(
+        { worldOrigin: mRef ? worldVec3(...mRef.origin) : worldVec3(0, 0, 0),
+          sourceAnglesDeg: mRef ? effectiveSourceAngles(mRef) : [0, 0, 0] },
+        { worldOrigin: tRef ? worldVec3(...tRef.origin) : worldVec3(0, 0, 0),
+          sourceAnglesDeg: tRef ? effectiveSourceAngles(tRef) : [0, 0, 0] },
+        e.getNumber('TargetScale', 1),
       );
-      const delta = worldQuatRotate(reference, [
-        src.origin[0] - (mRef?.origin[0] ?? 0),
-        src.origin[1] - (mRef?.origin[1] ?? 0),
-        src.origin[2] - (mRef?.origin[2] ?? 0),
-      ]);
-      const x = (tRef?.origin[0] ?? 0) + delta[0] / scale;
-      const y = (tRef?.origin[1] ?? 0) + delta[1] / scale;
-      const z = (tRef?.origin[2] ?? 0) + delta[2] / scale;
+      const [x, y, z] = frame.point(worldVec3(...src.origin));
       if (dst.origin[0] !== x || dst.origin[1] !== y || dst.origin[2] !== z) {
         dst.origin[0] = x;
         dst.origin[1] = y;
@@ -803,7 +798,7 @@ function measureMovementThink(e: Entity): void {
           dst.runtime.host.setBrushOffset?.(dst.index, [x - origin[0], y - origin[1], z - origin[2]]);
         }
       }
-      const rotation = worldQuatMultiply(reference, sourceAnglesToWorldQuat(effectiveSourceAngles(src)));
+      const rotation = frame.orientation(effectiveSourceAngles(src));
       if (dst.volumes.length && dst.runtime.host.setBrushRotation) {
         // 宿主叠加模板基底并更新凸包，保留静态 angles 以免重复旋转。
         const relative = worldQuatMultiply(rotation, worldQuatConjugate(sourceAnglesToWorldQuat(dst.angles)));

@@ -152,3 +152,32 @@ export function worldQuatToThreeEuler(q: WorldQuat): [number, number, number] {
   }
   return [Math.atan2(m32, m22), ey, 0];
 }
+
+/** 地图实体保留 Source 角度，位置在解析边界已转换为 Y-up。 */
+export interface EntityFrame {
+  worldOrigin: WorldVec3;
+  sourceAnglesDeg: readonly [number, number, number];
+}
+
+/** 从测量/模板参考系到落点参考系。点包含平移，朝向只组合旋转。 */
+export function mapEntityFrame(from: EntityFrame, to: EntityFrame, targetScale = 1) {
+  const rotation = worldQuatMultiply(
+    sourceAnglesToWorldQuat(to.sourceAnglesDeg),
+    worldQuatConjugate(sourceAnglesToWorldQuat(from.sourceAnglesDeg)),
+  );
+  const scale = targetScale || 1;
+  return {
+    rotation,
+    point(position: WorldVec3): WorldVec3 {
+      const v = worldQuatRotate(rotation, [
+        position[0] - from.worldOrigin[0],
+        position[1] - from.worldOrigin[1],
+        position[2] - from.worldOrigin[2],
+      ]);
+      return worldVec3(to.worldOrigin[0] + v[0] / scale, to.worldOrigin[1] + v[1] / scale, to.worldOrigin[2] + v[2] / scale);
+    },
+    orientation(angles: EntityFrame['sourceAnglesDeg']): WorldQuat {
+      return worldQuatMultiply(rotation, sourceAnglesToWorldQuat(angles));
+    },
+  };
+}
