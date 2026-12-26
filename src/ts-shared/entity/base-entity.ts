@@ -303,7 +303,7 @@ export class Entity implements EntityLike {
       this.origin = next;
       // Source 地图常用 `!activator,AddOutput,origin x y z` 直接瞬移玩家（如 ze_gris_css），必须立即推送到物理宿主。
       if (this === this.runtime.getPlayer()) {
-        this.runtime.host.teleportPlayer(next, null, null);
+        this.runtime.host.teleportPlayer(next, null, null, 'origin');
       } else if (this.spawnOrigin !== null) {
         this.runtime.host.setBrushOffset?.(this.index, [
           next[0] - this.spawnOrigin[0],

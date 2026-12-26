@@ -420,7 +420,7 @@ export const PointTeleportClass: EntityClass = {
       const pose = savedTeleportPose(e);
       const host = e.runtime.host;
       if (target.isPlayer()) {
-        host.teleportPlayer(pose.origin, [pose.angles[0], bspYawToCsYaw(pose.angles[1]), pose.angles[2]], null);
+        host.teleportPlayer(pose.origin, [pose.angles[0], bspYawToCsYaw(pose.angles[1]), pose.angles[2]], null, 'pose');
         return;
       }
       // 非玩家目标：先让宿主按出生基准同步碰撞/渲染（并回写 origin），再回写实体自身的位姿。

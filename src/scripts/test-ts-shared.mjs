@@ -12480,6 +12480,43 @@ test('screen-fade: env_fade 时间线采样与结束判定', async () => {
   assert.deepEqual(structured.color, { r: 255, g: 0, b: 13, a: 128 }, '结构化载荷夹取并取整颜色');
 });
 
+test('RuntimeTeleport: 显式转向保留物理位置和速度，短移与重开不被触碰去重吞掉', () => {
+  const host = new RendererMainBase();
+  const state = { posX: 4, posY: 0, posZ: 2, yaw: 0, pitch: 0, velX: 225, velY: 0, velZ: 40, onGround: true };
+  let writes = 0, touches = 0;
+  const phys = {
+    state: () => ({ ...state }),
+    set_state(posX, posY, posZ, yaw, pitch, velX, velY, velZ, onGround) {
+      Object.assign(state, { posX, posY, posZ, yaw, pitch, velX, velY, velZ, onGround });
+      writes++;
+    },
+    teleport_to() { touches++; },
+    respawn() {},
+  };
+  host.getPredictionPhys = () => phys;
+  host.snapCamera = () => {};
+  host.clearPendingInput = () => {};
+  host.setupGameplayHost(JSON.stringify({ entities_text: '{"classname" "worldspawn"}' }), {});
+  const gp = host.gameplay;
+  try {
+    const send = (...args) => gp.system.host.teleportPlayer(...args);
+    send([0, 0, 0], [20, 150, 0], null, 'angles');
+    assert.deepEqual(host.getFullState(), { x: 4, y: 0, z: 2, yaw: 150, pitch: -20, vx: 225, vy: 0, vz: 40, onGround: true });
+    for (const x of [8, 9, 8]) send([x, 0, 2], null, null, 'origin');
+    assert.equal(writes, 4);
+    assert.equal(state.posX, 8);
+    assert.equal(state.velX, 225);
+    const touch = () => send([512, 0, 2], null, null);
+    touch(); touch();
+    assert.equal(touches, 1);
+    for (const action of ['resetCurrentStage', 'startNextRound', 'restartMap']) {
+      gp[action]();
+      touch(); touch();
+    }
+    assert.equal(touches, 4);
+  } finally { gp.dispose(); host.disposeCoreFeatures(); }
+});
+
 test('RuntimeTeleport: 跳过已由静态链处理的位置，去重同落点并按图重置', async () => {
   const { RuntimeTeleport } = await loadTsBundle('src/ts-shared/gameplay/movement/runtime-teleport.ts', 'runtime-teleport-core');
   const calls = [];

@@ -1,5 +1,5 @@
 /** 核心运行时传送：把 `entity:teleport` 施加到物理实例，并过滤已被静态链处理的落点。 */
-import type { EntityEvent } from '../../entity/types.js';
+import type { EntityEvent, PlayerPoseCommand, Vec3 } from '../../entity/types.js';
 
 /** 「玩家已经在该落点附近」判定半径（HU）：说明另一条链已经传过，避免重复施加。 */
 const ALREADY_APPLIED_RADIUS_HU = 48;
@@ -11,15 +11,25 @@ const DEDUPE_RADIUS_HU = 8;
 const LOG_LIMIT = 20;
 
 interface TeleportPayload {
+  command?: unknown;
   origin?: unknown;
   angles?: unknown;
   velocity?: unknown;
+}
+
+interface ParsedTeleport {
+  pos: Vec3;
+  yawDeg?: number;
+  pitchDeg?: number;
+  velocity?: Vec3;
+  command?: PlayerPoseCommand;
 }
 
 export interface RuntimeTeleportHost {
   /** 当前主线程物理位置；未建世界或缺席返回 null。 */
   getPlayerState(): { posX: number; posY: number; posZ: number } | null;
   teleport(pos: [number, number, number], yawDeg?: number): void;
+  applyPose?(pose: ParsedTeleport): void;
   log(message: string): void;
   /** 测试可替换的时钟；默认 `Date.now`。 */
   now?: () => number;
@@ -37,7 +47,7 @@ function parseVec3(value: unknown): [number, number, number] | null {
 }
 
 /** 解析 `entity:teleport` 载荷：当前格式为 `{origin,angles,velocity}`，同时兼容裸 `[x,y,z]`。 */
-export function parseTeleportDetail(detail: string): { pos: [number, number, number]; yawDeg?: number } | null {
+export function parseTeleportDetail(detail: string): ParsedTeleport | null {
   let raw: unknown;
   try {
     raw = JSON.parse(detail) as unknown;
@@ -51,6 +61,24 @@ export function parseTeleportDetail(detail: string): { pos: [number, number, num
   const pos = parseVec3(payload.origin);
   if (!pos) return null;
   const angles = payload.angles;
+  const command = payload.command;
+  if (command === 'origin' || command === 'angles' || command === 'pose') {
+    const result: ParsedTeleport = { pos, command };
+    if (command !== 'origin') {
+      const rotation = parseVec3(angles);
+      if (!rotation) return null;
+      result.yawDeg = rotation[1];
+      // Source 正 pitch 朝下，物理视线正 pitch 朝上。
+      const pitch = ((rotation[0] % 360 + 540) % 360) - 180;
+      result.pitchDeg = Math.max(-89, Math.min(89, -pitch));
+    }
+    if (payload.velocity != null) {
+      const velocity = parseVec3(payload.velocity);
+      if (!velocity) return null;
+      result.velocity = velocity;
+    }
+    return result;
+  }
   if (Array.isArray(angles) && angles.length >= 2) {
     const yaw = angles[1];
     if (typeof yaw === 'number' && Number.isFinite(yaw)) return { pos, yawDeg: yaw };
@@ -95,6 +123,13 @@ export class RuntimeTeleport {
     const payload = parseTeleportDetail(event.detail);
     if (!payload) return;
     const { pos, yawDeg } = payload;
+    // 显式指令只由脚本执行，不能与物理触碰回报相互去重。
+    if (payload.command) {
+      if (this.host.applyPose) this.host.applyPose(payload);
+      else this.host.teleport(pos, yawDeg);
+      this.applied++;
+      return;
+    }
 
     const state = this.host.getPlayerState();
     if (state && distance([state.posX, state.posY, state.posZ], pos) <= ALREADY_APPLIED_RADIUS_HU) {
@@ -102,7 +137,7 @@ export class RuntimeTeleport {
       return;
     }
 
-    const now = this.now();
+    const now = Number.isFinite(event.time) ? event.time * 1000 : this.now();
     if (this.lastDest && now - this.lastAt <= DEDUPE_WINDOW_MS && distance(this.lastDest, pos) <= DEDUPE_RADIUS_HU) {
       this.skippedDup += 1;
       return;

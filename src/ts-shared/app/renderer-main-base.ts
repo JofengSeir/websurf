@@ -676,6 +676,19 @@ export abstract class RendererMainBase {
     this.gameTextOverlay = createGameTextOverlay();
     this.gameTextOverlay.onMapLoad();
     this.runtimeTeleport = new RuntimeTeleport({
+      applyPose: ({ command, pos, yawDeg, pitchDeg, velocity }) => {
+        const phys = this.getPredictionPhys();
+        if (!phys) return;
+        const st = this.getFullState();
+        // SetAngles 的实体原点可能仍是触碰检测用的步前位置。
+        const [x, y, z] = command === 'angles' ? [st.x, st.y, st.z] : pos;
+        const [vx, vy, vz] = velocity ?? [st.vx, st.vy, st.vz];
+        phys.set_state(x, y, z, yawDeg ?? st.yaw, pitchDeg ?? st.pitch, vx, vy, vz,
+          st.onGround && y === st.y && (!velocity || vy <= 0));
+        this.gameplay?.invalidatePlayerState();
+        this.snapCamera();
+        this.clearPendingInput();
+      },
       getPlayerState: () => {
         const st = this.getPredictionPhys()?.state() as
           | { posX?: number; posY?: number; posZ?: number }
@@ -744,6 +757,7 @@ export abstract class RendererMainBase {
       },
       onRoundTransition: (kind, info) => {
         opts.onRoundReset?.();
+        this.runtimeTeleport?.onMapLoad();
         // 新回合会复用实体编号，首个位姿必须直达主线程和 Worker，不能与旧样本插值。
         this.brushOffsetTracks.clear();
         this.brushRotTracks.clear();

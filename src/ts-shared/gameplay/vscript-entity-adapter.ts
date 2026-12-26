@@ -347,7 +347,7 @@ export function createEntityVScriptRuntime(
       const next = sourceToYup(origin);
       if (entity.isPlayer()) {
         entity.origin = next;
-        system.host.teleportPlayer(next, null, null);
+        system.host.teleportPlayer(next, null, null, 'origin');
         return;
       }
       const base = baselineOrigin(entity);
@@ -364,7 +364,7 @@ export function createEntityVScriptRuntime(
       }
       entity.angles = [angles.x, angles.y, angles.z];
       if (entity.isPlayer()) {
-        system.host.teleportPlayer(entity.origin, [angles.x, bspYawToCsYaw(angles.y), angles.z], null);
+        system.host.teleportPlayer(entity.origin, [angles.x, bspYawToCsYaw(angles.y), angles.z], null, 'angles');
         return;
       }
       if (entity.index >= 0) {

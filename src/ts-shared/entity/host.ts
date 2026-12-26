@@ -4,7 +4,7 @@ import type {
 } from './types.js';
 
 export interface EntityEffectSink {
-  teleport?(origin: Vec3, angles: Vec3 | null, velocity: Vec3 | null): void;
+  teleport?: EntityHost['teleportPlayer'];
   addVelocity?(delta: Vec3): void;
   baseVelocity?(value: Vec3 | null): void;
   gravity?(value: number): void;
@@ -66,7 +66,7 @@ export function createObservingHost(
 ): EntityHost {
   return {
     getPlayerState,
-    teleportPlayer: (origin, angles, velocity) => sink.teleport?.(origin, angles, velocity),
+    teleportPlayer: (origin, angles, velocity, command) => sink.teleport?.(origin, angles, velocity, command),
     addPlayerVelocity: (delta) => sink.addVelocity?.(delta),
     setPlayerBaseVelocity: (value) => sink.baseVelocity?.(value),
     setPlayerGravity: (value) => sink.gravity?.(value),
