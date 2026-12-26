@@ -20,8 +20,7 @@
 //! 跨端不变量（改动会影响三端 WASM 导出）：
 //! - 跨端差异一律用**形参**表达，不留分叉实现：`collect_pakfile_models` 的
 //!   `vhv_log`（三端 stderr 口径不同）；`resolve_pakfile_materials` 的 `decode_textures`
-//!   （viewer 恒 `true`）。模型名比对固定为逐字符精确相等、不随端传参：zip 条目名不做
-//!   ASCII 小写折叠，否则同一张图会在不同端导出不同结果。
+//!   （viewer 恒 `true`）。三端对模型引用和 zip 条目统一规范路径，原名精确命中优先。
 //! - 提取与解析**不产生失败返回**：单条目读取失败、`vhv` 解析失败、三件套缺件都只跳过并计数。
 //!   [`collect_pakfile_models`] 的唯一 `Err` 是 PAKFILE 互斥锁被毒化，文本为
 //!   `pakfile 锁定失败: <Debug>`；各端把该文本原样转成 JS 错误值，不经 `to_js_err`
@@ -124,8 +123,7 @@ pub fn collect_pakfile_models_bundle(
 /// 返回 `(模型三件套, 静态道具放置表, PAKFILE 全部条目名)`；第三项是**未过滤**的全部条目名，
 /// 供 [`pakfile_models::PakIndex`] 复用，避免为找材质再遍历 zip。
 ///
-/// 模型名比对**固定为逐字符精确相等**：被引用模型名与 zip 条目名不做 ASCII 小写折叠——
-/// 折叠会让同一张图因大小写差异在不同端导出不同的 prop 集合。`vhv_log` 见 [`VhvLog`]。
+/// 模型引用与放置统一按 ASCII 小写和正斜杠匹配，读取时保留压缩包原始路径。
 ///
 /// 失败语义：zip 互斥锁被毒化时返回已成型的中文错误文本，其余情况一律不失败——单个条目读取出错、
 /// `sp_*.vhv` 解析失败、模型三件套缺件都只跳过该条目并计数。
@@ -137,19 +135,23 @@ pub fn collect_pakfile_models(
     Ok((bundle.models, bundle.static_props, bundle.entry_names))
 }
 
+fn model_key(path: &str) -> String {
+    path.replace('\\', "/").to_ascii_lowercase()
+}
+
 fn collect_pakfile_models_inner(
     bsp: &vbsp::Bsp,
     vhv_log: VhvLog,
 ) -> Result<PakfileModels, String> {
     // 1. 被静态道具**或带模型实体**（`prop_dynamic` 等）引用的模型路径集合
-    let mut referenced: HashSet<String> = HashSet::new();
+    let mut referenced = HashMap::<String, HashSet<String>>::new();
     let prop_models = bsp.static_props().map(|p| p.model().to_string());
     let ent_models = bsp
         .entities
         .iter()
         .filter_map(|e| e.prop("model").ok().map(|m| m.to_string()));
     for m in prop_models.chain(ent_models) {
-        referenced.insert(m);
+        referenced.entry(model_key(&m)).or_default().insert(m);
     }
 
     // 2. 枚举 PAKFILE 全部条目，zip 只锁一次；同一遍扫描顺手读走 prop_static 的
@@ -194,14 +196,22 @@ fn collect_pakfile_models_inner(
     }
     drop(zip_guard);
 
-    // 3. 仅为「名字以 .mdl 结尾且属于被引用集合」的条目取三件套；缺任一件即跳过该模型。
-    //    后两件的名字由 `.mdl` 尾部 4 字节整体替换而来（`str::replace` 替换全部出现处，非只改后缀）。
-    //    后缀判断走 `to_ascii_lowercase()`，归属判断走上面的比对口径，两者可以不一致。
-    let mut models: Vec<InMemoryModel> = Vec::new();
-    for name in &entry_names {
-        if !name.to_ascii_lowercase().ends_with(".mdl") || !referenced.contains(name) {
-            continue;
+    // 相同路径的大小写变体只导出一次，精确命中的条目优先，保持包内顺序。
+    let mut selected = HashMap::new();
+    for (index, name) in entry_names.iter().enumerate() {
+        let key = model_key(name);
+        if !key.ends_with(".mdl") { continue; }
+        let Some(spellings) = referenced.get(&key) else { continue };
+        let slot = selected.entry(key).or_insert(index);
+        if spellings.contains(name) && !spellings.contains(&entry_names[*slot]) {
+            *slot = index;
         }
+    }
+    let mut indices: Vec<_> = selected.into_values().collect();
+    indices.sort_unstable();
+    let mut models: Vec<InMemoryModel> = Vec::new();
+    for index in indices {
+        let name = &entry_names[index];
         let vvd_name = format!("{}.vvd", &name[..name.len() - 4]); // 去尾部 4 字节（`.mdl`，任意大小写）再拼后缀
         let vtx_name = format!("{}.dx90.vtx", &name[..name.len() - 4]);
         let mdl = match bsp.pack.get(name) {
@@ -225,14 +235,14 @@ fn collect_pakfile_models_inner(
     }
 
     // 4. 解析并打包静态道具逐 texel 光照图（`texelslighting_<idx>.ppl`）。
-    let mdl_checksums: HashMap<&str, u32> = models
+    let mdl_checksums: HashMap<String, u32> = models
         .iter()
         .filter_map(|m| {
             if m.mdl.len() < 12 {
                 return None;
             }
             let csum = u32::from_le_bytes([m.mdl[8], m.mdl[9], m.mdl[10], m.mdl[11]]);
-            Some((m.name.as_str(), csum))
+            Some((model_key(&m.name), csum))
         })
         .collect();
     let mut ppl_entries: Vec<(usize, crate::ppl::PropTexelLightmap)> = Vec::new();
@@ -249,7 +259,7 @@ fn collect_pakfile_models_inner(
         let Some(lm) = crate::ppl::parse_ppl(raw) else {
             continue;
         };
-        if let Some(&expected) = mdl_checksums.get(prop.model()) {
+        if let Some(&expected) = mdl_checksums.get(&model_key(prop.model())) {
             if lm.checksum != expected {
                 continue;
             }

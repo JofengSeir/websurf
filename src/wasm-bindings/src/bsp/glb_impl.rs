@@ -66,7 +66,7 @@ fn export_glb_impl(
     if opts.skip_model_extraction {
         let result = bsp_to_gltf_core::export_bsp(bsp, bsp_to_gltf_core::ConvertOptions::default())
             .map_err(|e| to_js_err(e, "GLB 导出失败"))?;
-        let output = glb_to_bytes(&result.glb)?;
+        let output = glb_to_bytes(result.glb)?;
         return Ok((output, None));
     }
 
@@ -117,7 +117,7 @@ fn export_glb_impl(
         } else {
             None
         };
-        let output = glb_to_bytes(&result.glb)?;
+        let output = glb_to_bytes(result.glb)?;
         return Ok((output, mosaic));
     }
 
@@ -161,6 +161,7 @@ fn export_glb_impl(
     let result = bsp_to_gltf_core::export_bsp_with_models(bsp, make_options(), Some(&integrator))
         .map_err(|e| to_js_err(e, "GLB 导出失败"))?;
 
+    drop(integrator);
     let mosaic: Option<HashMap<String, String>> = if opts.cache_mosaic {
         let mut merged: HashMap<String, String> = HashMap::new();
         if opts.materials_win_mosaic {
@@ -183,13 +184,27 @@ fn export_glb_impl(
         None
     };
 
-    let output = glb_to_bytes(&result.glb)?;
+    let output = glb_to_bytes(result.glb)?;
     Ok((output, mosaic))
 }
 
-fn glb_to_bytes(glb: &websurf_wasm_core::gltf::Glb<'static>) -> Result<Vec<u8>, JsValue> {
-    let mut output: Vec<u8> = Vec::new();
-    glb.to_writer(&mut output)
+fn glb_to_bytes(mut glb: websurf_wasm_core::gltf::Glb<'static>) -> Result<Vec<u8>, JsValue> {
+    // 复用已对齐的 BIN，避免 wasm32 同时持有几何缓冲和等大的序列化副本。
+    let output = glb.bin.take().map(|b| b.into_owned());
+    let mut prefix = Vec::new();
+    glb.to_writer(&mut prefix)
         .map_err(|e| to_js_err(e, "GLB 序列化失败"))?;
-    Ok(output)
+    let Some(mut bin) = output else { return Ok(prefix) };
+    let padded = bin.len().next_multiple_of(4);
+    let len = prefix.len() + 8 + padded;
+    prefix[8..12].copy_from_slice(&(len as u32).to_le_bytes());
+    prefix.extend_from_slice(&(padded as u32).to_le_bytes());
+    prefix.extend_from_slice(b"BIN\0");
+    let payload = bin.len();
+    bin.try_reserve_exact(len - payload)
+        .map_err(|_| JsValue::from_str("GLB 序列化内存不足"))?;
+    bin.resize(len, 0);
+    bin.copy_within(..payload, prefix.len());
+    bin[..prefix.len()].copy_from_slice(&prefix);
+    Ok(bin)
 }
