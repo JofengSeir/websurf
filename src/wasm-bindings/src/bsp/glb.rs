@@ -139,9 +139,9 @@ impl BspProcessor {
         /// 退回 `ColliderFilter::default()`。过滤分两类——调用方开关（`skip_sky` / `skip_nodraw` /
         /// `include_ladder` / `include_solid` / `min_brush_volume`），以及固定几何条件（既非玩家固体
         /// 亦非 LADDER 的 brush、所属实体被 `entity_is_non_solid` 判为无碰撞、平面数 < 4、
-        /// 顶点数 < 4）。已产出 brush 数达到 `MAX_BRUSHES` 时提前结束，剩余 brush 全部计入跳过计数。
+        /// 顶点数 < 4）。
         ///
-        /// 结束时用 `web_sys::console::log_1` 打一行 `[BrushPlanes]` 统计：九个具名分支计数之和等于
+        /// 结束时用 `web_sys::console::log_1` 打一行 `[BrushPlanes]` 统计：八个具名分支计数之和等于
         /// `skipped` 且 `exported + skipped == total` 时末尾为 `ok`，否则为 `MISMATCH`。
         ///
         /// **平面约定**：BSP 读出的平面法线朝内（内部点 `dot(n,p)-dist >= 0`），本方法转到 Y-up 后取负

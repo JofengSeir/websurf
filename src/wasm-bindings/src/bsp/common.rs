@@ -127,13 +127,11 @@ impl BspProcessor {
 
 impl BspProcessor {
 
-    /// 取（或建立）本处理器缓存的 PAKFILE 模型收集结果；`vhv_log` 口径不同则重建。
+    /// 取（或建立）本处理器缓存的 PAKFILE 模型收集结果；日志级别只影响首次收集时的输出。
         /// 显式收 `&Bsp`，因为消费 BSP 的 GLB 入口在 `take()` 之后仍要读缓存。
         pub(crate) fn collect_models_for(&self, bsp: &vbsp::Bsp, vhv_log: VhvLog) -> Result<Rc<PakfileModels>, JsValue> {
-            if let Some((cached_log, pak)) = self.pak_models.borrow().as_ref() {
-                if *cached_log == vhv_log {
-                    return Ok(Rc::clone(pak));
-                }
+            if let Some((_, pak)) = self.pak_models.borrow().as_ref() {
+                return Ok(Rc::clone(pak));
             }
             let pak = Rc::new(
                 collect_pakfile_models_bundle(bsp, vhv_log).map_err(|e| JsValue::from_str(&e))?,
@@ -144,11 +142,9 @@ impl BspProcessor {
 
     /// 消费 BSP 的 GLB 入口用：取走缓存（没有就现算）并解包成所有权，避免复制模型字节。
         pub(crate) fn take_models_for(&mut self, bsp: &vbsp::Bsp, vhv_log: VhvLog) -> Result<PakfileModels, JsValue> {
-            if let Some((cached_log, pak)) = self.pak_models.borrow_mut().take() {
-                if cached_log == vhv_log {
-                    if let Ok(pak) = Rc::try_unwrap(pak) {
-                        return Ok(pak);
-                    }
+            if let Some((_, pak)) = self.pak_models.borrow_mut().take() {
+                if let Ok(pak) = Rc::try_unwrap(pak) {
+                    return Ok(pak);
                 }
             }
             collect_pakfile_models_bundle(bsp, vhv_log).map_err(|e| JsValue::from_str(&e))
@@ -304,7 +300,19 @@ fn plane_intersect(p1: &vbsp::Plane, p2: &vbsp::Plane, p3: &vbsp::Plane) -> Opti
 }
 
 /// 计算 brush 顶点（半空间交集），用于 AABB — 空间哈希去重。
-fn compute_vertices(planes: &[&vbsp::Plane]) -> Vec<[f32; 3]> {
+fn brush_vertices(planes: &[&vbsp::Plane], bevels: &[bool]) -> Vec<[f32; 3]> {
+    // 辅助斜面只为盒扫掠补边，不定义原刷体顶点。所有平面仍参与内侧测试与碰撞导出。
+    if planes.len() > 12 && bevels.contains(&true) {
+        let faces: Vec<_> = planes.iter().zip(bevels).filter_map(|(&p, &bevel)| (!bevel).then_some(p)).collect();
+        let vertices = compute_vertices(&faces, planes);
+        if vertices.len() >= 4 {
+            return vertices;
+        }
+    }
+    compute_vertices(planes, planes)
+}
+
+fn compute_vertices(planes: &[&vbsp::Plane], bounds: &[&vbsp::Plane]) -> Vec<[f32; 3]> {
     let mut verts: Vec<[f32; 3]> = Vec::new();
     let mut spatial: std::collections::HashMap<(i32, i32, i32), Vec<usize>> =
         std::collections::HashMap::new();
@@ -320,7 +328,7 @@ fn compute_vertices(planes: &[&vbsp::Plane]) -> Vec<[f32; 3]> {
                     // `dot(n,p) - dist <= 0`（与 `src/phys/world.rs` 的 `Brush` 同约定）。
                     // 容差 1 HU：平面网格存在浮点/网格抖动，贴面顶点允许略微越界。
                     let mut valid = true;
-                    for p in planes {
+                    for p in bounds {
                         let d = p.normal.x * v[0] + p.normal.y * v[1] + p.normal.z * v[2] - p.dist;
                         if d > 1.0 {
                             valid = false;
@@ -397,15 +405,14 @@ pub(crate) fn extract_brushes_planes(
     // 文本解析失败一律退回默认过滤。
     let filter: ColliderFilter = serde_json::from_str(filter_json).unwrap_or_default();
 
-    const MAX_BRUSHES: usize = 8000; // 性能保护：上限
     let sky_flags = vbsp::TextureFlags::SKY | vbsp::TextureFlags::SKY2D;
     let mut brushes_out: Vec<WasmBrush> = Vec::new();
     let mut skipped = 0;
     // 跳过计数的**分支分解**：单一 `skipped` 计数器无法自证，故逐分支计数并保证
-    // 「九个具名分支之和 == skipped」。九个分支依次是：
+    // 「八个具名分支之和 == skipped」。九个分支依次是：
     //   非玩家固体（既非 SOLID 族亦非 LADDER，或所属实体被判定为无碰撞）、SKY、
     //   ladder 被排除、solid 被排除、nodraw、平面数 < 4、顶点数 < 4、
-    //   体积不足、达到 MAX_BRUSHES 的早退。
+    //   体积不足。
     let mut skipped_non_player_solid = 0usize;
     let mut skipped_sky = 0usize;
     let mut skipped_planes_lt4 = 0usize;
@@ -414,7 +421,6 @@ pub(crate) fn extract_brushes_planes(
     let mut skipped_nodraw = 0usize;
     let mut skipped_verts_lt4 = 0usize;
     let mut skipped_volume = 0usize;
-    let mut skipped_early_exit = 0usize;
     /// 单分支跳过计数：`skipped` 与具名分支**同时**自增，避免两处手写不一致。
     macro_rules! skip_branch {
         ($branch:ident) => {{
@@ -436,11 +442,6 @@ pub(crate) fn extract_brushes_planes(
     let entity_solid = entity_start_solid(bsp);
 
     for (brush_idx, brush) in bsp.brushes.iter().enumerate() {
-        if brushes_out.len() >= MAX_BRUSHES {
-            // 达到 MAX_BRUSHES 上限：剩余 brush 全部计入早退分支，保证 total == exported + Σ分支
-            skipped_early_exit = bsp.brushes.len() - brush_idx;
-            break;
-        }
         // 玩家固体掩码（MASK_PLAYERSOLID 同义）：SOLID|WINDOW|GRATE|PLAYERCLIP|MOVEABLE
         let player_solid_mask = BrushFlags::SOLID
             | BrushFlags::WINDOW
@@ -544,7 +545,7 @@ pub(crate) fn extract_brushes_planes(
         let plane_bevels: Vec<bool> = bsp_bevels;
 
         // 计算 BSP 坐标顶点（用于 AABB）
-        let mut verts_bsp = compute_vertices(&bsp_plane_refs);
+        let mut verts_bsp = brush_vertices(&bsp_plane_refs, &plane_bevels);
 
         // 回退：顶点数 < 4 时把全部平面法线与 `dist` 取负再算一次
         // （部分编辑器生成的 brush 法线朝内）
@@ -566,7 +567,7 @@ pub(crate) fn extract_brushes_planes(
         };
         if verts_bsp.len() < 4 && !flipped_planes.is_empty() {
             let flipped_refs: Vec<&Plane> = flipped_planes.iter().collect();
-            verts_bsp = compute_vertices(&flipped_refs);
+            verts_bsp = brush_vertices(&flipped_refs, &plane_bevels);
         }
         if verts_bsp.len() < 4 {
             skip_branch!(skipped_verts_lt4);
@@ -668,13 +669,12 @@ pub(crate) fn extract_brushes_planes(
             + skipped_solid_excluded
             + skipped_nodraw
             + skipped_verts_lt4
-            + skipped_volume
-            + skipped_early_exit;
+            + skipped_volume;
         web_sys::console::log_1(
             &format!(
                 "[BrushPlanes] total={}, exported={}, skipped={}, sky={}, nonPlayerSolid={}, \
                  planesLt4={}, ladderExcluded={}, solidExcluded={}, nodraw={}, vertsLt4={}, \
-                 volume={}, earlyExit={}, breakdownSum={}, cover={}",
+                 volume={}, breakdownSum={}, cover={}",
                 bsp.brushes.len(),
                 brushes_out.len(),
                 skipped,
@@ -686,7 +686,6 @@ pub(crate) fn extract_brushes_planes(
                 skipped_nodraw,
                 skipped_verts_lt4,
                 skipped_volume,
-                skipped_early_exit,
                 breakdown_sum,
                 if breakdown_sum == skipped && brushes_out.len() + skipped == bsp.brushes.len() {
                     "ok"
