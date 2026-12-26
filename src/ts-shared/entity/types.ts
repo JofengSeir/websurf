@@ -279,6 +279,8 @@ export interface EntityIoPayload {
 
 /** `EntityEvent.detail` 的结构化镜像（可选）。 */
 export interface EntityEventData {
+  /** 单批模板实例的成员下标，含无渲染组的逻辑实体。 */
+  clones?: number[];
   /** 实体下标（`entityIndex` 数组下标语义）。 */
   entity?: number;
   /** 克隆事件（`brush:clone`）的源模板实体下标。 */

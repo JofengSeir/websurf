@@ -7,6 +7,7 @@ export class ParentBinding {
   private readonly position: Vec3;
   private readonly rotation;
   private readonly inverseParent;
+  private readonly inverseLocal;
   private readonly travel: Vec3;
 
   constructor(readonly parent: Entity, child: Entity, parentAngles: Vec3, childAngles: Vec3) {
@@ -17,6 +18,7 @@ export class ParentBinding {
     ];
     this.inverseParent = worldQuatConjugate(threeEulerToWorldQuat(parentAngles));
     this.rotation = threeEulerToWorldQuat(childAngles);
+    this.inverseLocal = worldQuatConjugate(threeEulerToWorldQuat(child.get<Vec3>('localRotationRad') ?? [0, 0, 0]));
     this.travel = child.get<Vec3>('localTravel') ?? [0, 0, 0];
   }
 
@@ -29,9 +31,13 @@ export class ParentBinding {
       this.position[2] + travel[2] - this.travel[2],
     ]);
     const origin = this.parent.origin;
+    const local = child.get<Vec3>('localRotationRad');
+    const rotation = local
+      ? worldQuatMultiply(this.rotation, worldQuatMultiply(this.inverseLocal, threeEulerToWorldQuat(local)))
+      : this.rotation;
     return {
       offset: [origin[0] + r[0] - base[0], origin[1] + r[1] - base[1], origin[2] + r[2] - base[2]],
-      angles: worldQuatToThreeEuler(worldQuatMultiply(delta, this.rotation)),
+      angles: worldQuatToThreeEuler(worldQuatMultiply(delta, rotation)),
     };
   }
 }

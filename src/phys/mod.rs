@@ -940,13 +940,39 @@ impl PhysWorld {
             .unwrap_or([0.0; 3]);
         let delta = [x - previous[0], y - previous[1], z - previous[2]];
         let moved = self.world.set_entity_offset(entity, [x, y, z]);
-        if moved > 0 && !self.noclip && (delta[0] != 0.0 || delta[1] != 0.0 || delta[2] != 0.0) {
+        if moved > 0 && !self.noclip && self.brush_solid(entity) && (delta[0] != 0.0 || delta[1] != 0.0 || delta[2] != 0.0) {
             let carried = self.carry_player_on_moved_brush(entity, delta);
             if !carried && (delta[0].abs() > 1e-6 || delta[2].abs() > 1e-6) {
                 self.push_player_by_moved_brush(entity, delta);
             }
         }
         moved
+    }
+
+    /// 下压行程在移动体坐标系内扫玩家盒，再用世界碰撞判断玩家是否有足够退让空间。
+    pub fn move_crusher(&mut self, entity: i32, x: f64, y: f64, z: f64) -> bool {
+        let prev = self.world.entity_offsets.get(entity as usize).copied().unwrap_or_default();
+        let dy = y - prev[1];
+        let origin = self.player.origin;
+        if self.set_brush_offset(entity, x, y, z) == 0 || self.noclip || !self.brush_solid(entity)
+            || dy >= -1e-6 || (x - prev[0]).abs() > 1e-5 || (z - prev[2]).abs() > 1e-5
+            || self.player.origin != origin {
+            return false;
+        }
+        let mins = self.player.mins();
+        let maxs = self.player.maxs();
+        let start = [origin[0], origin[1] + dy, origin[2]];
+        let brushes = self.world.dynamic_base_solids.get(&entity).into_iter().flatten()
+            .map(|(index, _)| &self.world.solids[*index]);
+        let hit = world::trace_box_iter(&start, &origin, &mins, &maxs, brushes);
+        if hit.fraction >= 1.0 || hit.start_solid {
+            return false;
+        }
+        self.world.set_entity_solid(entity as usize, false);
+        let escape = self.world.trace(&origin, &hit.end_pos, &mins, &maxs);
+        self.world.set_entity_solid(entity as usize, true);
+        self.player.origin = escape.end_pos;
+        escape.start_solid || escape.fraction < 1.0
     }
 
     /// 玩家站在本次被移动的 brush 上时，把玩家一起带走（Source 的 `CBaseEntity` 载客语义

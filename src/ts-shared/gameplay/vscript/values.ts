@@ -41,6 +41,7 @@ export interface VMContext {
 }
 
 export interface VMFrame {
+  constants?: Set<string>;
   readonly locals: Map<string, VScriptValue>;
   readonly parent: VMFrame | null;
   thisValue: VScriptValue;

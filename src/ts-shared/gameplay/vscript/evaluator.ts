@@ -320,8 +320,11 @@ export class Evaluator {
         return;
       case 'local':
         for (const decl of stmt.declarations) {
+          if (decl.constant && !decl.init) throw this.error(stmt, 'const requires an initializer');
+          if (frame.constants?.has(decl.name)) throw this.error(stmt, 'cannot redeclare a constant');
           const value = decl.init === null ? null : this.evalExpr(state, frame, decl.init);
           frame.locals.set(decl.name, value);
+          if (decl.constant) (frame.constants ??= new Set()).add(decl.name);
         }
         return;
       case 'function': {
@@ -588,6 +591,7 @@ export class Evaluator {
       for (let current: VMFrame | null = frame; current !== null; current = current.parent) {
         const map = current.locals;
         if (map.has(name)) {
+          if (current.constants?.has(name)) throw this.error(target, 'cannot assign to a constant');
           return {
             read: () => {
               const value = map.get(name);
@@ -1214,6 +1218,10 @@ export class Evaluator {
         }
         return null;
       }
+      case 'GetMoveParent': {
+        this.expectArgCount(args, 'entity.GetMoveParent', 0, 0, expr);
+        return this.lookupEntity(null, expr, 'getMoveParent', () => adapter.getMoveParent?.(index) ?? null);
+      }
       case 'GetOrigin': {
         this.expectArgCount(args, 'entity.GetOrigin', 0, 0, expr);
         const raw = this.hostCall(expr, 'getOrigin', () => adapter.getOrigin(index));
@@ -1271,8 +1279,10 @@ export class Evaluator {
         return null;
       }
       case 'SetAngles': {
-        this.expectArgCount(args, 'entity.SetAngles', 1, 1, expr);
-        const angles = this.requireVectorArg(args[0]!, expr, 'entity.SetAngles');
+        this.expectArgCount(args, 'entity.SetAngles', 1, 3, expr);
+        if (args.length === 2) throw this.error(expr, 'SetAngles expects a vector or pitch, yaw, roll');
+        const angles = args.length === 1 ? this.requireVectorArg(args[0]!, expr, 'entity.SetAngles')
+          : makeVector(this.numberArg(args[0]!, expr, name), this.numberArg(args[1]!, expr, name), this.numberArg(args[2]!, expr, name));
         if (adapter.setAngles === undefined) {
           throw this.hostError(expr, 'adapter.setAngles is not implemented');
         }

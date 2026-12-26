@@ -536,7 +536,8 @@ function moveLinearOpen(entity: Entity, activator: Entity | null): void {
   const from = entity.getNumber('moveLinearProgress', entity.getNumber('startposition', 0));
   moveLinearAnimate(entity, from, 1, () => {
     entity.set('toggleState', TS_AT_TOP);
-    fire(entity, 'OnFullyOpen', activator);
+    // 到位输出以移动体自身为 !activator，发出 Open 的中继此时可能已经删除。
+    fire(entity, 'OnFullyOpen', entity);
   });
 }
 
@@ -550,7 +551,7 @@ function moveLinearClose(entity: Entity, activator: Entity | null): void {
   const from = entity.getNumber('moveLinearProgress', entity.getNumber('startposition', 0));
   moveLinearAnimate(entity, from, 0, () => {
     entity.set('toggleState', TS_AT_BOTTOM);
-    fire(entity, 'OnFullyClosed', activator);
+    fire(entity, 'OnFullyClosed', entity);
   });
 }
 
@@ -751,7 +752,11 @@ function rotatingStop(entity: Entity): void {
 /** Source 的 m_bReversed 落到轴上：翻转旋转方向，不改速度大小。 */
 function rotatingSetDirection(entity: Entity, forward: boolean): void {
   const base = entity.get<[number, number, number]>('rotatingBaseAxis') ?? [0, 1, 0];
-  entity.set('rotatingAxis', forward ? base : [-base[0], -base[1], -base[2]]);
+  const prev = entity.get<[number, number, number]>('rotatingAxis');
+  const next = forward ? base : [-base[0], -base[1], -base[2]];
+  // 轴反向时保留当前姿态，下一拍才开始反向积分。
+  if (prev && prev.some((v, i) => v !== next[i])) entity.set('rotatingDegrees', -entity.getNumber('rotatingDegrees', 0));
+  entity.set('rotatingAxis', next);
 }
 
 export const FuncRotatingClass: EntityClass = {
@@ -778,7 +783,7 @@ export const FuncRotatingClass: EntityClass = {
     input('Stop', FIELD_VOID, (e) => rotatingStop(e)),
     input('Reverse', FIELD_VOID, (e) => {
       const axis = e.get<[number, number, number]>('rotatingAxis') ?? [0, 1, 0];
-      e.set('rotatingAxis', [-axis[0], -axis[1], -axis[2]]);
+      rotatingSetDirection(e, axis.some(v => v < 0));
       e.set('rotatingTarget', Math.abs(e.getNumber('rotatingSpeed', 0)));
       rotatingWake(e);
     }),
@@ -798,7 +803,7 @@ export const FuncRotatingClass: EntityClass = {
     input('SetSpeed', FIELD_FLOAT, (e, d) => {
       // bmodels.cpp:1300-1337：value 是比例（0..1），负值表示反向；clamp 后乘 maxspeed。
       const value = d.value.float();
-      rotatingSetDirection(e, !(value < 0));
+      if (value !== 0) rotatingSetDirection(e, (value > 0) !== e.hasSpawnFlags(SF_ROTATE_BACKWARDS));
       const ratio = Number.isFinite(value) ? Math.min(1, Math.max(0, Math.abs(value))) : 0;
       e.set('rotatingTarget', ratio * e.getNumber('rotatingMaxSpeed', 100));
       rotatingWake(e);

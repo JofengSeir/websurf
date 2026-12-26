@@ -6354,6 +6354,24 @@ test('entity-io: 负延迟原样入队并在下一次 ServiceEvents 立即派发
   }
 });
 
+test('point-template: ForceSpawnAtEntityOrigin 按本次触发上下文解析锚点', () => {
+  const { sys } = s6Load([
+    ['classname', 'point_template', 'targetname', 'template', 'Template01', 'field'],
+    ['classname', 'trigger_hurt', 'targetname', 'field', 'origin', '0 0 36'],
+    ['classname', 'env_entity_maker', 'targetname', 'maker', 'EntityTemplate', 'template'],
+    ['classname', 'info_target', 'targetname', 'actor', 'origin', '5 12 100'],
+    ['classname', 'logic_relay', 'targetname', 'source', 'origin', '29 40 150'],
+  ]);
+  try {
+    for (const [anchor, suffix, pos] of [['!activator', '0001', [12, 136, 5]], ['!caller', '0002', [40, 186, 29]]]) {
+      sys.acceptInputOn('maker', 'ForceSpawnAtEntityOrigin', Variant.fromString(anchor), sys.getEntity(3), sys.getEntity(4));
+      assert.deepEqual(sys.entList.findFirstByName('field&' + suffix).origin, pos);
+    }
+  } finally {
+    sys.dispose();
+  }
+});
+
 test('point-template: Template01..16 蓝图登记，母版摘除与 ForceSpawn 动态克隆', () => {
   const { sys, calls } = s6Load([
     ['classname', 'logic_relay', 'targetname', 'src', 'OnTrigger', 'tmpl,ForceSpawn,,0,-1'],
@@ -11020,6 +11038,37 @@ test('受击提示只读当前击数与分段计数，忽略并行的技能计�
     assert.equal(damageTargetLabel(sys, target), '剩 49 击 · 10 段');
   } finally { sys.unload(); }
 });
+test('point-template 外部点火保留入口名，内部移动体到位后由自身挂接反向转轴', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname', 'func_rotating', 'targetname', 'axis', 'spawnflags', '66', 'maxspeed', '90'],
+      ['classname', 'logic_relay', 'targetname', 'bind', 'OnTrigger', '!activator,SetParent,axis,0,-1'],
+      ['classname', 'logic_relay', 'targetname', 'fire', 'OnTrigger', 'entry,Trigger,,0,-1'],
+      ['classname', 'point_template', 'targetname', 'spawn', 'Template01', 'entry', 'Template02', 'gun'],
+      ['classname', 'logic_relay', 'targetname', 'entry', 'OnTrigger', 'gun,Open,,0,-1'],
+      ['classname', 'func_movelinear', 'targetname', 'gun', 'movedistance', '100', 'speed', '500',
+        'movedir', '0 0 0', 'OnFullyOpen', 'bind,Trigger,,0,-1'],
+    ].map(s6Block).join('\n'), volumes: [] }));
+    gp.fireEntityInput('spawn', 'ForceSpawn');
+    gp.fireEntityInput('fire', 'Trigger');
+    for (let i = 0; i < 20; i++) gp.update(0.02, raw);
+    const gun = gp.system.entList.findFirstByName('gun&0001');
+    assert.equal(gun.getString('parentname'), 'axis');
+    gp.fireEntityInput('axis', 'SetSpeed', '1');
+    for (let i = 0; i < 50; i++) gp.update(0.02, raw);
+    assert.ok(gun.origin[0] < -99);
+    gp.fireEntityInput('axis', 'SetSpeed', '0');
+    gp.fireEntityInput(gun.targetname, 'ClearParent');
+    gp.fireEntityInput(gun.targetname, 'Close');
+    for (let i = 0; i < 5; i++) gp.update(0.02, raw);
+    assert.ok(gun.origin[0] < -40 && gun.origin[0] > -90 && Math.abs(gun.origin[2]) < 6);
+  } finally {
+    gp.dispose();
+  }
+});
+
 test('运行期 SetParent 保留升降高度与光炮朝向，后代随新轴旋转', () => {
   const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
   const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });

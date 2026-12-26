@@ -154,6 +154,7 @@ export class Entity implements EntityLike {
   angles: Vec3 = [0, 0, 0];
   /** 首次 `spawn()` 记录的世界坐标（之后不变）；运行期按位移移动实体的代码以它为基准计算绝对偏移。 */
   spawnOrigin: Vec3 | null = null;
+  spawnAngles: Vec3 | null = null;
   model = '';
   /** 原样保留的键值序列（含重复键），不参与分派，只供类实现与宿主读取。 */
   readonly props: KeyValuePair[] = [];
@@ -511,6 +512,7 @@ export class Entity implements EntityLike {
   // 生命周期
   spawn(): void {
     if (this.spawnOrigin === null) this.spawnOrigin = [this.origin[0], this.origin[1], this.origin[2]];
+    if (this.spawnAngles === null) this.spawnAngles = [...this.angles];
     for (const cls of this.classChain) cls.spawn?.(this);
   }
   activate(): void {

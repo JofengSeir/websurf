@@ -18,11 +18,11 @@ import {
 } from '../../coords.js';
 
 /** 实体的有效 `GetAbsAngles()`：静态 angles 再叠加 `func_rotating` 传播来的动态旋转（three 欧拉，弧度）。 */
-function effectiveSourceAngles(entity: Entity): [number, number, number] {
+export function effectiveSourceAngles(entity: Entity): [number, number, number] {
   const dynamic = entity.get<[number, number, number]>('brushRotationRad');
   if (!dynamic) return entity.angles;
   return worldQuatToSourceAngles(
-    worldQuatMultiply(threeEulerToWorldQuat(dynamic), sourceAnglesToWorldQuat(entity.angles)),
+    worldQuatMultiply(threeEulerToWorldQuat(dynamic), sourceAnglesToWorldQuat(entity.spawnAngles ?? entity.angles)),
   );
 }
 
@@ -693,8 +693,6 @@ export const PointTemplateClass: EntityClass = {
   })),
   inputs: [
     input('ForceSpawn', FIELD_VOID, (e, d) => {
-      // 单实例闭环：先把出生时摘除的成员恢复成出生状态（多站点模板不接管，保持原行为）。
-      // 实例克隆（同模板多份并发）尚未实现。
       forceSpawnTemplate(e, e.origin, effectiveSourceAngles(e));
       e.runtime.emit({ kind: 'templateSpawn', detail: e.targetname });
       fire(e, 'OnEntitySpawned', d.activator as Entity | null);
@@ -704,7 +702,7 @@ export const PointTemplateClass: EntityClass = {
 };
 
 /** env_entity_maker 的 SpawnEntity：FindEntityByName(EntityTemplate) → CreateInstance → OnEntitySpawned（env_entity_maker.cpp）。 */
-function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?: string): void {
+function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?: string, caller: Entity | null = null): void {
   const templateName = maker.getString('entitytemplate', '').trim();
   let template: Entity | null = null;
   if (templateName) {
@@ -724,7 +722,7 @@ function spawnMakerInstance(maker: Entity, activator: Entity | null, originName?
   let spawnAngles = effectiveSourceAngles(maker);
   if (originName) {
     // SDK 先 FindEntityByName(anchor)，找不到就整次不生成；找到才用它的 origin。
-    const anchor = findByName(originName, maker);
+    const anchor = maker.runtime.entList?.findEntityByName(null, originName.trim(), maker, activator, caller);
     if (!anchor) {
       maker.runtime.log('env_entity_maker ForceSpawnAtEntityOrigin 找不到 anchor: ' + originName);
       return;
@@ -753,7 +751,7 @@ export const EnvEntityMakerClass: EntityClass = {
       spawnMakerInstance(e, d.activator as Entity | null);
     }),
     input('ForceSpawnAtEntityOrigin', FIELD_STRING, (e, d) => {
-      spawnMakerInstance(e, d.activator as Entity | null, d.value.string());
+      spawnMakerInstance(e, d.activator as Entity | null, d.value.string(), d.caller as Entity | null);
     }),
   ],
   outputs: [

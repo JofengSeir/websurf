@@ -33,6 +33,7 @@ interface TemplateMemberBlueprint {
 }
 
 interface ManagedTemplate {
+  readonly publicNames: ReadonlySet<string>;
   readonly templateName: string;
   readonly templateOrigin: Vec3;
   readonly templateAngles: Vec3;
@@ -116,6 +117,12 @@ export class TemplateRegistry {
   scan(entities: readonly Entity[]): void {
     this.reset();
     const names = buildNameIndex(entities);
+    const outputTargets = new Set<string>();
+    for (const entity of entities) {
+      for (const out of entity.outputs.values()) {
+        for (const action of out.getActionList()) if (action.target) outputTargets.add(action.target.trim().toLowerCase());
+      }
+    }
     const managed: string[] = [];
     const skippedKeepMembers: string[] = [];
     const toSuppress = new Set<Entity>();
@@ -143,7 +150,18 @@ export class TemplateRegistry {
         };
       });
 
+      // 外部逻辑按原名点火的入口须保留名字。组内互引仍按实例隔离，避免多份模板串联。
+      const publicNames = new Set(blueprints.map(m => m.targetname.toLowerCase()).filter(n => outputTargets.has(n)));
+      for (const member of members) {
+        for (const out of member.outputs.values()) {
+          for (const action of out.getActionList()) if (action.target) publicNames.delete(action.target.trim().toLowerCase());
+        }
+        for (const { key, value } of member.props) {
+          if (key.toLowerCase() !== 'targetname') publicNames.delete(value.trim().toLowerCase());
+        }
+      }
       const entry: ManagedTemplate = {
+        publicNames,
         templateName: name,
         templateOrigin: [template.origin[0], template.origin[1], template.origin[2]],
         templateAngles: [template.angles[0], template.angles[1], template.angles[2]],
@@ -238,7 +256,7 @@ export class TemplateRegistry {
 
     const memberNames = new Set<string>();
     for (const m of entry.members) {
-      if (m.targetname) memberNames.add(m.targetname.toLowerCase());
+      if (m.targetname && !entry.publicNames.has(m.targetname.toLowerCase())) memberNames.add(m.targetname.toLowerCase());
     }
 
     const specs: CloneEntitySpec[] = entry.members.map((m) => {

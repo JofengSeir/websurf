@@ -80,6 +80,7 @@ export interface VScriptAdapter {
   setHealth?(entityIndex: number, health: number): void;
   getOrigin(entityIndex: number): VScriptVector;
   getAngles(entityIndex: number): VScriptVector;
+  getMoveParent?(entityIndex: number): number | null;
   getVelocity?(entityIndex: number): VScriptVector;
   keyValueFromString(entityIndex: number, key: string, value: string): void;
   scheduleInput?(

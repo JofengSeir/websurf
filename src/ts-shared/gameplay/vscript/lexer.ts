@@ -15,7 +15,7 @@ export interface Token {
 }
 
 const KEYWORDS = new Set([
-  'local', 'var', 'function', 'if', 'else', 'while', 'do', 'for', 'foreach', 'in',
+  'local', 'var', 'const', 'function', 'if', 'else', 'while', 'do', 'for', 'foreach', 'in',
   'return', 'break', 'continue', 'null', 'true', 'false', 'this', 'typeof',
 ]);
 

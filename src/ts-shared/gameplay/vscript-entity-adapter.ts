@@ -1,6 +1,8 @@
 /** 把实体层与物理世界接到纯 TS VScript 子集运行时；本文件只做坐标换算与宿主回调接线。 */
 import type { Entity } from '../entity/base-entity.js';
 import type { EntitySystem } from '../entity/entity-system.js';
+import { effectiveSourceAngles } from '../entity/classes/logic.js';
+import { sourceAnglesToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatToThreeEuler } from '../coords.js';
 import { Variant } from '../entity/variant.js';
 import { PointWorldTextClass, worldTextSnapshot } from '../entity/classes/extras.js';
 import { bspYawToCsYaw } from '../phys/angles.js';
@@ -9,8 +11,6 @@ import type { VScriptVector } from './vscript/values.js';
 
 /** 玩家伪实体下标为 -1；VScript 句柄要求非负，这里用保留高位值作稳定句柄并在边界换回真实实体。 */
 export const VSCRIPT_PLAYER_HANDLE = 0x3fffffff;
-
-const DEG2RAD = Math.PI / 180;
 
 /** 只有视线查询需要的最小物理能力；缺方法时视为无遮挡。 */
 export interface VScriptTraceWorld {
@@ -144,6 +144,8 @@ export function createEntityVScriptRuntime(
   const thinkTokens = new WeakMap<Entity, number>();
   let runtimeRef: VScriptRuntime | null = null;
   const baselineOrigin = (entity: Entity): [number, number, number] => {
+    // 脚本首次执行前父级可能已移动，物理和渲染都相对实例出生位置接收位移。
+    if (entity.spawnOrigin) return entity.spawnOrigin;
     let base = spawnOrigins.get(entity);
     if (!base) {
       base = [entity.origin[0], entity.origin[1], entity.origin[2]];
@@ -245,13 +247,19 @@ export function createEntityVScriptRuntime(
     getOrigin(entityIndex) {
       return yupToSource(entityFor(entityIndex).origin);
     },
+    getMoveParent(entityIndex) {
+      const entity = entityFor(entityIndex);
+      const name = entity.getString('parentname', '').split(',')[0].trim();
+      const parent = name && system.entList.findFirstByName(name);
+      return parent && !parent.markedForDeletion ? handleOf(parent) : null;
+    },
     getAngles(entityIndex) {
       const entity = entityFor(entityIndex);
       if (entity.isPlayer()) {
         const a = system.host.getPlayerState().angles;
         return { x: a[0], y: a[1], z: a[2] };
       }
-      const a = entity.angles;
+      const a = effectiveSourceAngles(entity);
       return { x: a[0], y: a[1], z: a[2] };
     },
     getVelocity(entityIndex) {
@@ -362,13 +370,15 @@ export function createEntityVScriptRuntime(
         options.log?.('VScript: 忽略非有限的 SetAngles');
         return;
       }
+      const base = entity.spawnAngles ?? entity.angles;
       entity.angles = [angles.x, angles.y, angles.z];
       if (entity.isPlayer()) {
         system.host.teleportPlayer(entity.origin, [angles.x, bspYawToCsYaw(angles.y), angles.z], null, 'angles');
         return;
       }
       if (entity.index >= 0) {
-        system.host.setBrushRotation?.(entity.index, [angles.x * DEG2RAD, angles.y * DEG2RAD, angles.z * DEG2RAD]);
+        const relative = worldQuatMultiply(sourceAnglesToWorldQuat(entity.angles), worldQuatConjugate(sourceAnglesToWorldQuat(base)));
+        system.host.setBrushRotation?.(entity.index, worldQuatToThreeEuler(relative));
       }
     },
     setAbsVelocity(entityIndex, velocity) {
@@ -397,11 +407,11 @@ export function createEntityVScriptRuntime(
       const token = (thinkTokens.get(entity) ?? 0) + 1;
       thinkTokens.set(entity, token);
       if (!funcName) {
-        entity.clearThink();
+        entity.setContextThink('vscript', null);
         return;
       }
       const schedule = (delay: number): void => {
-        entity.setThink((ent) => {
+        entity.setContextThink('vscript', (ent) => {
           if (ent.markedForDeletion || thinkTokens.get(ent) !== token || !runtimeRef) return;
           const result = runtimeRef.callFunction(entityIndex, funcName, []);
           options.onThinkResult?.(result);

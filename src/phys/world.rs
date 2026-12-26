@@ -861,7 +861,7 @@ fn sweep_bounds(start: &V3, end: &V3, mins: &V3, maxs: &V3) -> (V3, V3) {
 
 /// `trace_box` 的泛型核心：接受任意 `&Brush` 迭代器（全量切片或按下标现取），
 /// 语义与返回值同 `trace_box`。
-fn trace_box_iter<'a>(
+pub(crate) fn trace_box_iter<'a>(
     start: &V3,
     end: &V3,
     mins: &V3,

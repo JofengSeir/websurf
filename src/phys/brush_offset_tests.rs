@@ -129,6 +129,23 @@ fn build(brush_json: &str, spawn: [f64; 3]) -> PhysWorld {
 }
 
 #[test]
+fn crusher_needs_a_solid_contact_and_blocked_escape() {
+    let plate = brush_json([-100., 100., -100.], [100., 120., 100.], ENTITY, true);
+    let floor = brush_json([-100., -20., -100.], [100., 0., 100.], -1, true);
+    let pair = format!("[{},{}]", &plate[1..plate.len()-1], &floor[1..floor.len()-1]);
+    let mut w = build(&pair, [0., 0.1, 0.]);
+    assert!(!w.move_crusher(ENTITY, 0., -10., 0.));
+    assert!(w.move_crusher(ENTITY, 0., -40., 0.));
+    let mut free = build(&plate, [0., 0.1, 0.]);
+    assert!(!free.move_crusher(ENTITY, 0., -40., 0.));
+    assert!(free.player.origin[1] < -10.);
+    let mut ghost = build(&pair, [0., 0.1, 0.]);
+    ghost.set_brush_solid(ENTITY, false);
+    assert!(!ghost.move_crusher(ENTITY, 0., -40., 0.));
+    assert_eq!(ghost.player.origin[1], 0.1);
+}
+
+#[test]
 fn player_on_platform_is_carried_while_standing() {
     // 平台 y ∈ [0, 20]，玩家脚底在顶面 20 上。
     let mut w = build(&brush_json([-100.0, 0.0, -100.0], [100.0, 20.0, 100.0], ENTITY, true), [0.0, 20.0, 0.0]);

@@ -518,7 +518,7 @@ export class BrushEntityVisibility {
     const previous = this.desiredOffsets.get(entityIndex);
     this.desiredOffsets.set(entityIndex, offset);
     let rebuilt = false;
-    if (this.hasStaleIndexBuffer()) {
+    if (!this.entityGroups.has(entityIndex) && this.bindings.has(entityIndex) && this.hasStaleIndexBuffer()) {
       this.refresh();
       rebuilt = true;
     }
@@ -561,7 +561,7 @@ export class BrushEntityVisibility {
     const previous = this.desiredRotations.get(entityIndex);
     this.desiredRotations.set(entityIndex, angles);
     let rebuilt = false;
-    if (this.hasStaleIndexBuffer()) {
+    if (!this.entityGroups.has(entityIndex) && this.bindings.has(entityIndex) && this.hasStaleIndexBuffer()) {
       this.refresh();
       rebuilt = true;
     }

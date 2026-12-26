@@ -827,6 +827,10 @@ test('adapter capabilities: optional hooks, missing required hooks, entity mutat
   expectOk(rt4.loadScript(5, 'function apply() { local v = Vector(1, 2, 3); self.SetAngles(v); self.SetAbsVelocity(v * 2); self.SetScriptOverlayMaterial("mat"); self.SetScriptOverlayMaterial(null); return self.IsValid(); }'));
   assert.equal(expectOk(rt4.callFunction(5, 'apply')).value, false);
   assert.deepEqual(host3.records.setAngles, [{ index: 5, angles: { x: 1, y: 2, z: 3 } }]);
+  host3.adapter.getMoveParent = () => 5;
+  expectOk(rt4.loadScript(5, 'const RATE = 7; function follow() { self.GetMoveParent().SetAngles(0, RATE, 3); }'));
+  expectOk(rt4.callFunction(5, 'follow'));
+  assert.deepEqual(host3.records.setAngles.at(-1), { index: 5, angles: { x: 0, y: 7, z: 3 } });
   assert.deepEqual(host3.records.setAbsVelocity, [{ index: 5, velocity: { x: 2, y: 4, z: 6 } }]);
   assert.deepEqual(host3.records.overlay, [{ index: 5, material: 'mat' }, { index: 5, material: null }]);
   const hostRe = createMockHost();

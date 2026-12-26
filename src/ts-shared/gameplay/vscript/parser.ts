@@ -28,6 +28,7 @@ export type Stmt =
   | ({ readonly kind: 'continue' } & Pos);
 
 export interface LocalDecl {
+  readonly constant: boolean;
   readonly name: string;
   readonly init: Expr | null;
 }
@@ -189,6 +190,7 @@ class Parser {
     }
     if (token.kind === 'keyword') {
       switch (token.text) {
+        case 'const':
         case 'local':
         case 'var': {
           const stmt = this.parseLocalStatement(true);
@@ -241,7 +243,7 @@ class Parser {
       const name = this.expectIdentifier('variable name');
       let init: Expr | null = null;
       if (this.matchPunct('=')) init = this.parseExpression();
-      declarations.push({ name: name.text, init });
+      declarations.push({ name: name.text, init, constant: keyword.text === 'const' });
     } while (this.matchPunct(','));
     if (requireSemicolon) this.matchPunct(';');
     return { kind: 'local', declarations, line: keyword.line, column: keyword.column };

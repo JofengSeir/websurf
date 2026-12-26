@@ -3,6 +3,7 @@ import { Entity, TICK_NEVER_THINK, type CloneEntitySpec, type EntityRuntime } fr
 import { EventQueue, DEFAULT_MAX_EVENTS_PER_SERVICE } from './event-queue.js';
 import { makeOutput, type EventAction } from './entity-io.js';
 import { EntityList } from './entity-list.js';
+import { passesFilter } from './classes/common.js';
 import { firstProp, parseEntityBlocks, stripHammerDuplicateSuffix, type KeyValuePair } from './map-data.js';
 import { entityStartsNonSolid } from './start-solid.js';
 import { Variant } from './variant.js';
@@ -297,7 +298,7 @@ export class EntitySystem implements EntityRuntime {
 
     if (touchAdded) this.buildTouchIndex();
     this.statsStructDirty = true;
-    this.emit({ kind: 'entity:clonedBatch', detail: String(created.length) });
+    this.emit({ kind: 'entity:clonedBatch', detail: String(created.length), data: { clones: created.map(e => e.index) } });
     return created;
   }
 
@@ -1016,7 +1017,10 @@ export class EntitySystem implements EntityRuntime {
   isDamageTarget(entity: Entity): boolean {
     if (entity === this.playerEntity || entity.markedForDeletion || entity.disabled) return false;
     if (!entity.volumes.length || entity.getBool('broken', false)) return false;
-    return isDamageableBreakable(entity) || (entity.classname === 'func_button' && entity.hasSpawnFlags(512));
+    if (entity.classname === 'func_button') return entity.hasSpawnFlags(512);
+    if (!isDamageableBreakable(entity)) return false;
+    const filter = entity.getString('damagefilter', entity.getRaw('damagefilter') ?? '').trim();
+    return !filter || passesFilter(this.entList.findFirstByName(filter), entity, this.playerEntity);
   }
 
   pickDamageableFromView(eye: Vec3, dir: Vec3, reach = 4096): Entity | null {
@@ -1192,6 +1196,7 @@ const ENTITY_REF_KEYS = new Set([
   'parentname',
   'target',
   'filtername',
+  'damagefilter',
   'entitytemplate',
   'lightingorigin',
   'attachname',
@@ -1274,7 +1279,7 @@ function fixupEntityProps(
   return props.map((p) => {
     const keyLower = stripHammerDuplicateSuffix(p.key).toLowerCase();
     const trimmed = p.value.trim();
-    if (keyLower === 'targetname' && trimmed) {
+    if (keyLower === 'targetname' && memberNames.has(trimmed.toLowerCase())) {
       return { key: p.key, value: p.value + suffix };
     }
     if (

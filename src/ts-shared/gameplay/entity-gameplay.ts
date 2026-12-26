@@ -142,6 +142,7 @@ export interface GameplayPhysLike {
   set_brush_solid?(entity: number, solid: boolean): boolean;
   /** 运行期平移实体 brush（`func_movelinear` / 门）：`offset` 是相对 BSP 出生位置的绝对位移（Y-up，HU）。 */
   set_brush_offset?(entity: number, x: number, y: number, z: number): number;
+  move_crusher?(entity: number, x: number, y: number, z: number): boolean;
   /** 查询实体 brush 当前位移（诊断/重放用；实现缺失时返回 null）。 */
   brush_offset?(entity: number): Float64Array | null;
   /** 查询实体 brush 当前是否实心（诊断/重放用；实现缺失时视为实心）。 */
@@ -411,6 +412,7 @@ export class EntityGameplay {
   private teleportEnabled = new Map<number, boolean>();
   /** `parentname` 父子关系（`父实体下标 → 子实体下标[]`）：`func_movelinear` 平台移动时，挂在它下面的 prop/brush（矿车、车轮、灯光、旋转体…）要跟着平移。 */
   private childrenByParent = new Map<number, number[]>();
+  private readonly parentsByClone = new Map<number, number[]>();
   /** 实体出生时的基准 origin 与体积 AABB，供位移同步回写逻辑坐标与射线/触发盒。 */
   private entityBaseCoords = new WeakMap<Entity, { origin: [number, number, number]; volumes: { mins: [number, number, number]; maxs: [number, number, number]; planeN: [number, number, number][]; planeD: number[] }[] }>();
   /** 挂在 `!player` 上的子实体相对玩家的基准偏移（神器按钮、特效、maker 等）。 */
@@ -751,6 +753,7 @@ export class EntityGameplay {
     this.teleportDestActiveCache.clear();
     this.teleportLandmarkCache.clear();
     this.childrenByParent.clear();
+    this.parentsByClone.clear();
     this.brushClones.clear();
     if (mapRestart) this.physRef = null;
     this.teleportTriggerIndices = [];
@@ -810,12 +813,7 @@ export class EntityGameplay {
     if (attached) {
       const initPhys = this.options.getPhys();
       for (const entity of attached.entList.entities) {
-        if (!entity.markedForDeletion && entity.volumes.length > 0 && (entity.spawnflags & 32768) === 0) {
-          const cls = entity.classname.toLowerCase();
-          if (cls === 'func_physbox' || cls === 'func_physbox_multiplayer') {
-            this.dynamicPhysboxes.push(entity.index);
-          }
-        }
+        this.registerPhysbox(entity);
         if (entity.volumes.length > 0 && entityIsVisibleNonSolid(entity)) {
           this.brushes.nonBlocking.add(entity.index);
           initPhys?.set_brush_solid?.(entity.index, false);
@@ -1473,6 +1471,7 @@ export class EntityGameplay {
     this.fallingWeapons.clear();
     this.teleportEnabled.clear();
     this.childrenByParent.clear();
+    this.parentsByClone.clear();
     this.brushClones.clear();
     this.pendingRoundRestart = false;
     this.pendingLevelCounter = null;
@@ -1614,6 +1613,7 @@ export class EntityGameplay {
           const base = ent.get<[number, number, number]>('templateRotationRad');
           if (base) offset = worldQuatRotate(threeEulerToWorldQuat(base), offset);
           const parentName = ent.getString('parentname', '');
+          const previousTravel = ent.get<[number, number, number]>('localTravel');
           ent.set('localTravel', offset);
           if (parentName) {
             const parent = this.entitySystem?.entList.findFirstByName(parentName);
@@ -1623,14 +1623,25 @@ export class EntityGameplay {
                 ? binding.resolve(ent, this.baseCoordsOf(ent).origin, this.brushRotation.get(parent.index) ?? [0, 0, 0]).offset
                 : this.attachedOffset(parent, ent);
             }
+          } else if (previousTravel) {
+            // 解除挂接后沿最后的世界朝向收回，不能跳回出生时的直线。
+            const angles = ent.get<[number, number, number]>('brushRotationRad');
+            const previous = this.brushOffset.get(ent.index);
+            if (angles && previous) {
+              const delta = worldQuatRotate(threeEulerToWorldQuat(angles), [
+                offset[0] - previousTravel[0], offset[1] - previousTravel[1], offset[2] - previousTravel[2],
+              ]);
+              offset = [previous[0] + delta[0], previous[1] + delta[1], previous[2] + delta[2]];
+            }
           }
         }
-        this.applyBrushOffset(moved.entity, offset);
-        this.propagateBrushMotion(moved.entity);
+        const damage = ent?.classname === 'func_movelinear' ? Number(ent.getRaw('blockdamage')) : 0;
+        const crush = Number.isFinite(damage) && damage > 0;
+        const blocked = this.applyBrushOffset(moved.entity, offset, crush);
+        const childBlocked = this.propagateBrushMotion(moved.entity, false, crush);
+        if (blocked || childBlocked) this.entitySystem?.host.damagePlayer(damage, 1);
       }
     } else if (event.kind === 'brush:rotation') {
-      // 旋转 brush（`func_rotating` / 旋转门）：只写渲染组，物理碰撞保持出生姿态
-      // （`World::trace` 尚不支持凸体旋转）。
       const rotated = rotationFromEvent(event);
       if (rotated) {
         this.applyBrushRotation(rotated.entity, rotated.angles);
@@ -1703,7 +1714,7 @@ export class EntityGameplay {
       const entity = event.data?.entity;
       if (typeof entity === 'number') this.removeBrushClone(entity);
     } else if (event.kind === 'entity:clonedBatch') {
-      this.refreshDynamicClonedIndices();
+      this.refreshDynamicClonedIndices(event.data?.clones ?? []);
     } else if (event.kind === 'vscript' && event.data?.isPlayer && event.data.code) {
       const st = this.stepPlayerState ?? this.options.getPlayerState();
       const v = evalPlayerVScriptVelocity(event.data.code, [st.velX ?? 0, st.velY ?? 0, st.velZ ?? 0]);
@@ -1760,38 +1771,49 @@ export class EntityGameplay {
     }
   }
 
-  /** 克隆批次落地后增量刷新 `childrenByParent`。 */
-  private refreshDynamicClonedIndices(): void {
-    const entities = this.entitySystem?.entList.entities;
-    if (!entities) return;
-    this.childrenByParent.clear();
-    const byName = new Map<string, number[]>();
-    const phys = this.options.getPhys();
-    for (const entity of entities) {
+  private registerPhysbox(entity: Entity): void {
+    if (entity.markedForDeletion || !entity.volumes.length || (entity.spawnflags & 32768) !== 0) return;
+    if (entity.classname === 'func_physbox' || entity.classname === 'func_physbox_multiplayer') {
+      this.dynamicPhysboxes.push(entity.index);
+    }
+  }
+
+  /** 批次已完整入链，按名字索引连接父级，避免每次生成都重建全图和重放所有位移。 */
+  private refreshDynamicClonedIndices(indices: readonly number[]): void {
+    const system = this.entitySystem;
+    if (!system) return;
+    const parents = new Set<number>();
+    const batch = new Set(indices);
+    for (const index of indices) {
+      const entity = system.getEntity(index);
+      if (!entity || entity.markedForDeletion) continue;
+      this.registerPhysbox(entity);
       if (entity.volumes.length > 0 && !this.brushes.nonBlocking.has(entity.index) && entityIsVisibleNonSolid(entity)) {
         this.brushes.nonBlocking.add(entity.index);
-        phys?.set_brush_solid?.(entity.index, false);
+        this.options.getPhys()?.set_brush_solid?.(entity.index, false);
       }
-      const name = entity.targetname?.toLowerCase();
-      if (name) {
-        const list = byName.get(name);
-        if (list) list.push(entity.index);
-        else byName.set(name, [entity.index]);
-      }
-    }
-    for (const entity of entities) {
-      const parentName = entity.getRaw('parentname')?.trim().toLowerCase();
+      const parentName = entity.getRaw('parentname')?.trim();
       if (!parentName) continue;
-      for (const parent of byName.get(parentName) ?? []) {
-        const kids = this.childrenByParent.get(parent);
+      let parent: Entity | null = null;
+      while ((parent = system.entList.findEntityByName(parent, parentName, null, null, null))) {
+        // 外部转轴已参与 maker 的世界变换。以出生瞬间为基准，只继承后续运动。
+        if (!batch.has(parent.index) && !this.parentBindings.has(entity)
+          && (this.brushRotation.has(parent.index) || this.brushOffset.has(parent.index))) {
+          this.parentBindings.set(entity, new ParentBinding(parent, entity,
+            this.brushRotation.get(parent.index) ?? [0, 0, 0], this.brushRotation.get(index) ?? [0, 0, 0]));
+        }
+        const kids = this.childrenByParent.get(parent.index);
         if (kids) kids.push(entity.index);
-        else this.childrenByParent.set(parent, [entity.index]);
+        else this.childrenByParent.set(parent.index, [entity.index]);
+        const links = this.parentsByClone.get(index);
+        if (links) links.push(parent.index);
+        else this.parentsByClone.set(index, [parent.index]);
+        parents.add(parent.index);
       }
     }
-    if (this.childrenByParent.size > 0 && this.brushOffset.size > 0) {
-      for (const entity of [...this.brushOffset.keys()]) {
-        if (this.childrenByParent.has(entity)) this.propagateBrushMotion(entity);
-      }
+    for (const parent of parents) {
+      const rotate = this.brushRotation.has(parent);
+      if (rotate || this.brushOffset.has(parent)) this.propagateBrushMotion(parent, rotate);
     }
   }
 
@@ -2227,6 +2249,15 @@ export class EntityGameplay {
   }
 
   private removeBrushClone(entity: number): void {
+    // 长寿命转轴会反复产生短寿命子体，及时移除反向引用，避免每拍遍历已销毁的实例。
+    for (const parent of this.parentsByClone.get(entity) ?? []) {
+      const kids = this.childrenByParent.get(parent);
+      if (!kids) continue;
+      const slot = kids.indexOf(entity);
+      if (slot >= 0) kids.splice(slot, 1);
+      if (!kids.length) this.childrenByParent.delete(parent);
+    }
+    this.parentsByClone.delete(entity);
     this.brushClones.delete(entity);
     this.brushes.remove(entity);
     this.brushOffset.delete(entity);
@@ -2241,7 +2272,7 @@ export class EntityGameplay {
   }
 
   /** 把某实体的绝对位移同时落到逻辑坐标/体积、镜像、物理线与宿主渲染回调。 */
-  private applyBrushOffset(entity: number, offset: [number, number, number]): void {
+  private applyBrushOffset(entity: number, offset: [number, number, number], crush = false): boolean {
     const prev = this.brushOffset.get(entity);
     if (this.stepDt > 1e-6) {
       const dx = offset[0] - (prev ? prev[0] : 0);
@@ -2293,8 +2324,11 @@ export class EntityGameplay {
       }
     }
     const phys = this.options.getPhys();
-    phys?.set_brush_offset?.(entity, offset[0], offset[1], offset[2]);
+    let blocked = false;
+    if (crush && phys?.move_crusher) blocked = phys.move_crusher(entity, ...offset);
+    else phys?.set_brush_offset?.(entity, offset[0], offset[1], offset[2]);
     this.options.onBrushOffsetChange?.(entity, offset);
+    return blocked;
   }
 
   /** 同步运行期动态 `SetParent`（含 `!player` 神器绑定与具名父体跟随）及 `ClearParent`。 */
@@ -2401,7 +2435,7 @@ export class EntityGameplay {
       if (!parentEnt || parentEnt === ent || parentEnt.markedForDeletion) continue;
       let parentRot = this.brushRotation.get(parentEnt.index);
       let desiredOff: [number, number, number];
-      if ((ent.getRaw('parentname') ?? '').trim().toLowerCase() !== lower) {
+      if (this.parentBindings.has(ent) || (ent.getRaw('parentname') ?? '').trim().toLowerCase() !== lower) {
         let binding = this.parentBindings.get(ent);
         const angles = parentRot ?? [0, 0, 0];
         if (binding?.parent !== parentEnt) {
@@ -2435,7 +2469,11 @@ export class EntityGameplay {
       ent.set('localRotationRad', angles);
       const parent = this.entitySystem?.entList.findFirstByName(name);
       if (parent) {
-        this.setBrushRotationTotal(entity, this.attachedRotation(parent, ent));
+        const binding = this.parentBindings.get(ent);
+        const rotation = binding?.parent === parent
+          ? binding.resolve(ent, this.baseCoordsOf(ent).origin, this.brushRotation.get(parent.index) ?? [0, 0, 0]).angles
+          : this.attachedRotation(parent, ent);
+        this.setBrushRotationTotal(entity, rotation);
         return;
       }
     }
@@ -2493,13 +2531,14 @@ export class EntityGameplay {
     const base = child.get<[number, number, number]>('templateRotationRad');
     if (!local && !base) return inherited ?? [0, 0, 0];
     let q = threeEulerToWorldQuat(local ?? [0, 0, 0]);
-    if (base) q = worldQuatMultiply(q, threeEulerToWorldQuat(base));
+    if (base) q = worldQuatMultiply(threeEulerToWorldQuat(base), q);
     if (inherited) q = worldQuatMultiply(threeEulerToWorldQuat(inherited), q);
     return worldQuatToThreeEuler(q);
   }
 
-  private propagateBrushMotion(entity: number, rotate = false): void {
-    if (!this.entitySystem || !this.childrenByParent.has(entity)) return;
+  private propagateBrushMotion(entity: number, rotate = false, crush = false): boolean {
+    if (!this.entitySystem || !this.childrenByParent.has(entity)) return false;
+    let blocked = false;
     const visited = new Set<number>([entity]);
     const stack = [entity];
     while (stack.length) {
@@ -2512,11 +2551,16 @@ export class EntityGameplay {
         const child = this.entitySystem.getEntity(index);
         if (!child || child.isPlayer() || child.markedForDeletion) continue;
         if (child.getString('parentname', '').trim().toLowerCase() !== parent.targetname.toLowerCase()) continue;
-        if (angles) this.setBrushRotationTotal(index, this.attachedRotation(parent, child));
-        this.applyBrushOffset(index, this.attachedOffset(parent, child));
+        const binding = this.parentBindings.get(child);
+        const pose = binding?.parent === parent
+          ? binding.resolve(child, this.baseCoordsOf(child).origin, this.brushRotation.get(parent.index) ?? [0, 0, 0])
+          : undefined;
+        if (angles) this.setBrushRotationTotal(index, pose?.angles ?? this.attachedRotation(parent, child));
+        if (this.applyBrushOffset(index, pose?.offset ?? this.attachedOffset(parent, child), crush)) blocked = true;
         stack.push(index);
       }
     }
+    return blocked;
   }
 
   /** 诊断用：某实体的直接 `parentname` 子实体下标（无则空数组）。 */

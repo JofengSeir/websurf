@@ -970,6 +970,14 @@ export class ParticleSystems {
   /** 地图 PCF 顶层效果的近似场；每个实体独占一个 InstancedMesh，未知 effect 走显式兜底。 */
   private readonly sheetTextures = new Map<string, THREE.DataTexture>();
   private readonly pcfFields: PcfEffectField[] = [];
+  private readonly fieldsByEntity = new Map<number, PcfEffectField[]>();
+
+  private addField(field: PcfEffectField): void {
+    this.pcfFields.push(field);
+    const fields = this.fieldsByEntity.get(field.entityIndex);
+    if (fields) fields.push(field);
+    else this.fieldsByEntity.set(field.entityIndex, [field]);
+  }
   /** 被 I/O `Stop`（或初态 `start_active=0`）关掉的 `info_particle_system` 实体：不推进模拟、槽位全塌、顶层对象强制不可见；`Start` 从集合里移除即可恢复（模拟状态未销毁）。 */
   private readonly suppressed = new Set<number>();
   private readonly initiallySuppressed: ReadonlySet<number>;
@@ -1171,7 +1179,7 @@ export class ParticleSystems {
         }
         const field = new PcfEffectField(entity, { ...resolved.profile, layers: group }, texture, resolved.fallback);
         if (sky?.contains(entity.origin)) field.mesh.layers.set(SKY_LAYER);
-        this.pcfFields.push(field);
+        this.addField(field);
         this.root.add(field.mesh);
         if (!startActive) {
           this.suppressed.add(entityIndex);
@@ -1188,14 +1196,14 @@ export class ParticleSystems {
   private readonly clonedFields = new Set<number>();
 
   cloneEntity(src: number, dst: number, delta: readonly [number, number, number], rotation?: readonly [number, number, number]): boolean {
-    const sources = this.pcfFields.filter(field => field.entityIndex === src);
-    if (!sources.length || src === dst) return false;
+    const sources = this.fieldsByEntity.get(src);
+    if (!sources || src === dst) return false;
     this.removeEntity(dst);
     this.clonedFields.add(dst);
     for (const source of sources) {
       const copy = source.cloneAt(dst, delta, rotation);
       copy.mesh.layers.mask = source.mesh.layers.mask;
-      this.pcfFields.push(copy);
+      this.addField(copy);
       this.root.add(copy.mesh);
       if (!copy.active) this.suppressed.add(dst);
     }
@@ -1204,6 +1212,7 @@ export class ParticleSystems {
 
   removeEntity(index: number): boolean {
     if (!this.clonedFields.delete(index)) return false;
+    this.fieldsByEntity.delete(index);
     for (let i = this.pcfFields.length - 1; i >= 0; i--) {
       const f = this.pcfFields[i];
       if (f.entityIndex !== index) continue;
@@ -1216,11 +1225,11 @@ export class ParticleSystems {
   }
 
   setEntityOffset(index: number, offset: readonly [number, number, number]): void {
-    for (const f of this.pcfFields) if (f.entityIndex === index) f.setOffset(offset);
+    this.fieldsByEntity.get(index)?.forEach(f => f.setOffset(offset));
   }
 
   setEntityRotation(index: number, angles: readonly [number, number, number]): void {
-    for (const f of this.pcfFields) if (f.entityIndex === index) f.setRotation(angles);
+    this.fieldsByEntity.get(index)?.forEach(f => f.setRotation(angles));
   }
 
   resetRoundState(): void {
@@ -1538,6 +1547,7 @@ export class ParticleSystems {
     this.alchFields.length = 0;
     for (const field of this.pcfFields) field.dispose();
     this.pcfFields.length = 0;
+    this.fieldsByEntity.clear();
     for (const texture of this.sheetTextures.values()) texture.dispose();
     this.sheetTextures.clear();
     this.ballBatch.dispose();
