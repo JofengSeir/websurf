@@ -79,8 +79,8 @@ export const PropDynamicClass: EntityClass = {
     { name: 'Enable', type: FIELD_VOID, handler: (e) => setPropDynamicVisible(e, true) },
     { name: 'Disable', type: FIELD_VOID, handler: (e) => setPropDynamicVisible(e, false) },
     { name: 'Break', type: FIELD_VOID, handler: (e) => { setPropDynamicVisible(e, false); e.kill(); } },
-    { name: 'EnableCollision', type: FIELD_VOID, handler: (e) => e.set('collisionEnabled', true) },
-    { name: 'DisableCollision', type: FIELD_VOID, handler: (e) => e.set('collisionEnabled', false) },
+    { name: 'EnableCollision', type: FIELD_VOID, handler: (e) => e.runtime.host.setPropCollision?.(e.index, true) },
+    { name: 'DisableCollision', type: FIELD_VOID, handler: (e) => e.runtime.host.setPropCollision?.(e.index, false) },
   ],
   spawn: (e) => {
     // StartDisabled 只影响可见性（EF_NODRAW），不影响碰撞；初态的渲染隐藏由

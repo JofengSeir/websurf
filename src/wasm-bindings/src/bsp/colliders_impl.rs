@@ -900,7 +900,7 @@ pub(crate) fn export_model_phy_colliders_data(
     Ok(out)
 }
 
-/// 无父级的刚性 prop 使用实体编号控制碰撞，不能并入永久生效的静态三角网格。
+/// 刚性 prop 按实体编号导出，父级运动与模板克隆由运行时同步到独立凸包。
 #[cfg(all(feature = "phys", any(feature = "glb-lite", feature = "debug-tools")))]
 pub(crate) fn append_prop_hulls(
     bsp: &vbsp::Bsp,
@@ -913,7 +913,6 @@ pub(crate) fn append_prop_hulls(
         .filter(|(_, e)| {
             matches!(e.prop("classname").ok(), Some("prop_dynamic" | "prop_dynamic_override"))
                 && e.prop("solid").ok() == Some("6")
-                && e.prop("parentname").unwrap_or("").is_empty()
                 && e.prop("defaultanim").unwrap_or("").is_empty()
                 && e.prop("randomanimation").ok() != Some("1")
         })

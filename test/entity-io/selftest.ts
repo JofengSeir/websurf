@@ -76,6 +76,40 @@ function fixture(blocks: string[], opts: Partial<EntitySystemOptions> = {}, volu
 }
 
 // ── A. SDK 硬语义 ──────────────────────────────────────────────────────────
+check('区域计数按凸包区分玩家，脚本可修改区域外玩家生命', () => {
+  const blocks = [block('game_zone_player', [['targetname', 'zone'],
+    ['OnPlayerOutZone', '!activator,SetHealth,0,0,-1'], ['OnPlayerInZone', '!activator,SetHealth,75,0,-1']])];
+  const { sys } = fixture(blocks, {}, volumeAt(blocks, 'game_zone_player', [box([-20,-50,-20], [20,50,20], true)]));
+  const bot = sys.addBotActor(3, [200,0,0]);
+  sys.queueInput('zone', 'CountPlayersInZone');
+  sys.frame(0.02);
+  eq(sys.player.getNumber('health', -1), 75, '区域内');
+  eq(bot.getNumber('health', -1), 0, '区域外');
+  sys.dispose();
+});
+
+check('信息点记录跨回合保存，单次输出不重复，新地图清空', () => {
+  const blocks = [block('info_target', [['targetname', 'stock']])];
+  const { sys } = fixture(blocks);
+  sys.queueInput('stock', 'AddOutput', Variant.fromString('OnUser1 !player:SetHealth:66:0:1'));
+  sys.frame(0.02);
+  sys.setLoadOptions({ roundRestart: true });
+  for (const hp of [66, 100]) {
+    sys.load(makePayload(blocks));
+    sys.queueInput('stock', 'FireUser1');
+    sys.frame(0.02);
+    eq(sys.player.getNumber('health', -1), hp, '一次性输出');
+  }
+  sys.queueInput('stock', 'AddOutput', Variant.fromString('OnUser1 !player:SetHealth:33:0:-1'));
+  sys.frame(0.02);
+  sys.setLoadOptions({ roundRestart: false });
+  sys.load(makePayload(blocks));
+  sys.queueInput('stock', 'FireUser1');
+  sys.frame(0.02);
+  eq(sys.player.getNumber('health', -1), 100, '新图无残留');
+  sys.dispose();
+});
+
 check('交替推进、嵌套回调和卸载不串用实体世界', () => {
   const blocks = [block('logic_relay', [['targetname', 'relay'], ['OnTrigger', '!player,AddOutput,targetname hit,1,-1']])];
   const { sys: b } = fixture(blocks);

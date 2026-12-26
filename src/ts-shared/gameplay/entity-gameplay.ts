@@ -666,6 +666,11 @@ export class EntityGameplay {
     const previousNonSolid = inPlaceReload
       ? [...this.brushes.enabled].filter(([, solid]) => !solid).map(([index]) => index)
       : [];
+    if (inPlaceReload) {
+      for (const index of this.brushes.nonBlocking) {
+        if (this.entitySystem?.getEntity(index)?.classname.startsWith('prop_')) previousNonSolid.push(index);
+      }
+    }
     const previousMoved = inPlaceReload ? [...this.brushOffset.keys()] : [];
     const previousRotated = inPlaceReload ? [...this.brushRotation.keys()] : [];
     const previousHiddenProps = inPlaceReload ? [...this.brushes.hiddenProps] : [];
@@ -1646,6 +1651,13 @@ export class EntityGameplay {
     } else if (event.kind === 'smoke') {
       const v = toggleFromEvent(event);
       if (v) this.options.onSmokeActiveChange?.(v.entity, v.on);
+    } else if (event.kind === 'prop:collision') {
+      const v = toggleFromEvent(event);
+      if (v) {
+        if (v.on) this.brushes.nonBlocking.delete(v.entity);
+        else this.brushes.nonBlocking.add(v.entity);
+        this.options.getPhys()?.set_brush_solid?.(v.entity, this.brushes.collides(v.entity));
+      }
     } else if (event.kind === 'prop') {
       // `prop_dynamic` 的 TurnOn / TurnOff；与 brush 分开，避免误关碰撞。
       const v = toggleFromEvent(event);

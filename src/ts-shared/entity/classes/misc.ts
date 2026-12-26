@@ -1,8 +1,9 @@
 /** 地图脚本最常用的「输出目标」实体族。对照 Source SDK 2013： */
 import type { Entity, EntityClass } from '../base-entity.js';
-import { FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
+import { brushIntersectsAabb } from '../brush-intersection.js';
+import { FIELD_INTEGER, FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
 import { bspYawToCsYaw } from '../../phys/angles.js';
-import { fire, input } from './common.js';
+import { fire, fireValue, input } from './common.js';
 import { registerClass } from './registry.js';
 import { type Color32, type Vec3 } from '../types.js';
 
@@ -182,7 +183,7 @@ const PLAIN_MISC = [
   'env_message', 'env_hudhint', 'env_instructor_hint',
   'env_texturetoggle', 'env_projectedtexture', 'env_lightglow',
   'logic_choreographed_scene', 'logic_scene_list_manager',
-  'game_zone_player', 'game_player_equip', 'game_player_hurt',
+  'game_player_equip', 'game_player_hurt',
   'game_score',
   'point_give_ammo',
   'func_precipitation_blocker', 'math_colorblind',
@@ -500,16 +501,49 @@ export const EnvLaserClass: EntityClass = {
   inputs: EnvBeamClass.inputs,
 };
 
+const GameZonePlayerClass: EntityClass = {
+  name: 'game_zone_player',
+  base: 'base',
+  brush: true,
+  inputs: [input('CountPlayersInZone', FIELD_VOID, (zone, data) => {
+    // 缺少区域几何时不能把所有玩家误判为区域外。
+    if (!zone.volumes.length) return;
+    const local = zone.runtime.getPlayer();
+    const state = zone.runtime.host.getPlayerState();
+    let inside = 0, outside = 0;
+    for (const actor of zone.runtime.entList?.entities ?? []) {
+      if (!actor.isPlayer() || !actor.isAlive() || actor.markedForDeletion) continue;
+      const pos = actor === local ? state.origin : actor.origin;
+      const lo = actor === local ? state.hullMins : [-16, 0, -16];
+      const hi = actor === local ? state.hullMaxs : [16, 72, 16];
+      const mins = pos.map((v, i) => v + lo[i]) as Vec3;
+      const maxs = pos.map((v, i) => v + hi[i]) as Vec3;
+      const hit = zone.volumes.some(v => brushIntersectsAabb(v, mins, maxs));
+      if (hit) inside++;
+      else outside++;
+      fire(zone, hit ? 'OnPlayerInZone' : 'OnPlayerOutZone', actor);
+    }
+    fireValue(zone, 'PlayersInCount', inside, data.activator as Entity | null);
+    fireValue(zone, 'PlayersOutCount', outside, data.activator as Entity | null);
+  })],
+  outputs: [
+    { name: 'OnPlayerInZone', kind: 'event' }, { name: 'OnPlayerOutZone', kind: 'event' },
+    { name: 'PlayersInCount', kind: 'int' }, { name: 'PlayersOutCount', kind: 'int' },
+  ],
+};
+
 export function registerMiscClasses(): void {
   for (const cls of [
     GameTextClass, EnvFadeClass, PointServerCommandClass,
     PointClientCommandClass, AmbientGenericClass, PlayerSpeedModClass, EnvBeamClass, EnvLaserClass,
-    GameRoundWinClass, GameEndClass, PointHurtClass, PointTeleportClass,
+    GameZonePlayerClass, GameRoundWinClass, GameEndClass, PointHurtClass, PointTeleportClass,
   ]) registerClass(cls);
   for (const name of POINT_TARGETS) registerClass({ name, base: 'point' });
   for (const name of PLAIN_MISC) registerClass({ name, base: 'point' });
-  // `player` 只是运行期伪实体，注册空类避免加载时打 unknown classname 诊断。
-  registerClass({ name: 'player', base: 'base' });
+  // 生命值由玩法层同步，和 AddOutput health 共用无敌与死亡判定。
+  registerClass({ name: 'player', base: 'base', inputs: [
+    input('SetHealth', FIELD_INTEGER, (player, data) => player.set('health', Math.max(0, data.value.int()))),
+  ] });
 }
 
 /** 玩家 `+use` 的引擎路径是 `CBaseEntity::Use(...)`，不经过 AcceptInput 的 `Use` 输入 （后者只是把 outputID 当 USE_TYPE 转发到这里）。 */

@@ -40,6 +40,7 @@ export interface EntityEffectSink {
   smokeActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（只改可见性，不动碰撞）。 */
   propVisible?(entityIndex: number, visible: boolean): void;
+  propCollision?(entityIndex: number, enabled: boolean): void;
   /** `point_worldtext` 的运行期文本/样式更新。 */
   setWorldText?(entityIndex: number, update: WorldTextUpdate): void;
   /** `phys_thruster` 的运行期有效推力状态；由宿主施加到所附着实体。 */
@@ -91,6 +92,7 @@ export function createObservingHost(
     setParticleActive: (entityIndex, active) => sink.particleActive?.(entityIndex, active),
     setSmokeActive: (entityIndex, active) => sink.smokeActive?.(entityIndex, active),
     setPropVisible: (entityIndex, visible) => sink.propVisible?.(entityIndex, visible),
+    setPropCollision: (entityIndex, enabled) => sink.propCollision?.(entityIndex, enabled),
     setWorldText: (entityIndex, update) => sink.setWorldText?.(entityIndex, update),
     setThruster: (entityIndex, state) => sink.setThruster?.(entityIndex, state),
     setColorCorrection: (entityIndex, action, weight) => sink.colorCorrection?.(entityIndex, action, weight),

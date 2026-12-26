@@ -1,7 +1,7 @@
 /** 顶层运行期：把 SDK 的「地图加载 → Spawn → Activate → 服务器帧」串成一条链。 */
 import { Entity, TICK_NEVER_THINK, type CloneEntitySpec, type EntityRuntime } from './base-entity.js';
 import { EventQueue, DEFAULT_MAX_EVENTS_PER_SERVICE } from './event-queue.js';
-import { makeOutput } from './entity-io.js';
+import { makeOutput, type EventAction } from './entity-io.js';
 import { EntityList } from './entity-list.js';
 import { firstProp, parseEntityBlocks, stripHammerDuplicateSuffix, type KeyValuePair } from './map-data.js';
 import { entityStartsNonSolid } from './start-solid.js';
@@ -21,7 +21,8 @@ import { globalStates, mapLoad, type MapLoadType } from './classes/logic.js';
 import { ENV_ENTITY_MAKER_AUTOSPAWN, registryFor, type TemplateSummary } from './template-registry.js';
 import { threeEulerToWorldQuat, worldQuatRotate } from '../coords.js';
 
-const TOUCH_EPS = 1e-4;
+import { brushIntersectsAabb, TOUCH_EPS } from './brush-intersection.js';
+export { brushIntersectsAabb };
 
 /** touch broadphase 的均匀网格 cell 边长（HU）。 */
 const TOUCH_GRID_CELL = 128;
@@ -87,30 +88,6 @@ export interface EntitySystemStats {
   pendingEvents: number;
   dynamicOutputs: number;
   time: number;
-}
-
-/** AABB 相交（带容差）。 */
-function aabbOverlap(
-  aMin: Vec3, aMax: Vec3, bMin: Vec3, bMax: Vec3,
-): boolean {
-  return (
-    aMin[0] <= bMax[0] + TOUCH_EPS && aMax[0] >= bMin[0] - TOUCH_EPS &&
-    aMin[1] <= bMax[1] + TOUCH_EPS && aMax[1] >= bMin[1] - TOUCH_EPS &&
-    aMin[2] <= bMax[2] + TOUCH_EPS && aMax[2] >= bMin[2] - TOUCH_EPS
-  );
-}
-
-/** AABB 与 brush 凸包的分离轴测试（只测凸包各面法线这一组轴）。 */
-export function brushIntersectsAabb(brush: EntityBrushVolume, mins: Vec3, maxs: Vec3): boolean {
-  if (!aabbOverlap(mins, maxs, brush.mins, brush.maxs)) return false;
-  for (const plane of brush.planes) {
-    const nx = plane[0], ny = plane[1], nz = plane[2], d = plane[3] ?? 0;
-    const px = nx >= 0 ? mins[0] : maxs[0];
-    const py = ny >= 0 ? mins[1] : maxs[1];
-    const pz = nz >= 0 ? mins[2] : maxs[2];
-    if (nx * px + ny * py + nz * pz - d > TOUCH_EPS) return false;
-  }
-  return true;
 }
 
 /** 实体是否声明了 touch 生命周期（决定它是否进入每帧几何扫描）。 */
@@ -196,7 +173,7 @@ export class EntitySystem implements EntityRuntime {
     this.loadType = options.loadType ?? 'newgame';
     this.multiplayer = options.multiplayer ?? true;
     this.roundRestart = options.roundRestart ?? false;
-    // `player` 的空注册类由地图层提供；玩家生命与队伍是运行期伪实体的通用键值。
+    // `player` 的注册类由地图层提供；玩家生命与队伍是运行期伪实体的通用键值。
     // 在构造链缓存前就地补 keyfields，使 resetPlayerEntity 的默认值重建也覆盖它们。
     const playerClass = getClass('player');
     if (playerClass) {
@@ -407,7 +384,7 @@ export class EntitySystem implements EntityRuntime {
     // Source 跨回合持久化：回合重开时保留 globalStates、func_brush 启停态与 worldspawn 的 OnUser1..4 输出。
     const persistedGlobals = this.roundRestart ? new Map(globalStates) : null;
     const persistedBrushes = this.roundRestart ? new Map<number, boolean>() : null;
-    const persistedWorldOutputs = this.roundRestart ? new Map<string, ReturnType<ReturnType<typeof makeOutput>['getActionList']>>() : null;
+    const savedOutputs: { index: number; classname: string; key: string; actions: readonly EventAction[] }[] = [];
     if (persistedBrushes) {
       for (const entity of this.entList.entities) {
         if (keepsRoundBrushState(entity) && entity.index >= 0 && entity.index < this.staticEntityCount) {
@@ -415,14 +392,14 @@ export class EntitySystem implements EntityRuntime {
         }
       }
     }
-    if (persistedWorldOutputs) {
-      const world = this.entityByIndex.get(0);
-      if (world && world.classname.toLowerCase() === 'worldspawn') {
+    // 同图回合重建保留世界与信息点的用户输出，包括已耗尽的一次性连接。
+    if (this.roundRestart) {
+      for (const entity of this.entityByIndex.values()) {
+        if (entity.markedForDeletion || !['worldspawn', 'info_target'].includes(entity.classname)) continue;
         for (const key of ['onuser1', 'onuser2', 'onuser3', 'onuser4']) {
-          const out = world.outputs.get(key);
-          if (!out) continue;
-          const remaining = out.getActionList().filter((c) => c.timesToFire !== 0);
-          if (remaining.length > 0) persistedWorldOutputs.set(key, [...remaining]);
+          const output = entity.outputs.get(key);
+          if (output) savedOutputs.push({ index: entity.index, classname: entity.classname, key,
+            actions: output.getActionList().filter(c => c.timesToFire !== 0) });
         }
       }
     }
@@ -480,18 +457,13 @@ export class EntitySystem implements EntityRuntime {
         }
       }
     }
-    if (persistedWorldOutputs && persistedWorldOutputs.size > 0) {
-      const world = this.entityByIndex.get(0);
-      if (world && world.classname.toLowerCase() === 'worldspawn') {
-        for (const [key, conns] of persistedWorldOutputs) {
-          let out = world.outputs.get(key);
-          if (!out) {
-            out = makeOutput('event', this.eventQueue);
-            world.outputs.set(key, out);
-          }
-          for (let i = conns.length - 1; i >= 0; i--) out.addEventAction(conns[i]);
-        }
-      }
+    for (const { index, classname, key, actions } of savedOutputs) {
+      const entity = this.entityByIndex.get(index);
+      if (entity?.classname !== classname) continue;
+      const out = entity.outputs.get(key) ?? makeOutput('event', this.eventQueue);
+      out.deleteAllElements();
+      for (let i = actions.length - 1; i >= 0; i--) out.addEventAction(actions[i]);
+      entity.outputs.set(key, out);
     }
     for (const entity of all) entity.activate();
 

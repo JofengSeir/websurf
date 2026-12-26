@@ -116,6 +116,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
     particleActive: (i, on) => effect('particle', `${i}:${on}`, { entity: i, on }),
     smokeActive: (i, on) => effect('smoke', `${i}:${on}`, { entity: i, on }),
     propVisible: (i, on) => effect('prop', `${i}:${on}`, { entity: i, on }),
+    propCollision: (i, on) => effect('prop:collision', `${i}:${on}`, { entity: i, on }),
     script: (code, ctx) => effect('vscript', `${ctx.kind}:${code}`, {
       isPlayer: ctx.entity.classname === 'player',
       code,

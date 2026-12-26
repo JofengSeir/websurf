@@ -23,23 +23,46 @@ const TS_AT_TOP = 2;
 const TS_GOING_DOWN = 3;
 
 // func_button
+function moveButton(entity: Entity, target: 0 | 1, done: (e: Entity) => void): void {
+  const movedir = entity.getRaw('movedir');
+  const direction = movedir && !entity.hasSpawnFlags(SF_BUTTON.DONTMOVE)
+    ? doorMoveDirection(parseVec3(movedir)) : null;
+  const distance = doorMoveDistance(doorModelSize(entity.volumes), direction, entity.getNumber('lip', 4));
+  if (!direction || distance <= 0) {
+    entity.setThink(done, target ? 0.1 : 0);
+    return;
+  }
+  const start = entity.getNumber('buttonProgress', 0);
+  const duration = doorTravelSeconds(distance, entity.getNumber('speed', 40), target - start);
+  const began = entity.runtime.now();
+  const tick = (e: Entity): void => {
+    const t = duration > 0 ? Math.min(1, (e.runtime.now() - began) / duration) : 1;
+    const progress = start + (target - start) * t;
+    e.set('buttonProgress', progress);
+    e.runtime.host.setBrushOffset?.(e.index, doorMoveOffset(direction, distance, progress));
+    if (t >= 1) done(e);
+    else e.setThink(tick, 1 / 64);
+  };
+  entity.setThink(tick, Math.min(duration, 1 / 64));
+}
+
 function buttonReturn(entity: Entity): void {
   entity.set('toggleState', TS_GOING_DOWN);
-  entity.setThink((e) => {
+  moveButton(entity, 0, (e) => {
     e.set('toggleState', TS_AT_BOTTOM);
     fire(e, 'OnOut', e.get<Entity | null>('activator') ?? null);
-  }, Math.max(entity.getNumber('speed', 0) > 0 ? entity.getNumber('distance', 0) / entity.getNumber('speed', 40) : 0.1, 0));
+  });
 }
 
 function buttonActivate(entity: Entity, activator: Entity | null): void {
   entity.set('activator', activator);
   entity.set('toggleState', TS_GOING_UP);
-  entity.setThink((e) => {
+  moveButton(entity, 1, (e) => {
     e.set('toggleState', TS_AT_TOP);
     fire(e, 'OnIn', e.get<Entity | null>('activator') ?? null);
     const stayPushed = e.getNumber('wait', 1) === -1 || e.hasSpawnFlags(SF_BUTTON.TOGGLE);
     if (!stayPushed) e.setThink(buttonReturn, e.getNumber('wait', 1));
-  }, 0.1);
+  });
 }
 
 /** `CBaseButton::Press`（buttons.cpp:210-263）。 */

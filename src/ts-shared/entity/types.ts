@@ -237,6 +237,7 @@ export interface EntityHost {
   setSmokeActive?(entityIndex: number, active: boolean): void;
   /** `prop_dynamic` 的 TurnOn / TurnOff（`props.cpp:1927-1930` 的 `EF_NODRAW`）。 */
   setPropVisible?(entityIndex: number, visible: boolean): void;
+  setPropCollision?(entityIndex: number, enabled: boolean): void;
   /** `point_worldtext` 运行期文本或样式更新（`SetText` 输入、VScript `__KeyValueFromString` 等）。 */
   setWorldText?(entityIndex: number, update: WorldTextUpdate): void;
   /** `phys_thruster` 运行期有效推力变化；由宿主把它施加到所附着实体。 */
