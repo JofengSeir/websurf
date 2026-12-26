@@ -139,8 +139,10 @@ pub enum TeleportFilterNode {
 #[derive(Clone, Debug)]
 #[allow(dead_code)] // index/classname/target/model 为 parse_teleports JSON 契约字段
 pub struct TeleportTrigger {
-    /// BSP 实体编号：同一实体的多个区域共享同一个 `index`。当前无读取方。
+    /// BSP 实体编号，同一实体的多个区域共用开关和位移。
     pub index: usize,
+    /// 入口相对编译几何的绝对平移，不参与相对传送的落点计算。
+    entry_offset: V3,
     /// 实体 classname。当前无读取方。
     pub classname: String,
     /// 目标实体名：`check` 每拍按它解析存活目的地，宿主用 `set_trigger_target` 运行期更新。
@@ -324,6 +326,7 @@ impl TeleportManager {
             let start_disabled = t.start_disabled.unwrap_or(false);
             triggers.push(TeleportTrigger {
                 index: t.index,
+                entry_offset: [0.0; 3],
                 classname: t.classname.clone(),
                 target: t.target.clone(),
                 origin: t.origin,
@@ -361,6 +364,14 @@ impl TeleportManager {
             unresolved_filter_logged: false,
             cooldown: 0.0,
         })
+    }
+
+    pub(super) fn set_entry_offset(&mut self, entity: usize, offset: V3) {
+        for trigger in &mut self.triggers {
+            if trigger.index == entity {
+                trigger.entry_offset = offset;
+            }
+        }
     }
 
     /// 运行期开关某个 BSP 实体（`index`）名下的全部传送区域。
@@ -588,8 +599,13 @@ impl TeleportManager {
             }
             // A 路径：整条身体线段与凸包相交（gap 只在"落地 + 斜面"时生效）
             // B 路径：落地才探测脚底下方（落地是启用条件，不是触发事件本身）
-            let hit = in_trigger_zone(pos, body_top, t, grounded)
-                || (grounded && probe_below_foot(pos, t));
+            let local = [
+                pos[0] - t.entry_offset[0],
+                pos[1] - t.entry_offset[1],
+                pos[2] - t.entry_offset[2],
+            ];
+            let hit = in_trigger_zone(&local, body_top, t, grounded)
+                || (grounded && probe_below_foot(&local, t));
             if hit {
                 if let Some(off) = t.teleport_offset {
                     self.cooldown = TRIGGER_COOLDOWN;

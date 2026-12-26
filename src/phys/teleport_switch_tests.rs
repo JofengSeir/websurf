@@ -7,6 +7,31 @@
 
 use crate::phys::teleport::TeleportManager;
 
+#[test]
+fn moving_trigger_without_solid_brush_uses_absolute_offset_for_all_regions() {
+    let mut w = crate::phys::PhysWorld::new();
+    let json = r#"{"teleports":[],"triggers":[
+        {"index":7,"classname":"trigger_teleport","target":"a","origin":[0,0,0],
+         "model_mins":[-32,-8,-32],"model_maxs":[32,80,32],"teleport_offset":[1000,0,0]},
+        {"index":7,"classname":"trigger_teleport","target":"b","origin":[0,0,0],
+         "model_mins":[96,-8,-32],"model_maxs":[160,80,32],"teleport_offset":[0,0,500]}
+    ]}"#;
+    w.build_world("[]", "[]", json, 0.0, 0.0, 0.0, 0.0).unwrap();
+    for _ in 0..2 {
+        assert_eq!(w.set_brush_offset(7, 512.0, 128.0, -64.0), 0);
+    }
+    let check = |w: &mut crate::phys::PhysWorld, pos| {
+        w.teleport.reset_cooldown();
+        w.teleport.check(&pos, 0, 0.016, false, false, 72.0).map(|d| d.origin)
+    };
+    assert_eq!(check(&mut w, [0.0; 3]), None);
+    assert_eq!(check(&mut w, [512.0, 128.0, -64.0]), Some([1512.0, 128.0, -64.0]));
+    assert_eq!(check(&mut w, [640.0, 128.0, -64.0]), Some([640.0, 128.0, 436.0]));
+    w.set_brush_offset(7, 0.0, 0.0, 0.0);
+    assert_eq!(check(&mut w, [512.0, 128.0, -64.0]), None);
+    assert_eq!(check(&mut w, [0.0; 3]), Some([1000.0, 0.0, 0.0]));
+}
+
 /// 一个 128×128×128 的 AABB 传送区，落点固定；`start_disabled` 由调用方决定。
 fn manager_with_start_disabled(start_disabled: bool) -> TeleportManager {
     let json = format!(

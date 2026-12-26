@@ -930,6 +930,8 @@ impl PhysWorld {
         if entity < 0 || !x.is_finite() || !y.is_finite() || !z.is_finite() {
             return 0;
         }
+        // 传送入口可以没有实心碰撞体，仍需同步全部触发区域。
+        self.teleport.set_entry_offset(entity as usize, [x, y, z]);
         let previous = self
             .world
             .entity_offsets
