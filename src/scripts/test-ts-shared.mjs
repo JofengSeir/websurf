@@ -10717,6 +10717,47 @@ test('EntitySystem/EntityGameplay: 触摸用 pre-tick AABB，同帧事件恢复 
   }
 });
 
+test('player-presentation: 无刷体移动时同拍发布传送与速度，普通步不多读状态', () => {
+  let state = { posX: 0, posY: 0, posZ: 0, yaw: 0, pitch: 0, velX: 0, velY: 0, velZ: 0, onGround: true };
+  let reads = 0;
+  const phys = {
+    tick: () => ({ ...state }),
+    state() { reads++; return { ...state }; },
+    teleport_to(posX, posY, posZ, yaw) { state = { ...state, posX, posY, posZ, yaw }; },
+    add_velocity(x) { state = { ...state, velX: state.velX + x }; },
+  };
+  const host = new RendererMainBase();
+  host.getPredictionPhys = () => phys;
+  host.snapCamera = () => {};
+  host.clearPendingInput = () => {};
+  host.setupGameplayHost(JSON.stringify({ entities_text: '{"classname" "worldspawn"}' }), {});
+  const gp = host.gameplay;
+  let recorded, camera, action;
+  const update = gp.update.bind(gp);
+  gp.update = (...args) => { update(...args); reads = 0; action?.(); };
+  const pres = createPlayerPresentation({
+    phys: () => phys, gameplay: () => gp,
+    input: () => ({ keys: 0, dx: 0, dy: 0 }), clearInputDeltas() {},
+    hooks: { afterState(s) { recorded = s; }, applyCamera(s) { camera = s; } },
+  });
+  try {
+    action = () => gp.onEntityEvent({ kind: 'entity:teleport', detail: JSON.stringify({ origin: [512, 0, 0], angles: [0, 90, 0] }) });
+    pres.step(0.01);
+    assert.deepEqual([recorded.posX, recorded.yaw], [512, 90]);
+    assert.strictEqual(camera, recorded);
+    action = () => {
+      for (const x of [20, 30]) gp.onEntityEvent({ kind: 'entity:addVelocity', data: { x, y: 0, z: 0 } });
+    };
+    pres.step(0.01);
+    assert.equal(camera.velX, 50);
+    assert.strictEqual(camera, recorded);
+    assert.equal(reads, 1);
+    action = null;
+    pres.step(0.01);
+    assert.equal(reads, 0);
+  } finally { gp.dispose(); host.disposeCoreFeatures(); }
+});
+
 test('player-presentation: 仅 requiresPreTickState 的游戏层在 tick 前抓 preState 并传给 update', () => {
   let state = { posX: 0, posY: 0, posZ: 0, yaw: 0, pitch: 0, eyeHeight: 64, velX: 0, velY: 0, velZ: 0, onGround: true };
   let stateReads = 0;

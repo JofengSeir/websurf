@@ -60,6 +60,8 @@ export interface PredictionGameplayLike {
   readonly requiresPreTickState?: boolean;
   /** 本拍是否平移了实体刷子（用于着地载客后立即回读最新玩家位置，避免平台与相机错一帧）。 */
   readonly movedBrushThisStep?: boolean;
+  /** 玩法写入玩家物理状态时递增，供步末判定 tick 快照是否失效。 */
+  readonly playerStateRevision?: number;
   /** `preState` 仅在本帧 tick 前抓取，实现须视为只读快照。 */
   update(dt: number, state?: PredictionPhysState, preState?: PredictionPhysState): void;
 }
@@ -188,10 +190,11 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     } else {
       state = phys.state();
     }
-    // 实体运行期先于相机落位推进：仅当本拍确实移动了刷子且玩家着地时回读载客后的玩家位置，无移动时保持零额外 state() 读取。
+    // 玩家写入和平台载客都可能使 tick 快照失效。同一步多次写入只回读一次。
     const gameplay = options.gameplay();
+    const revision = gameplay?.playerStateRevision;
     gameplay?.update(dt, state, preState);
-    if (gameplay?.movedBrushThisStep) {
+    if (gameplay?.movedBrushThisStep || gameplay?.playerStateRevision !== revision) {
       if (typeof phys.state_into === 'function' && phys.state_into(stateBuf) >= STATE_BUF_LEN) {
         state = unpackStateBuf(stateBuf);
       } else {

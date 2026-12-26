@@ -376,6 +376,24 @@ export class EntityGameplay {
   get movedBrushThisStep(): boolean {
     return this.brushMovedThisStep.size > 0;
   }
+  private playerRevision = 0;
+  get playerStateRevision(): number {
+    return this.playerRevision;
+  }
+  /** 物理写入后通知呈现层。跨回合保持递增，以覆盖同一步内的重生。 */
+  invalidatePlayerState(): void {
+    this.playerRevision++;
+  }
+
+  private writePlayerVelocity(
+    phys: GameplayPhysLike | null,
+    method: 'set_velocity' | 'set_push_velocity' | 'add_velocity',
+    x: number, y: number, z: number,
+  ): void {
+    if (!phys?.[method]) return;
+    phys[method](x, y, z);
+    this.invalidatePlayerState();
+  }
   /** `phys_thruster` 下发表：推进器实体下标 → 依附的 brush 目标与当前推力方向。 */
   private thrusterBindings = new Map<number, ThrusterBinding>();
   /** 装配期（`entitySystem` 尚未挂接）收到的推进器状态；挂接完成后补建绑定。 */
@@ -1042,7 +1060,7 @@ export class EntityGameplay {
       this.vscriptRuntime = createEntityVScriptRuntime(system, {
         getPhys: () => this.options.getPhys() as unknown as VScriptTraceWorld | null,
         onPlayerVelocity: (velocity) => {
-          this.options.getPhys()?.set_velocity?.(velocity[0], velocity[1], velocity[2]);
+          this.writePlayerVelocity(this.options.getPhys(), 'set_velocity', velocity[0], velocity[1], velocity[2]);
           this.options.onPlayerVelocity?.(velocity, 'set');
         },
         onScriptOverlay: (material) => {
@@ -1180,6 +1198,7 @@ export class EntityGameplay {
       this.options.onRoundTransition?.(kind, { roundNumber: this.roundStateMachine.roundNumber, playerAlive });
       this.pendingRoundRestart = true;
       this.options.getPhys()?.respawn?.();
+      this.invalidatePlayerState();
       this.load(source, this.teleportJsonSource, this.mapNameSource || undefined);
       return true;
     } catch (error) {
@@ -1219,6 +1238,7 @@ export class EntityGameplay {
       this.options.onRoundTransition?.('restart-map', { roundNumber: 1, playerAlive });
       this.pendingMapRestart = true;
       this.options.getPhys()?.respawn?.();
+      this.invalidatePlayerState();
       this.load(source, this.teleportJsonSource, this.mapNameSource || undefined);
       return true;
     } catch (error) {
@@ -1658,7 +1678,7 @@ export class EntityGameplay {
       const st = this.stepPlayerState ?? this.options.getPlayerState();
       const v = evalPlayerVScriptVelocity(event.data.code, [st.velX ?? 0, st.velY ?? 0, st.velZ ?? 0]);
       if (v) {
-        this.options.getPhys()?.set_velocity?.(v[0], v[1], v[2]);
+        this.writePlayerVelocity(this.options.getPhys(), 'set_velocity', v[0], v[1], v[2]);
         this.options.onPlayerVelocity?.(v, 'set');
       }
       const overlay = evalPlayerVScriptOverlay(event.data.code);
@@ -2160,7 +2180,7 @@ export class EntityGameplay {
     } else if (!onGround && (this.wasOnGround || pre.onGround === true)) {
       const [vx, vy, vz] = this.standingPlatformVel;
       if (Math.hypot(vx, vz) > 1 || vy > 1) {
-        phys?.add_velocity?.(vx, Math.max(0, vy), vz);
+        this.writePlayerVelocity(phys, 'add_velocity', vx, Math.max(0, vy), vz);
       }
       this.standingPlatformVel = [0, 0, 0];
     } else if (!onGround) {
@@ -2686,11 +2706,7 @@ export class EntityGameplay {
   /** 把实体层上报的速度副作用同时施加到物理线并转发给权威 Worker。 */
   private applyPlayerVelocity(velocity: [number, number, number], mode: 'add' | 'set'): void {
     const phys = this.options.getPhys();
-    if (mode === 'set') {
-      phys?.set_push_velocity?.(velocity[0], velocity[1], velocity[2]);
-    } else {
-      phys?.add_velocity?.(velocity[0], velocity[1], velocity[2]);
-    }
+    this.writePlayerVelocity(phys, mode === 'set' ? 'set_push_velocity' : 'add_velocity', ...velocity);
     this.options.onPlayerVelocity?.(velocity, mode);
   }
 
@@ -2808,7 +2824,7 @@ export class EntityGameplay {
       const curProj = (st.velX ?? 0) * pushDir[0] + (st.velY ?? 0) * pushDir[1] + (st.velZ ?? 0) * pushDir[2];
       if (curProj < targetSpeed) {
         const delta = Math.min(targetSpeed - curProj, targetSpeed * Math.min(1, dt * 10));
-        phys.add_velocity?.(pushDir[0] * delta, pushDir[1] * delta, pushDir[2] * delta);
+        this.writePlayerVelocity(phys, 'add_velocity', pushDir[0] * delta, pushDir[1] * delta, pushDir[2] * delta);
       }
       break;
     }

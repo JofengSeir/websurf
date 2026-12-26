@@ -686,6 +686,7 @@ export abstract class RendererMainBase {
         if (!phys?.teleport_to) return;
         const curYaw = (phys.state() as { yaw?: number } | undefined)?.yaw;
         phys.teleport_to(pos[0], pos[1], pos[2], yawDeg ?? curYaw ?? 0);
+        this.gameplay?.invalidatePlayerState();
         this.snapCamera();
         this.clearPendingInput();
       },
