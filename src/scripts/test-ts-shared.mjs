@@ -12204,6 +12204,46 @@ test('EntityGameplay: prop_dynamic 隐藏保留 PHY，Kill 移除碰撞，复原
   } finally { gp.dispose(); }
 });
 
+test('EntityGameplay: 重开首拍区分刷体启停、穿透和跨回合开关', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  for (const action of ['resetCurrentStage', 'startNextRound', 'restartMap']) {
+    const solid = new Map(), visible = new Map();
+    const phys = { respawn() {}, set_brush_solid(id, value) { solid.set(id, value); } };
+    const gp = new EntityGameplay({
+      getPlayerState: () => raw, getPhys: () => phys,
+      onBrushVisibleChange: (id, value) => visible.set(id, value),
+    });
+    try {
+      const entities = [
+        ['classname', 'worldspawn'],
+        ['classname', 'func_brush', 'targetname', 'decor', 'model', '*1', 'solidity', '1'],
+        ['classname', 'func_brush', 'targetname', 'gate', 'model', '*2', 'StartDisabled', '1'],
+      ];
+      const volumes = [1, 2].map(index => ({ index, model: '*' + index, origin: [0, 0, 0],
+        brushes: [{ mins: [-10, -10, -10], maxs: [10, 10, 10], planes: [] }] }));
+      gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes }), null, 'brush-reset');
+      gp.update(0.01, raw);
+      gp.system.acceptInputOn('decor', 'Kill');
+      gp.system.acceptInputOn('gate', 'Enable');
+      gp.update(0.01, raw);
+      assert.deepEqual([visible.get(1), solid.get(1), visible.get(2), solid.get(2)], [false, false, true, true]);
+      assert.equal(gp[action](), true);
+      const gateOn = action !== 'restartMap';
+      const check = () => {
+        assert.equal(gp.brushSolidOf(1), false);
+        assert.deepEqual([visible.get(1), solid.get(1)], [true, false], action + ' decor');
+        assert.deepEqual([visible.get(2), solid.get(2)], [gateOn, gateOn], action + ' gate');
+      };
+      check();
+      gp.update(0.01, raw);
+      check();
+      gp.system.acceptInputOn('gate', 'Disable');
+      gp['onEntityEvent']({ kind: 'prop', data: { entity: 2, on: true } });
+      assert.equal(visible.get(2), false, '显示事件不能重新显示被禁用的刷体');
+    } finally { gp.dispose(); }
+  }
+});
+
 test('EntityGameplay: 回合重开恢复被 Kill 的静态 brush 碰撞与显示', () => {
   const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
   const solidCalls = [];
@@ -12216,7 +12256,7 @@ test('EntityGameplay: 回合重开恢复被 Kill 的静态 brush 碰撞与显示
   const gp = new EntityGameplay({
     getPlayerState: () => raw,
     getPhys: () => phys,
-    onBrushSolidChange: (entity, solid) => hidden.push([entity, solid]),
+    onBrushVisibleChange: (entity, solid) => hidden.push([entity, solid]),
   });
   try {
     const entities = [

@@ -764,10 +764,6 @@ export abstract class RendererMainBase {
         this.hostSession?.applyTonemapChange(change);
         emitCmd?.({ kind: 'tonemap', change });
       },
-      onBrushSolidChange: (entity, solid) => {
-        this.hostBrushVisibility?.setEntityHidden(entity, !solid);
-        emitCmd?.({ kind: 'brush-hidden', entity, hidden: !solid });
-      },
       onBrushOffsetChange: (entity, offset) => {
         const copy: [number, number, number] = [offset[0], offset[1], offset[2]];
         if (!this.simClock?.running || this.isPoseHeld()) {
@@ -818,7 +814,7 @@ export abstract class RendererMainBase {
         }
         track.pending = copy;
       },
-      onPropVisibleChange: (entity, visible) => {
+      onBrushVisibleChange: (entity, visible) => {
         this.hostBrushVisibility?.setEntityHidden(entity, !visible);
         emitCmd?.({ kind: 'brush-hidden', entity, hidden: !visible });
       },

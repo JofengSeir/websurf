@@ -18,6 +18,7 @@ import {
 import type { MapLoadType } from '../entity/classes/logic.js';
 import { dropHeldMapWeapons } from '../entity/classes/weapons.js';
 import { OutputTyped } from '../entity/entity-io.js';
+import { BrushState } from './brush-state.js';
 import { entityStartsNonSolid } from '../entity/start-solid.js';
 import { Variant } from '../entity/variant.js';
 import { DEFAULT_HULL_MAXS, DEFAULT_HULL_MINS, type RawPlayerState } from '../entity/host.js';
@@ -254,8 +255,8 @@ export interface EntityGameplayOptions {
   onPlayerNameChange?: (name: string) => void;
   /** 地图 `servercommand` 映射出的物理参数（`name` 是物理面板参数名）。 */
   onMapPhysicsParam?: (name: string, value: number | boolean) => void;
-  /** 实体 brush 碰撞状态变化（`func_wall_toggle` / `func_door` 开关）。调试端用它同步几何可见性；game 端可忽略（纯视觉）。 */
-  onBrushSolidChange?: (entity: number, solid: boolean) => void;
+  /** 刷体启停和模型隐藏合并后的显示状态，与物理碰撞独立。 */
+  onBrushVisibleChange?: (entity: number, visible: boolean) => void;
   /** 移动 brush（`func_movelinear` / 门）的绝对位移变化（相对 BSP 出生位置，Y-up）。 */
   onBrushOffsetChange?: (entity: number, offset: [number, number, number]) => void;
   /** 旋转 brush（`func_rotating` / `func_door_rotating`）的欧拉角变化（three 轴序，Y-up，弧度，绕实体 BSP origin）。 */
@@ -272,8 +273,6 @@ export interface EntityGameplayOptions {
   onParticleActiveChange?: (entity: number, active: boolean) => void;
   /** `env_smoketrail` / `env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud` 启停。 */
   onSmokeActiveChange?: (entity: number, active: boolean) => void;
-  /** `prop_dynamic` 的 TurnOn / TurnOff 可见性变化（含载入时 `StartDisabled` 的初态）。只表示「该不该画」，不动碰撞：SDK 的 `EF_NODRAW` 不影响 solid。 */
-  onPropVisibleChange?: (entity: number, visible: boolean) => void;
   /** 运行期克隆动态实体 brush / prop 几何；`rotation` 为相对模板的 three 欧拉 XYZ 弧度。 */
   onBrushClone?: (srcEntity: number, dstEntity: number, offset: [number, number, number], rotation?: [number, number, number]) => void;
   /** 运行期移除动态克隆实体的 brush / prop 几何。 */
@@ -311,8 +310,6 @@ export class EntityGameplay {
   private pendingScheduledMapRestart = false;
   /** 回合重开前快照的 Level_Counter 状态；新一局克隆体 spawn 完成后、activate 前同步恢复。 */
   private pendingLevelCounter: LevelCounterSnapshot | null = null;
-  /** 运行期被隐藏的 prop_dynamic 下标，供原地复原/重开时恢复显示。 */
-  private readonly hiddenProps = new Set<number>();
   private entityIoSource: string | null = null;
   private teleportJsonSource: string | null = null;
   private mapNameSource = '';
@@ -365,11 +362,8 @@ export class EntityGameplay {
   /** 已镜像给权威侧的玩家名与 filter 开关（`null` = 还没同步过）。 */
   private playerNamePushed: string | null = null;
   private teleportFilterPushed: boolean | null = null;
-  /** 实体 brush 的实心状态镜像（`entity → solid`）：只记录运行期变化过的实体。 */
-  private brushSolid = new Map<number, boolean>();
-  /** 保持渲染可见但在物理侧永久非碰撞的实体集合（如矿车发光提示条、Solidity=1 的 func_brush）。 */
-  private physOnlyNonSolid = new Set<number>();
-  /** 移动 brush 的位移镜像（`entity → [x,y,z]` 绝对位移）：与 `brushSolid` 同理，实体层动态加载后、物理实例建立前发生的事件要先记下来，`update` 换实例时重放。 */
+  private readonly brushes = new BrushState();
+  /** 移动 brush 的位移镜像（`entity → [x,y,z]` 绝对位移）：与刷体启停 同理，实体层动态加载后、物理实例建立前发生的事件要先记下来，`update` 换实例时重放。 */
   private brushOffset = new Map<number, [number, number, number]>();
   /** 移动 brush 实时速度估计（HU/s），用于站在矿车/电梯上起跳时继承平台惯性。 */
   private brushVelocity = new Map<number, [number, number, number]>();
@@ -650,11 +644,11 @@ export class EntityGameplay {
       for (const index of this.brushClones.keys()) this.removeBrushClone(index);
     }
     const previousNonSolid = inPlaceReload
-      ? [...this.brushSolid].filter(([, solid]) => !solid).map(([index]) => index)
+      ? [...this.brushes.enabled].filter(([, solid]) => !solid).map(([index]) => index)
       : [];
     const previousMoved = inPlaceReload ? [...this.brushOffset.keys()] : [];
     const previousRotated = inPlaceReload ? [...this.brushRotation.keys()] : [];
-    const previousHiddenProps = inPlaceReload ? [...this.hiddenProps] : [];
+    const previousHiddenProps = inPlaceReload ? [...this.brushes.hiddenProps] : [];
     const roundLevelCounter = roundReload ? this.snapshotLevelCounter() : null;
     this.pendingRoundRestart = false;
     this.pendingMapRestart = false;
@@ -711,8 +705,7 @@ export class EntityGameplay {
     }
     // 换图后地图 `sv_maxvelocity` 会重新下发；这里只清地图值，用户设置项（userSpeedCap）保留。
     this.mapSpeedCap = null;
-    this.brushSolid.clear();
-    this.physOnlyNonSolid.clear();
+    this.brushes.clear();
     this.brushOffset.clear();
     this.brushVelocity.clear();
     this.brushMovedThisStep.clear();
@@ -720,7 +713,6 @@ export class EntityGameplay {
     this.wasOnGround = false;
     this.brushRotation.clear();
     this.brushRotationBase.clear();
-    this.hiddenProps.clear();
     this.thrusterBindings.clear();
     this.pendingThrusters.clear();
     this.drivenBrushes.clear();
@@ -798,20 +790,19 @@ export class EntityGameplay {
           }
         }
         if (entity.volumes.length > 0 && entityIsVisibleNonSolid(entity)) {
-          this.physOnlyNonSolid.add(entity.index);
+          this.brushes.nonBlocking.add(entity.index);
           initPhys?.set_brush_solid?.(entity.index, false);
         }
         if (entity.getBool('doorMotionReady', false)) continue;
         if (entity.getBool('brushRotationReady', false)) continue;
-        if (!entityStartsNonSolid(entity)) continue;
-        this.brushSolid.set(entity.index, false);
-        this.options.onBrushSolidChange?.(entity.index, false);
+        // spawn 后已经恢复的跨回合开关优先于 BSP 的出生默认值。
+        if (this.brushes.enabled.has(entity.index) || !entityStartsNonSolid(entity)) continue;
+        this.applyBrushEnabled(entity.index, false, inPlaceReload ? initPhys : null);
       }
       // point_template 成员出生摘除（template-registry.ts）：brush 成员的隐藏/非实心
       // 同步进镜像；物理实例晚于本调用建立时由 update 重放。
       for (const index of attached.suppressedBrushIndices()) {
-        this.brushSolid.set(index, false);
-        this.options.onBrushSolidChange?.(index, false);
+        this.applyBrushEnabled(index, false, inPlaceReload ? initPhys : null);
       }
       // 回合重开复用的是同一个 PhysWorld，只调用 `respawn()` 复位玩家；上一回合被 Kill / Break
       // 直接关掉的静态 brush 不会因重建实体而重新变实。若本回合的初始状态没有再次把它标成非实心，
@@ -820,10 +811,8 @@ export class EntityGameplay {
       const phys = inPlaceReload ? this.options.getPhys() : null;
       if (previousNonSolid.length > 0) {
         for (const index of previousNonSolid) {
-          if (!attached.getEntity(index) || this.brushSolid.has(index)) continue;
-          this.brushSolid.set(index, true);
-          phys?.set_brush_solid?.(index, true);
-          this.options.onBrushSolidChange?.(index, true);
+          if (!attached.getEntity(index) || this.brushes.enabled.has(index)) continue;
+          this.applyBrushEnabled(index, true, phys);
         }
       }
       if (previousMoved.length > 0) {
@@ -839,18 +828,17 @@ export class EntityGameplay {
           this.options.onBrushRotationChange?.(index, [0, 0, 0]);
         }
       }
-      // `prop_dynamic` 的 `StartDisabled` 是纯视觉隐藏（props.cpp:1927-1930 AddEffects(EF_NODRAW)），
-      // 在 SDK 里碰撞照旧：所以只发可见性回调，绝不能写进 brushSolid / onBrushSolidChange。
+      // StartDisabled 只隐藏模型，保留碰撞。
       for (const entity of attached.entList.entities) {
         if (!(entity.classname ?? '').toLowerCase().startsWith('prop_dynamic')) continue;
         if (!entity.getBool('startdisabled', false)) continue;
-        this.hiddenProps.add(entity.index);
-        this.options.onPropVisibleChange?.(entity.index, false);
+        this.brushes.hiddenProps.add(entity.index);
+        this.options.onBrushVisibleChange?.(entity.index, false);
       }
       if (previousHiddenProps.length > 0) {
         for (const index of previousHiddenProps) {
-          if (this.hiddenProps.has(index)) continue;
-          this.options.onPropVisibleChange?.(index, true);
+          if (this.brushes.hiddenProps.has(index)) continue;
+          this.options.onBrushVisibleChange?.(index, this.brushes.visible(index));
         }
       }
       // `parentname` 父子图：本层据此把父 brush 的位移传播给后代（详细动机见字段注释）。
@@ -933,12 +921,7 @@ export class EntityGameplay {
           }
           // brush 开关镜像重放：`load` 时物理实例还不存在（见 loadScene →
           // buildPredictionWorld 顺序），期间发生的 `func_wall_toggle` / 门事件要补到新世界。
-          for (const [entity, solid] of this.brushSolid) {
-            phys.set_brush_solid?.(entity, this.physOnlyNonSolid.has(entity) ? false : solid);
-          }
-          for (const entity of this.physOnlyNonSolid) {
-            phys.set_brush_solid?.(entity, false);
-          }
+          this.forEachBrushSolid((entity, solid) => phys.set_brush_solid?.(entity, solid));
           // 移动 brush 位移镜像重放：电梯/移动平台在 `load` 后、物理实例建立前就已被
           // 地图 I/O 设过位置（例如出生即开启的门；movelinear 的初相位也走同一镜像）。
           for (const [entity, offset] of this.brushOffset) {
@@ -1310,7 +1293,7 @@ export class EntityGameplay {
 
   /** 实体 brush 当前实心状态（运行期改过的才有记录；出生态由 Rust 决定）。 */
   brushSolidOf(entity: number): boolean | undefined {
-    return this.brushSolid.get(entity);
+    return this.brushes.solidOverride(entity);
   }
 
   /** 移动 brush 当前位移（运行期移动过的才有记录；初相位由实体层事件在 load 期建立）。 */
@@ -1318,9 +1301,9 @@ export class EntityGameplay {
     return this.brushOffset.get(entity);
   }
 
-  /** 遍历运行期改过实心状态的实体 brush（entity → 当前是否实心）。渲染侧在「可见性管理权交接」时用它重放几何隐藏/恢复，避免与渲染侧实体分组状态错位。 */
+  /** 重放物理碰撞覆盖，包含可见但可穿过的刷体。 */
   forEachBrushSolid(callback: (entity: number, solid: boolean) => void): void {
-    for (const [entity, solid] of this.brushSolid) callback(entity, solid);
+    this.brushes.forEachSolid(callback);
   }
 
   /** 实体传送区当前启用状态（运行期同步过的才有记录；初态由 Rust `start_disabled` 决定）。 */
@@ -1436,7 +1419,7 @@ export class EntityGameplay {
     this.physRef = null;
     this.playerNamePushed = null;
     this.teleportFilterPushed = null;
-    this.brushSolid.clear();
+    this.brushes.clear();
     this.brushOffset.clear();
     this.brushRotation.clear();
     this.brushRotationBase.clear();
@@ -1572,13 +1555,10 @@ export class EntityGameplay {
     } else if (event.kind === 'brush') {
       // 实体层 brush 开关（`func_wall_toggle` Toggle、`func_door` 开门/关门）：
       // 落到物理线对应实体 brush 的碰撞开关；物理实例未就绪时先记镜像，建立后重放。
-      // 渲染几何不在这一步处理（可见性/动画由宿主另接，见 `onBrushSolidChange`）。
+      // 渲染几何不在这一步处理（可见性/动画由宿主另接，见 `onBrushVisibleChange`）。
       const brush = solidFromEvent(event);
       if (brush) {
-        this.brushSolid.set(brush.entity, brush.solid);
-        const physSolid = this.physOnlyNonSolid.has(brush.entity) ? false : brush.solid;
-        this.options.getPhys()?.set_brush_solid?.(brush.entity, physSolid);
-        this.options.onBrushSolidChange?.(brush.entity, brush.solid);
+        this.applyBrushEnabled(brush.entity, brush.solid, this.options.getPhys());
       }
     } else if (event.kind === 'brush:offset') {
       // 移动 brush 的几何位移（`func_movelinear` / 门）：物理碰撞与渲染几何必须同步。
@@ -1641,9 +1621,9 @@ export class EntityGameplay {
       // `prop_dynamic` 的 TurnOn / TurnOff；与 brush 分开，避免误关碰撞。
       const v = toggleFromEvent(event);
       if (v) {
-        if (v.on) this.hiddenProps.delete(v.entity);
-        else this.hiddenProps.add(v.entity);
-        this.options.onPropVisibleChange?.(v.entity, v.on);
+        if (v.on) this.brushes.hiddenProps.delete(v.entity);
+        else this.brushes.hiddenProps.add(v.entity);
+        this.options.onBrushVisibleChange?.(v.entity, this.brushes.visible(v.entity));
       }
     } else if (event.kind === 'brush:clone') {
       const data = event.data;
@@ -1738,8 +1718,8 @@ export class EntityGameplay {
     const byName = new Map<string, number[]>();
     const phys = this.options.getPhys();
     for (const entity of entities) {
-      if (entity.volumes.length > 0 && !this.physOnlyNonSolid.has(entity.index) && entityIsVisibleNonSolid(entity)) {
-        this.physOnlyNonSolid.add(entity.index);
+      if (entity.volumes.length > 0 && !this.brushes.nonBlocking.has(entity.index) && entityIsVisibleNonSolid(entity)) {
+        this.brushes.nonBlocking.add(entity.index);
         phys?.set_brush_solid?.(entity.index, false);
       }
       const name = entity.targetname?.toLowerCase();
@@ -1933,7 +1913,7 @@ export class EntityGameplay {
         const cx = (minX + maxX) * 0.5;
         const cz = (minZ + maxZ) * 0.5;
         const halfR = Math.max(8, Math.min(28, Math.max(maxX - minX, maxZ - minZ) * 0.45));
-        const wasSolid = this.brushSolid.get(target) !== false && !this.physOnlyNonSolid.has(target);
+        const wasSolid = this.brushes.collides(target);
         if (wasSolid) phys.set_brush_solid?.(target, false);
         try {
           // 1) 水平墙体碰撞（腰高探测）：撞墙时剔除法向分量沿墙滑动，避免穿墙/穿陡坡。
@@ -2158,7 +2138,7 @@ export class EntityGameplay {
     if (onGround && system && this.brushVelocity.size > 0) {
       let matched: [number, number, number] | null = null;
       for (const [idx, vel] of this.brushVelocity) {
-        if (this.physOnlyNonSolid.has(idx) || this.brushSolid.get(idx) === false) continue;
+        if (!this.brushes.collides(idx)) continue;
         const ent = system.getEntity(idx);
         if (!ent || ent.markedForDeletion || ent.volumes.length === 0) continue;
         if (ent.classname.toLowerCase().startsWith('trigger')) continue;
@@ -2189,10 +2169,16 @@ export class EntityGameplay {
     this.wasOnGround = onGround;
   }
 
+  /** 启用时恢复显示，装饰刷体仍允许穿过。复用物理世界时必须在首次 tick 前同步。 */
+  private applyBrushEnabled(entity: number, enabled: boolean, phys: GameplayPhysLike | null): void {
+    this.brushes.enabled.set(entity, enabled);
+    phys?.set_brush_solid?.(entity, this.brushes.collides(entity));
+    this.options.onBrushVisibleChange?.(entity, this.brushes.visible(entity));
+  }
+
   private removeBrushClone(entity: number): void {
     this.brushClones.delete(entity);
-    this.brushSolid.delete(entity);
-    this.physOnlyNonSolid.delete(entity);
+    this.brushes.remove(entity);
     this.brushOffset.delete(entity);
     this.brushVelocity.delete(entity);
     this.brushMovedThisStep.delete(entity);
@@ -2505,6 +2491,7 @@ export class EntityGameplay {
     for (const ent of system.entList.entities) {
       if (ent.markedForDeletion || ent.isPlayer()) continue;
       const isWeapon = (ent.classname ?? '').startsWith('weapon_');
+      const solid = this.brushSolidOf(ent.index);
       out.push({
         index: ent.index,
         classname: ent.classname ?? '',
@@ -2515,7 +2502,7 @@ export class EntityGameplay {
         model: ent.model || ent.getRaw('model') || '',
         disabled: Boolean(ent.disabled),
         ...(isWeapon ? { picked: ent.getBool('picked', false) } : {}),
-        ...(this.brushSolid.has(ent.index) ? { solid: this.brushSolid.get(ent.index) } : {}),
+        ...(solid !== undefined ? { solid } : {}),
         ...(this.brushOffset.has(ent.index) ? { offset: this.brushOffset.get(ent.index) } : {}),
         ...(this.brushRotation.has(ent.index) ? { rotation: this.brushRotation.get(ent.index) } : {}),
         children: this.childrenByParent.get(ent.index) ?? [],
