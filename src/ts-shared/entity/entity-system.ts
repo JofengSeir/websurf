@@ -21,7 +21,7 @@ import { globalStates, mapLoad, type MapLoadType } from './classes/logic.js';
 import { ENV_ENTITY_MAKER_AUTOSPAWN, registryFor, type TemplateSummary } from './template-registry.js';
 import { threeEulerToWorldQuat, worldQuatRotate } from '../coords.js';
 
-import { brushIntersectsAabb, TOUCH_EPS } from './brush-intersection.js';
+import { brushIntersectsAabb, rayEntityHit, TOUCH_EPS } from './brush-intersection.js';
 export { brushIntersectsAabb };
 
 /** touch broadphase 的均匀网格 cell 边长（HU）。 */
@@ -34,32 +34,6 @@ const TOUCH_GRID_MAX_CELLS_PER_ENTITY = 4096;
 function keepsRoundBrushState(entity: Entity): boolean {
   const classname = entity.classname.toLowerCase();
   return classname === 'func_brush' || classname === 'func_wall_toggle';
-}
-
-/** 归一化射线与 AABB 的最近正向交点距离（slab 法）；未命中或超出 `maxDist` 返回 null。 */
-function rayAabbHit(origin: Vec3, dir: Vec3, mins: Vec3, maxs: Vec3, maxDist: number): number | null {
-  let tmin = 0;
-  let tmax = maxDist;
-  for (let axis = 0; axis < 3; axis++) {
-    const o = origin[axis];
-    const d = dir[axis];
-    if (Math.abs(d) < 1e-9) {
-      // 平行于该轴：起点不在 slab 内则永不相交。
-      if (o < mins[axis] || o > maxs[axis]) return null;
-      continue;
-    }
-    let t1 = (mins[axis] - o) / d;
-    let t2 = (maxs[axis] - o) / d;
-    if (t1 > t2) {
-      const tmp = t1;
-      t1 = t2;
-      t2 = tmp;
-    }
-    if (t1 > tmin) tmin = t1;
-    if (t2 < tmax) tmax = t2;
-    if (tmin > tmax) return null;
-  }
-  return tmin;
 }
 
 export interface EntitySystemOptions {
@@ -1016,13 +990,10 @@ export class EntitySystem implements EntityRuntime {
     for (let i = 0; i < this.useCandidates.length; i++) {
       const entity = this.useCandidates[i];
       if (entity === this.playerEntity || entity.disabled || entity.volumes.length === 0) continue;
-      for (let j = 0; j < entity.volumes.length; j++) {
-        const brush = entity.volumes[j];
-        const hit = rayAabbHit(eye, d, brush.mins, brush.maxs, reach);
-        if (hit !== null && hit < bestDist) {
-          bestDist = hit;
-          best = entity;
-        }
+      const hit = rayEntityHit(entity, eye, d, reach);
+      if (hit !== null && hit < bestDist) {
+        bestDist = hit;
+        best = entity;
       }
     }
     return best;
@@ -1056,26 +1027,10 @@ export class EntitySystem implements EntityRuntime {
     let bestDist = Number.POSITIVE_INFINITY;
     for (const entity of this.entList.entities) {
       if (!this.isDamageTarget(entity)) continue;
-      const yaw = entity.getNumber('visualYawRad', 0);
-      let rayEye = eye;
-      let rayDir = d;
-      if (Math.abs(yaw) > 1e-4) {
-        const c = Math.cos(yaw);
-        const s = Math.sin(yaw);
-        const ox = entity.origin[0];
-        const oz = entity.origin[2];
-        const rx = eye[0] - ox;
-        const rz = eye[2] - oz;
-        rayEye = [ox + rx * c - rz * s, eye[1], oz + rx * s + rz * c];
-        rayDir = [d[0] * c - d[2] * s, d[1], d[0] * s + d[2] * c];
-      }
-      for (let j = 0; j < entity.volumes.length; j++) {
-        const brush = entity.volumes[j];
-        const hit = rayAabbHit(rayEye, rayDir, brush.mins, brush.maxs, reach);
-        if (hit !== null && hit < bestDist) {
-          bestDist = hit;
-          best = entity;
-        }
+      const hit = rayEntityHit(entity, eye, d, reach);
+      if (hit !== null && hit < bestDist) {
+        bestDist = hit;
+        best = entity;
       }
     }
     return best;

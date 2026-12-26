@@ -65,7 +65,8 @@ export class DamageTargetLines {
       line.visible = true;
       (line.material as THREE.LineBasicMaterial).visible = this.enabled;
       line.position.fromArray(entity.origin);
-      line.rotation.y = entity.getNumber('visualYawRad', 0);
+      const rotation = entity.get<[number, number, number]>('brushRotationRad');
+      line.rotation.set(rotation?.[0] ?? 0, rotation?.[1] ?? 0, rotation?.[2] ?? 0);
       (line.material as THREE.LineBasicMaterial).color.setHex(entity === picked ? 0x36ff68 : 0xff3895);
       let label = this.labels.get(entity);
       if (!host || !this.showHealth) {

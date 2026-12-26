@@ -76,6 +76,25 @@ function fixture(blocks: string[], opts: Partial<EntitySystemOptions> = {}, volu
 }
 
 // ── A. SDK 硬语义 ──────────────────────────────────────────────────────────
+check('射击和使用共用偏心旋转后的凸包，排除斜面外空角', () => {
+  const blocks = [block('func_button', [['targetname', 'target'], ['spawnflags', '1536']])];
+  const wedge = box([10, 0, -2], [20, 10, 2], true);
+  wedge.planes.push([1, 1, 0, 20]);
+  const { sys } = fixture(blocks, {}, volumeAt(blocks, 'func_button', [wedge]));
+  const target = sys.entList.findFirstByName('target')!;
+  target.origin = [0, 0, 0];
+  for (const pick of [sys.pickDamageableFromView.bind(sys), sys.pickUseFromView.bind(sys)]) {
+    target.set('brushRotationRad', [0, 0, 0]);
+    eq(pick([18, 8, 20], [0, 0, -1]), null, '斜面外');
+    eq(pick([11, 2, 20], [0, 0, -1]), target, '斜面内');
+    target.set('brushRotationRad', [0, 0, Math.PI / 2]);
+    eq(pick([11, 2, 20], [0, 0, -1]), null, '原位置');
+    eq(pick([-2, 11, 20], [0, 0, -1]), target, '旋转后');
+    eq(pick([-2, 11, 20], [0, 0, -1], 17), null, '射程不足');
+  }
+  sys.dispose();
+});
+
 check('区域计数按凸包区分玩家，脚本可修改区域外玩家生命', () => {
   const blocks = [block('game_zone_player', [['targetname', 'zone'],
     ['OnPlayerOutZone', '!activator,SetHealth,0,0,-1'], ['OnPlayerInZone', '!activator,SetHealth,75,0,-1']])];

@@ -2087,7 +2087,7 @@ export class EntityGameplay {
   /**
    * 运行时旋转父级（A3 旋转机关等）的触发体必须同步世界凸包：实体层 touch 用
    * `volumes[].planes` 做实际判定，只改 origin 会让伤害/触碰区域停在未旋转的出生盒子。
-   * 非 trigger 的体积不在此改写（伤害射线判定仍用 visualYawRad 自行旋转，避免双重旋转）。
+   * 非 trigger 的体积不在此改写（伤害射线逆变换到刷体空间，避免双重旋转）。
    * `brushRotationRad` 是相对模板基底旋转的增量；模板基底已烘焙进 base 体积。
    */
   private writeTriggerVolumes(
@@ -2450,7 +2450,6 @@ export class EntityGameplay {
       const delta = base ? worldQuatToThreeEuler(worldQuatMultiply(
         threeEulerToWorldQuat(angles), worldQuatConjugate(threeEulerToWorldQuat(base)),
       )) : angles;
-      ent.set('visualYawRad', delta[1]);
       ent.set('brushRotationRad', delta);
       if (ent.classname.startsWith('trigger')) {
         const coords = this.baseCoordsOf(ent);
