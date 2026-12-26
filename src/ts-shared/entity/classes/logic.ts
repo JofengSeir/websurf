@@ -9,6 +9,9 @@ import { registerClass } from './registry.js';
 import {
   sourceAnglesToWorldQuat,
   threeEulerToWorldQuat,
+  worldQuatConjugate,
+  worldQuatRotate,
+  worldQuatToThreeEuler,
   worldQuatMultiply,
   worldQuatToSourceAngles,
 } from '../../coords.js';
@@ -777,13 +780,19 @@ function measureMovementThink(e: Entity): void {
       const mRef = measureRefName ? findByName(measureRefName, e) : null;
       const tRef = targetRefName ? findByName(targetRefName, e) : null;
       const scale = e.getNumber('TargetScale', 1) || 1;
-      const dx = (src.origin[0] - (mRef ? mRef.origin[0] : 0)) * scale;
-      const dy = (src.origin[1] - (mRef ? mRef.origin[1] : 0)) * scale;
-      const dz = (src.origin[2] - (mRef ? mRef.origin[2] : 0)) * scale;
-      const baseX = tRef ? tRef.origin[0] : 0;
-      const baseY = tRef ? tRef.origin[1] : 0;
-      const baseZ = tRef ? tRef.origin[2] : 0;
-      const x = baseX + dx, y = baseY + dy, z = baseZ + dz;
+      // 在测量参考系求局部姿态，再映射到目标参考系。模板实例的朝向已包含生成旋转。
+      const reference = worldQuatMultiply(
+        sourceAnglesToWorldQuat(tRef ? effectiveSourceAngles(tRef) : [0, 0, 0]),
+        worldQuatConjugate(sourceAnglesToWorldQuat(mRef ? effectiveSourceAngles(mRef) : [0, 0, 0])),
+      );
+      const delta = worldQuatRotate(reference, [
+        src.origin[0] - (mRef?.origin[0] ?? 0),
+        src.origin[1] - (mRef?.origin[1] ?? 0),
+        src.origin[2] - (mRef?.origin[2] ?? 0),
+      ]);
+      const x = (tRef?.origin[0] ?? 0) + delta[0] / scale;
+      const y = (tRef?.origin[1] ?? 0) + delta[1] / scale;
+      const z = (tRef?.origin[2] ?? 0) + delta[2] / scale;
       if (dst.origin[0] !== x || dst.origin[1] !== y || dst.origin[2] !== z) {
         dst.origin[0] = x;
         dst.origin[1] = y;
@@ -794,9 +803,18 @@ function measureMovementThink(e: Entity): void {
           dst.runtime.host.setBrushOffset?.(dst.index, [x - origin[0], y - origin[1], z - origin[2]]);
         }
       }
-      dst.angles[0] = src.angles[0];
-      dst.angles[1] = src.angles[1];
-      dst.angles[2] = src.angles[2];
+      const rotation = worldQuatMultiply(reference, sourceAnglesToWorldQuat(effectiveSourceAngles(src)));
+      if (dst.volumes.length && dst.runtime.host.setBrushRotation) {
+        // 宿主叠加模板基底并更新凸包，保留静态 angles 以免重复旋转。
+        const relative = worldQuatMultiply(rotation, worldQuatConjugate(sourceAnglesToWorldQuat(dst.angles)));
+        const previous = dst.get<[number, number, number]>('brushRotationRad');
+        const next = worldQuatToThreeEuler(relative);
+        if (!previous || next.some((v, i) => Math.abs(v - previous[i]) > 1e-7)) {
+          dst.runtime.host.setBrushRotation(dst.index, next);
+        }
+      } else {
+        dst.angles = worldQuatToSourceAngles(rotation);
+      }
     }
   }
   e.setThink(measureMovementThink, MEASURE_TICK);

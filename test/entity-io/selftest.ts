@@ -503,6 +503,21 @@ check('A21 point_template：蓝图快照摘除母版，ForceSpawn 克隆新实�
   sys.dispose();
 });
 
+check('测量参考系旋转把竖向位移映射到目标横向', () => {
+  const { sys } = fixture([
+    block('info_target', [['targetname', 'src'], ['origin', '0 0 110']]),
+    block('info_target', [['targetname', 'ref'], ['origin', '0 0 10'], ['angles', '0 90 0']]),
+    block('info_target', [['targetname', 'basis'], ['origin', '10 20 30'], ['angles', '90 90 0']]),
+    block('info_target', [['targetname', 'dst']]),
+    block('logic_measure_movement', [['MeasureTarget', 'src'], ['MeasureReference', 'ref'],
+      ['TargetReference', 'basis'], ['Target', 'dst'], ['TargetScale', '2']]),
+  ]);
+  sys.frame(1 / 32);
+  const dst = sys.entList.findFirstByName('dst')!;
+  eq(dst.origin.map(Math.round).join(','), '70,30,10', '在目标参考系沿水平轴移动');
+  sys.dispose();
+});
+
 check('轨道车按 startspeed 自动起步，保持轨道高度并派发终点输出', () => {
   const { sys } = fixture([
     block('path_track', [['targetname', 'begin'], ['target', 'end'], ['origin', '0 0 10']]),
