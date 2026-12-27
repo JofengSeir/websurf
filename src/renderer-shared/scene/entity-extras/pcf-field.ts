@@ -2,6 +2,7 @@
 
 import { sourceAnglesToWorldQuat, threeEulerToWorldQuat } from '../../../ts-shared/coords.js';
 import * as THREE from 'three';
+import { getSharedRefractionUniforms, registerRefractMesh, unregisterRefractMesh } from '../../shader/water/refract-underwater.js';
 import type { ParticleEntity, PcfEffectProfile, PcfLayerProfile } from '../particle-profiles.js';
 
 interface RuntimeLayer {
@@ -34,6 +35,40 @@ interface PcfParticle {
 
 function lerp(min: number, max: number, t: number): number {
   return min + (max - min) * t;
+}
+
+/** 缺少原始法线时以环带径向斜率近似扰动，多个粒子共享场景折射纹理。 */
+function refractiveRingMaterial(): THREE.ShaderMaterial {
+  const shared = getSharedRefractionUniforms();
+  return new THREE.ShaderMaterial({
+    uniforms: { sceneColor: shared.refrTex, enabled: shared.refrOn, screenSize: shared.refrScreen },
+    transparent: true,
+    depthWrite: false,
+    vertexShader: `
+      varying vec2 radial;
+      varying vec3 tint;
+      void main() {
+        radial = uv * 2.0 - 1.0;
+        tint = instanceColor;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform sampler2D sceneColor;
+      uniform float enabled;
+      uniform vec2 screenSize;
+      varying vec2 radial;
+      varying vec3 tint;
+      void main() {
+        float slope = (length(radial) - 0.9) * 14.0;
+        if (abs(slope) > 1.4) discard;
+        float weight = exp(-slope * slope * 2.0);
+        float opacity = max(tint.r, max(tint.g, tint.b)) * weight;
+        vec2 uv = gl_FragCoord.xy / max(screenSize, vec2(1.0));
+        vec2 offset = radial * slope * weight * 0.06;
+        vec3 color = enabled > 0.5 ? texture2D(sceneColor, clamp(uv + offset, 0.001, 0.999)).rgb : tint;
+        gl_FragColor = vec4(color, opacity * (enabled > 0.5 ? 0.8 : 0.08));
+      }`,
+  });
 }
 
 /** 一个 info_particle_system 的可见场；Start 激活并立即发射，Stop 清空并隐藏。 */
@@ -79,7 +114,8 @@ export class PcfEffectField {
     this.capacity = this.layers.reduce((sum, layer) => sum + Math.max(0, Math.floor(layer.profile.capacity)), 0);
     this.layerCounts = this.layers.map(() => 0);
     const geometry = new THREE.PlaneGeometry(1, 1);
-    const material = new THREE.MeshBasicMaterial({
+    const refractive = profile.layers.some(l => l.material?.includes('particle_ring_refract'));
+    const material = refractive ? refractiveRingMaterial() : new THREE.MeshBasicMaterial({
       map: texture,
       transparent: true,
       blending: THREE.AdditiveBlending,
@@ -89,6 +125,7 @@ export class PcfEffectField {
       toneMapped: false,
     });
     this.mesh = new THREE.InstancedMesh(geometry, material, Math.max(1, this.capacity));
+    if (refractive) registerRefractMesh(this.mesh);
     this.mesh.name = `pcf-field-${this.entityIndex}`;
     this.mesh.renderOrder = 10;
     this.mesh.frustumCulled = true;
@@ -230,7 +267,18 @@ export class PcfEffectField {
       const fadeOut = p.fadeOut > 0 ? Math.min(1, Math.max(0, (p.life - p.age) / p.fadeOut)) : 1;
       const alpha = p.alpha * fadeIn * fadeOut;
       this.position.set(p.x, p.y, p.z);
-      this.scale.set(p.size, p.size, 1);
+      let size = p.size;
+      const curves = this.layers[p.layerIndex].profile.radiusScales;
+      if (curves?.length) {
+        const age = p.age / p.life;
+        for (const [start, end, from, to, bias] of curves) {
+          if (age < start) continue;
+          const t = end <= start ? 1 : Math.min(1, (age - start) / (end - start));
+          const u = bias === 0.5 ? t : t ** (Math.log(Math.max(0.001, Math.min(0.999, bias))) / Math.log(0.5));
+          size = p.size * Math.max(0, lerp(from, to, u));
+        }
+      }
+      this.scale.set(size, size, 1);
       this.matrix.compose(this.position, this.cameraQuat, this.scale);
       this.mesh.setMatrixAt(i, this.matrix);
       this.color.setRGB(p.r * alpha, p.g * alpha, p.b * alpha);
@@ -247,6 +295,7 @@ export class PcfEffectField {
     if (this.disposed) return;
     this.disposed = true;
     this.deactivate();
+    unregisterRefractMesh(this.mesh);
     this.mesh.geometry.dispose();
     const material = this.mesh.material;
     if (Array.isArray(material)) for (const m of material) m.dispose();

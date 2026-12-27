@@ -252,6 +252,11 @@ export const GLOW_PROFILES: Record<string, GlowProfile> = {
  * 这是有意的低成本近似：保留每个自定义效果的色调、寿命和运动方向，不逐节点复刻子发射器与曲线。
  */
 export interface PcfLayerProfile {
+  material?: string;
+  spriteImage?: string;
+  bitmap?: ImageBitmap;
+  /** 归一化起止时间、起止倍率、偏置。 */
+  radiusScales?: [number, number, number, number, number][];
   colorMin: number;
   colorMax: number;
   sizeMin: number;
@@ -399,6 +404,11 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
       const l = rawLayer as Partial<PcfLayerProfile> | null;
       if (!l || typeof l.colorMin !== 'number' || typeof l.colorMax !== 'number') continue;
       layers.push({
+        material: typeof l.material === 'string' ? l.material : undefined,
+        spriteImage: typeof l.spriteImage === 'string' ? l.spriteImage : undefined,
+        radiusScales: Array.isArray(l.radiusScales) ? l.radiusScales.filter(
+          curve => Array.isArray(curve) && curve.length === 5 && curve.every(Number.isFinite),
+        ) : undefined,
         colorMin: l.colorMin,
         colorMax: l.colorMax,
         sizeMin: typeof l.sizeMin === 'number' && Number.isFinite(l.sizeMin) ? l.sizeMin : 4,
@@ -439,6 +449,29 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
     }
   }
   return out;
+}
+
+/** 与场景共享 MTZ 包。只解码内嵌图像，缺失或解码失败时保留程序化材质。 */
+export async function loadMapPcfProfiles(gltf: unknown): Promise<Map<string, PcfEffectProfile>> {
+  const profiles = collectMapPcfProfiles(gltf);
+  if (typeof createImageBitmap !== 'function') return profiles;
+  const pending = new Map<string, Promise<ImageBitmap | undefined>>();
+  async function decode(code: string): Promise<ImageBitmap | undefined> {
+    const [, format, payload] = /^#img v1 ([awp]) [01] ([\w-]+={0,2})$/.exec(code) ?? [];
+    if (!payload) return;
+    try {
+      const bytes = Uint8Array.from(atob(payload.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+      const type = format === 'a' ? 'image/avif' : format === 'w' ? 'image/webp' : 'image/png';
+      return await createImageBitmap(new Blob([bytes], { type }), { imageOrientation: 'flipY', premultiplyAlpha: 'none' });
+    } catch { return undefined; }
+  }
+  await Promise.all([...profiles.values()].flatMap(profile => profile.layers.map(async layer => {
+    const code = layer.spriteImage;
+    if (!code || layer.sprite) return;
+    if (!pending.has(code)) pending.set(code, decode(code));
+    layer.bitmap = await pending.get(code);
+  })));
+  return profiles;
 }
 
 /** 查询 effect 的可见近似：优先地图 pakfile PCF，其次静态表，最后显式兜底。 */

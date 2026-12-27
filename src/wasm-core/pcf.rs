@@ -21,6 +21,10 @@ pub struct PcfLayerExport {
     pub color_max: u32,
     pub size_min: f32,
     pub size_max: f32,
+    pub radius_scales: Vec<[f32; 5]>,
+    pub material: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sprite_image: Option<String>,
     pub life_min: f32,
     pub life_max: f32,
     pub rate: f32,
@@ -396,19 +400,19 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         .and_then(|v| v.as_f32())
         .unwrap_or(5.0)
         .max(0.25);
-    let max_particles = sys
+    let authored_capacity = sys
         .attrs
         .get("max_particles")
-        .and_then(|v| v.as_i32())
-        .unwrap_or(64)
-        .clamp(8, MAX_CAPACITY as i32) as u32;
+        .and_then(DmxValue::as_i32);
+    let max_particles = authored_capacity.unwrap_or(MAX_CAPACITY as i32)
+        .clamp(1, MAX_CAPACITY as i32) as u32;
 
     let mut color_min = rgb_u32(base_color);
     let mut color_max = color_min;
     let mut alpha = (base_color[3] as f32 / 255.0).clamp(0.05, 1.0);
     let mut radius_min = base_radius;
     let mut radius_max = base_radius;
-    let mut radius_scale = 1.0f32;
+    let mut radius_scales = Vec::new();
     let mut life_min = 1.0f32;
     let mut life_max = 2.0f32;
     let mut rate = 0.0f32;
@@ -483,9 +487,10 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 let a2 = op.attrs.get("alpha_max").and_then(|v| v.as_f32()).unwrap_or(a1);
                 alpha = (((a1 + a2) * 0.5) / 255.0).clamp(0.05, 1.0);
             } else if fn_name.contains("radius random") {
-                let r1 = op.attrs.get("radius_min").and_then(|v| v.as_f32()).unwrap_or(base_radius);
+                // 初始化器覆盖系统的初始半径，缺省分量不能回读系统半径。
+                let r1 = op.attrs.get("radius_min").and_then(|v| v.as_f32()).unwrap_or(1.0);
                 let r2 = op.attrs.get("radius_max").and_then(|v| v.as_f32()).unwrap_or(r1);
-                radius_min = r1.min(r2).max(0.1);
+                radius_min = r1.min(r2).max(0.0);
                 radius_max = r1.max(r2).max(radius_min);
             } else if fn_name.contains("lifetime random") {
                 let l1 = op.attrs.get("lifetime_min").and_then(|v| v.as_f32()).unwrap_or(1.0);
@@ -567,11 +572,11 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 }
             } else if fn_name.contains("radius scale") {
                 let rs = op.attrs.get("radius_start_scale").and_then(|v| v.as_f32()).unwrap_or(1.0);
-                let re = op.attrs.get("radius_end_scale").and_then(|v| v.as_f32()).unwrap_or(rs);
-                let avg = (rs + re) * 0.5;
-                if avg > 0.05 {
-                    radius_scale = avg.clamp(0.1, 32.0);
-                }
+                let re = op.attrs.get("radius_end_scale").and_then(DmxValue::as_f32).unwrap_or(1.0);
+                let start = op.attrs.get("start_time").and_then(DmxValue::as_f32).unwrap_or(0.0);
+                let end = op.attrs.get("end_time").and_then(DmxValue::as_f32).unwrap_or(1.0);
+                let bias = op.attrs.get("scale_bias").and_then(DmxValue::as_f32).unwrap_or(0.5);
+                radius_scales.push([start, end, rs, re, bias]);
             } else if fn_name.contains("alpha fade in") {
                 let fmin = op.attrs.get("fade in time min").and_then(|v| v.as_f32()).unwrap_or(0.0);
                 let fmax = op.attrs.get("fade in time max").and_then(|v| v.as_f32()).unwrap_or(fmin);
@@ -600,19 +605,30 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         return None;
     }
 
-    let size_min = (radius_min * radius_scale * 2.0).clamp(1.0, 128.0);
-    let size_max = (radius_max * radius_scale * 2.0).clamp(size_min, 160.0);
+    let size_min = radius_min * 2.0;
+    let size_max = radius_max * 2.0;
+    // 省略容量时按最长共存时间预留实例，不让连续发射器被固定的缺省值限速。
+    let capacity = if authored_capacity.is_some() {
+        max_particles
+    } else {
+        let overlap = if duration > 0.0 { duration.min(life_max) } else { life_max };
+        burst.saturating_add((rate * overlap).ceil() as u32).clamp(1, MAX_CAPACITY)
+    };
 
     Some(PcfLayerExport {
         color_min,
         color_max,
         size_min,
         size_max,
+        radius_scales,
+        sprite_image: None,
+        material: sys.attrs.get("material").and_then(DmxValue::as_str)
+            .unwrap_or_default().replace('\\', "/").to_ascii_lowercase(),
         life_min,
         life_max,
         rate,
         burst,
-        capacity: max_particles,
+        capacity,
         speed_min,
         speed_max,
         spread,
@@ -757,6 +773,32 @@ pub fn collect_map_pcf_profiles(bsp: &Bsp) -> BTreeMap<String, PcfEffectExport> 
         }
     }
     out
+}
+
+impl PcfLayerExport {
+    pub fn sprite_key(&self) -> Option<String> {
+        if self.sprite.is_some() || self.material.is_empty() || self.material.contains("refract") {
+            return None;
+        }
+        let stem = self.material.trim_start_matches("materials/").trim_end_matches(".vmt");
+        Some(format!("materials/{stem}"))
+    }
+}
+
+pub fn profiles_with_textures(bsp: &Bsp, fallback: &HashMap<String, String>) -> BTreeMap<String, PcfEffectExport> {
+    let mut profiles = collect_map_pcf_profiles(bsp);
+    for layer in profiles.values_mut().flat_map(|p| p.layers.iter_mut()) {
+        let Some(key) = layer.sprite_key() else { continue };
+        let Some(mut code) = fallback.get(&key) else { continue };
+        for _ in 0..4 {
+            let Some(next) = code.strip_prefix("#ref ").and_then(|k| fallback.get(k)) else { break };
+            code = next;
+        }
+        if code.starts_with("#img v1 ") {
+            layer.sprite_image = Some(code.clone());
+        }
+    }
+    profiles
 }
 
 pub fn inject_pcf_profiles_json(

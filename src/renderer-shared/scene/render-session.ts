@@ -92,7 +92,7 @@ import {
   raycastSolidFraction,
 } from './lasers.js';
 import { parseEntityIoBlocks, type EntityBlockRecords } from './particles.js';
-import { collectMapPcfProfiles, type PcfEffectProfile } from './particle-profiles.js';
+import { loadMapPcfProfiles, type PcfEffectProfile } from './particle-profiles.js';
 import { createPropAppearance, type PropAppearanceController } from './prop-appearance.js';
 import type { ViewHit } from '../weapon/types.js';
 import type { ColorCorrectionChange, TonemapChange, WorldTextUpdate } from '../../ts-shared/entity/types.js';
@@ -679,7 +679,7 @@ export class RenderSession {
     // 必须早于 `precompileScene`，且先推一拍 `update`——粒子的网格/材质是在第一次
     // update 里才建出来的；晚于预编译就会在首帧现编 program（造成首帧明显卡顿）。
     const ropeMaterials = await collectRopeMaterials(asm.gltf);
-    const mapPcfProfiles = collectMapPcfProfiles(asm.gltf);
+    const mapPcfProfiles = await loadMapPcfProfiles(asm.gltf);
     this.setupSceneExtras(entityBlocks, ropeMaterials, entityVolumeBoxes, mapPcfProfiles);
 
     // 预编译必须在 scene.add(root) 之后：早于它编译的是空场景。

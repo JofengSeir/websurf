@@ -99,6 +99,13 @@ impl BspProcessor {
         };
         let mut groups =
             websurf_wasm_core::mosaic::manifest::collect_world_fallback_candidates(bsp, &options);
+        for effect in websurf_wasm_core::pcf::collect_map_pcf_profiles(bsp).values() {
+            for layer in &effect.layers {
+                if let Some(key) = layer.sprite_key() {
+                    groups.push(vec![key]);
+                }
+            }
+        }
         if !pak.models.is_empty() {
             let pak_index = pakfile_models::PakIndex::build(&pak.entry_names);
             groups.extend(

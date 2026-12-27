@@ -296,6 +296,11 @@ export function hasVisibleRefractMeshes(camera: THREE.Camera): boolean {
   _waterFrustum.setFromProjectionMatrix(_waterProjScreen);
   for (const mesh of refrMeshes) {
     if (!mesh.visible) continue;
+    if (mesh instanceof THREE.InstancedMesh) {
+      // 粒子面片自身位于原点，实际范围由每帧的实例矩阵决定。
+      if (mesh.count && _waterFrustum.intersectsObject(mesh)) return true;
+      continue;
+    }
     let box = refrBoxes.get(mesh);
     if (!box) {
       const geo = mesh.geometry;

@@ -228,7 +228,7 @@ pub fn export_bsp(bsp: std::sync::Arc<Bsp>, options: ConvertOptions) -> Result<E
     let json_string = apply_lightmap_json(json_string, lightmap.as_ref(), bsp)?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
-    let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
+    let pcf_profiles = crate::pcf::profiles_with_textures(bsp, &options.missing_fallback);
     let json_string = crate::pcf::inject_pcf_profiles_json(&json_string, &pcf_profiles)?;
     let json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     let mut json_offset = json_string.len() as u32;
@@ -335,11 +335,11 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
         if let Err(e) = integrator.add_models_to_gltf(&mut root, &mut buffer) {
             eprintln!("警告: 模型处理失败: {:?}", e);
             // 构建 BSP-only 结果
-            return build_export_result(bsp, root, buffer, missing_resources, texture_collector, lightmap.as_ref());
+            return build_export_result(bsp, root, buffer, missing_resources, texture_collector, lightmap.as_ref(), &options.missing_fallback);
         }
     } else {
         // 没有模型，构建 BSP-only 结果
-        return build_export_result(bsp, root, buffer, missing_resources, texture_collector, lightmap.as_ref());
+        return build_export_result(bsp, root, buffer, missing_resources, texture_collector, lightmap.as_ref(), &options.missing_fallback);
     }
 
     // 3. 构建根节点
@@ -397,7 +397,7 @@ pub fn export_bsp_with_models(bsp: std::sync::Arc<Bsp>, options: ConvertOptions,
     json_string = apply_lightmap_json(json_string, lightmap.as_ref(), bsp)?;
     json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
-    let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
+    let pcf_profiles = crate::pcf::profiles_with_textures(bsp, &options.missing_fallback);
     json_string = crate::pcf::inject_pcf_profiles_json(&json_string, &pcf_profiles)?;
     json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     
@@ -435,6 +435,7 @@ fn build_export_result(
     missing_resources: Vec<MissingResource>,
     texture_collector: std::rc::Rc<std::cell::RefCell<crate::bsp_to_gltf_core::materials::TextureCollector>>,
     lightmap: Option<&LightmapExport>,
+    fallback: &std::collections::HashMap<String, String>,
 ) -> Result<ExportResult, Error> {
     // 构建根节点
     let node_indices = 0..root.nodes.len();
@@ -486,7 +487,7 @@ fn build_export_result(
     let json_string = apply_lightmap_json(json_string, lightmap, bsp)?;
     let json_string = crate::bsp_to_gltf_core::cubemaps::inject_cubemaps_json(&json_string, &cubemaps)?;
     let json_string = crate::bsp_to_gltf_core::rope_materials::inject_rope_materials_json(&json_string, &rope_materials)?;
-    let pcf_profiles = crate::pcf::collect_map_pcf_profiles(bsp);
+    let pcf_profiles = crate::pcf::profiles_with_textures(bsp, fallback);
     let json_string = crate::pcf::inject_pcf_profiles_json(&json_string, &pcf_profiles)?;
     let json_string = inject_unhandled_audit_json(&json_string, bsp, &missing_resources)?;
     let mut json_offset = json_string.len() as u32;

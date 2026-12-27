@@ -1989,6 +1989,26 @@ test('PCF: continuous streams retain a fresh head under saturation and interpola
   }
 });
 
+test('PCF: radius scale follows normalized lifetime without clipping large sprites', async () => {
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-scale');
+  const field = new PcfEffectField({ origin: [0, 0, 0] }, { layers: [{
+    colorMin: 0xffffff, colorMax: 0xffffff, rate: 0, capacity: 1, burst: 1, lifeMin: 2, lifeMax: 2,
+    spread: 0, sizeMin: 700, sizeMax: 700, speedMin: 0, speedMax: 0, gravityY: 0, alpha: 1,
+    radiusScales: [[0, 1, 5, 8, 0.5]],
+  }] }, null);
+  try {
+    const camera = { getWorldQuaternion: q => q.identity() };
+    field.update(0, camera);
+    assert.equal(field.mesh.instanceMatrix.array[0], 3500);
+    field.update(1, camera);
+    assert.equal(field.mesh.instanceMatrix.array[0], 4550);
+    field.update(1, camera);
+    assert.equal(field.mesh.count, 0);
+  } finally {
+    field.dispose();
+  }
+});
+
 test('粒子回合复原按每个发射器的初值纠正 Start 和 Stop', async () => {
   const { ParticleSystems } = await loadTsBundle('src/renderer-shared/scene/particles.ts', 'round-particles');
   const prevDoc = globalThis.document;

@@ -969,6 +969,7 @@ export class ParticleSystems {
   private readonly alchFields: AlchParticleField[] = [];
   /** 地图 PCF 顶层效果的近似场；每个实体独占一个 InstancedMesh，未知 effect 走显式兜底。 */
   private readonly sheetTextures = new Map<string, THREE.DataTexture>();
+  private readonly bitmapTextures = new Map<ImageBitmap, THREE.Texture>();
   private readonly pcfFields: PcfEffectField[] = [];
   private readonly fieldsByEntity = new Map<number, PcfEffectField[]>();
 
@@ -1158,7 +1159,8 @@ export class ParticleSystems {
       }
       const resolved = resolvePcfProfile(entity.effect, mapPcfProfiles);
       const layers = resolved.profile.layers;
-      const groups = layers.some(l => l.sprite) ? layers.map(l => [l]) : [layers];
+      const isRing = (layer: typeof layers[number]) => /(?:^|\/)particle_ring(?:_|\.)/.test(layer.material ?? '');
+      const groups = layers.some(l => l.sprite || l.bitmap || isRing(l)) ? layers.map(l => [l]) : [layers];
       for (const group of groups) {
         const sprite = group[0]?.sprite;
         let texture: THREE.Texture = this.glowTexture;
@@ -1176,6 +1178,31 @@ export class ParticleSystems {
             }
           }
           texture = sheet ?? texture;
+        } else if (group[0].bitmap) {
+          const bitmap = group[0].bitmap;
+          let map = this.bitmapTextures.get(bitmap);
+          if (!map) {
+            map = new THREE.Texture(bitmap);
+            map.colorSpace = THREE.SRGBColorSpace;
+            map.needsUpdate = true;
+            this.bitmapTextures.set(bitmap, map);
+          }
+          texture = map;
+        } else if (isRing(group[0]) && !group[0].material?.includes('particle_ring_refract')) {
+          // 缺失外部环形材质时保留中空轮廓，避免把折射环绘成实心光球。
+          let ring = this.sheetTextures.get('fallback:ring');
+          if (!ring) {
+            const pixels = new Uint8Array(128 * 128 * 4).fill(255);
+            for (let i = 0; i < 128 * 128; i++) {
+              const r = Math.hypot(i % 128 - 63.5, Math.floor(i / 128) - 63.5);
+              pixels[4 * i + 3] = Math.round(255 * Math.exp(-(((r - 58) / 2.4) ** 2)));
+            }
+            ring = new THREE.DataTexture(pixels, 128, 128);
+            ring.magFilter = ring.minFilter = THREE.LinearFilter;
+            ring.needsUpdate = true;
+            this.sheetTextures.set('fallback:ring', ring);
+          }
+          texture = ring;
         }
         const field = new PcfEffectField(entity, { ...resolved.profile, layers: group }, texture, resolved.fallback);
         if (sky?.contains(entity.origin)) field.mesh.layers.set(SKY_LAYER);
@@ -1550,6 +1577,11 @@ export class ParticleSystems {
     this.fieldsByEntity.clear();
     for (const texture of this.sheetTextures.values()) texture.dispose();
     this.sheetTextures.clear();
+    for (const [bitmap, texture] of this.bitmapTextures) {
+      texture.dispose();
+      bitmap.close();
+    }
+    this.bitmapTextures.clear();
     this.ballBatch.dispose();
     this.spriteBatch.dispose();
     this.trailBatch.dispose();
