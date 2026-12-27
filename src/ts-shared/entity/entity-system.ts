@@ -241,7 +241,7 @@ export class EntitySystem implements EntityRuntime {
         }
       }
       fixupEntityOutputs(entity, spec.suffix, spec.memberNames);
-      this.entList.add(entity);
+      this.entList.add(entity, spec.suffix);
       this.entityByIndex.set(entity.index, entity);
       created.push(entity);
     }
@@ -975,6 +975,13 @@ export class EntitySystem implements EntityRuntime {
       if (!cur) break;
       cur.acceptInput(inputName, activator, caller, value.clone(), 0);
       count++;
+    }
+    if (!count) {
+      const clone = this.entList.findHierarchyCleanupTarget(targetName, inputName);
+      if (clone) {
+        clone.acceptInput(inputName, activator, caller, value.clone(), 0);
+        return 1;
+      }
     }
     return count;
   }

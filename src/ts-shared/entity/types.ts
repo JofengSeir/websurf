@@ -28,6 +28,7 @@ export interface IEntityList<E extends EntityRef = EntityRef> {
   ): E | null;
   findEntityByClassname(startEntity: E | null, name: string): E | null;
   findFirstByName(name: string): E | null;
+  findHierarchyCleanupTarget?(name: string, input: string): E | null;
 }
 
 /** `CEventQueue` 的最小接口（`eventqueue.h:19-79`）。`value` 是调用点 clone 后透传的 `Variant`。 */

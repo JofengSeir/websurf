@@ -104,7 +104,13 @@ export class EntityList {
   private readonly records = new Map<Entity, NameRecord>();
   private nextSeq = 1;
 
-  add(entity: Entity): void {
+  private readonly cloneNames = new WeakMap<Entity, { original: string; fixed: string }>();
+
+  add(entity: Entity, cloneSuffix = ''): void {
+    if (cloneSuffix && entity.targetname.endsWith(cloneSuffix)) {
+      const fixed = indexKey(entity.targetname);
+      this.cloneNames.set(entity, { original: fixed.slice(0, -cloneSuffix.length), fixed });
+    }
     this.entities.push(entity);
     const seq = this.nextSeq++;
     this.seqs.set(entity, seq);
@@ -207,6 +213,20 @@ export class EntityList {
   /** 便捷封装：按名字找第一个（相当于 `FindEntityByName(NULL, ...)`）。 */
   findFirstByName(name: string): Entity | null {
     return this.findEntityByName(null, name, null, null, null);
+  }
+
+  /** 外部清理输出可能仍引用模板原名。只允许唯一的真实克隆，普通 I/O 保持实例隔离。 */
+  findHierarchyCleanupTarget(name: string, input: string): Entity | null {
+    if (input.toLowerCase() !== 'killhierarchy' || !name || name.startsWith('!') || name.includes('*')) return null;
+    const key = indexKey(name);
+    let match: Entity | null = null;
+    for (const entity of this.entities) {
+      const clone = this.cloneNames.get(entity);
+      if (clone?.original !== key || indexKey(entity.targetname) !== clone.fixed) continue;
+      if (match) return null;
+      match = entity;
+    }
+    return match;
   }
 
   /** `FindEntityGeneric`（entitylist.cpp:953-963）：先名字再 classname。 */

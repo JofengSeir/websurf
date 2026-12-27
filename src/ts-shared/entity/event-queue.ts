@@ -226,7 +226,12 @@ export class EventQueue {
       for (;;) {
         target = list.findEntityByClassname(target, pe.targetName);
         if (!target) break;
+        targetFound = true;
         target.acceptInput(pe.targetInput, pe.activator, pe.caller, pe.value.clone(), pe.outputID);
+      }
+      if (!targetFound) {
+        const clone = list.findHierarchyCleanupTarget?.(pe.targetName, pe.targetInput);
+        clone?.acceptInput(pe.targetInput, pe.activator, pe.caller, pe.value.clone(), pe.outputID);
       }
     }
   }

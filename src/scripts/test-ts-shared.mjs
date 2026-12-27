@@ -6509,6 +6509,41 @@ test('point-template: Template01..16 蓝图登记，母版摘除与 ForceSpawn �
   }
 });
 
+test('point_template: 外部层级清理只回退到唯一克隆，普通输入和多实例不串联', () => {
+  const raw = { posX: 500, posY: 500, posZ: 500, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({
+      entities_text: [
+        ['classname', 'worldspawn'],
+        ['classname', 'point_template', 'targetname', 'tpl', 'Template01', 'base', 'Template02', 'fire'],
+        ['classname', 'info_target', 'targetname', 'base'],
+        ['classname', 'info_particle_system', 'targetname', 'fire', 'parentname', 'base'],
+        ['classname', 'logic_relay', 'targetname', 'cleanup', 'OnTrigger', 'base,KillHierarchy,,0,-1'],
+        ['classname', 'info_target', 'targetname', 'literal&0001'],
+      ].map(s6Block).join('\n'),
+    }), null, 'cleanup');
+    const s = gp.system;
+    const tick = () => gp.update(0.05, raw);
+    s.acceptInputOn('tpl', 'ForceSpawn');
+    assert.equal(s.acceptInputOn('literal', 'KillHierarchy'), 0);
+    assert.equal(s.acceptInputOn('base', 'Kill'), 0);
+    assert.ok(s.entList.findFirstByName('base&0001'));
+    s.acceptInputOn('tpl', 'ForceSpawn');
+    s.acceptInputOn('cleanup', 'Trigger');
+    tick();
+    assert.ok(s.entList.findFirstByName('base&0001'));
+    assert.ok(s.entList.findFirstByName('base&0002'));
+    s.acceptInputOn('base&0001', 'KillHierarchy');
+    tick();
+    assert.ok(s.entList.findFirstByName('fire&0002'));
+    s.queueInput('BASE', 'KillHierarchy');
+    tick();
+    assert.equal(s.entList.findFirstByName('base&0002'), null);
+    assert.equal(s.entList.findFirstByName('fire&0002'), null);
+  } finally { gp.dispose(); }
+});
+
 test('point_template: 两组测量装置分别移动自己的伤害体，外部参照保持共享', () => {
   const raw = { posX: 500, posY: 500, posZ: 500, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
   const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
