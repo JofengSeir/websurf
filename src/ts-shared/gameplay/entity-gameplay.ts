@@ -1540,9 +1540,15 @@ export class EntityGameplay {
       if (
         data &&
         typeof data.entity === 'number' &&
-        (data.action === 'enable' || data.action === 'disable' || data.action === 'setweight')
+        (data.action === 'enable' || data.action === 'disable' || data.action === 'setweight' || data.action === 'remove')
       ) {
         const change: ColorCorrectionChange = { entity: data.entity, action: data.action };
+        if (data.action === 'enable' || data.action === 'disable') {
+          // AddOutput 可以在同一局里重写淡入淡出时长。
+          const entity = this.entitySystem?.getEntity(data.entity);
+          const duration = entity?.getNumber(data.action === 'enable' ? 'fadeInDuration' : 'fadeOutDuration');
+          if (duration !== undefined && duration >= 0 && Number.isFinite(duration)) change.duration = duration;
+        }
         if (typeof data.weight === 'number' && Number.isFinite(data.weight)) change.weight = data.weight;
         this.options.onColorCorrectionChange?.(change);
       }

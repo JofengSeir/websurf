@@ -755,6 +755,8 @@ export class EntitySystem implements EntityRuntime {
           this.host.setPropVisible?.(entity.index, false);
         } else if (cls.startsWith('env_sprite')) {
           this.host.setSpriteVisible?.(entity.index, false);
+        } else if (cls === 'color_correction') {
+          this.host.setColorCorrection?.(entity.index, 'remove');
         } else if (cls === 'info_particle_system') {
           this.host.setParticleActive?.(entity.index, false);
         } else if (cls === 'env_beam' || cls === 'env_laser') {

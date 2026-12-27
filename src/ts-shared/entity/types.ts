@@ -151,12 +151,13 @@ export interface ThrusterState {
 }
 
 /** `color_correction` 的输入动作。 */
-export type ColorCorrectionAction = 'enable' | 'disable' | 'setweight';
+export type ColorCorrectionAction = 'enable' | 'disable' | 'setweight' | 'remove';
 
 /** `color_correction` 运行期变化：`weight` 仅 `setweight` 携带（新的 maxweight）。 */
 export interface ColorCorrectionChange {
   entity: number;
   action: ColorCorrectionAction;
+  duration?: number;
   weight?: number;
 }
 

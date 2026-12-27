@@ -263,14 +263,23 @@ test('color-correction: 多实体 Enable/Disable/SetWeight、fade 与 killSwitch
     mgr.update(0.75);
     assert.ok(Math.abs(mgr.getDebugState(true).currentWeight - 0.4) < 1e-9);
 
-    // 多实体竞争：权重更高的生效（cc_b 重新开启 0.5 > 0.4）。
+    // 调试名称跟随较高权重，合成使用两张 LUT。
     assert.equal(mgr.applyCommand({ entity: 269, action: 'enable' }), true);
     st = mgr.getDebugState(true);
     assert.equal(st.entityIndex, 194, 'cc_b 淡入中权重仍为 0');
     mgr.update(0.2);
     st = mgr.getDebugState(true);
     assert.equal(st.entityIndex, 269, 'cc_b 0.5 大于 cc_a 0.4');
-    assert.equal(st.weight, 0.5);
+    assert.equal(st.weight, 0.9);
+    const blend = mgr.getRenderState();
+    assert.equal(blend.weight, 0.9);
+    const version = blend.texture.version;
+    assert.equal(mgr.getRenderState().texture.version, version);
+    const a = cc.buildColorCorrectionTextureData(Buffer.from(gradientB64, 'base64'));
+    const b = cc.buildColorCorrectionTextureData(Buffer.from(patternB64, 'base64'));
+    for (const i of [0, 17, 581, 10000, 98306]) {
+      assert.equal(blend.texture.image.data[i], Math.round((4 * a[i] + 5 * b[i]) / 9));
+    }
     mgr.applyCommand({ entity: 269, action: 'disable' });
     mgr.update(0.2);
     st = mgr.getDebugState(true);
@@ -413,13 +422,13 @@ test('color-correction: 实体类 Enable/Disable/SetWeight、StartDisabled 与 r
     assert.equal(changes.length, 0, '出生阶段不发多余事件（初态由 wasm 载荷给定）');
 
     gp.system.acceptInputOn('cc_target', 'Enable', Variant.void());
-    assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'enable' });
+    assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'enable', duration: 0.25 });
     assert.equal(ccEntity.getBool('colorcorrectionenabled'), true);
     gp.system.acceptInputOn('cc_target', 'SetWeight', Variant.fromFloat(0.6));
     assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'setweight', weight: 0.6 });
     assert.equal(ccEntity.getNumber('maxweight'), 0.6);
     gp.system.acceptInputOn('cc_target', 'Disable', Variant.void());
-    assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'disable' });
+    assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'disable', duration: 0.5 });
     assert.equal(ccEntity.getBool('colorcorrectionenabled'), false);
 
     // logic_relay OnTrigger → cc_target Enable（经事件队列，下一帧生效）。
@@ -427,7 +436,7 @@ test('color-correction: 实体类 Enable/Disable/SetWeight、StartDisabled 与 r
     gp.system.acceptInputOn('relay_on', 'Trigger', Variant.void());
     gp.update(0.02, raw);
     assert.ok(changes.length > before);
-    assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'enable' });
+    assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'enable', duration: 0.25 });
 
     // logic_auto OnMapSpawn 延迟 9s 的 SetWeight：9s 前不到达，9s 后到达。
     const beforeDelayed = changes.length;
@@ -444,6 +453,12 @@ test('color-correction: 实体类 Enable/Disable/SetWeight、StartDisabled 与 r
     // host sink 直连（attach/EffectSink 链路的兜底入口）。
     gp.system.host.setColorCorrection?.(ccEntity.index, 'setweight', 0.5);
     assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'setweight', weight: 0.5 });
+    gp.system.acceptInputOn('cc_target', 'AddOutput', Variant.fromString('fadeinduration 10'));
+    gp.system.acceptInputOn('cc_target', 'Enable');
+    assert.equal(changes.at(-1).duration, 10);
+    gp.system.acceptInputOn('cc_target', 'Kill');
+    gp.update(0.05, raw);
+    assert.deepEqual(changes.at(-1), { entity: ccEntity.index, action: 'remove' });
   } finally {
     gp.dispose();
   }

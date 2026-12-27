@@ -294,6 +294,7 @@ interface ColorCorrectionEntry {
   enabled: boolean;
   initialEnabled: boolean;
   initialMaxWeight: number;
+  transitionDuration?: number;
   /** 0..1 的渐变量；currentWeight = maxWeight × fade。 */
   fade: number;
   targetFade: number;
@@ -306,13 +307,16 @@ function finiteOr(value: unknown, fallback: number, min = -Infinity): number {
 
 /**
  * 多实体 LUT 权重管理器：每个实体维护 enabled / maxWeight / fade；
- * 渲染时选 `当前权重最大` 的实体（并列取 entityIndex 最小者），与 Source 单张合成 LUT 的口径一致。
+ * 共用一张按相对权重混合的 LUT；调试面板用权重最大的实体标识当前组合。
  * `minfalloff` / `maxfalloff` 仅保留在状态里：导出载荷不带实体 origin，无法做距离衰减。
  */
 export class ColorCorrectionManager {
   private entries: ColorCorrectionEntry[] = [];
   private readonly byEntity = new Map<number, ColorCorrectionEntry>();
   private disposed = false;
+  private mixed: THREE.DataTexture | null = null;
+  private readonly layers: { data: Uint8Array; weight: number }[] = [];
+  private dirty = true;
 
   constructor(
     sourceEntries: readonly ColorCorrectionSourceEntry[] = [],
@@ -392,13 +396,15 @@ export class ColorCorrectionManager {
     if (!(dt > 0) || !Number.isFinite(dt)) return;
     for (const entry of this.entries) {
       if (entry.fade === entry.targetFade) continue;
+      this.dirty = true;
       if (entry.fade < entry.targetFade) {
-        const duration = entry.fadeInDuration;
+        const duration = entry.transitionDuration ?? entry.fadeInDuration;
         entry.fade = duration <= 0 ? entry.targetFade : Math.min(entry.targetFade, entry.fade + dt / duration);
       } else {
-        const duration = entry.fadeOutDuration;
+        const duration = entry.transitionDuration ?? entry.fadeOutDuration;
         entry.fade = duration <= 0 ? entry.targetFade : Math.max(entry.targetFade, entry.fade - dt / duration);
       }
+      if (Math.abs(entry.targetFade - entry.fade) < 1e-9) entry.fade = entry.targetFade;
     }
   }
 
@@ -406,16 +412,24 @@ export class ColorCorrectionManager {
   applyCommand(change: ColorCorrectionChange): boolean {
     const entry = this.byEntity.get(change.entity);
     if (!entry) return false;
+    this.dirty = true;
+    if (change.action === 'remove') {
+      entry.enabled = false;
+      entry.targetFade = entry.fade = 0;
+      return true;
+    }
     if (change.action === 'enable') {
       entry.enabled = true;
       entry.targetFade = 1;
-      if (entry.fadeInDuration <= 0) entry.fade = 1;
+      entry.transitionDuration = finiteOr(change.duration, entry.fadeInDuration, 0);
+      if (entry.transitionDuration <= 0) entry.fade = 1;
       return true;
     }
     if (change.action === 'disable') {
       entry.enabled = false;
       entry.targetFade = 0;
-      if (entry.fadeOutDuration <= 0) entry.fade = 0;
+      entry.transitionDuration = finiteOr(change.duration, entry.fadeOutDuration, 0);
+      if (entry.transitionDuration <= 0) entry.fade = 0;
       return true;
     }
     if (change.action === 'setweight') {
@@ -451,11 +465,44 @@ export class ColorCorrectionManager {
   getRenderState(): ColorCorrectionRenderState {
     const active = this.activeEntry();
     if (!active) return { texture: null, weight: 0, entityIndex: null };
-    return {
-      texture: active.texture,
-      weight: clamp01(active.maxWeight * active.fade),
-      entityIndex: active.entityIndex,
-    };
+    let total = 0;
+    let count = 0;
+    for (const entry of this.entries) {
+      const weight = entry.maxWeight * entry.fade;
+      if (!entry.texture || weight <= 0) continue;
+      total += weight;
+      count++;
+    }
+    if (count < 2) return { texture: active.texture, weight: clamp01(total), entityIndex: active.entityIndex };
+    if (!this.mixed || this.dirty) {
+      this.mixed ??= createColorCorrectionTexture(new Uint8Array(COLOR_CORRECTION_RAW_BYTES), -1);
+      const out = this.mixed.image.data as Uint8Array;
+      let n = 0;
+      for (const entry of this.entries) {
+        const weight = entry.maxWeight * entry.fade;
+        if (!entry.texture || weight <= 0) continue;
+        const data = entry.texture.image.data as Uint8Array;
+        const layer = this.layers[n++] ??= { data, weight: 0 };
+        layer.data = data;
+        layer.weight = weight / total;
+      }
+      // 所有源纹理均为不透明 RGBA。只在权重发生变化时重算，最后一步再量化。
+      for (let i = 0; i < out.length; i += 4) {
+        let r = 0, g = 0, b = 0;
+        for (let j = 0; j < n; j++) {
+          const { data, weight } = this.layers[j];
+          r += data[i] * weight;
+          g += data[i + 1] * weight;
+          b += data[i + 2] * weight;
+        }
+        out[i] = Math.round(r);
+        out[i + 1] = Math.round(g);
+        out[i + 2] = Math.round(b);
+      }
+      this.mixed.needsUpdate = true;
+      this.dirty = false;
+    }
+    return { texture: this.mixed, weight: clamp01(total), entityIndex: active.entityIndex };
   }
 
   /** 调试/验收快照；`killSwitch` 为 false 时 `weight` 归零而内部状态保留。 */
@@ -472,7 +519,7 @@ export class ColorCorrectionManager {
       currentWeight,
       targetWeight: active ? (active.enabled ? active.maxWeight : 0) : 0,
       maxweight: active ? active.maxWeight : 0,
-      weight: killSwitch ? currentWeight : 0,
+      weight: killSwitch ? clamp01(this.entries.reduce((sum, e) => sum + e.maxWeight * e.fade, 0)) : 0,
       entries: this.entries.map((entry) => ({
         entityIndex: entry.entityIndex,
         targetname: entry.targetname,
@@ -492,7 +539,9 @@ export class ColorCorrectionManager {
 
   /** 回合重开时瞬时恢复全部 LUT 的初始启停态与最大权重。 */
   resetToInitialState(): void {
+    this.dirty = true;
     for (const entry of this.entries) {
+      entry.transitionDuration = undefined;
       entry.enabled = entry.initialEnabled;
       entry.maxWeight = entry.initialMaxWeight;
       const initialFade = entry.initialEnabled ? 1 : 0;
@@ -505,6 +554,9 @@ export class ColorCorrectionManager {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.mixed?.dispose();
+    this.mixed = null;
+    this.layers.length = 0;
     for (const entry of this.entries) {
       entry.texture?.dispose();
       entry.texture = null;
