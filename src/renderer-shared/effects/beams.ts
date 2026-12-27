@@ -60,9 +60,14 @@ void main() {
 	float intensity;
 	float coreMix;
 	if (shadeIn < 0.0) {
-		float band = 1.0 - smoothstep(0.15, 0.52, d);
-		intensity = (band + 0.55 * edge * edge) * pulse;
-		coreMix = 0.6 * band;
+		// 闭环在标称宽度内形成连续亮带，外侧半宽只保留渐隐。
+		float band = 1.0 - smoothstep(0.32, 0.72, d);
+		float halo = 0.55 * edge * edge;
+		float radiance = (band + halo) * pulse;
+		vec3 tint = mix(vColor.rgb, max(vColor.rgb, vec3(1.0)), 0.6 * band);
+		// 加法混合已使用源透明度，亮度曲线只应用一次。
+		gl_FragColor = vec4(tint * max(radiance, 1.0), min(radiance, 1.0) * vCoverage);
+		return;
 	} else if (shadeIn > 0.5 || shadeOut > 0.5) {
 		float mistFlow = uTime * (1.2 + scroll * 0.08);
 		float m1 = sin(vUv.y * 14.0 - mistFlow + vUv.x * 5.0) * 0.5 + 0.5;
