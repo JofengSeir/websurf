@@ -101,7 +101,7 @@ impl BspProcessor {
             websurf_wasm_core::mosaic::manifest::collect_world_fallback_candidates(bsp, &options);
         for effect in websurf_wasm_core::pcf::collect_map_pcf_profiles(bsp).values() {
             for layer in &effect.layers {
-                if let Some(key) = layer.sprite_key() {
+                if let Some((key, _)) = layer.texture_binding(bsp, &options.vmt_fallback) {
                     groups.push(vec![key]);
                 }
             }

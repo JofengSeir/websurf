@@ -55,10 +55,17 @@ function lerp(min: number, max: number, t: number): number {
 }
 
 /** 缺少原始法线时以环带径向斜率近似扰动，多个粒子共享场景折射纹理。 */
-function refractiveRingMaterial(): THREE.ShaderMaterial {
+function refractiveRingMaterial(profile: PcfLayerProfile, texture: THREE.Texture): THREE.ShaderMaterial {
   const shared = getSharedRefractionUniforms();
+  const mapped = !!(profile.refract && (profile.bitmap || profile.sprite));
   return new THREE.ShaderMaterial({
-    uniforms: { sceneColor: shared.refrTex, enabled: shared.refrOn, screenSize: shared.refrScreen },
+    defines: mapped ? { PCF_REFRACT_MAP: 1 } : {},
+    uniforms: {
+      sceneColor: shared.refrTex, enabled: shared.refrOn, screenSize: shared.refrScreen,
+      normalTex: { value: mapped ? texture : null },
+      amount: { value: profile.refract?.[0] ?? 0 },
+      blur: { value: profile.refract?.[1] ?? 0 },
+    },
     transparent: true,
     depthWrite: false,
     vertexShader: `
@@ -73,9 +80,29 @@ function refractiveRingMaterial(): THREE.ShaderMaterial {
       uniform sampler2D sceneColor;
       uniform float enabled;
       uniform vec2 screenSize;
+      uniform sampler2D normalTex;
+      uniform float amount;
+      uniform float blur;
       varying vec2 radial;
       varying vec3 tint;
       void main() {
+        #ifdef PCF_REFRACT_MAP
+        if (enabled < 0.5) discard;
+        vec4 normal = texture2D(normalTex, radial * 0.5 + 0.5);
+        vec2 slope = normal.rg * 2.0 - 1.0;
+        float weight = smoothstep(0.012, 0.055, length(slope)) * normal.a;
+        if (weight < 0.001) discard;
+        vec2 pixel = 1.0 / max(screenSize, vec2(1.0));
+        vec2 uv = clamp(gl_FragCoord.xy * pixel + slope * amount, 0.001, 0.999);
+        vec3 color = texture2D(sceneColor, uv).rgb;
+        if (blur > 0.0) {
+          vec2 d = pixel * min(blur, 4.0);
+          color = (color + texture2D(sceneColor, uv + d).rgb + texture2D(sceneColor, uv - d).rgb
+            + texture2D(sceneColor, uv + vec2(d.x, -d.y)).rgb
+            + texture2D(sceneColor, uv + vec2(-d.x, d.y)).rgb) * 0.2;
+        }
+        gl_FragColor = vec4(color, weight * max(tint.r, max(tint.g, tint.b)));
+        #else
         float slope = (length(radial) - 0.9) * 14.0;
         if (abs(slope) > 1.4) discard;
         float weight = exp(-slope * slope * 2.0);
@@ -84,6 +111,7 @@ function refractiveRingMaterial(): THREE.ShaderMaterial {
         vec2 offset = radial * slope * weight * 0.06;
         vec3 color = enabled > 0.5 ? texture2D(sceneColor, clamp(uv + offset, 0.001, 0.999)).rgb : tint;
         gl_FragColor = vec4(color, opacity * (enabled > 0.5 ? 0.8 : 0.08));
+        #endif
       }`,
   });
 }
@@ -142,8 +170,8 @@ export class PcfEffectField {
     this.capacity = this.layers.reduce((sum, layer) => sum + Math.max(0, Math.floor(layer.profile.capacity)), 0);
     this.layerCounts = this.layers.map(() => 0);
     const geometry = new THREE.PlaneGeometry(1, 1);
-    const refractive = profile.layers.some(l => l.material?.includes('particle_ring_refract'));
-    const material = refractive ? refractiveRingMaterial() : new THREE.MeshBasicMaterial({
+    const refractive = profile.layers.find(l => l.refract || l.material?.includes('particle_ring_refract'));
+    const material = refractive ? refractiveRingMaterial(refractive, texture) : new THREE.MeshBasicMaterial({
       map: texture,
       transparent: true,
       blending: THREE.AdditiveBlending,

@@ -26,6 +26,8 @@ pub struct PcfLayerExport {
     pub radius_scales: Vec<[f32; 5]>,
     pub material: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub refract: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sprite_image: Option<String>,
     pub life_min: f32,
     pub life_max: f32,
@@ -654,6 +656,7 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         size_max,
         radius_scales,
         sprite_image: None,
+        refract: None,
         material: sys.attrs.get("material").and_then(DmxValue::as_str)
             .unwrap_or_default().replace('\\', "/").to_ascii_lowercase(),
         life_min,
@@ -682,9 +685,17 @@ pub struct SheetSprite {
     rgba: String,
 }
 
-// SpriteCard 静态序列：资源 0x10 的 sheet 表给出每个序列的 UV，不能把整张图集画成单个粒子。
+fn single_sprite(data: &[u8]) -> Option<SheetSprite> {
+    let vtf = crate::texture_utils::from_bytes(data).ok()?;
+    let width = vtf.highres_image.width as u32;
+    let height = vtf.highres_image.height as u32;
+    if width == 0 || height == 0 || width.saturating_mul(height) > 65536 { return None; }
+    let img = vtf.highres_image.decode(0).ok()?.to_rgba8();
+    Some(SheetSprite { width, height, rgba: crate::color_correction::base64_encode(img.as_raw()) })
+}
+
+// 无 sheet 的单帧贴图直接使用；图集必须按资源 0x10 的 UV 裁出静态序列。
 fn sheet_sprite(bsp: &Bsp, sys: &DmxElement) -> Option<SheetSprite> {
-    let sequence = sys.attrs.get("sequence_number")?.as_i32()?;
     let path = sys.attrs.get("material")?.as_str()?.replace('\\', "/").to_ascii_lowercase();
     let vmt = bsp.pack.get(&format!("materials/{path}")).ok()??;
     let text = std::str::from_utf8(&vmt).ok()?.to_ascii_lowercase();
@@ -693,9 +704,17 @@ fn sheet_sprite(bsp: &Bsp, sys: &DmxElement) -> Option<SheetSprite> {
     let texture = tokens.next()?.replace('\\', "/");
     let data = bsp.pack.get(&format!("materials/{texture}.vtf")).ok()??;
     let word = |i: usize| Some(u32::from_le_bytes(data.get(i..i+4)?.try_into().ok()?));
-    if data.get(..4)? != b"VTF\0" || word(4)? != 7 || word(8)? < 3 { return None; }
-    let resources = data.get(80..80 + 8 * word(68)?.min(64) as usize)?;
-    let sheet = resources.chunks_exact(8).find(|r| r[..4] == [16,0,0,0])?;
+    if data.get(..4)? != b"VTF\0" || word(4)? != 7 { return None; }
+    let resources = if word(8)? >= 3 {
+        let count = word(68)?;
+        if count > 64 { return None; }
+        data.get(80..80 + 8 * count as usize)?
+    } else { &[] };
+    let Some(sheet) = resources.chunks_exact(8).find(|r| r[..4] == [16,0,0,0]) else {
+        if data.get(24..26)? != [1, 0] || !text.contains("spritecard") { return None; }
+        return single_sprite(&data);
+    };
+    let sequence = sys.attrs.get("sequence_number").and_then(DmxValue::as_i32).unwrap_or(0);
     let start = u32::from_le_bytes(sheet[4..].try_into().ok()?) as usize;
     let end = start.checked_add(4)?.checked_add(word(start)? as usize)?;
     if end > data.len() || word(start+4)? != 1 { return None; }
@@ -822,19 +841,42 @@ pub fn collect_map_pcf_profiles(bsp: &Bsp) -> BTreeMap<String, PcfEffectExport> 
 }
 
 impl PcfLayerExport {
-    pub fn sprite_key(&self) -> Option<String> {
-        if self.sprite.is_some() || self.material.is_empty() || self.material.contains("refract") {
+    pub fn texture_binding(&self, bsp: &Bsp, vmts: &HashMap<String, String>) -> Option<(String, Option<[f32; 2]>)> {
+        if self.sprite.is_some() || self.material.is_empty() {
             return None;
         }
         let stem = self.material.trim_start_matches("materials/").trim_end_matches(".vmt");
-        Some(format!("materials/{stem}"))
+        let packed = bsp.pack.get(&format!("materials/{stem}.vmt")).ok().flatten();
+        let text = packed.as_deref().and_then(|v| std::str::from_utf8(v).ok())
+            .or_else(|| vmts.get(stem).map(String::as_str));
+        if let Some(vmt) = text {
+            let shader = vmt.lines().map(str::trim).find(|s| !s.is_empty() && !s.starts_with("//"))?;
+            if shader.split(['{', ' ', '\t']).next()?.trim_matches('"').eq_ignore_ascii_case("refract") {
+                let (params, normal) = crate::bsp_to_gltf_core::materials::parse_refract_params(vmt);
+                let path = normal?.replace('\\', "/").to_ascii_lowercase();
+                let key = path.trim_start_matches("materials/").trim_end_matches(".vtf");
+                return Some((format!("materials/{key}"), Some([params.refract_amount, params.blur_amount])));
+            }
+        }
+        if self.material.contains("refract") { return None; }
+        Some((format!("materials/{stem}"), None))
     }
 }
 
-pub fn profiles_with_textures(bsp: &Bsp, fallback: &HashMap<String, String>) -> BTreeMap<String, PcfEffectExport> {
+pub fn profiles_with_textures(bsp: &Bsp, options: &crate::bsp_to_gltf_core::ConvertOptions) -> BTreeMap<String, PcfEffectExport> {
+    let fallback = &options.missing_fallback;
     let mut profiles = collect_map_pcf_profiles(bsp);
     for layer in profiles.values_mut().flat_map(|p| p.layers.iter_mut()) {
-        let Some(key) = layer.sprite_key() else { continue };
+        let Some((key, refract)) = layer.texture_binding(bsp, &options.vmt_fallback) else { continue };
+        layer.refract = refract;
+        if refract.is_some() {
+            if let Ok(Some(data)) = bsp.pack.get(&format!("{key}.vtf")) {
+                if let Some(sprite) = single_sprite(&data) {
+                    layer.sprite = Some(sprite);
+                    continue;
+                }
+            }
+        }
         let Some(mut code) = fallback.get(&key) else { continue };
         for _ in 0..4 {
             let Some(next) = code.strip_prefix("#ref ").and_then(|k| fallback.get(k)) else { break };

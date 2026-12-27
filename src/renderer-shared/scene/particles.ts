@@ -1164,21 +1164,22 @@ export class ParticleSystems {
       const resolved = resolvePcfProfile(entity.effect, mapPcfProfiles);
       const layers = resolved.profile.layers;
       const isRing = (layer: typeof layers[number]) => /(?:^|\/)particle_ring(?:_|\.)/.test(layer.material ?? '');
-      const groups = layers.some(l => l.sprite || l.bitmap || isRing(l) || l.parentLayer !== undefined) ? layers.map(l => [l]) : [layers];
+      const groups = layers.some(l => l.sprite || l.bitmap || l.refract || isRing(l) || l.parentLayer !== undefined) ? layers.map(l => [l]) : [layers];
       for (const group of groups) {
         const sprite = group[0]?.sprite;
         let texture: THREE.Texture = this.glowTexture;
         if (sprite) {
-          let sheet = this.sheetTextures.get(sprite.rgba);
+          const key = group[0].refract ? 'normal:' + sprite.rgba : sprite.rgba;
+          let sheet = this.sheetTextures.get(key);
           if (!sheet) {
             const bytes = Uint8Array.from(atob(sprite.rgba), c => c.charCodeAt(0));
             if (bytes.length === sprite.width * sprite.height * 4) {
               sheet = new THREE.DataTexture(bytes, sprite.width, sprite.height);
               sheet.flipY = true;
-              sheet.colorSpace = THREE.SRGBColorSpace;
+              sheet.colorSpace = group[0].refract ? THREE.NoColorSpace : THREE.SRGBColorSpace;
               sheet.magFilter = sheet.minFilter = THREE.LinearFilter;
               sheet.needsUpdate = true;
-              this.sheetTextures.set(sprite.rgba, sheet);
+              this.sheetTextures.set(key, sheet);
             }
           }
           texture = sheet ?? texture;
@@ -1187,7 +1188,7 @@ export class ParticleSystems {
           let map = this.bitmapTextures.get(bitmap);
           if (!map) {
             map = new THREE.Texture(bitmap);
-            map.colorSpace = THREE.SRGBColorSpace;
+            map.colorSpace = group[0].refract ? THREE.NoColorSpace : THREE.SRGBColorSpace;
             map.needsUpdate = true;
             this.bitmapTextures.set(bitmap, map);
           }

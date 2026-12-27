@@ -254,6 +254,8 @@ export const GLOW_PROFILES: Record<string, GlowProfile> = {
 export interface PcfLayerProfile {
   material?: string;
   spriteImage?: string;
+  /** VMT 折射强度（有符号）和模糊半径。 */
+  refract?: [number, number];
   bitmap?: ImageBitmap;
   /** 归一化淡出起止时间与末端透明度。 */
   alphaDecay?: [number, number, number];
@@ -412,6 +414,8 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
       layers.push({
         material: typeof l.material === 'string' ? l.material : undefined,
         spriteImage: typeof l.spriteImage === 'string' ? l.spriteImage : undefined,
+        refract: Array.isArray(l.refract) && l.refract.length === 2 && l.refract.every(Number.isFinite)
+          ? l.refract : undefined,
         alphaDecay: Array.isArray(l.alphaDecay) && l.alphaDecay.length === 3 && l.alphaDecay.every(Number.isFinite)
           ? l.alphaDecay : undefined,
         colorFade: Array.isArray(l.colorFade) && l.colorFade.length === 3 && l.colorFade.every(Number.isFinite)
@@ -471,20 +475,23 @@ export async function loadMapPcfProfiles(gltf: unknown): Promise<Map<string, Pcf
   const profiles = collectMapPcfProfiles(gltf);
   if (typeof createImageBitmap !== 'function') return profiles;
   const pending = new Map<string, Promise<ImageBitmap | undefined>>();
-  async function decode(code: string): Promise<ImageBitmap | undefined> {
+  async function decode(code: string, normal: boolean): Promise<ImageBitmap | undefined> {
     const [, format, payload] = /^#img v1 ([awp]) [01] ([\w-]+={0,2})$/.exec(code) ?? [];
     if (!payload) return;
     try {
       const bytes = Uint8Array.from(atob(payload.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
       const type = format === 'a' ? 'image/avif' : format === 'w' ? 'image/webp' : 'image/png';
-      return await createImageBitmap(new Blob([bytes], { type }), { imageOrientation: 'flipY', premultiplyAlpha: 'none' });
+      return await createImageBitmap(new Blob([bytes], { type }), {
+        imageOrientation: 'flipY', premultiplyAlpha: 'none', colorSpaceConversion: normal ? 'none' : 'default',
+      });
     } catch { return undefined; }
   }
   await Promise.all([...profiles.values()].flatMap(profile => profile.layers.map(async layer => {
     const code = layer.spriteImage;
     if (!code || layer.sprite) return;
-    if (!pending.has(code)) pending.set(code, decode(code));
-    layer.bitmap = await pending.get(code);
+    const key = layer.refract ? 'normal:' + code : code;
+    if (!pending.has(key)) pending.set(key, decode(code, !!layer.refract));
+    layer.bitmap = await pending.get(key);
   })));
   return profiles;
 }
