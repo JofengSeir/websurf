@@ -312,7 +312,8 @@ fn brush_vertices(planes: &[&vbsp::Plane], bevels: &[bool]) -> Vec<[f32; 3]> {
     if planes.len() > 12 && bevels.contains(&true) {
         let faces: Vec<_> = planes.iter().zip(bevels).filter_map(|(&p, &bevel)| (!bevel).then_some(p)).collect();
         let vertices = compute_vertices(&faces, planes);
-        if vertices.len() >= 4 {
+        // 仅剩同一底面的四个角时，零厚度包围盒会使顶面在宽相位漏检。
+        if vertices.len() >= 4 && aabb_volume(&vertices) > 0.0 {
             return vertices;
         }
     }

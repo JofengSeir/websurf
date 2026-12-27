@@ -1938,6 +1938,7 @@ export class EntityGameplay {
         continue;
       }
       let body = this.drivenBrushes.get(target);
+      const firstStep = !body;
       if (!body) {
         const clsLowerInit = targetEntity.classname.toLowerCase();
         const isPhysbox = clsLowerInit === 'func_physbox' || clsLowerInit === 'func_physbox_multiplayer';
@@ -2021,9 +2022,12 @@ export class EntityGameplay {
           if (applyGravity) {
             const stepUp = 36;
             const boxH = maxY - minY;
-            const rayTop = boxH < 64
+            const bodyTop = boxH < 64
               ? maxY - Math.min(2, boxH * 0.25)
               : Math.max(maxY, minY + 64);
+            // 模板锚点可能高于薄物理底座。首次探地从可纠正的浅埋范围上方入射，
+            // 避免整块底座生成在地面内时，射线从实心内部出发而漏掉平台顶面。
+            const rayTop = firstStep ? Math.max(bodyTop, minY + stepUp + 1) : bodyTop;
             const rayBottom = minY - 512;
             const raySpan = rayTop - rayBottom;
             const hit = phys.debug_line_trace(cx + dx, rayTop, cz + dz, cx + dx, rayBottom, cz + dz);
