@@ -2020,6 +2020,23 @@ test('PCF: falling control points drive child trails until Stop, then particles 
   }
 });
 
+test('PCF: stationary additive glow retains the authored intensity as its radius grows', async () => {
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-core');
+  const field = new PcfEffectField({ origin: [0, 0, 0] }, { layers: [{
+    material: 'particle/particle_glow_05_additive.vmt', colorMin: 0xffffff, colorMax: 0xffffff,
+    rate: 13, capacity: 256, burst: 0, lifeMin: 1, lifeMax: 1, sizeMin: 700, sizeMax: 700,
+    spread: 0, speedMin: 0, speedMax: 0, gravityY: 0, gravity: [0, 0, 0], alpha: 1,
+    radiusScales: [[0, 1, 5, 8, 0.5]],
+  }] }, null);
+  try {
+    field.update(0.5, { getWorldQuaternion: q => q.identity() });
+    assert.equal(field.mesh.instanceColor.array[0], 1);
+    assert.equal(field.mesh.instanceMatrix.array[0], 4550);
+  } finally {
+    field.dispose();
+  }
+});
+
 test('PCF: short alpha decay preserves the leading edge and dims overlapping trails', async () => {
   const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-decay');
   const field = new PcfEffectField({ origin: [0, 0, 0] }, { layers: [{

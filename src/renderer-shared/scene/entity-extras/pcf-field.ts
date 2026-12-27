@@ -21,6 +21,8 @@ function streamGain(layer: PcfLayerProfile): number {
   const speed = layer.localVelocity
     ? (Math.hypot(...layer.localVelocity[0]) + Math.hypot(...layer.localVelocity[1])) / 2
     : (layer.speedMin + layer.speedMax) / 2;
+  // 固定辉光通过多层叠加形成亮核，不参与运动尾迹的密度补偿。
+  if (!speed && layer.parentLayer === undefined && !layer.alphaDecay && !layer.gravity?.some(Boolean) && !layer.gravityY) return 1;
   const life = (layer.lifeMin + layer.lifeMax) / 2;
   const span = Math.max(diameter, 2 * layer.spread, speed * life);
   const overlap = Math.min(layer.capacity, layer.rate * life) * diameter / Math.max(1, span);
@@ -86,7 +88,7 @@ function refractiveRingMaterial(): THREE.ShaderMaterial {
   });
 }
 
-/** 一个 info_particle_system 的可见场；Start 激活并立即发射，Stop 清空并隐藏。 */
+/** 一个 info_particle_system 的可见场。Stop 停止发射，已生成的粒子按各自寿命退出。 */
 export class PcfEffectField {
   readonly entityIndex: number;
   readonly fallback: boolean;

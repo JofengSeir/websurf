@@ -255,12 +255,13 @@ export interface PcfLayerProfile {
   material?: string;
   spriteImage?: string;
   bitmap?: ImageBitmap;
-  /** 归一化起止时间、起止倍率、偏置。 */
+  /** 归一化淡出起止时间与末端透明度。 */
   alphaDecay?: [number, number, number];
   colorFade?: [number, number, number];
   horizontal?: boolean;
   parentLayer?: number;
   spawnBox?: [[number, number, number], [number, number, number]];
+  /** 归一化起止时间、起止倍率、偏置。 */
   radiusScales?: [number, number, number, number, number][];
   colorMin: number;
   colorMax: number;
