@@ -922,18 +922,18 @@ pub(crate) fn append_prop_hulls(
             _ => {}
         }
     }
-    if ids.is_empty() && boxes.is_empty() { return; }
     let Ok(pak) = processor.collect_models_for(bsp, websurf_wasm_core::render_bundle::VhvLog::Always) else { return; };
     let mut entities = model_integrator::collect_model_entities(bsp);
-    if !boxes.is_empty() {
-        // SOLID_BBOX 使用模型头的轴对齐 hull，不依赖 PHY，也不随初始模型角度旋转。
+    let static_boxes: Vec<_> = pak.static_props.iter().filter(|p| p.solid == 2).cloned().collect();
+    if !boxes.is_empty() || !static_boxes.is_empty() {
+        // SOLID_BBOX 使用模型头的轴对齐 hull，不依赖 PHY 或三角预算；静态实例归入世界。
         let boxed: Vec<_> = entities.iter().filter(|e| boxes.contains(&e.source.entity_index)).cloned().collect();
         for model in &pak.models {
-            let placements = model_integrator::resolve_placements(&model.name, &boxed, &[]);
+            let placements = model_integrator::resolve_placements(&model.name, &boxed, &static_boxes);
             if placements.is_empty() { continue; }
             let Ok(mdl) = websurf_wasm_core::vmdl::Mdl::read(&model.mdl) else { continue };
             for p in placements {
-                let Some(src) = p.source else { continue };
+                let entity = p.source.map_or(-1, |src| src.entity_index as i32);
                 let [min, max] = mdl.header.bounding_box.map(|v| {
                     pakfile_models::place_point(model_integrator::map_coords([v.x, v.y, v.z]), p.translation, None, p.scale)
                 });
@@ -946,7 +946,7 @@ pub(crate) fn append_prop_hulls(
                         planes.push(WasmBrushPlane { normal, dist, is_real_face: None, is_bevel: None });
                     }
                 }
-                out.push(WasmBrush { entity: src.entity_index as i32, min, max, planes,
+                out.push(WasmBrush { entity, min, max, planes,
                     start_solid: true, is_solid: true, is_ladder: false });
             }
         }
@@ -991,18 +991,16 @@ fn for_each_phy_mesh(
 ) {
     let models = &pak.models;
     let static_props = if entities.is_some() { &[][..] } else { pak.static_props.as_slice() };
-    const MAX_TRI_TOTAL: usize = 200_000;
-    let mut tri_total = 0usize;
+    // 物理网格按展开后的顶点与索引占用计量。大型实例放不下时仍尝试后续小模型。
+    let mut remaining_bytes = 16 * 1024 * 1024usize;
+    let mut skipped = 0usize;
 
     for m in models {
-        if tri_total >= MAX_TRI_TOTAL {
-            break;
-        }
         let placements =
             model_integrator::resolve_placements(&m.name, entities.unwrap_or_default(), static_props);
         let placements: Vec<_> = placements
             .into_iter()
-            .filter(|p| p.solid != Some(0))
+            .filter(|p| !matches!(p.solid, Some(0 | 2)))
             .collect();
         if placements.is_empty() {
             continue;
@@ -1061,8 +1059,10 @@ fn for_each_phy_mesh(
             continue;
         }
 
-        for p in &placements {
-            if tri_total >= MAX_TRI_TOTAL {
+        let bytes = std::mem::size_of_val(local.as_slice()) + std::mem::size_of_val(tris.as_slice());
+        for (i, p) in placements.iter().enumerate() {
+            if bytes > remaining_bytes {
+                skipped += placements.len() - i;
                 break;
             }
             let mut verts: Vec<[f32; 3]> = Vec::with_capacity(local.len());
@@ -1086,7 +1086,7 @@ fn for_each_phy_mesh(
             if !min.iter().all(|f| f.is_finite()) {
                 continue;
             }
-            tri_total += tris.len();
+            remaining_bytes -= bytes;
             emit(p.source.as_ref().map(|src| src.entity_index), TriMeshData {
                 name: m.name.clone(),
                 surfaceprop: Some(sprop.clone()),
@@ -1097,7 +1097,9 @@ fn for_each_phy_mesh(
             });
         }
     }
-
+    if skipped > 0 {
+        web_sys::console::warn_1(&format!("[PHY] 碰撞网格超出内存预算，跳过 {skipped} 个实例").into());
+    }
 }
 
 /// JSON 出口（对外字符串契约不变）。
@@ -1139,7 +1141,7 @@ pub(crate) fn export_model_tri_colliders_data(
             model_integrator::resolve_placements(&m.name, &no_entities, static_props);
         let placements: Vec<_> = placements
             .into_iter()
-            .filter(|p| p.solid != Some(0))
+            .filter(|p| !matches!(p.solid, Some(0 | 2)))
             .collect();
         if placements.is_empty() {
             continue;
