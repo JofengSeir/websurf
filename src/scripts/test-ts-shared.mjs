@@ -1989,6 +1989,54 @@ test('PCF: continuous streams retain a fresh head under saturation and interpola
   }
 });
 
+test('PCF: falling control points drive child trails until Stop, then particles age out', async () => {
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-child');
+  const make = (params) => new PcfEffectField({ origin: [0, 0, 0] }, { layers: [{
+    colorMin: 0xffffff, colorMax: 0xffffff, rate: 0, capacity: 24, burst: 1, lifeMin: 4.2, lifeMax: 4.2,
+    spread: 0, sizeMin: 1, sizeMax: 1, speedMin: 0, speedMax: 0, gravityY: 0, alpha: 1, ...params,
+  }] }, null);
+  const camera = { getWorldQuaternion: q => q.identity() };
+  for (const fps of [20, 60]) {
+    const parent = make({ spawnBox: [[0, 12000, 0], [0, 12000, 0]], gravityY: -1800, drag: 0.0025 });
+    const tail = make({ parentLayer: 0, burst: 0, rate: 20, lifeMin: 1, lifeMax: 1 });
+    try {
+      tail.bindControlPoints([parent]);
+      for (let i = 1; i <= 3.9 * fps; i++) {
+        parent.update(1 / fps, camera);
+        tail.update(1 / fps, camera);
+        if (i === fps) assert.ok(tail.particles.every(p => p.y > 10000));
+        if (i === 3.8 * fps) assert.ok(parent.particles[0].y > 0);
+      }
+      assert.ok(parent.particles[0].y < 0);
+      tail.stopEmitting();
+      tail.update(0.5, camera);
+      assert.ok(tail.particleCount && tail.particles.every(p => p.age >= 0.5));
+      tail.update(0.5, camera);
+      assert.equal(tail.mesh.visible, false);
+    } finally {
+      tail.dispose();
+      parent.dispose();
+    }
+  }
+});
+
+test('PCF: short alpha decay preserves the leading edge and dims overlapping trails', async () => {
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-decay');
+  const field = new PcfEffectField({ origin: [0, 0, 0] }, { layers: [{
+    colorMin: 0xffffff, colorMax: 0xffffff, rate: 10, capacity: 20, burst: 0, lifeMin: 2, lifeMax: 2,
+    spread: 0, sizeMin: 1, sizeMax: 1, speedMin: 0, speedMax: 0, gravityY: 0, alpha: 1,
+    alphaDecay: [0.03, 0, 0.1], colorFade: [0, 0.05, 1],
+  }] }, null);
+  try {
+    field.update(0.1, { getWorldQuaternion: q => q.identity() }, 4);
+    const colors = field.mesh.instanceColor.array;
+    assert.ok(Math.abs(colors[0] - 0.05) < 1e-6);
+    assert.ok(Math.abs(colors[3] - 0.5) < 1e-6);
+  } finally {
+    field.dispose();
+  }
+});
+
 test('PCF: radius scale follows normalized lifetime without clipping large sprites', async () => {
   const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-scale');
   const field = new PcfEffectField({ origin: [0, 0, 0] }, { layers: [{

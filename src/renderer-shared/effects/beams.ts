@@ -59,7 +59,11 @@ void main() {
 
 	float intensity;
 	float coreMix;
-	if (shadeIn > 0.5 || shadeOut > 0.5) {
+	if (shadeIn < 0.0) {
+		float band = 1.0 - smoothstep(0.15, 0.52, d);
+		intensity = (band + 0.55 * edge * edge) * pulse;
+		coreMix = 0.6 * band;
+	} else if (shadeIn > 0.5 || shadeOut > 0.5) {
 		float mistFlow = uTime * (1.2 + scroll * 0.08);
 		float m1 = sin(vUv.y * 14.0 - mistFlow + vUv.x * 5.0) * 0.5 + 0.5;
 		float m2 = cos(vUv.y * 27.0 + mistFlow * 0.7 - vUv.x * 7.5) * 0.5 + 0.5;
@@ -202,7 +206,7 @@ function makeBeamGeometry(beams: readonly BeamEntity[]) {
       indices.push(v, v + 1, v + 2, v, v + 2, v + 3);
     }
     const color = [beam.color.r, beam.color.g, beam.color.b, 1];
-    const params = [beam.scrollRate ?? 0, beam.noiseAmplitude ?? 0, beam.shadeIn ? 1 : 0, beam.shadeOut ? 1 : 0];
+    const params = [beam.scrollRate ?? 0, beam.noiseAmplitude ?? 0, beam.ring ? -1 : beam.shadeIn ? 1 : 0, beam.shadeOut ? 1 : 0];
     for (let j = v; j < offsets[i + 1]; j++) {
       colors.set(color, j * 4);
       beamParams.set(params, j * 4);
@@ -265,7 +269,8 @@ export class Beams {
       this.tangent.copy(b).multiplyScalar(cos).addScaledVector(a, -sin);
       const side = this.perp.crossVectors(this.rayAt(p), this.tangent);
       if (side.lengthSq() < 1e-12) side.copy(a).multiplyScalar(cos).addScaledVector(b, sin);
-      side.setLength(width * 0.5);
+      // 闭环的两侧为柔光预留空间，不改变中心线半径。
+      side.setLength(width);
       p.sub(side).toArray(out, vertex * 3);
       p.addScaledVector(side, 2).toArray(out, vertex * 3 + 3);
       vertex += 2;

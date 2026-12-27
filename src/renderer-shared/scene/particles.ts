@@ -970,16 +970,20 @@ export class ParticleSystems {
   /** 地图 PCF 顶层效果的近似场；每个实体独占一个 InstancedMesh，未知 effect 走显式兜底。 */
   private readonly sheetTextures = new Map<string, THREE.DataTexture>();
   private readonly bitmapTextures = new Map<ImageBitmap, THREE.Texture>();
+  private readonly trailCounts = new Map<NonNullable<PcfEffectField['trailProfile']>, number>();
   private readonly pcfFields: PcfEffectField[] = [];
   private readonly fieldsByEntity = new Map<number, PcfEffectField[]>();
 
   private addField(field: PcfEffectField): void {
     this.pcfFields.push(field);
     const fields = this.fieldsByEntity.get(field.entityIndex);
-    if (fields) fields.push(field);
+    if (fields) {
+      field.bindControlPoints(fields);
+      fields.push(field);
+    }
     else this.fieldsByEntity.set(field.entityIndex, [field]);
   }
-  /** 被 I/O `Stop`（或初态 `start_active=0`）关掉的 `info_particle_system` 实体：不推进模拟、槽位全塌、顶层对象强制不可见；`Start` 从集合里移除即可恢复（模拟状态未销毁）。 */
+  /** 关闭发射的实体。PCF 仍推进已生成的粒子直到寿命结束。 */
   private readonly suppressed = new Set<number>();
   private readonly initiallySuppressed: ReadonlySet<number>;
   /** rope 底部光球/底光斑的静态参数（合批后每帧按相机基向量摆 quad）。 */
@@ -1160,7 +1164,7 @@ export class ParticleSystems {
       const resolved = resolvePcfProfile(entity.effect, mapPcfProfiles);
       const layers = resolved.profile.layers;
       const isRing = (layer: typeof layers[number]) => /(?:^|\/)particle_ring(?:_|\.)/.test(layer.material ?? '');
-      const groups = layers.some(l => l.sprite || l.bitmap || isRing(l)) ? layers.map(l => [l]) : [layers];
+      const groups = layers.some(l => l.sprite || l.bitmap || isRing(l) || l.parentLayer !== undefined) ? layers.map(l => [l]) : [layers];
       for (const group of groups) {
         const sprite = group[0]?.sprite;
         let texture: THREE.Texture = this.glowTexture;
@@ -1287,7 +1291,7 @@ export class ParticleSystems {
       if (active) {
         if (wasSuppressed) f.activate();
       } else {
-        f.deactivate();
+        f.stopEmitting();
       }
     }
     return true;
@@ -1487,9 +1491,16 @@ export class ParticleSystems {
       if (this.suppressed.has(field.entityIndex)) field.collapse();
       else field.update(dt, camera, this.basis);
     }
+    this.trailCounts.clear();
     for (const field of this.pcfFields) {
-      if (this.suppressed.has(field.entityIndex)) field.collapse();
-      else field.update(dt, this.sky && field.mesh.layers.isEnabled(SKY_LAYER) ? this.sky.camera : camera);
+      const key = field.trailProfile;
+      if (key && field.active) this.trailCounts.set(key, (this.trailCounts.get(key) ?? 0) + 1);
+    }
+    for (const field of this.pcfFields) {
+      if (!field.active && !field.particleCount) continue;
+      const key = field.trailProfile;
+      field.update(dt, this.sky && field.mesh.layers.isEnabled(SKY_LAYER) ? this.sky.camera : camera,
+        key ? this.trailCounts.get(key) : 1);
     }
     this.ballBatch.end();
     this.spriteBatch.end();
@@ -1508,9 +1519,6 @@ export class ParticleSystems {
     }
     for (const haze of this.hazes) {
       if (this.suppressed.has(haze.userData.vbspParticleEntity as number)) haze.visible = false;
-    }
-    for (const field of this.pcfFields) {
-      if (this.suppressed.has(field.entityIndex)) field.collapse();
     }
   }
 
@@ -1550,7 +1558,7 @@ export class ParticleSystems {
       if (!this.suppressed.has(field.entityIndex)) return true;
     }
     for (const field of this.pcfFields) {
-      if (!this.suppressed.has(field.entityIndex)) return true;
+      if (field.active || field.particleCount) return true;
     }
     return false;
   }

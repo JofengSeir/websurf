@@ -256,6 +256,11 @@ export interface PcfLayerProfile {
   spriteImage?: string;
   bitmap?: ImageBitmap;
   /** 归一化起止时间、起止倍率、偏置。 */
+  alphaDecay?: [number, number, number];
+  colorFade?: [number, number, number];
+  horizontal?: boolean;
+  parentLayer?: number;
+  spawnBox?: [[number, number, number], [number, number, number]];
   radiusScales?: [number, number, number, number, number][];
   colorMin: number;
   colorMax: number;
@@ -406,6 +411,15 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
       layers.push({
         material: typeof l.material === 'string' ? l.material : undefined,
         spriteImage: typeof l.spriteImage === 'string' ? l.spriteImage : undefined,
+        alphaDecay: Array.isArray(l.alphaDecay) && l.alphaDecay.length === 3 && l.alphaDecay.every(Number.isFinite)
+          ? l.alphaDecay : undefined,
+        colorFade: Array.isArray(l.colorFade) && l.colorFade.length === 3 && l.colorFade.every(Number.isFinite)
+          ? l.colorFade : undefined,
+        horizontal: l.horizontal === true,
+        parentLayer: Number.isInteger(l.parentLayer) && l.parentLayer! >= 0 && l.parentLayer! < layers.length
+          ? l.parentLayer : undefined,
+        spawnBox: Array.isArray(l.spawnBox) && l.spawnBox.length === 2 && l.spawnBox.every(validVector)
+          ? l.spawnBox : undefined,
         radiusScales: Array.isArray(l.radiusScales) ? l.radiusScales.filter(
           curve => Array.isArray(curve) && curve.length === 5 && curve.every(Number.isFinite),
         ) : undefined,

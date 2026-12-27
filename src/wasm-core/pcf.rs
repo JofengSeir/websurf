@@ -19,6 +19,8 @@ const MAX_CAPACITY: u32 = 256;
 pub struct PcfLayerExport {
     pub color_min: u32,
     pub color_max: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color_fade: Option<(u32, f32, f32)>,
     pub size_min: f32,
     pub size_max: f32,
     pub radius_scales: Vec<[f32; 5]>,
@@ -43,11 +45,18 @@ pub struct PcfLayerExport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sprite: Option<SheetSprite>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent_layer: Option<usize>,
+    pub horizontal: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spawn_box: Option<[[f32; 3]; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub spawn_offset: Option<[f32; 3]>,
     pub gravity_y: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drag: Option<f32>,
     pub alpha: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_decay: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fade_in: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -407,6 +416,8 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     let max_particles = authored_capacity.unwrap_or(MAX_CAPACITY as i32)
         .clamp(1, MAX_CAPACITY as i32) as u32;
 
+    let mut alpha_decay = None;
+    let mut color_fade = None;
     let mut color_min = rgb_u32(base_color);
     let mut color_max = color_min;
     let mut alpha = (base_color[3] as f32 / 255.0).clamp(0.05, 1.0);
@@ -426,7 +437,11 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     let mut duration = 0.;
     let mut spread_min = 0.;
     let mut distance_bias = [1.; 3];
-    let mut spread = 8.0f32;
+    let mut spread = 0.0f32;
+    let horizontal = sys.attrs.get("renderers").and_then(DmxValue::as_elem_array)
+        .unwrap_or_default().iter().any(|&id| elems.get(id as usize)
+            .and_then(|r| r.attrs.get("orientation_type")).and_then(DmxValue::as_i32) == Some(2));
+    let mut spawn_box = None;
     let mut spawn_offset: Option<[f32; 3]> = None;
     let mut gravity_y = 0.0f32;
     let mut has_primary_gravity = false;
@@ -523,6 +538,10 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                         has_speed = true;
                     }
                 }
+            } else if fn_name.contains("position within box random") {
+                let lo = op.attrs.get("min").and_then(DmxValue::as_vec3).unwrap_or([0.; 3]);
+                let hi = op.attrs.get("max").and_then(DmxValue::as_vec3).unwrap_or(lo);
+                spawn_box = Some([source_to_world_arr(lo), source_to_world_arr(hi)]);
             } else if fn_name.contains("position modify offset random") {
                 let omin = op.attrs.get("offset min").and_then(|v| v.as_vec3()).unwrap_or([0.0, 0.0, 0.0]);
                 let omax = op.attrs.get("offset max").and_then(|v| v.as_vec3()).unwrap_or(omin);
@@ -577,6 +596,18 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 let end = op.attrs.get("end_time").and_then(DmxValue::as_f32).unwrap_or(1.0);
                 let bias = op.attrs.get("scale_bias").and_then(DmxValue::as_f32).unwrap_or(0.5);
                 radius_scales.push([start, end, rs, re, bias]);
+            } else if fn_name == "alpha fade and decay" {
+                if let Some(start) = op.attrs.get("start_fade_out_time").and_then(DmxValue::as_f32) {
+                    let end = op.attrs.get("end_fade_out_time").and_then(DmxValue::as_f32).unwrap_or(1.);
+                    let target = op.attrs.get("end_alpha").and_then(DmxValue::as_f32).unwrap_or(0.);
+                    alpha_decay = Some([start, end, target.clamp(0., 1.)]);
+                }
+            } else if fn_name == "color fade" {
+                if let Some(color) = op.attrs.get("color_fade").and_then(DmxValue::as_color) {
+                    let start = op.attrs.get("fade_start_time").and_then(DmxValue::as_f32).unwrap_or(0.);
+                    let end = op.attrs.get("fade_end_time").and_then(DmxValue::as_f32).unwrap_or(1.);
+                    color_fade = Some((rgb_u32(color), start, end));
+                }
             } else if fn_name.contains("alpha fade in") {
                 let fmin = op.attrs.get("fade in time min").and_then(|v| v.as_f32()).unwrap_or(0.0);
                 let fmax = op.attrs.get("fade in time max").and_then(|v| v.as_f32()).unwrap_or(fmin);
@@ -618,6 +649,7 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     Some(PcfLayerExport {
         color_min,
         color_max,
+        color_fade,
         size_min,
         size_max,
         radius_scales,
@@ -633,10 +665,11 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         speed_max,
         spread,
         spread_min, distance_bias, local_velocity, delay, duration, gravity, sprite: None,
-        spawn_offset,
+        parent_layer: None, horizontal, spawn_box, spawn_offset,
         gravity_y,
         drag,
         alpha,
+        alpha_decay,
         fade_in,
         fade_out,
     })
@@ -701,19 +734,32 @@ fn collect_system_layers(
     if depth > MAX_CHILDREN_DEPTH || out.len() >= MAX_LAYERS_PER_EFFECT || !visited.insert(sys_idx) {
         return;
     }
+    let parent = out.len();
     if let Some(mut layer) = extract_layer_from_system(elems, sys_idx) {
         layer.delay += delay;
         layer.sprite = sheet_sprite(bsp, &elems[sys_idx]);
         out.push(layer);
     }
     let Some(sys) = elems.get(sys_idx) else { return };
+    let drives_children = parent < out.len() && sys.attrs.get("operators")
+        .and_then(DmxValue::as_elem_array).unwrap_or_default().iter().any(|&id| {
+            let Some(op) = elems.get(id as usize) else { return false };
+            op.attrs.get("functionname").and_then(DmxValue::as_str).unwrap_or(&op.name)
+                .eq_ignore_ascii_case("Set child control points from particle positions")
+        });
     if let Some(children) = sys.attrs.get("children").and_then(|v| v.as_elem_array()) {
         for cid in children {
             let Some(child_wrapper) = elems.get(cid as usize) else { continue };
             if let Some(DmxValue::Element(target)) = child_wrapper.attrs.get("child") {
                 if *target >= 0 {
                     let child_delay = child_wrapper.attrs.get("delay").and_then(DmxValue::as_f32).unwrap_or(0.);
+                    let first = out.len();
                     collect_system_layers(elems, *target as usize, depth + 1, delay + child_delay.max(0.), bsp, visited, out);
+                    if drives_children {
+                        if let Some(child) = out.get_mut(first) {
+                            child.parent_layer = Some(parent);
+                        }
+                    }
                 }
             }
         }

@@ -9,7 +9,22 @@ interface RuntimeLayer {
   profile: PcfLayerProfile;
   colorMin: THREE.Color;
   colorMax: THREE.Color;
+  fadeTarget?: THREE.Color;
+  gain: number;
   accumulator: number;
+}
+
+// 连续加法光点按一个直径内的预计重叠数压缩增益，保留稀疏预警、单次爆发和环形轮廓。
+function streamGain(layer: PcfLayerProfile): number {
+  if (!layer.material?.includes('glow') || !layer.rate || layer.burst || layer.horizontal) return 1;
+  const diameter = (layer.sizeMin + layer.sizeMax) / 2;
+  const speed = layer.localVelocity
+    ? (Math.hypot(...layer.localVelocity[0]) + Math.hypot(...layer.localVelocity[1])) / 2
+    : (layer.speedMin + layer.speedMax) / 2;
+  const life = (layer.lifeMin + layer.lifeMax) / 2;
+  const span = Math.max(diameter, 2 * layer.spread, speed * life);
+  const overlap = Math.min(layer.capacity, layer.rate * life) * diameter / Math.max(1, span);
+  return Math.min(1, Math.sqrt(6 / Math.max(1, overlap)));
 }
 
 interface PcfParticle {
@@ -90,6 +105,15 @@ export class PcfEffectField {
   private elapsed = 0;
   private readonly orientation = new THREE.Quaternion();
   private readonly velocity = new THREE.Vector3();
+  private readonly groundQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
+  private controlPoints?: PcfEffectField;
+
+  // 每个实例从自身已装配的前序层取控制点，模板克隆之间不共享粒子。
+  bindControlPoints(fields: readonly PcfEffectField[]): void {
+    const parent = this.layers[0]?.profile.parentLayer;
+    if (parent !== undefined) this.controlPoints = fields[parent];
+  }
+
   private activeState = false;
   private disposed = false;
 
@@ -109,6 +133,8 @@ export class PcfEffectField {
       profile: layer,
       colorMin: new THREE.Color(layer.colorMin),
       colorMax: new THREE.Color(layer.colorMax),
+      fadeTarget: layer.colorFade ? new THREE.Color(layer.colorFade[0]) : undefined,
+      gain: streamGain(layer),
       accumulator: 0,
     }));
     this.capacity = this.layers.reduce((sum, layer) => sum + Math.max(0, Math.floor(layer.profile.capacity)), 0);
@@ -197,7 +223,12 @@ export class PcfEffectField {
     this.mesh.visible = false;
   }
 
-  /** Stop / 初态关闭：立即清空模拟并隐藏；下一次激活重新触发 burst。 */
+  /** Stop 只关发射器，已在飞行的粒子继续衰减。 */
+  stopEmitting(): void {
+    this.activeState = false;
+  }
+
+  /** 回合复原和销毁直接清空。 */
   deactivate(): void {
     this.activeState = false;
     this.particles.length = 0;
@@ -211,8 +242,13 @@ export class PcfEffectField {
     this.deactivate();
   }
 
-  update(dt: number, camera: THREE.Camera): void {
-    if (!this.activeState || this.disposed) {
+  get trailProfile(): PcfLayerProfile | undefined {
+    const layer = this.layers[0]?.profile;
+    return layer?.alphaDecay && layer.colorFade?.[0] === 0 && layer.rate > 0 ? layer : undefined;
+  }
+
+  update(dt: number, camera: THREE.Camera, concurrentTrails = 1): void {
+    if ((!this.activeState && !this.particles.length) || this.disposed) {
       if (this.mesh.visible || this.mesh.count !== 0) this.deactivate();
       return;
     }
@@ -227,7 +263,7 @@ export class PcfEffectField {
         this.particles.pop();
       }
     }
-    for (let i = 0; i < this.layers.length; i++) {
+    for (let i = 0; this.activeState && i < this.layers.length; i++) {
       const layer = this.layers[i];
       const profile = layer.profile;
       const start = profile.delay ?? 0;
@@ -260,12 +296,25 @@ export class PcfEffectField {
       this.mesh.visible = false;
       return;
     }
+    const trailGain = 1 / Math.sqrt(Math.max(1, concurrentTrails));
+    // 在混合阶段限制密集尾迹的覆盖率，避免仅降低 RGB 后仍被曝光放大。
+    if (this.trailProfile && !Array.isArray(this.mesh.material)) {
+      this.mesh.material.opacity = Math.min(1, 2 * trailGain);
+    }
     camera.getWorldQuaternion(this.cameraQuat);
     for (let i = 0; i < count; i++) {
       const p = this.particles[i];
       const fadeIn = p.fadeIn > 0 ? Math.min(1, p.age / p.fadeIn) : 1;
       const fadeOut = p.fadeOut > 0 ? Math.min(1, Math.max(0, (p.life - p.age) / p.fadeOut)) : 1;
-      const alpha = p.alpha * fadeIn * fadeOut;
+      const runtime = this.layers[p.layerIndex];
+      let alpha = p.alpha * fadeIn * fadeOut * runtime.gain;
+      if (runtime.profile.alphaDecay) {
+        const [start, end, target] = runtime.profile.alphaDecay;
+        const age = p.age / p.life;
+        // 倒置或零长度区间表示到达起点即切换到尾部透明度。
+        const t = age < start ? 0 : end <= start ? 1 : Math.min(1, (age - start) / (end - start));
+        alpha *= lerp(1, target, t) * trailGain;
+      }
       this.position.set(p.x, p.y, p.z);
       let size = p.size;
       const curves = this.layers[p.layerIndex].profile.radiusScales;
@@ -279,9 +328,15 @@ export class PcfEffectField {
         }
       }
       this.scale.set(size, size, 1);
-      this.matrix.compose(this.position, this.cameraQuat, this.scale);
+      this.matrix.compose(this.position, this.layers[p.layerIndex].profile.horizontal ? this.groundQuat : this.cameraQuat, this.scale);
       this.mesh.setMatrixAt(i, this.matrix);
-      this.color.setRGB(p.r * alpha, p.g * alpha, p.b * alpha);
+      this.color.setRGB(p.r, p.g, p.b);
+      if (runtime.fadeTarget && runtime.profile.colorFade) {
+        const [, start, end] = runtime.profile.colorFade;
+        const t = (p.age / p.life - start) / Math.max(1e-6, end - start);
+        this.color.lerp(runtime.fadeTarget, Math.min(1, Math.max(0, t)));
+      }
+      this.color.multiplyScalar(alpha);
       this.mesh.setColorAt(i, this.color);
     }
     this.mesh.count = count;
@@ -306,6 +361,8 @@ export class PcfEffectField {
     p.age += step;
     if (p.age >= p.life - 1e-8) return false;
     const gravity = this.layers[p.layerIndex].profile.gravity;
+    // 梯形积分，避免低帧率下加速下落比伤害窗口提前整帧。
+    const vx = p.vx, vy = p.vy, vz = p.vz;
     p.vx += (gravity?.[0] ?? 0) * step;
     p.vy += (gravity?.[1] ?? p.gravityY) * step;
     p.vz += (gravity?.[2] ?? 0) * step;
@@ -315,9 +372,9 @@ export class PcfEffectField {
       p.vy *= damping;
       p.vz *= damping;
     }
-    p.x += p.vx * step;
-    p.y += p.vy * step;
-    p.z += p.vz * step;
+    p.x += (vx + p.vx) * 0.5 * step;
+    p.y += (vy + p.vy) * 0.5 * step;
+    p.z += (vz + p.vz) * 0.5 * step;
     return true;
   }
 
@@ -328,6 +385,9 @@ export class PcfEffectField {
     const layerCapacity = Math.max(0, Math.floor(profile.capacity));
     if (layerCapacity <= 0 || (this.layerCounts[layerIndex] ?? 0) >= layerCapacity) return;
     const rand = this.random;
+    const points = this.controlPoints?.particles;
+    const point = points?.length ? points[Math.floor(rand() * points.length)] : undefined;
+    if (profile.parentLayer !== undefined && !point) return;
     const colorT = rand();
     this.color.copy(layer.colorMin).lerp(layer.colorMax, colorT);
     const dirZ = rand() * 2 - 1;
@@ -345,15 +405,16 @@ export class PcfEffectField {
         .applyQuaternion(this.orientation);
     }
     const speed = lerp(profile.speedMin, profile.speedMax, rand());
-    const offX = profile.spawnOffset ? profile.spawnOffset[0] : 0;
-    const offY = profile.spawnOffset ? profile.spawnOffset[1] : 0;
-    const offZ = profile.spawnOffset ? profile.spawnOffset[2] : 0;
+    const box = profile.spawnBox;
+    const offX = (profile.spawnOffset?.[0] ?? 0) + (box ? lerp(box[0][0], box[1][0], rand()) : 0);
+    const offY = (profile.spawnOffset?.[1] ?? 0) + (box ? lerp(box[0][1], box[1][1], rand()) : 0);
+    const offZ = (profile.spawnOffset?.[2] ?? 0) + (box ? lerp(box[0][2], box[1][2], rand()) : 0);
     const back = step > 0 ? Math.min(1, age / step) : 0;
     const particle = {
       layerIndex,
-      x: this.originX + lerp(this.offset.x, this.previousOffset.x, back) + offX + dx * spreadRadius * (bias?.[0] ?? 1),
-      y: this.originY + lerp(this.offset.y, this.previousOffset.y, back) + offY + dy * spreadRadius * (bias?.[1] ?? 1),
-      z: this.originZ + lerp(this.offset.z, this.previousOffset.z, back) + offZ + dz * spreadRadius * (bias?.[2] ?? 1),
+      x: (point ? point.x - point.vx * age : this.originX + lerp(this.offset.x, this.previousOffset.x, back)) + offX + dx * spreadRadius * (bias?.[0] ?? 1),
+      y: (point ? point.y - point.vy * age : this.originY + lerp(this.offset.y, this.previousOffset.y, back)) + offY + dy * spreadRadius * (bias?.[1] ?? 1),
+      z: (point ? point.z - point.vz * age : this.originZ + lerp(this.offset.z, this.previousOffset.z, back)) + offZ + dz * spreadRadius * (bias?.[2] ?? 1),
       vx: dx * speed + velocity.x,
       vy: dy * speed + velocity.y,
       vz: dz * speed + velocity.z,
@@ -367,7 +428,8 @@ export class PcfEffectField {
       fadeIn: profile.fadeIn ?? 0,
       fadeOut: profile.fadeOut ?? 0,
       gravityY: profile.gravityY,
-      drag: profile.drag ?? 0,
+      // PCF 的 drag 为每个参考步的阻尼，换算为按秒积分的指数系数。
+      drag: (profile.drag ?? 0) * 30,
     };
     if (!this.advance(particle, age)) return;
     this.particles.push(particle);
