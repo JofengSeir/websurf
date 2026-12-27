@@ -978,13 +978,7 @@ export class EntitySystem implements EntityRuntime {
       cur.acceptInput(inputName, activator, caller, value.clone(), 0);
       count++;
     }
-    if (!count) {
-      const clone = this.entList.findHierarchyCleanupTarget(targetName, inputName);
-      if (clone) {
-        clone.acceptInput(inputName, activator, caller, value.clone(), 0);
-        return 1;
-      }
-    }
+    if (!count && this.eventQueue.cleanupUniqueClone(targetName, inputName, activator, caller, value, 0)) return 1;
     return count;
   }
 

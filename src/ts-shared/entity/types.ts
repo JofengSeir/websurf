@@ -95,6 +95,7 @@ export interface VariantLike {
 
 /** 引擎 `CBaseEntity` 的最小接口，供 I/O 层引用，不依赖具体类实现。 */
 export interface EntityLike extends EntityRef {
+  getString?(name: string, fallback?: string): string;
   acceptInput(
     name: string,
     activator: EntityLike | null,

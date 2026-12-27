@@ -230,10 +230,42 @@ export class EventQueue {
         target.acceptInput(pe.targetInput, pe.activator, pe.caller, pe.value.clone(), pe.outputID);
       }
       if (!targetFound) {
-        const clone = list.findHierarchyCleanupTarget?.(pe.targetName, pe.targetInput);
-        clone?.acceptInput(pe.targetInput, pe.activator, pe.caller, pe.value.clone(), pe.outputID);
+        this.cleanupUniqueClone(pe.targetName, pe.targetInput, pe.activator, pe.caller, pe.value, pe.outputID);
       }
     }
+  }
+
+  /** 原名未命中时的回收兜底。不能提前截断实例内部已排队的启停周期，精确命中的 KillHierarchy 仍立即执行。 */
+  cleanupUniqueClone(name: string, input: string, activator: EntityLike | null, caller: EntityLike | null, value: Variant, id: number): boolean {
+    const list = this.list;
+    const root = list?.findHierarchyCleanupTarget?.(name, input);
+    if (!root || !list) return false;
+    const belongs = (entity: EntityLike | null): boolean => {
+      const seen = new Set<EntityLike>();
+      while (entity && !seen.has(entity)) {
+        if (entity === root) return true;
+        seen.add(entity);
+        const parent = entity.getString?.('parentname', '').split(',')[0].trim();
+        entity = parent ? list.findFirstByName(parent) : null;
+      }
+      return false;
+    };
+    const starts = new Set<EntityLike>();
+    let end = 0;
+    for (const event of this.snapshot()) {
+      const action = event.targetInput.toLowerCase();
+      if (action !== 'enable' && action !== 'disable' && action !== 'stop') continue;
+      if (!belongs(event.caller)) continue;
+      const target = event.entTarget ?? (event.targetName === '!self' ? event.caller :
+        event.targetName ? list.findFirstByName(event.targetName) : null);
+      if (!target || !belongs(target)) continue;
+      if (action === 'enable') starts.add(target);
+      else if (action === 'stop' || starts.has(target)) end = Math.max(end, event.fireTime);
+    }
+    const delay = end - this.now();
+    if (delay > 0) this.addEventForEntity(root, input, value, delay, activator, caller, id);
+    else root.acceptInput(input, activator, caller, value.clone(), id);
+    return true;
   }
 
   /** `CancelEvents(pCaller)`：取消由该实体发出的全部待处理事件（logic_relay 用）。 */

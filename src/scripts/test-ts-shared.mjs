@@ -6518,7 +6518,8 @@ test('point_template: 外部层级清理只回退到唯一克隆，普通输入�
         ['classname', 'worldspawn'],
         ['classname', 'point_template', 'targetname', 'tpl', 'Template01', 'base', 'Template02', 'fire'],
         ['classname', 'info_target', 'targetname', 'base'],
-        ['classname', 'info_particle_system', 'targetname', 'fire', 'parentname', 'base'],
+        ['classname', 'info_particle_system', 'targetname', 'fire', 'parentname', 'base',
+          'OnUser1', '!self,Start,,0,-1', 'OnUser1', '!self,Stop,,0.15,-1'],
         ['classname', 'logic_relay', 'targetname', 'cleanup', 'OnTrigger', 'base,KillHierarchy,,0,-1'],
         ['classname', 'info_target', 'targetname', 'literal&0001'],
       ].map(s6Block).join('\n'),
@@ -6534,11 +6535,16 @@ test('point_template: 外部层级清理只回退到唯一克隆，普通输入�
     tick();
     assert.ok(s.entList.findFirstByName('base&0001'));
     assert.ok(s.entList.findFirstByName('base&0002'));
+    s.acceptInputOn('fire&0001', 'FireUser1');
     s.acceptInputOn('base&0001', 'KillHierarchy');
     tick();
+    assert.equal(s.entList.findFirstByName('fire&0001'), null);
     assert.ok(s.entList.findFirstByName('fire&0002'));
+    s.acceptInputOn('fire&0002', 'FireUser1');
     s.queueInput('BASE', 'KillHierarchy');
     tick();
+    assert.ok(s.entList.findFirstByName('fire&0002')?.getBool('particleactive', false));
+    for (let i = 0; i < 4; i++) tick();
     assert.equal(s.entList.findFirstByName('base&0002'), null);
     assert.equal(s.entList.findFirstByName('fire&0002'), null);
   } finally { gp.dispose(); }
