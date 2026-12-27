@@ -102,6 +102,7 @@ export class EntityExtras {
   private skySmoke: VolumetricSmoke | null = null;
   private skyDust: DustMotes | null = null;
   private skyCamera: THREE.Camera | null = null;
+  private skyBeams: Beams | null = null;
   private activeDlights: readonly DLightInput[] = [];
 
   private constructor(parts: EntityExtrasParts, counts: EntityExtrasCounts) {
@@ -204,9 +205,11 @@ export class EntityExtras {
       ropeResult.chains.length > 0
         ? attempt('move_rope build', () => new Ropes(ropeResult.chains, ropeMaterials))
         : null;
-    const beams =
-      beamEntities.length > 0 ? attempt('env_beam build', () => new Beams(beamEntities)) : null;
     // 天空层与主世界使用不同相机，不能在同一批次做距离衰减和 PVS。
+    const skyBeams = new Set(sky ? beamEntities.filter(b =>
+      sky.contains(b.start.toArray()) && sky.contains(b.end.toArray())) : []);
+    const worldBeams = beamEntities.filter(b => !skyBeams.has(b));
+    const beams = worldBeams.length ? attempt('env_beam build', () => new Beams(worldBeams)) : null;
     const skyDust = sky ? dustMoteVolumes.filter(v => sky.contains(v.center)) : [];
     const skySmoke = sky ? smokeEmitters.filter(e => sky.contains(e.origin)) : [];
     const worldDust = dustMoteVolumes.filter(v => !skyDust.includes(v));
@@ -235,9 +238,13 @@ export class EntityExtras {
     );
     if (sky) {
       extras.skyCamera = sky.camera;
+      if (skyBeams.size) {
+        extras.skyBeams = attempt('sky beams', () => new Beams([...skyBeams]));
+        extras.stats.draws += extras.skyBeams?.draws ?? 0;
+      }
       if (skyDust.length) extras.skyDust = attempt('sky dust', () => new DustMotes(skyDust));
       if (skySmoke.length) extras.skySmoke = attempt('sky smoke', () => new VolumetricSmoke(skySmoke));
-      for (const batch of [extras.skySmoke, extras.skyDust]) {
+      for (const batch of [extras.skySmoke, extras.skyDust, extras.skyBeams]) {
         batch?.root.traverse(obj => obj.layers.set(SKY_LAYER));
         if (batch) extras.root.add(batch.root);
       }
@@ -263,7 +270,10 @@ export class EntityExtras {
   }
 
   setEffectSize(kind: 'beam-width' | 'smoke-size' | 'smoke-opacity', entityIndex: number, size: number): void {
-    if (kind === 'beam-width') this.beams?.setWidth(entityIndex, size);
+    if (kind === 'beam-width') {
+      this.beams?.setWidth(entityIndex, size);
+      this.skyBeams?.setWidth(entityIndex, size);
+    }
     else for (const smoke of [this.volumetricSmoke, this.skySmoke]) {
       if (kind === 'smoke-opacity') smoke?.setOpacity(entityIndex, size);
       else smoke?.setStartSize(entityIndex, size);
@@ -271,7 +281,7 @@ export class EntityExtras {
   }
 
   setBeamVisible(entityIndex: number, visible: boolean): boolean {
-    return this.beams ? this.beams.setEntityVisible(entityIndex, visible) : false;
+    return this.beams?.setEntityVisible(entityIndex, visible) || this.skyBeams?.setEntityVisible(entityIndex, visible) || false;
   }
 
   setLightGlowVisible(entityIndex: number, visible: boolean): boolean {
@@ -280,6 +290,7 @@ export class EntityExtras {
 
   resetRoundState(): void {
     this.beams?.resetRoundState();
+    this.skyBeams?.resetRoundState();
     this.sprites?.resetRoundState();
     this.dynamicLights?.resetRoundState();
     this.volumetricSmoke?.resetRoundState();
@@ -309,6 +320,7 @@ export class EntityExtras {
     this.dynamicLights?.setEntityOffset(entityIndex, offset);
     this.sprites?.setEntityOffset(entityIndex, offset);
     this.beams?.setEntityOffset(entityIndex, offset);
+    this.skyBeams?.setEntityOffset(entityIndex, offset);
     this.skySmoke?.setEntityOffset(entityIndex, offset);
     this.volumetricSmoke?.setEntityOffset(entityIndex, offset);
   }
@@ -327,7 +339,8 @@ export class EntityExtras {
   ): boolean {
     const a = this.dynamicLights?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
     const b = this.sprites?.cloneEntity(srcIndex, dstIndex, offset) ?? false;
-    const c = this.beams?.cloneEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot) ?? false;
+    const c = this.beams?.cloneEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot)
+      || this.skyBeams?.cloneEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot) || false;
     const d = this.volumetricSmoke?.cloneEntity(srcIndex, dstIndex, offset, rotation, pivot) || this.skySmoke?.cloneEntity(srcIndex, dstIndex, offset, rotation, pivot) || false;
     return a || b || c || d;
   }
@@ -335,7 +348,7 @@ export class EntityExtras {
   removeEntity(entityIndex: number): boolean {
     const a = this.dynamicLights?.removeEntity(entityIndex) ?? false;
     const b = this.sprites?.removeEntity(entityIndex) ?? false;
-    const c = this.beams?.removeEntity(entityIndex) ?? false;
+    const c = this.beams?.removeEntity(entityIndex) || this.skyBeams?.removeEntity(entityIndex) || false;
     const d = this.volumetricSmoke?.removeEntity(entityIndex) || this.skySmoke?.removeEntity(entityIndex) || false;
     return a || b || c || d;
   }
@@ -350,6 +363,7 @@ export class EntityExtras {
     this.sprites?.update(camera, pvs, dt);
     this.worldTexts?.update(camera, dt);
     this.beams?.update(camera, pvs);
+    if (this.skyCamera) this.skyBeams?.update(this.skyCamera, null);
     this.dustMotes?.update(camera, pvs, dt);
     this.lightGlows?.update(camera, pvs);
     this.volumetricSmoke?.update(camera, pvs, dt);
@@ -367,6 +381,7 @@ export class EntityExtras {
     this.worldTexts?.dispose();
     this.ropes?.dispose();
     this.beams?.dispose();
+    this.skyBeams?.dispose();
     this.dustMotes?.dispose();
     this.lightGlows?.dispose();
     this.volumetricSmoke?.dispose();

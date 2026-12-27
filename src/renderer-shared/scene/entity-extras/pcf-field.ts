@@ -69,7 +69,7 @@ export class PcfEffectField {
     this.fallback = fallback;
     this.profileLabel = profile.label;
     this.random = random;
-    this.orientation.fromArray(sourceAnglesToWorldQuat(entity.angles));
+    this.orientation.fromArray(sourceAnglesToWorldQuat(entity.angles ?? [0, 0, 0]));
     this.layers = profile.layers.map((layer) => ({
       profile: layer,
       colorMin: new THREE.Color(layer.colorMin),
@@ -110,6 +110,7 @@ export class PcfEffectField {
   private readonly originY: number;
   private readonly originZ: number;
 
+  private readonly previousOffset = new THREE.Vector3();
   private readonly offset = new THREE.Vector3();
 
   cloneAt(index: number, delta: readonly [number, number, number], rotation?: readonly [number, number, number]): PcfEffectField {
@@ -129,7 +130,7 @@ export class PcfEffectField {
 
   setRotation(angles: readonly [number, number, number]): void {
     this.orientation.fromArray(threeEulerToWorldQuat(angles))
-      .multiply(new THREE.Quaternion().fromArray(sourceAnglesToWorldQuat(this.entity.angles)));
+      .multiply(new THREE.Quaternion().fromArray(sourceAnglesToWorldQuat(this.entity.angles ?? [0, 0, 0])));
   }
 
   get active(): boolean {
@@ -143,6 +144,7 @@ export class PcfEffectField {
   /** 激活即清掉上一轮残留并发射每层的初始 burst，保证 Start 的当帧就有可见结果。 */
   activate(): void {
     if (this.disposed) return;
+    this.previousOffset.copy(this.offset);
     this.activeState = true;
     this.elapsed = 0;
     this.particles.length = 0;
@@ -180,48 +182,41 @@ export class PcfEffectField {
     const step = Number.isFinite(dt) && dt > 0 ? dt : 0;
     const before = this.elapsed;
     this.elapsed += step;
-    for (let i = 0; i < this.layers.length; i++) {
-      const layer = this.layers[i];
-      const start = layer.profile.delay ?? 0;
-      const duration = layer.profile.duration ?? 0;
-      if (before < start && this.elapsed >= start) {
-        for (let n = 0; n < Math.min(layer.profile.burst, layer.profile.capacity); n++) this.spawn(i);
-      }
-      const end = duration > 0 ? start + duration : Infinity;
-      const emitting = Math.min(this.elapsed, end) - Math.max(before, start);
-      if (layer.profile.rate <= 0 || emitting <= 0) continue;
-      layer.accumulator += layer.profile.rate * emitting;
-      let spawnBudget = Math.min(this.capacity, Math.floor(layer.accumulator));
-      layer.accumulator -= spawnBudget;
-      while (spawnBudget > 0) {
-        this.spawn(i);
-        spawnBudget -= 1;
-      }
-      if (layer.accumulator > 1) layer.accumulator = 1;
-    }
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
-      p.age += step;
-      if (p.age >= p.life) {
-        this.layerCounts[p.layerIndex] = Math.max(0, this.layerCounts[p.layerIndex] - 1);
+      if (!this.advance(p, step)) {
+        this.layerCounts[p.layerIndex]--;
         this.particles[i] = this.particles[this.particles.length - 1];
         this.particles.pop();
-        continue;
       }
-      const gravity = this.layers[p.layerIndex].profile.gravity;
-      p.vx += (gravity?.[0] ?? 0) * step;
-      p.vy += (gravity?.[1] ?? p.gravityY) * step;
-      p.vz += (gravity?.[2] ?? 0) * step;
-      if (p.drag > 0) {
-        const damping = Math.exp(-p.drag * step);
-        p.vx *= damping;
-        p.vy *= damping;
-        p.vz *= damping;
-      }
-      p.x += p.vx * step;
-      p.y += p.vy * step;
-      p.z += p.vz * step;
     }
+    for (let i = 0; i < this.layers.length; i++) {
+      const layer = this.layers[i];
+      const profile = layer.profile;
+      const start = profile.delay ?? 0;
+      const duration = profile.duration ?? 0;
+      if (before < start && this.elapsed >= start) {
+        for (let n = 0; n < Math.min(profile.burst, profile.capacity); n++) {
+          this.spawn(i, this.elapsed - start, step);
+        }
+      }
+      const end = duration > 0 ? start + duration : Infinity;
+      const until = Math.min(this.elapsed, end);
+      const emitting = until - Math.max(before, start);
+      if (profile.rate <= 0 || emitting <= 0) continue;
+      // 按最长共存时间分摊有限槽位，避免整批占满后等整批死亡才重新发射。
+      const window = Math.min(profile.lifeMax, duration > 0 ? duration : Infinity);
+      const rate = Math.min(profile.rate, Math.floor(profile.capacity) / Math.max(window, 1e-6));
+      if (!(rate > 0)) continue;
+      layer.accumulator += rate * emitting;
+      const due = Math.floor(layer.accumulator);
+      layer.accumulator -= due;
+      for (let n = Math.min(due, profile.capacity) - 1; n >= 0; n--) {
+        const age = this.elapsed - until + (layer.accumulator + n) / rate;
+        this.spawn(i, age, step);
+      }
+    }
+    this.previousOffset.copy(this.offset);
     const count = this.particles.length;
     if (count === 0) {
       this.mesh.count = 0;
@@ -258,7 +253,26 @@ export class PcfEffectField {
     else material.dispose();
   }
 
-  private spawn(layerIndex: number): void {
+  private advance(p: PcfParticle, step: number): boolean {
+    p.age += step;
+    if (p.age >= p.life - 1e-8) return false;
+    const gravity = this.layers[p.layerIndex].profile.gravity;
+    p.vx += (gravity?.[0] ?? 0) * step;
+    p.vy += (gravity?.[1] ?? p.gravityY) * step;
+    p.vz += (gravity?.[2] ?? 0) * step;
+    if (p.drag > 0) {
+      const damping = Math.exp(-p.drag * step);
+      p.vx *= damping;
+      p.vy *= damping;
+      p.vz *= damping;
+    }
+    p.x += p.vx * step;
+    p.y += p.vy * step;
+    p.z += p.vz * step;
+    return true;
+  }
+
+  private spawn(layerIndex: number, age = 0, step = 0): void {
     if (this.disposed || this.particles.length >= this.capacity) return;
     const layer = this.layers[layerIndex];
     const profile = layer.profile;
@@ -285,11 +299,12 @@ export class PcfEffectField {
     const offX = profile.spawnOffset ? profile.spawnOffset[0] : 0;
     const offY = profile.spawnOffset ? profile.spawnOffset[1] : 0;
     const offZ = profile.spawnOffset ? profile.spawnOffset[2] : 0;
-    this.particles.push({
+    const back = step > 0 ? Math.min(1, age / step) : 0;
+    const particle = {
       layerIndex,
-      x: this.originX + this.offset.x + offX + dx * spreadRadius * (bias?.[0] ?? 1),
-      y: this.originY + this.offset.y + offY + dy * spreadRadius * (bias?.[1] ?? 1),
-      z: this.originZ + this.offset.z + offZ + dz * spreadRadius * (bias?.[2] ?? 1),
+      x: this.originX + lerp(this.offset.x, this.previousOffset.x, back) + offX + dx * spreadRadius * (bias?.[0] ?? 1),
+      y: this.originY + lerp(this.offset.y, this.previousOffset.y, back) + offY + dy * spreadRadius * (bias?.[1] ?? 1),
+      z: this.originZ + lerp(this.offset.z, this.previousOffset.z, back) + offZ + dz * spreadRadius * (bias?.[2] ?? 1),
       vx: dx * speed + velocity.x,
       vy: dy * speed + velocity.y,
       vz: dz * speed + velocity.z,
@@ -304,7 +319,9 @@ export class PcfEffectField {
       fadeOut: profile.fadeOut ?? 0,
       gravityY: profile.gravityY,
       drag: profile.drag ?? 0,
-    });
+    };
+    if (!this.advance(particle, age)) return;
+    this.particles.push(particle);
     this.layerCounts[layerIndex] += 1;
   }
 }

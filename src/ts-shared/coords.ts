@@ -153,6 +153,24 @@ export function worldQuatToThreeEuler(q: WorldQuat): [number, number, number] {
   return [Math.atan2(m32, m22), ey, 0];
 }
 
+/** 父子旋转分解在 ±π 和 XYZ 奇点附近可能换支，跨支时沿四元数短弧插值。 */
+export function interpolateBrushEuler(
+  from: [number, number, number], to: [number, number, number], t: number,
+): [number, number, number] {
+  if (t === 0) return from;
+  if (t === 1) return to;
+  const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
+  if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) < Math.PI / 2) {
+    return [from[0] + t * dx, from[1] + t * dy, from[2] + t * dz];
+  }
+  const a = threeEulerToWorldQuat(from), b = threeEulerToWorldQuat(to);
+  const dot = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3];
+  const u = 1 - t, v = dot < 0 ? -t : t;
+  const x = u*a[0] + v*b[0], y = u*a[1] + v*b[1], z = u*a[2] + v*b[2], w = u*a[3] + v*b[3];
+  const len = Math.hypot(x, y, z, w);
+  return worldQuatToThreeEuler([x / len, y / len, z / len, w / len]);
+}
+
 /** 地图实体保留 Source 角度，位置在解析边界已转换为 Y-up。 */
 export interface EntityFrame {
   worldOrigin: WorldVec3;

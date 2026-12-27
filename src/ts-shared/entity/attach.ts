@@ -37,6 +37,7 @@ export interface AttachEntityOptions {
   onEntitySpawned?: (entity: Entity, system: EntitySystem) => void;
   /** 每个新实体在 `spawn()` 后、`activate()` 前的同步回调。 */
   onEntitySpawnedPost?: (entity: Entity, system: EntitySystem) => void;
+  onEntityRemoved?: (index: number) => void;
   /** 实体层诊断日志（未建模类 / 未处理输入），默认丢弃。 */
   log?: (message: string) => void;
   /** 装配失败时的告警出口；默认 `console.warn`。 */
@@ -150,6 +151,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
       roundRestart: options.roundRestart,
       onEntitySpawned: options.onEntitySpawned,
       onEntitySpawnedPost: options.onEntitySpawnedPost,
+      onEntityRemoved: options.onEntityRemoved,
     });
     system.load(options.entityIoJson);
     const stats = system.stats();

@@ -284,7 +284,10 @@ export class NearPlaneController {
       items,
       big: Int32Array.from(bigIdx),
     };
-    mesh.userData.__nearGrid = grid;
+    // 克隆实体按自己的索引身份取缓存，避免深拷贝整张三角形网格。
+    Object.defineProperty(mesh.userData, '__nearGrid', {
+      value: grid, writable: true, configurable: true, enumerable: false,
+    });
     return grid;
   }
 

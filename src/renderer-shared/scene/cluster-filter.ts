@@ -738,7 +738,7 @@ export function prepareClusterIndex(
     const incremental = singleGroup
       ? buildIncremental(tris, unitCount, unitClusterOffsets, unitClusterIds, clusters, groups[0].materialIndex)
       : undefined;
-    (mesh.userData as { clusterIndex?: ClusterIndexState }).clusterIndex = {
+    const state: ClusterIndexState = {
       tris,
       unitCount,
       triUnit,
@@ -757,6 +757,10 @@ export function prepareClusterIndex(
       incremental,
       rowVersion: -1,
     };
+    // 索引状态持有当前网格的缓冲，不能随 Object3D.clone 序列化到模板实例。
+    Object.defineProperty(mesh.userData, 'clusterIndex', {
+      value: state, writable: true, configurable: true, enumerable: false,
+    });
     stats.prepared++;
     stats.tris += tris;
   }

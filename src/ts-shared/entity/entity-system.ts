@@ -52,6 +52,7 @@ export interface EntitySystemOptions {
   onEntitySpawned?: (entity: Entity, system: EntitySystem) => void;
   /** 新实体执行 `spawn()` 之后、`activate()` 之前同步回调；用于在早期输出读到被 `spawn()` 重置的跨回合状态前恢复它。 */
   onEntitySpawnedPost?: (entity: Entity, system: EntitySystem) => void;
+  onEntityRemoved?: (index: number) => void;
   log?: (message: string) => void;
 }
 
@@ -202,6 +203,7 @@ export class EntitySystem implements EntityRuntime {
     entity.triggerSolidFlag = false;
     this.entList.remove(entity);
     this.entityByIndex.delete(entity.index);
+    this.options.onEntityRemoved?.(entity.index);
     if (this.touchCandidates.length > 0) {
       this.touchCandidates = this.touchCandidates.filter((e) => e !== entity);
     }
@@ -734,6 +736,7 @@ export class EntitySystem implements EntityRuntime {
     for (const entity of doomed) {
       this.activeThinkers.delete(entity);
       this.entityByIndex.delete(entity.index);
+      this.options.onEntityRemoved?.(entity.index);
       if (entity.index >= this.staticEntityCount) {
         this.host.removeBrushEntity?.(entity.index);
       } else {
@@ -842,6 +845,7 @@ export class EntitySystem implements EntityRuntime {
       }
       actor.markedForDeletion = true;
       this.entityByIndex.delete(actor.index);
+      this.options.onEntityRemoved?.(actor.index);
       this.entList.remove(actor);
     }
     this.botActors.length = 0;

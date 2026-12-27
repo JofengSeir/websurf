@@ -780,6 +780,7 @@ export class EntityGameplay {
         onEvent: (event) => this.onEntityEvent(event),
         onEntitySpawned: (entity, system) => this.onEntitySpawned(entity, system),
         onEntitySpawnedPost: (entity) => this.onEntitySpawnedPost(entity),
+        onEntityRemoved: (index) => this.releaseScriptScope(index),
         loadType,
         multiplayer,
         roundRestart: this.options.roundRestart ?? false,
@@ -1155,6 +1156,11 @@ export class EntityGameplay {
   }
 
   /** 给带原始 `vscripts` 键的实体装载脚本作用域；同一实体只执行一次顶层。 */
+  private releaseScriptScope(index: number): void {
+    this.vscriptRuntime?.terminateScope(index);
+    this.loadedScriptEntities.delete(index);
+  }
+
   private loadEntityScripts(entity: Entity, system: EntitySystem | null = this.entitySystem): void {
     const runtime = this.vscriptRuntime;
     if (!runtime || !system || this.loadedScriptEntities.has(entity.index)) return;
@@ -1551,9 +1557,7 @@ export class EntityGameplay {
       }
     } else if (event.kind === 'vscript:terminate') {
       const index = Number.parseInt(event.detail ?? '', 10);
-      if (Number.isInteger(index) && index >= 0 && this.vscriptRuntime?.terminateScope(index)) {
-        this.loadedScriptEntities.delete(index);
-      }
+      if (Number.isInteger(index) && index >= 0) this.releaseScriptScope(index);
     // trigger_push 一类速度副作用：观测宿主只 emit，在这里落到物理线。
     } else if (event.kind === 'entity:addVelocity') {
       const v = velocityFromEvent(event);

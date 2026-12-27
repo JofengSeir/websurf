@@ -1970,6 +1970,25 @@ test('渲染 Worker 无 document 时仍能构造光晕、光束和烟雾贴图',
   }
 });
 
+test('PCF: continuous streams retain a fresh head under saturation and interpolate moving emitters', async () => {
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-stream');
+  const field = new PcfEffectField({ origin: [0, 0, 0], angles: [0, 0, 0] }, { layers: [{
+    colorMin: 0xffffff, colorMax: 0xffffff, rate: 150, capacity: 64, burst: 0, lifeMin: 1.4, lifeMax: 1.4,
+    spread: 0, sizeMin: 1, sizeMax: 1, speedMin: 0, speedMax: 0, gravityY: 0, alpha: 1,
+  }] }, null);
+  try {
+    for (let i = 1; i <= 100; i++) {
+      field.setOffset([i, 0, 0]);
+      field.update(0.05, { getWorldQuaternion: q => q.identity() });
+      assert.ok(field.particles.length <= 64);
+      assert.ok(field.particles.some(p => p.age < 0.023));
+      assert.ok(field.particles.every(p => Math.abs(p.x + p.age * 20 - i) < 1e-5));
+    }
+  } finally {
+    field.dispose();
+  }
+});
+
 test('粒子回合复原按每个发射器的初值纠正 Start 和 Stop', async () => {
   const { ParticleSystems } = await loadTsBundle('src/renderer-shared/scene/particles.ts', 'round-particles');
   const prevDoc = globalThis.document;
@@ -6476,6 +6495,16 @@ test('point-template: CreateInstance 刚体变换（env_entity_maker 的角度 +
   }
 });
 
+test('coords: brush rotation stays on the short arc across XYZ branch changes', async () => {
+  const { interpolateBrushEuler, threeEulerToWorldQuat, worldQuatRotate, worldQuatToThreeEuler } = await loadTsBundle('src/ts-shared/coords.ts', 'coords-branch');
+  for (const yaw of [Math.PI / 2, -Math.PI / 2, Math.PI]) {
+    const pose = y => worldQuatToThreeEuler(threeEulerToWorldQuat([0, y, 0]));
+    const mid = interpolateBrushEuler(pose(yaw - 0.02), pose(yaw + 0.02), 0.5);
+    const [x,y,z] = worldQuatRotate(threeEulerToWorldQuat(mid), [0, 0, 1]);
+    assert.ok(Math.hypot(x - Math.sin(yaw), y, z - Math.cos(yaw)) < 1e-6);
+  }
+  assert.ok(Math.abs(interpolateBrushEuler([3.13, 0, 0], [-3.13, 0, 0], 0.5)[0]) > 3.14);
+});
 test('coords: Source angles ↔ world quaternion ↔ three XYZ 欧拉的刚体等式', async () => {
   const { sourceAnglesToWorldQuat, worldQuatRotate, worldQuatToSourceAngles, threeEulerToWorldQuat, worldQuatToThreeEuler } = await loadTsBundle('src/ts-shared/coords.ts', 'coords-rigid');
   const forward = worldQuatRotate(sourceAnglesToWorldQuat([0, 90, 0]), [0, 0, 1]);
@@ -11471,7 +11500,7 @@ test('EntityGameplay: spawn 钩子在模板克隆出生时装载 VScript 作用�
       return { ok: true, kind: 'runScriptCode', entityIndex: index, value: true, steps: 1, error: null, diagnostics: [] };
     },
     callFunction() { return { ok: true, kind: 'callFunction', entityIndex: null, value: undefined, steps: 0, error: null, diagnostics: [] }; },
-    terminateScope() { return true; },
+    terminateScope(index) { calls.push(`release:${index}`); return true; },
     hasScope() { return true; },
     reset() {},
   };
@@ -11489,6 +11518,7 @@ test('EntityGameplay: spawn 钩子在模板克隆出生时装载 VScript 作用�
     }));
     assert.ok(calls.some((c) => c.startsWith('load:1:moving_npc.nut:')), '装载时先建立现有成员的作用域');
     assert.equal(results.length, 1, '装载结果经 onVScriptResult 上报');
+    assert.ok(calls.includes('release:1'));
     calls.length = 0;
     assert.equal(gp.system.acceptInputOn('tmpl', 'ForceSpawn'), 1);
     const clone = gp.system.entList.findFirstByName('spawn_npc&0001');
@@ -11498,6 +11528,9 @@ test('EntityGameplay: spawn 钩子在模板克隆出生时装载 VScript 作用�
     assert.deepEqual(calls.slice(1), [`code:${clone.index}:SetThruster(true)`], '出生后的脚本输入落到刚装载的作用域');
     gp.update(0.02, raw);
     assert.equal(calls.filter((c) => c.startsWith('load:')).length, 1, '同一实体更新帧不重复执行顶层脚本');
+    gp.system.acceptInputOn('spawn_npc&0001', 'Kill');
+    gp.update(0.02, raw);
+    assert.ok(calls.includes(`release:${clone.index}`));
   } finally {
     gp.dispose();
   }

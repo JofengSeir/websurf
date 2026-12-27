@@ -7,6 +7,7 @@ import {
 } from './compute-cap.js';
 import type { PredictionPhysState } from './player-presentation.js';
 import type { SimClock } from './sim-clock.js';
+import { interpolateBrushEuler } from '../coords.js';
 import { BASE_MOVE_SPEEDS, EntityGameplay, type VScriptRuntimeLike } from '../gameplay/entity-gameplay.js';
 import type { EntitySystemStats } from '../entity/entity-system.js';
 import type { RawPlayerState } from '../entity/host.js';
@@ -436,10 +437,7 @@ export abstract class RendererMainBase {
       if (!track.active) continue;
       const from = signed < 0 ? track.prev2 : track.prev;
       const to = signed < 0 ? track.prev : track.cur;
-      const rx = alpha === 1 ? to[0] : from[0] + (to[0] - from[0]) * alpha;
-      const ry = alpha === 1 ? to[1] : from[1] + (to[1] - from[1]) * alpha;
-      const rz = alpha === 1 ? to[2] : from[2] + (to[2] - from[2]) * alpha;
-      if (this.pushBrushRotToRender(entity, [rx, ry, rz], track.lastApplied)) changed = true;
+      if (this.pushBrushRotToRender(entity, interpolateBrushEuler(from, to, alpha), track.lastApplied)) changed = true;
     }
     return changed;
   }

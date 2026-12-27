@@ -449,6 +449,7 @@ export class Beams {
     baseEnd.add(delta);
     const { geometry, positions } = makeBeamGeometry([src]);
     const mesh = new THREE.Mesh(geometry, this.material);
+    mesh.layers.mask = this.root.layers.mask;
     mesh.frustumCulled = false;
     mesh.renderOrder = BEAM_RENDER_ORDER;
     mesh.userData.vbspNoCull = true;
