@@ -11,6 +11,9 @@ export class ParentLinks {
   attach(child: number, parent?: number): boolean {
     const previous = this.owners.get(child);
     if (previous === parent || child === parent) return false;
+    for (let ancestor = parent; ancestor !== undefined; ancestor = this.owners.get(ancestor)) {
+      if (ancestor === child) return false;
+    }
     if (previous !== undefined) {
       const siblings = this.children.get(previous)!;
       siblings.splice(siblings.indexOf(child), 1);
@@ -24,6 +27,10 @@ export class ParentLinks {
       this.owners.set(child, parent);
     }
     return true;
+  }
+
+  owns(parent: number, child: number): boolean {
+    return this.owners.get(child) === parent;
   }
 
   remove(entity: number): void {

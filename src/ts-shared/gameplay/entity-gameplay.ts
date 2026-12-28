@@ -26,7 +26,7 @@ import type { EntitySystem, EntitySystemStats } from '../entity/entity-system.js
 import type { ColorCorrectionChange, EntityEvent, PlayerState, ThrusterState, TonemapChange, WorldTextUpdate } from '../entity/types.js';
 import { mapCvarsToPhysicsParams } from '../phys/map-cvars.js';
 import { PANEL_TO_RUST } from '../phys/param-names.js';
-import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler, worldEulerRad, worldVec3, type WorldEulerRad } from '../coords.js';
+import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler, worldEulerRad, worldVec3, type WorldEulerRad, type WorldQuat } from '../coords.js';
 import { effectiveSourceAngles } from '../entity/classes/logic.js';
 import { moveRotatingBrush } from './movement/rotating-brush.js';
 import { ParentLinks } from './movement/parent-links.js';
@@ -412,7 +412,7 @@ export class EntityGameplay {
   private dynamicPhysboxes: number[] = [];
   private fallingWeapons = new Map<number, { vel: [number, number, number] }>();
   /** 旋转 brush 的角度镜像（`entity → [x,y,z]` three 欧拉角，弧度）：旋转只走渲染线，没有物理副作用；换图/重建渲染索引后由宿主按它重放。 */
-  private brushRotation = new Map<number, [number, number, number]>();
+  private brushRotation = new Map<number, WorldEulerRad>();
   /** 传送触发器的启用状态镜像（`entity → enabled`）：地图 `trigger_teleport` 的 `StartDisabled` 在 Rust 建表时只决定初值，运行期 `Enable`/`Disable` 需要本层同步到 `TeleportManager`（否则实体层开了、物理静态表仍是关的，玩家永远传不过去）。 */
   private teleportEnabled = new Map<number, boolean>();
   /** `parentname` 父子关系（`父实体下标 → 子实体下标[]`）：`func_movelinear` 平台移动时，挂在它下面的 prop/brush（矿车、车轮、灯光、旋转体…）要跟着平移。 */
@@ -427,7 +427,7 @@ export class EntityGameplay {
   /** 运行期克隆出的实体镜像（`dstEntity → { src, offset, rotation? }`）：物理实例换代时按它重放。 */
   private brushClones = new Map<number, { src: number; offset: [number, number, number]; rotation?: [number, number, number] }>();
   /** 模板刚体克隆带来的基础旋转（three 欧拉 XYZ 弧度）；动态旋转需以它为左基底合成。 */
-  private brushRotationBase = new Map<number, [number, number, number]>();
+  private brushRotationBase = new Map<number, WorldEulerRad>();
   /** 传送触发器实体编号（teleport JSON 的触发区编号并集实体表中的 trigger_teleport*），按编号同步，模板摘除后也能关闭 Rust 表项。 */
   private teleportTriggerIndices: number[] = [];
   /** teleport JSON 中的目的地实体编号（含同名重复与非标准目的实体），运行期同步不按 classname 白名单过滤。 */
@@ -786,7 +786,10 @@ export class EntityGameplay {
         onEvent: (event) => this.onEntityEvent(event),
         onEntitySpawned: (entity, system) => this.onEntitySpawned(entity, system),
         onEntitySpawnedPost: (entity) => this.onEntitySpawnedPost(entity),
-        onEntityRemoved: (index) => this.releaseScriptScope(index),
+        onEntityRemoved: (index) => {
+          this.links.remove(index);
+          this.releaseScriptScope(index);
+        },
         loadType,
         multiplayer,
         roundRestart: this.options.roundRestart ?? false,
@@ -877,8 +880,7 @@ export class EntityGameplay {
       }
       // `parentname` 父子图：本层据此把父 brush 的位移传播给后代（详细动机见字段注释）。
       for (const entity of attached.entList.entities) {
-        const name = entity.getString('parentname', '').trim();
-        const parent = name && attached.entList.findFirstByName(name);
+        const parent = entity.moveParent();
         if (parent) this.links.attach(entity.index, parent.index);
       }
       if (this.childrenByParent.size > 0 && this.brushOffset.size > 0) {
@@ -951,17 +953,17 @@ export class EntityGameplay {
           }
           for (const index of this.brushRotation.keys()) {
             const ent = this.entitySystem.getEntity(index);
-            const rotation = ent?.get<[number, number, number]>('brushRotationRad');
+            const rotation = ent?.get<WorldEulerRad>('brushRotationRad');
             if (ent && rotation && !ent.classname.startsWith('trigger')) {
-              phys.set_brush_rotation?.(index, ...this.baseCoordsOf(ent).origin, ...rotation);
+              phys.set_brush_rotation?.(index, ...this.baseCoordsOf(ent).origin, rotation[0], rotation[1], rotation[2]);
             }
           }
           // 传送区开关镜像重放：`load` 后、物理实例建立前发生的阶段推进
           // （`tp_stage01/02` 的 Enable）要补到新世界。
           for (const index of this.teleportTriggerIndices) {
             const ent = this.entitySystem.getEntity(index);
-            const rotation = ent?.get<[number, number, number]>('brushRotationRad');
-            if (ent && rotation) phys.set_teleport_rotation?.(index, ...this.baseCoordsOf(ent).origin, ...rotation);
+            const rotation = ent?.get<WorldEulerRad>('brushRotationRad');
+            if (ent && rotation) phys.set_teleport_rotation?.(index, ...this.baseCoordsOf(ent).origin, rotation[0], rotation[1], rotation[2]);
           }
           for (const [entity, enabled] of this.teleportEnabled) {
             phys.set_teleport_enabled?.(entity, enabled);
@@ -1628,16 +1630,16 @@ export class EntityGameplay {
           const previousTravel = ent.get<[number, number, number]>('localTravel');
           ent.set('localTravel', offset);
           if (parentName) {
-            const parent = this.entitySystem?.entList.findFirstByName(parentName);
+            const parent = ent.moveParent();
             const binding = this.parentBindings.get(ent);
             if (parent && !parent.isPlayer()) {
               offset = binding?.parent === parent
-                ? binding.resolve(ent, this.baseCoordsOf(ent).origin, this.brushRotation.get(parent.index) ?? [0, 0, 0]).offset
+                ? binding.resolve(ent, worldVec3(...this.baseCoordsOf(ent).origin), this.brushRotation.get(parent.index) ?? worldEulerRad(0, 0, 0)).offset
                 : this.attachedOffset(parent, ent);
             }
           } else if (previousTravel) {
             // 解除挂接后沿最后的世界朝向收回，不能跳回出生时的直线。
-            const angles = ent.get<[number, number, number]>('brushRotationRad');
+            const angles = ent.get<WorldEulerRad>('brushRotationRad');
             const previous = this.brushOffset.get(ent.index);
             if (angles && previous) {
               const delta = worldQuatRotate(threeEulerToWorldQuat(angles), [
@@ -1656,7 +1658,7 @@ export class EntityGameplay {
     } else if (event.kind === 'brush:rotation') {
       const rotated = rotationFromEvent(event);
       if (rotated) {
-        this.applyBrushRotation(rotated.entity, rotated.angles);
+        this.applyBrushRotation(rotated.entity, worldEulerRad(...rotated.angles));
         this.propagateBrushMotion(rotated.entity, true);
       }
     } else if (event.kind === 'sprite') {
@@ -1710,9 +1712,9 @@ export class EntityGameplay {
       ) {
         const offset: [number, number, number] = [data.x, data.y, data.z];
         const r = data.rotation;
-        const rotation: [number, number, number] | undefined = Array.isArray(r) && r.length === 3
+        const rotation: WorldEulerRad | undefined = Array.isArray(r) && r.length === 3
           && Number.isFinite(r[0]) && Number.isFinite(r[1]) && Number.isFinite(r[2])
-          ? [r[0], r[1], r[2]]
+          ? worldEulerRad(r[0], r[1], r[2])
           : undefined;
         this.brushClones.set(data.entity, rotation ? { src: data.srcEntity, offset, rotation } : { src: data.srcEntity, offset });
         if (rotation) {
@@ -1806,13 +1808,13 @@ export class EntityGameplay {
       }
       const parentName = entity.getRaw('parentname')?.trim();
       if (!parentName) continue;
-      const parent = system.entList.findFirstByName(parentName);
+      const parent = entity.moveParent();
       if (parent) {
         // 外部转轴已参与 maker 的世界变换。以出生瞬间为基准，只继承后续运动。
         if (!batch.has(parent.index) && !this.parentBindings.has(entity)
           && (this.brushRotation.has(parent.index) || this.brushOffset.has(parent.index))) {
           this.parentBindings.set(entity, new ParentBinding(parent, entity,
-            this.brushRotation.get(parent.index) ?? [0, 0, 0], this.brushRotation.get(index) ?? [0, 0, 0]));
+            this.brushRotation.get(parent.index) ?? worldEulerRad(0, 0, 0), this.brushRotation.get(index) ?? worldEulerRad(0, 0, 0)));
         }
         this.links.attach(index, parent.index);
         parents.add(parent.index);
@@ -2089,11 +2091,11 @@ export class EntityGameplay {
         // GLB 节点已烘焙初始朝向，brushRotation 存相对增量弧度（从 0 起步）。
         const nextYaw = (((current ? current[1] : 0) + deltaStep) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
         targetEntity.angles[1] = ((((targetEntity.angles[1] + deltaStep * RAD2DEG) % 360) + 360) % 360);
-        const nextAngles: [number, number, number] = [
+        const nextAngles = worldEulerRad(
           current ? current[0] : 0,
           nextYaw,
           current ? current[2] : 0,
-        ];
+        );
         this.setBrushRotationTotal(target, nextAngles);
         this.propagateBrushMotion(target, true);
       }
@@ -2138,7 +2140,7 @@ export class EntityGameplay {
     offset: [number, number, number],
   ): void {
     const count = Math.min(ent.volumes.length, base.volumes.length);
-    const rotation = ent.get<[number, number, number]>('brushRotationRad');
+    const rotation = ent.get<WorldEulerRad>('brushRotationRad');
     const rotated = !!rotation && (Math.abs(rotation[0]) > 1e-6 || Math.abs(rotation[1]) > 1e-6 || Math.abs(rotation[2]) > 1e-6);
     const q = rotated ? threeEulerToWorldQuat(rotation!) : null;
     const o = base.origin;
@@ -2348,7 +2350,7 @@ export class EntityGameplay {
         continue;
       }
       const lower = rawParent.toLowerCase();
-      if (lower === '!player' || lower === '!activator') {
+      if (lower === '!player') {
         this.links.attach(ent.index);
         this.parentBindings.delete(ent);
         const isHeldWeapon = ent.classname.toLowerCase().startsWith('weapon_');
@@ -2394,7 +2396,7 @@ export class EntityGameplay {
             st.posZ + fwdZ - base.origin[2],
           ];
           const deltaYaw = yawRad - info.baseYawRad;
-          const rotAngles: [number, number, number] = [0, deltaYaw, 0];
+          const rotAngles = worldEulerRad(0, deltaYaw, 0);
           const prevOff = this.brushOffset.get(ent.index);
           const prevRot = this.brushRotation.get(ent.index);
           const offChanged = !prevOff || Math.abs(prevOff[0] - nextOff[0]) > 1e-3 || Math.abs(prevOff[1] - nextOff[1]) > 1e-3 || Math.abs(prevOff[2] - nextOff[2]) > 1e-3;
@@ -2436,23 +2438,24 @@ export class EntityGameplay {
         continue;
       }
       this.playerParentDelta.delete(ent);
-      const parentEnt = system.entList.findEntityByName(null, rawParent, null, null, null);
+      const parentEnt = ent.moveParent();
       if (!parentEnt || parentEnt === ent || parentEnt.markedForDeletion) {
         this.links.attach(ent.index);
         this.parentBindings.delete(ent);
         continue;
       }
       const reattached = this.links.attach(ent.index, parentEnt.index);
+      if (!this.links.owns(parentEnt.index, ent.index)) continue;
       let parentRot = this.brushRotation.get(parentEnt.index);
       let desiredOff: [number, number, number];
       if (reattached || this.parentBindings.has(ent) || (ent.getRaw('parentname') ?? '').trim().toLowerCase() !== lower) {
         let binding = this.parentBindings.get(ent);
-        const angles = parentRot ?? [0, 0, 0];
+        const angles = parentRot ?? worldEulerRad(0, 0, 0);
         if (binding?.parent !== parentEnt) {
-          binding = new ParentBinding(parentEnt, ent, angles, this.brushRotation.get(ent.index) ?? [0, 0, 0]);
+          binding = new ParentBinding(parentEnt, ent, angles, this.brushRotation.get(ent.index) ?? worldEulerRad(0, 0, 0));
           this.parentBindings.set(ent, binding);
         }
-        const pose = binding.resolve(ent, this.baseCoordsOf(ent).origin, angles);
+        const pose = binding.resolve(ent, worldVec3(...this.baseCoordsOf(ent).origin), angles);
         parentRot = pose.angles;
         desiredOff = pose.offset;
       } else {
@@ -2465,25 +2468,39 @@ export class EntityGameplay {
       const prevRot = this.brushRotation.get(ent.index);
       const moved = !prev || desiredOff.some((v, i) => Math.abs(v - prev[i]) > 1e-3);
       const rotated = !!parentRot && (!prevRot || parentRot.some((v, i) => Math.abs(v - prevRot[i]) > 1e-3));
-      if (parentRot && rotated) this.setBrushRotationTotal(ent.index, parentRot);
+      if (parentRot && rotated) this.setInheritedRotation(ent, parentRot);
       if (moved) this.applyBrushOffset(ent.index, desiredOff);
       if (moved || rotated) this.propagateBrushMotion(ent.index, rotated);
     }
   }
 
   /** 「动态旋转」来自 func_rotating / 旋转门，角度自 0 起算；模板克隆有基础旋转时先左乘该基底。 */
-  private applyBrushRotation(entity: number, angles: [number, number, number]): void {
+  private applyBrushRotation(entity: number, angles: WorldEulerRad): void {
     const ent = this.entitySystem?.getEntity(entity);
-    const name = ent?.getString('parentname', '');
-    if (ent && name && (name === ent.getRaw('parentname') || this.parentBindings.has(ent))) {
+    if (ent) {
+      const parent = ent.moveParent();
+      const previousLocal = ent.get<WorldEulerRad>('localRotationRad');
       ent.set('localRotationRad', angles);
-      const parent = this.entitySystem?.entList.findFirstByName(name);
       if (parent) {
         const binding = this.parentBindings.get(ent);
         const rotation = binding?.parent === parent
-          ? binding.resolve(ent, this.baseCoordsOf(ent).origin, this.brushRotation.get(parent.index) ?? [0, 0, 0]).angles
+          ? binding.resolve(ent, worldVec3(...this.baseCoordsOf(ent).origin), this.brushRotation.get(parent.index) ?? worldEulerRad(0, 0, 0)).angles
           : this.attachedRotation(parent, ent);
-        this.setBrushRotationTotal(entity, rotation);
+        this.setInheritedRotation(ent, rotation);
+        return;
+      }
+      // 解除父级时冻结世界基底，后续自转只追加本地角的变化。
+      if (ent.getBool('inheritedRotation')) {
+        const last = this.brushRotation.get(entity);
+        if (last) {
+          const inverse = worldQuatConjugate(threeEulerToWorldQuat(previousLocal ?? [0, 0, 0]));
+          ent.set('detachedBasis', worldQuatMultiply(threeEulerToWorldQuat(last), inverse));
+        }
+        ent.set('inheritedRotation', false);
+      }
+      const basis = ent.get<WorldQuat>('detachedBasis');
+      if (basis) {
+        this.setBrushRotationTotal(entity, worldQuatToThreeEuler(worldQuatMultiply(basis, threeEulerToWorldQuat(angles))));
         return;
       }
     }
@@ -2497,8 +2514,13 @@ export class EntityGameplay {
     ));
   }
 
+  private setInheritedRotation(child: Entity, angles: WorldEulerRad): void {
+    child.set('inheritedRotation', true);
+    this.setBrushRotationTotal(child.index, angles);
+  }
+
   /** 同步绝对旋转到逻辑体积、物理刷体、传送入口和渲染镜像。 */
-  private setBrushRotationTotal(entity: number, angles: [number, number, number]): void {
+  private setBrushRotationTotal(entity: number, angles: WorldEulerRad): void {
     this.brushRotation.set(entity, angles);
     const ent = this.entitySystem?.getEntity(entity);
     if (ent && !ent.isPlayer()) {
@@ -2506,7 +2528,7 @@ export class EntityGameplay {
       const base = ent.get<[number, number, number]>('templateRotationRad');
       const delta = base ? worldQuatToThreeEuler(worldQuatMultiply(
         threeEulerToWorldQuat(angles), worldQuatConjugate(threeEulerToWorldQuat(base)),
-      )) : worldEulerRad(...angles);
+      )) : angles;
       const previous = ent.get<WorldEulerRad>('brushRotationRad');
       ent.set('brushRotationRad', delta);
       if (ent.classname.startsWith('trigger')) {
@@ -2517,7 +2539,14 @@ export class EntityGameplay {
         }
       } else {
         const phys = this.options.getPhys();
-        if (phys) moveRotatingBrush(phys, entity, worldVec3(...this.baseCoordsOf(ent).origin), previous, delta);
+        if (phys) {
+          const st = this.stepPlayerState;
+          // 当前世界原点已含平移。盒顶、盒底和水平半宽都需落在采样半径内。
+          const radius = st && (ent.volumes.length || ent.getString('model').startsWith('*')) && !this.brushes.nonBlocking.has(entity)
+            ? Math.hypot(st.posX - ent.origin[0], st.posY - ent.origin[1], st.posZ - ent.origin[2]) + Math.hypot(...DEFAULT_HULL_MAXS)
+            : 0;
+          moveRotatingBrush(phys, entity, worldVec3(...this.baseCoordsOf(ent).origin), previous, delta, radius);
+        }
       }
     }
     this.options.onBrushRotationChange?.(entity, angles);
@@ -2527,7 +2556,7 @@ export class EntityGameplay {
   private attachedOffset(parent: Entity, child: Entity): [number, number, number] {
     const offset = this.brushOffset.get(parent.index) ?? [0, 0, 0];
     const travel = child.get<[number, number, number]>('localTravel') ?? [0, 0, 0];
-    const rotation = parent.get<[number, number, number]>('brushRotationRad');
+    const rotation = parent.get<WorldEulerRad>('brushRotationRad');
     if (!rotation) return [offset[0] + travel[0], offset[1] + travel[1], offset[2] + travel[2]];
     const a = this.baseCoordsOf(parent).origin;
     const b = this.baseCoordsOf(child).origin;
@@ -2537,11 +2566,11 @@ export class EntityGameplay {
   }
 
   /** 固定父子关系中，父级只传递出生后的旋转增量，子级还要保留自身转动和模板基底。 */
-  private attachedRotation(parent: Entity, child: Entity): [number, number, number] {
-    const inherited = parent.get<[number, number, number]>('brushRotationRad');
+  private attachedRotation(parent: Entity, child: Entity): WorldEulerRad {
+    const inherited = parent.get<WorldEulerRad>('brushRotationRad');
     const local = child.get<[number, number, number]>('localRotationRad');
     const base = child.get<[number, number, number]>('templateRotationRad');
-    if (!local && !base) return inherited ?? [0, 0, 0];
+    if (!local && !base) return inherited ?? worldEulerRad(0, 0, 0);
     let q = threeEulerToWorldQuat(local ?? [0, 0, 0]);
     if (base) q = worldQuatMultiply(threeEulerToWorldQuat(base), q);
     if (inherited) q = worldQuatMultiply(threeEulerToWorldQuat(inherited), q);
@@ -2562,12 +2591,12 @@ export class EntityGameplay {
         visited.add(index);
         const child = this.entitySystem.getEntity(index);
         if (!child || child.isPlayer() || child.markedForDeletion) continue;
-        if (child.getString('parentname', '').trim().toLowerCase() !== parent.targetname.toLowerCase()) continue;
+        if (child.moveParent() !== parent) continue;
         const binding = this.parentBindings.get(child);
         const pose = binding?.parent === parent
-          ? binding.resolve(child, this.baseCoordsOf(child).origin, this.brushRotation.get(parent.index) ?? [0, 0, 0])
+          ? binding.resolve(child, worldVec3(...this.baseCoordsOf(child).origin), this.brushRotation.get(parent.index) ?? worldEulerRad(0, 0, 0))
           : undefined;
-        if (angles) this.setBrushRotationTotal(index, pose?.angles ?? this.attachedRotation(parent, child));
+        if (angles) this.setInheritedRotation(child, pose?.angles ?? this.attachedRotation(parent, child));
         if (this.applyBrushOffset(index, pose?.offset ?? this.attachedOffset(parent, child), crush)) blocked = true;
         stack.push(index);
       }

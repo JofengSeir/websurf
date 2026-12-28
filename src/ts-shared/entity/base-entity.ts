@@ -211,8 +211,37 @@ export class Entity implements EntityLike {
   get<T = unknown>(name: string): T | undefined {
     return this.fields.get(name.toLowerCase()) as T | undefined;
   }
+  private boundParent?: Entity;
+
+  /** 命名只用于首次解析。保持实体身份，避免同名实例或改名改变挂接目标。 */
+  moveParent(): Entity | null {
+    if (this.boundParent?.markedForDeletion) {
+      this.set('parentname', '');
+      return null;
+    }
+    if (this.boundParent) return this.boundParent;
+    const name = this.getString('parentname').trim();
+    if (!name || name.startsWith('!')) return null;
+    const parent = this.runtime.entList?.findFirstByName(name);
+    if (!parent || parent === this || parent.markedForDeletion) return null;
+    this.boundParent = parent;
+    return parent;
+  }
+
+  bindParent(parent: Entity, selector: string): void {
+    const seen = new Set<Entity>([this]);
+    for (let node: Entity | null = parent; node; node = node.moveParent()) {
+      if (seen.has(node) || node.markedForDeletion) return;
+      seen.add(node);
+    }
+    this.set('parentname', parent.isPlayer() ? '!player' : parent.targetname || selector);
+    if (!parent.isPlayer()) this.boundParent = parent;
+  }
+
   set(name: string, value: unknown): void {
-    this.fields.set(name.toLowerCase(), value);
+    const key = name.toLowerCase();
+    if (key === 'parentname') this.boundParent = undefined;
+    this.fields.set(key, value);
   }
   getNumber(name: string, fallback = 0): number {
     const v = this.get<unknown>(name);
@@ -594,15 +623,9 @@ function killEntitySubtree(root: Entity): void {
     for (const child of [...(node.get<Entity[]>('children') ?? [])]) {
       visit(child);
     }
-    if (node.targetname) {
-      const parentKey = node.targetname.toLowerCase();
-      for (const candidate of [...(node.runtime.entList?.entities ?? [])]) {
-        if (candidate === node || candidate.markedForDeletion || candidate.isPlayer()) continue;
-        const pname = candidate.getString('parentname', '').trim().toLowerCase();
-        if (pname && pname === parentKey) {
-          visit(candidate);
-        }
-      }
+    for (const candidate of [...(node.runtime.entList?.entities ?? [])]) {
+      if (candidate === node || candidate.markedForDeletion || candidate.isPlayer()) continue;
+      if (candidate.moveParent() === node) visit(candidate);
     }
     node.kill();
   };
@@ -665,16 +688,9 @@ export const BaseEntityClass: EntityClass = {
           e.set('parentname', '');
           return;
         }
-        const lower = raw.toLowerCase();
-        if (lower === '!activator') {
-          const act = d.activator as Entity | null;
-          if (act?.isPlayer()) e.set('parentname', '!player');
-          else if (act && act.targetname) e.set('parentname', act.targetname);
-          // Source 找不到父级时只报 Bad parent、不改现有父级；未命名的非玩家 activator 也无法写进 parentname。
-          else e.runtime.log(`${e.classname}.SetParent: unresolved !activator`);
-          return;
-        }
-        e.set('parentname', raw);
+        const parent = e.runtime.entList?.findEntityByName(null, raw, e, d.activator as Entity | null, d.caller as Entity | null);
+        if (parent) e.bindParent(parent, raw);
+        else e.runtime.log(`${e.classname}.SetParent: unresolved ${raw}`);
       },
     },
     { name: 'SetParentAttachment', type: FIELD_STRING, key: 'parentattachment' },

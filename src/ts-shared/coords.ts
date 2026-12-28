@@ -160,12 +160,16 @@ export function interpolateBrushEuler(
   if (t === 0) return from;
   if (t === 1) return to;
   const dx = to[0] - from[0], dy = to[1] - from[1], dz = to[2] - from[2];
-  if (Math.max(Math.abs(dx), Math.abs(dy), Math.abs(dz)) < Math.PI / 2) {
+  if (Math.abs(dx) + Math.abs(dy) + Math.abs(dz) < Math.PI &&
+      Number(dx !== 0) + Number(dy !== 0) + Number(dz !== 0) <= 1) {
     return [from[0] + t * dx, from[1] + t * dy, from[2] + t * dz];
   }
   const a = threeEulerToWorldQuat(from), b = threeEulerToWorldQuat(to);
   const dot = a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3];
-  const u = 1 - t, v = dot < 0 ? -t : t;
+  const theta = Math.acos(Math.min(1, Math.abs(dot)));
+  const sin = Math.sin(theta);
+  const u = sin < 1e-6 ? 1 - t : Math.sin((1 - t) * theta) / sin;
+  const v = (dot < 0 ? -1 : 1) * (sin < 1e-6 ? t : Math.sin(t * theta) / sin);
   const x = u*a[0] + v*b[0], y = u*a[1] + v*b[1], z = u*a[2] + v*b[2], w = u*a[3] + v*b[3];
   const len = Math.hypot(x, y, z, w);
   return worldQuatToThreeEuler([x / len, y / len, z / len, w / len]);

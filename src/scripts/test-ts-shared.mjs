@@ -11232,6 +11232,34 @@ test('point-template 外部点火保留入口名，内部移动体到位后由�
   }
 });
 
+test('SetParent 保留同名触发者身份，拒绝循环与无效重挂', async () => {
+  const { Variant } = await loadTsBundle('src/ts-shared/entity/variant.ts', 'parent-selector-variant');
+  const raw = { posX: 0, posY: 0, posZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname', 'func_brush', 'targetname', 'axis'],
+      ['classname', 'func_brush', 'targetname', 'axis'],
+      ['classname', 'func_brush', 'targetname', 'tip', 'origin', '10 0 0'],
+    ].map(s6Block).join('\n'), volumes: [] }));
+    const axis = gp.system.getEntity(1), tip = gp.system.getEntity(2);
+    tip.acceptInput('SetParent', axis, null, Variant.fromString('!activator'), 0);
+    gp.update(0.02, raw);
+    assert.deepEqual(gp.entityChildren(1), [2]);
+    axis.acceptInput('SetParent', null, null, Variant.fromString('tip'), 0);
+    gp.fireEntityInput('tip', 'SetParent', 'missing');
+    axis.acceptInput('AddOutput', null, null, Variant.fromString('targetname renamed'), 0);
+    gp.update(0.02, raw);
+    assert.deepEqual(gp.entityChildren(2), []);
+    assert.deepEqual(gp.entityChildren(1), [2]);
+    gp.system.host.setBrushOffset(1, [0, 40, 0]);
+    assert.equal(tip.origin[1], 40);
+    gp.fireEntityInput('axis', 'KillHierarchy');
+    gp.update(0.02, raw);
+    assert.equal(gp.system.getEntity(2), tip);
+  } finally { gp.dispose(); }
+});
+
 test('运行期 SetParent 保留升降高度与光炮朝向，后代随新轴旋转', () => {
   const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
   const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
@@ -11262,6 +11290,25 @@ test('运行期 SetParent 保留升降高度与光炮朝向，后代随新轴旋
     assert.deepEqual(position(2), [40, 160, 0]);
   } finally { gp.dispose(); }
 });
+test('旋转父体解绑后自转只叠加本地角增量', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, onGround: true, alive: true };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname', 'func_brush', 'targetname', 'rotor'],
+      ['classname', 'func_rotating', 'targetname', 'arm', 'parentname', 'rotor'],
+      ['classname', 'env_entity_maker', 'parentname', 'arm', 'origin', '10 0 0'],
+    ].map(s6Block).join('\n'), volumes: [] }));
+    const { host } = gp.system;
+    host.setBrushRotation(1, [0, Math.PI / 6, 0]);
+    host.setBrushRotation(0, [0, Math.PI / 3, 0]);
+    gp.fireEntityInput('arm', 'ClearParent');
+    gp.update(0.02, raw);
+    host.setBrushRotation(1, [0, 2 * Math.PI / 3, 0]);
+    assert.deepEqual(gp.system.getEntity(2).origin.map(v => Math.round(v) || 0), [0, 0, -10]);
+  } finally { gp.dispose(); }
+});
+
 test('旋转父体与移动门的行程先合成再传递给发射器，更新顺序不影响位置', () => {
   const raw = { posX: 0, posY: 0, posZ: 0, velX: 0, velY: 0, velZ: 0, onGround: true, alive: true };
   const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });
@@ -13292,6 +13339,11 @@ test('旋转刷体按短弧分段，恢复接口保持一次绝对姿态写入',
   frames.length = 0;
   moveRotatingBrush({ move_brush_rotation: (...args) => frames.push(args) }, 13, pivot, [0, 2*Math.PI-0.01, 0], [0, 0.01, 0]);
   assert.equal(frames.length, 1);
+  frames.length = 0;
+  moveRotatingBrush({ move_brush_rotation: (...args) => frames.push(args) }, 13, pivot, undefined, next, 4096);
+  assert.ok(frames.length > 18);
+  assert.ok(4096 * (1 - Math.cos(Math.PI / (4 * frames.length))) <= 1 / 32);
+  assert.deepEqual(frames.at(-1), [13, ...pivot, ...next]);
   frames.length = 0;
   moveRotatingBrush({ set_brush_rotation: (...args) => frames.push(args) }, 13, pivot, undefined, next);
   assert.deepEqual(frames, [[13, ...pivot, ...next]]);
