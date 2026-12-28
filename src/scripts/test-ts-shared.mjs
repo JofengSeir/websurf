@@ -2521,6 +2521,37 @@ test('天空内壁只在盒外遮蔽内部物件，保留关卡显隐与开口�
   drawSkyRoom(open, [0, 0, 0], new THREE.Vector3(15, 0, 0), () => assert.ok(open.children[1].visible));
 });
 const smokeModule = await loadTsBundle('src/renderer-shared/effects/volumetric-smoke.ts', 'smoke-clone');
+test('烟雾旋转只改变新生烟尾，偏心体积按本地尺寸随动', () => {
+  const old = globalThis.document;
+  globalThis.document = { createElement: () => ({ getContext: () => null }) };
+  try {
+    const box = { mins: [15, 0, -2], maxs: [25, 4, 2] };
+    const smoke = new smokeModule.VolumetricSmoke(smokeModule.collectVolumetricSmokeEmitters([
+      { classname: 'env_smoketrail', origin: '10 20 30', lifetime: '1', spawnrate: '10' },
+      { classname: 'func_smokevolume', origin: '0 10 2' },
+    ], new Map([[1, box]])));
+    const camera = new THREE.PerspectiveCamera();
+    smoke.update(camera, null, 0.05);
+    smoke.update(camera, null, 0.1);
+    smoke.setEntityRotation(0, [0, 0, -Math.PI / 2]);
+    smoke.update(camera, null, 0.1);
+    const trail = smoke.byEntity.get(0).trail;
+    assert.ok(trail.some(p => p.dir[1] === 1) && trail.some(p => p.dir[0] > 0.99));
+    assert.ok(smoke.cloneEntity(1, 5, [100, 50, 20], [0, Math.PI / 2, 0], [10, 2, 0]));
+    const volume = smoke.byEntity.get(5).emitter;
+    assert.deepEqual(volume.origin.map(Math.round), [110, 52, 10]);
+    smoke.setEntityOffset(5, [2, 3, 4]);
+    smoke.setEntityRotation(5, [0, Math.PI, 0]);
+    assert.deepEqual(volume.origin.map(Math.round), [102, 55, 24]);
+    assert.deepEqual(volume.box, box);
+    assert.deepEqual(smoke.byEntity.get(1).emitter.origin, [20, 2, 0]);
+    smoke.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+
 test('烟尾粒子保留出生位置、独立于克隆，出生色按剩余寿命衰减', () => {
   const old = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => null }) };

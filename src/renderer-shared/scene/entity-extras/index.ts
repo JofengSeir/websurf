@@ -1,6 +1,7 @@
 /** 地图资产实体图元（`entity-extras`）：从实体 lump 装配 env_sprite / env_lightglow / env_sun / point_worldtext / move_rope+keyframe_rope / env_beam / func_dustmotes / env_smokestack / env_steam / func_smokevolume / func_dustcloud / light_dynamic 等资产图元，三端共用。 */
 
 import * as THREE from 'three';
+import { worldEulerRad } from '../../../ts-shared/coords.js';
 import { SKY_LAYER } from '../../environment/miniature-sky.js';
 
 import type { EntityExtrasPvs } from '../../effects/visibility.js';
@@ -327,6 +328,11 @@ export class EntityExtras {
 
   setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
     this.dynamicLights?.setEntityRotation(entityIndex, angles);
+    if (this.volumetricSmoke || this.skySmoke) {
+      const rotation = worldEulerRad(...angles);
+      this.volumetricSmoke?.setEntityRotation(entityIndex, rotation);
+      this.skySmoke?.setEntityRotation(entityIndex, rotation);
+    }
   }
 
   cloneEntity(

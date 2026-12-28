@@ -8,7 +8,10 @@ import { parseEntityColor } from './colors.js';
 import type { DustVolumeBox } from './dustmotes.js';
 import type { EntityExtrasPvs } from './visibility.js';
 import { makeSmokeCloudTexture } from './textures.js';
-import { threeEulerToWorldQuat, worldQuatRotate } from '../../ts-shared/coords.js';
+import {
+  sourceAnglesDeg, sourceAnglesToWorldQuat, sourceToWorld, threeEulerToWorldQuat, worldQuatRotate,
+  worldEulerRad, type WorldEulerRad,
+} from '../../ts-shared/coords.js';
 
 const SMOKE_RENDER_ORDER = 11;
 const MAX_TOTAL_PUFFS = 420;
@@ -31,6 +34,7 @@ export interface VolumetricSmokeEmitter {
   dir: [number, number, number];
   /** 体积类包围盒（Y-up）；点发射类为 null。 */
   box: DustVolumeBox | null;
+  pivot?: [number, number, number];
   baseSpread: number;
   spreadSpeed: number;
   speed: number;
@@ -60,15 +64,8 @@ function numKv(block: Record<string, string>, lowerKey: string, exactKey: string
 
 function anglesToYupDir(anglesRaw: string | undefined, fallback: [number, number, number]): [number, number, number] {
   if (!anglesRaw) return fallback;
-  const [pitchDeg, yawDeg] = parseVec3(anglesRaw, [0, 0, 0]);
-  const p = (pitchDeg * Math.PI) / 180;
-  const y = (yawDeg * Math.PI) / 180;
-  const cp = Math.cos(p);
-  const srcX = cp * Math.cos(y);
-  const srcY = cp * Math.sin(y);
-  const srcZ = -Math.sin(p);
-  const len = Math.hypot(srcY, srcZ, srcX) || 1;
-  return [srcY / len, srcZ / len, srcX / len];
+  const angles = sourceAnglesDeg(...parseVec3(anglesRaw, [0, 0, 0]));
+  return worldQuatRotate(sourceAnglesToWorldQuat(angles), [0, 0, 1]);
 }
 
 function mulberry32(seed: number): () => number {
@@ -102,7 +99,7 @@ export function collectVolumetricSmokeEmitters(
 
     if (cls === 'env_smokestack' || cls === 'env_steam') {
       const src = parseVec3(kv(block, 'origin'), [0, 0, 0]);
-      const origin: [number, number, number] = [src[1], src[2], src[0]];
+      const origin = sourceToWorld(src);
       const initialState = (kv(block, 'initialstate', 'InitialState') ?? '1').trim() !== '0';
       const speed = Math.max(8, numKv(block, 'speed', 'Speed', cls === 'env_steam' ? 120 : 30));
       const jetLength = Math.max(24, numKv(block, 'jetlength', 'JetLength', cls === 'env_steam' ? 80 : 180));
@@ -116,9 +113,7 @@ export function collectVolumetricSmokeEmitters(
       const windAngleDeg = numKv(block, 'windangle', 'WindAngle', 0);
       const windRad = (windAngleDeg * Math.PI) / 180;
       const twist = numKv(block, 'twist', 'Twist', 0);
-      const dir = cls === 'env_steam'
-        ? anglesToYupDir(kv(block, 'angles'), [0, 1, 0])
-        : anglesToYupDir(kv(block, 'angles'), [0, 1, 0]);
+      const dir = anglesToYupDir(kv(block, 'angles'), [0, 1, 0]);
       // env_smokestack 默认向上飘升（未设 angles 时为 0 0 0，在 Source 中烟囱仍竖直向上）。
       const finalDir: [number, number, number] =
         cls === 'env_smokestack' && (!kv(block, 'angles') || kv(block, 'angles')?.trim() === '0 0 0')
@@ -152,7 +147,7 @@ export function collectVolumetricSmokeEmitters(
       });
     } else if (cls === 'env_smoketrail') {
       const src = parseVec3(kv(block, 'origin'), [0, 0, 0]);
-      const origin: [number, number, number] = [src[1], src[2], src[0]];
+      const origin = sourceToWorld(src);
       const minSpd = Math.max(0, numKv(block, 'minspeed', 'minspeed', 15));
       const maxSpd = Math.max(minSpd, numKv(block, 'maxspeed', 'maxspeed', 25));
       const speed = (minSpd + maxSpd) * 0.5;
@@ -208,6 +203,7 @@ export function collectVolumetricSmokeEmitters(
         kind: 'smokevolume',
         active,
         origin: [cx, cy, cz],
+        pivot: sourceToWorld(parseVec3(kv(block, 'origin'), [cz, cx, cy])),
         dir: [0, 1, 0],
         box,
         baseSpread: 0,
@@ -247,6 +243,7 @@ export function collectVolumetricSmokeEmitters(
         kind: 'dustcloud',
         active,
         origin: [cx, cy, cz],
+        pivot: sourceToWorld(parseVec3(kv(block, 'origin'), [cz, cx, cy])),
         dir: [0, 1, 0],
         box,
         baseSpread: 0,
@@ -283,6 +280,10 @@ interface PuffSeed {
 interface CompiledSmokeEmitter {
   emitter: VolumetricSmokeEmitter;
   baseOrigin: [number, number, number];
+  baseDir: [number, number, number];
+  offset: THREE.Vector3;
+  arm: THREE.Vector3;
+  orientation: THREE.Quaternion;
   initialActive: boolean;
   initialAlpha: number;
   initialSize: number;
@@ -290,7 +291,8 @@ interface CompiledSmokeEmitter {
   puffs: PuffSeed[];
   clonePuffs: PuffSeed[];
   /** 每个烟尾实例独占发射历史，模板只共享不可变的随机种子。 */
-  trail?: { origin: [number, number, number]; size: number }[];
+  trail?: { origin: [number, number, number]; size: number;
+    dir: VolumetricSmokeEmitter['dir']; sideA: CompiledSmokeEmitter['sideA']; sideB: CompiledSmokeEmitter['sideB'] }[];
   lastUpdate?: number;
   lastOrigin?: [number, number, number];
   startedAt?: number;
@@ -372,7 +374,9 @@ export class VolumetricSmoke {
       const ortho = orthoBasis(e.dir);
       const compiled: CompiledSmokeEmitter = {
         emitter: e,
-        baseOrigin: [...e.origin],
+        baseOrigin: [...e.origin], baseDir: [...e.dir],
+        offset: new THREE.Vector3(), orientation: new THREE.Quaternion(),
+        arm: new THREE.Vector3(...e.origin).sub(new THREE.Vector3(...(e.pivot ?? e.origin))),
         initialActive: e.active,
         initialAlpha: e.alpha,
         initialSize: e.startSize,
@@ -404,6 +408,7 @@ export class VolumetricSmoke {
       item.emitter.alpha = item.initialAlpha;
       item.emitter.startSize = item.initialSize;
       this.setEntityOffset(item.emitter.entityIndex, [0, 0, 0]);
+      this.setEntityRotation(item.emitter.entityIndex, worldEulerRad(0, 0, 0));
       item.trail = item.lastOrigin = item.lastUpdate = undefined;
       item.startedAt = this.elapsed;
     }
@@ -449,38 +454,17 @@ export class VolumetricSmoke {
     const origin: [number, number, number] = [
       source.baseOrigin[0] + offset[0], source.baseOrigin[1] + offset[1], source.baseOrigin[2] + offset[2],
     ];
-    const dir: [number, number, number] = [source.emitter.dir[0], source.emitter.dir[1], source.emitter.dir[2]];
-    let box = source.emitter.box;
-    if (rotation && pivot) {
-      const q = threeEulerToWorldQuat([rotation[0], rotation[1], rotation[2]]);
-      const d = worldQuatRotate(q, dir);
-      dir[0] = d[0]; dir[1] = d[1]; dir[2] = d[2];
-      if (box) {
-        let minX = Infinity, minY = Infinity, minZ = Infinity, maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-        for (let xi = 0; xi < 2; xi++) for (let yi = 0; yi < 2; yi++) for (let zi = 0; zi < 2; zi++) {
-          const r = worldQuatRotate(q, [
-            (xi ? box.maxs[0] : box.mins[0]) - pivot[0],
-            (yi ? box.maxs[1] : box.mins[1]) - pivot[1],
-            (zi ? box.maxs[2] : box.mins[2]) - pivot[2],
-          ]);
-          const x = r[0] + pivot[0] + offset[0], y = r[1] + pivot[1] + offset[1], z = r[2] + pivot[2] + offset[2];
-          if (x < minX) minX = x; if (x > maxX) maxX = x;
-          if (y < minY) minY = y; if (y > maxY) maxY = y;
-          if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-        }
-        const bb = { mins: [minX, minY, minZ] as [number, number, number], maxs: [maxX, maxY, maxZ] as [number, number, number] };
-        origin[0] = (minX + maxX) / 2; origin[1] = (minY + maxY) / 2; origin[2] = (minZ + maxZ) / 2;
-        box = bb;
-      }
-    }
-    const emitter = { ...source.emitter, entityIndex: dst, active: source.initialActive, origin, dir, box };
-    const ortho = rotation && pivot ? orthoBasis(dir) : { a: source.sideA, b: source.sideB };
+    const emitter = { ...source.emitter, entityIndex: dst, active: source.initialActive, origin, dir: source.baseDir };
+    const arm = pivot && emitter.box
+      ? new THREE.Vector3(...source.baseOrigin).sub(new THREE.Vector3(...pivot)) : source.arm;
     const clone: CompiledSmokeEmitter = {
       ...source, emitter, puffs: source.clonePuffs, trail: undefined, lastUpdate: undefined, lastOrigin: undefined, startedAt: this.elapsed,
-      baseOrigin: [...origin], sideA: ortho.a, sideB: ortho.b, slotStart, cluster: null, wasVisible: true,
+      baseOrigin: [...origin], arm, offset: new THREE.Vector3(), orientation: new THREE.Quaternion(),
+      slotStart, cluster: null, wasVisible: true,
     };
     this.emitters.push(clone);
     this.byEntity.set(dst, clone);
+    this.setEntityRotation(dst, rotation ? worldEulerRad(...rotation) : worldEulerRad(0, 0, 0));
     return true;
   }
 
@@ -505,7 +489,31 @@ export class VolumetricSmoke {
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     const item = this.byEntity.get(entityIndex);
     if (!item) return;
-    for (let i = 0; i < 3; i++) item.emitter.origin[i] = item.baseOrigin[i] + offset[i];
+    item.offset.fromArray(offset);
+    this.updateOrigin(item);
+  }
+
+  setEntityRotation(entityIndex: number, angles: WorldEulerRad): void {
+    const item = this.byEntity.get(entityIndex);
+    if (!item) return;
+    const q = threeEulerToWorldQuat(angles);
+    item.orientation.fromArray(q);
+    item.emitter.dir = worldQuatRotate(q, item.baseDir);
+    const basis = orthoBasis(item.baseDir);
+    item.sideA = worldQuatRotate(q, basis.a);
+    item.sideB = worldQuatRotate(q, basis.b);
+    this.updateOrigin(item);
+  }
+
+  private readonly local = new THREE.Vector3();
+
+  private updateOrigin(item: CompiledSmokeEmitter): void {
+    // 子实体偏移已含公转，只旋转体积中心相对自身枢轴的偏心量。
+    this.local.copy(item.arm).applyQuaternion(item.orientation).sub(item.arm).add(item.offset);
+    const [x, y, z] = item.baseOrigin;
+    item.emitter.origin[0] = x + this.local.x;
+    item.emitter.origin[1] = y + this.local.y;
+    item.emitter.origin[2] = z + this.local.z;
     item.cluster = null;
   }
 
@@ -562,17 +570,16 @@ export class VolumetricSmoke {
         const spanX = Math.max(1, e.box.maxs[0] - e.box.mins[0]);
         const spanY = Math.max(1, e.box.maxs[1] - e.box.mins[1]);
         const spanZ = Math.max(1, e.box.maxs[2] - e.box.mins[2]);
-        const minX = e.origin[0] - spanX / 2;
-        const minY = e.origin[1] - spanY / 2;
-        const minZ = e.origin[2] - spanZ / 2;
         for (let p = 0; p < entry.puffs.length; p++) {
           const pf = entry.puffs[p];
           const phase = (pf.phase0 + t / e.lifetime) % 1;
           const lifeFade = Math.sin(Math.PI * phase);
           const drift = e.speed * (phase - 0.5);
-          const px = minX + pf.u0 * spanX + Math.cos(pf.spreadAngle + t * 0.25) * drift;
-          const py = minY + pf.v0 * spanY + Math.sin(pf.spreadAngle * 0.7 + t * 0.18) * drift * 0.5;
-          const pz = minZ + pf.w0 * spanZ + Math.sin(pf.spreadAngle + t * 0.25) * drift;
+          this.local.set((pf.u0 - 0.5) * spanX, (pf.v0 - 0.5) * spanY, (pf.w0 - 0.5) * spanZ)
+            .applyQuaternion(entry.orientation);
+          const px = e.origin[0] + this.local.x + Math.cos(pf.spreadAngle + t * 0.25) * drift;
+          const py = e.origin[1] + this.local.y + Math.sin(pf.spreadAngle * 0.7 + t * 0.18) * drift * 0.5;
+          const pz = e.origin[2] + this.local.z + Math.sin(pf.spreadAngle + t * 0.25) * drift;
           const halfSize = (e.startSize + (e.endSize - e.startSize) * phase) * 0.5 * pf.sizeJitter;
           const r = e.color1.r + (e.color2.r - e.color1.r) * pf.colorMix;
           const g = e.color1.g + (e.color2.g - e.color1.g) * pf.colorMix;
@@ -637,7 +644,7 @@ export class VolumetricSmoke {
 
   private writeTrail(entry: CompiledSmokeEmitter, distFade: number): void {
     const { emitter: e, puffs } = entry;
-    const trail = entry.trail ??= puffs.map(() => ({ origin: [...e.origin] as [number, number, number], size: e.startSize }));
+    const trail = entry.trail ??= puffs.map(() => ({ origin: [...e.origin] as [number, number, number], size: e.startSize, dir: e.dir, sideA: entry.sideA, sideB: entry.sideB }));
     const elapsed = this.elapsed - (entry.lastUpdate ?? this.elapsed);
     const previous = entry.lastOrigin ??= [...e.origin];
     entry.lastUpdate = this.elapsed;
@@ -663,6 +670,9 @@ export class VolumetricSmoke {
           particle.origin[axis] = e.origin[axis] + (previous[axis] - e.origin[axis]) * t;
         }
         particle.size = e.startSize;
+        particle.dir = e.dir;
+        particle.sideA = entry.sideA;
+        particle.sideB = entry.sideB;
       }
       const angle = seed.spreadAngle + age * (seed.u0 - 0.5);
       const ca = Math.cos(angle), sa = Math.sin(angle);
@@ -681,9 +691,9 @@ export class VolumetricSmoke {
         .multiplyScalar(1 - phase).convertSRGBToLinear();
       this.batch.billboardAt(
         entry.slotStart + p,
-        particle.origin[0] + e.dir[0] * travel + radial * (entry.sideA[0] * ca + entry.sideB[0] * sa),
-        particle.origin[1] + e.dir[1] * travel + radial * (entry.sideA[1] * ca + entry.sideB[1] * sa),
-        particle.origin[2] + e.dir[2] * travel + radial * (entry.sideA[2] * ca + entry.sideB[2] * sa),
+        particle.origin[0] + particle.dir[0] * travel + radial * (particle.sideA[0] * ca + particle.sideB[0] * sa),
+        particle.origin[1] + particle.dir[1] * travel + radial * (particle.sideA[1] * ca + particle.sideB[1] * sa),
+        particle.origin[2] + particle.dir[2] * travel + radial * (particle.sideA[2] * ca + particle.sideB[2] * sa),
         size, size, spin,
         tint.r, tint.g, tint.b,
         e.alpha * Math.sin(Math.PI * phase) * distFade,
