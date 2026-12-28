@@ -12,6 +12,7 @@ const LOG_LIMIT = 20;
 
 interface TeleportPayload {
   touch?: unknown;
+  entry?: unknown;
   command?: unknown;
   origin?: unknown;
   angles?: unknown;
@@ -20,6 +21,8 @@ interface TeleportPayload {
 
 interface ParsedTeleport {
   touch?: 'relative' | 'absolute';
+  /** 触发实体下标，供物理层按入口共享冷却。 */
+  entry?: number;
   pos: Vec3;
   yawDeg?: number;
   pitchDeg?: number;
@@ -32,7 +35,7 @@ export interface RuntimeTeleportHost {
   getPlayerState(): { posX: number; posY: number; posZ: number } | null;
   teleport(pos: [number, number, number], yawDeg?: number): void;
   applyPose?(pose: ParsedTeleport): void;
-  applyTrigger?(pos: Vec3, yaw: number | undefined, relative: boolean): boolean;
+  applyTrigger?(pos: Vec3, yaw: number | undefined, relative: boolean, entry?: number): boolean;
   log(message: string): void;
   /** 测试可替换的时钟；默认 `Date.now`。 */
   now?: () => number;
@@ -63,6 +66,9 @@ export function parseTeleportDetail(detail: string): ParsedTeleport | null {
   const payload = raw as TeleportPayload;
   const pos = parseVec3(payload.origin);
   if (!pos) return null;
+  const entry = typeof payload.entry === 'number' && Number.isInteger(payload.entry) && payload.entry >= 0
+    ? payload.entry
+    : undefined;
   const angles = payload.angles;
   const command = payload.command;
   if (command === 'origin' || command === 'angles' || command === 'pose') {
@@ -85,9 +91,9 @@ export function parseTeleportDetail(detail: string): ParsedTeleport | null {
   const touch = payload.touch === 'absolute' || payload.touch === 'relative' ? payload.touch : undefined;
   if (Array.isArray(angles) && angles.length >= 2) {
     const yaw = angles[1];
-    if (typeof yaw === 'number' && Number.isFinite(yaw)) return { pos, yawDeg: yaw, touch };
+    if (typeof yaw === 'number' && Number.isFinite(yaw)) return { pos, yawDeg: yaw, touch, entry };
   }
-  return { pos, touch };
+  return { pos, touch, entry };
 }
 
 /** 距离（HU）。 */
@@ -137,7 +143,7 @@ export class RuntimeTeleport {
 
     // 已经过入口归属判定的动态触碰不按距离猜测，短距离和同点转向也必须生效。
     if (payload.touch && this.host.applyTrigger) {
-      if (this.host.applyTrigger(pos, yawDeg, payload.touch === 'relative')) this.applied++;
+      if (this.host.applyTrigger(pos, yawDeg, payload.touch === 'relative', payload.entry)) this.applied++;
       else this.skippedDup++;
       return;
     }

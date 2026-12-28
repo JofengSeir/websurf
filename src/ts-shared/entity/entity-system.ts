@@ -915,7 +915,13 @@ export class EntitySystem implements EntityRuntime {
   }
 
   /** `PhysicsTouchTriggers` 的宿主等价物：用 touchStamp 帧心跳维护 touchlink。 */
-  private serviceTouch(touchState?: PlayerState): void {
+  serviceLandingTouch(state: PlayerState): void {
+    this.serviceTouch(state, true);
+    this.serviceEventsNow();
+    this.cleanupDeleteList();
+  }
+
+  private serviceTouch(touchState?: PlayerState, playerOnly = false): void {
     const state = touchState ?? this.host.getPlayerState();
     this.playerEntity.origin[0] = state.origin[0];
     this.playerEntity.origin[1] = state.origin[1];
@@ -929,6 +935,7 @@ export class EntitySystem implements EntityRuntime {
     maxs[1] = state.origin[1] + state.hullMaxs[1];
     maxs[2] = state.origin[2] + state.hullMaxs[2];
     this.serviceActorTouch(this.playerEntity, state.alive, mins, maxs);
+    if (playerOnly) return;
     if (this.botActors.length > 0) {
       for (const actor of this.botActors) {
         if (actor.markedForDeletion) continue;

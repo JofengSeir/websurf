@@ -22,8 +22,7 @@
 //!   `[lo, hi]` 是 `[-inf, +inf]`，即该 trigger 在 Y 方向不设限。
 //! - **B 路径**（`probe_below_foot`，只有 `grounded` 才走）：脚底往下
 //!   `FOOT_PROBE_DEPTH`（8）的区间 `[pos.y - 8, pos.y]` 与凸包区间相交；它不加 gap。
-//! - 命中即写 `TRIGGER_COOLDOWN`（0.5 s）并返回目标点；冷却期内每 tick 递减 `dt`
-//!   后直接返回 `None`。
+//! - 每个入口独立冷却，同一帧可继续进入其他入口，循环链不会重入已走过的入口。
 //!
 //! 两个容易读错的地方：
 //! - `TeleportTrigger.inside` 不参与触发判定：它只在种子面接口里被读写。
@@ -199,10 +198,7 @@ pub struct TeleportTrigger {
     pub landmark_origin: Option<V3>,
 }
 
-/// 一张地图的全部 trigger / destination，加一个共享的冷却计时器。
-/// `triggers` / `destinations` 公开可读；`cooldown` 私有，写路径只有 `check`（置 0.5
-/// 或递减）、`reset_cooldown`（写 0.0）、`seed_cooldown`（写任意值）三条。
-///
+/// 同一入口的多个凸包共享实体编号与冷却。
 /// 注意 `Default` 的 `filter_enabled` 是 `false`；正常路径由
 /// [`TeleportManager::from_json`] 置 `true`（带门控）。默认队伍 3（CT）。
 #[derive(Clone, Debug)]
@@ -220,9 +216,9 @@ pub struct TeleportManager {
     pub filter_enabled: bool,
     /// 无法展开的 filter 告警每实例只写一次，避免每 tick 刷屏。
     unresolved_filter_logged: bool,
-    /// 冷却剩余时间（秒）。负数也会出现：`check` 只在 `> 0.0` 时递减，越过后就一直保持
-    /// 那个负值，直到下一次命中或 `reset_cooldown`。
     cooldown: f64,
+    pub(super) recent: Vec<(usize, f64)>,
+    claimed: bool,
 }
 
 impl Default for TeleportManager {
@@ -235,6 +231,8 @@ impl Default for TeleportManager {
             filter_enabled: false,
             unresolved_filter_logged: false,
             cooldown: 0.0,
+            recent: Vec::new(),
+            claimed: false,
         }
     }
 }
@@ -365,6 +363,8 @@ impl TeleportManager {
             filter_enabled: true,
             unresolved_filter_logged: false,
             cooldown: 0.0,
+            recent: Vec::new(),
+            claimed: false,
         })
     }
 
@@ -376,8 +376,11 @@ impl TeleportManager {
         }
     }
 
-    pub(super) fn claim_dynamic_touch(&mut self) -> bool {
-        if self.cooldown > 0.0 { return false; }
+    pub(super) fn claim_dynamic_touch(&mut self, entry: usize) -> bool {
+        if self.claimed || self.recent.iter().any(|&(id, _)| id == entry)
+            || (self.cooldown > 0. && self.recent.is_empty()) { return false; }
+        self.recent.push((entry, TRIGGER_COOLDOWN));
+        self.claimed = true;
         self.cooldown = TRIGGER_COOLDOWN;
         self.on_teleported();
         true
@@ -552,14 +555,7 @@ impl TeleportManager {
 
     /// 单步检测：命中就返回目标点（克隆），否则 `None`。**本函数不移动玩家**。
     ///
-    /// 三道早退按固定顺序发生，顺序本身会影响可观测行为：
-    /// ① `predict == true` → `None`（预测步不做传送判定）；
-    /// ② `cooldown > 0.0` → 先 `cooldown -= dt` 再 `None` —— 冷却刚到期的那一 tick 同样
-    ///    返回 `None`，且递减后可以为负；此后 `cooldown` 不再被本函数改动（`≤ 0` 不进该
-    ///    分支），下一次命中或 `reset_cooldown` 才会改写它；
-    /// ③ `surfing == true` → `None`（贴坡滑行不算进入传送区）。
-    /// 随后取 `grounded = ground_ticks > 0`：它不是早退，只作 B 路径与 gap 的启用条件。
-    ///
+    /// 一次检测只接管一个入口。链内继续检测传入零步长，不消耗物理时间。
     /// 再逐个 trigger 过滤：`enabled`（运行期开关，初值 = `!start_disabled`，由实体 I/O
     /// `Enable`/`Disable` 切换）、filter 门控（`filter_unknown` 保守拒绝无法展开的循环引用；
     /// 名称/类/队伍等匹配结果按 `filter_negated` 决定是否放行，节点式门控按
@@ -591,15 +587,21 @@ impl TeleportManager {
         if predict {
             return None;
         }
+        self.claimed = false;
         if self.cooldown > 0.0 {
             self.cooldown -= dt;
-            return None;
+            // 缺失入口编号的旧录像沿用全局冷却。
+            if self.recent.is_empty() { return None; }
+            self.recent.retain_mut(|(_, left)| {
+                *left -= dt;
+                *left > 0.
+            });
         }
         // 唯一的"落地"口径：调用方传进来的接触计数 > 0
         let grounded = ground_ticks > 0;
 
         for t in &mut self.triggers {
-            if !t.enabled {
+            if !t.enabled || self.recent.iter().any(|&(id, _)| id == t.index) {
                 continue;
             }
             let is_relative = t.teleport_offset.is_some();
@@ -659,6 +661,8 @@ impl TeleportManager {
                 || (grounded && probe_below_foot(&local, t));
             if hit {
                 if let Some(off) = t.teleport_offset {
+                    self.recent.push((t.index, TRIGGER_COOLDOWN));
+                    self.claimed = true;
                     self.cooldown = TRIGGER_COOLDOWN;
                     return Some(TeleportDestination {
                         index: t.index,
@@ -685,6 +689,8 @@ impl TeleportManager {
                 else {
                     continue;
                 };
+                self.recent.push((t.index, TRIGGER_COOLDOWN));
+                self.claimed = true;
                 self.cooldown = TRIGGER_COOLDOWN;
                 if let Some(lm) = t.landmark_origin {
                     return Some(TeleportDestination {
@@ -724,6 +730,8 @@ impl TeleportManager {
     /// **步内命中传送不调它**（否则落点若仍在触发区内会每 tick 重传）。
     pub fn reset_cooldown(&mut self) {
         self.cooldown = 0.0;
+        self.recent.clear();
+        self.claimed = false;
     }
 
     // ======================================================================
@@ -738,6 +746,7 @@ impl TeleportManager {
     /// 后续 tick 由 `check` 递减；落点仍在触发区内时也不会每 tick 重传。
     /// 播种它用于全量投影的字段完整性，也可用于测试构造冷却中的状态。
     pub fn seed_cooldown(&mut self, v: f64) {
+        self.reset_cooldown();
         self.cooldown = v;
     }
 

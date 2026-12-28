@@ -683,37 +683,7 @@ impl PhysWorld {
             noclip_step(&mut self.player, dt, &self.params);
         } else {
             // 传送检测（surfing 滑行不触发）
-            if let Some(dest) = self.teleport.check(
-                &self.player.origin,
-                self.player.contact_ticks,
-                dt,
-                false,
-                // 滑行（surfing）不触发传送
-                self.player.surfing,
-                // 身体高度（站立 72 / 蹲伏蹲箱高）——A 路径身体线段判定
-                self.player.maxs()[1],
-            ) {
-                if dest.preserve_vel_and_angles {
-                    self.event = Some(PhysEvent::Teleport {
-                        targetname: dest.targetname.clone(),
-                        origin: dest.origin,
-                        yaw: self.player.yaw,
-                    });
-                    self.player.origin = dest.origin;
-                    self.player.prev_origin = dest.origin;
-                    self.player.on_ground = false;
-                } else {
-                    self.event = Some(PhysEvent::Teleport {
-                        targetname: dest.targetname.clone(),
-                        origin: dest.origin,
-                        yaw: dest.yaw,
-                    });
-                    self.apply_teleport(&dest.origin, dest.yaw);
-                }
-                self.teleport.on_teleported();
-                // 不重置冷却：check 命中时已置 0.5 s，保留它可避免「落点仍在触发区内」
-                // 时每 tick 重复传送。
-            }
+            self.touch_teleport(dt);
             // 死亡判定
             if let Some(sp) = check_death(&self.player.origin, self.death_y, &self.spawn) {
                 self.event = Some(PhysEvent::Death);
@@ -751,9 +721,14 @@ impl PhysWorld {
         self.teleport.reset_cooldown();
     }
 
+    /// 只检测当前落点，不重复移动、消费输入或推进时钟。
+    pub fn continue_teleport(&mut self) -> bool {
+        !self.noclip && self.touch_teleport(0.)
+    }
+
     /// 实体层解析的运行期入口复用物理触碰冷却，避免与静态入口在同一步连跳。
-    pub fn teleport_from_trigger(&mut self, x: f64, y: f64, z: f64, yaw: f64, relative: bool) -> bool {
-        if self.noclip || !all_finite(&[x, y, z, yaw]) || !self.teleport.claim_dynamic_touch() {
+    pub fn teleport_from_trigger(&mut self, x: f64, y: f64, z: f64, yaw: f64, relative: bool, entry: usize) -> bool {
+        if self.noclip || !all_finite(&[x, y, z, yaw]) || !self.teleport.claim_dynamic_touch(entry) {
             return false;
         }
         if relative {
@@ -965,27 +940,31 @@ impl PhysWorld {
         moved
     }
 
-    /// 下压行程在移动体坐标系内扫玩家盒，再用世界碰撞判断玩家是否有足够退让空间。
+    /// 将玩家盒从旧姿态映射到移动体的新坐标系。受阻时只推进到世界接触点。
     pub fn move_crusher(&mut self, entity: i32, x: f64, y: f64, z: f64) -> bool {
+        if entity < 0 || !all_finite(&[x, y, z]) { return false; }
         let prev = self.world.entity_offsets.get(entity as usize).copied().unwrap_or_default();
-        let dy = y - prev[1];
+        let delta = [x - prev[0], y - prev[1], z - prev[2]];
         let origin = self.player.origin;
-        if self.set_brush_offset(entity, x, y, z) == 0 || self.noclip || !self.brush_solid(entity)
-            || dy >= -1e-6 || (x - prev[0]).abs() > 1e-5 || (z - prev[2]).abs() > 1e-5
-            || self.player.origin != origin {
+        self.teleport.set_entry_offset(entity as usize, [x, y, z]);
+        if self.world.set_entity_offset(entity, [x, y, z]) == 0 || self.noclip
+            || !self.brush_solid(entity) || delta == [0.; 3] {
             return false;
         }
         let mins = self.player.mins();
         let maxs = self.player.maxs();
-        let start = [origin[0], origin[1] + dy, origin[2]];
+        let start = std::array::from_fn(|i| origin[i] + delta[i]);
+        let rider = self.carry_player_on_moved_brush(entity, delta);
+        self.player.origin = origin;
         let brushes = self.world.dynamic_base_solids.get(&entity).into_iter().flatten()
             .map(|(index, _)| &self.world.solids[*index]);
         let hit = world::trace_box_iter(&start, &origin, &mins, &maxs, brushes);
-        if hit.fraction >= 1.0 || hit.start_solid {
+        if !rider && (hit.fraction >= 1.0 || hit.start_solid) {
             return false;
         }
+        let goal = if rider { start } else { hit.end_pos };
         self.world.set_entity_solid(entity as usize, false);
-        let escape = self.world.trace(&origin, &hit.end_pos, &mins, &maxs);
+        let escape = self.world.trace(&origin, &goal, &mins, &maxs);
         self.world.set_entity_solid(entity as usize, true);
         self.player.origin = escape.end_pos;
         escape.start_solid || escape.fraction < 1.0
@@ -1794,6 +1773,40 @@ impl PhysWorld {
         set_f64(&obj, "contactTicks", p.contact_ticks as f64); // 传送 gate 计数（调试/回归测试用）
         set_f64(&obj, "eyeHeight", p.eye_height());
         obj.into()
+    }
+
+    fn touch_teleport(&mut self, dt: f64) -> bool {
+        if let Some(dest) = self.teleport.check(
+            &self.player.origin,
+            if dt == 0. { 0 } else { self.player.contact_ticks },
+            dt,
+            false,
+            // 滑行（surfing）不触发传送
+            dt > 0. && self.player.surfing,
+            // 身体高度（站立 72 / 蹲伏蹲箱高）——A 路径身体线段判定
+            self.player.maxs()[1],
+        ) {
+            if dest.preserve_vel_and_angles {
+                self.event = Some(PhysEvent::Teleport {
+                    targetname: dest.targetname.clone(),
+                    origin: dest.origin,
+                    yaw: self.player.yaw,
+                });
+                self.player.origin = dest.origin;
+                self.player.prev_origin = dest.origin;
+                self.player.on_ground = false;
+            } else {
+                self.event = Some(PhysEvent::Teleport {
+                    targetname: dest.targetname.clone(),
+                    origin: dest.origin,
+                    yaw: dest.yaw,
+                });
+                self.apply_teleport(&dest.origin, dest.yaw);
+            }
+            self.teleport.on_teleported();
+            return true;
+        }
+        false
     }
 
     /// 传送的唯一写入口：落点、清零速度、离地、朝向、同步 `prev_origin`。

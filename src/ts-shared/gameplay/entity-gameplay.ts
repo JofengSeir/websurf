@@ -152,6 +152,7 @@ export interface GameplayPhysLike {
   brush_solid?(entity: number): boolean;
   /** 运行期开关某个实体的传送触发区域（`trigger_teleport` 的 `Enable`/`Disable`）。 */
   set_teleport_enabled?(entity: number, enabled: boolean): boolean;
+  continue_teleport?(): boolean;
   owns_teleport?(entity: number, target: string): boolean;
   set_brush_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   move_brush_pose?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number,
@@ -387,6 +388,12 @@ export class EntityGameplay {
   get movedBrushThisStep(): boolean {
     return this.brushMovedThisStep.size > 0;
   }
+  private landingPending = false;
+  notifyTeleport(): void {
+    this.landingPending = true;
+    this.invalidatePlayerState();
+  }
+
   private playerRevision = 0;
   get playerStateRevision(): number {
     return this.playerRevision;
@@ -994,7 +1001,7 @@ export class EntityGameplay {
       this.reportPlayerLifecycle();
       this.stepThrusterDrivenBrushes(dt);
       this.stepFallingWeapons(dt);
-      const st = postRaw;
+      let st = postRaw;
       this.syncDynamicParents(st);
       // 本拍未再移动的刷子速度归零，并在离地起跳瞬间把所站平台速度叠加到玩家速度。
       for (const idx of [...this.brushVelocity.keys()]) {
@@ -1003,6 +1010,19 @@ export class EntityGameplay {
       this.updatePlatformJumpInertia(preState ?? postRaw, postRaw, phys);
       // 实体层 `trigger_teleport` 的 Enable/Disable → Rust 静态传送表（每帧只在状态变化时下发）。
       this.syncTeleportTriggers(phys);
+      // 仅重查落点的玩家触碰，不重跑计时、全图 think、机器人或物理积分。
+      if (this.landingPending && phys?.continue_teleport) {
+        for (let hop = 0; this.landingPending && hop < 32; hop++) {
+          this.landingPending = false;
+          this.stepPlayerState = st = this.options.getPlayerState();
+          const landed = this.readPlayerStateIntoBuf(st);
+          this.syncPlayerName(phys);
+          if (phys.continue_teleport()) this.notifyTeleport();
+          this.entitySystem.serviceLandingTouch(landed);
+          this.syncTeleportTriggers(phys);
+        }
+        this.stepPlayerState = st = this.options.getPlayerState();
+      }
       this.updateMapZones(st, phys);
       this.syncJumpHeight(phys);
       this.updateConveyors(dt, st, phys);
@@ -1014,6 +1034,7 @@ export class EntityGameplay {
       } else this.publishRoundState();
       this.reportPlayerLifecycle();
     } finally {
+      this.landingPending = false;
       this.stepPlayerState = null;
     }
   }
@@ -1654,7 +1675,8 @@ export class EntityGameplay {
             }
           }
         }
-        const damage = ent?.classname === 'func_movelinear' ? Number(ent.getRaw('blockdamage')) : 0;
+        const damage = ent?.classname === 'func_movelinear' ? Number(ent.getRaw('blockdamage'))
+          : ent?.classname === 'func_door' ? Number(ent.getRaw('dmg')) : 0;
         const crush = Number.isFinite(damage) && damage > 0;
         const blocked = this.applyBrushOffset(moved.entity, offset, crush);
         const childBlocked = this.propagateBrushMotion(moved.entity, false, crush);

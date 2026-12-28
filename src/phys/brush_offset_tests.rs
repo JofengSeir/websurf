@@ -333,3 +333,21 @@ fn rotating_eccentric_thin_tip_hits_along_arc_only() {
         assert_eq!(w.player.origin != start, contact, "{:?}", w.player.origin);
     }
 }
+
+#[test]
+fn crusher_horizontal_and_rising_require_blocked_exit() {
+    let door = brush_json([-80., 0., -80.], [-50., 100., 80.], ENTITY, true);
+    let wall = brush_json([26., 0., -80.], [36., 120., 80.], -1, true);
+    let pair = format!("[{},{}]", &door[1..door.len()-1], &wall[1..wall.len()-1]);
+    let mut w = build(&pair, [0., 1., 0.]);
+    assert!(w.move_crusher(ENTITY, 60., 0., 0.));
+    let mut free = build(&door, [0., 1., 0.]);
+    assert!(!free.move_crusher(ENTITY, 60., 0., 0.));
+    assert!(free.player.origin[0] > 25.);
+    let plate = brush_json([-50., -20., -50.], [50., 0., 50.], ENTITY, true);
+    let ceiling = brush_json([-100., 90., -100.], [100., 110., 100.], -1, true);
+    let pair = format!("[{},{}]", &plate[1..plate.len()-1], &ceiling[1..ceiling.len()-1]);
+    let mut w = build(&pair, [0., 0.1, 0.]);
+    w.player.on_ground = true;
+    assert!(w.move_crusher(ENTITY, 0., 30., 0.));
+}

@@ -62,6 +62,7 @@ export interface PredictionGameplayLike {
   readonly movedBrushThisStep?: boolean;
   /** 玩法写入玩家物理状态时递增，供步末判定 tick 快照是否失效。 */
   readonly playerStateRevision?: number;
+  notifyTeleport?(): void;
   /** `preState` 仅在本帧 tick 前抓取，实现须视为只读快照。 */
   update(dt: number, state?: PredictionPhysState, preState?: PredictionPhysState): void;
 }
@@ -165,11 +166,13 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
 
     // 物理事件：传送/死亡等；app 在 onPhysEvent 里做相机贴齐与状态机回调。
     // 回调可能联动改写物理状态，因此只要取到过事件就回退重读 state。
+    let landingEvent: unknown;
     if (hooks.onPhysEvent && typeof phys.take_event === 'function') {
       for (;;) {
         const event = phys.take_event();
         if (!event) break;
-        hooks.onPhysEvent(event);
+        if ((event as { kind?: string }).kind === 'teleport') landingEvent = event;
+        else hooks.onPhysEvent(event);
         mutated = true;
       }
     }
@@ -193,7 +196,12 @@ export function createPlayerPresentation(options: CreatePlayerPresentationOption
     // 玩家写入和平台载客都可能使 tick 快照失效。同一步多次写入只回读一次。
     const gameplay = options.gameplay();
     const revision = gameplay?.playerStateRevision;
+    if (landingEvent) gameplay?.notifyTeleport?.();
     gameplay?.update(dt, state, preState);
+    if (hooks.onPhysEvent && (landingEvent || gameplay?.playerStateRevision !== revision)) {
+      const last = phys.take_event?.() ?? landingEvent;
+      if (last) hooks.onPhysEvent?.(last);
+    }
     if (gameplay?.movedBrushThisStep || gameplay?.playerStateRevision !== revision) {
       if (typeof phys.state_into === 'function' && phys.state_into(stateBuf) >= STATE_BUF_LEN) {
         state = unpackStateBuf(stateBuf);

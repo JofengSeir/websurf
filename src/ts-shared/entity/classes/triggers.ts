@@ -170,7 +170,7 @@ function teleportTouch(entity: Entity, other: Entity): void {
     const offset = sourceToWorld(entity.get<Vec3>('teleportoffset') ?? [0, 0, 0]);
     const pos: Vec3 = [other.origin[0] + offset[0], other.origin[1] + offset[1], other.origin[2] + offset[2]];
     if (other === entity.runtime.getPlayer()) {
-      entity.runtime.host.teleportPlayer(pos, null, null, undefined, 'relative');
+      entity.runtime.host.teleportPlayer(pos, null, null, undefined, 'relative', entity.index);
       entity.runtime.emit({ kind: 'teleport', detail: entity.targetname || entity.classname });
     } else other.origin = pos;
     return;
@@ -215,7 +215,7 @@ function teleportTouch(entity: Entity, other: Entity): void {
     ? null
     : [absolute[0], bspYawToCsYaw(absolute[1]), absolute[2]];
   // BUGBUG: SDK 明确注释 pVelocity = NULL，不清零速度
-  entity.runtime.host.teleportPlayer(pos, angles, null, undefined, landmark ? 'relative' : 'absolute');
+  entity.runtime.host.teleportPlayer(pos, angles, null, undefined, landmark ? 'relative' : 'absolute', entity.index);
   entity.runtime.emit({ kind: 'teleport', detail: target.targetname || target.classname });
 }
 

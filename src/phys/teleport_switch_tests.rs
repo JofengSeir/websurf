@@ -15,16 +15,16 @@ fn dynamic_touch_preserves_relative_motion_and_shares_native_cooldown() {
         "teleport_offset":[20,0,0],"spawnflags":1}]}"#;
     w.build_world("[]", "[]", json, 0., 0., 0., 45.).unwrap();
     w.player.velocity = [10., 20., 30.];
-    assert!(w.teleport_from_trigger(1., 2., 3., 0., true));
+    assert!(w.teleport_from_trigger(1., 2., 3., 0., true, 1));
     assert_eq!(w.player.velocity, [10., 20., 30.]);
     assert_eq!(w.player.prev_origin, [1., 2., 3.]);
-    assert!(!w.teleport_from_trigger(0., 0., 0., 30., false));
+    assert!(!w.teleport_from_trigger(0., 0., 0., 30., false, 1));
     assert!(w.teleport.check(&[0.; 3], 0, 0.01, false, false, 72.).is_none());
     w.respawn();
     assert!(w.teleport.check(&[0.; 3], 0, 0.01, false, false, 72.).is_some());
-    assert!(!w.teleport_from_trigger(0., 0., 0., 30., false));
+    assert!(!w.teleport_from_trigger(0., 0., 0., 30., false, 1));
     w.respawn();
-    assert!(w.teleport_from_trigger(4., 5., 6., 30., false));
+    assert!(w.teleport_from_trigger(4., 5., 6., 30., false, 1));
     assert_eq!(w.player.yaw, 30.);
 }
 
@@ -711,4 +711,22 @@ fn destination_origin_updates_by_entity_index_and_name_match_is_case_insensitive
         .check(&[0.0, 0.0, 0.0], 1, 0.016, false, false, 72.0)
         .expect("落点移动后应仍可触发");
     assert_eq!(moved.origin, [1234.0, 567.0, 890.0]);
+}
+
+#[test]
+fn chained_teleports_keep_filters_and_stop_on_repeated_entry() {
+    let mut w = crate::phys::PhysWorld::new();
+    let json = r#"{"teleports":[],"triggers":[
+        {"index":1,"classname":"trigger_teleport_relative","target":"","origin":[0,0,0],"model_mins":[-10,-8,-10],"model_maxs":[10,80,10],"teleport_offset":[100,0,0]},
+        {"index":2,"classname":"trigger_teleport_relative","target":"","origin":[0,0,0],"model_mins":[90,-8,-10],"model_maxs":[110,80,10],"teleport_offset":[100,0,0],"filter_team":2},
+        {"index":3,"classname":"trigger_teleport_relative","target":"","origin":[0,0,0],"model_mins":[190,-8,-10],"model_maxs":[210,80,10],"teleport_offset":[-200,0,0]}]}"#;
+    w.build_world("[]", "[]", json, 0., 0., 0., 0.).unwrap();
+    assert!(w.continue_teleport());
+    assert!(!w.continue_teleport());
+    w.teleport.player_team = 2;
+    assert!(w.continue_teleport());
+    assert_eq!(w.player.origin[0], 200.);
+    assert!(w.continue_teleport());
+    assert!(!w.continue_teleport());
+    assert_eq!(w.player.origin[0], 0.);
 }

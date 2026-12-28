@@ -146,11 +146,9 @@ pub(crate) struct SeedState {
     prev_speed: f64,
 
     // ---- `PhysWorld` 隐藏面（不属于 `Player`）----
-    /// `TeleportManager::cooldown`（私有字段，只能经 `cooldown_value()` / `seed_cooldown()` 进出）。
-    /// `check` 在它大于 0 时先扣一个 `dt` 再返回 None；触发时置 `TRIGGER_COOLDOWN`（0.5）。
-    /// `step_core` 的触发分支在同一 step 内就调 `reset_cooldown` 归零，因此产生过触发的实例
-    /// 导出值恒为 0.0；播种一个正值会让后续 tick 继续走冷却早退分支。
     teleport_cooldown: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    teleport_recent: Vec<(usize, f64)>,
     /// 每个 trigger 的 `inside` 位，顺序与 `teleport.triggers` 一致。
     /// `teleport.rs` 内对 `inside` 只有写（构造置 false、`on_teleported()` 复位、
     /// `seed_trigger_inside()` 写入），读出点只有 `trigger_inside_vec()`，调用者是本模块。
@@ -198,6 +196,7 @@ impl Default for SeedState {
             prev_origin: [0.0; 3],
             prev_speed: 0.0,
             teleport_cooldown: 0.0,
+            teleport_recent: Vec::new(),
             triggers_inside: Vec::new(),
             event: None,
         }
@@ -281,6 +280,7 @@ impl PhysWorld {
             prev_origin: p.prev_origin,
             prev_speed: p.prev_speed,
             teleport_cooldown: self.teleport.cooldown_value(),
+            teleport_recent: self.teleport.recent.clone(),
             triggers_inside: self.teleport.trigger_inside_vec(),
             event: if include_event {
                 self.event.as_ref().map(|e| match e {
@@ -369,6 +369,7 @@ impl PhysWorld {
         p.prev_speed = s.prev_speed;
         // PhysWorld 隐藏面：teleport 的 cooldown 与逐 trigger 的 inside 位（长度已在上方校验）
         self.teleport.seed_cooldown(s.teleport_cooldown);
+        self.teleport.recent.clone_from(&s.teleport_recent);
         self.teleport.seed_trigger_inside(&s.triggers_inside)?;
         // 事件槽：Some → 装入该事件，None → 清空（本模块的种子链恒为后者）
         self.event = s.event.as_ref().map(|e| match e {
