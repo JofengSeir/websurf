@@ -24,6 +24,16 @@ pub struct PcfLayerExport {
     pub size_min: f32,
     pub size_max: f32,
     pub radius_scales: Vec<[f32; 5]>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub eased_radius_curves: Vec<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fixed_trail_length: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_degrees: Option<[f32; 2]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifetime_exponent: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alpha_range: Option<[f32; 2]>,
     pub material: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refract: Option<[f32; 2]>,
@@ -427,10 +437,14 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     let mut color_fade = None;
     let mut color_min = rgb_u32(base_color);
     let mut color_max = color_min;
-    let mut alpha = (base_color[3] as f32 / 255.0).clamp(0.05, 1.0);
+    let mut alpha = (base_color[3] as f32 / 255.0).clamp(0.0, 1.0);
     let mut radius_min = base_radius;
     let mut radius_max = base_radius;
     let mut radius_scales = Vec::new();
+    let mut eased_radius_curves = Vec::new();
+    let mut rotation_degrees = None;
+    let mut lifetime_exponent = None;
+    let mut alpha_range = None;
     let mut life_min = 1.0f32;
     let mut life_max = 2.0f32;
     let mut rate = 0.0f32;
@@ -445,6 +459,16 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     let mut spread_min = 0.;
     let mut distance_bias = [1.; 3];
     let mut spread = 0.0f32;
+    let fixed_trail_length = sys.attrs.get("renderers").and_then(DmxValue::as_elem_array)
+        .unwrap_or_default().iter().find_map(|&id| {
+            let renderer = elems.get(id as usize)?;
+            let name = renderer.attrs.get("functionname").and_then(DmxValue::as_str)
+                .unwrap_or(&renderer.name);
+            if !name.eq_ignore_ascii_case("render_sprite_trail") { return None; }
+            let min = renderer.attrs.get("min length")?.as_f32()?;
+            let max = renderer.attrs.get("max length")?.as_f32()?;
+            (min > 0. && min == max).then_some(min)
+        });
     let horizontal = sys.attrs.get("renderers").and_then(DmxValue::as_elem_array)
         .unwrap_or_default().iter().any(|&id| elems.get(id as usize)
             .and_then(|r| r.attrs.get("orientation_type")).and_then(DmxValue::as_i32) == Some(2));
@@ -507,7 +531,13 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
             } else if fn_name.contains("alpha random") {
                 let a1 = op.attrs.get("alpha_min").and_then(|v| v.as_f32()).unwrap_or(255.0);
                 let a2 = op.attrs.get("alpha_max").and_then(|v| v.as_f32()).unwrap_or(a1);
-                alpha = (((a1 + a2) * 0.5) / 255.0).clamp(0.05, 1.0);
+                let range = [a1, a2].map(|a| (a / 255.).clamp(0., 1.));
+                alpha = range[0];
+                alpha_range = (range[0] != range[1]).then_some(range);
+            } else if fn_name == "rotation random" {
+                let lo = op.attrs.get("rotation_offset_min").and_then(DmxValue::as_f32).unwrap_or(0.);
+                let hi = op.attrs.get("rotation_offset_max").and_then(DmxValue::as_f32).unwrap_or(360.);
+                rotation_degrees = Some([lo, hi]);
             } else if fn_name.contains("radius random") {
                 // 初始化器覆盖系统的初始半径，缺省分量不能回读系统半径。
                 let r1 = op.attrs.get("radius_min").and_then(|v| v.as_f32()).unwrap_or(1.0);
@@ -517,6 +547,8 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
             } else if fn_name.contains("lifetime random") {
                 let l1 = op.attrs.get("lifetime_min").and_then(|v| v.as_f32()).unwrap_or(1.0);
                 let l2 = op.attrs.get("lifetime_max").and_then(|v| v.as_f32()).unwrap_or(l1);
+                lifetime_exponent = op.attrs.get("lifetime_random_exponent").and_then(DmxValue::as_f32)
+                    .filter(|v| *v > 0.);
                 life_min = l1.min(l2).max(0.08);
                 life_max = l1.max(l2).max(life_min);
             } else if fn_name.contains("velocity random") {
@@ -605,6 +637,9 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 let start = op.attrs.get("start_time").and_then(DmxValue::as_f32).unwrap_or(0.0);
                 let end = op.attrs.get("end_time").and_then(DmxValue::as_f32).unwrap_or(1.0);
                 let bias = op.attrs.get("scale_bias").and_then(DmxValue::as_f32).unwrap_or(0.5);
+                if matches!(op.attrs.get("ease_in_and_out"), Some(DmxValue::Bool(true) | DmxValue::Int(1))) {
+                    eased_radius_curves.push(radius_scales.len());
+                }
                 radius_scales.push([start, end, rs, re, bias]);
             } else if fn_name == "alpha fade and decay" {
                 if let Some(start) = op.attrs.get("start_fade_out_time").and_then(DmxValue::as_f32) {
@@ -659,6 +694,11 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         size_min,
         size_max,
         radius_scales,
+        eased_radius_curves,
+        fixed_trail_length,
+        rotation_degrees,
+        lifetime_exponent,
+        alpha_range,
         sprite_image: None,
         min_screen_size: None,
         lock_to_control_point,
@@ -712,7 +752,9 @@ fn sheet_sprite(bsp: &Bsp, sys: &DmxElement, layer: &mut PcfLayerExport) -> Opti
         layer.min_screen_size = params.next().and_then(|v| v.parse::<f32>().ok())
             .filter(|v| *v > 0.0 && *v <= 1.0);
     }
-    let mut tokens = text.split(|c: char| c.is_whitespace() || c == '"').filter(|s| !s.is_empty());
+    let mut tokens = text.lines().map(|l| l.split("//").next().unwrap_or_default())
+        .flat_map(|l| l.split(|c: char| c.is_whitespace() || matches!(c, '"' | '{' | '}'))).filter(|s| !s.is_empty());
+    let shader = tokens.next()?;
     tokens.find(|s| *s == "$basetexture")?;
     let texture = tokens.next()?.replace('\\', "/");
     let data = bsp.pack.get(&format!("materials/{texture}.vtf")).ok()??;
@@ -724,7 +766,7 @@ fn sheet_sprite(bsp: &Bsp, sys: &DmxElement, layer: &mut PcfLayerExport) -> Opti
         data.get(80..80 + 8 * count as usize)?
     } else { &[] };
     let Some(sheet) = resources.chunks_exact(8).find(|r| r[..4] == [16,0,0,0]) else {
-        if data.get(24..26)? != [1, 0] || !text.contains("spritecard") { return None; }
+        if data.get(24..26)? != [1, 0] || !matches!(shader, "sprite" | "spritecard") { return None; }
         return single_sprite(&data);
     };
     let sequence = sys.attrs.get("sequence_number").and_then(DmxValue::as_i32).unwrap_or(0);

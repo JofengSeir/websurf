@@ -267,6 +267,11 @@ export interface PcfLayerProfile {
   parentLayer?: number;
   spawnBox?: [[number, number, number], [number, number, number]];
   /** 归一化起止时间、起止倍率、偏置。 */
+  rotationDegrees?: [number, number];
+  lifetimeExponent?: number;
+  alphaRange?: [number, number];
+  fixedTrailLength?: number;
+  easedRadiusCurves?: number[];
   radiusScales?: [number, number, number, number, number][];
   colorMin: number;
   colorMax: number;
@@ -431,6 +436,16 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
           ? l.parentLayer : undefined,
         spawnBox: Array.isArray(l.spawnBox) && l.spawnBox.length === 2 && l.spawnBox.every(validVector)
           ? l.spawnBox : undefined,
+        rotationDegrees: Array.isArray(l.rotationDegrees) && l.rotationDegrees.length === 2 && l.rotationDegrees.every(Number.isFinite)
+          ? l.rotationDegrees : undefined,
+        alphaRange: Array.isArray(l.alphaRange) && l.alphaRange.length === 2 && l.alphaRange.every(a => a >= 0 && a <= 1 && Number.isFinite(a))
+          ? l.alphaRange : undefined,
+        lifetimeExponent: typeof l.lifetimeExponent === 'number' && Number.isFinite(l.lifetimeExponent) && l.lifetimeExponent > 0
+          ? l.lifetimeExponent : undefined,
+        fixedTrailLength: typeof l.fixedTrailLength === 'number' && Number.isFinite(l.fixedTrailLength) && l.fixedTrailLength > 0
+          ? l.fixedTrailLength : undefined,
+        easedRadiusCurves: Array.isArray(l.easedRadiusCurves)
+          ? l.easedRadiusCurves.filter(i => Number.isInteger(i) && i >= 0) : undefined,
         radiusScales: Array.isArray(l.radiusScales) ? l.radiusScales.filter(
           curve => Array.isArray(curve) && curve.length === 5 && curve.every(Number.isFinite),
         ) : undefined,

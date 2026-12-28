@@ -40,6 +40,7 @@ interface PcfParticle {
   age: number;
   life: number;
   size: number;
+  roll: number;
   r: number;
   g: number;
   b: number;
@@ -127,6 +128,7 @@ export class PcfEffectField {
   private readonly particles: PcfParticle[] = [];
   private readonly layerCounts: number[];
   private readonly random: () => number;
+  private readonly rolledQuat = new THREE.Quaternion();
   private readonly cameraQuat = new THREE.Quaternion();
   private readonly matrix = new THREE.Matrix4();
   private readonly position = new THREE.Vector3();
@@ -134,6 +136,9 @@ export class PcfEffectField {
   private readonly color = new THREE.Color();
   private elapsed = 0;
   private readonly orientation = new THREE.Quaternion();
+  private readonly trailAxis = new THREE.Vector3();
+  private readonly trailAcross = new THREE.Vector3();
+  private readonly trailNormal = new THREE.Vector3();
   private readonly velocity = new THREE.Vector3();
   private readonly groundQuat = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), -Math.PI / 2);
   private controlPoints?: PcfEffectField;
@@ -355,10 +360,12 @@ export class PcfEffectField {
       const curves = this.layers[p.layerIndex].profile.radiusScales;
       if (curves?.length) {
         const age = p.age / p.life;
-        for (const [start, end, from, to, bias] of curves) {
+        for (let i = 0; i < curves.length; i++) {
+          const [start, end, from, to, bias] = curves[i];
           if (age < start) continue;
           const t = end <= start ? 1 : Math.min(1, (age - start) / (end - start));
-          const u = bias === 0.5 ? t : t ** (Math.log(Math.max(0.001, Math.min(0.999, bias))) / Math.log(0.5));
+          const u = runtime.profile.easedRadiusCurves?.includes(i) ? t * t * (3 - 2 * t)
+            : bias > 0 && bias < 1 && bias !== 0.5 ? t ** (Math.log(bias) / Math.log(0.5)) : t;
           size = p.size * Math.max(0, lerp(from, to, u));
         }
       }
@@ -370,8 +377,28 @@ export class PcfEffectField {
         const clipW = projection[15] - projection[11] * depth;
         size = Math.max(size, 2 * minSize * clipW / Math.abs(projection[5]));
       }
-      this.scale.set(size, size, 1);
-      this.matrix.compose(this.position, this.layers[p.layerIndex].profile.horizontal ? this.groundQuat : this.cameraQuat, this.scale);
+      const length = runtime.profile.fixedTrailLength;
+      if (length && this.trailAxis.set(p.vx, p.vy, p.vz).lengthSq() > 1e-10) {
+        // The particle is the head. Only the width axis turns to face the camera.
+        const axis = this.trailAxis.normalize();
+        this.position.addScaledVector(axis, -length / 2);
+        const view = this.trailNormal;
+        if (camera.matrixWorld) view.setFromMatrixPosition(camera.matrixWorld).sub(this.position);
+        else view.set(0, 0, 1).applyQuaternion(this.cameraQuat);
+        const width = this.trailAcross.crossVectors(axis, view);
+        if (width.lengthSq() < 1e-10) {
+          view.set(Math.abs(axis.x) < 0.9 ? 1 : 0, Math.abs(axis.x) < 0.9 ? 0 : 1, 0);
+          width.crossVectors(axis, view);
+        }
+        width.normalize();
+        this.matrix.makeBasis(width, axis, view.crossVectors(width, axis))
+          .scale(this.scale.set(size, length, 1)).setPosition(this.position);
+      } else {
+        this.scale.set(size, size, 1);
+        const facing = runtime.profile.horizontal ? this.groundQuat : this.cameraQuat;
+        if (p.roll) this.rolledQuat.set(0, 0, Math.sin(p.roll / 2), Math.cos(p.roll / 2)).premultiply(facing);
+        this.matrix.compose(this.position, p.roll ? this.rolledQuat : facing, this.scale);
+      }
       this.mesh.setMatrixAt(i, this.matrix);
       this.color.setRGB(p.r, p.g, p.b);
       if (runtime.fadeTarget && runtime.profile.colorFade) {
@@ -448,6 +475,9 @@ export class PcfEffectField {
         .applyQuaternion(this.orientation);
     }
     const speed = lerp(profile.speedMin, profile.speedMax, rand());
+    // 位置和径向速度使用同一偏置方向，保持发射器给定的内外半径。
+    const radial = this.trailAxis.set(dx, dy, dz);
+    if (bias) radial.set(dx * bias[0], dy * bias[1], dz * bias[2]).normalize();
     const box = profile.spawnBox;
     const offX = (profile.spawnOffset?.[0] ?? 0) + (box ? lerp(box[0][0], box[1][0], rand()) : 0);
     const offY = (profile.spawnOffset?.[1] ?? 0) + (box ? lerp(box[0][1], box[1][1], rand()) : 0);
@@ -455,19 +485,20 @@ export class PcfEffectField {
     const back = !profile.lockToControlPoint && step > 0 ? Math.min(1, age / step) : 0;
     const particle = {
       layerIndex,
-      x: (point ? point.x - point.vx * age : this.originX + lerp(this.offset.x, this.previousOffset.x, back)) + offX + dx * spreadRadius * (bias?.[0] ?? 1),
-      y: (point ? point.y - point.vy * age : this.originY + lerp(this.offset.y, this.previousOffset.y, back)) + offY + dy * spreadRadius * (bias?.[1] ?? 1),
-      z: (point ? point.z - point.vz * age : this.originZ + lerp(this.offset.z, this.previousOffset.z, back)) + offZ + dz * spreadRadius * (bias?.[2] ?? 1),
-      vx: dx * speed + velocity.x,
-      vy: dy * speed + velocity.y,
-      vz: dz * speed + velocity.z,
+      x: (point ? point.x - point.vx * age : this.originX + lerp(this.offset.x, this.previousOffset.x, back)) + offX + radial.x * spreadRadius,
+      y: (point ? point.y - point.vy * age : this.originY + lerp(this.offset.y, this.previousOffset.y, back)) + offY + radial.y * spreadRadius,
+      z: (point ? point.z - point.vz * age : this.originZ + lerp(this.offset.z, this.previousOffset.z, back)) + offZ + radial.z * spreadRadius,
+      vx: radial.x * speed + velocity.x,
+      vy: radial.y * speed + velocity.y,
+      vz: radial.z * speed + velocity.z,
       age: 0,
-      life: lerp(profile.lifeMin, profile.lifeMax, rand()),
+      life: lerp(profile.lifeMin, profile.lifeMax, rand() ** (profile.lifetimeExponent ?? 1)),
+      roll: profile.rotationDegrees ? lerp(...profile.rotationDegrees, rand()) * Math.PI / 180 : 0,
       size: lerp(profile.sizeMin, profile.sizeMax, rand()),
       r: this.color.r,
       g: this.color.g,
       b: this.color.b,
-      alpha: profile.alpha,
+      alpha: profile.alphaRange ? lerp(...profile.alphaRange, rand()) : profile.alpha,
       fadeIn: profile.fadeIn ?? 0,
       fadeOut: profile.fadeOut ?? 0,
       gravityY: profile.gravityY,

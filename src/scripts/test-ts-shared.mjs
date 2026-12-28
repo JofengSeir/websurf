@@ -2093,6 +2093,41 @@ test('PCF: short alpha decay preserves the leading edge and dims overlapping tra
   }
 });
 
+test('PCF: fixed trails end at the moving head and biased radial emission preserves its plane', async () => {
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-trail');
+  const { collectMapPcfProfiles } = await loadTsBundle('src/renderer-shared/scene/particle-profiles.ts', 'pcf-map');
+  const base = {
+    colorMin: 0xffffff, colorMax: 0xffffff, rate: 0, capacity: 1, burst: 1, lifeMin: 1, lifeMax: 5,
+    lifetimeExponent: 2, sizeMin: 8, sizeMax: 8, gravityY: 0, alpha: 1, alphaRange: [0, 1],
+    spread: 0, speedMin: 0, speedMax: 0,
+  };
+  const profiles = collectMapPcfProfiles({ asset: { extras: { vbsp_pcf_profiles: {
+    beam: { layers: [{ ...base, localVelocity: [[0, 100, 0], [0, 100, 0]], fixedTrailLength: 1000 }] },
+    ring: { layers: [{ ...base, distanceBias: [1, 0, 1], spread: 100, spreadMin: 100, speedMin: 80, speedMax: 80,
+      radiusScales: [[0, 1, 1, 3, 5]], easedRadiusCurves: [0], rotationDegrees: [90, 90] }] },
+  } } } });
+  const create = name => new PcfEffectField({ origin: [0, 0, 0] }, profiles.get(name), null, false, () => 0.25);
+  const beam = create('beam'), ring = create('ring');
+  const camera = { getWorldQuaternion: q => q.identity() };
+  try {
+    beam.update(0.25, camera);
+    const m = beam.mesh.instanceMatrix.array;
+    assert.equal(m[5], 1000);
+    assert.equal(m[13] + m[5] / 2, 25);
+    assert.equal(beam.particles[0].alpha, 0.25);
+    assert.equal(beam.particles[0].life, 1.25);
+    ring.update(1.25 / 4, camera);
+    const p = ring.particles[0];
+    assert.equal(p.y, 0);
+    assert.equal(p.vy, 0);
+    assert.ok(Math.abs(Math.hypot(p.x, p.z) - 125) < 1e-5);
+    assert.ok(Math.abs(ring.mesh.instanceMatrix.array[1] - 10.5) < 1e-5);
+  } finally {
+    beam.dispose();
+    ring.dispose();
+  }
+});
+
 test('PCF: radius scale follows normalized lifetime without clipping large sprites', async () => {
   const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-scale');
   const field = new PcfEffectField({ origin: [0, 0, 0] }, { layers: [{
