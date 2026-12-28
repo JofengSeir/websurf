@@ -1163,8 +1163,7 @@ export class CinematicPostFx {
 			0,
 			BLOOM_SCALE_MAX,
 		);
-		const base = this.authoredBloom ? (this.renderer.capabilities.isWebGL2 ? 1 : 0.3) : BLOOM_BASE_STRENGTH;
-		let bloomStrength = base * bloomScale * bloomGain;
+		let bloomStrength = BLOOM_BASE_STRENGTH * bloomScale * bloomGain;
 		if (typeof dbg.sceneBloom === 'number' && Number.isFinite(dbg.sceneBloom)) {
 			bloomStrength = Math.max(0, dbg.sceneBloom);
 		}

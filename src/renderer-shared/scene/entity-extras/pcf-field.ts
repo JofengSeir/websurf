@@ -16,7 +16,7 @@ interface RuntimeLayer {
 
 // 连续加法光点按一个直径内的预计重叠数压缩增益，保留稀疏预警、单次爆发和环形轮廓。
 function streamGain(layer: PcfLayerProfile): number {
-  if (!layer.material?.includes('glow') || !layer.rate || layer.burst || layer.horizontal) return 1;
+  if (!layer.material?.includes('glow') || !layer.rate || layer.burst || (layer.authoredPool && layer.rate * layer.lifeMin > layer.capacity) || layer.horizontal) return 1;
   const diameter = (layer.sizeMin + layer.sizeMax) / 2;
   const speed = layer.localVelocity
     ? (Math.hypot(...layer.localVelocity[0]) + Math.hypot(...layer.localVelocity[1])) / 2
@@ -287,6 +287,11 @@ export class PcfEffectField {
     this.elapsed += step;
     for (let i = this.particles.length - 1; i >= 0; i--) {
       const p = this.particles[i];
+      if (this.layers[p.layerIndex].profile.lockToControlPoint) {
+        p.x += this.offset.x - this.previousOffset.x;
+        p.y += this.offset.y - this.previousOffset.y;
+        p.z += this.offset.z - this.previousOffset.z;
+      }
       if (!this.advance(p, step)) {
         this.layerCounts[p.layerIndex]--;
         this.particles[i] = this.particles[this.particles.length - 1];
@@ -309,12 +314,12 @@ export class PcfEffectField {
       if (profile.rate <= 0 || emitting <= 0) continue;
       // 按最长共存时间分摊有限槽位，避免整批占满后等整批死亡才重新发射。
       const window = Math.min(profile.lifeMax, duration > 0 ? duration : Infinity);
-      const rate = Math.min(profile.rate, Math.floor(profile.capacity) / Math.max(window, 1e-6));
+      const rate = profile.authoredPool ? profile.rate : Math.min(profile.rate, Math.floor(profile.capacity) / Math.max(window, 1e-6));
       if (!(rate > 0)) continue;
       layer.accumulator += rate * emitting;
       const due = Math.floor(layer.accumulator);
       layer.accumulator -= due;
-      for (let n = Math.min(due, profile.capacity) - 1; n >= 0; n--) {
+      for (let n = Math.min(due, Math.floor(profile.capacity) - this.layerCounts[i]) - 1; n >= 0; n--) {
         const age = this.elapsed - until + (layer.accumulator + n) / rate;
         this.spawn(i, age, step);
       }
@@ -356,6 +361,14 @@ export class PcfEffectField {
           const u = bias === 0.5 ? t : t ** (Math.log(Math.max(0.001, Math.min(0.999, bias))) / Math.log(0.5));
           size = p.size * Math.max(0, lerp(from, to, u));
         }
+      }
+      const minSize = runtime.profile.minScreenSize;
+      if (minSize && camera.projectionMatrix && camera.matrixWorldInverse) {
+        const view = camera.matrixWorldInverse.elements;
+        const depth = -(view[2] * p.x + view[6] * p.y + view[10] * p.z + view[14]);
+        const projection = camera.projectionMatrix.elements;
+        const clipW = projection[15] - projection[11] * depth;
+        size = Math.max(size, 2 * minSize * clipW / Math.abs(projection[5]));
       }
       this.scale.set(size, size, 1);
       this.matrix.compose(this.position, this.layers[p.layerIndex].profile.horizontal ? this.groundQuat : this.cameraQuat, this.scale);
@@ -439,7 +452,7 @@ export class PcfEffectField {
     const offX = (profile.spawnOffset?.[0] ?? 0) + (box ? lerp(box[0][0], box[1][0], rand()) : 0);
     const offY = (profile.spawnOffset?.[1] ?? 0) + (box ? lerp(box[0][1], box[1][1], rand()) : 0);
     const offZ = (profile.spawnOffset?.[2] ?? 0) + (box ? lerp(box[0][2], box[1][2], rand()) : 0);
-    const back = step > 0 ? Math.min(1, age / step) : 0;
+    const back = !profile.lockToControlPoint && step > 0 ? Math.min(1, age / step) : 0;
     const particle = {
       layerIndex,
       x: (point ? point.x - point.vx * age : this.originX + lerp(this.offset.x, this.previousOffset.x, back)) + offX + dx * spreadRadius * (bias?.[0] ?? 1),

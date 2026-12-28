@@ -1973,6 +1973,29 @@ test('渲染 Worker 无 document 时仍能构造光晕、光束和烟雾贴图',
   }
 });
 
+test('PCF: authored emission fills the pool and locked sprites follow their control point', async () => {
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-lock');
+  const field = new PcfEffectField({ origin: [0, 0, -100], angles: [0, 0, 0] }, { layers: [{
+    colorMin: 0xffffff, colorMax: 0xffffff, rate: 1000, capacity: 16, burst: 0, lifeMin: 8, lifeMax: 8,
+    spread: 0, sizeMin: 1, sizeMax: 1, speedMin: 0, speedMax: 0, gravityY: 0, alpha: 1,
+    authoredPool: true, lockToControlPoint: true, minScreenSize: 0.05,
+  }] }, null);
+  const camera = { getWorldQuaternion: q => q.identity(),
+    matrixWorldInverse: { elements: [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1] },
+    projectionMatrix: { elements: [1,0,0,0, 0,1,0,0, 0,0,-1,-1, 0,0,-2,0] } };
+  try {
+    field.update(0.02, camera);
+    assert.equal(field.mesh.count, 16);
+    assert.equal(field.mesh.instanceMatrix.array[0], 10);
+    field.setOffset([200, 10, -100]);
+    field.update(0.02, camera);
+    assert.equal(field.mesh.instanceMatrix.array[0], 20);
+    assert.ok(field.particles.every(p => p.x === 200 && p.y === 10 && p.z === -200));
+  } finally {
+    field.dispose();
+  }
+});
+
 test('PCF: continuous streams retain a fresh head under saturation and interpolate moving emitters', async () => {
   const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-stream');
   const field = new PcfEffectField({ origin: [0, 0, 0], angles: [0, 0, 0] }, { layers: [{

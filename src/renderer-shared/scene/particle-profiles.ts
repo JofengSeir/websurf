@@ -254,6 +254,9 @@ export const GLOW_PROFILES: Record<string, GlowProfile> = {
 export interface PcfLayerProfile {
   material?: string;
   spriteImage?: string;
+  minScreenSize?: number;
+  lockToControlPoint?: boolean;
+  authoredPool?: boolean;
   /** VMT 折射强度（有符号）和模糊半径。 */
   refract?: [number, number];
   bitmap?: ImageBitmap;
@@ -413,6 +416,9 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
       if (!l || typeof l.colorMin !== 'number' || typeof l.colorMax !== 'number') continue;
       layers.push({
         material: typeof l.material === 'string' ? l.material : undefined,
+        minScreenSize: typeof l.minScreenSize === 'number' && l.minScreenSize > 0 && l.minScreenSize <= 1 ? l.minScreenSize : undefined,
+        authoredPool: l.authoredPool === true,
+        lockToControlPoint: l.lockToControlPoint === true,
         spriteImage: typeof l.spriteImage === 'string' ? l.spriteImage : undefined,
         refract: Array.isArray(l.refract) && l.refract.length === 2 && l.refract.every(Number.isFinite)
           ? l.refract : undefined,

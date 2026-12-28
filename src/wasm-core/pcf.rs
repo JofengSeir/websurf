@@ -29,6 +29,10 @@ pub struct PcfLayerExport {
     pub refract: Option<[f32; 2]>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sprite_image: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min_screen_size: Option<f32>,
+    pub lock_to_control_point: bool,
+    pub authored_pool: bool,
     pub life_min: f32,
     pub life_max: f32,
     pub rate: f32,
@@ -416,8 +420,9 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         .get("max_particles")
         .and_then(DmxValue::as_i32);
     let max_particles = authored_capacity.unwrap_or(MAX_CAPACITY as i32)
-        .clamp(1, MAX_CAPACITY as i32) as u32;
+        .clamp(1, 4096) as u32;
 
+    let mut lock_to_control_point = false;
     let mut alpha_decay = None;
     let mut color_fade = None;
     let mut color_min = rgb_u32(base_color);
@@ -568,7 +573,10 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 .and_then(|v| v.as_str())
                 .unwrap_or(op.name.as_str())
                 .to_ascii_lowercase();
-            if fn_name.contains("movement basic") {
+            if fn_name == "movement lock to control point" {
+                lock_to_control_point = op.attrs.get("control point number")
+                    .and_then(DmxValue::as_i32).unwrap_or(0) == 0;
+            } else if fn_name.contains("movement basic") {
                 let start_fade_in = op
                     .attrs
                     .get("operator start fadein")
@@ -641,12 +649,8 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     let size_min = radius_min * 2.0;
     let size_max = radius_max * 2.0;
     // 省略容量时按最长共存时间预留实例，不让连续发射器被固定的缺省值限速。
-    let capacity = if authored_capacity.is_some() {
-        max_particles
-    } else {
-        let overlap = if duration > 0.0 { duration.min(life_max) } else { life_max };
-        burst.saturating_add((rate * overlap).ceil() as u32).clamp(1, MAX_CAPACITY)
-    };
+    let overlap = if duration > 0.0 { duration.min(life_max) } else { life_max };
+    let capacity = burst.saturating_add((rate * overlap).ceil() as u32).clamp(1, max_particles);
 
     Some(PcfLayerExport {
         color_min,
@@ -656,6 +660,9 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         size_max,
         radius_scales,
         sprite_image: None,
+        min_screen_size: None,
+        lock_to_control_point,
+        authored_pool: authored_capacity.is_some_and(|n| n > 0 && n <= max_particles as i32),
         refract: None,
         material: sys.attrs.get("material").and_then(DmxValue::as_str)
             .unwrap_or_default().replace('\\', "/").to_ascii_lowercase(),
@@ -695,10 +702,16 @@ fn single_sprite(data: &[u8]) -> Option<SheetSprite> {
 }
 
 // 无 sheet 的单帧贴图直接使用；图集必须按资源 0x10 的 UV 裁出静态序列。
-fn sheet_sprite(bsp: &Bsp, sys: &DmxElement) -> Option<SheetSprite> {
+fn sheet_sprite(bsp: &Bsp, sys: &DmxElement, layer: &mut PcfLayerExport) -> Option<SheetSprite> {
     let path = sys.attrs.get("material")?.as_str()?.replace('\\', "/").to_ascii_lowercase();
     let vmt = bsp.pack.get(&format!("materials/{path}")).ok()??;
     let text = std::str::from_utf8(&vmt).ok()?.to_ascii_lowercase();
+    let mut params = text.lines().map(|l| l.split("//").next().unwrap_or_default())
+        .flat_map(|l| l.split(|c: char| c.is_whitespace() || c == '"')).filter(|s| !s.is_empty());
+    if params.any(|key| key == "$minsize") {
+        layer.min_screen_size = params.next().and_then(|v| v.parse::<f32>().ok())
+            .filter(|v| *v > 0.0 && *v <= 1.0);
+    }
     let mut tokens = text.split(|c: char| c.is_whitespace() || c == '"').filter(|s| !s.is_empty());
     tokens.find(|s| *s == "$basetexture")?;
     let texture = tokens.next()?.replace('\\', "/");
@@ -756,7 +769,7 @@ fn collect_system_layers(
     let parent = out.len();
     if let Some(mut layer) = extract_layer_from_system(elems, sys_idx) {
         layer.delay += delay;
-        layer.sprite = sheet_sprite(bsp, &elems[sys_idx]);
+        layer.sprite = sheet_sprite(bsp, &elems[sys_idx], &mut layer);
         out.push(layer);
     }
     let Some(sys) = elems.get(sys_idx) else { return };
