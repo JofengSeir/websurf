@@ -1064,10 +1064,9 @@ function breakBreakable(entity: Entity, activator: Entity | null): void {
   entity.runtime.host.setBrushEnabled?.(entity.index, false);
   fire(entity, 'OnBreak', activator);
   if (entity.targetname) {
-    const parentKey = entity.targetname.toLowerCase();
     for (const child of [...(entity.runtime.entList?.entities ?? [])]) {
       if (child === entity || child.markedForDeletion) continue;
-      if (child.getString('parentname', '').trim().toLowerCase() !== parentKey) continue;
+      if (child.moveParent() !== entity) continue;
       const cls = child.classname.toLowerCase();
       if (
         cls.startsWith('prop_dynamic')

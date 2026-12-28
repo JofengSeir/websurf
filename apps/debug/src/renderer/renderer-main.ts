@@ -579,6 +579,12 @@ export class RendererMain extends RendererMainBase {
       teleportJson,
       mapName,
       onEntityEvent: (event) => {
+        if (event.kind === 'button:filter-rejected') {
+          const filter = this.gameplay?.system?.getEntity(event.entityIndex);
+          const expected = filter?.getString('filtername', '');
+          const condition = filter?.getBool('negated', false) ? '排除' : '要求';
+          this.onChatMessage?.(`[F] ${event.detail} 名称过滤未通过 · 当前 ${event.activatorName || '未命名'} · ${condition} ${expected || '未命名'}`);
+        }
         this.onEntityEvent?.(event);
       },
       onChatMessage: (text) => this.onChatMessage?.(text),

@@ -246,6 +246,16 @@ export class EntitySystem implements EntityRuntime {
       created.push(entity);
     }
 
+    // 在 spawn 回调前绑定同批父体，保留名称的并发实例不能抢走彼此的子实体。
+    const members = new Map<string, Entity>();
+    for (const entity of created) {
+      const name = entity.targetname.trim().toLowerCase();
+      if (name && !members.has(name)) members.set(name, entity);
+    }
+    for (const entity of created) {
+      const key = entity.getString('parentname').trim().toLowerCase();
+      if (key && members.has(key)) entity.moveParent(members);
+    }
     // Preserve Names 允许多列车同时保留相同的轨道名。实例内引用优先，外部 I/O 仍用全局名字。
     if (created.some(e => e.classname === 'func_tracktrain')) {
       const tracks = new Map<string, Entity>();

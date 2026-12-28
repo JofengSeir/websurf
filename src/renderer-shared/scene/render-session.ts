@@ -646,7 +646,7 @@ export class RenderSession {
       (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.attachEntityHierarchy(entityBlocks);
     }
     if (this.dynGroups.size > 0) {
-      this.dynamicAmbient.collect(this.dynGroups);
+      this.dynamicAmbient.collect(this.dynGroups, entityBlocks);
     }
     // 合并后的块把顶点烘焙成世界坐标、local 矩阵清成单位阵，但 `matrixWorld` 要等一次 updateMatrixWorld 才会跟上（mergeIntoChunks 里只调了 `m.updateMatrix`，从未刷新 matrixWorld；`renderer.compile` 也不刷）。
     this.root.updateMatrixWorld(true);

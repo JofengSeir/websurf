@@ -214,7 +214,7 @@ export class Entity implements EntityLike {
   private boundParent?: Entity;
 
   /** 命名只用于首次解析。保持实体身份，避免同名实例或改名改变挂接目标。 */
-  moveParent(): Entity | null {
+  moveParent(instance?: ReadonlyMap<string, Entity>): Entity | null {
     if (this.boundParent?.markedForDeletion) {
       this.set('parentname', '');
       return null;
@@ -222,7 +222,7 @@ export class Entity implements EntityLike {
     if (this.boundParent) return this.boundParent;
     const name = this.getString('parentname').trim();
     if (!name || name.startsWith('!')) return null;
-    const parent = this.runtime.entList?.findFirstByName(name);
+    const parent = instance?.get(name.toLowerCase()) ?? this.runtime.entList?.findFirstByName(name);
     if (!parent || parent === this || parent.markedForDeletion) return null;
     this.boundParent = parent;
     return parent;

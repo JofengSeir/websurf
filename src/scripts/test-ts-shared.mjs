@@ -1298,6 +1298,19 @@ test('dynamic-ambient: 移动重采样保留 prop cube gain 并叠加 WorldLight
   tracker.remove(8);
   tracker.clear();
   assert.equal(disposed, 1);
+  tracker.collect(new Map([[0, group]]), [{ lightingorigin: 'Probe' },
+    { classname: 'info_target', targetname: 'probe', origin: '10 20 30' }]);
+  const clone = group.clone(true);
+  clone.position.set(100, 200, 300);
+  tracker.registerClone(10, clone);
+  const samples = [];
+  fakePvs.getLitAmbientCubeAt = (pos, out) => { samples.push({ ...pos }); out.set(raw); return true; };
+  tracker.update(fakePvs, now);
+  clone.position.y += 512;
+  tracker.markMoved(10);
+  tracker.update(fakePvs, now + 500);
+  assert.deepEqual(samples, [{ x: 20, y: 30, z: 10 }, { x: 20, y: 30, z: 10 }]);
+  tracker.clear();
 });
 
 const { effectivePropCubeGain, setWorldLightsPropCubeGainActive } = await loadTsBundle(
@@ -6484,6 +6497,29 @@ test('entity-io: 负延迟原样入队并在下一次 ServiceEvents 立即派发
     sys.frame(0);
     assert.equal(sys.eventQueue.pendingCount, 0);
     assert.equal(sys.getEntity(1), undefined, '负延迟事件在下一次 ServiceEvents 立即派发');
+  } finally {
+    sys.dispose();
+  }
+});
+
+test('point-template: preserved names keep buttons and particles on their own instance', () => {
+  const { sys } = s6Load([
+    ['classname', 'point_template', 'targetname', 'kit', 'spawnflags', '2',
+      'Template01', 'button', 'Template02', 'glow', 'Template03', 'carrier'],
+    ['classname', 'func_button', 'targetname', 'button', 'parentname', 'carrier'],
+    ['classname', 'info_particle_system', 'targetname', 'glow', 'parentname', 'button'],
+    ['classname', 'weapon_elite', 'targetname', 'carrier'],
+  ]);
+  try {
+    sys.acceptInputOn('kit', 'ForceSpawn');
+    sys.acceptInputOn('kit', 'ForceSpawn');
+    const instances = name => sys.entList.entities.filter(e => e.targetname === name && !e.markedForDeletion);
+    const carriers = instances('carrier'), buttons = instances('button'), glows = instances('glow');
+    assert.equal(carriers.length, 2);
+    assert.equal(buttons[1].moveParent()?.index, carriers[1].index);
+    assert.equal(glows[1].moveParent()?.index, buttons[1].index);
+    carriers[0].acceptInput('KillHierarchy', null, null, Variant.void(), 0);
+    assert.ok(glows[0].markedForDeletion && !glows[1].markedForDeletion);
   } finally {
     sys.dispose();
   }

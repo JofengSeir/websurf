@@ -21,7 +21,16 @@ export const BaseFilterClass: EntityClass = {
       // InputTestActivator 用 pCaller 作 caller、pActivator 作被测实体，
       // 并把 pActivator 原样透传为输出的 activator（filters.cpp:65-72）。
       if (passesFilter(e, caller, tested)) e.fire('OnPass', tested, e);
-      else e.fire('OnFail', tested, e);
+      else {
+        if (tested.isPlayer() && caller?.classname === 'func_button' && e.classname === 'filter_activator_name') {
+          e.runtime.emit({
+            kind: 'button:filter-rejected', entityIndex: e.index, classname: e.classname,
+            targetname: e.targetname, activatorName: tested.targetname,
+            detail: caller.targetname || String(caller.index),
+          });
+        }
+        e.fire('OnFail', tested, e);
+      }
     }),
   ],
 };
