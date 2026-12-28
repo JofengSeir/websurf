@@ -225,6 +225,8 @@ const APP_ONLY_ALLOW = {
   'src/renderer-shared/scene/player-hull-ghost.ts': ['debug'],
   // 武器原型（控制器、第一人称 92FS 枪模与弹药状态）：当前暂留 debug 阶段验证，待定型后再决定是否下放 game / viewer。
   'src/ts-shared/app/weapon-controller.ts': ['debug'],
+  'src/renderer-shared/weapon/pistol.json': ['debug'],
+  'src/renderer-shared/weapon/pistol-model.ts': ['debug'],
   'src/renderer-shared/weapon/weapon-visuals.ts': ['debug'],
   'src/renderer-shared/weapon/world-weapon-visuals.ts': ['debug'],
   'src/ts-shared/gameplay/weapons/weapon-simulation.ts': ['debug'],

@@ -46,10 +46,8 @@ export class WeaponController implements WeaponControllerLike {
   private loaded = false;
   private disposed = false;
   private hud: HTMLDivElement | null = null;
-  private hudNameEl: HTMLDivElement | null = null;
   private hudCurEl: HTMLSpanElement | null = null;
   private hudMaxEl: HTMLSpanElement | null = null;
-  private hudBarTrack: HTMLDivElement | null = null;
   private hudBarFill: HTMLDivElement | null = null;
   private lastHudKey = '';
   private shotTimer: ReturnType<typeof setTimeout> | null = null;
@@ -84,40 +82,35 @@ export class WeaponController implements WeaponControllerLike {
     const root = document.createElement('div');
     root.id = HUD_ID;
     root.style.cssText =
-      'position:fixed;right:24px;bottom:52px;z-index:2147482000;display:none;pointer-events:none;' +
-      'min-width:110px;padding:7px 11px 6px 12px;border-radius:3px;' +
-      'border-right:2px solid rgba(196,224,238,.42);' +
-      'background:linear-gradient(135deg,rgba(8,12,16,.34),rgba(8,12,16,.14));' +
-      'backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);' +
-      'color:rgba(234,244,250,.9);font-family:ui-monospace,SFMono-Regular,Consolas,monospace;' +
-      'text-align:right;white-space:nowrap;user-select:none;' +
-      'transform:perspective(640px) rotateY(-6deg);transform-origin:100% 100%;' +
-      'transition:opacity .38s ease,transform .12s ease,border-color .22s ease;';
-
+      'position:fixed;right:16px;bottom:42px;z-index:2147482000;display:none;pointer-events:none;' +
+      'width:clamp(110px,9vw,150px);padding:8px 12px 10px 14px;box-sizing:content-box;user-select:none;' +
+      'background:linear-gradient(105deg,#09141dbd,#080f16ed);backdrop-filter:blur(8px);' +
+      'clip-path:polygon(12px 0,100% 0,100% 100%,0 100%,0 12px);border-right:3px solid currentColor;' +
+      'font:600 11px/1.2 system-ui,sans-serif;letter-spacing:.12em;white-space:nowrap;' +
+      'transition:opacity .28s,transform .08s,color .18s;';
     const nameEl = document.createElement('div');
-    nameEl.style.cssText =
-      'font-size:10px;line-height:1.2;letter-spacing:.08em;color:rgba(208,224,236,.58);' +
-      'text-shadow:0 1px 2px rgba(0,0,0,.55);';
-
+    nameEl.style.cssText = 'display:flex;align-items:center;gap:5px;';
+    const icon = document.createElement('span');
+    icon.style.cssText = 'width:27px;height:17px;';
+    icon.innerHTML = '<svg viewBox="0 0 40 24" fill="currentColor" aria-hidden="true">' +
+      '<path opacity=".48" d="M9 1h30v6h-8V4H9z"/>' +
+      '<path fill-rule="evenodd" d="M1 6h28v7h-3l3 9h-8l-3-7h-6l-2-3H1zm12 6 1 2h4l-1-2z"/></svg>';
+    const label = document.createElement('span');
+    label.textContent = WEAPON_ELITE.displayName;
+    nameEl.appendChild(icon);
+    nameEl.appendChild(label);
     const row = document.createElement('div');
-    row.style.cssText =
-      'display:flex;align-items:baseline;justify-content:flex-end;gap:4px;margin-top:2px;' +
-      'font-variant-numeric:tabular-nums;text-shadow:0 1px 3px rgba(0,0,0,.6);';
-
+    row.style.cssText = 'display:flex;align-items:baseline;justify-content:flex-end;gap:7px;font-variant-numeric:tabular-nums;';
     const curEl = document.createElement('span');
-    curEl.style.cssText = 'font-size:21px;font-weight:500;line-height:1.05;letter-spacing:.02em;';
-
+    curEl.style.cssText = 'font:700 clamp(26px,2.2vw,36px)/1.1 Consolas,monospace;letter-spacing:-.04em;';
     const maxEl = document.createElement('span');
-    maxEl.style.cssText = 'font-size:11px;font-weight:400;line-height:1;color:rgba(186,206,218,.48);';
-
+    maxEl.style.cssText = 'font:600 14px Consolas,monospace;color:#aec1ce;';
     const barTrack = document.createElement('div');
     barTrack.style.cssText =
-      'height:2px;margin-top:5px;border-radius:1px;overflow:hidden;background:rgba(255,255,255,.1);';
-
+      'height:6px;margin-top:6px;background:#ffffff32;transform:skewX(-12deg);' +
+      `mask-image:repeating-linear-gradient(90deg,#000 0 calc(100% / ${WEAPON_ELITE.magazineSize} - 1px),transparent 0 calc(100% / ${WEAPON_ELITE.magazineSize}));`;
     const barFill = document.createElement('div');
-    barFill.style.cssText =
-      'height:100%;width:100%;background:rgba(196,224,238,.68);transform-origin:100% 50%;' +
-      'transition:transform .14s ease,background-color .2s ease;';
+    barFill.style.cssText = 'height:100%;background:currentColor;transform-origin:left;transition:transform .06s linear;';
 
     row.appendChild(curEl);
     row.appendChild(maxEl);
@@ -128,10 +121,8 @@ export class WeaponController implements WeaponControllerLike {
     document.body.appendChild(root);
 
     this.hud = root;
-    this.hudNameEl = nameEl;
     this.hudCurEl = curEl;
     this.hudMaxEl = maxEl;
-    this.hudBarTrack = barTrack;
     this.hudBarFill = barFill;
     return root;
   }
@@ -139,90 +130,44 @@ export class WeaponController implements WeaponControllerLike {
   /** 开火/换弹/装备时短暂提亮，闲置后自动降不透明度融入视野。 */
   private wakeHud(kick = false): void {
     if (!this.hud) return;
-    this.hud.style.opacity = '0.9';
+    this.hud.style.opacity = '1';
     if (kick) {
-      this.hud.style.transform = 'perspective(640px) rotateY(-6deg) translateY(1.5px)';
+      this.hud.style.transform = 'translateY(2px)';
       if (this.hudKickTimer) clearTimeout(this.hudKickTimer);
       this.hudKickTimer = setTimeout(() => {
-        if (this.hud) this.hud.style.transform = 'perspective(640px) rotateY(-6deg)';
+        if (this.hud) this.hud.style.transform = 'none';
       }, 75);
     }
     if (this.hudFadeTimer) clearTimeout(this.hudFadeTimer);
     this.hudFadeTimer = setTimeout(() => {
       if (this.hud && this.state.isEquipped && !this.state.reloading) {
-        this.hud.style.opacity = '0.48';
+        this.hud.style.opacity = '0.86';
       }
     }, 2200);
   }
 
+  private reloadSegments = 0;
+
   private syncHud(): void {
     const root = this.ensureHud();
-    if (!root || !this.hudNameEl || !this.hudCurEl || !this.hudMaxEl || !this.hudBarTrack || !this.hudBarFill) return;
-    const key = !this.loaded
-      ? 'off'
-      : !this.state.isEquipped
-        ? (this.debugGrant ? 'hint' : 'off')
-        : this.state.infinite
-          ? 'infinite'
-          : this.state.reloading
-            ? 'reload'
-            : `ammo:${this.state.magazine}/${WEAPON_ELITE.magazineSize}`;
+    if (!root || !this.hudCurEl || !this.hudMaxEl || !this.hudBarFill) return;
+    const { isEquipped, infinite, reloading, magazine } = this.state;
+    const capacity = WEAPON_ELITE.magazineSize;
+    const key = !this.loaded || !isEquipped ? 'off' : infinite ? 'infinite' : reloading ? 'reload' : String(magazine);
     if (key === this.lastHudKey) return;
     this.lastHudKey = key;
-    this.visuals?.setReloading?.(this.state.reloading);
-    if (key === 'off') {
-      root.style.display = 'none';
-      this.onStateChange?.();
-      return;
-    }
-    root.style.display = 'block';
-    if (key === 'hint') {
-      if (this.hudFadeTimer) clearTimeout(this.hudFadeTimer);
-      root.style.opacity = '0.42';
-      root.style.borderRightColor = 'rgba(186,206,218,.24)';
-      this.hudNameEl.textContent = WEAPON_ELITE.displayName;
-      this.hudCurEl.style.fontSize = '11px';
-      this.hudCurEl.style.color = 'rgba(206,222,234,.72)';
-      this.hudCurEl.textContent = '按 B 领取';
-      this.hudMaxEl.textContent = '';
-      this.hudBarTrack.style.display = 'none';
-    } else if (key === 'reload') {
-      this.wakeHud(false);
-      root.style.borderRightColor = 'rgba(196,224,238,.55)';
-      this.hudNameEl.textContent = WEAPON_ELITE.displayName;
-      this.hudCurEl.style.fontSize = '13px';
-      this.hudCurEl.style.color = 'rgba(208,232,244,.86)';
-      this.hudCurEl.textContent = '换弹中…';
-      this.hudMaxEl.textContent = '';
-      this.hudBarTrack.style.display = 'block';
-      this.hudBarFill.style.backgroundColor = 'rgba(196,224,238,.45)';
-      this.hudBarFill.style.transform = 'scaleX(0.35)';
-    } else if (key === 'infinite') {
-      this.wakeHud(false);
-      root.style.borderRightColor = 'rgba(196,224,238,.55)';
-      this.hudNameEl.textContent = WEAPON_ELITE.displayName;
-      this.hudCurEl.style.fontSize = '21px';
-      this.hudCurEl.style.color = 'rgba(236,245,250,.92)';
-      this.hudCurEl.textContent = '∞';
-      this.hudMaxEl.textContent = '';
-      this.hudBarTrack.style.display = 'block';
-      this.hudBarFill.style.backgroundColor = 'rgba(196,224,238,.68)';
-      this.hudBarFill.style.transform = 'scaleX(1)';
-    } else {
-      const ratio = Math.max(0, Math.min(1, this.state.magazine / WEAPON_ELITE.magazineSize));
-      const empty = this.state.magazine === 0;
-      const low = this.state.magazine <= 6;
-      const accent = empty ? 'rgba(229,107,107,.85)' : low ? 'rgba(240,179,92,.85)' : 'rgba(196,224,238,.68)';
-      this.wakeHud(false);
-      root.style.borderRightColor = empty ? 'rgba(229,107,107,.65)' : low ? 'rgba(240,179,92,.62)' : 'rgba(196,224,238,.42)';
-      this.hudNameEl.textContent = WEAPON_ELITE.displayName;
-      this.hudCurEl.style.fontSize = '21px';
-      this.hudCurEl.style.color = empty ? '#e56b6b' : low ? '#f0b35c' : 'rgba(236,245,250,.92)';
-      this.hudCurEl.textContent = String(this.state.magazine);
-      this.hudMaxEl.textContent = ` / ${WEAPON_ELITE.magazineSize}`;
-      this.hudBarTrack.style.display = 'block';
-      this.hudBarFill.style.backgroundColor = accent;
-      this.hudBarFill.style.transform = `scaleX(${ratio.toFixed(3)})`;
+    this.reloadSegments = 0;
+    this.visuals?.setReloading?.(reloading);
+    root.style.display = key === 'off' ? 'none' : 'block';
+    if (key !== 'off') {
+      this.wakeHud();
+      const ratio = infinite ? 1 : magazine / capacity;
+      const low = !reloading && ratio <= 0.2;
+      root.style.color = reloading ? '#84caff' : low ? (magazine ? '#ffbf64' : '#ff7474') : '#74efdb';
+      this.hudCurEl.style.color = low ? 'inherit' : '#f2f8ff';
+      this.hudCurEl.textContent = infinite ? '∞' : String(magazine);
+      this.hudMaxEl.textContent = reloading ? '换弹中' : infinite ? '无限' : ` / ${capacity}`;
+      this.hudBarFill.style.transform = `scaleX(${reloading ? 0 : ratio})`;
     }
     this.onStateChange?.();
   }
@@ -271,6 +216,13 @@ export class WeaponController implements WeaponControllerLike {
     }
     if (!result) {
       if (reloading !== this.state.reloading) this.syncHud();
+      else if (reloading && this.hudBarFill) {
+        const progress = Math.floor(this.state.reloadProgress * WEAPON_ELITE.magazineSize);
+        if (progress !== this.reloadSegments) {
+          this.reloadSegments = progress;
+          this.hudBarFill.style.transform = `scaleX(${progress / WEAPON_ELITE.magazineSize})`;
+        }
+      }
       return;
     }
     try {
@@ -473,10 +425,8 @@ export class WeaponController implements WeaponControllerLike {
     }
     this.hud?.remove();
     this.hud = null;
-    this.hudNameEl = null;
     this.hudCurEl = null;
     this.hudMaxEl = null;
-    this.hudBarTrack = null;
     this.hudBarFill = null;
     if (this.overlayArmed) this.host.setFrameOverlay(null);
     this.overlayArmed = false;

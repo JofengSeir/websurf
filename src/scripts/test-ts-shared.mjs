@@ -12192,8 +12192,7 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     controller.step(0);
     const hud = dom.document.getElementById('weapons-hud');
     assert.ok(hud, '地图载入后立即创建武器 HUD');
-    assert.equal(hud.style.display, 'block');
-    assert.match(hud.textContent, /双持贝瑞塔.*按 B/);
+    assert.equal(hud.style.display, 'none');
     assert.equal(controller.canUsePrimaryAttack(), false);
 
     const idle = mouseDown();
@@ -12201,6 +12200,7 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     assert.equal(calls.length, 0, '未装备时不调用枪械攻击');
     dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
     assert.equal(controller.canUsePrimaryAttack(), true);
+    assert.equal(hud.style.display, 'block');
     assert.match(hud.textContent, /双持贝瑞塔.*30 \/ 30/);
     assert.equal(typeof overlay, 'function', '装备后注册 debug 第一人称 3D 叠加层');
     overlay(renderer);
@@ -12268,13 +12268,19 @@ test('枪械核心: 未装备不接管主攻击，B 测试枪，fired 门控扣�
     dom.dispatchWindow('mouseup', { button: 0 });
     assert.match(hud.textContent, /26 \/ 30/, '按住期间下一帧间隔后再次开火');
 
+    assert.equal(controller.reloadWeapon(), true);
+    controller.step(0.25);
+    assert.match(hud.textContent, /换弹中/);
     controller.onMapLoad();
     assert.equal(controller.canUsePrimaryAttack(), false, '换图后收起测试枪');
-    assert.match(hud.textContent, /双持贝瑞塔.*按 B/);
+    assert.equal(hud.style.display, 'none');
     assert.equal(overlay, null, '换图卸载上一场景的 3D 叠加');
     assert.equal(overlayClears, 1);
     dom.dispatchWindow('keydown', { code: 'KeyB', repeat: false, target: null });
     assert.equal(typeof overlay, 'function', '换图后重新领枪再次注册 3D 叠加');
+    assert.equal(controller.unequipWeapon(), true);
+    assert.equal(hud.style.display, 'none');
+    controller.grantDebugWeapon();
     controller.dispose();
     assert.equal(overlay, null, '控制器卸载注销 3D 叠加');
     assert.equal(dom.document.getElementById('weapons-hud'), null, '卸载后移除 HUD');

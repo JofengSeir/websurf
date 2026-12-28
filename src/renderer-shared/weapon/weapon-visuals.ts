@@ -1,4 +1,4 @@
-/** 枪械第一人称叠加层：双持贝瑞塔 92FS 程序化三维枪模、套筒后坐、抛壳、多瓣枪口焰与命中火花。 */
+import { pistolParts } from './pistol-model.js';
 import * as THREE from 'three';
 import type { ViewHit, ViewRay } from './types.js';
 
@@ -18,7 +18,7 @@ interface GunRig {
   side: -1 | 1;
   root: THREE.Group;
   slide: THREE.Group;
-  hammer: THREE.Mesh;
+  hammer: THREE.Group;
   muzzle: THREE.Object3D;
   ejectionPort: THREE.Object3D;
   flash: THREE.Group;
@@ -45,123 +45,6 @@ interface TimedEffect {
 interface OverlayRenderer {
   getSize(target: THREE.Vector2): THREE.Vector2;
   render(scene: THREE.Scene, camera: THREE.Camera): void;
-}
-
-const addBox = (
-  three: ThreeNamespace,
-  parent: THREE.Object3D,
-  material: THREE.Material,
-  width: number,
-  height: number,
-  depth: number,
-  x: number,
-  y: number,
-  z: number,
-  rx = 0,
-  ry = 0,
-  rz = 0,
-): THREE.Mesh => {
-  const mesh = new three.Mesh(new three.BoxGeometry(width, height, depth), material);
-  mesh.position.set(x, y, z);
-  if (rx !== 0 || ry !== 0 || rz !== 0) mesh.rotation.set(rx, ry, rz);
-  parent.add(mesh);
-  return mesh;
-};
-
-const addCylinder = (
-  three: ThreeNamespace,
-  parent: THREE.Object3D,
-  material: THREE.Material,
-  radiusTop: number,
-  radiusBottom: number,
-  height: number,
-  radialSegments: number,
-  x: number,
-  y: number,
-  z: number,
-  rx = Math.PI / 2,
-  ry = 0,
-  rz = 0,
-): THREE.Mesh => {
-  const mesh = new three.Mesh(
-    new three.CylinderGeometry(radiusTop, radiusBottom, height, radialSegments),
-    material,
-  );
-  mesh.position.set(x, y, z);
-  mesh.rotation.set(rx, ry, rz);
-  parent.add(mesh);
-  return mesh;
-};
-
-/** 生成横向拉丝金属纹理（无 DOM 环境返回 null，退化为纯色 PBR 材质）。 */
-function makeBrushedMetalTexture(
-  three: ThreeNamespace,
-  baseHex: string,
-  streakAlpha: number,
-): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
-  const canvas = document.createElement('canvas');
-  if (!canvas || typeof canvas.getContext !== 'function') return null;
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, 128, 128);
-  let seed = 1337;
-  const rand = (): number => {
-    seed = (seed * 16807) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-  for (let y = 0; y < 128; y += 1) {
-    const bright = rand() > 0.5 ? 255 : 0;
-    ctx.fillStyle = `rgba(${bright},${bright},${bright},${(rand() * streakAlpha).toFixed(3)})`;
-    ctx.fillRect(0, y, 128, 1);
-  }
-  const tex = new three.CanvasTexture(canvas);
-  tex.wrapS = three.RepeatWrapping;
-  tex.wrapT = three.RepeatWrapping;
-  tex.needsUpdate = true;
-  return tex;
-}
-
-/** 生成菱形防滑纹握把纹理（无 DOM 环境返回 null）。 */
-function makeCheckeredGripTexture(three: ThreeNamespace): THREE.CanvasTexture | null {
-  if (typeof document === 'undefined' || typeof document.createElement !== 'function') return null;
-  const canvas = document.createElement('canvas');
-  if (!canvas || typeof canvas.getContext !== 'function') return null;
-  canvas.width = 128;
-  canvas.height = 128;
-  const ctx = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.fillStyle = '#3b281c';
-  ctx.fillRect(0, 0, 128, 128);
-  ctx.strokeStyle = 'rgba(18, 10, 6, 0.72)';
-  ctx.lineWidth = 2;
-  for (let i = -128; i < 256; i += 8) {
-    ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i + 128, 128);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(i + 128, 0);
-    ctx.lineTo(i, 128);
-    ctx.stroke();
-  }
-  ctx.strokeStyle = 'rgba(130, 92, 60, 0.28)';
-  ctx.lineWidth = 1;
-  for (let i = -128; i < 256; i += 8) {
-    ctx.beginPath();
-    ctx.moveTo(i + 2, 0);
-    ctx.lineTo(i + 130, 128);
-    ctx.stroke();
-  }
-  const tex = new three.CanvasTexture(canvas);
-  tex.wrapS = three.RepeatWrapping;
-  tex.wrapT = three.RepeatWrapping;
-  tex.repeat.set(2, 3);
-  tex.needsUpdate = true;
-  return tex;
 }
 
 const disposeTree = (root: THREE.Object3D): void => {
@@ -212,59 +95,6 @@ export class WeaponVisuals {
     this.gunRoot = new three.Group();
     this.size = new three.Vector2();
 
-    const slideTex = makeBrushedMetalTexture(three, '#9aa8b6', 0.14);
-    const frameTex = makeBrushedMetalTexture(three, '#2b343e', 0.08);
-    const gripTex = makeCheckeredGripTexture(three);
-
-    const frameMat = new this.three.MeshStandardMaterial({
-      color: 0x2a333d,
-      map: frameTex ?? undefined,
-      metalness: 0.45,
-      roughness: 0.42,
-    });
-    const slideMat = new this.three.MeshStandardMaterial({
-      color: 0x9aa8b6,
-      map: slideTex ?? undefined,
-      metalness: 0.72,
-      roughness: 0.24,
-    });
-    const chromeMat = new this.three.MeshStandardMaterial({
-      color: 0xd9e1e8,
-      metalness: 0.88,
-      roughness: 0.16,
-    });
-    const darkMat = new this.three.MeshStandardMaterial({
-      color: 0x11171d,
-      metalness: 0.3,
-      roughness: 0.56,
-    });
-    const gripBaseMat = new this.three.MeshStandardMaterial({
-      color: 0x201915,
-      metalness: 0.08,
-      roughness: 0.84,
-    });
-    const gripPanelMat = new this.three.MeshStandardMaterial({
-      color: 0x7b5438,
-      map: gripTex ?? undefined,
-      bumpMap: gripTex ?? undefined,
-      bumpScale: 0.004,
-      metalness: 0.05,
-      roughness: 0.78,
-    });
-    const brassMat = new this.three.MeshStandardMaterial({
-      color: 0xdcb864,
-      metalness: 0.82,
-      roughness: 0.26,
-    });
-    const sightDotMat = new this.three.MeshBasicMaterial({
-      color: 0xdfffe8,
-      toneMapped: false,
-    });
-    const safetyRedMat = new this.three.MeshStandardMaterial({
-      color: 0xd93636,
-      metalness: 0.15,
-      roughness: 0.4,
-    });
     this.shellMaterial = new this.three.MeshStandardMaterial({
       color: 0xe2bc62,
       metalness: 0.85,
@@ -287,126 +117,44 @@ export class WeaponVisuals {
     this.scene.add(rim);
 
     this.scene.add(this.gunRoot);
-    const palette = {
-      frameMat,
-      slideMat,
-      chromeMat,
-      darkMat,
-      gripBaseMat,
-      gripPanelMat,
-      brassMat,
-      sightDotMat,
-      safetyRedMat,
-    };
-    this.guns.push(this.buildGun(-1, palette));
-    this.guns.push(this.buildGun(1, palette));
+    const parts = pistolParts(three).map(({ name, geometry }) => {
+      const material = name === 'front'
+        ? new three.MeshBasicMaterial({ color: 0x72ffe3 })
+        : new three.MeshStandardMaterial({
+            color: name === 'slide' ? 0x899cab : name === 'frame' ? 0x384452 : name === 'hammer' ? 0xb88a52 : 0x202934,
+            roughness: name === 'slide' ? 0.32 : 0.55,
+            metalness: name === 'slide' ? 0.62 : 0.36,
+          });
+      const mesh = new three.Mesh(geometry, material);
+      mesh.name = name;
+      return mesh;
+    });
+    this.guns.push(this.buildGun(-1, parts), this.buildGun(1, parts));
     this.gunRoot.visible = false;
   }
 
-  private buildGun(
-    side: -1 | 1,
-    mats: {
-      frameMat: THREE.Material;
-      slideMat: THREE.Material;
-      chromeMat: THREE.Material;
-      darkMat: THREE.Material;
-      gripBaseMat: THREE.Material;
-      gripPanelMat: THREE.Material;
-      brassMat: THREE.Material;
-      sightDotMat: THREE.Material;
-      safetyRedMat: THREE.Material;
-    },
-  ): GunRig {
+  private buildGun(side: -1 | 1, parts: THREE.Mesh[]): GunRig {
     const t = this.three;
     const root = new t.Group();
-    // 两把贝瑞塔位于画面左右下角，枪口向准星方向微微内收，外侧自然微倾。
     root.position.set(side * 0.4, -0.23, -0.61);
     root.rotation.set(0.05, side * 0.165, side * 0.055);
     this.gunRoot.add(root);
-
-    // ── 1) 下机匣与防尘盖（带 M9A1 战术导轨槽与海狸尾护手）──
-    addBox(t, root, mats.frameMat, 0.068, 0.04, 0.34, 0, -0.002, -0.27);
-    // 防尘盖前端斜切倒角与下导轨齿
-    addBox(t, root, mats.frameMat, 0.064, 0.022, 0.13, 0, -0.024, -0.375);
-    for (let i = 0; i < 3; i += 1) {
-      addBox(t, root, mats.darkMat, 0.054, 0.006, 0.012, 0, -0.036, -0.335 - i * 0.028);
-    }
-    // 海狸尾（beavertail）与套筒座后延
-    addBox(t, root, mats.frameMat, 0.06, 0.024, 0.055, 0, -0.006, -0.088, -0.18, 0, 0);
-    // 两侧分解杆与空仓挂机钮
-    addBox(t, root, mats.darkMat, 0.008, 0.014, 0.036, -side * 0.037, 0.004, -0.27);
-    addBox(t, root, mats.darkMat, 0.008, 0.01, 0.055, -side * 0.037, 0.012, -0.185);
-    addCylinder(t, root, mats.darkMat, 0.007, 0.007, 0.074, 8, 0, -0.004, -0.27, 0, 0, Math.PI / 2);
-
-    // ── 2) 扳机护圈与弯曲扳机 ──
-    addBox(t, root, mats.frameMat, 0.028, 0.01, 0.095, 0, -0.074, -0.265);
-    addBox(t, root, mats.frameMat, 0.028, 0.056, 0.012, 0, -0.048, -0.312, 0.22, 0, 0);
-    addBox(t, root, mats.frameMat, 0.028, 0.032, 0.012, 0, -0.06, -0.218, -0.15, 0, 0);
-    // 扳机本体（两段微弯）
-    addBox(t, root, mats.darkMat, 0.01, 0.024, 0.01, 0, -0.034, -0.258, 0.28, 0, 0);
-    addBox(t, root, mats.darkMat, 0.01, 0.022, 0.009, 0, -0.052, -0.252, -0.35, 0, 0);
-
-    // ── 3) 外露击锤（开火时向后压）──
-    const hammer = addBox(t, root, mats.darkMat, 0.014, 0.032, 0.022, 0, 0.026, -0.088, -0.45, 0, 0);
-
-    // ── 4) 标志性外露不锈钢枪管、内膛黑孔与复进簧导杆 ──
-    addCylinder(t, root, mats.chromeMat, 0.0165, 0.0165, 0.34, 16, 0, 0.048, -0.375);
-    // 枪口倒角环与深色枪膛内孔
-    addCylinder(t, root, mats.darkMat, 0.019, 0.019, 0.016, 16, 0, 0.048, -0.538);
-    addCylinder(t, root, mats.darkMat, 0.011, 0.011, 0.012, 12, 0, 0.048, -0.545);
-    // 下方复进簧导杆露头
-    addCylinder(t, root, mats.darkMat, 0.009, 0.009, 0.11, 10, 0, 0.016, -0.445);
-    // 抛壳口内可见的黄铜弹膛提示
-    addBox(t, root, mats.brassMat, 0.022, 0.014, 0.046, 0, 0.05, -0.235);
-
-    // ── 5) 独立套筒组（开火时沿 +Z 瞬时后坐，露出顶部开口与枪管）──
     const slide = new t.Group();
-    root.add(slide);
-    // 套筒后段实心块
-    addBox(t, slide, mats.slideMat, 0.072, 0.056, 0.125, 0, 0.044, -0.152);
-    // 套筒中段左右侧壁（贝瑞塔 92FS 标志性顶部大开口，留出中间暴露不锈钢枪管）
-    addBox(t, slide, mats.slideMat, 0.016, 0.052, 0.21, -0.028, 0.042, -0.32);
-    addBox(t, slide, mats.slideMat, 0.016, 0.052, 0.21, 0.028, 0.042, -0.32);
-    // 套筒顶部两侧倒角斜边
-    addBox(t, slide, mats.slideMat, 0.012, 0.012, 0.34, -0.027, 0.071, -0.265, 0, 0, -0.45);
-    addBox(t, slide, mats.slideMat, 0.012, 0.012, 0.34, 0.027, 0.071, -0.265, 0, 0, 0.45);
-    // 套筒前端桥接块（包覆准星下方）
-    addBox(t, slide, mats.slideMat, 0.068, 0.052, 0.062, 0, 0.044, -0.455);
-    addBox(t, slide, mats.slideMat, 0.056, 0.014, 0.06, 0, 0.072, -0.455);
-    // 套筒后部双侧防滑锯齿（6 道凹槽）
-    for (let i = 0; i < 6; i += 1) {
-      const z = -0.115 - i * 0.013;
-      addBox(t, slide, mats.darkMat, 0.004, 0.036, 0.005, -0.0365, 0.043, z);
-      addBox(t, slide, mats.darkMat, 0.004, 0.036, 0.005, 0.0365, 0.043, z);
+    const hammer = new t.Group();
+    hammer.position.set(0, 0.055, -0.11);
+    root.add(slide, hammer);
+    for (const part of parts) {
+      const mesh = part.clone();
+      if (part.name === 'hammer') {
+        mesh.position.sub(hammer.position);
+        hammer.add(mesh);
+      } else if (part.name === 'frame' || part.name === 'black') {
+        root.add(mesh);
+      } else {
+        slide.add(mesh);
+      }
     }
-    // 套筒后部双侧保险拨片 + 红色解锁圆点
-    addBox(t, slide, mats.darkMat, 0.012, 0.014, 0.032, -0.04, 0.052, -0.125, -0.25, 0, 0);
-    addBox(t, slide, mats.darkMat, 0.012, 0.014, 0.032, 0.04, 0.052, -0.125, -0.25, 0, 0);
-    addBox(t, slide, mats.safetyRedMat, 0.004, 0.007, 0.007, -0.0365, 0.052, -0.148);
-    addBox(t, slide, mats.safetyRedMat, 0.004, 0.007, 0.007, 0.0365, 0.052, -0.148);
-    // U 形照门（双侧发光氚光点）与片状准星（单点）
-    addBox(t, slide, mats.darkMat, 0.014, 0.016, 0.018, -0.016, 0.08, -0.105);
-    addBox(t, slide, mats.darkMat, 0.014, 0.016, 0.018, 0.016, 0.08, -0.105);
-    addBox(t, slide, mats.darkMat, 0.044, 0.006, 0.018, 0, 0.074, -0.105);
-    addBox(t, slide, mats.sightDotMat, 0.005, 0.005, 0.002, -0.016, 0.082, -0.095);
-    addBox(t, slide, mats.sightDotMat, 0.005, 0.005, 0.002, 0.016, 0.082, -0.095);
-    addBox(t, slide, mats.darkMat, 0.009, 0.018, 0.024, 0, 0.084, -0.466);
-    addBox(t, slide, mats.sightDotMat, 0.005, 0.005, 0.002, 0, 0.087, -0.453);
 
-    // ── 6) 握把、菱形防滑贴片、银色螺丝与弹匣底板 ──
-    addBox(t, root, mats.gripBaseMat, 0.062, 0.185, 0.092, 0, -0.118, -0.168, -0.22, 0, 0);
-    addBox(t, root, mats.gripPanelMat, 0.008, 0.142, 0.072, -0.033, -0.118, -0.168, -0.22, 0, 0);
-    addBox(t, root, mats.gripPanelMat, 0.008, 0.142, 0.072, 0.033, -0.118, -0.168, -0.22, 0, 0);
-    // 握把两侧银色内六角螺丝（每侧 2 颗）
-    for (const sx of [-0.0375, 0.0375]) {
-      addCylinder(t, root, mats.chromeMat, 0.006, 0.006, 0.004, 6, sx, -0.075, -0.178, 0, 0, Math.PI / 2);
-      addCylinder(t, root, mats.chromeMat, 0.006, 0.006, 0.004, 6, sx, -0.16, -0.158, 0, 0, Math.PI / 2);
-    }
-    // 弹匣底座与挂绳环
-    addBox(t, root, mats.darkMat, 0.068, 0.016, 0.1, 0, -0.212, -0.144, -0.22, 0, 0);
-    addBox(t, root, mats.chromeMat, 0.064, 0.004, 0.094, 0, -0.203, -0.146, -0.22, 0, 0);
-
-    // ── 7) 枪口锚点、抛壳口锚点与多瓣星形枪口焰 + 动态瞬时火光 ──
     const muzzle = new t.Object3D();
     muzzle.position.set(0, 0.048, -0.555);
     root.add(muzzle);
@@ -539,7 +287,7 @@ export class WeaponVisuals {
       gun.flash.visible = false;
       gun.muzzleLight.intensity = 0;
       gun.slide.position.set(0, 0, 0);
-      gun.hammer.rotation.x = -0.45;
+      gun.hammer.rotation.x = 0;
       gun.root.position.copy(gun.basePosition);
       gun.root.rotation.copy(gun.baseRotation);
     }
@@ -747,7 +495,7 @@ export class WeaponVisuals {
       const kickEase = gun.recoil * gun.recoil;
 
       gun.slide.position.z = gun.slideKick * SLIDE_BLOWBACK_Z;
-      gun.hammer.rotation.x = -0.45 - gun.slideKick * 0.45;
+      gun.hammer.rotation.x = -gun.slideKick * 0.45;
 
       gun.root.position.copy(gun.basePosition);
       gun.root.position.x += breathX * gun.side - reloadEase * gun.side * 0.05;

@@ -1,5 +1,6 @@
 /** 地上未拾取 `weapon_*` 实体的三维世界模型（仅 debug 预览使用，无需外部 MDL 资产）。 */
 import * as THREE from 'three';
+import { pistolParts } from './pistol-model.js';
 
 export interface WorldWeaponEntry {
   readonly index: number;
@@ -34,16 +35,14 @@ function createMaterials(): WorldWeaponMaterials {
 
 function buildPistolMesh(mats: WorldWeaponMaterials): THREE.Group {
   const g = new THREE.Group();
-  const slide = new THREE.Mesh(new THREE.BoxGeometry(14, 2.8, 2.2), mats.slide);
-  slide.position.set(1, 2.4, 0);
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(11.5, 1.8, 2.0), mats.frame);
-  frame.position.set(0.2, 0.8, 0);
-  const grip = new THREE.Mesh(new THREE.BoxGeometry(3.2, 6.4, 2.1), mats.grip);
-  grip.position.set(-4.2, -2.5, 0);
-  grip.rotation.z = -0.22;
-  const sight = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.7, 0.7), mats.accent);
-  sight.position.set(7.2, 4.0, 0);
-  g.add(slide, frame, grip, sight);
+  for (const { name, geometry } of pistolParts(THREE)) {
+    geometry.rotateY(-Math.PI / 2);
+    geometry.translate(-0.3, 0.025, 0);
+    geometry.scale(30, 30, 30);
+    const material = name === 'front' ? mats.accent : name === 'slide' ? mats.slide
+      : name === 'black' ? mats.grip : mats.frame;
+    g.add(new THREE.Mesh(geometry, material));
+  }
   return g;
 }
 

@@ -176,6 +176,10 @@ export class WeaponAmmoState {
     return this.ammo;
   }
 
+  get reloadProgress(): number {
+    return 1 - this.reloadLeft / WEAPON_ELITE.reloadTime;
+  }
+
   get reloading(): boolean {
     return this.reloadLeft > 0;
   }
