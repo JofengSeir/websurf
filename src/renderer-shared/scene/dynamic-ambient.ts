@@ -1,5 +1,6 @@
 /** 动态实体的实时 BSP leaf ambient cube 采样追踪器（节流 + 平滑插值，零热路径分配）。 */
-import { sourceToWorld } from '../../ts-shared/coords.js';
+import type { LightingAnchor } from '../../ts-shared/app/render-entity-cmd.js';
+import { sourceToWorldTyped, sourceVec3 } from '../../ts-shared/coords.js';
 import { parseVec3, type EntityBlockRecords } from '../effects/entity-blocks.js';
 import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
@@ -14,7 +15,7 @@ interface TrackedEntityAmbient {
 	/** uniform 初值已乘入的 cube 量级；重采样写回时保持一致。 */
 	gain: number;
 	baseCenter: THREE.Vector3;
-	fixedProbe: boolean;
+	probe?: LightingAnchor;
 	baseGroupPos: THREE.Vector3;
 	lastSampleGroupPos: THREE.Vector3;
 	current: Float32Array;
@@ -33,6 +34,9 @@ const CONVERGE_EPS = 0.0015;
 export class DynamicAmbientTracker {
 	private readonly owned = new Map<number, THREE.Material[]>();
 	private readonly byEntity = new Map<number, TrackedEntityAmbient>();
+	private readonly probeOffsets = new Map<number, THREE.Vector3>();
+	private readonly probeUsers = new Map<number, Set<TrackedEntityAmbient>>();
+	private readonly cloneProbes = new Map<number, LightingAnchor>();
 	private readonly probePos = { x: 0, y: 0, z: 0 };
 	private readonly probeBuf = new Float32Array(18);
 	private lastTickMs = 0;
@@ -40,21 +44,23 @@ export class DynamicAmbientTracker {
 	collect(dynGroups: ReadonlyMap<number, THREE.Group>, blocks?: EntityBlockRecords | null): number {
 		this.clear();
 		if (dynGroups.size === 0) return 0;
-		// Only unambiguous stationary point targets are shared by all template instances.
-		const anchors = new Map<string, number[] | null>();
-		for (const block of blocks ?? []) {
+		const anchors = new Map<string, LightingAnchor | null>();
+		for (const [entity, block] of (blocks ?? []).entries()) {
 			const name = block.targetname?.trim().toLowerCase();
 			if (!name) continue;
 			const pos = parseVec3(block.origin, [NaN, NaN, NaN]);
-			const fixed = !anchors.has(name) && !block.parentname && pos.every(Number.isFinite)
+			const valid = !anchors.has(name) && pos.every(Number.isFinite)
 				&& block.classname?.toLowerCase() === 'info_target';
-			anchors.set(name, fixed ? sourceToWorld(pos) : null);
+			anchors.set(name, valid ? { entity, origin: sourceToWorldTyped(sourceVec3(...pos)) } : null);
 		}
 		for (const [id, group] of dynGroups) {
 			const key = blocks?.[id]?.lightingorigin?.trim().toLowerCase();
 			const anchor = key && anchors.get(key);
-			if (anchor) group.userData.vbspFixedProbe = anchor;
-			else delete group.userData.vbspFixedProbe;
+			if (anchor) {
+				group.userData.vbspLightingAnchor = anchor;
+				if (!this.probeOffsets.has(anchor.entity)) this.probeOffsets.set(anchor.entity, new THREE.Vector3());
+			}
+			else delete group.userData.vbspLightingAnchor;
 			this.track(id, group, false);
 		}
 		return this.byEntity.size;
@@ -62,7 +68,7 @@ export class DynamicAmbientTracker {
 
 	registerClone(entityIndex: number, group: THREE.Group): void {
 		if (this.byEntity.get(entityIndex)?.group === group) return;
-		this.remove(entityIndex);
+		this.untrack(entityIndex);
 		const copies = new Map<THREE.Material, THREE.Material>();
 		const isolate = (mat: THREE.Material) => {
 			if (!getAmbientCubeUniform(mat)) return mat;
@@ -83,7 +89,48 @@ export class DynamicAmbientTracker {
 		this.track(entityIndex, group, true);
 	}
 
+	/** 同批目标使用实例化后的世界原点。模型延迟装配时仍须保留绑定。 */
+	bindCloneProbe(entityIndex: number, probe: LightingAnchor): void {
+		this.cloneProbes.set(entityIndex, probe);
+		if (!this.probeOffsets.has(probe.entity)) this.probeOffsets.set(probe.entity, new THREE.Vector3());
+		const entry = this.byEntity.get(entityIndex);
+		if (entry) this.attachProbe(entry, probe);
+	}
+
+	private detachProbe(entry: TrackedEntityAmbient): void {
+		if (!entry.probe) return;
+		const id = entry.probe.entity;
+		const users = this.probeUsers.get(id);
+		users?.delete(entry);
+		if (!users?.size) this.probeUsers.delete(id);
+		entry.probe = undefined;
+	}
+
+	private attachProbe(entry: TrackedEntityAmbient, probe: LightingAnchor): void {
+		this.detachProbe(entry);
+		const users = this.probeUsers.get(probe.entity) ?? new Set<TrackedEntityAmbient>();
+		users.add(entry);
+		this.probeUsers.set(probe.entity, users);
+		entry.probe = probe;
+		entry.baseCenter.fromArray(probe.origin);
+		const offset = this.probeOffsets.get(probe.entity);
+		if (offset) entry.baseCenter.add(offset);
+		entry.dirty = true;
+		entry.initialized = false;
+		entry.nextSampleMs = 0;
+	}
+
 	remove(entityIndex: number): void {
+		this.cloneProbes.delete(entityIndex);
+		this.untrack(entityIndex);
+		// 采光点被移除后保留最后采样位置，防止编号复用时跨实例跟随。
+		this.probeUsers.delete(entityIndex);
+		this.probeOffsets.delete(entityIndex);
+	}
+
+	private untrack(entityIndex: number): void {
+		const entry = this.byEntity.get(entityIndex);
+		if (entry) this.detachProbe(entry);
 		this.byEntity.delete(entityIndex);
 		const copies = this.owned.get(entityIndex);
 		if (!copies) return;
@@ -131,10 +178,8 @@ export class DynamicAmbientTracker {
 		if (box.isEmpty()) center.copy(group.position);
 		else box.getCenter(center);
 
-		const probe = group.userData.vbspFixedProbe as number[] | undefined;
-		if (probe) center.fromArray(probe);
+		const probe: LightingAnchor | undefined = this.cloneProbes.get(entityIndex) ?? group.userData.vbspLightingAnchor;
 		const entry: TrackedEntityAmbient = {
-			fixedProbe: !!probe,
 			entityIndex,
 			group,
 			uniforms,
@@ -150,11 +195,21 @@ export class DynamicAmbientTracker {
 			nextSampleMs: 0,
 		};
 		this.byEntity.set(entityIndex, entry);
+		if (probe) this.attachProbe(entry, probe);
 	}
 
-	markMoved(entityIndex: number): void {
+	markMoved(entityIndex: number, offset?: readonly [number, number, number]): void {
+		if (offset) this.probeOffsets.get(entityIndex)?.fromArray(offset);
+		const users = this.probeUsers.get(entityIndex);
+		if (offset && users) {
+			for (const user of users) {
+				const origin = user.probe!.origin;
+				user.baseCenter.set(origin[0] + offset[0], origin[1] + offset[1], origin[2] + offset[2]);
+				user.dirty = true;
+			}
+		}
 		const entry = this.byEntity.get(entityIndex);
-		if (entry && !entry.fixedProbe) entry.dirty = true;
+		if (entry && !entry.probe) entry.dirty = true;
 	}
 
 	update(pvs: PvsManager | null, nowMs: number): void {
@@ -165,7 +220,7 @@ export class DynamicAmbientTracker {
 
 		for (const entry of this.byEntity.values()) {
 			const gp = entry.group.position;
-			const movedSq = entry.fixedProbe ? 0 :
+			const movedSq = entry.probe ? 0 :
 				(gp.x - entry.lastSampleGroupPos.x) ** 2
 				+ (gp.y - entry.lastSampleGroupPos.y) ** 2
 				+ (gp.z - entry.lastSampleGroupPos.z) ** 2;
@@ -175,9 +230,9 @@ export class DynamicAmbientTracker {
 				entry.nextSampleMs = nowMs + SAMPLE_INTERVAL_MS;
 				entry.lastSampleGroupPos.copy(gp);
 
-				this.probePos.x = entry.baseCenter.x + (entry.fixedProbe ? 0 : gp.x - entry.baseGroupPos.x);
-				this.probePos.y = entry.baseCenter.y + (entry.fixedProbe ? 0 : gp.y - entry.baseGroupPos.y);
-				this.probePos.z = entry.baseCenter.z + (entry.fixedProbe ? 0 : gp.z - entry.baseGroupPos.z);
+				this.probePos.x = entry.baseCenter.x + (entry.probe ? 0 : gp.x - entry.baseGroupPos.x);
+				this.probePos.y = entry.baseCenter.y + (entry.probe ? 0 : gp.y - entry.baseGroupPos.y);
+				this.probePos.z = entry.baseCenter.z + (entry.probe ? 0 : gp.z - entry.baseGroupPos.z);
 
 				let ok = pvs.getLitAmbientCubeAt(this.probePos, this.probeBuf);
 				if (!ok) {
@@ -222,6 +277,9 @@ export class DynamicAmbientTracker {
 	clear(): void {
 		for (const id of this.owned.keys()) this.remove(id);
 		this.byEntity.clear();
+		this.probeUsers.clear();
+		this.probeOffsets.clear();
+		this.cloneProbes.clear();
 		this.lastTickMs = 0;
 	}
 }

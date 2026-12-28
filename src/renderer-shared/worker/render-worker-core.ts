@@ -347,7 +347,7 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
             cloned as Parameters<typeof session.registerDynamicEntityGroup>[1],
           );
         }
-        session?.cloneExtraEntity(c.srcEntity, c.dstEntity, c.offset, c.anchors, c.rotation, c.pivot);
+        session?.cloneExtraEntity(c.srcEntity, c.dstEntity, c.offset, c.anchors, c.rotation, c.pivot, c.lighting);
       } else if (c.kind === 'brush-remove') {
         brushVisibility?.removeEntityGroup(c.entity);
         session?.unregisterDynamicEntityGroup(c.entity);

@@ -255,6 +255,13 @@ export class EntitySystem implements EntityRuntime {
     for (const entity of created) {
       const key = entity.getString('parentname').trim().toLowerCase();
       if (key && members.has(key)) entity.moveParent(members);
+      // 保留原名的模板可能同时存在多批实例，渲染引用必须在本批内先完成解析。
+      const refs = entity.classname === 'env_beam' ? ['lightningstart', 'lightningend'] : ['lightingorigin'];
+      for (const ref of refs) {
+        const name = entity.getRaw(ref)?.trim().toLowerCase();
+        const target = name && members.get(name);
+        if (target) entity.set('instance:' + ref, target.index);
+      }
     }
     // Preserve Names 允许多列车同时保留相同的轨道名。实例内引用优先，外部 I/O 仍用全局名字。
     if (created.some(e => e.classname === 'func_tracktrain')) {

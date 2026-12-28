@@ -7,7 +7,7 @@ import {
 } from './compute-cap.js';
 import type { PredictionPhysState } from './player-presentation.js';
 import type { SimClock } from './sim-clock.js';
-import { interpolateBrushEuler } from '../coords.js';
+import { interpolateBrushEuler, worldVec3 } from '../coords.js';
 import { BASE_MOVE_SPEEDS, EntityGameplay, type VScriptRuntimeLike } from '../gameplay/entity-gameplay.js';
 import type { EntitySystemStats } from '../entity/entity-system.js';
 import type { RawPlayerState } from '../entity/host.js';
@@ -874,17 +874,22 @@ export abstract class RendererMainBase {
         // Resolve after template name fixup so simultaneous shots track their own movers.
         const anchor = (key: string) => {
           const name = copy?.getRaw(key)?.trim();
-          return name ? system?.entList.findFirstByName(name)?.index ?? null : null;
+          return copy?.get<number>('instance:' + key.toLowerCase())
+            ?? (name ? system?.entList.findFirstByName(name)?.index ?? null : null);
         };
+        const probeIndex = copy?.get<number>('instance:lightingorigin');
+        const probe = probeIndex == null ? null : system?.getEntity(probeIndex);
+        const lighting = probe?.classname === 'info_target'
+          ? { entity: probe.index, origin: worldVec3(...probe.origin) } : undefined;
         const anchors = copy?.classname === 'env_beam'
           ? [anchor('LightningStart'), anchor('LightningEnd')] as const : undefined;
         // 源实体 origin = 克隆后 origin − 本次平移；旋转绕它进行（与模版 CreateInstance 等价）。
         const pivot: [number, number, number] | undefined = copy
           ? [copy.origin[0] - offset[0], copy.origin[1] - offset[1], copy.origin[2] - offset[2]]
           : undefined;
-        this.hostSession?.cloneExtraEntity(srcEntity, dstEntity, offset, anchors, rotation, pivot);
+        this.hostSession?.cloneExtraEntity(srcEntity, dstEntity, offset, anchors, rotation, pivot, lighting);
         emitCmd?.({
-          kind: 'brush-clone', anchors,
+          kind: 'brush-clone', anchors, lighting,
           srcEntity,
           dstEntity,
           offset: [offset[0], offset[1], offset[2]],

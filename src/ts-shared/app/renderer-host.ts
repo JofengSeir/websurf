@@ -6,6 +6,7 @@
  * ts-shared 不反向依赖 renderer-shared；具体实现类型由渲染层通过模块增强登记到 `RendererHostBindings`，
  * 并在 renderer-shared 侧用编译期断言保证实现满足这些端口，签名漂移会在 tsc 报错。
  */
+import type { LightingAnchor } from './render-entity-cmd.js';
 import type {
   ColorCorrectionChange,
   ThrusterState,
@@ -53,6 +54,7 @@ export interface RendererSessionHost {
     anchors?: readonly [number | null, number | null],
     rotation?: readonly [number, number, number],
     pivot?: readonly [number, number, number],
+    lighting?: LightingAnchor,
   ): void;
   removeExtraEntity(entityIndex: number): void;
   resetRoundVisualState(): void;

@@ -1310,6 +1310,21 @@ test('dynamic-ambient: 移动重采样保留 prop cube gain 并叠加 WorldLight
   tracker.markMoved(10);
   tracker.update(fakePvs, now + 500);
   assert.deepEqual(samples, [{ x: 20, y: 30, z: 10 }, { x: 20, y: 30, z: 10 }]);
+  tracker.bindCloneProbe(10, { entity: 11, origin: [33, 22, 11] });
+  tracker.markMoved(11, [7, 5, 3]);
+  tracker.markMoved(1, [-4, 6, -8]);
+  tracker.update(fakePvs, now + 1000);
+  assert.deepEqual(samples.slice(-2), [{ x: 16, y: 36, z: 2 }, { x: 40, y: 27, z: 14 }]);
+  tracker.bindCloneProbe(20, { entity: 21, origin: [1, 2, 3] });
+  tracker.markMoved(21, [0, 100, 0]);
+  tracker.registerClone(20, group.clone(true));
+  tracker.update(fakePvs, now + 1500);
+  assert.deepEqual(samples.at(-1), { x: 1, y: 102, z: 3 });
+  const count = samples.length;
+  tracker.remove(11);
+  tracker.markMoved(11, [900, 800, 700]);
+  tracker.update(fakePvs, now + 2000);
+  assert.equal(samples.length, count);
   tracker.clear();
 });
 
@@ -12682,6 +12697,27 @@ test('filter_multi: 自引用过滤器不会无限递归，按失败判定', () 
   } finally {
     sys.dispose();
   }
+});
+
+test('template anchors: 同名并发和重命名的采光点与光束端点优先绑定本批次', () => {
+  const { sys } = w15LoadSystem([['classname', 'info_target', 'targetname', 'probe']]);
+  const spec = (classname, props, suffix) => ({
+    classname, srcIndex: 0, origin: [10, 20, 30], delta: [1, 2, 3], volumes: [],
+    props: Object.entries({ classname, ...props }).map(([key, value]) => ({ key, value })),
+    memberNames: new Set(['probe']), suffix, hasVisualOrPhys: false,
+  });
+  try {
+    for (const suffix of ['', '', '&0002']) {
+      const [model, beam, probe] = sys.spawnClonedEntities([
+        spec('prop_dynamic', { lightingorigin: 'PROBE' }, suffix),
+        spec('env_beam', { LightningStart: 'Probe', LightningEnd: 'other' }, suffix),
+        spec('info_target', { targetname: 'probe' }, suffix),
+      ]);
+      assert.equal(model.get('instance:lightingorigin'), probe.index);
+      assert.equal(beam.get('instance:lightningstart'), probe.index);
+      assert.equal(beam.get('instance:lightningend'), undefined);
+    }
+  } finally { sys.dispose(); }
 });
 
 test('spotlight: 开关、克隆、复合旋转和回合复原同步光柱与光斑', async () => {

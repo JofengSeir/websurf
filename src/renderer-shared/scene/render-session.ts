@@ -74,6 +74,7 @@ import {
 import { createRenderFrameContext, mirrorFrameContext, type RenderFrameContext } from './render-context.js';
 import { TransparentSorter } from './transparent-sorter.js';
 import { SpotLightSelector } from './spot-light-selector.js';
+import type { LightingAnchor } from '../../ts-shared/app/render-entity-cmd.js';
 import { worldOffset, worldEulerRad } from '../../ts-shared/coords.js';
 import { buildSpotBeams, collectBeamSpotlightsFromBlocks, type SpotBeamRig } from './spot-beams.js';
 import { DynamicAmbientTracker } from './dynamic-ambient.js';
@@ -984,7 +985,9 @@ export class RenderSession {
     anchors?: readonly [number | null, number | null],
     rotation?: readonly [number, number, number],
     pivot?: readonly [number, number, number],
+    lighting?: LightingAnchor,
   ): boolean {
+    if (lighting) this.dynamicAmbient.bindCloneProbe(dstIndex, lighting);
     return this.spotRig?.cloneEntity(srcIndex, dstIndex, worldOffset(...offset), rotation && worldEulerRad(...rotation))
       || this.extras.cloneExtraEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot);
   }
@@ -1096,7 +1099,7 @@ export class RenderSession {
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     this.spotRig?.setEntityOffset(entityIndex, worldOffset(...offset));
     this.extras.setEntityOffset(entityIndex, offset);
-    this.dynamicAmbient.markMoved(entityIndex);
+    this.dynamicAmbient.markMoved(entityIndex, offset);
     this.dirtyDynamicEntities.add(entityIndex);
     this.nearPlane.invalidateCache();
   }
