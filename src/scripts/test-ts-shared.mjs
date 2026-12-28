@@ -12931,12 +12931,14 @@ test('EntityGameplay: 重开首拍区分刷体启停、穿透和跨回合开关'
         ['classname', 'worldspawn'],
         ['classname', 'func_brush', 'targetname', 'decor', 'model', '*1', 'solidity', '1'],
         ['classname', 'func_brush', 'targetname', 'gate', 'model', '*2', 'StartDisabled', '1'],
+        ['classname', 'func_tracktrain', 'targetname', 'train', 'model', '*3', 'spawnflags', '8'],
       ];
-      const volumes = [1, 2].map(index => ({ index, model: '*' + index, origin: [0, 0, 0],
+      const volumes = [1, 2, 3].map(index => ({ index, model: '*' + index, origin: [0, 0, 0],
         brushes: [{ mins: [-10, -10, -10], maxs: [10, 10, 10], planes: [] }] }));
       gp.load(JSON.stringify({ entities_text: entities.map(s6Block).join('\n'), volumes }), null, 'brush-reset');
       gp.update(0.01, raw);
       gp.system.acceptInputOn('decor', 'Kill');
+      gp.system.acceptInputOn('train', 'Kill');
       gp.system.acceptInputOn('gate', 'Enable');
       gp.update(0.01, raw);
       assert.deepEqual([visible.get(1), solid.get(1), visible.get(2), solid.get(2)], [false, false, true, true]);
@@ -12946,6 +12948,7 @@ test('EntityGameplay: 重开首拍区分刷体启停、穿透和跨回合开关'
         assert.equal(gp.brushSolidOf(1), false);
         assert.deepEqual([visible.get(1), solid.get(1)], [true, false], action + ' decor');
         assert.deepEqual([visible.get(2), solid.get(2)], [gateOn, gateOn], action + ' gate');
+        assert.deepEqual([visible.get(3), solid.get(3)], [true, false], action + ' non-solid train');
       };
       check();
       gp.update(0.01, raw);
@@ -13347,6 +13350,89 @@ test('env_tonemap_controller: 运行期曝光区间与 bloom 倍率输入转发�
   assert.deepEqual(changes.map((c) => Object.keys(c)[0]).sort(), [
     'bloomScale', 'maxExposure', 'minExposure', 'resetBloom', 'resetExposure',
   ]);
+});
+
+test('func_tracktrain: 段中反向、负调速、分支、禁用和跨节点限速', () => {
+  const { sys, player } = w15LoadSystem([
+    ['classname', 'path_track', 'targetname', 'a', 'target', 'b', 'altpath', 'c', 'origin', '0 0 0'],
+    ['classname', 'path_track', 'targetname', 'b', 'target', 'd', 'origin', '10 0 0', 'speed', '50'],
+    ['classname', 'path_track', 'targetname', 'c', 'origin', '0 100 0'],
+    ['classname', 'path_track', 'targetname', 'd', 'origin', '100 0 0'],
+    ['classname', 'func_tracktrain', 'targetname', 'tr', 'target', 'a', 'height', '4', 'speed', '100', 'spawnflags', '18'],
+  ]);
+  const train = sys.getEntity(4);
+  const command = (name, param = '') => sys.acceptInputOn('tr', name, Variant.fromString(param));
+  const move = (dt, expected) => {
+    sys.frame(dt, player);
+    assert.deepEqual(train.origin.map(n => +n.toFixed(5)), expected);
+  };
+  try {
+    command('StartForward');
+    move(0.2, [0, 4, 15]);
+    command('SetSpeed', '-1');
+    move(0.1, [0, 4, 15]);
+    command('SetSpeedDir', '-0.5');
+    move(0.05, [0, 4, 12.5]);
+    command('Reverse');
+    move(0.05, [0, 4, 15]);
+    command('StartBackward');
+    move(0.25, [0, 4, 0]);
+    sys.acceptInputOn('a', 'EnableAlternatePath');
+    sys.acceptInputOn('c', 'DisablePath');
+    command('StartForward');
+    move(0.1, [0, 4, 0]);
+    sys.acceptInputOn('c', 'EnablePath');
+    command('Resume');
+    move(0.1, [10, 4, 0]);
+    command('Stop');
+    command('TeleportToPathTrack', 'd');
+    move(0.1, [0, 0, 100]);
+  } finally { sys.dispose(); }
+});
+
+test('func_tracktrain: 两批同名轨道汇入公共终点，倒车各回本批起点', () => {
+  const gp = new EntityGameplay({
+    getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }),
+    getPhys: () => null,
+  });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      '{"classname" "point_template" "targetname" "tpl" "spawnflags" "2" "Template01" "start" "Template02" "train"}',
+      '{"classname" "path_track" "targetname" "start" "target" "end" "origin" "0 0 0"}',
+      '{"classname" "path_track" "targetname" "end" "origin" "0 100 0"}',
+      '{"classname" "func_tracktrain" "targetname" "train" "target" "start" "speed" "500"}',
+      '{"classname" "env_entity_maker" "targetname" "left" "EntityTemplate" "tpl" "origin" "0 50 0"}',
+      '{"classname" "env_entity_maker" "targetname" "right" "EntityTemplate" "tpl" "origin" "0 150 0"}',
+    ].join('\n'), volumes: [] }));
+    for (const name of ['left', 'right']) gp.system.acceptInputOn(name, 'ForceSpawn');
+    const positions = () => gp.system.entList.entities.filter(e => e.targetname === 'train' && !e.markedForDeletion)
+      .map(e => e.origin[0]);
+    gp.system.acceptInputOn('train', 'StartForward');
+    gp.update(0.1);
+    assert.deepEqual(positions(), [100, 100]);
+    gp.system.acceptInputOn('train', 'StartBackward');
+    gp.update(0.1);
+    assert.deepEqual(positions(), [50, 150]);
+  } finally { gp.dispose(); }
+});
+
+test('func_tracktrain: 轮距跨弯道，固定朝向不旋转，路径指定角度按四元数插值', () => {
+  const angles = new Map();
+  const train = (name, mode, flags) => ['classname', 'func_tracktrain', 'targetname', name,
+    'target', 'a', 'orientationtype', mode, 'spawnflags', flags, 'wheels', '20', 'startspeed', '100'];
+  const { sys, player } = w15LoadSystem([
+    ['classname', 'path_track', 'targetname', 'a', 'target', 'b', 'origin', '0 0 0', 'orientationtype', '2'],
+    ['classname', 'path_track', 'targetname', 'b', 'target', 'c', 'origin', '100 0 0', 'orientationtype', '2', 'angles', '0 90 0'],
+    ['classname', 'path_track', 'targetname', 'c', 'origin', '100 100 0'],
+    train('wheels', '1', '0'), train('fixed', '1', '27'), train('blend', '2', '0'),
+  ], [], host => { host.setBrushRotation = (id, rot) => angles.set(id, rot); });
+  try {
+    for (let i = 0; i < 5; i++) sys.frame(0.1, player);
+    assert.ok(Math.abs(angles.get(5)[1] - Math.PI / 4) < 1e-6);
+    for (let i = 0; i < 4; i++) sys.frame(0.1, player);
+    assert.ok(Math.abs(angles.get(3)[1] - Math.PI / 4) < 1e-6);
+    assert.equal(angles.has(4), false);
+  } finally { sys.dispose(); }
 });
 
 test('func_tracktrain + path_track: StartForward 后沿轨道推进并触发终点 OnPass', async () => {

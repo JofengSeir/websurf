@@ -187,8 +187,7 @@ function entityIsVisibleNonSolid(entity: Entity): boolean {
   const cls = entity.classname.toLowerCase();
   if (cls === 'func_illusionary') return true;
   if (cls === 'func_brush') return entity.getNumber('solidity', 0) === 1;
-  if (cls === 'func_movelinear') return (entity.spawnflags & 8) !== 0;
-  if (cls === 'func_door') return (entity.spawnflags & 8) !== 0;
+  if (cls === 'func_movelinear' || cls === 'func_tracktrain' || cls === 'func_door') return (entity.spawnflags & 8) !== 0;
   if (cls === 'func_door_rotating') return (entity.spawnflags & 12) !== 0;
   if (cls === 'func_rotating') return (entity.spawnflags & 64) !== 0;
   return false;
