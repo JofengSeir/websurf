@@ -206,7 +206,7 @@ export class DynamicPointLights {
 
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
     const direct = this.byEntity.get(entityIndex);
-    if (direct && direct.ancestors.length === 0) {
+    if (direct) {
       direct.directOffset = [offset[0], offset[1], offset[2]];
       direct.out.position[0] = direct.baseOrigin.x + offset[0];
       direct.out.position[1] = direct.baseOrigin.y + offset[1];
@@ -226,6 +226,8 @@ export class DynamicPointLights {
   }
 
   private recomputePosition(entry: DynamicLightEntry): void {
+    // 玩法层推送的实体绝对位移已包含父级运动，不能再按出生时的祖先链计算。
+    if (entry.directOffset) return;
     const pos = this.tmpPos.copy(entry.baseOrigin);
     let prevOx = 0;
     let prevOy = 0;

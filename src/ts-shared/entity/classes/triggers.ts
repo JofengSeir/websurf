@@ -11,6 +11,7 @@ import {
   removeSoon,
 } from './base.js';
 import { registerClass } from './registry.js';
+import { effectiveSourceAngles } from './logic.js';
 import { bspYawToCsYaw } from '../../phys/angles.js';
 import type { Vec3 } from '../types.js';
 
@@ -199,9 +200,10 @@ function teleportTouch(entity: Entity, other: Entity): void {
   const preserve = !landmark && entity.hasSpawnFlags(SF_TELEPORT_PRESERVE_ANGLES);
   // target.angles 是 Source `[pitch,yaw,roll]`；宿主 yaw 走项目唯一换算
   // （src/ts-shared/phys/angles.ts::bspYawToCsYaw = wrap(yaw + 180)）。
+  const absolute = effectiveSourceAngles(target);
   const angles: Vec3 | null = landmark || preserve
     ? null
-    : [target.angles[0], bspYawToCsYaw(target.angles[1]), target.angles[2]];
+    : [absolute[0], bspYawToCsYaw(absolute[1]), absolute[2]];
   // BUGBUG: SDK 明确注释 pVelocity = NULL，不清零速度
   entity.runtime.host.teleportPlayer(pos, angles, null);
   entity.runtime.emit({ kind: 'teleport', detail: target.targetname || target.classname });

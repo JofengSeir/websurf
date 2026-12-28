@@ -1416,7 +1416,7 @@ pub struct World {
     /// 运行期移动 brush（`func_movelinear` / `func_door` 等）按**实体**整体平移，
     /// 见 [`World::set_entity_offset`]；`solids` 里存的是「基准几何 + 当前位移」的副本。
     pub entity_offsets: Vec<V3>,
-    entity_rotations: std::collections::HashMap<i32, (V3, [V3; 3])>,
+    pub(super) entity_rotations: std::collections::HashMap<i32, (V3, [V3; 3])>,
     /// `entity >= 0` 的 brush 在 `solids` 里的原始下标（`build_index` /
     /// `capture_base_solids` 现扫）。它们不进静态网格，每次查询按扫掠盒 AABB 现场过滤。
     pub(crate) dynamic_solid_indices: Vec<usize>,

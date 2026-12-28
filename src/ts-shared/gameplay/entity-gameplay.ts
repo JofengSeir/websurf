@@ -26,7 +26,10 @@ import type { EntitySystem, EntitySystemStats } from '../entity/entity-system.js
 import type { ColorCorrectionChange, EntityEvent, PlayerState, ThrusterState, TonemapChange, WorldTextUpdate } from '../entity/types.js';
 import { mapCvarsToPhysicsParams } from '../phys/map-cvars.js';
 import { PANEL_TO_RUST } from '../phys/param-names.js';
-import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler } from '../coords.js';
+import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler, worldEulerRad, worldVec3, type WorldEulerRad } from '../coords.js';
+import { effectiveSourceAngles } from '../entity/classes/logic.js';
+import { moveRotatingBrush } from './movement/rotating-brush.js';
+import { ParentLinks } from './movement/parent-links.js';
 import { ParentBinding } from './movement/parent-binding.js';
 import { PlayerLifecycle } from './player-lifecycle.js';
 import { RoundController, type RoundState, type RoundTransitionKind } from './round-controller.js';
@@ -151,11 +154,13 @@ export interface GameplayPhysLike {
   set_teleport_enabled?(entity: number, enabled: boolean): boolean;
   owns_teleport?(entity: number, target: string): boolean;
   set_brush_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
+  move_brush_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   set_teleport_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   /** 查询实体传送区域当前是否启用（诊断/重放用；实现缺失时视为未知）。 */
   teleport_enabled?(entity: number): boolean;
   /** 运行期更新传送目的地实体坐标（`AddOutput origin`；目的地由 teleport JSON 的实体编号识别）。 */
   set_teleport_destination_origin?(entity: number, x: number, y: number, z: number): boolean;
+  set_teleport_destination_yaw?(entity: number, sourceYawDeg: number): boolean;
   /** 运行期同步目的地实体是否存活（Kill 后 false；重开复原 true），同名目的地按实体顺序回退。 */
   set_teleport_destination_active?(entity: number, active: boolean): boolean;
   /** 运行期同步目的地实体 targetname（`AddOutput targetname`；入口按实时名字解析）。 */
@@ -411,8 +416,8 @@ export class EntityGameplay {
   /** 传送触发器的启用状态镜像（`entity → enabled`）：地图 `trigger_teleport` 的 `StartDisabled` 在 Rust 建表时只决定初值，运行期 `Enable`/`Disable` 需要本层同步到 `TeleportManager`（否则实体层开了、物理静态表仍是关的，玩家永远传不过去）。 */
   private teleportEnabled = new Map<number, boolean>();
   /** `parentname` 父子关系（`父实体下标 → 子实体下标[]`）：`func_movelinear` 平台移动时，挂在它下面的 prop/brush（矿车、车轮、灯光、旋转体…）要跟着平移。 */
-  private childrenByParent = new Map<number, number[]>();
-  private readonly parentsByClone = new Map<number, number[]>();
+  private readonly links = new ParentLinks();
+  private readonly childrenByParent = this.links.children;
   /** 实体出生时的基准 origin 与体积 AABB，供位移同步回写逻辑坐标与射线/触发盒。 */
   private entityBaseCoords = new WeakMap<Entity, { origin: [number, number, number]; volumes: { mins: [number, number, number]; maxs: [number, number, number]; planeN: [number, number, number][]; planeD: number[] }[] }>();
   /** 挂在 `!player` 上的子实体相对玩家的基准偏移（神器按钮、特效、maker 等）。 */
@@ -429,6 +434,7 @@ export class EntityGameplay {
   private teleportDestIndices: number[] = [];
   private teleportTargetCache = new Map<number, string>();
   private teleportDestOriginCache = new Map<number, [number, number, number]>();
+  private teleportDestYawCache = new Map<number, number>();
   private teleportDestNameCache = new Map<number, string>();
   private teleportDestActiveCache = new Map<number, boolean>();
   private teleportLandmarkCache = new Map<number, [number, number, number] | null>();
@@ -749,11 +755,11 @@ export class EntityGameplay {
     this.teleportEnabled.clear();
     this.teleportTargetCache.clear();
     this.teleportDestOriginCache.clear();
+    this.teleportDestYawCache.clear();
     this.teleportDestNameCache.clear();
     this.teleportDestActiveCache.clear();
     this.teleportLandmarkCache.clear();
-    this.childrenByParent.clear();
-    this.parentsByClone.clear();
+    this.links.clear();
     this.brushClones.clear();
     if (mapRestart) this.physRef = null;
     this.teleportTriggerIndices = [];
@@ -870,22 +876,10 @@ export class EntityGameplay {
         }
       }
       // `parentname` 父子图：本层据此把父 brush 的位移传播给后代（详细动机见字段注释）。
-      const byName = new Map<string, number[]>();
       for (const entity of attached.entList.entities) {
-        const name = entity.targetname?.toLowerCase();
-        if (!name) continue;
-        const list = byName.get(name);
-        if (list) list.push(entity.index);
-        else byName.set(name, [entity.index]);
-      }
-      for (const entity of attached.entList.entities) {
-        const parentName = entity.getRaw('parentname')?.trim().toLowerCase();
-        if (!parentName) continue;
-        for (const parent of byName.get(parentName) ?? []) {
-          const kids = this.childrenByParent.get(parent);
-          if (kids) kids.push(entity.index);
-          else this.childrenByParent.set(parent, [entity.index]);
-        }
+        const name = entity.getString('parentname', '').trim();
+        const parent = name && attached.entList.findFirstByName(name);
+        if (parent) this.links.attach(entity.index, parent.index);
       }
       if (this.childrenByParent.size > 0 && this.brushOffset.size > 0) {
         for (const entity of [...this.brushOffset.keys()]) {
@@ -977,6 +971,9 @@ export class EntityGameplay {
           }
           for (const [entity, name] of this.teleportDestNameCache) {
             phys.set_teleport_destination_name?.(entity, name);
+          }
+          for (const [entity, yaw] of this.teleportDestYawCache) {
+            phys.set_teleport_destination_yaw?.(entity, yaw);
           }
           for (const [entity, origin] of this.teleportDestOriginCache) {
             phys.set_teleport_destination_origin?.(entity, origin[0], origin[1], origin[2]);
@@ -1382,6 +1379,11 @@ export class EntityGameplay {
         this.teleportDestNameCache.set(index, name);
         phys?.set_teleport_destination_name?.(index, name);
       }
+      const yaw = dest.get('brushRotationRad') ? effectiveSourceAngles(dest)[1] : dest.angles[1];
+      if (force || this.teleportDestYawCache.get(index) !== yaw) {
+        this.teleportDestYawCache.set(index, yaw);
+        phys?.set_teleport_destination_yaw?.(index, yaw);
+      }
       const ox = dest.origin[0];
       const oy = dest.origin[1];
       const oz = dest.origin[2];
@@ -1451,6 +1453,7 @@ export class EntityGameplay {
     this.teleportDestIndices = [];
     this.teleportTargetCache.clear();
     this.teleportDestOriginCache.clear();
+    this.teleportDestYawCache.clear();
     this.teleportDestNameCache.clear();
     this.teleportDestActiveCache.clear();
     this.teleportLandmarkCache.clear();
@@ -1476,8 +1479,7 @@ export class EntityGameplay {
     this.dynamicPhysboxes = [];
     this.fallingWeapons.clear();
     this.teleportEnabled.clear();
-    this.childrenByParent.clear();
-    this.parentsByClone.clear();
+    this.links.clear();
     this.brushClones.clear();
     this.pendingRoundRestart = false;
     this.pendingLevelCounter = null;
@@ -1804,20 +1806,15 @@ export class EntityGameplay {
       }
       const parentName = entity.getRaw('parentname')?.trim();
       if (!parentName) continue;
-      let parent: Entity | null = null;
-      while ((parent = system.entList.findEntityByName(parent, parentName, null, null, null))) {
+      const parent = system.entList.findFirstByName(parentName);
+      if (parent) {
         // 外部转轴已参与 maker 的世界变换。以出生瞬间为基准，只继承后续运动。
         if (!batch.has(parent.index) && !this.parentBindings.has(entity)
           && (this.brushRotation.has(parent.index) || this.brushOffset.has(parent.index))) {
           this.parentBindings.set(entity, new ParentBinding(parent, entity,
             this.brushRotation.get(parent.index) ?? [0, 0, 0], this.brushRotation.get(index) ?? [0, 0, 0]));
         }
-        const kids = this.childrenByParent.get(parent.index);
-        if (kids) kids.push(entity.index);
-        else this.childrenByParent.set(parent.index, [entity.index]);
-        const links = this.parentsByClone.get(index);
-        if (links) links.push(parent.index);
-        else this.parentsByClone.set(index, [parent.index]);
+        this.links.attach(index, parent.index);
         parents.add(parent.index);
       }
     }
@@ -2264,14 +2261,7 @@ export class EntityGameplay {
 
   private removeBrushClone(entity: number): void {
     // 长寿命转轴会反复产生短寿命子体，及时移除反向引用，避免每拍遍历已销毁的实例。
-    for (const parent of this.parentsByClone.get(entity) ?? []) {
-      const kids = this.childrenByParent.get(parent);
-      if (!kids) continue;
-      const slot = kids.indexOf(entity);
-      if (slot >= 0) kids.splice(slot, 1);
-      if (!kids.length) this.childrenByParent.delete(parent);
-    }
-    this.parentsByClone.delete(entity);
+    this.links.remove(entity);
     this.brushClones.delete(entity);
     this.brushes.remove(entity);
     this.brushOffset.delete(entity);
@@ -2280,7 +2270,6 @@ export class EntityGameplay {
     this.brushRotation.delete(entity);
     this.brushRotationBase.delete(entity);
     this.teleportEnabled.delete(entity);
-    this.childrenByParent.delete(entity);
     this.options.getPhys()?.remove_brush_entity?.(entity);
     this.options.onBrushRemove?.(entity);
   }
@@ -2353,12 +2342,14 @@ export class EntityGameplay {
       if (ent.isPlayer() || ent.markedForDeletion) continue;
       const rawParent = ent.getString('parentname', '').trim();
       if (!rawParent) {
+        this.links.attach(ent.index);
         this.playerParentDelta.delete(ent);
         this.parentBindings.delete(ent);
         continue;
       }
       const lower = rawParent.toLowerCase();
       if (lower === '!player' || lower === '!activator') {
+        this.links.attach(ent.index);
         this.parentBindings.delete(ent);
         const isHeldWeapon = ent.classname.toLowerCase().startsWith('weapon_');
         const base = this.baseCoordsOf(ent);
@@ -2446,10 +2437,15 @@ export class EntityGameplay {
       }
       this.playerParentDelta.delete(ent);
       const parentEnt = system.entList.findEntityByName(null, rawParent, null, null, null);
-      if (!parentEnt || parentEnt === ent || parentEnt.markedForDeletion) continue;
+      if (!parentEnt || parentEnt === ent || parentEnt.markedForDeletion) {
+        this.links.attach(ent.index);
+        this.parentBindings.delete(ent);
+        continue;
+      }
+      const reattached = this.links.attach(ent.index, parentEnt.index);
       let parentRot = this.brushRotation.get(parentEnt.index);
       let desiredOff: [number, number, number];
-      if (this.parentBindings.has(ent) || (ent.getRaw('parentname') ?? '').trim().toLowerCase() !== lower) {
+      if (reattached || this.parentBindings.has(ent) || (ent.getRaw('parentname') ?? '').trim().toLowerCase() !== lower) {
         let binding = this.parentBindings.get(ent);
         const angles = parentRot ?? [0, 0, 0];
         if (binding?.parent !== parentEnt) {
@@ -2479,7 +2475,7 @@ export class EntityGameplay {
   private applyBrushRotation(entity: number, angles: [number, number, number]): void {
     const ent = this.entitySystem?.getEntity(entity);
     const name = ent?.getString('parentname', '');
-    if (ent && name && name === ent.getRaw('parentname')) {
+    if (ent && name && (name === ent.getRaw('parentname') || this.parentBindings.has(ent))) {
       ent.set('localRotationRad', angles);
       const parent = this.entitySystem?.entList.findFirstByName(name);
       if (parent) {
@@ -2510,16 +2506,18 @@ export class EntityGameplay {
       const base = ent.get<[number, number, number]>('templateRotationRad');
       const delta = base ? worldQuatToThreeEuler(worldQuatMultiply(
         threeEulerToWorldQuat(angles), worldQuatConjugate(threeEulerToWorldQuat(base)),
-      )) : angles;
+      )) : worldEulerRad(...angles);
+      const previous = ent.get<WorldEulerRad>('brushRotationRad');
       ent.set('brushRotationRad', delta);
       if (ent.classname.startsWith('trigger')) {
         const coords = this.baseCoordsOf(ent);
         this.writeTriggerVolumes(ent, coords, this.brushOffset.get(entity) ?? [0, 0, 0]);
         if (ent.classname.startsWith('trigger_teleport')) {
-          this.options.getPhys()?.set_teleport_rotation?.(entity, ...coords.origin, ...delta);
+          this.options.getPhys()?.set_teleport_rotation?.(entity, ...coords.origin, delta[0], delta[1], delta[2]);
         }
       } else {
-        this.options.getPhys()?.set_brush_rotation?.(entity, ...this.baseCoordsOf(ent).origin, ...delta);
+        const phys = this.options.getPhys();
+        if (phys) moveRotatingBrush(phys, entity, worldVec3(...this.baseCoordsOf(ent).origin), previous, delta);
       }
     }
     this.options.onBrushRotationChange?.(entity, angles);

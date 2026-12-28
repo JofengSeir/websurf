@@ -64,7 +64,7 @@ const FOOT_PROBE_DEPTH: f64 = 8.0;
 /// （移动与 noclip 的前向基都是 `(-sin, -cos)` 的 x/z 分量），恒等式即 +180。
 /// 同一换算在 TS 侧有一份独立实现：`src/ts-shared/phys/angles.ts` 的 `bspYawToCsYaw`
 /// （同样 `+ 180` 后归一到 `[0, 360)`）。
-fn bsp_yaw_to_cs_yaw(bsp_yaw: f64) -> f64 {
+pub(super) fn bsp_yaw_to_cs_yaw(bsp_yaw: f64) -> f64 {
     let v = (bsp_yaw + 180.0) % 360.0;
     if v < 0.0 {
         v + 360.0

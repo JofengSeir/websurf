@@ -137,7 +137,7 @@ export function threeEulerToWorldQuat(euler: readonly [number, number, number]):
 }
 
 /** 四元数 → three.js `Euler(x, y, z, 'XYZ')`（弧度）；与 `threeEulerToWorldQuat` 一致。 */
-export function worldQuatToThreeEuler(q: WorldQuat): [number, number, number] {
+export function worldQuatToThreeEuler(q: WorldQuat): WorldEulerRad {
   const x = q[0], y = q[1], z = q[2], w = q[3];
   const m13 = 2 * (x * z + w * y);
   const m23 = 2 * (y * z - w * x);
@@ -148,9 +148,9 @@ export function worldQuatToThreeEuler(q: WorldQuat): [number, number, number] {
   const m22 = 1 - 2 * (x * x + z * z);
   const ey = Math.asin(clampUnit(m13));
   if (Math.abs(m13) < 0.9999999) {
-    return [Math.atan2(-m23, m33), ey, Math.atan2(-m12, m11)];
+    return worldEulerRad(Math.atan2(-m23, m33), ey, Math.atan2(-m12, m11));
   }
-  return [Math.atan2(m32, m22), ey, 0];
+  return worldEulerRad(Math.atan2(m32, m22), ey, 0);
 }
 
 /** 父子旋转分解在 ±π 和 XYZ 奇点附近可能换支，跨支时沿四元数短弧插值。 */
@@ -172,9 +172,26 @@ export function interpolateBrushEuler(
 }
 
 /** 地图实体保留 Source 角度，位置在解析边界已转换为 Y-up。 */
+export type SourceAnglesDeg = [number, number, number] & { readonly __angleUnit: 'source-deg' };
+export type WorldEulerRad = [number, number, number] & { readonly __angleUnit: 'world-xyz-rad' };
+export type WorldOffset = [number, number, number] & { readonly __coordSpace: 'world-offset' };
+
+export function sourceAnglesDeg(pitch: number, yaw: number, roll: number): SourceAnglesDeg {
+  return [pitch, yaw, roll] as SourceAnglesDeg;
+}
+
+export function worldEulerRad(x: number, y: number, z: number): WorldEulerRad {
+  return [x, y, z] as WorldEulerRad;
+}
+
+/** 克隆位移按成员自身原点计算。仅偏离原点的几何需要再绕该点旋转。 */
+export function offsetBetween(from: WorldVec3, to: WorldVec3): WorldOffset {
+  return [to[0] - from[0], to[1] - from[1], to[2] - from[2]] as WorldOffset;
+}
+
 export interface EntityFrame {
   worldOrigin: WorldVec3;
-  sourceAnglesDeg: readonly [number, number, number];
+  sourceAnglesDeg: SourceAnglesDeg;
 }
 
 /** 从测量/模板参考系到落点参考系。点包含平移，朝向只组合旋转。 */

@@ -4,7 +4,7 @@ import { namesMatch } from './entity-list.js';
 import type { KeyValuePair } from './map-data.js';
 import type { EntityBrushVolume, Vec3 } from './types.js';
 import {
-  mapEntityFrame,
+  mapEntityFrame, offsetBetween, sourceAnglesDeg,
   worldVec3,
   worldQuatToSourceAngles,
   worldQuatToThreeEuler,
@@ -242,8 +242,8 @@ export class TemplateRegistry {
     const spawnOrigin = spawnOriginArg ?? template.origin;
     const spawnAngles = spawnAnglesArg ?? template.angles;
     const frame = mapEntityFrame(
-      { worldOrigin: worldVec3(...entry.templateOrigin), sourceAnglesDeg: entry.templateAngles },
-      { worldOrigin: worldVec3(...spawnOrigin), sourceAnglesDeg: spawnAngles },
+      { worldOrigin: worldVec3(...entry.templateOrigin), sourceAnglesDeg: sourceAnglesDeg(...entry.templateAngles) },
+      { worldOrigin: worldVec3(...spawnOrigin), sourceAnglesDeg: sourceAnglesDeg(...spawnAngles) },
     );
     const deltaRot = worldQuatToThreeEuler(frame.rotation);
     const hasRotation = Math.abs(deltaRot[0]) > 1e-7 || Math.abs(deltaRot[1]) > 1e-7 || Math.abs(deltaRot[2]) > 1e-7;
@@ -260,10 +260,10 @@ export class TemplateRegistry {
     }
 
     const specs: CloneEntitySpec[] = entry.members.map((m) => {
-      const point = frame.point(worldVec3(...m.origin));
-      const delta: Vec3 = [point[0] - m.origin[0], point[1] - m.origin[1], point[2] - m.origin[2]];
+      const origin = worldVec3(...m.origin);
+      const delta = offsetBetween(origin, frame.point(origin));
       const newAngles = hasRotation
-        ? worldQuatToSourceAngles(frame.orientation(m.angles))
+        ? worldQuatToSourceAngles(frame.orientation(sourceAnglesDeg(...m.angles)))
         : m.angles;
       return {
         srcIndex: m.srcIndex,

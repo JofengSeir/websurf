@@ -1919,6 +1919,9 @@ test('回合复原同时清除动态灯的直接位移与父级变换', () => {
   lights.setEntityRotation(0, [0, 90, 0]);
   lights.setEntityOffset(2, [10, 20, 30]);
   assert.notDeepEqual(positions(), initial);
+  lights.setEntityOffset(1, [23, 47, -3]);
+  lights.setEntityRotation(0, [0, Math.PI, 0]);
+  assert.deepEqual(positions()[0], initial[0].map((v, i) => v + [23, 47, -3][i]));
   lights.setEntityActive(1, false);
   lights.resetRoundState();
   assert.deepEqual(positions(), initial);
@@ -2791,6 +2794,7 @@ test('EntityGameplay 按 teleportJson 触发区编号追踪传送触发器：缺
 test('EntityGameplay 同步传送目的地存活/改名/入口改目标/非标准索引并在复原后回到初始数据', () => {
   const calls = [];
   const phys = {
+    set_teleport_destination_yaw: (idx, yaw) => calls.push(['dest:yaw', idx, yaw]),
     respawn: () => {},
     set_teleport_enabled: (idx, enabled) => calls.push(['enabled', idx, enabled]),
     set_teleport_target: (idx, target) => calls.push(['target', idx, target]),
@@ -2835,6 +2839,10 @@ test('EntityGameplay 同步传送目的地存活/改名/入口改目标/非标�
     assert.deepEqual(originCalls[0].slice(2), ent.origin, `目的地 ${idx} 坐标应与实体层一致`);
   }
 
+  gp.system.getEntity(1).keyValue('angles', '0 77 0');
+  step();
+  step();
+  assert.deepEqual(values('dest:yaw', 1), [30, 77]);
   gp.system.getEntity(3).kill();
   step();
   assert.deepEqual(values('dest:active', 3), [true, false], 'Kill 非标准目的地后应下发生效状态 false');
@@ -11239,6 +11247,7 @@ test('运行期 SetParent 保留升降高度与光炮朝向，后代随新轴旋
     host.setBrushRotation(0, [0, Math.PI / 4, 0]);
     gp.fireEntityInput('gun', 'SetParent', 'axis');
     gp.update(0.02, raw);
+    assert.deepEqual(gp.entityChildren(0), [1]);
     assert.deepEqual(position(1), [0, 160, 10]);
     assert.deepEqual(position(2), [0, 160, 40]);
     host.setBrushRotation(0, [0, 3 * Math.PI / 4, 0]);
@@ -11247,6 +11256,7 @@ test('运行期 SetParent 保留升降高度与光炮朝向，后代随新轴旋
     assert.deepEqual(position(2), [40, 160, 0]);
     gp.fireEntityInput('gun', 'ClearParent');
     gp.update(0.02, raw);
+    assert.deepEqual(gp.entityChildren(0), []);
     host.setBrushRotation(0, [0, 0, 0]);
     gp.update(0.02, raw);
     assert.deepEqual(position(2), [40, 160, 0]);
@@ -13262,4 +13272,21 @@ test('round reload clears moving-platform velocity mirrors so no stale speed car
   assert.deepEqual(gp.standingPlatformVel, [0, 0, 0], '重开后站立平台速度必须清零');
   assert.equal(gp.wasOnGround, false, '重开后着地沿必须复位，离地不叠加旧平台速度');
   gp.dispose();
+});
+
+test('旋转刷体按短弧分段，恢复接口保持一次绝对姿态写入', async () => {
+  const { moveRotatingBrush } = await loadTsBundle('src/ts-shared/gameplay/movement/rotating-brush.ts', 'rotating-brush');
+  const frames = [];
+  const pivot = [10, 80, -30];
+  const next = [0, Math.PI / 2, 0];
+  moveRotatingBrush({ move_brush_rotation: (...args) => frames.push(args) }, 13, pivot, undefined, next);
+  assert.equal(frames.length, 18);
+  assert.deepEqual(frames.at(-1), [13, ...pivot, ...next]);
+  assert.ok(Math.abs(frames[8][5] - Math.PI / 4) < 1e-10);
+  frames.length = 0;
+  moveRotatingBrush({ move_brush_rotation: (...args) => frames.push(args) }, 13, pivot, [0, 2*Math.PI-0.01, 0], [0, 0.01, 0]);
+  assert.equal(frames.length, 1);
+  frames.length = 0;
+  moveRotatingBrush({ set_brush_rotation: (...args) => frames.push(args) }, 13, pivot, undefined, next);
+  assert.deepEqual(frames, [[13, ...pivot, ...next]]);
 });

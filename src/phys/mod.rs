@@ -46,6 +46,7 @@
 pub mod player;
 pub mod teleport;
 pub mod world;
+mod rotating_contact;
 
 /// WSBW 二进制世界格式（brush / tri 两份 buffer 的唯一编解码实现）。
 pub mod world_bin;
@@ -1189,6 +1190,15 @@ impl PhysWorld {
         entity >= 0 && self.teleport.owns_entry(entity as usize, target)
     }
 
+    /// 运动帧才处理载客和侧推。重开与世界重建使用静态姿态写入。
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_brush_rotation(
+        &mut self, entity: i32, px: f64, py: f64, pz: f64, rx: f64, ry: f64, rz: f64,
+    ) {
+        if entity < 0 || !all_finite(&[px, py, pz, rx, ry, rz]) { return; }
+        self.rotate_with_contact(entity, [px, py, pz], [rx, ry, rz]);
+    }
+
     /// 枢轴为未平移时的世界坐标，旋转使用 Three XYZ 欧拉角（弧度）。
     #[allow(clippy::too_many_arguments)]
     pub fn set_brush_rotation(
@@ -1211,6 +1221,16 @@ impl PhysWorld {
         }
         let axes = (rx != 0.0 || ry != 0.0 || rz != 0.0).then(|| three_rotation_axes(rx, ry, rz));
         self.teleport.rotate_entry(entity as usize, [px, py, pz], axes);
+    }
+
+    /// 与初次导入一致，调用方传入 Source yaw（度）。
+    pub fn set_teleport_destination_yaw(&mut self, entity: i32, source_yaw: f64) -> bool {
+        if entity < 0 || !source_yaw.is_finite() { return false; }
+        if let Some(dest) = self.teleport.destinations.iter_mut().find(|d| d.index == entity as usize) {
+            dest.yaw = teleport::bsp_yaw_to_cs_yaw(source_yaw);
+            return true;
+        }
+        false
     }
 
     /// 运行期更新传送落点实体坐标（Y-up，对应 `AddOutput origin` 移动目的地实体）。

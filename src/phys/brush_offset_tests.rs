@@ -277,3 +277,26 @@ fn offset_moves_ladder_only_entity_without_prior_capture() {
     assert_eq!(w.ladder_at(&[0.0, 110.0, 0.0], &ZERO, &ZERO), Some(0));
 }
 
+
+#[test]
+fn rotating_motion_carries_rider_and_respects_disabled_collision() {
+    let plate = brush_json([20., 0., -30.], [120., 20., 30.], ENTITY, true);
+    let mut w = build(&plate, [70., 20.1, 0.]);
+    w.player.on_ground = true;
+    let turn = std::f64::consts::FRAC_PI_2;
+    w.move_brush_rotation(ENTITY, 0., 0., 0., 0., turn, 0.);
+    assert!(w.player.origin[2] < -69.9, "{:?}", w.player.origin);
+    w.move_brush_rotation(ENTITY, 0., 0., 0., 0., 0., 0.);
+    assert!((w.player.origin[0] - 70.).abs() < 0.01);
+    w.set_brush_solid(ENTITY, false);
+    w.move_brush_rotation(ENTITY, 0., 0., 0., 0., turn, 0.);
+    assert!((w.player.origin[0] - 70.).abs() < 0.01);
+}
+
+#[test]
+fn rotating_motion_sweeps_a_thin_arm_past_player() {
+    let arm = brush_json([20., 0., -2.], [160., 100., 2.], ENTITY, true);
+    let mut w = build(&arm, [100., 1., -40.]);
+    w.move_brush_rotation(ENTITY, 0., 0., 0., 0., 0.8, 0.);
+    assert!(w.player.origin[2] < -60., "{:?}", w.player.origin);
+}

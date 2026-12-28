@@ -10,7 +10,7 @@ import {
   sourceAnglesToWorldQuat,
   threeEulerToWorldQuat,
   worldQuatConjugate,
-  mapEntityFrame,
+  mapEntityFrame, sourceAnglesDeg, type SourceAnglesDeg,
   worldVec3,
   worldQuatToThreeEuler,
   worldQuatMultiply,
@@ -18,12 +18,12 @@ import {
 } from '../../coords.js';
 
 /** 实体的有效 `GetAbsAngles()`：静态 angles 再叠加 `func_rotating` 传播来的动态旋转（three 欧拉，弧度）。 */
-export function effectiveSourceAngles(entity: Entity): [number, number, number] {
+export function effectiveSourceAngles(entity: Entity): SourceAnglesDeg {
   const dynamic = entity.get<[number, number, number]>('brushRotationRad');
-  if (!dynamic) return entity.angles;
-  return worldQuatToSourceAngles(
+  if (!dynamic) return sourceAnglesDeg(...entity.angles);
+  return sourceAnglesDeg(...worldQuatToSourceAngles(
     worldQuatMultiply(threeEulerToWorldQuat(dynamic), sourceAnglesToWorldQuat(entity.spawnAngles ?? entity.angles)),
-  );
+  ));
 }
 
 // 引擎全局状态（对应 gGlobalState / GlobalEntity_*）
@@ -780,9 +780,9 @@ function measureMovementThink(e: Entity): void {
       const tRef = targetRefName ? findByName(targetRefName, e) : null;
       const frame = mapEntityFrame(
         { worldOrigin: mRef ? worldVec3(...mRef.origin) : worldVec3(0, 0, 0),
-          sourceAnglesDeg: mRef ? effectiveSourceAngles(mRef) : [0, 0, 0] },
+          sourceAnglesDeg: mRef ? effectiveSourceAngles(mRef) : sourceAnglesDeg(0, 0, 0) },
         { worldOrigin: tRef ? worldVec3(...tRef.origin) : worldVec3(0, 0, 0),
-          sourceAnglesDeg: tRef ? effectiveSourceAngles(tRef) : [0, 0, 0] },
+          sourceAnglesDeg: tRef ? effectiveSourceAngles(tRef) : sourceAnglesDeg(0, 0, 0) },
         e.getNumber('TargetScale', 1),
       );
       const [x, y, z] = frame.point(worldVec3(...src.origin));
