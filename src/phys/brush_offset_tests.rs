@@ -300,3 +300,36 @@ fn rotating_motion_sweeps_a_thin_arm_past_player() {
     w.move_brush_rotation(ENTITY, 0., 0., 0., 0., 0.8, 0.);
     assert!(w.player.origin[2] < -60., "{:?}", w.player.origin);
 }
+
+#[test]
+fn rotating_orbit_carries_without_double_translation() {
+    let plate = brush_json([980., 0., -24.], [1020., 20., 24.], ENTITY, true);
+    let mut w = build(&plate, [1010., 20.1, 0.]);
+    w.player.on_ground = true;
+    for i in 1..=128 {
+        let t = i as f64 / 128.;
+        let yaw = t * std::f64::consts::FRAC_PI_2;
+        w.move_brush_pose(ENTITY, 1000., 0., 0., 0., yaw, 0.,
+            1000. * (yaw.cos() - 1.), 64. * t, -1000. * yaw.sin());
+        let expected = [1010. * yaw.cos(), 20.1 + 64. * t, -1010. * yaw.sin()];
+        for (v, e) in w.player.origin.iter().zip(expected) {
+            assert!((v - e).abs() < 1e-5, "{:?} vs {:?}", w.player.origin, expected);
+        }
+    }
+}
+
+#[test]
+fn rotating_eccentric_thin_tip_hits_along_arc_only() {
+    let tip = brush_json([4092., 0., -1.], [4100., 100., 1.], ENTITY, true);
+    for (r, contact) in [(4096., true), (3000., false)] {
+        let x = r * std::f64::consts::FRAC_1_SQRT_2;
+        let start = [x, 1., -x];
+        let mut w = build(&tip, start);
+        for i in 1..=202 {
+            let yaw = std::f64::consts::FRAC_PI_2 * i as f64 / 202.;
+            w.move_brush_pose(ENTITY, 4096., 0., 0., 0., yaw, 0.,
+                4096. * (yaw.cos() - 1.), 0., -4096. * yaw.sin());
+        }
+        assert_eq!(w.player.origin != start, contact, "{:?}", w.player.origin);
+    }
+}

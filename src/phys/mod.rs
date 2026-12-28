@@ -751,6 +751,21 @@ impl PhysWorld {
         self.teleport.reset_cooldown();
     }
 
+    /// 实体层解析的运行期入口复用物理触碰冷却，避免与静态入口在同一步连跳。
+    pub fn teleport_from_trigger(&mut self, x: f64, y: f64, z: f64, yaw: f64, relative: bool) -> bool {
+        if self.noclip || !all_finite(&[x, y, z, yaw]) || !self.teleport.claim_dynamic_touch() {
+            return false;
+        }
+        if relative {
+            self.player.origin = [x, y, z];
+            self.player.prev_origin = self.player.origin;
+            self.player.on_ground = false;
+        } else {
+            self.apply_teleport(&[x, y, z], yaw);
+        }
+        true
+    }
+
     /// 覆盖出生点列表，JSON 形如 `[[x,y,z,yaw], ...]`（`yaw` 单位为度）。
     ///
     /// 只影响 `teleport_to_spawn` 的可选目标；**不改** `spawn` 字段，
@@ -1196,7 +1211,17 @@ impl PhysWorld {
         &mut self, entity: i32, px: f64, py: f64, pz: f64, rx: f64, ry: f64, rz: f64,
     ) {
         if entity < 0 || !all_finite(&[px, py, pz, rx, ry, rz]) { return; }
-        self.rotate_with_contact(entity, [px, py, pz], [rx, ry, rz]);
+        self.rotate_with_contact(entity, [px, py, pz], [rx, ry, rz], None);
+    }
+
+    /// 子体公转时一次提交绝对平移和旋转，只计算一次相对接触。
+    #[allow(clippy::too_many_arguments)]
+    pub fn move_brush_pose(
+        &mut self, entity: i32, px: f64, py: f64, pz: f64, rx: f64, ry: f64, rz: f64,
+        x: f64, y: f64, z: f64,
+    ) {
+        if entity < 0 || !all_finite(&[px, py, pz, rx, ry, rz, x, y, z]) { return; }
+        self.rotate_with_contact(entity, [px, py, pz], [rx, ry, rz], Some([x, y, z]));
     }
 
     /// 枢轴为未平移时的世界坐标，旋转使用 Three XYZ 欧拉角（弧度）。

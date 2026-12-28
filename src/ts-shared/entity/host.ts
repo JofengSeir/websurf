@@ -67,7 +67,7 @@ export function createObservingHost(
 ): EntityHost {
   return {
     getPlayerState,
-    teleportPlayer: (origin, angles, velocity, command) => sink.teleport?.(origin, angles, velocity, command),
+    teleportPlayer: (...args) => sink.teleport?.(...args),
     addPlayerVelocity: (delta) => sink.addVelocity?.(delta),
     setPlayerBaseVelocity: (value) => sink.baseVelocity?.(value),
     setPlayerGravity: (value) => sink.gravity?.(value),

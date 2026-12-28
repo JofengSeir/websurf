@@ -11290,6 +11290,156 @@ test('运行期 SetParent 保留升降高度与光炮朝向，后代随新轴旋
     assert.deepEqual(position(2), [40, 160, 0]);
   } finally { gp.dispose(); }
 });
+test('高速偏心转轴一拍整圈仍扫过两侧，反转保持方向', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, onGround: true, alive: true };
+  for (const flags of [0, 2]) {
+    const path = [];
+    const phys = { move_brush_pose: (...args) => path.push(args[7]) };
+    const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => phys });
+    try {
+      gp.load(JSON.stringify({ entities_text: [
+        ['classname','func_rotating','targetname','axis','maxspeed','18000','spawnflags',String(flags)],
+        ['classname','func_brush','targetname','tip','model','*1','parentname','axis','origin','1024 0 0'],
+      ].map(s6Block).join('\n'), volumes: [] }));
+      gp.fireEntityInput('axis','Start');
+      gp.update(0.02, raw);
+      assert.ok(Math.max(...path) > 1023 && Math.min(...path) < -1023);
+      assert.equal(Math.sign(path.find(v => Math.abs(v) > 1)), flags ? -1 : 1);
+      assert.ok(Math.abs(path.at(-1)) < 1e-5);
+    } finally { gp.dispose(); }
+  }
+});
+
+test('动态传送同名非标准落点优先，删除后恢复原生目标，重开恢复初始选择', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, onGround: true, alive: true };
+  let target;
+  const phys = { set_teleport_target: (_, name) => { target = name; }, respawn() {} };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => phys });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname','trigger_teleport','targetname','portal','target','exit','spawnflags','1'],
+      ['classname','point_spotlight','targetname','alternate','origin','50 0 0'],
+      ['classname','info_teleport_destination','targetname','exit','origin','100 0 0'],
+    ].map(s6Block).join('\n'), volumes: [] }), JSON.stringify({
+      teleports: [{ index: 2, targetname: 'exit', origin: [0,0,100], angles: [0,0,0] }],
+      triggers: [{ index: 0, target: 'exit' }],
+    }));
+    const step = () => gp.update(0.02, raw);
+    step();
+    assert.equal(target, 'exit');
+    gp.fireEntityInput('portal','SetRemoteDestination','alternate');
+    step();
+    assert.equal(target, '');
+    gp.system.getEntity(1).keyValue('targetname','exit');
+    gp.fireEntityInput('portal','SetRemoteDestination','exit');
+    step();
+    assert.equal(target, '');
+    gp.system.getEntity(1).kill();
+    step();
+    assert.equal(target, 'exit');
+    assert.equal(gp.resetCurrentStage(), true);
+    step();
+    assert.equal(target, 'exit');
+  } finally { gp.dispose(); }
+});
+
+test('公转子孙围绕平移后的根轴扫过圆弧，局部行程只计算一次', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, onGround: true, alive: true };
+  const poses = [], offsets = [];
+  const phys = {
+    move_brush_pose: (...args) => poses.push(args),
+    set_brush_offset: (...args) => offsets.push(args),
+  };
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => phys });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname','func_brush','targetname','root'],
+      ['classname','func_movelinear','targetname','arm','parentname','root','origin','500 0 0'],
+      ['classname','func_brush','targetname','tip','parentname','arm','origin','900 0 0'],
+    ].map(s6Block).join('\n'), volumes: [] }));
+    const { host } = gp.system;
+    host.setBrushOffset(0, [123, 40, -90]);
+    host.setBrushOffset(1, [0, 0, 100]);
+    poses.length = offsets.length = 0;
+    host.setBrushRotation(0, [0, Math.PI/2, 0]);
+    const path = poses.filter(a => a[0] === 2);
+    assert.ok(path.length > 50);
+    for (const [, , , , , , , dx, dy, dz] of path) {
+      assert.ok(Math.abs(Math.hypot(dx - 123, 900 + dz + 90) - 1000) < 1e-5);
+      assert.equal(dy, 40);
+    }
+    assert.equal(offsets.filter(a => a[0] === 2).length, 0);
+    assert.deepEqual(gp.system.getEntity(2).origin.map(Math.round), [1123, 40, -90]);
+  } finally { gp.dispose(); }
+});
+
+test('动态传送入口与落点同时克隆，移动、改名、删除后不再使用旧落点', () => {
+  const raw = { posX: 0, posY: 0, posZ: 0, alive: true };
+  const calls = [];
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null,
+    onEntityEvent: e => { if (e.kind === 'entity:teleport') calls.push(JSON.parse(e.detail)); } });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname','point_template','targetname','spawn','Template01','portal','Template02','exit'],
+      ['classname','trigger_teleport','targetname','portal','target','exit','spawnflags','1','model','*1'],
+      ['classname','info_target','targetname','exit','origin','30 50 80','angles','0 90 0'],
+    ].map(s6Block).join('\n'), volumes: [{ index: 1, model: '*1', origin: [0,0,0],
+      brushes: [{ mins: [-16,-16,-16], maxs: [16,16,16], planes: [] }] }] }));
+    const step = () => gp.update(0.02, raw);
+    gp.fireEntityInput('spawn','ForceSpawn');
+    step();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].origin, [50,80,30]);
+    const exit = gp.system.entList.findFirstByName('exit&0001');
+    gp.system.host.setBrushOffset(exit.index, [5,10,15]);
+    step();
+    assert.deepEqual(calls.at(-1).origin, [55,90,45]);
+    exit.keyValue('targetname','new_exit');
+    step();
+    assert.equal(calls.length, 2);
+    gp.fireEntityInput('portal&0001','SetRemoteDestination','new_exit');
+    step();
+    assert.equal(calls.length, 3);
+    exit.kill();
+    step();
+    assert.equal(calls.length, 3);
+  } finally { gp.dispose(); }
+});
+
+test('动态传送克隆相对偏移、删除及重开不残留，短距触碰走物理冷却', async () => {
+  const { RuntimeTeleport } = await loadTsBundle('src/ts-shared/gameplay/movement/runtime-teleport.ts', 'clone-touch-runtime');
+  const raw = { posX: 2, posY: 1, posZ: 3, onGround: true, alive: true };
+  const calls = [];
+  const runtime = new RuntimeTeleport({
+    getPlayerState: () => raw, teleport: () => assert.fail('legacy teleport'), log() {},
+    applyTrigger: (pos, yaw, relative) => { calls.push([pos, yaw, relative]); return true; },
+  });
+  const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null,
+    onEntityEvent: e => runtime.onEntityEvent(e) });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      ['classname','point_template','targetname','spawn','Template01','portal'],
+      ['classname','trigger_teleport_relative','targetname','portal','teleportoffset','5 7 11','spawnflags','1','model','*1'],
+    ].map(s6Block).join('\n'), volumes: [{ index: 1, model: '*1', origin: [0,0,0],
+      brushes: [{ mins: [-16,-16,-16], maxs: [16,16,16], planes: [] }] }] }));
+    const step = () => gp.update(0.02, raw);
+    step();
+    assert.equal(calls.length, 0);
+    gp.fireEntityInput('spawn','ForceSpawn');
+    step();
+    assert.deepEqual(calls, [[[9,12,8], undefined, true]]);
+    gp.fireEntityInput('portal&0001','Kill');
+    step();
+    assert.equal(calls.length, 1);
+    assert.equal(gp.resetCurrentStage(), true);
+    step();
+    assert.equal(calls.length, 1);
+    gp.fireEntityInput('spawn','ForceSpawn');
+    step();
+    assert.equal(calls.length, 2);
+  } finally { gp.dispose(); }
+});
+
 test('旋转父体解绑后自转只叠加本地角增量', () => {
   const raw = { posX: 0, posY: 0, posZ: 0, onGround: true, alive: true };
   const gp = new EntityGameplay({ getPlayerState: () => raw, getPhys: () => null });

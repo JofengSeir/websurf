@@ -28,7 +28,7 @@ import { mapCvarsToPhysicsParams } from '../phys/map-cvars.js';
 import { PANEL_TO_RUST } from '../phys/param-names.js';
 import { threeEulerToWorldQuat, worldQuatConjugate, worldQuatMultiply, worldQuatRotate, worldQuatToThreeEuler, worldEulerRad, worldVec3, type WorldEulerRad, type WorldQuat } from '../coords.js';
 import { effectiveSourceAngles } from '../entity/classes/logic.js';
-import { moveRotatingBrush } from './movement/rotating-brush.js';
+import { moveRotatingBrush, type BrushOrbit } from './movement/rotating-brush.js';
 import { ParentLinks } from './movement/parent-links.js';
 import { ParentBinding } from './movement/parent-binding.js';
 import { PlayerLifecycle } from './player-lifecycle.js';
@@ -154,6 +154,8 @@ export interface GameplayPhysLike {
   set_teleport_enabled?(entity: number, enabled: boolean): boolean;
   owns_teleport?(entity: number, target: string): boolean;
   set_brush_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
+  move_brush_pose?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number,
+    x: number, y: number, z: number): void;
   move_brush_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   set_teleport_rotation?(entity: number, px: number, py: number, pz: number, rx: number, ry: number, rz: number): void;
   /** 查询实体传送区域当前是否启用（诊断/重放用；实现缺失时视为未知）。 */
@@ -1414,7 +1416,10 @@ export class EntityGameplay {
       }
       if (!entity || entity.markedForDeletion) continue;
       const rawTarget = entity.get<string>('target');
-      const target = (rawTarget !== undefined ? String(rawTarget) : (entity.getRaw('target') ?? '')).trim();
+      const requested = (rawTarget !== undefined ? String(rawTarget) : (entity.getRaw('target') ?? '')).trim();
+      // 非静态落点由实体层处理。断开原生同名后备项，避免一次触碰先跳到错误实例。
+      const first = requested && entList?.findFirstByName(requested);
+      const target = first && !this.teleportDestActiveCache.has(first.index) ? '' : requested;
       const prevTarget = this.teleportTargetCache.get(index);
       if (force || prevTarget !== target) {
         this.teleportTargetCache.set(index, target);
@@ -2277,7 +2282,7 @@ export class EntityGameplay {
   }
 
   /** 把某实体的绝对位移同时落到逻辑坐标/体积、镜像、物理线与宿主渲染回调。 */
-  private applyBrushOffset(entity: number, offset: [number, number, number], crush = false): boolean {
+  private applyBrushOffset(entity: number, offset: [number, number, number], crush = false, poseApplied = false): boolean {
     const prev = this.brushOffset.get(entity);
     if (this.stepDt > 1e-6) {
       const dx = offset[0] - (prev ? prev[0] : 0);
@@ -2331,7 +2336,7 @@ export class EntityGameplay {
     const phys = this.options.getPhys();
     let blocked = false;
     if (crush && phys?.move_crusher) blocked = phys.move_crusher(entity, ...offset);
-    else phys?.set_brush_offset?.(entity, offset[0], offset[1], offset[2]);
+    else if (!poseApplied) phys?.set_brush_offset?.(entity, offset[0], offset[1], offset[2]);
     this.options.onBrushOffsetChange?.(entity, offset);
     return blocked;
   }
@@ -2514,13 +2519,13 @@ export class EntityGameplay {
     ));
   }
 
-  private setInheritedRotation(child: Entity, angles: WorldEulerRad): void {
+  private setInheritedRotation(child: Entity, angles: WorldEulerRad, orbit?: BrushOrbit): void {
     child.set('inheritedRotation', true);
-    this.setBrushRotationTotal(child.index, angles);
+    this.setBrushRotationTotal(child.index, angles, orbit);
   }
 
   /** 同步绝对旋转到逻辑体积、物理刷体、传送入口和渲染镜像。 */
-  private setBrushRotationTotal(entity: number, angles: WorldEulerRad): void {
+  private setBrushRotationTotal(entity: number, angles: WorldEulerRad, orbit?: BrushOrbit): void {
     this.brushRotation.set(entity, angles);
     const ent = this.entitySystem?.getEntity(entity);
     if (ent && !ent.isPlayer()) {
@@ -2545,7 +2550,7 @@ export class EntityGameplay {
           const radius = st && (ent.volumes.length || ent.getString('model').startsWith('*')) && !this.brushes.nonBlocking.has(entity)
             ? Math.hypot(st.posX - ent.origin[0], st.posY - ent.origin[1], st.posZ - ent.origin[2]) + Math.hypot(...DEFAULT_HULL_MAXS)
             : 0;
-          moveRotatingBrush(phys, entity, worldVec3(...this.baseCoordsOf(ent).origin), previous, delta, radius);
+          moveRotatingBrush(phys, entity, worldVec3(...this.baseCoordsOf(ent).origin), previous, delta, radius, orbit);
         }
       }
     }
@@ -2582,6 +2587,8 @@ export class EntityGameplay {
     let blocked = false;
     const visited = new Set<number>([entity]);
     const stack = [entity];
+    const driver = rotate && !crush && this.options.getPhys()?.move_brush_pose && this.entitySystem.getEntity(entity);
+    const center = driver ? worldVec3(...driver.origin) : undefined;
     while (stack.length) {
       const parent = this.entitySystem.getEntity(stack.pop()!);
       if (!parent) continue;
@@ -2596,8 +2603,10 @@ export class EntityGameplay {
         const pose = binding?.parent === parent
           ? binding.resolve(child, worldVec3(...this.baseCoordsOf(child).origin), this.brushRotation.get(parent.index) ?? worldEulerRad(0, 0, 0))
           : undefined;
-        if (angles) this.setInheritedRotation(child, pose?.angles ?? this.attachedRotation(parent, child));
-        if (this.applyBrushOffset(index, pose?.offset ?? this.attachedOffset(parent, child), crush)) blocked = true;
+        const offset = pose?.offset ?? this.attachedOffset(parent, child);
+        const orbit = center && angles && !child.classname.startsWith('trigger') ? { center, offset } : undefined;
+        if (angles) this.setInheritedRotation(child, pose?.angles ?? this.attachedRotation(parent, child), orbit);
+        if (this.applyBrushOffset(index, offset, crush, !!orbit)) blocked = true;
         stack.push(index);
       }
     }

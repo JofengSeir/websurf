@@ -1670,16 +1670,21 @@ impl World {
     /// 相对动态基准的绝对姿态。克隆时的旋转已经包含在基准中。
     pub fn set_entity_rotation(&mut self, entity: i32, pivot: V3, axes: Option<[V3; 3]>) {
         if entity < 0 { return; }
-        if let Some(rows) = axes {
-            if !self.dynamic_base_solids.contains_key(&entity)
-                && !self.dynamic_base_ladders.iter().any(|(_, b)| b.entity == entity) {
-                return;
-            }
-            self.entity_rotations.insert(entity, (pivot, rows));
-        } else if self.entity_rotations.remove(&entity).is_none() {
+        let offset = self.entity_offsets.get(entity as usize).copied().unwrap_or_default();
+        if axes.is_none() && !self.entity_rotations.contains_key(&entity) { return; }
+        self.set_entity_pose(entity, pivot, axes, offset);
+    }
+
+    pub(super) fn set_entity_pose(&mut self, entity: i32, pivot: V3, axes: Option<[V3; 3]>, offset: V3) {
+        if !self.dynamic_base_solids.contains_key(&entity)
+            && !self.dynamic_base_ladders.iter().any(|(_, b)| b.entity == entity) {
             return;
         }
-        let offset = self.entity_offsets.get(entity as usize).copied().unwrap_or_default();
+        if let Some(rows) = axes {
+            self.entity_rotations.insert(entity, (pivot, rows));
+        } else {
+            self.entity_rotations.remove(&entity);
+        }
         self.set_entity_offset(entity, offset);
     }
 

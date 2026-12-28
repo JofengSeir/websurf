@@ -78,7 +78,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
   const host = createObservingHost(options.getPlayerState, {
     // 载荷带上 angles/velocity：核心运行时传送（`entity:teleport` 消费方）需要朝向才能按
     // Source 语义落点；消费方同时兼容仅带裸 origin 的载荷。
-    teleport: (origin, angles, velocity, command) => effect('entity:teleport', JSON.stringify({ origin, angles, velocity, command })),
+    teleport: (origin, angles, velocity, command, touch) => effect('entity:teleport', JSON.stringify({ origin, angles, velocity, command, touch })),
     addVelocity: (v) => effect('entity:addVelocity', JSON.stringify(v), { x: v[0], y: v[1], z: v[2] }),
     baseVelocity: (v) => effect('entity:baseVelocity', JSON.stringify(v), v ? { x: v[0], y: v[1], z: v[2] } : undefined),
     gravity: (v) => effect('entity:gravity', String(v)),

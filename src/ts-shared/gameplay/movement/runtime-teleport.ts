@@ -11,6 +11,7 @@ const DEDUPE_RADIUS_HU = 8;
 const LOG_LIMIT = 20;
 
 interface TeleportPayload {
+  touch?: unknown;
   command?: unknown;
   origin?: unknown;
   angles?: unknown;
@@ -18,6 +19,7 @@ interface TeleportPayload {
 }
 
 interface ParsedTeleport {
+  touch?: 'relative' | 'absolute';
   pos: Vec3;
   yawDeg?: number;
   pitchDeg?: number;
@@ -30,6 +32,7 @@ export interface RuntimeTeleportHost {
   getPlayerState(): { posX: number; posY: number; posZ: number } | null;
   teleport(pos: [number, number, number], yawDeg?: number): void;
   applyPose?(pose: ParsedTeleport): void;
+  applyTrigger?(pos: Vec3, yaw: number | undefined, relative: boolean): boolean;
   log(message: string): void;
   /** 测试可替换的时钟；默认 `Date.now`。 */
   now?: () => number;
@@ -79,11 +82,12 @@ export function parseTeleportDetail(detail: string): ParsedTeleport | null {
     }
     return result;
   }
+  const touch = payload.touch === 'absolute' || payload.touch === 'relative' ? payload.touch : undefined;
   if (Array.isArray(angles) && angles.length >= 2) {
     const yaw = angles[1];
-    if (typeof yaw === 'number' && Number.isFinite(yaw)) return { pos, yawDeg: yaw };
+    if (typeof yaw === 'number' && Number.isFinite(yaw)) return { pos, yawDeg: yaw, touch };
   }
-  return { pos };
+  return { pos, touch };
 }
 
 /** 距离（HU）。 */
@@ -131,6 +135,12 @@ export class RuntimeTeleport {
       return;
     }
 
+    // 已经过入口归属判定的动态触碰不按距离猜测，短距离和同点转向也必须生效。
+    if (payload.touch && this.host.applyTrigger) {
+      if (this.host.applyTrigger(pos, yawDeg, payload.touch === 'relative')) this.applied++;
+      else this.skippedDup++;
+      return;
+    }
     const state = this.host.getPlayerState();
     if (state && distance([state.posX, state.posY, state.posZ], pos) <= ALREADY_APPLIED_RADIUS_HU) {
       this.skippedRust += 1;

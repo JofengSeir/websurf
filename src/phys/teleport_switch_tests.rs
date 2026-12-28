@@ -8,6 +8,27 @@
 use crate::phys::teleport::TeleportManager;
 
 #[test]
+fn dynamic_touch_preserves_relative_motion_and_shares_native_cooldown() {
+    let mut w = crate::phys::PhysWorld::new();
+    let json = r#"{"teleports":[],"triggers":[{"index":1,"classname":"trigger_teleport_relative",
+        "target":"","origin":[0,0,0],"model_mins":[-32,-8,-32],"model_maxs":[32,80,32],
+        "teleport_offset":[20,0,0],"spawnflags":1}]}"#;
+    w.build_world("[]", "[]", json, 0., 0., 0., 45.).unwrap();
+    w.player.velocity = [10., 20., 30.];
+    assert!(w.teleport_from_trigger(1., 2., 3., 0., true));
+    assert_eq!(w.player.velocity, [10., 20., 30.]);
+    assert_eq!(w.player.prev_origin, [1., 2., 3.]);
+    assert!(!w.teleport_from_trigger(0., 0., 0., 30., false));
+    assert!(w.teleport.check(&[0.; 3], 0, 0.01, false, false, 72.).is_none());
+    w.respawn();
+    assert!(w.teleport.check(&[0.; 3], 0, 0.01, false, false, 72.).is_some());
+    assert!(!w.teleport_from_trigger(0., 0., 0., 30., false));
+    w.respawn();
+    assert!(w.teleport_from_trigger(4., 5., 6., 30., false));
+    assert_eq!(w.player.yaw, 30.);
+}
+
+#[test]
 fn rotating_entry_keeps_world_pivot_offset_cooldown_and_reset() {
     let mut w = crate::phys::PhysWorld::new();
     let json = r#"{"teleports":[{"index":9,"targetname":"exit","origin":[1000,0,0],"angles":[0,90,0]}],

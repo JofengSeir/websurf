@@ -179,7 +179,7 @@ export interface EntityHost {
   ownsTeleport?(entity: number, target: string): boolean;
   getPlayerState(): PlayerState;
   /** `CTriggerTeleport::Touch` 的 Teleport；`angles`/`velocity` 为 null 表示保留原值。 */
-  teleportPlayer(origin: Vec3, angles: Vec3 | null, velocity: Vec3 | null, command?: PlayerPoseCommand): void;
+  teleportPlayer(origin: Vec3, angles: Vec3 | null, velocity: Vec3 | null, command?: PlayerPoseCommand, touch?: 'relative' | 'absolute'): void;
   /** `ApplyAbsVelocityImpulse`（trigger_push 的 PUSH_ONCE 路径）。 */
   addPlayerVelocity(delta: Vec3): void;
   /** `SetBaseVelocity`（trigger_push 常规路径）；null = 清除 basevelocity。 */

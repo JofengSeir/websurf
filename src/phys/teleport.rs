@@ -376,6 +376,13 @@ impl TeleportManager {
         }
     }
 
+    pub(super) fn claim_dynamic_touch(&mut self) -> bool {
+        if self.cooldown > 0.0 { return false; }
+        self.cooldown = TRIGGER_COOLDOWN;
+        self.on_teleported();
+        true
+    }
+
     pub(super) fn owns_entry(&self, entity: usize, target: &str) -> bool {
         self.triggers.iter().any(|t| {
             t.index == entity && (!t.planes.is_empty() || (t.mins.is_some() && t.maxs.is_some()))

@@ -3,14 +3,17 @@ use super::{three_rotation_axes, world::trace_box_iter, PhysWorld};
 type Point = [f64; 3];
 
 impl PhysWorld {
-    pub(super) fn rotate_with_contact(&mut self, entity: i32, pivot: Point, angles: Point) {
+    pub(super) fn rotate_with_contact(&mut self, entity: i32, pivot: Point, angles: Point, target: Option<Point>) {
         let [rx, ry, rz] = angles;
-        let [px, py, pz] = pivot;
+        let next = three_rotation_axes(rx, ry, rz);
+        let offset = self.world.entity_offsets.get(entity as usize).copied().unwrap_or_default();
+        let destination = target.unwrap_or(offset);
+        let axes = (angles != [0.; 3]).then_some(next);
         if self.noclip
             || !self.brush_solid(entity)
             || !self.world.dynamic_base_solids.contains_key(&entity)
         {
-            self.set_brush_rotation(entity, px, py, pz, rx, ry, rz);
+            self.world.set_entity_pose(entity, pivot, axes, destination);
             return;
         }
         let old = self
@@ -19,13 +22,6 @@ impl PhysWorld {
             .get(&entity)
             .map(|(_, axes)| *axes)
             .unwrap_or_else(|| three_rotation_axes(0., 0., 0.));
-        let next = three_rotation_axes(rx, ry, rz);
-        let offset = self
-            .world
-            .entity_offsets
-            .get(entity as usize)
-            .copied()
-            .unwrap_or_default();
         let center: Point = std::array::from_fn(|i| pivot[i] + offset[i]);
         let pos = self.player.origin;
         let mins = self.player.mins();
@@ -45,7 +41,7 @@ impl PhysWorld {
             let hit = sweep(self, &top, &bottom);
             !hit.start_solid && hit.fraction < 1. && hit.normal.is_some_and(|n| n[1] >= 0.7)
         };
-        self.set_brush_rotation(entity, px, py, pz, rx, ry, rz);
+        self.world.set_entity_pose(entity, pivot, axes, destination);
         // 把旧姿态的接触点逆变换回局部，再映射到新姿态。侧碰以盒中心近似。
         let mut point = pos;
         if !standing {
@@ -54,7 +50,7 @@ impl PhysWorld {
         let local: Point =
             std::array::from_fn(|i| (0..3).map(|k| old[k][i] * (point[k] - center[k])).sum());
         let moved: Point = std::array::from_fn(|i| {
-            pos[i] + center[i] - point[i] + (0..3).map(|k| next[i][k] * local[k]).sum::<f64>()
+            pos[i] + pivot[i] + destination[i] - point[i] + (0..3).map(|k| next[i][k] * local[k]).sum::<f64>()
         });
         let goal = if standing {
             moved

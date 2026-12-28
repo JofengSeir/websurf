@@ -727,9 +727,16 @@ function rotatingStep(entity: Entity): void {
     speed = target;
   }
   entity.set('rotatingSpeed', speed);
-  const degrees = entity.getNumber('rotatingDegrees', 0) + speed * dt;
-  entity.set('rotatingDegrees', ((degrees % 360) + 360) % 360);
-  rotatingApply(entity);
+  // 连续转轴有明确的有向行程。先保留整圈和转向，再由物理层细分短弧。
+  const start = entity.getNumber('rotatingDegrees', 0);
+  const travel = speed * dt;
+  if (!Number.isFinite(travel)) return;
+  const steps = Math.max(1, Math.min(256, Math.ceil(Math.abs(travel) / 90)));
+  for (let i = 1; i <= steps; i++) {
+    const degrees = start + travel * i / steps;
+    entity.set('rotatingDegrees', ((degrees % 360) + 360) % 360);
+    rotatingApply(entity);
+  }
   if (speed !== 0 || target !== 0) entity.setThink(rotatingStep, MOVE_STEP_SECONDS);
 }
 

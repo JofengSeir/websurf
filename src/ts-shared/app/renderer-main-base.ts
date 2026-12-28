@@ -88,6 +88,7 @@ export interface PredictionPhysApi {
   respawn(): void;
   teleport_to_spawn(index: number): void;
   /** 运行时传送（phys 包的新导出）；旧存根或测试 stubs 可省略。 */
+  teleport_from_trigger?(x: number, y: number, z: number, yaw: number, relative: boolean): boolean;
   teleport_to?(x: number, y: number, z: number, yaw: number): void;
   set_death_y(y: number): void;
   set_hull(halfWidth: number, standHeight: number, duckHeight: number): void;
@@ -707,6 +708,20 @@ export abstract class RendererMainBase {
           return null;
         }
         return { posX: st.posX, posY: st.posY, posZ: st.posZ };
+      },
+      applyTrigger: (pos, yawDeg, relative) => {
+        const phys = this.getPredictionPhys();
+        if (!phys) return false;
+        const yaw = yawDeg ?? (phys.state() as { yaw?: number }).yaw ?? 0;
+        if (phys.teleport_from_trigger) {
+          if (!phys.teleport_from_trigger(...pos, yaw, relative)) return false;
+        } else if (phys.teleport_to) {
+          phys.teleport_to(...pos, yaw);
+        } else return false;
+        this.gameplay?.invalidatePlayerState();
+        this.snapCamera();
+        this.clearPendingInput();
+        return true;
       },
       teleport: (pos, yawDeg) => {
         const phys = this.getPredictionPhys();

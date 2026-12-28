@@ -12,6 +12,7 @@ import {
 } from './base.js';
 import { registerClass } from './registry.js';
 import { effectiveSourceAngles } from './logic.js';
+import { sourceToWorld } from '../../coords.js';
 import { bspYawToCsYaw } from '../../phys/angles.js';
 import type { Vec3 } from '../types.js';
 
@@ -165,7 +166,16 @@ function teleportTouch(entity: Entity, other: Entity): void {
   const targetName = rawTarget !== undefined ? String(rawTarget) : (entity.getRaw('target') ?? '');
   // 已编入物理世界的入口由同一条链负责命中、过滤和冷却，动态入口仍走实体系统。
   if (other === entity.runtime.getPlayer() && entity.runtime.host.ownsTeleport?.(entity.index, targetName.trim())) return;
-  const target = findByName(targetName, entity);
+  if (entity.classname === 'trigger_teleport_relative' && entity.getRaw('teleportoffset') !== undefined) {
+    const offset = sourceToWorld(entity.get<Vec3>('teleportoffset') ?? [0, 0, 0]);
+    const pos: Vec3 = [other.origin[0] + offset[0], other.origin[1] + offset[1], other.origin[2] + offset[2]];
+    if (other === entity.runtime.getPlayer()) {
+      entity.runtime.host.teleportPlayer(pos, null, null, undefined, 'relative');
+      entity.runtime.emit({ kind: 'teleport', detail: entity.targetname || entity.classname });
+    } else other.origin = pos;
+    return;
+  }
+  const target = findByName(targetName.trim(), entity);
   if (!target) return;
 
   const rawLandmark = entity.get<string>('landmark');
@@ -205,7 +215,7 @@ function teleportTouch(entity: Entity, other: Entity): void {
     ? null
     : [absolute[0], bspYawToCsYaw(absolute[1]), absolute[2]];
   // BUGBUG: SDK 明确注释 pVelocity = NULL，不清零速度
-  entity.runtime.host.teleportPlayer(pos, angles, null);
+  entity.runtime.host.teleportPlayer(pos, angles, null, undefined, landmark ? 'relative' : 'absolute');
   entity.runtime.emit({ kind: 'teleport', detail: target.targetname || target.classname });
 }
 
