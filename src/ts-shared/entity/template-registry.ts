@@ -197,7 +197,7 @@ export class TemplateRegistry {
         const cls = entity.classname.toLowerCase();
         if (cls.startsWith('env_sprite')) {
           this.runtime.host.setSpriteVisible?.(entity.index, false);
-        } else if (cls === 'env_beam' || cls === 'env_laser') {
+        } else if (cls === 'env_beam' || cls === 'env_laser' || cls === 'point_spotlight' || cls === 'beam_spotlight') {
           this.runtime.host.setBeamVisible?.(entity.index, false);
         } else if (cls === 'light_dynamic') {
           this.runtime.host.setDynamicLightActive?.(entity.index, false);
@@ -434,7 +434,7 @@ function memberKind(entity: Entity): TemplateMemberKind {
     classname.startsWith('func_') || classname.startsWith('prop_') || classname.startsWith('weapon_') ||
     classname === 'env_sprite' || classname === 'env_sprite_clientside' ||
     classname === 'env_beam' || classname === 'env_laser' || classname === 'light_dynamic' ||
-    classname === 'info_particle_system' || classname === 'point_spotlight' ||
+    classname === 'info_particle_system' || classname === 'point_spotlight' || classname === 'beam_spotlight' ||
     classname === 'env_smoketrail' || classname === 'env_smokestack' || classname === 'env_steam' ||
     classname === 'func_smokevolume' || classname === 'func_dustcloud'
   ) {

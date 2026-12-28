@@ -12684,6 +12684,56 @@ test('filter_multi: 自引用过滤器不会无限递归，按失败判定', () 
   }
 });
 
+test('spotlight: 开关、克隆、复合旋转和回合复原同步光柱与光斑', async () => {
+  const { buildSpotBeams, collectBeamSpotlightsFromBlocks } = await loadTsBundle(
+    'src/renderer-shared/scene/spot-beams.ts', 'spotlight-rig');
+  const blocks = [
+    { classname: 'beam_spotlight', origin: '10 20 30', angles: '0 90 0', spawnflags: '0' },
+    { classname: 'point_spotlight', origin: '11 21 31', angles: '0 0 0', spawnflags: '3' },
+  ];
+  const data = collectBeamSpotlightsFromBlocks(blocks.map(b => ({ ...b, classname: 'beam_spotlight' })));
+  const group = buildSpotBeams(data);
+  const rig = group.userData.rig;
+  rig.attachEntityHierarchy(blocks);
+  const ids = () => group.userData.spots.map(s => s.entityIndex);
+  const { sys } = w15LoadSystem(blocks.map(b => Object.entries(b).flat()), [], host => {
+    host.setBeamVisible = (id, on) => rig.setEntityVisible(id, on);
+  });
+  const fire = (id, input) => sys.getEntity(id).acceptInput(input, null, null, Variant.void(), 0);
+  try {
+    assert.deepEqual(ids(), [1]);
+    fire(0, 'LightOn');
+    assert.deepEqual(ids(), [0, 1]);
+    assert.equal(group.userData.dlights.length, 2);
+    assert.ok(data[0].intensity > 0);
+    fire(0, 'Toggle');
+    fire(1, 'LightOff');
+    assert.deepEqual(ids(), []);
+    assert.equal(group.userData.dlights.length, 0);
+    assert.ok(rig.cloneEntity(0, 9, [1, 2, 3], [0, Math.PI / 2, 0]));
+    rig.setEntityVisible(9, true);
+    const clone = group.userData.spots[0];
+    assert.deepEqual(clone.position, [21, 32, 13]);
+    assert.ok(Math.abs(clone.direction[2] + 1) < 1e-6);
+    rig.setEntityRotation(9, [0, Math.PI, 0]);
+    rig.setEntityOffset(9, [4, 7, 8]);
+    assert.deepEqual(clone.position, [25, 39, 21]);
+    assert.ok(Math.abs(clone.direction[0] + 1) < 1e-6);
+    assert.equal(group.userData.dlights[0].position[0], 25 - clone.beamLength);
+    assert.deepEqual(group.children.at(-1).position.toArray(), clone.position);
+    assert.deepEqual(data[0].position, [20, 30, 10]);
+    assert.ok(rig.cloneEntity(1, 10, [5, 1, 0]));
+    assert.deepEqual(ids(), [9, 10]);
+    assert.ok(rig.removeEntity(9));
+    assert.deepEqual(ids(), [10]);
+    assert.equal(group.userData.dlights.length, 0);
+    rig.resetRound();
+    assert.deepEqual(ids(), [1]);
+    assert.equal(group.children.length, 4);
+    assert.equal(rig.isEntityVisible(10), null);
+  } finally { sys.dispose(); }
+});
+
 test('env_laser: 初始熄灭项保留，TurnOn/TurnOff/Toggle 经共享 beam 通道切换 LaserBeams 显隐', async () => {
   const { SceneExtrasManager } = await loadTsBundle(
     'src/renderer-shared/scene/scene-extras.ts',
@@ -13562,6 +13612,15 @@ test('round reload clears moving-platform velocity mirrors so no stale speed car
   gp.update(0.02, raw);
   gp.applyBrushOffset(0, [10, 0, 0]);
   assert.ok((gp.brushVelocity.get(0)?.[0] ?? 0) > 100, '移动平台应记录本拍速度镜像');
+  const feet = { ...raw, posX: 10, posY: 16 };
+  gp.updatePlatformJumpInertia(raw, feet, phys);
+  assert.ok(gp.standingPlatformVel[0] > 100);
+  gp.brushVelocity.clear();
+  gp.updatePlatformJumpInertia(feet, feet, phys);
+  assert.deepEqual(gp.standingPlatformVel, [0, 0, 0], '停稳后不保留旧速度');
+  gp.applyBrushOffset(0, [12, 0, 0], false, true);
+  gp.updatePlatformJumpInertia(feet, feet, phys);
+  assert.deepEqual(gp.standingPlatformVel, [0, 0, 0], '公转速度由物理层传递一次');
   gp.standingPlatformVel = [123, 0, 456];
   gp.wasOnGround = true;
   assert.equal(gp.resetCurrentStage(), true, '复原当前关应重载实体');

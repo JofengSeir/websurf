@@ -74,7 +74,8 @@ import {
 import { createRenderFrameContext, mirrorFrameContext, type RenderFrameContext } from './render-context.js';
 import { TransparentSorter } from './transparent-sorter.js';
 import { SpotLightSelector } from './spot-light-selector.js';
-import { buildSpotBeams, collectBeamSpotlightsFromBlocks, type PunctualSpot, type SpotBeamRig } from './spot-beams.js';
+import { worldOffset, worldEulerRad } from '../../ts-shared/coords.js';
+import { buildSpotBeams, collectBeamSpotlightsFromBlocks, type SpotBeamRig } from './spot-beams.js';
 import { DynamicAmbientTracker } from './dynamic-ambient.js';
 import { mergeMainRoots } from './merge-main.js';
 import { FrameBudgetController } from './frame-budget.js';
@@ -636,7 +637,7 @@ export class RenderSession {
     if (entityBlocks && entityBlocks.length > 0) {
       const extraBeamSpots = collectBeamSpotlightsFromBlocks(entityBlocks);
       if (extraBeamSpots.length > 0) {
-        const existingSpots = (this.spotBeams?.userData.spots as PunctualSpot[] | undefined) ?? [];
+        const existingSpots = this.spotRig?.allSpots() ?? [];
         if (this.spotBeams) disposeObject(this.spotBeams);
         this.spotBeams = buildSpotBeams([...existingSpots, ...extraBeamSpots], this.root);
       }
@@ -962,8 +963,12 @@ export class RenderSession {
     this.extras.setEffectSize(kind, entityIndex, size);
   }
 
+  private get spotRig(): SpotBeamRig | undefined {
+    return this.spotBeams?.userData.rig as SpotBeamRig | undefined;
+  }
+
   setBeamVisible(entityIndex: number, visible: boolean): boolean {
-    return this.extras.setBeamVisible(entityIndex, visible);
+    return this.spotRig?.setEntityVisible(entityIndex, visible) || this.extras.setBeamVisible(entityIndex, visible);
   }
 
   /** 运行期 `light_dynamic` 开关；未知下标返回 false。 */
@@ -980,12 +985,13 @@ export class RenderSession {
     rotation?: readonly [number, number, number],
     pivot?: readonly [number, number, number],
   ): boolean {
-    return this.extras.cloneExtraEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot);
+    return this.spotRig?.cloneEntity(srcIndex, dstIndex, worldOffset(...offset), rotation && worldEulerRad(...rotation))
+      || this.extras.cloneExtraEntity(srcIndex, dstIndex, offset, anchors, rotation, pivot);
   }
 
   /** 运行期移除动态克隆的 `light_dynamic` / `env_sprite` / `env_beam`。 */
   removeExtraEntity(entityIndex: number): boolean {
-    return this.extras.removeExtraEntity(entityIndex);
+    return this.spotRig?.removeEntity(entityIndex) || this.extras.removeExtraEntity(entityIndex);
   }
 
   /** 运行期 `Start` / `Stop`；未知/未覆盖的 effect 返回 false。 */
@@ -1015,6 +1021,7 @@ export class RenderSession {
 
   /** 回合重开时复位 tonemap、自动曝光、color_correction 与动态光照样式到本图初始状态。 */
   resetRoundVisualState(): void {
+    this.spotRig?.resetRound();
     this.extras.resetRoundState();
     this.mapTonemap = { ...this.initialMapTonemap };
     this.mapTonemapCustomMin = this.initialMapTonemapCustomMin;
@@ -1087,16 +1094,16 @@ export class RenderSession {
 
   /** 更新实体平移偏移：同步随 parentname 挂载的 point_spotlight / light_dynamic 与动态实体实时光照采样。 */
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
-    (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.setEntityOffset(entityIndex, offset);
+    this.spotRig?.setEntityOffset(entityIndex, worldOffset(...offset));
     this.extras.setEntityOffset(entityIndex, offset);
     this.dynamicAmbient.markMoved(entityIndex);
     this.dirtyDynamicEntities.add(entityIndex);
     this.nearPlane.invalidateCache();
   }
 
-  /** 更新实体旋转角度（Source pitch/yaw/roll）：同步随 parentname 挂载的 point_spotlight / light_dynamic。 */
+  /** 更新实体旋转角度（世界 XYZ 欧拉角，弧度）：同步随 parentname 挂载的 point_spotlight / light_dynamic。 */
   setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
-    (this.spotBeams?.userData.rig as SpotBeamRig | undefined)?.setEntityRotation(entityIndex, angles);
+    this.spotRig?.setEntityRotation(entityIndex, worldEulerRad(...angles));
     this.extras.setEntityRotation(entityIndex, angles);
     this.dynamicAmbient.markMoved(entityIndex);
     this.dirtyDynamicEntities.add(entityIndex);

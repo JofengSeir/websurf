@@ -379,6 +379,8 @@ export class EntityGameplay {
   private brushOffset = new Map<number, [number, number, number]>();
   /** 移动 brush 实时速度估计（HU/s），用于站在矿车/电梯上起跳时继承平台惯性。 */
   private brushVelocity = new Map<number, [number, number, number]>();
+  private rotatedThisStep = false;
+  private orbitMovedThisStep = new Set<number>();
   private brushMovedThisStep = new Set<number>();
   private stepDt = 0;
   private standingPlatformVel: [number, number, number] = [0, 0, 0];
@@ -386,7 +388,7 @@ export class EntityGameplay {
 
   /** 本拍是否实际移动了任意实体刷子（供 `player-presentation` 决定是否回读载客后的玩家坐标）。 */
   get movedBrushThisStep(): boolean {
-    return this.brushMovedThisStep.size > 0;
+    return this.rotatedThisStep || this.brushMovedThisStep.size > 0;
   }
   private landingPending = false;
   notifyTeleport(): void {
@@ -752,6 +754,8 @@ export class EntityGameplay {
     this.brushOffset.clear();
     this.brushVelocity.clear();
     this.brushMovedThisStep.clear();
+    this.orbitMovedThisStep.clear();
+    this.rotatedThisStep = false;
     this.standingPlatformVel = [0, 0, 0];
     this.wasOnGround = false;
     this.brushRotation.clear();
@@ -923,6 +927,8 @@ export class EntityGameplay {
     this.stepPlayerState = postRaw;
     this.stepDt = dt;
     this.brushMovedThisStep.clear();
+    this.orbitMovedThisStep.clear();
+    this.rotatedThisStep = false;
     this.readPlayerStateIntoBuf(postRaw);
     if (preState) this.fillPlayerState(this.preTickStateBuf, preState);
     try {
@@ -2247,10 +2253,12 @@ export class EntityGameplay {
   ): void {
     const system = this.entitySystem;
     const onGround = post.onGround === true;
-    if (onGround && system && this.brushVelocity.size > 0) {
+    if (onGround && system) {
       let matched: [number, number, number] | null = null;
       for (const [idx, vel] of this.brushVelocity) {
         if (!this.brushes.collides(idx)) continue;
+        // 公转引起的水平速度由物理碰撞点给出，不能再额外叠加子实体原点的位移。
+        const rotating = this.orbitMovedThisStep.has(idx);
         const ent = system.getEntity(idx);
         if (!ent || ent.markedForDeletion || ent.volumes.length === 0) continue;
         if (ent.classname.toLowerCase().startsWith('trigger')) continue;
@@ -2258,7 +2266,7 @@ export class EntityGameplay {
           if (Math.abs(post.posY - v.maxs[1]) <= 4
             && post.posX >= v.mins[0] - 18 && post.posX <= v.maxs[0] + 18
             && post.posZ >= v.mins[2] - 18 && post.posZ <= v.maxs[2] + 18) {
-            matched = vel;
+            matched = rotating ? [0, vel[1], 0] : vel;
             break;
           }
         }
@@ -2296,6 +2304,7 @@ export class EntityGameplay {
     this.brushOffset.delete(entity);
     this.brushVelocity.delete(entity);
     this.brushMovedThisStep.delete(entity);
+    this.orbitMovedThisStep.delete(entity);
     this.brushRotation.delete(entity);
     this.brushRotationBase.delete(entity);
     this.teleportEnabled.delete(entity);
@@ -2322,6 +2331,7 @@ export class EntityGameplay {
             : [ivx, ivy, ivz],
         );
         this.brushMovedThisStep.add(entity);
+        if (poseApplied) this.orbitMovedThisStep.add(entity);
       }
     }
     this.brushOffset.set(entity, offset);
@@ -2548,6 +2558,7 @@ export class EntityGameplay {
 
   /** 同步绝对旋转到逻辑体积、物理刷体、传送入口和渲染镜像。 */
   private setBrushRotationTotal(entity: number, angles: WorldEulerRad, orbit?: BrushOrbit): void {
+    if (this.stepDt > 0) this.rotatedThisStep = true;
     this.brushRotation.set(entity, angles);
     const ent = this.entitySystem?.getEntity(entity);
     if (ent && !ent.isPlayer()) {

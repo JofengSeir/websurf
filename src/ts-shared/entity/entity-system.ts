@@ -769,7 +769,7 @@ export class EntitySystem implements EntityRuntime {
           this.host.setColorCorrection?.(entity.index, 'remove');
         } else if (cls === 'info_particle_system') {
           this.host.setParticleActive?.(entity.index, false);
-        } else if (cls === 'env_beam' || cls === 'env_laser') {
+        } else if (cls === 'env_beam' || cls === 'env_laser' || cls === 'point_spotlight' || cls === 'beam_spotlight') {
           this.host.setBeamVisible?.(entity.index, false);
         } else if (cls === 'light_dynamic') {
           this.host.setDynamicLightActive?.(entity.index, false);

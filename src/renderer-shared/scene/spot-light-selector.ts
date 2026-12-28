@@ -24,7 +24,7 @@ export class SpotLightSelector {
     cosInner: 0,
   }));
   private readonly spotOutList: SpotLightInput[] = [];
-  /** spot 圆锥角的 `Math.cos` 缓存：`spots` 数组只在载图时由 `spot-beams.ts` 重建，锥角不逐帧变化，按「数组身份 + 长度」失效即可。 */
+  /** spot 圆锥角的 `Math.cos` 缓存：`spots` 数组在载图、开关和克隆时由 `spot-beams.ts` 重建，锥角不逐帧变化，按「数组身份 + 长度」失效即可。 */
   private spotCosRef: unknown = null;
   private spotCosCount = -1;
   private spotCosOuter = new Float64Array(0);

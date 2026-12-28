@@ -189,8 +189,12 @@ export function worldEulerRad(x: number, y: number, z: number): WorldEulerRad {
 }
 
 /** 克隆位移按成员自身原点计算。仅偏离原点的几何需要再绕该点旋转。 */
+export function worldOffset(x: number, y: number, z: number): WorldOffset {
+  return [x, y, z] as WorldOffset;
+}
+
 export function offsetBetween(from: WorldVec3, to: WorldVec3): WorldOffset {
-  return [to[0] - from[0], to[1] - from[1], to[2] - from[2]] as WorldOffset;
+  return worldOffset(to[0] - from[0], to[1] - from[1], to[2] - from[2]);
 }
 
 export interface EntityFrame {

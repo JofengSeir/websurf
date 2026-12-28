@@ -1,5 +1,9 @@
 /** `KHR_lights_punctual` 里 spot 光源的可见光柱 + 灯头光晕 + 运行期父级跟随。 */
 import * as THREE from 'three';
+import {
+	sourceAnglesDeg, sourceAnglesToWorldQuat, sourceToWorldTyped, sourceVec3, worldQuatRotate,
+	type WorldEulerRad, type WorldOffset,
+} from '../../ts-shared/coords.js';
 import type { EntityBlockRecords } from '../effects/entity-blocks.js';
 
 export interface PunctualSpot {
@@ -293,7 +297,10 @@ interface RigEntry {
 	baseOrigin: THREE.Vector3;
 	baseDir: THREE.Vector3;
 	length: number;
-	ancestors: number[];
+	headLight: SpotDLightEntry | null;
+	offset: WorldOffset | null;
+	rotation: WorldEulerRad | null;
+	cloned: boolean;
 	baseVisible: boolean;
 	cluster: number;
 	visTarget: number;
@@ -301,32 +308,22 @@ interface RigEntry {
 	lastCheckAt: number;
 }
 
-interface AncestorMeta {
-	pivot: THREE.Vector3;
-}
-
-const ZERO_VEC3: readonly [number, number, number] = [0, 0, 0];
-
 function parseOriginTuple(raw: unknown): THREE.Vector3 {
 	if (typeof raw !== 'string') return new THREE.Vector3();
 	const p = raw.trim().split(/\s+/).map(Number);
 	if (p.length < 3 || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[2])) {
 		return new THREE.Vector3();
 	}
-	// Source [x, y, z] → 本仓 Y-up [y, z, x]
-	return new THREE.Vector3(p[1], p[2], p[0]);
+	return new THREE.Vector3(...sourceToWorldTyped(sourceVec3(p[0], p[1], p[2])));
 }
 
-/** 通用父级射灯刚体跟随控制器：把 `parentname` 绑定到实时移动/旋转的动态实体上，同步更新体积光锥（beam）、灯头光晕（sprite）、聚光直接光（spot）与地面光斑（dlight）。 */
+/** 实体层已合成全部父级变换。渲染按自身编号接收绝对偏移和总旋转。 */
 export class SpotBeamRig {
 	private readonly entries: RigEntry[] = [];
-	private readonly byAncestor = new Map<number, RigEntry[]>();
-	private readonly ancestorMeta = new Map<number, AncestorMeta>();
-	private readonly offsets = new Map<number, readonly [number, number, number]>();
-	private readonly rotations = new Map<number, readonly [number, number, number]>();
+	private readonly byEntity = new Map<number, RigEntry>();
+	constructor(private readonly group: THREE.Group) {}
 	private readonly tmpPos = new THREE.Vector3();
 	private readonly tmpDir = new THREE.Vector3();
-	private readonly tmpPivot = new THREE.Vector3();
 	private readonly tmpEuler = new THREE.Euler(0, 0, 0, 'XYZ');
 	private readonly tmpQuat = new THREE.Quaternion();
 	private readonly upAxis = new THREE.Vector3(0, 1, 0);
@@ -337,31 +334,99 @@ export class SpotBeamRig {
 
 	/** @internal 装配期登记一条射灯实例。 */
 	addEntry(entry: RigEntry): void {
+		this.group.add(entry.beam, entry.glare);
 		this.entries.push(entry);
+		if (entry.spot.entityIndex !== null) this.byEntity.set(entry.spot.entityIndex, entry);
+	}
+
+	/** 切灯或增删实例时更新候选集，关灯不占用最近光源名额。 */
+	refreshLights(): void {
+		const spots: PunctualSpot[] = [];
+		const dlights: SpotDLightEntry[] = [];
+		for (const entry of this.entries) {
+			if (!entry.baseVisible) continue;
+			spots.push(entry.spot);
+			if (entry.dlight) dlights.push(entry.dlight);
+			if (entry.headLight) dlights.push(entry.headLight);
+		}
+		this.group.userData.spots = spots;
+		this.group.userData.dlights = dlights;
+	}
+
+	allSpots(): PunctualSpot[] {
+		return this.entries.map(entry => entry.spot);
+	}
+
+	cloneEntity(src: number, dst: number, offset: WorldOffset, rotation?: WorldEulerRad): boolean {
+		const source = this.byEntity.get(src);
+		if (!source || this.byEntity.has(dst)) return false;
+		// 不复用母版出生位置的墙面截断，也不继承模板隐藏状态。
+		const origin = source.baseOrigin.clone().add(new THREE.Vector3(...offset));
+		const entry = createSpotEntry({
+			...source.spot, entityIndex: dst, position: origin.toArray(), direction: source.baseDir.toArray(),
+		}, null, dst);
+		entry.cloned = true;
+		entry.rotation = rotation ?? null;
+		for (const key of ['beam', 'glare'] as const) {
+			const name = key === 'beam' ? 'uPeak' : 'uGain';
+			const obj = entry[key];
+			(obj.material as THREE.ShaderMaterial).uniforms[name].value =
+				(source[key].material as THREE.ShaderMaterial).uniforms[name].value;
+		}
+		this.addEntry(entry);
+		this.recompute(entry);
+		this.refreshLights();
+		return true;
+	}
+
+	removeEntity(index: number): boolean {
+		const entry = this.byEntity.get(index);
+		if (!entry?.cloned) return false;
+		this.byEntity.delete(index);
+		this.entries.splice(this.entries.indexOf(entry), 1);
+		for (const obj of [entry.beam, entry.glare]) {
+			obj.removeFromParent();
+			obj.traverse(child => {
+				if (child instanceof THREE.Mesh || child instanceof THREE.Points) {
+					child.geometry.dispose();
+					for (const mat of Array.isArray(child.material) ? child.material : [child.material]) mat.dispose();
+				}
+			});
+		}
+		this.refreshLights();
+		return true;
+	}
+
+	resetRound(): void {
+		for (const entry of [...this.entries]) {
+			if (entry.cloned) {
+				this.removeEntity(entry.spot.entityIndex!);
+				continue;
+			}
+			entry.offset = entry.rotation = null;
+			entry.baseVisible = ((entry.spot.spawnFlags ?? 1) & 1) !== 0;
+			entry.beam.visible = entry.glare.visible = entry.baseVisible;
+			entry.visCurrent = entry.visTarget = entry.baseVisible ? 1 : 0;
+			entry.lastCheckAt = 0;
+			this.recompute(entry);
+		}
+		this.refreshLights();
 	}
 
 	/** 运行期 `LightOn`/`LightOff`/`TurnOn`/`TurnOff`/`Toggle` 开关 `point_spotlight`。 */
 	setEntityVisible(entityIndex: number, visible: boolean): boolean {
-		let matched = false;
-		for (const entry of this.entries) {
-			if (entry.spot.entityIndex !== entityIndex) continue;
-			entry.baseVisible = visible;
-			if (!visible) {
-				entry.beam.visible = false;
-				entry.glare.visible = false;
-				entry.visTarget = 0;
-				entry.visCurrent = 0;
-			}
-			matched = true;
-		}
-		return matched;
+		const entry = this.byEntity.get(entityIndex);
+		if (!entry) return false;
+		if (entry.baseVisible === visible) return true;
+		entry.baseVisible = visible;
+		entry.beam.visible = entry.glare.visible = visible;
+		entry.visTarget = entry.visCurrent = visible ? 1 : 0;
+		this.refreshLights();
+		return true;
 	}
 
 	isEntityVisible(entityIndex: number): boolean | null {
-		for (const entry of this.entries) {
-			if (entry.spot.entityIndex === entityIndex) return entry.baseVisible;
-		}
-		return null;
+		return this.byEntity.get(entityIndex)?.baseVisible ?? null;
 	}
 
 	/** 节流视线遮挡检测（走 Rust WASM 物理空间网格，每帧最多 1 次，冷却 ≥80ms）+ PVS 可见性剔除。 */
@@ -393,9 +458,7 @@ export class SpotBeamRig {
 			const gp = entry.glare.position;
 			if (pvs) {
 				let cl = entry.cluster;
-				if (entry.ancestors.length > 0) {
-					cl = pvs.getClusterAt(gp);
-				} else if (cl === -2) {
+				if (cl === -2) {
 					cl = pvs.getClusterAt(gp);
 					entry.cluster = cl;
 				}
@@ -459,17 +522,7 @@ export class SpotBeamRig {
 		}
 	}
 
-	/** 载入实体清单后解析每盏射灯的父子层级（根祖先 → 直接父级）。 */
 	attachEntityHierarchy(entityBlocks: EntityBlockRecords): void {
-		this.byAncestor.clear();
-		this.ancestorMeta.clear();
-		const byTargetName = new Map<string, number>();
-		for (let i = 0; i < entityBlocks.length; i++) {
-			const tn = entityBlocks[i]?.targetname;
-			if (typeof tn !== 'string') continue;
-			const key = tn.trim().toLowerCase();
-			if (key && !byTargetName.has(key)) byTargetName.set(key, i);
-		}
 		for (const entry of this.entries) {
 			if (entry.spot.entityIndex !== null) {
 				const rec = entityBlocks[entry.spot.entityIndex];
@@ -486,81 +539,34 @@ export class SpotBeamRig {
 					if (glareMat.uniforms?.uGain) glareMat.uniforms.uGain.value = gain;
 				}
 			}
-			entry.ancestors.length = 0;
-			let curParent = entry.spot.parentName?.trim().toLowerCase() ?? '';
-			const visited = new Set<number>();
-			const chain: number[] = [];
-			for (let depth = 0; depth < 16 && curParent; depth++) {
-				const idx = byTargetName.get(curParent);
-				if (idx === undefined || visited.has(idx)) break;
-				visited.add(idx);
-				chain.push(idx);
-				if (!this.ancestorMeta.has(idx)) {
-					this.ancestorMeta.set(idx, { pivot: parseOriginTuple(entityBlocks[idx]?.origin) });
-				}
-				const next = entityBlocks[idx]?.parentname;
-				curParent = typeof next === 'string' ? next.trim().toLowerCase() : '';
-			}
-			if (chain.length === 0) continue;
-			chain.reverse(); // 根祖先在前，直接父级在后
-			entry.ancestors.push(...chain);
-			entry.beam.userData.vbspDynamicSpot = true;
-			entry.glare.userData.vbspDynamicSpot = true;
-			for (const ancIdx of chain) {
-				let list = this.byAncestor.get(ancIdx);
-				if (!list) {
-					list = [];
-					this.byAncestor.set(ancIdx, list);
-				}
-				list.push(entry);
-			}
 		}
 	}
 
-	setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
-		const affected = this.byAncestor.get(entityIndex);
-		if (!affected) return;
-		this.offsets.set(entityIndex, [offset[0], offset[1], offset[2]]);
-		for (const entry of affected) this.recompute(entry);
+	setEntityOffset(entityIndex: number, offset: WorldOffset): void {
+		const entry = this.byEntity.get(entityIndex);
+		if (!entry) return;
+		entry.offset = offset;
+		this.recompute(entry);
 	}
 
-	setEntityRotation(entityIndex: number, angles: readonly [number, number, number]): void {
-		const affected = this.byAncestor.get(entityIndex);
-		if (!affected) return;
-		this.rotations.set(entityIndex, [angles[0], angles[1], angles[2]]);
-		for (const entry of affected) this.recompute(entry);
+	setEntityRotation(entityIndex: number, angles: WorldEulerRad): void {
+		const entry = this.byEntity.get(entityIndex);
+		if (!entry) return;
+		entry.rotation = angles;
+		this.recompute(entry);
 	}
 
 	private recompute(entry: RigEntry): void {
 		const pos = this.tmpPos.copy(entry.baseOrigin);
 		const dir = this.tmpDir.copy(entry.baseDir);
-		let prevOx = 0;
-		let prevOy = 0;
-		let prevOz = 0;
-		for (const ancIdx of entry.ancestors) {
-			const off = this.offsets.get(ancIdx) ?? ZERO_VEC3;
-			pos.x += off[0] - prevOx;
-			pos.y += off[1] - prevOy;
-			pos.z += off[2] - prevOz;
-			prevOx = off[0];
-			prevOy = off[1];
-			prevOz = off[2];
-			const rot = this.rotations.get(ancIdx);
-			if (rot && (rot[0] !== 0 || rot[1] !== 0 || rot[2] !== 0)) {
-				const meta = this.ancestorMeta.get(ancIdx);
-				const pivot = this.tmpPivot.copy(meta ? meta.pivot : ZERO_VEC3 as unknown as THREE.Vector3);
-				if (meta) {
-					this.tmpPivot.set(meta.pivot.x + off[0], meta.pivot.y + off[1], meta.pivot.z + off[2]);
-				} else {
-					this.tmpPivot.set(off[0], off[1], off[2]);
-				}
-				void pivot;
-				this.tmpEuler.set(rot[0], rot[1], rot[2], 'XYZ');
-				this.tmpQuat.setFromEuler(this.tmpEuler);
-				pos.sub(this.tmpPivot).applyQuaternion(this.tmpQuat).add(this.tmpPivot);
-				dir.applyQuaternion(this.tmpQuat).normalize();
-			}
+		const off = entry.offset;
+		if (off) pos.set(pos.x + off[0], pos.y + off[1], pos.z + off[2]);
+		if (entry.rotation) {
+			const [rx, ry, rz] = entry.rotation;
+			this.tmpEuler.set(rx, ry, rz, 'XYZ');
+			dir.applyQuaternion(this.tmpQuat.setFromEuler(this.tmpEuler)).normalize();
 		}
+		entry.cluster = -2;
 		entry.beam.position.copy(pos);
 		entry.beam.quaternion.setFromUnitVectors(this.upAxis, dir);
 		entry.beam.updateMatrix();
@@ -582,9 +588,14 @@ export class SpotBeamRig {
 		entry.spot.direction[0] = dir.x;
 		entry.spot.direction[1] = dir.y;
 		entry.spot.direction[2] = dir.z;
+		if (entry.headLight) {
+			entry.headLight.position[0] = pos.x + dir.x * 10;
+			entry.headLight.position[1] = pos.y + dir.y * 10 + 4;
+			entry.headLight.position[2] = pos.z + dir.z * 10;
+		}
 		if (entry.dlight) {
 			entry.dlight.position[0] = pos.x + dir.x * entry.length;
-			entry.dlight.position[1] = pos.y + dir.y * entry.length + 5;
+			entry.dlight.position[1] = pos.y + dir.y * entry.length + 6;
 			entry.dlight.position[2] = pos.z + dir.z * entry.length;
 		}
 	}
@@ -617,224 +628,218 @@ export function buildSpotBeams(spots: PunctualSpot[], root: THREE.Object3D | nul
 	group.name = 'vbspSpotBeams';
 	group.renderOrder = 10;
 
+	const rig = new SpotBeamRig(group);
+	let count = 0;
+	for (const spot of spots) {
+		// 静态烘焙 light_spot 不占运行期光源名额。
+		if (spot.beamWidth !== null) rig.addEntry(createSpotEntry(spot, root, ++count));
+	}
+	if (!count) return null;
+	rig.refreshLights();
+	group.userData.rig = rig;
+	return group;
+}
+
+function createSpotEntry(s: PunctualSpot, root: THREE.Object3D | null, count: number): RigEntry {
 	const up = new THREE.Vector3(0, 1, 0);
-	const activeSpots: PunctualSpot[] = [];
-	const dlights: SpotDLightEntry[] = [];
-	const rig = new SpotBeamRig();
-
-	for (const s of spots) {
-		const isPointSpot = s.beamWidth !== null;
-		// 静态烘焙 light_spot 只用于离线 lightmap，运行期不画体积光柱也不占 SpotLightSelector 槽位。
-		if (!isPointSpot) continue;
-		activeSpots.push(s);
-		const startsOff = s.spawnFlags !== null && (s.spawnFlags & 1) === 0;
-		const noDLight = s.spawnFlags !== null && (s.spawnFlags & 2) !== 0;
-		if (startsOff) s.intensity = 0;
-		const axis = new THREE.Vector3(s.direction[0], s.direction[1], s.direction[2]).normalize();
-		const origin = new THREE.Vector3(s.position[0], s.position[1], s.position[2]);
-		const maxLength = Math.max(48, s.beamLength ?? Math.min(s.range, 900));
-		// 动态挂接射灯会随载体离开出生房间，不做出生位一次性射线永久截断，由场景深度自然遮挡墙体。
-		const hit = s.parentName ? null : traceBeamHit(origin, axis, maxLength, root);
-		const length = hit ? hit.length : maxLength;
-		const hitPoint = hit ? hit.point : origin.clone().addScaledVector(axis, length);
-		const width = Math.min(MAX_BEAM_WIDTH, s.beamWidth as number);
-		const isVehicleSpot = s.parentName !== null;
-		// 静态路灯/环境光柱：收拢灯口贴合灯头，适当放宽末端包络使软边缘自然消融。
-		const halfStart = isVehicleSpot
-			? Math.max(1.5, Math.min(4.0, width * 0.08))
-			: Math.max(2.0, Math.min(6.0, width * 0.06));
-		const halfEnd = isVehicleSpot
-			? Math.max(halfStart + 10, (width * 0.45) * (0.35 + 0.65 * (length / maxLength)))
-			: Math.max(halfStart + 36, (width * 1.25) * (0.45 + 0.55 * (length / maxLength)));
-		const color = new THREE.Color(s.color[0], s.color[1], s.color[2]);
-		let dlight: SpotDLightEntry | null = null;
-		if (!noDLight && !startsOff) {
-			const k = Math.min(1.8, Math.max(0.45, s.intensity / 750)) * (isVehicleSpot ? 0.55 : 1.0);
-			dlight = {
-				position: [hitPoint.x, hitPoint.y + 6, hitPoint.z],
-				color: [s.color[0] * k, s.color[1] * k, s.color[2] * k],
-				range: Math.max(56, (isVehicleSpot ? 3.0 : 4.8) * halfEnd),
+	const startsOff = s.spawnFlags !== null && (s.spawnFlags & 1) === 0;
+	const noDLight = s.spawnFlags !== null && (s.spawnFlags & 2) !== 0;
+	const axis = new THREE.Vector3(s.direction[0], s.direction[1], s.direction[2]).normalize();
+	const origin = new THREE.Vector3(s.position[0], s.position[1], s.position[2]);
+	const maxLength = Math.max(48, s.beamLength ?? Math.min(s.range, 900));
+	// 动态挂接射灯会随载体离开出生房间，不做出生位一次性射线永久截断，由场景深度自然遮挡墙体。
+	const hit = s.parentName ? null : traceBeamHit(origin, axis, maxLength, root);
+	const length = hit ? hit.length : maxLength;
+	const hitPoint = hit ? hit.point : origin.clone().addScaledVector(axis, length);
+	const width = Math.min(MAX_BEAM_WIDTH, s.beamWidth as number);
+	const isVehicleSpot = s.parentName !== null;
+	// 静态路灯/环境光柱：收拢灯口贴合灯头，适当放宽末端包络使软边缘自然消融。
+	const halfStart = isVehicleSpot
+		? Math.max(1.5, Math.min(4.0, width * 0.08))
+		: Math.max(2.0, Math.min(6.0, width * 0.06));
+	const halfEnd = isVehicleSpot
+		? Math.max(halfStart + 10, (width * 0.45) * (0.35 + 0.65 * (length / maxLength)))
+		: Math.max(halfStart + 36, (width * 1.25) * (0.45 + 0.55 * (length / maxLength)));
+	const color = new THREE.Color(s.color[0], s.color[1], s.color[2]);
+	let dlight: SpotDLightEntry | null = null;
+	let headLight: SpotDLightEntry | null = null;
+	if (!noDLight) {
+		const k = Math.min(1.8, Math.max(0.45, s.intensity / 750)) * (isVehicleSpot ? 0.55 : 1.0);
+		dlight = {
+			position: [hitPoint.x, hitPoint.y + 6, hitPoint.z],
+			color: [s.color[0] * k, s.color[1] * k, s.color[2] * k],
+			range: Math.max(56, (isVehicleSpot ? 3.0 : 4.8) * halfEnd),
+		};
+		// 静态灯具灯口补一圈紧凑的局部溢光池，照亮灯座四周的地面/墙面（避免贴地射灯像悬浮灰点）。
+		if (!isVehicleSpot) {
+			const mk = k * 0.62;
+			headLight = {
+				position: [origin.x + axis.x * 10, origin.y + axis.y * 10 + 4, origin.z + axis.z * 10],
+				color: [s.color[0] * mk, s.color[1] * mk, s.color[2] * mk],
+				range: Math.max(72, halfStart * 5.6),
 			};
-			dlights.push(dlight);
-			// 静态灯具灯口补一圈紧凑的局部溢光池，照亮灯座四周的地面/墙面（避免贴地射灯像悬浮灰点）。
-			if (!isVehicleSpot) {
-				const mk = k * 0.62;
-				dlights.push({
-					position: [origin.x + axis.x * 10, origin.y + axis.y * 10 + 4, origin.z + axis.z * 10],
-					color: [s.color[0] * mk, s.color[1] * mk, s.color[2] * mk],
-					range: Math.max(72, halfStart * 5.6),
-				});
+		}
+	}
+
+	// 构建真 3D 开放圆台体积网格（沿本地 +Y，径向 32 × 轴向 10）。
+	const vertPositions: number[] = [];
+	const vertNormals: number[] = [];
+	const vertUvs: number[] = [];
+	const vertIndices: number[] = [];
+	const slopeY = -(halfEnd - halfStart) / Math.max(1, length);
+	const stride = BEAM_RADIAL_SEGMENTS + 1;
+	for (let a = 0; a <= BEAM_AXIAL_SEGMENTS; a++) {
+		const t = a / BEAM_AXIAL_SEGMENTS;
+		const y = t * length;
+		const radius = halfStart + (halfEnd - halfStart) * t;
+		for (let r = 0; r <= BEAM_RADIAL_SEGMENTS; r++) {
+			const u = r / BEAM_RADIAL_SEGMENTS;
+			const theta = u * Math.PI * 2;
+			const cs = Math.cos(theta);
+			const sn = Math.sin(theta);
+			vertPositions.push(cs * radius, y, sn * radius);
+			const nLen = Math.hypot(cs, slopeY, sn) || 1;
+			vertNormals.push(cs / nLen, slopeY / nLen, sn / nLen);
+			vertUvs.push(u, t);
+		}
+		if (a < BEAM_AXIAL_SEGMENTS) {
+			const row0 = a * stride;
+			const row1 = (a + 1) * stride;
+			for (let r = 0; r < BEAM_RADIAL_SEGMENTS; r++) {
+				vertIndices.push(row0 + r, row1 + r, row0 + r + 1, row0 + r + 1, row1 + r, row1 + r + 1);
 			}
 		}
+	}
+	const geometry = new THREE.BufferGeometry();
+	geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertPositions, 3));
+	geometry.setAttribute('normal', new THREE.Float32BufferAttribute(vertNormals, 3));
+	geometry.setAttribute('uv', new THREE.Float32BufferAttribute(vertUvs, 2));
+	geometry.setIndex(vertIndices);
 
-		// 构建真 3D 开放圆台体积网格（沿本地 +Y，径向 32 × 轴向 10）。
-		const vertPositions: number[] = [];
-		const vertNormals: number[] = [];
-		const vertUvs: number[] = [];
-		const vertIndices: number[] = [];
-		const slopeY = -(halfEnd - halfStart) / Math.max(1, length);
-		const stride = BEAM_RADIAL_SEGMENTS + 1;
-		for (let a = 0; a <= BEAM_AXIAL_SEGMENTS; a++) {
-			const t = a / BEAM_AXIAL_SEGMENTS;
-			const y = t * length;
-			const radius = halfStart + (halfEnd - halfStart) * t;
-			for (let r = 0; r <= BEAM_RADIAL_SEGMENTS; r++) {
-				const u = r / BEAM_RADIAL_SEGMENTS;
-				const theta = u * Math.PI * 2;
-				const cs = Math.cos(theta);
-				const sn = Math.sin(theta);
-				vertPositions.push(cs * radius, y, sn * radius);
-				const nLen = Math.hypot(cs, slopeY, sn) || 1;
-				vertNormals.push(cs / nLen, slopeY / nLen, sn / nLen);
-				vertUvs.push(u, t);
-			}
-			if (a < BEAM_AXIAL_SEGMENTS) {
-				const row0 = a * stride;
-				const row1 = (a + 1) * stride;
-				for (let r = 0; r < BEAM_RADIAL_SEGMENTS; r++) {
-					vertIndices.push(row0 + r, row1 + r, row0 + r + 1, row0 + r + 1, row1 + r, row1 + r + 1);
-				}
-			}
+	const spotSeed = ((s.entityIndex ?? count) * 1.6180339) % 1.0;
+	const material = new THREE.ShaderMaterial({
+		uniforms: {
+			uColor: { value: color },
+			uSpotDir: { value: axis.clone() },
+			uPeak: { value: BEAM_PEAK * (isVehicleSpot ? 0.42 : 1.0) },
+			uTime: { value: 0 },
+			uSeed: { value: spotSeed },
+		},
+		vertexShader: BEAM_VERT,
+		fragmentShader: BEAM_FRAG,
+		transparent: true,
+		depthWrite: false,
+		depthTest: true,
+		blending: THREE.AdditiveBlending,
+		side: THREE.FrontSide,
+		fog: false,
+	});
+
+	const beam = new THREE.Mesh(geometry, material);
+	beam.position.copy(origin);
+	beam.quaternion.setFromUnitVectors(up, axis);
+	beam.frustumCulled = false;
+	beam.renderOrder = 10;
+	beam.visible = !startsOff;
+
+	// 为静态体积光柱挂载内部受光悬浮微尘粒子，增强空气体积感。
+	if (!isVehicleSpot) {
+		const motePos = new Float32Array(MOTES_PER_BEAM * 3);
+		const moteParams = new Float32Array(MOTES_PER_BEAM * 3);
+		let seedState = ((s.entityIndex ?? count) + 1) * 2654435761 >>> 0;
+		const nextRand = (): number => {
+			seedState = (seedState * 1664525 + 1013904223) >>> 0;
+			return seedState / 4294967296;
+		};
+		for (let m = 0; m < MOTES_PER_BEAM; m++) {
+			motePos[m * 3] = Math.sqrt(nextRand());
+			motePos[m * 3 + 1] = nextRand() * Math.PI * 2;
+			motePos[m * 3 + 2] = nextRand();
+			moteParams[m * 3] = (nextRand() - 0.5) * 0.28;
+			moteParams[m * 3 + 1] = (nextRand() - 0.35) * 0.032;
+			moteParams[m * 3 + 2] = nextRand();
 		}
-		const geometry = new THREE.BufferGeometry();
-		geometry.setAttribute('position', new THREE.Float32BufferAttribute(vertPositions, 3));
-		geometry.setAttribute('normal', new THREE.Float32BufferAttribute(vertNormals, 3));
-		geometry.setAttribute('uv', new THREE.Float32BufferAttribute(vertUvs, 2));
-		geometry.setIndex(vertIndices);
-
-		const spotSeed = ((s.entityIndex ?? activeSpots.length) * 1.6180339) % 1.0;
-		const material = new THREE.ShaderMaterial({
+		const moteGeo = new THREE.BufferGeometry();
+		moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
+		moteGeo.setAttribute('aMoteParams', new THREE.BufferAttribute(moteParams, 3));
+		const moteMat = new THREE.ShaderMaterial({
 			uniforms: {
 				uColor: { value: color },
-				uSpotDir: { value: axis.clone() },
-				uPeak: { value: BEAM_PEAK * (isVehicleSpot ? 0.42 : 1.0) },
 				uTime: { value: 0 },
-				uSeed: { value: spotSeed },
+				uLength: { value: length },
+				uHalfStart: { value: halfStart },
+				uHalfEnd: { value: halfEnd },
+				uGain: { value: 0.72 },
 			},
-			vertexShader: BEAM_VERT,
-			fragmentShader: BEAM_FRAG,
+			vertexShader: MOTES_VERT,
+			fragmentShader: MOTES_FRAG,
 			transparent: true,
 			depthWrite: false,
 			depthTest: true,
 			blending: THREE.AdditiveBlending,
-			side: THREE.FrontSide,
 			fog: false,
 		});
-
-		const beam = new THREE.Mesh(geometry, material);
-		beam.position.copy(origin);
-		beam.quaternion.setFromUnitVectors(up, axis);
-		beam.frustumCulled = false;
-		beam.renderOrder = 10;
-		beam.visible = !startsOff;
-
-		// 为静态体积光柱挂载内部受光悬浮微尘粒子，增强空气体积感。
-		if (!isVehicleSpot) {
-			const motePos = new Float32Array(MOTES_PER_BEAM * 3);
-			const moteParams = new Float32Array(MOTES_PER_BEAM * 3);
-			let seedState = ((s.entityIndex ?? activeSpots.length) + 1) * 2654435761 >>> 0;
-			const nextRand = (): number => {
-				seedState = (seedState * 1664525 + 1013904223) >>> 0;
-				return seedState / 4294967296;
-			};
-			for (let m = 0; m < MOTES_PER_BEAM; m++) {
-				motePos[m * 3] = Math.sqrt(nextRand());
-				motePos[m * 3 + 1] = nextRand() * Math.PI * 2;
-				motePos[m * 3 + 2] = nextRand();
-				moteParams[m * 3] = (nextRand() - 0.5) * 0.28;
-				moteParams[m * 3 + 1] = (nextRand() - 0.35) * 0.032;
-				moteParams[m * 3 + 2] = nextRand();
-			}
-			const moteGeo = new THREE.BufferGeometry();
-			moteGeo.setAttribute('position', new THREE.BufferAttribute(motePos, 3));
-			moteGeo.setAttribute('aMoteParams', new THREE.BufferAttribute(moteParams, 3));
-			const moteMat = new THREE.ShaderMaterial({
-				uniforms: {
-					uColor: { value: color },
-					uTime: { value: 0 },
-					uLength: { value: length },
-					uHalfStart: { value: halfStart },
-					uHalfEnd: { value: halfEnd },
-					uGain: { value: 0.72 },
-				},
-				vertexShader: MOTES_VERT,
-				fragmentShader: MOTES_FRAG,
-				transparent: true,
-				depthWrite: false,
-				depthTest: true,
-				blending: THREE.AdditiveBlending,
-				fog: false,
-			});
-			const motes = new THREE.Points(moteGeo, moteMat);
-			motes.frustumCulled = false;
-			motes.renderOrder = 11;
-			motes.userData.vbspNoGlow = true;
-			beam.add(motes);
-			beam.userData.motesMat = moteMat;
-		}
-		group.add(beam);
-
-		// 灯头光学炫光（depthTest=false + 节流 LOS uVis 遮挡 + vbspNoGlow 保留锐利星芒与色散月牙弧）。
-		const glareGeo = new THREE.BufferGeometry();
-		glareGeo.setAttribute(
-			'position',
-			new THREE.Float32BufferAttribute([
-				-0.5, -0.5, 0,
-				0.5, -0.5, 0,
-				-0.5, 0.5, 0,
-				0.5, 0.5, 0,
-			], 3),
-		);
-		glareGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
-		glareGeo.setIndex([0, 1, 2, 1, 3, 2]);
-		const glareMat = new THREE.ShaderMaterial({
-			uniforms: {
-				uColor: { value: color },
-				uSpotDir: { value: axis.clone() },
-				uAspect: { value: 16 / 9 },
-				uGain: { value: 1.0 },
-				uVis: { value: 1.0 },
-				uSeed: { value: ((s.entityIndex ?? activeSpots.length) * 1.6180339) % 1.0 },
-			},
-			vertexShader: GLARE_VERT,
-			fragmentShader: GLARE_FRAG,
-			transparent: true,
-			depthWrite: false,
-			depthTest: false,
-			blending: THREE.AdditiveBlending,
-			side: THREE.FrontSide,
-			fog: false,
-		});
-		const glare = new THREE.Mesh(glareGeo, glareMat);
-		glare.position.copy(origin);
-		glare.frustumCulled = false;
-		glare.renderOrder = 15;
-		glare.userData.vbspNoGlow = true;
-		glare.visible = !startsOff;
-		group.add(glare);
-
-		rig.addEntry({
-			spot: s,
-			dlight,
-			beam,
-			glare,
-			baseOrigin: origin.clone(),
-			baseDir: axis.clone(),
-			length,
-			ancestors: [],
-			baseVisible: !startsOff,
-			cluster: -2,
-			visTarget: 1,
-			visCurrent: 1,
-			lastCheckAt: 0,
-		});
+		const motes = new THREE.Points(moteGeo, moteMat);
+		motes.frustumCulled = false;
+		motes.renderOrder = 11;
+		motes.userData.vbspNoGlow = true;
+		beam.add(motes);
+		beam.userData.motesMat = moteMat;
 	}
 
-	if (activeSpots.length === 0) return null;
-	group.userData.spots = activeSpots;
-	group.userData.dlights = dlights;
-	group.userData.rig = rig;
-	return group;
+	// 灯头光学炫光（depthTest=false + 节流 LOS uVis 遮挡 + vbspNoGlow 保留锐利星芒与色散月牙弧）。
+	const glareGeo = new THREE.BufferGeometry();
+	glareGeo.setAttribute(
+		'position',
+		new THREE.Float32BufferAttribute([
+			-0.5, -0.5, 0,
+			0.5, -0.5, 0,
+			-0.5, 0.5, 0,
+			0.5, 0.5, 0,
+		], 3),
+	);
+	glareGeo.setAttribute('uv', new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 1, 1], 2));
+	glareGeo.setIndex([0, 1, 2, 1, 3, 2]);
+	const glareMat = new THREE.ShaderMaterial({
+		uniforms: {
+			uColor: { value: color },
+			uSpotDir: { value: axis.clone() },
+			uAspect: { value: 16 / 9 },
+			uGain: { value: 1.0 },
+			uVis: { value: 1.0 },
+			uSeed: { value: ((s.entityIndex ?? count) * 1.6180339) % 1.0 },
+		},
+		vertexShader: GLARE_VERT,
+		fragmentShader: GLARE_FRAG,
+		transparent: true,
+		depthWrite: false,
+		depthTest: false,
+		blending: THREE.AdditiveBlending,
+		side: THREE.FrontSide,
+		fog: false,
+	});
+	const glare = new THREE.Mesh(glareGeo, glareMat);
+	glare.position.copy(origin);
+	glare.frustumCulled = false;
+	glare.renderOrder = 15;
+	glare.userData.vbspNoGlow = true;
+	glare.visible = !startsOff;
+
+	return {
+		spot: s,
+		dlight,
+		beam,
+		glare,
+		baseOrigin: origin.clone(),
+		baseDir: axis.clone(),
+		length,
+		headLight, offset: null, rotation: null, cloned: false,
+		baseVisible: !startsOff,
+		cluster: -2,
+		visTarget: 1,
+		visCurrent: 1,
+		lastCheckAt: 0,
+	};
 }
 
 /** 从实体键值块补充收集 CS:S `beam_spotlight`（未在 GLB KHR_lights_punctual 导出的体积光柱实体）。 */
@@ -845,13 +850,9 @@ export function collectBeamSpotlightsFromBlocks(blocks: EntityBlockRecords): Pun
 		if ((block['classname'] ?? '').toLowerCase() !== 'beam_spotlight') continue;
 		const origin = parseOriginTuple(block['origin']);
 		const angParts = (block['angles'] ?? '0 0 0').trim().split(/\s+/).map(Number);
-		const pitch = (Number.isFinite(angParts[0]) ? angParts[0] : 0) * (Math.PI / 180);
-		const yaw = (Number.isFinite(angParts[1]) ? angParts[1] : 0) * (Math.PI / 180);
-		const cp = Math.cos(pitch);
-		const sx = cp * Math.cos(yaw);
-		const sy = cp * Math.sin(yaw);
-		const sz = -Math.sin(pitch);
-		const dLen = Math.hypot(sy, sz, sx) || 1;
+		const angle = (i: number) => Number.isFinite(angParts[i]) ? angParts[i] : 0;
+		const angles = sourceAnglesDeg(angle(0), angle(1), angle(2));
+		const direction = worldQuatRotate(sourceAnglesToWorldQuat(angles), [0, 0, 1]);
 		const colParts = (block['rendercolor'] ?? '255 255 255').trim().split(/\s+/).map(Number);
 		const r = (Number.isFinite(colParts[0]) ? Math.min(255, Math.max(0, colParts[0])) : 255) / 255;
 		const g = (Number.isFinite(colParts[1]) ? Math.min(255, Math.max(0, colParts[1])) : 255) / 255;
@@ -859,11 +860,11 @@ export function collectBeamSpotlightsFromBlocks(blocks: EntityBlockRecords): Pun
 		const c = new THREE.Color().setRGB(r, g, b, THREE.SRGBColorSpace);
 		const widthRaw = Number.parseFloat(block['spotlightwidth'] ?? '');
 		const lengthRaw = Number.parseFloat(block['spotlightlength'] ?? '');
-		const flagsRaw = Number.parseInt(block['spawnflags'] ?? '1', 10);
+		const flagsRaw = Number.parseInt(block['spawnflags'] ?? '0', 10);
 		const parent = (block['parentname'] ?? '').trim();
 		out.push({
 			position: [origin.x, origin.y, origin.z],
-			direction: [sy / dLen, sz / dLen, sx / dLen],
+			direction,
 			color: [c.r, c.g, c.b],
 			intensity: 600,
 			range: Number.isFinite(lengthRaw) && lengthRaw > 0 ? lengthRaw : 500,

@@ -501,6 +501,21 @@ export const EnvLaserClass: EntityClass = {
   inputs: EnvBeamClass.inputs,
 };
 
+function spotlightClass(name: string): EntityClass {
+  const set = (e: Entity, on: boolean) => {
+    e.set('beamactive', on);
+    e.runtime.host.setBeamVisible?.(e.index, on);
+  };
+  return {
+    name, base: 'point',
+    inputs: [
+      ...['LightOn', 'TurnOn'].map(key => input(key, FIELD_VOID, e => set(e, true))),
+      ...['LightOff', 'TurnOff'].map(key => input(key, FIELD_VOID, e => set(e, false))),
+      input('Toggle', FIELD_VOID, e => set(e, !e.getBool('beamactive', e.hasSpawnFlags(SF_BEAM_STARTON)))),
+    ],
+  };
+}
+
 const GameZonePlayerClass: EntityClass = {
   name: 'game_zone_player',
   base: 'base',
@@ -535,7 +550,7 @@ const GameZonePlayerClass: EntityClass = {
 export function registerMiscClasses(): void {
   for (const cls of [
     GameTextClass, EnvFadeClass, PointServerCommandClass,
-    PointClientCommandClass, AmbientGenericClass, PlayerSpeedModClass, EnvBeamClass, EnvLaserClass,
+    PointClientCommandClass, AmbientGenericClass, PlayerSpeedModClass, EnvBeamClass, EnvLaserClass, spotlightClass('point_spotlight'), spotlightClass('beam_spotlight'),
     GameZonePlayerClass, GameRoundWinClass, GameEndClass, PointHurtClass, PointTeleportClass,
   ]) registerClass(cls);
   for (const name of POINT_TARGETS) registerClass({ name, base: 'point' });
