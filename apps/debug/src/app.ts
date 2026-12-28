@@ -12,6 +12,7 @@ import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { roundEndNotice, type RoundPhase } from '../../../src/ts-shared/gameplay/round-controller.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
+import { requestCtrlBlockerGameMode } from '../../../src/ts-shared/input/ctrl-blocker-bridge.js';
 import { createInputReplayHarness } from '../../../src/debug-tools/input-replay-harness.js';
 import { bindFlightAndPathPanel } from '../../../src/debug-tools/flight-path-panel.js';
 import { formatFlightChip } from '../../../src/debug-tools/flight-status.js';
@@ -259,6 +260,8 @@ let lastRoundPhase: RoundPhase | null = null;
 /** config 段同步实例：AppRuntime 就绪后构造；下发经 sendConfig，渲染器副作用经 applyConfigPatch。 */
 let configSync: ConfigSync<RuntimeConfig> | null = null;
 let sceneReady = false;
+/** 本次页面只主动申请一次 Ctrl Blocker 网页模式；许可由扩展按次询问。 */
+let ctrlBlockerPrompted = false;
 
 /** 计时挑战状态机（主线程本地持有）：由主线程物理事件与输入循环驱动。 */
 const game = new GameState();
@@ -1826,6 +1829,10 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	);
 
 	sceneReady = true;
+	if (!ctrlBlockerPrompted) {
+		ctrlBlockerPrompted = true;
+		requestCtrlBlockerGameMode();
+	}
 	// 飞行轨迹导出时把地图名写进 meta（换图后能看出轨迹属于哪张图）
 	rendererMain.setFlightMapName(fileName);
 	// 出生点下拉（按 BSP spawn 列表填充）

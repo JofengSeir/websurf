@@ -18,16 +18,14 @@
 //! - PVS 的 RLE 解码 `decode_pvs_row`；PAKFILE 容器 `Packfile`。
 //!
 //! 关键不变量与坑（数字都出自本文件的编译期断言或调用点）：
-//! - 记录大小由 `static_assertions::const_assert_eq!` 钉死（共 9 处）：`TextureInfo` 72、
-//!   `Node` 32、`Leaf` 32、`Model` 48、`Face` 56、`DisplacementInfo` 176、
-//!   `DisplacementNeighbour` 12、`DisplacementSubNeighbour` 6、`DisplacementCornerNeighbour` 10；
-//!   另有 1 处 `align_of::<DisplacementSubNeighbour>() == 2`。动字段前先看断言。
+//! - 统一结构的 `size_of` 对应 Strata v25 记录宽度：`Node` 48、`Leaf` 56、`Face` 72、
+//!   `Edge` 8、`BrushSide` 16、`LeafAmbientIndex` 8；旧方言 32/56/56 字节的同类记录
+//!   由 `dialects/legacy.rs` 的线框类型转换。其余断言含 `TextureInfo` 72、`Model` 48、
+//!   `DisplacementInfo` 176、`WorldLight` 88 与位移邻接 12/6/10。动字段前先看断言。
 //! - `Directories` 固定 **64** 项，下标就是 `LumpType` 的判别值（0..=63，末项判别值由
 //!   `bspfile.rs` 的编译期断言钉死），因此 `Index<LumpType>` 直接数组索引不会越界。
-//! - `Leaf` 的字段累加是 30 字节，靠末字段的 `align_after = align_of::<Leaf>()` 补到 32；
-//!   `DisplacementSubNeighbour`（5→6）与 `DisplacementCornerNeighbour`（9→10）同理 ——
-//!   去掉 `align_after` 会让每条记录少读 1~2 字节，并与断言冲突。
-//! - `DisplacementInfo` 在 `map_face` 之后由 `align_before = 4` 跳 2 字节，否则总长凑不满 176。
+//! - `DisplacementSubNeighbour`（5→6）与 `DisplacementCornerNeighbour`（9→10）靠末字段
+//!   的 `align_after` 补齐，去掉会让每条记录少读 1~2 字节并与断言冲突。
 //! - `Node.children` 是**有符号**索引：`>= 0` 指节点，`< 0` 用按位取反 `!child` 指 leaf，
 //!   即 leaf 是位置索引；leaf 表一旦重排，同一索引会落到另一条记录（需要按 cluster 分组的
 //!   只读副本由 `vbsp/mod.rs` 的 `Leaves` 另存，不动原表）。
@@ -165,7 +163,7 @@ pub struct LumpEntry {
 /// `Bsp.leaf_faces` 的一段；`Handle::<Leaf>::faces` 把这里的 `face` 解成面。
 #[derive(Debug, Clone, BinRead)]
 pub struct LeafFace {
-    pub face: u16,
+    pub face: u32,
 }
 
 /// 纹理（surface）标志位，`u32` 位掩码，位值见下方 bitflags 常量。
@@ -317,32 +315,30 @@ pub struct Plane {
     pub ty: i32,
 }
 
-/// BSP 树节点（编译期断言固定 **32** 字节）。
+/// BSP 树节点（Strata v25 记录固定 **48** 字节：坐标改为 f32、face 区间改为 u32）。
 ///
 /// - `plane_index`：`Bsp.planes` 下标，分割该节点；越界由 `Bsp::validate` 拦下。
 /// - `children`：两个**有符号**索引 —— `>= 0` 是子节点在 `Bsp.nodes` 里的下标，`< 0` 是 leaf，
 ///   取法为按位取反 `!child`（`vbsp/mod.rs` 算 `max_leaf_index` 与 `Bsp::validate` 都这么解）。
 ///   所以 leaf 是位置索引：leaf 表重排会让同一索引落到另一条记录。
-/// - `mins` / `maxs`：节点包围盒（i16，BSP 坐标）。
+/// - `mins` / `maxs`：节点包围盒（f32，BSP 坐标）。
 /// - `first_face` / `face_count`：本仓无读取点。
 /// - `area`：读入后本仓无读取点；`padding` 是记录内的填充字段，同样无读取点。
 #[derive(Debug, Clone, BinRead)]
 pub struct Node {
     pub plane_index: i32,
     pub children: [i32; 2],
-    pub mins: [i16; 3],
-    pub maxs: [i16; 3],
-    pub first_face: u16,
-    pub face_count: u16,
+    pub mins: [f32; 3],
+    pub maxs: [f32; 3],
+    pub first_face: u32,
+    pub face_count: u32,
     pub area: i16,
     pub padding: i16,
 }
 
-const _: () = assert!(size_of::<Node>() == 32);
+const _: () = assert!(size_of::<Node>() == 48);
 
-/// BSP 树叶（编译期断言固定 **32** 字节）。字段累加只有 30 字节，靠末字段的
-/// `align_after = align_of::<Leaf>()` 补出剩余 2 字节 —— 去掉它会让 `reader.rs` 的
-/// `read_leaves` 每条少读 2 字节，并与断言冲突。
+/// BSP 树叶（Strata v25 记录固定 **56** 字节：f32 包围盒，area/flags 分列，索引为 u32）。
 ///
 /// `Default` 供测试用 `..Default::default()` 造叶子，与解析无关。
 #[derive(Default, Debug, Clone, BinRead)]
@@ -351,29 +347,30 @@ pub struct Leaf {
     pub contents: i32,
     /// PVS 簇号。负值 = 不属于任何簇：`Handle::<Leaf>::visible_set` 对 `cluster < 0` 直接返回
     /// `None`；`Leaves::clusters` 也按该字段分组。
-    pub cluster: i16,
-    /// 低 9 位是 area，高 7 位是 leaf flags（见 [`Leaf::flags`]）。
-    pub area_and_flags: i16,
-    /// `mins` / `maxs`：leaf 包围盒（i16，BSP 坐标）。
-    pub mins: [i16; 3],
-    pub maxs: [i16; 3],
+    pub cluster: i32,
+    /// 所属 area（v20 的旧记录由 area_and_flags 的低 9 位解出）。
+    pub area: u16,
+    /// leaf flags（v20 的旧记录由 area_and_flags 的高 7 位解出）。
+    pub leaf_flags: u16,
+    /// `mins` / `maxs`：leaf 包围盒（f32，BSP 坐标）。
+    pub mins: [f32; 3],
+    pub maxs: [f32; 3],
     /// `Bsp.leaf_faces` 的区间起点与条数；`Handle::<Leaf>::faces` 与三个工程的导出层按它取面。
-    pub first_leaf_face: u16,
-    pub leaf_face_count: u16,
+    pub first_leaf_face: u32,
+    pub leaf_face_count: u32,
     /// `Bsp.leaf_brushes` 的区间起点与条数；三个工程的导出层按它收集 leaf 的 brush。
-    pub first_leaf_brush: u16,
-    pub leaf_brush_count: u16,
+    pub first_leaf_brush: u32,
+    pub leaf_brush_count: u32,
     /// leaf 的水面数据下标（字段拼写沿用记录本身）；本仓无读取点。
-    #[br(align_after = align_of::< Leaf > ())]
-    pub leaf_watter_data_id: i16,
+    pub leaf_watter_data_id: i32,
 }
 
-const _: () = assert!(size_of::<Leaf>() == 32);
+const _: () = assert!(size_of::<Leaf>() == 56);
 
 impl Leaf {
-    /// leaf flags：`area_and_flags` 高 7 位（低 9 位是 area）。
+    /// leaf flags 的低 7 位（值与旧方法的返回值一致）。
     pub fn flags(&self) -> u8 {
-        (((self.area_and_flags as u16) >> 9) & 0x7f) as u8
+        (self.leaf_flags & 0x7f) as u8
     }
 }
 
@@ -385,9 +382,10 @@ fn test_leaf_bytes() {
 #[test]
 fn test_leaf_flags_decode_area_and_sky_bits() {
     let mut leaf: Leaf = unsafe { std::mem::zeroed() };
-    leaf.area_and_flags = (0x05u16 << 9) as i16 | 0x1ff;
+    leaf.leaf_flags = 0x05;
+    leaf.area = 0x1ff;
     assert_eq!(leaf.flags(), 0x05);
-    leaf.area_and_flags = 0;
+    leaf.leaf_flags = 0;
     assert_eq!(leaf.flags(), 0);
 }
 
@@ -428,7 +426,7 @@ fn test_world_light_bytes() {
 /// `leaf_brush_count` 切段；消费方是三个工程的导出层（收集 leaf 内的 brush 做碰撞与凸包）。
 #[derive(Debug, Clone, BinRead)]
 pub struct LeafBrush {
-    pub brush: u16,
+    pub brush: u32,
 }
 
 /// `MODELS` 记录（编译期断言固定 **48** 字节）：一个可见模型，0 号是 worldspawn。
@@ -531,10 +529,12 @@ bitflags! {
 /// `displacement_info` 本仓无读取点。
 #[derive(Debug, Clone, BinRead)]
 pub struct BrushSide {
-    pub plane: u16,
-    pub texture_info: i16,
-    pub displacement_info: i16,
-    pub bevel: i16,
+    pub plane: u32,
+    pub texture_info: i32,
+    pub displacement_info: i32,
+    pub bevel: u8,
+    pub thin: u8,
+    pub padding: u16,
 }
 
 /// `VERTICES` 记录：一个顶点位置（`Vector`，BSP 坐标）。
@@ -546,13 +546,13 @@ pub struct Vertex {
     pub position: Vector,
 }
 
-/// `EDGES` 记录：两个顶点下标（`Bsp.vertices`）。
+/// `EDGES` 记录：两个顶点下标（`Bsp.vertices`）；Strata 的 u32 下标记为 8 字节。
 ///
 /// 同一条边可被两个面以相反方向引用，走哪一端由引用它的 `SurfaceEdge` 的符号决定。
 #[derive(Debug, Clone, BinRead)]
 pub struct Edge {
-    pub start_index: u16,
-    pub end_index: u16,
+    pub start_index: u32,
+    pub end_index: u32,
 }
 
 /// 面沿 `Edge` 走的方向。
@@ -591,7 +591,7 @@ impl SurfaceEdge {
     }
 }
 
-/// `FACES` / `FACES_HDR` 记录（编译期断言固定 **56** 字节）：一个面。同一类型被两张面表复用，
+/// `FACES` / `FACES_HDR` 记录（Strata v25 固定 **72** 字节）：一个面。同一类型被两张面表复用，
 /// 用哪一张由光照侧决定（`bsp_to_gltf_core/lightmap.rs` 的 `lightmap_faces`：选了 HDR 光照
 /// 且 HDR 面表非空时用 `FACES_HDR`，并要求两张表条目数一致）。
 ///
@@ -609,22 +609,23 @@ impl SurfaceEdge {
 ///   `primitive_count` / `first_primitive_index` / `smoothing_groups`：读入后本仓无读取点。
 #[derive(Debug, Clone, BinRead)]
 pub struct Face {
-    pub plane_num: u16,
+    pub plane_num: u32,
     pub side: u8,
+    #[br(pad_after = 2)]
     pub on_node: u8,
     pub first_edge: i32,
-    pub num_edges: i16,
-    pub texture_info: i16,
-    pub displacement_info: i16,
-    pub surface_fog_volume_id: i16,
+    pub num_edges: i32,
+    pub texture_info: i32,
+    pub displacement_info: i32,
+    pub surface_fog_volume_id: u32,
     pub styles: [u8; 4],
     pub light_offset: i32,
     pub area: f32,
     pub light_map_texture_min: [i32; 2],
     pub light_map_texture_size: [i32; 2],
     pub original_face: i32,
-    pub primitive_count: u16,
-    pub first_primitive_index: u16,
+    pub primitive_count: u32,
+    pub first_primitive_index: u32,
     pub smoothing_groups: u32,
 }
 
@@ -633,12 +634,12 @@ impl Face {
     ///
     /// 消费点：`vbsp/mod.rs` 收集位移时的过滤、`Bsp::validate` 的位移索引检查，以及“位移面
     /// 必须 4 条边”的检查（不满足返回 `ValidationError::NonSquareDisplacement`）。
-    pub fn displacement_index(&self) -> Option<i16> {
+    pub fn displacement_index(&self) -> Option<i32> {
         (self.displacement_info >= 0).then_some(self.displacement_info)
     }
 }
 
-const _: () = assert!(size_of::<Face>() == 56);
+const _: () = assert!(size_of::<Face>() == 72);
 
 /// VIS lump 的解析结果：簇数、两张偏移表，以及**整段** lump 字节。
 ///
@@ -670,7 +671,7 @@ impl VisData {
     /// 越界或 offset 落在 `data` 之外都会 panic；wasm 侧因此改在导出层逐簇调 `decode_pvs_row`
     /// 并自带边界判断。尾部位有界检查：最后一个非零字节覆盖到 `cluster_count` 之外的位会被
     /// 跳过，不再 `BitVec::set` 越界 panic。改 RLE 规则时两个函数必须同步。
-    pub fn visible_clusters(&self, cluster: i16) -> BitVec<u8> {
+    pub fn visible_clusters(&self, cluster: i32) -> BitVec<u8> {
         let offset = self.pvs_offsets[cluster as usize] as usize;
         let pvs_buffer = &self.data[offset..];
         let mut visible_clusters = BitVec::with_capacity(min(self.cluster_count as u64, 1024));
@@ -1422,7 +1423,7 @@ impl<'a> PropDynamicOverride<'a> {
 ///   `lightmap_sample_position_start`：读入后本仓无读取点。
 /// - `align_before = 4` 挂在 `lightmap_alpha_start` 上：`map_face`（u16）之后要跳到 4 字节边界，
 ///   否则总长对不上 176。
-#[derive(Debug, Clone, BinRead)]
+#[derive(Debug, Clone)]
 pub struct DisplacementInfo {
     pub start_position: Vector,
     pub displacement_vertex_start: i32,
@@ -1433,9 +1434,8 @@ pub struct DisplacementInfo {
     pub smoothing_angle: f32,
     pub contents: i32,
 
-    pub map_face: u16,
+    pub map_face: u32,
 
-    #[br(align_before = 4)]
     pub lightmap_alpha_start: i32,
     pub lightmap_sample_position_start: i32,
 
@@ -1462,7 +1462,7 @@ impl DisplacementInfo {
 
 #[test]
 fn test_displacement_bytes() {
-    test_read_bytes::<DisplacementInfo>();
+    test_read_bytes::<crate::vbsp::dialects::legacy::DisplacementInfoLegacy>();
 }
 
 const _: () = assert!(size_of::<DisplacementInfo>() == 176);
@@ -1471,7 +1471,7 @@ const _: () = assert!(size_of::<DisplacementInfo>() == 176);
 ///
 /// 手写 `BinRead`：两槽各调一次 `read_option_sub_neighbour`，每槽恒定 6 字节，所以整条记录恒定
 /// 12 字节（编译期断言钉死）。
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DisplacementNeighbour {
     pub sub_neighbours: [Option<DisplacementSubNeighbour>; 2],
 }
@@ -1620,7 +1620,7 @@ impl BinRead for NeighbourOrientation {
 ///
 /// 两个字段都私有，只能经 `neighbours()` 取；元素是 `Bsp.displacements` 下标，由 `Bsp::validate`
 /// 检查越界。
-#[derive(Debug, Clone, BinRead)]
+#[derive(Debug, Clone, Default, BinRead)]
 pub struct DisplacementCornerNeighbour {
     neighbours: [u16; 4],
     #[br(align_after = align_of::< DisplacementCornerNeighbour > ())]

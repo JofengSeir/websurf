@@ -130,20 +130,22 @@ pub trait GameLumpType: BinRead {
     const ID: i32;
 }
 
-/// `sprp` 条目的三段：字典（道具名表）→ 叶表 → 记录表；记录表按 `version` 分派布局。
+/// `prps` 条目的三段：字典（道具名表）→ 叶表 → 记录表；记录表按 `version` 分派布局。
 #[derive(Debug, Clone, BinRead)]
 #[br(import(version: u16))]
 pub struct PropStaticGameLump {
     #[br(calc = version)]
     pub version: u16,
     pub dict: StaticPropDictLump,
+    #[br(args(version))]
     pub leaf: StaticPropLeafLump,
     #[br(args(version))]
     pub props: StaticPropLumps,
 }
 
 impl GameLumpType for PropStaticGameLump {
-    const ID: i32 = i32::from_be_bytes(*b"sprp");
+    // `GameLump::id` 是小端 i32，这里用 from_le_bytes 与文件里的 4CC 逐字节对齐。
+    const ID: i32 = i32::from_le_bytes(*b"prps");
 }
 
 /// 道具名字典：`entries` 条、每条 `FixedString<128>`。
@@ -154,12 +156,33 @@ pub struct StaticPropDictLump {
     pub name: Vec<FixedString<128>>,
 }
 
-/// 叶索引序列：`entries` 个 `u16`。
-#[derive(Debug, Clone, BinRead)]
+/// 叶索引序列：旧方言为 u16，Strata `prps` v13 为 u32，统一存 u32。
+#[derive(Debug, Clone)]
 pub struct StaticPropLeafLump {
     pub entries: i32,
-    #[br(count = entries)]
-    pub leaves: Vec<u16>,
+    pub leaves: Vec<u32>,
+}
+
+impl BinRead for StaticPropLeafLump {
+    type Args<'a> = (u16,);
+
+    fn read_options<R: Read + Seek>(
+        reader: &mut R,
+        endian: Endian,
+        args: Self::Args<'static>,
+    ) -> BinResult<Self> {
+        let entries = i32::read_options(reader, endian, ())?;
+        let count = entries.max(0) as usize;
+        let mut leaves = Vec::with_capacity(count);
+        for _ in 0..count {
+            leaves.push(if args.0 >= 13 {
+                u32::read_options(reader, endian, ())?
+            } else {
+                u16::read_options(reader, endian, ())? as u32
+            });
+        }
+        Ok(Self { entries, leaves })
+    }
 }
 
 /// 记录表：`entries` 条 `StaticPropLump`，逐条把 `version` 透传给记录的反序列化。
@@ -193,6 +216,8 @@ pub struct StaticPropLump {
     pub flags: StaticPropLumpFlags,
     pub lightmap_resolution: [u16; 2],
     pub uniform_scale: f32,
+    /// 非均匀缩放；旧版由 `uniform_scale` 展开，Strata v13 直接读取三个 f32。
+    pub scale: Vector,
     pub diffuse_modulation: [u8; 4],
 }
 
@@ -234,6 +259,11 @@ impl StaticPropLump {
             flags,
             lightmap_resolution,
             uniform_scale,
+            scale: Vector {
+                x: uniform_scale,
+                y: uniform_scale,
+                z: uniform_scale,
+            },
             diffuse_modulation,
         }
     }
@@ -369,6 +399,6 @@ pub struct LeafAmbientSample {
 /// `LUMP_LEAF_AMBIENT_INDEX(_HDR)` 的一条：该 leaf 在采样表里的起点与条数。
 #[derive(Debug, Clone, BinRead)]
 pub struct LeafAmbientIndex {
-    pub ambient_sample_count: u16,
-    pub first_ambient_sample: u16,
+    pub ambient_sample_count: u32,
+    pub first_ambient_sample: u32,
 }

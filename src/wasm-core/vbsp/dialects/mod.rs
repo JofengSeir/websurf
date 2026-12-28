@@ -1,7 +1,9 @@
-//! Source BSP 方言隔离层：区分 CS:S（v19/v20）与 CS:GO（v21）的格式与规则差异。
+//! Source BSP 方言隔离层：区分 CS:S（v19/v20）、CS:GO（v21）与 Strata Source（v25）。
 
 pub mod csgo;
 pub mod css;
+pub(crate) mod legacy;
+pub mod strata;
 
 use crate::vbsp::data::StaticPropLump;
 use crate::vbsp::error::UnsupportedLumpVersion;
@@ -13,6 +15,7 @@ use std::io::{Read, Seek};
 pub enum BspDialect {
     Css,
     Csgo,
+    Strata,
 }
 
 /// 方言能力矩阵：供上游导出与渲染/物理按能力分派，避免各处散落版本号猜判。
@@ -28,6 +31,7 @@ impl BspDialect {
         match self {
             BspDialect::Css => "css",
             BspDialect::Csgo => "csgo",
+            BspDialect::Strata => "strata",
         }
     }
 
@@ -35,12 +39,15 @@ impl BspDialect {
         match self {
             BspDialect::Css => "CS:S",
             BspDialect::Csgo => "CS:GO",
+            BspDialect::Strata => "Strata Source",
         }
     }
 
-    /// 依据 BSP 主版本号与 `sprp` game lump 版本判定方言。
+    /// 依据 BSP 主版本号与 `sprp` game lump 版本判定方言。v25 单独走 Strata 布局。
     pub const fn detect(bsp_version: u32, sprp_version: Option<u16>) -> Self {
-        if bsp_version >= 21 || matches!(sprp_version, Some(11)) {
+        if bsp_version == 25 {
+            BspDialect::Strata
+        } else if bsp_version >= 21 || matches!(sprp_version, Some(11)) {
             BspDialect::Csgo
         } else {
             BspDialect::Css
@@ -51,6 +58,7 @@ impl BspDialect {
         match self {
             BspDialect::Css => css::capabilities(),
             BspDialect::Csgo => csgo::capabilities(),
+            BspDialect::Strata => strata::capabilities(),
         }
     }
 }
@@ -64,6 +72,7 @@ pub fn read_static_prop_record<R: Read + Seek>(
     match version {
         4 | 5 | 6 | 7 | 10 => css::read_static_prop(version, reader, endian),
         11 => csgo::read_static_prop(reader, endian),
+        13 => strata::read_static_prop(reader, endian),
         _ => Err(binrw::Error::Custom {
             err: Box::new(UnsupportedLumpVersion {
                 lump_type: "static props",
@@ -104,6 +113,7 @@ pub fn entity_is_non_solid(dialect: BspDialect, classname: &str) -> bool {
     match dialect {
         BspDialect::Css => css::is_extra_non_solid(classname),
         BspDialect::Csgo => csgo::is_extra_non_solid(classname),
+        BspDialect::Strata => strata::is_extra_non_solid(classname),
     }
 }
 
@@ -119,7 +129,10 @@ mod tests {
         assert_eq!(BspDialect::detect(20, Some(11)), BspDialect::Csgo);
         assert_eq!(BspDialect::detect(21, Some(10)), BspDialect::Csgo);
         assert_eq!(BspDialect::detect(21, Some(11)), BspDialect::Csgo);
+        assert_eq!(BspDialect::detect(25, Some(13)), BspDialect::Strata);
+        assert_eq!(BspDialect::detect(25, None), BspDialect::Strata);
         assert_eq!(BspDialect::Css.as_str(), "css");
         assert_eq!(BspDialect::Csgo.as_str(), "csgo");
+        assert_eq!(BspDialect::Strata.as_str(), "strata");
     }
 }

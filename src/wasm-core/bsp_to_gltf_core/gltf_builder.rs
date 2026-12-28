@@ -507,6 +507,12 @@ pub fn push_material(
             if let Some([u, v]) = material.texture_scroll {
                 ex.insert("vbsp_texture_scroll".into(), serde_json::json!([u, v]));
             }
+            if let Some(sine) = material.sine_alpha {
+                ex.insert(
+                    "vbsp_sine_alpha".into(),
+                    serde_json::json!({ "period": sine.period, "phase": sine.phase, "min": sine.min, "max": sine.max }),
+                );
+            }
             if let Some((frames, fps)) = material.animated_texture {
                 ex.insert(
                     "vbsp_animated_texture".into(),

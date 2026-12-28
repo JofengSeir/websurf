@@ -474,6 +474,8 @@ impl Bsp {
     /// 没有兼容降级分支；`Bsp` 只有本方法一个组装点。
     pub fn read(data: &[u8]) -> BspResult<Self> {
         let bsp_file = BspFile::new(data)?;
+        // 早期几何解析只依赖主版本；v25 的 Strata 布局必须在这里就分开。
+        let layout_dialect = BspDialect::detect(bsp_file.version(), None);
 
         let entities = bsp_file.lump_reader(LumpType::Entities)?.read_entities()?;
         let textures_data = bsp_file
@@ -494,9 +496,14 @@ impl Bsp {
         let planes = bsp_file
             .lump_reader(LumpType::Planes)?
             .read_vec(|r| r.read())?;
-        let nodes = bsp_file
-            .lump_reader(LumpType::Nodes)?
-            .read_vec(|r| r.read())?;
+        let nodes = {
+            let mut r = bsp_file.lump_reader(LumpType::Nodes)?;
+            if layout_dialect == BspDialect::Strata {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_nodes(&mut r)?
+            }
+        };
         // 自适应 leaf 记录大小要用它：取所有负 child（leaf 侧）里取反后的最大下标
         let max_leaf_index = nodes
             .iter()
@@ -505,45 +512,89 @@ impl Bsp {
             .map(|c| !c)
             .max()
             .unwrap_or(-1);
-        let leaves = bsp_file
-            .lump_reader(LumpType::Leaves)?
-            .read_leaves_for_version(max_leaf_index, bsp_file.version())?
-            .into();
-        let leaf_faces = bsp_file
-            .lump_reader(LumpType::LeafFaces)?
-            .read_vec(|r| r.read())?;
-        let leaf_brushes = bsp_file
-            .lump_reader(LumpType::LeafBrushes)?
-            .read_vec(|r| r.read())?;
+        let leaves = {
+            let mut r = bsp_file.lump_reader(LumpType::Leaves)?;
+            let raw = if layout_dialect == BspDialect::Strata && r.version() == 2 {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_leaves(&mut r, max_leaf_index, bsp_file.version())?
+            };
+            Leaves::new(raw)
+        };
+        let leaf_faces = {
+            let mut r = bsp_file.lump_reader(LumpType::LeafFaces)?;
+            if layout_dialect == BspDialect::Strata {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_leaf_faces(&mut r)?
+            }
+        };
+        let leaf_brushes = {
+            let mut r = bsp_file.lump_reader(LumpType::LeafBrushes)?;
+            if layout_dialect == BspDialect::Strata {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_leaf_brushes(&mut r)?
+            }
+        };
         let models = bsp_file
             .lump_reader(LumpType::Models)?
             .read_vec(|r| r.read())?;
         let brushes = bsp_file
             .lump_reader(LumpType::Brushes)?
             .read_vec(|r| r.read())?;
-        let brush_sides = bsp_file
-            .lump_reader(LumpType::BrushSides)?
-            .read_vec(|r| r.read())?;
+        let brush_sides = {
+            let mut r = bsp_file.lump_reader(LumpType::BrushSides)?;
+            if layout_dialect == BspDialect::Strata {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_brush_sides(&mut r)?
+            }
+        };
         let vertices = bsp_file
             .lump_reader(LumpType::Vertices)?
             .read_vec(|r| r.read())?;
-        let edges = bsp_file
-            .lump_reader(LumpType::Edges)?
-            .read_vec(|r| r.read())?;
+        let edges = {
+            let mut r = bsp_file.lump_reader(LumpType::Edges)?;
+            if layout_dialect == BspDialect::Strata {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_edges(&mut r)?
+            }
+        };
         let surface_edges = bsp_file
             .lump_reader(LumpType::SurfaceEdges)?
             .read_vec(|r| r.read())?;
-        let faces = bsp_file
-            .lump_reader(LumpType::Faces)?
-            .read_vec(|r| r.read())?;
+        let faces_is_strata_v2 = layout_dialect == BspDialect::Strata
+            && bsp_file.lump_entry(LumpType::Faces).version == 2;
+        let faces = {
+            let mut r = bsp_file.lump_reader(LumpType::Faces)?;
+            if faces_is_strata_v2 {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_faces(&mut r)?
+            }
+        };
         // FACES_HDR(58)：独立于 FACES 的 HDR 面表；读法与 Faces 相同（失败即向上返回）。
-        let faces_hdr = bsp_file
-            .lump_reader(LumpType::FacesHdr)?
-            .read_vec(|r| r.read())?;
-        let overlays = bsp_file
-            .lump_reader(LumpType::Overlays)
-            .and_then(|mut r| r.read_vec(|r| r.read()))
-            .unwrap_or_default();
+        let faces_hdr = {
+            let mut r = bsp_file.lump_reader(LumpType::FacesHdr)?;
+            if faces_is_strata_v2 && r.version() == 2 {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_faces(&mut r)?
+            }
+        };
+        let overlays = if layout_dialect == BspDialect::Strata {
+            bsp_file
+                .lump_reader(LumpType::Overlays)
+                .and_then(|mut r| dialects::strata::read_overlays(&mut r))
+                .unwrap_or_default()
+        } else {
+            bsp_file
+                .lump_reader(LumpType::Overlays)
+                .and_then(|mut r| Ok(r.read_vec(|r| r.read())?))
+                .unwrap_or_default()
+        };
         // 光照 lump 择一：先取 HDR 字节，非空即采用；为空再看 LDR，LDR 也空则 lighting 为 None。
         // get_lump 已按 ident 做过 LZMA 解压，所以这里判的是解压后长度（不是目录项 dir_length），
         // 也不与 LDR 比长短。两条 lump 的目录项同时留档，使"选了哪条、那条压没压缩"可直接读出。
@@ -606,13 +657,23 @@ impl Bsp {
                 });
             }
         }
-        let original_faces = bsp_file
-            .lump_reader(LumpType::OriginalFaces)?
-            .read_vec(|r| r.read())?;
+        let original_faces = {
+            let mut r = bsp_file.lump_reader(LumpType::OriginalFaces)?;
+            if faces_is_strata_v2 {
+                r.read_vec(|r| r.read())?
+            } else {
+                dialects::legacy::read_faces(&mut r)?
+            }
+        };
         let vis_data = bsp_file.lump_reader(LumpType::Visibility)?.read_visdata()?;
-        let displacements = bsp_file
-            .lump_reader(LumpType::DisplacementInfo)?
-            .read_vec(|r| r.read())?;
+        let displacements = {
+            let mut r = bsp_file.lump_reader(LumpType::DisplacementInfo)?;
+            if layout_dialect == BspDialect::Strata {
+                dialects::strata::read_displacements(&mut r)?
+            } else {
+                dialects::legacy::read_displacements(&mut r)?
+            }
+        };
         let displacement_vertices = bsp_file
             .lump_reader(LumpType::DisplacementVertices)?
             .read_vec(|r| r.read())?;
@@ -640,20 +701,35 @@ impl Bsp {
             .lump_reader(LumpType::LeafAmbientLighting)
             .and_then(|mut r| r.read_vec(|r| r.read()))
             .unwrap_or_default();
-        let leaf_ambient_indices_hdr = bsp_file
-            .lump_reader(LumpType::LeafAmbientIndexHdr)
-            .and_then(|mut r| r.read_vec(|r| r.read()))
-            .unwrap_or_default();
-        let leaf_ambient_indices = bsp_file
-            .lump_reader(LumpType::LeafAmbientIndex)
-            .and_then(|mut r| r.read_vec(|r| r.read()))
-            .unwrap_or_default();
-        let read_lights = |lump| bsp_file.lump_reader(lump)
-            .and_then(|mut r| r.read_world_lights())
-            .unwrap_or_else(|err| {
-                eprintln!("跳过无效的 {lump:?}: {err}");
-                Vec::new()
-            });
+        let read_ambient_indices = |lump: LumpType| {
+            bsp_file
+                .lump_reader(lump)
+                .and_then(|mut r| {
+                    if layout_dialect == BspDialect::Strata {
+                        Ok(r.read_vec(|r| r.read())?)
+                    } else {
+                        dialects::legacy::read_leaf_ambient_indices(&mut r)
+                    }
+                })
+                .unwrap_or_default()
+        };
+        let leaf_ambient_indices_hdr = read_ambient_indices(LumpType::LeafAmbientIndexHdr);
+        let leaf_ambient_indices = read_ambient_indices(LumpType::LeafAmbientIndex);
+        let read_lights = |lump| {
+            bsp_file
+                .lump_reader(lump)
+                .and_then(|mut r| {
+                    if layout_dialect == BspDialect::Strata && r.version() == 2 {
+                        dialects::strata::read_world_lights(&mut r)
+                    } else {
+                        r.read_world_lights()
+                    }
+                })
+                .unwrap_or_else(|err| {
+                    eprintln!("跳过无效的 {lump:?}: {err}");
+                    Vec::new()
+                })
+        };
         let mut world_lights = read_lights(LumpType::WorldLightsHdr);
         let is_world_lights_hdr = !world_lights.is_empty();
         if !is_world_lights_hdr {
@@ -1673,8 +1749,8 @@ mod tests {
             nodes: vec![Node {
                 plane_index: 0,
                 children: [0, 0],
-                mins: [0; 3],
-                maxs: [0; 3],
+                mins: [0.0; 3],
+                maxs: [0.0; 3],
                 first_face: 0,
                 face_count: 0,
                 area: 0,
@@ -1798,9 +1874,9 @@ mod tests {
         bsp.vertices.push(Vertex { position: Vector { x: 0.0, y: 0.0, z: 0.0 } });
         bsp.vertices.push(Vertex { position: Vector { x: 1.0, y: 0.0, z: 0.0 } });
         bsp.edges = vec![
-            Edge { start_index: u16::MAX, end_index: u16::MAX },
+            Edge { start_index: u32::MAX, end_index: u32::MAX },
             Edge { start_index: 0, end_index: 1 },
-            Edge { start_index: u16::MAX, end_index: 0 },
+            Edge { start_index: u32::MAX, end_index: 0 },
         ];
         bsp.surface_edges = unsafe {
             vec![
@@ -1823,7 +1899,7 @@ mod tests {
             BspError::Validation(ValidationError::ReferenceOutOfRange {
                 source_: "edge",
                 target: "vertex",
-                index: 65535,
+                index: 4294967295,
                 size: 2,
             })
         ));
@@ -1888,7 +1964,7 @@ mod tests {
         brushes: &mut Vec<Brush>,
         mins: [f32; 3],
         maxs: [f32; 3],
-        texture_info: i16,
+        texture_info: i32,
         flags: BrushFlags,
     ) {
         let box_planes = [
@@ -1901,13 +1977,15 @@ mod tests {
         ];
         let side_start = brush_sides.len() as u32;
         for (x, y, z, dist) in box_planes {
-            let plane = planes.len() as u16;
+            let plane = planes.len() as u32;
             planes.push(Plane { normal: Vector { x, y, z }, dist, ty: 0 });
             brush_sides.push(BrushSide {
                 plane,
                 texture_info,
                 displacement_info: -1,
                 bevel: 0,
+                thin: 0,
+                padding: 0,
             });
         }
         brushes.push(Brush {
@@ -1983,15 +2061,16 @@ mod tests {
         bsp.sky_occluder_sides = sky_occluder_sides;
         let mut leaf = Leaf::default();
         leaf.cluster = 0;
-        leaf.area_and_flags = (0x01u16 << 9) as i16;
-        leaf.mins = [-1000, -1000, -1000];
-        leaf.maxs = [1000, 1000, 1000];
+        leaf.area = 0x1ff;
+        leaf.leaf_flags = 0x01;
+        leaf.mins = [-1000.0, -1000.0, -1000.0];
+        leaf.maxs = [1000.0, 1000.0, 1000.0];
         bsp.leaves = Leaves::new(vec![leaf]);
         bsp.nodes = vec![Node {
             plane_index: 0,
             children: [-1, -1],
-            mins: [-1000, -1000, -1000],
-            maxs: [1000, 1000, 1000],
+            mins: [-1000.0, -1000.0, -1000.0],
+            maxs: [1000.0, 1000.0, 1000.0],
             first_face: 0,
             face_count: 0,
             area: 0,
@@ -2126,7 +2205,7 @@ mod tests {
         // 无 SKY flag：即使天空射线畅通也不叠加天光。
         let mut ground = build_test_sky_world(false, false);
         for leaf in ground.leaves.iter_mut() {
-            leaf.area_and_flags = 0;
+            leaf.leaf_flags = 0;
         }
         let mut ground_cube = [0.0f32; 18];
         ground.apply_world_lights(&mut ground_cube, p, &[light.clone()], None, 0);
@@ -2153,7 +2232,7 @@ mod tests {
         // SKY2D（0x04）与 SKY 同口径；遮挡数据缺失时 fail-closed。
         let mut sky2d_bsp = build_test_sky_world(false, false);
         for leaf in sky2d_bsp.leaves.iter_mut() {
-            leaf.area_and_flags = (0x04u16 << 9) as i16;
+            leaf.leaf_flags = 0x04;
         }
         let mut sky2d = [0.0f32; 18];
         sky2d_bsp.apply_world_lights(&mut sky2d, p, &[light.clone()], None, 0x04);

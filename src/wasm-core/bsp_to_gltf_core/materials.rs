@@ -329,6 +329,16 @@ fn parse_texture_transform_key(vdf: &str, target_key: &str) -> Option<UvTransfor
     None
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SineAlphaParams {
+    /// Source `sineperiod`（秒）。
+    pub period: f32,
+    /// Source `phase`（一个周期的比例，0 = 从上升沿中点开始）。
+    pub phase: f32,
+    pub min: f32,
+    pub max: f32,
+}
+
 pub struct MaterialData {
     /// 材质名（世界面取自 texinfo 的材质名，经 `push_or_get_material_bsp` 转小写）。
     /// 也是 glTF `Material::name`。
@@ -370,6 +380,8 @@ pub struct MaterialData {
     /// `rate` 的单位是**每秒 UV 周期数**（0.25 ⇒ 4 秒滚完一张），`angle` 缺省 0° ⇒ 只滚 +U。
     /// `vmt_parser 0.2.1` 不解析 Proxies，只能扫原文。典型用例 `project_tendies/tendies_endsmoke`。
     pub texture_scroll: Option<[f32; 2]>,
+    /// Source `Sine` proxy 写 `$alpha`：周期/相位/最小/最大值。
+    pub sine_alpha: Option<SineAlphaParams>,
     /// `$basetexture` 的 UV 变换；恒等时归 `None`。
     /// 导出阶段直接烘焙进 BSP 顶点 `TEXCOORD_0`（保留完整 `center/scale/rotate/translate` 仿射序）。
     pub transform: Option<UvTransform>,
@@ -432,6 +444,7 @@ impl Default for MaterialData {
             vertexalpha: false,
             window_imposter: None,
             texture_scroll: None,
+            sine_alpha: None,
             transform: None,
             transform2: None,
             animated_texture: None,
@@ -1058,7 +1071,82 @@ fn parse_dollar_flag(vdf: &str, key: &str) -> bool {
 /// `vmt_parser 0.2.1` 不解析 `Proxies`，只能扫 VMT 原文。
 ///
 /// 只扫 `"TextureScroll"` 之后 512 字节，避免误吃同一份 VMT 里别的 proxy 的 rate。
-fn parse_texture_scroll(vdf: &str) -> Option<[f32; 2]> {
+pub(crate) fn parse_texture_scroll(vdf: &str) -> Option<[f32; 2]> {
+    parse_texture_scroll_proxy(vdf).or_else(|| parse_sky_gradient_scroll(vdf))
+}
+
+/// Source `LinearRamp -> TextureTransform` 把 `$basetexturetransform.translate` 每帧按 `rate`
+/// 增加；在 UV 层面等价于恒速滚动。`skydomegradient` 的 `skygrad.vmt` 用它推移天空渐变带。
+fn parse_sky_gradient_scroll(vdf: &str) -> Option<[f32; 2]> {
+    let cleaned: Vec<&str> = vdf
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(i) => &line[..i],
+            None => line,
+        })
+        .collect();
+    let lower = cleaned.join("\n").to_ascii_lowercase();
+    let start = lower.find("\"linearramp\"")?;
+    let block = &lower[start..(start + 1024).min(lower.len())];
+    if !lower.contains("texturetransform") || !lower.contains("translatevar") {
+        return None;
+    }
+    let rate = parse_proxy_number(block, "rate")?;
+    if !rate.is_finite() || rate == 0.0 {
+        return None;
+    }
+    Some([rate, 0.0])
+}
+
+/// 读取 `Sine` proxy 写 `$alpha` 的参数（取第一个目标为 `$alpha` 的 Sine 块）。
+pub(crate) fn parse_sine_alpha(vdf: &str) -> Option<SineAlphaParams> {
+    let cleaned: Vec<&str> = vdf
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(i) => &line[..i],
+            None => line,
+        })
+        .collect();
+    let lower = cleaned.join("\n").to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = lower[from..].find("sine") {
+        let pos = from + rel;
+        let prev_ok = pos == 0 || !bytes[pos - 1].is_ascii_alphanumeric() && bytes[pos - 1] != b'_';
+        let after = pos + 4;
+        let next_ok = after >= bytes.len() || !bytes[after].is_ascii_alphanumeric() && bytes[after] != b'_';
+        from = after;
+        if !prev_ok || !next_ok {
+            continue;
+        }
+        let block = &lower[pos..(pos + 512).min(lower.len())];
+        let rest = block["sine".len()..].trim_start();
+        let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
+        if !rest.starts_with('{') {
+            continue;
+        }
+        let target = block.find("resultvar").and_then(|i| {
+            let after_key = block[i + "resultvar".len()..].trim_start();
+            let after_key = after_key.strip_prefix('"').unwrap_or(after_key).trim_start();
+            let value = after_key.strip_prefix('"')?;
+            Some(value[..value.find('"')?].trim().to_string())
+        });
+        if target.as_deref() != Some("$alpha") {
+            continue;
+        }
+        let period = parse_proxy_number(block, "sineperiod").unwrap_or(10.0);
+        let phase = parse_proxy_number(block, "phase").unwrap_or(0.0);
+        let min = parse_proxy_number(block, "sinemin").unwrap_or(0.0);
+        let max = parse_proxy_number(block, "sinemax").unwrap_or(1.0);
+        if !period.is_finite() || period <= 0.0 || !phase.is_finite() || !min.is_finite() || !max.is_finite() {
+            return None;
+        }
+        return Some(SineAlphaParams { period, phase, min, max });
+    }
+    None
+}
+
+fn parse_texture_scroll_proxy(vdf: &str) -> Option<[f32; 2]> {
     // **先去掉 `//` 行注释**：VMT 里被注释掉的参数仍然在文本里，直接扫会把
     // `//"texturescrollangle" 180` 当成生效值（boreas 的 `tendies_endsmoke.vmt` 正是如此，
     // 结果滚成 −U）。Source 的 VMT 解析器同样忽略 `//` 之后的内容。
@@ -1869,6 +1957,7 @@ fn load_unparsed_material(
         additive,
         vertexalpha: parse_dollar_flag(vdf, "$vertexalpha"),
         texture_scroll: parse_texture_scroll(vdf),
+        sine_alpha: parse_sine_alpha(vdf),
         ..MaterialData::default()
     }
 }
@@ -2133,6 +2222,7 @@ pub(crate) fn load_material_bsp(
     // `TextureScroll` proxy（UV 周期/秒）：只有 `UnlitGeneric`/`Sprite` 类会写，
     // 但扫描是纯文本的，对所有材质都算一次（命中才 Some）。
     let texture_scroll = parse_texture_scroll(&vdf);
+    let sine_alpha = parse_sine_alpha(&vdf);
 
     let is_water_or_refract = matches!(
         material,
@@ -2413,6 +2503,7 @@ pub(crate) fn load_material_bsp(
         vertexalpha: parse_dollar_flag(&vdf, "$vertexalpha"),
         window_imposter: None,
         texture_scroll,
+        sine_alpha,
         transform,
         transform2,
         animated_texture,
@@ -2819,6 +2910,45 @@ mod tests {
         assert!((refract.blur_amount - 1.0).abs() < 1e-4);
         assert!((refract.scroll[1] + 1.3).abs() < 1e-4);
     }
+
+    #[test]
+    fn parses_sky_gradient_ramp_as_texture_scroll() {
+        let vmt = r#"
+"UnlitGeneric" {
+    "$basetexture" "models/dreams/skydomegradientsmall/mazskygrad"
+    Proxies {
+        "LinearRamp" { "rate" "0.1" "resultVar" "$time" }
+        TextureTransform { "translateVar" "$offset" "resultVar" "$basetexturetransform" }
+    }
+}
+"#;
+        let scroll = parse_texture_scroll(vmt).expect("sky gradient ramp");
+        assert!((scroll[0] - 0.1).abs() < 1e-5);
+        assert_eq!(scroll[1], 0.0);
+    }
+
+    #[test]
+    fn parses_unquoted_sine_alpha_for_skyclouds() {
+        let vmt = r#"
+"UnlitGeneric" {
+    "$basetexture" "surreal/skyclouds"
+    Proxies {
+        Sine {
+            "sineperiod" "10"
+            "sinemin" "1"
+            "sinemax" "-1"
+            "resultvar" "$alpha"
+        }
+    }
+}
+"#;
+        let p = super::parse_sine_alpha(vmt).expect("sine alpha");
+        assert!((p.period - 10.0).abs() < 1e-5);
+        assert_eq!(p.min, 1.0);
+        assert_eq!(p.max, -1.0);
+        assert_eq!(p.phase, 0.0);
+    }
+
 
     #[test]
     fn parses_wvt_seamless_scale_and_ssbump_ignoring_comments() {

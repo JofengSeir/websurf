@@ -90,35 +90,28 @@ impl Model {
     }
 
     pub fn meshes(&self) -> impl Iterator<Item = Mesh<'_>> {
-        let mdl_meshes = self
-            .mdl
+        let vertices = self.vertices();
+        let tangents = self.tangents();
+        self.mdl
             .body_parts
             .iter()
-            .flat_map(|part| part.models.iter())
-            .flat_map(|model| {
-                model
-                    .meshes
-                    .iter()
-                    .map(|mesh| (mesh, model.name.as_str(), model.vertex_offset as usize))
-            });
-
-        let vtx_meshes = self
-            .vtx
-            .body_parts
-            .iter()
-            .flat_map(|part| part.models.iter())
-            .flat_map(|model| model.lods.first())
-            .flat_map(|lod| lod.meshes.iter());
-
-        mdl_meshes
-            .zip(vtx_meshes)
-            .map(|((mdl, model_name, model_vertex_offset), vtx)| Mesh {
-                model_vertex_offset,
-                model_name,
-                vertices: self.vertices(),
-                tangents: self.tangents(),
-                mdl,
-                vtx,
+            .zip(self.vtx.body_parts.iter())
+            .flat_map(move |(mdl_part, vtx_part)| {
+                mdl_part.models.iter().zip(vtx_part.models.iter()).flat_map(move |(model, vtx_model)| {
+                    let vtx_meshes: &[crate::vtx::Mesh] = vtx_model
+                        .lods
+                        .first()
+                        .map(|lod| lod.meshes.as_slice())
+                        .unwrap_or(&[]);
+                    model.meshes.iter().zip(vtx_meshes.iter()).map(move |(mdl, vtx)| Mesh {
+                        model_vertex_offset: model.vertex_offset as usize,
+                        model_name: model.name.as_str(),
+                        vertices,
+                        tangents,
+                        mdl,
+                        vtx,
+                    })
+                })
             })
     }
 

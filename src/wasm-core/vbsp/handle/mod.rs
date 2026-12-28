@@ -307,9 +307,9 @@ impl<'a> Handle<'a, Face> {
     /// `SurfaceEdge::edge_index()`（取绝对值）取 `edges`、再按 `SurfaceEdge::direction()` 在边的
     /// `start_index` / `end_index` 之间二选一。
     ///
-    /// 产出的是**逐边**的原始 `u16` 下标，未去重：一条边只贡献一个顶点，
+    /// 产出的是**逐边**的原始 `u32` 下标，未去重：一条边只贡献一个顶点，
     /// 所以相邻三角形共用的顶点会在结果里重复出现。
-    pub fn vertex_indexes(&self) -> impl Iterator<Item = u16> + 'a {
+    pub fn vertex_indexes(&self) -> impl Iterator<Item = u32> + 'a {
         let bsp = self.bsp;
         // 先把遍历范围夹到实际表长：畸形 `first_edge`/`num_edges` 不会造成超长空转。
         let start = self.data.first_edge.max(0) as usize;

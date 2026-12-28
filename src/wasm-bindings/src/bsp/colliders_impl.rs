@@ -634,9 +634,9 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
     #[derive(serde::Serialize)]
     #[serde(rename_all = "camelCase")]
     struct PvsLeaf {
-        cluster: i16,
-        mins: [i16; 3],
-        maxs: [i16; 3],
+        cluster: i32,
+        mins: [f32; 3],
+        maxs: [f32; 3],
         is_solid: bool,
         flags: u8,
     }
@@ -686,7 +686,7 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
     fn rotate_yup_f32(v: &vbsp::Vector) -> [f32; 3] {
         [v.y, v.z, v.x]
     }
-    fn rotate_yup_i16(v: [i16; 3]) -> [i16; 3] {
+    fn rotate_yup_f32_array(v: [f32; 3]) -> [f32; 3] {
         [v[1], v[2], v[0]]
     }
 
@@ -714,8 +714,8 @@ pub(crate) fn parse_pvs_data(bsp: &vbsp::Bsp) -> Result<String, JsValue> {
         .iter()
         .map(|leaf: &Leaf| PvsLeaf {
             cluster: leaf.cluster,
-            mins: rotate_yup_i16(leaf.mins),
-            maxs: rotate_yup_i16(leaf.maxs),
+            mins: rotate_yup_f32_array(leaf.mins),
+            maxs: rotate_yup_f32_array(leaf.maxs),
             is_solid: leaf.cluster < 0,
             flags: leaf.flags(),
         })

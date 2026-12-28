@@ -172,6 +172,10 @@ pub struct InMemoryResources {
     pub texture_flags: std::collections::HashMap<String, u32>,
     /// `材质名 → (frames, fps)`（`AnimatedTexture` 多帧 VTF filmstrip 元数据）。
     pub material_animated_textures: std::collections::HashMap<String, (u32, f32)>,
+    /// `材质名 → UV 滚动速率`（TextureScroll / LinearRamp→TextureTransform）。
+    pub material_texture_scroll: std::collections::HashMap<String, [f32; 2]>,
+    /// `材质名 → Sine $alpha 参数`。
+    pub material_sine_alpha: std::collections::HashMap<String, crate::bsp_to_gltf_core::materials::SineAlphaParams>,
 }
 
 /// 模型整合器：一次导出期间持有内存资源与两张去重缓存。
@@ -794,7 +798,9 @@ impl ModelIntegrator {
                 .get(&material_name)
                 .copied()
                 .unwrap_or(0u8);
-            let cache_key = format!("{material_name}|{alpha_key}|{unlit}|{additive}|{nocull}");
+            let texture_scroll = self.in_memory.material_texture_scroll.get(&material_name).copied();
+            let sine_alpha = self.in_memory.material_sine_alpha.get(&material_name).copied();
+            let cache_key = format!("{material_name}|{alpha_key}|{unlit}|{additive}|{nocull}|{texture_scroll:?}|{sine_alpha:?}");
             if let Some(&idx) = self.material_cache.borrow().get(&cache_key) {
                 return Some(Index::new(idx));
             }
@@ -899,6 +905,15 @@ impl ModelIntegrator {
             }
             if additive {
                 ex.insert("vbsp_additive".into(), serde_json::json!(true));
+            }
+            if let Some(scroll) = texture_scroll {
+                ex.insert("vbsp_texture_scroll".into(), serde_json::json!(scroll));
+            }
+            if let Some(sine) = sine_alpha {
+                ex.insert(
+                    "vbsp_sine_alpha".into(),
+                    serde_json::json!({ "period": sine.period, "phase": sine.phase, "min": sine.min, "max": sine.max }),
+                );
             }
             // `$envmap` 材质：把 `$envmaptint` 交给渲染端（`material.userData.vbsp_envmap`）。
             if let Some(t) = self.in_memory.material_envmap.get(&material_name) {
@@ -1552,6 +1567,9 @@ pub struct StaticProp {
     pub model: String,
     pub origin: [f32; 3],
     pub angles: [f32; 3],
+    /// 非均匀缩放（Strata v13 直接给出三轴，旧方言由 uniform_scale 展开）。
+    #[serde(default = "unit_scale")]
+    pub scale: [f32; 3],
     pub solid: u8,
     /// Static prop 皮肤索引（`StaticPropLump::skin`，默认 0）。
     #[serde(default)]
@@ -1570,6 +1588,10 @@ pub struct StaticProp {
     /// 静态道具逐 texel 光照图集页索引。
     #[serde(default)]
     pub lightmap_page: u32,
+}
+
+fn unit_scale() -> [f32; 3] {
+    [1.0, 1.0, 1.0]
 }
 
 /// 单个模型实例的放置信息（坐标已转换到 `map_coords` = `[y,z,x]` 的 Y-up 空间）。
@@ -1763,7 +1785,7 @@ pub fn resolve_placements<E: PlacementEntitySource>(
     let from_prop = |prop: &StaticProp| Placement {
         translation: map_coords(prop.origin),
         rotation: Some(angles_to_quat(prop.angles[0], prop.angles[1], prop.angles[2])),
-        scale: Some([1.0, 1.0, 1.0]),
+        scale: Some(prop.scale),
         solid: Some(prop.solid),
         skin: prop.skin.max(0) as u16,
         ambient_cube: prop.ambient_cube,
@@ -2511,6 +2533,4 @@ mod tests {
         assert_eq!(f32_at(29 + 10), 0.0);
     }
 }
-
-
 

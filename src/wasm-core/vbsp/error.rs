@@ -140,7 +140,7 @@ pub enum ValidationError {
     #[error("bsp contains no root node")]
     NoRootNode,
     #[error("displacement face with {0} edges")]
-    NonSquareDisplacement(i16),
+    NonSquareDisplacement(i32),
     #[error("No static prop lump found")]
     NoStaticPropLump,
     #[error(transparent)]

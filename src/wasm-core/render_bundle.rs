@@ -87,6 +87,10 @@ pub struct PakMaterials {
     pub texture_flags: HashMap<String, u32>,
     /// `材质名 → (frames, fps)`（`AnimatedTexture` 多帧 VTF filmstrip 元数据）。
     pub animated_textures: HashMap<String, (u32, f32)>,
+    /// `材质名 → TextureScroll/LinearRamp 的 UV 速率`（周期/秒）。
+    pub texture_scrolls: HashMap<String, [f32; 2]>,
+    /// `材质名 → Sine $alpha 参数`。
+    pub sine_alphas: HashMap<String, crate::bsp_to_gltf_core::materials::SineAlphaParams>,
 }
 
 /// `collect_pakfile_models` 末尾那条 `vhv` 统计日志的口径；三端 stderr 输出不同，由调用方传入。
@@ -310,6 +314,7 @@ fn collect_pakfile_models_inner(
                 model: prop.model().to_string(),
                 origin: [prop.origin.x, prop.origin.y, prop.origin.z],
                 angles: prop.angles(),
+                scale: [prop.scale.x, prop.scale.y, prop.scale.z],
                 solid: prop.solid as u8,
                 skin: prop.skin,
                 ambient_cube: bsp.prop_ambient_cube(i),
@@ -585,6 +590,12 @@ pub fn resolve_pakfile_materials(
                         if info.animated_fps.is_none() {
                             info.animated_fps = base_info.animated_fps;
                         }
+                        if info.texture_scroll.is_none() {
+                            info.texture_scroll = base_info.texture_scroll;
+                        }
+                        if info.sine_alpha.is_none() {
+                            info.sine_alpha = base_info.sine_alpha;
+                        }
                     }
                 }
             }
@@ -628,6 +639,12 @@ pub fn resolve_pakfile_materials(
             }
             if let Some(st) = info.selfillum_tint {
                 out.selfillum_tints.insert(tex.name.clone(), st);
+            }
+            if let Some(scroll) = info.texture_scroll {
+                out.texture_scrolls.insert(tex.name.clone(), scroll);
+            }
+            if let Some(sine) = info.sine_alpha {
+                out.sine_alphas.insert(tex.name.clone(), sine);
             }
 
             if !decode_textures {

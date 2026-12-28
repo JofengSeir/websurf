@@ -64,7 +64,14 @@ import {
   setMapExposureScale,
 } from '../shader/lightmap-shader.js';
 import { PvsManager } from '../../ts-shared/world/pvs-manager.js';
-import { collectTextureScrolls, updateTextureScrolls, type TextureScrollEntry } from '../shader/texture-scroll.js';
+import {
+  collectTextureScrolls,
+  updateTextureScrolls,
+  collectSineAlphaAnimations,
+  updateSineAlphaAnimations,
+  type TextureScrollEntry,
+  type SineAlphaAnimation,
+} from '../shader/texture-scroll.js';
 import { setupRotButtons, updateRotButtons, type RotButtonPivot } from './rot-buttons.js';
 import {
   collectDynamicEntityGroups,
@@ -275,6 +282,8 @@ export class RenderSession {
   private readonly nearRoots: THREE.Object3D[] = [];
   /** 声明了 Source `TextureScroll` 的共享贴图（装配后收集一次，见 `frame`）。 */
   private textureScrolls: TextureScrollEntry[] = [];
+  /** Source `Sine` proxy 写 `$alpha` 的材质（SkyClouds 等）；每帧只改 opacity。 */
+  private sineAlphaAnimations: SineAlphaAnimation[] = [];
   /** 地图显式设置的曝光范围（后处理关闭时直画路径据此遵循地图曝光语义）。 */
   private mapTonemapCustomMin: number | null = null;
   private mapTonemapCustomMax: number | null = null;
@@ -579,7 +588,9 @@ export class RenderSession {
     }
     // Source `TextureScroll` proxy（烟幕/水面流动）：装配后收集一次「共享贴图 + 每秒 UV 周期」，
     // 之后每帧在 `frame` 里推进（见 `shader/texture-scroll.ts`）。
-    this.textureScrolls = collectTextureScrolls(asm.root);
+    // 3D 天空层（skyGroup）已经从 root 摘出；天空渐变与云层 Sine 也必须收进来。
+    this.textureScrolls = collectTextureScrolls(asm.root, asm.skyGroup);
+    this.sineAlphaAnimations = collectSineAlphaAnimations(asm.root, asm.skyGroup);
     await this.lightStyles.load(asm.gltf, entityBlocks);
     this.lastFrameAt = 0;
     // Source `momentary_rot_button`（符文盘这类会转的 brush 实体）：装配时已在合并阶段被
@@ -1421,6 +1432,7 @@ export class RenderSession {
       // 首帧给一个固定小步长（1/64 秒），避免 dt=0 时激光/粒子不推进。
       const animDt = dt > 0 ? dt : 1 / 64;
       if (this.textureScrolls.length > 0) updateTextureScrolls(this.textureScrolls, dt);
+      if (this.sineAlphaAnimations.length > 0) updateSineAlphaAnimations(this.sineAlphaAnimations, dt);
       if (this.rotButtons.length > 0) updateRotButtons(this.rotButtons, dt);
       if (!skipDecor && this.extras.hasAny) {
         const viewH = this.renderer.domElement.height / Math.max(1, this.renderer.getPixelRatio());

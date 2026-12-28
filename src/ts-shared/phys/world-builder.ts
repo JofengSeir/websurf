@@ -48,7 +48,7 @@ export interface WorldMetadata {
   // debug 特有（元数据面板展示；game 无则缺省）
   magic?: string;
   bspVersion?: number;
-  dialect?: 'css' | 'csgo';
+  dialect?: 'css' | 'csgo' | 'strata';
   numLeaves?: number;
   numNodes?: number;
   numEntities?: number;
@@ -148,7 +148,9 @@ export async function buildWorldBundle(
     // debug 元数据面板扩展字段（game 的 metadata 无则缺省）
     ...(rawMeta.magic !== undefined ? { magic: String(rawMeta.magic) } : {}),
     ...(rawMeta.bsp_version !== undefined ? { bspVersion: Number(rawMeta.bsp_version) } : {}),
-    ...(rawMeta.dialect === 'css' || rawMeta.dialect === 'csgo' ? { dialect: rawMeta.dialect } : {}),
+    ...(rawMeta.dialect === 'css' || rawMeta.dialect === 'csgo' || rawMeta.dialect === 'strata'
+      ? { dialect: rawMeta.dialect }
+      : {}),
     ...(rawMeta.num_leaves !== undefined ? { numLeaves: Number(rawMeta.num_leaves) } : {}),
     ...(rawMeta.num_nodes !== undefined ? { numNodes: Number(rawMeta.num_nodes) } : {}),
     ...(rawMeta.num_entities !== undefined ? { numEntities: Number(rawMeta.num_entities) } : {}),

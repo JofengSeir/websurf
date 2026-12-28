@@ -22,6 +22,7 @@ import { ChatOverlay } from '../../../src/ts-shared/dom/chat-overlay.js';
 import { roundEndNotice, type RoundPhase } from '../../../src/ts-shared/gameplay/round-controller.js';
 import { MouseBuffer } from '../../../src/ts-shared/input/mouse-buffer.js';
 import { PointerLockController } from '../../../src/ts-shared/input/pointer-lock.js';
+import { requestCtrlBlockerGameMode } from '../../../src/ts-shared/input/ctrl-blocker-bridge.js';
 import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { bindAdaptiveMouseDelta, layerMouseDelta } from '../../../src/ts-shared/input/input-layer.js';
 import { populateSpawnSelect, runBspLoadPipeline } from '../../../src/ts-shared/app/bsp-load-pipeline.js';
@@ -89,6 +90,8 @@ let lastRoundPhase: RoundPhase | null = null;
 let appRuntime: AppRuntime<RuntimeConfig, RendererMain, InputBridge> | null = null;
 let panel: PanelController | null = null;
 let sceneReady = false;
+/** 本次页面只主动申请一次 Ctrl Blocker 网页模式；许可由扩展按次询问。 */
+let ctrlBlockerPrompted = false;
 /** 主线程 wasm 初始化 promise：handleLoadBsp 调 buildWorldBundle 前 await 它（decompress_mtz 依赖）。 */
 let mainWasmReady: Promise<void> = Promise.resolve();
 
@@ -526,6 +529,10 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
     renderer.setPredictionNoclip(config.physics.mode === 'noclip');
 
     sceneReady = true;
+    if (!ctrlBlockerPrompted) {
+      ctrlBlockerPrompted = true;
+      requestCtrlBlockerGameMode();
+    }
     setStatus(
       `场景已加载（GLB ${Math.round(glbBytesLen / 1024)} KB，${bundle.metadata.numBrushes} brushes，` +
         `${bundle.spawnList.length} 出生点）`,

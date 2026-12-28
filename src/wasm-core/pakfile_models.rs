@@ -94,6 +94,10 @@ pub struct VmtInfo {
     pub selfillum_mask: Option<String>,
     /// `AnimatedTexture` proxy 声明的帧率（fps）；`None` = 静态贴图。
     pub animated_fps: Option<f32>,
+    /// `TextureScroll` 或 `LinearRamp -> TextureTransform` 的 UV 滚动速率（周期/秒）。
+    pub texture_scroll: Option<[f32; 2]>,
+    /// `Sine` proxy 写 `$alpha` 的周期/相位/极值。
+    pub sine_alpha: Option<crate::bsp_to_gltf_core::materials::SineAlphaParams>,
 }
 
 /// 把一行 KeyValues 切成 token，**成对双引号内**的空白不切分。
@@ -566,6 +570,8 @@ pub fn parse_vmt(text: &str) -> VmtInfo {
         });
         info.alpha_mode = 1;
     }
+    info.texture_scroll = crate::bsp_to_gltf_core::materials::parse_texture_scroll(text);
+    info.sine_alpha = crate::bsp_to_gltf_core::materials::parse_sine_alpha(text);
     info
 }
 

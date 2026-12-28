@@ -149,6 +149,8 @@ fn export_glb_impl(
         material_selfillum_tint: materials.selfillum_tints,
         texture_flags: materials.texture_flags,
         material_animated_textures: materials.animated_textures,
+        material_texture_scroll: materials.texture_scrolls,
+        material_sine_alpha: materials.sine_alphas,
         light_entities: if opts.include_lights {
             collect_light_entities(&bsp)
         } else {

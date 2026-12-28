@@ -65,6 +65,11 @@ impl<'a> LumpReader<Cursor<Cow<'a, [u8]>>> {
 }
 
 impl<R: BinReaderExt + Read> LumpReader<R> {
+    /// 该 lump 的固定字节长度（已解压口径）。
+    pub fn length(&self) -> usize {
+        self.length
+    }
+
     /// 读实体 lump：把 `length` 声明的整段字节按 UTF-8 解码，同时保留两份视图。
     ///
     /// - `entities`：**整体小写**，供既有 `Entities::iter` / `RawEntity::prop` 调用点使用
@@ -206,24 +211,7 @@ impl<R: BinReaderExt + Read> LumpReader<R> {
         max_leaf_index: i32,
         bsp_version: u32,
     ) -> BspResult<Vec<Leaf>> {
-        const LEAF_V1_SIZE: usize = 56;
-        let record_size = crate::vbsp::dialects::leaf_record_size(
-            bsp_version,
-            self.length,
-            max_leaf_index,
-        );
-        if record_size != LEAF_V1_SIZE {
-            return self.read_vec(|r| r.read());
-        }
-        let num_entries = self.length / LEAF_V1_SIZE;
-        let mut entries = Vec::with_capacity(num_entries);
-        for _ in 0..num_entries {
-            // 前 32 字节布局与 version 0 相同, 后 24 字节是 ambient lighting cube
-            entries.push(self.read()?);
-            let mut ambient = [0u8; 24];
-            self.inner.read_exact(&mut ambient)?;
-        }
-        Ok(entries)
+        crate::vbsp::dialects::legacy::read_leaves(self, max_leaf_index, bsp_version)
     }
 }
 
@@ -309,10 +297,10 @@ mod tests {
                 lump_size,
             }) => {
                 assert_eq!(lump, LumpType::Leaves);
-                assert_eq!(element_size, 32);
+                assert_eq!(element_size, 56);
                 assert_eq!(lump_size, 33);
             }
-            other => panic!("33 不是 32 的整数倍，应报 InvalidLumpSize，实际：{other:?}"),
+            other => panic!("33 不是 56 的整数倍，应报 InvalidLumpSize，实际：{other:?}"),
         }
     }
 

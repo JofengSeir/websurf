@@ -619,6 +619,8 @@ impl BspProcessor {
                 material_selfillum_tint: std::collections::HashMap::new(),
                 texture_flags: std::collections::HashMap::new(),
                 material_animated_textures: std::collections::HashMap::new(),
+                material_texture_scroll: std::collections::HashMap::new(),
+                material_sine_alpha: std::collections::HashMap::new(),
                 light_entities: Vec::new(),
                 prop_lightmap_atlas: pak.prop_lightmap_atlas.clone(),
             };
@@ -1372,14 +1374,14 @@ pub fn export_visleaf_pvs(data: &[u8]) -> Result<JsValue, JsValue> {
         .collect();
 
     // ---- leaves ----
-    let leaves: Vec<(i16, [i16; 3], [i16; 3], bool)> = bsp
+    let leaves: Vec<(i32, [f32; 3], [f32; 3], bool)> = bsp
         .leaves
         .iter()
         .map(|leaf: &Leaf| {
             (
                 leaf.cluster,
-                rotate_yup_i16(leaf.mins),
-                rotate_yup_i16(leaf.maxs),
+                [leaf.mins[1], leaf.mins[2], leaf.mins[0]],
+                [leaf.maxs[1], leaf.maxs[2], leaf.maxs[0]],
                 leaf.cluster < 0,
             )
         })
