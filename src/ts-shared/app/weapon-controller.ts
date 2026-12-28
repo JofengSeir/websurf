@@ -82,33 +82,21 @@ export class WeaponController implements WeaponControllerLike {
     const root = document.createElement('div');
     root.id = HUD_ID;
     root.style.cssText =
-      'position:fixed;right:16px;bottom:42px;z-index:2147482000;display:none;pointer-events:none;' +
-      'width:clamp(110px,9vw,150px);padding:8px 12px 10px 14px;box-sizing:content-box;user-select:none;' +
-      'background:linear-gradient(105deg,#09141dbd,#080f16ed);backdrop-filter:blur(8px);' +
-      'clip-path:polygon(12px 0,100% 0,100% 100%,0 100%,0 12px);border-right:3px solid currentColor;' +
-      'font:600 11px/1.2 system-ui,sans-serif;letter-spacing:.12em;white-space:nowrap;' +
+      'position:fixed;right:24px;bottom:20px;z-index:2147482000;display:none;pointer-events:none;' +
+      'user-select:none;white-space:nowrap;filter:drop-shadow(0 1px 2px #000b);' +
+      'font:500 10px/1.2 system-ui,sans-serif;letter-spacing:.14em;text-align:right;' +
       'transition:opacity .28s,transform .08s,color .18s;';
     const nameEl = document.createElement('div');
-    nameEl.style.cssText = 'display:flex;align-items:center;gap:5px;';
-    const icon = document.createElement('span');
-    icon.style.cssText = 'width:27px;height:17px;';
-    icon.innerHTML = '<svg viewBox="0 0 40 24" fill="currentColor" aria-hidden="true">' +
-      '<path opacity=".48" d="M9 1h30v6h-8V4H9z"/>' +
-      '<path fill-rule="evenodd" d="M1 6h28v7h-3l3 9h-8l-3-7h-6l-2-3H1zm12 6 1 2h4l-1-2z"/></svg>';
-    const label = document.createElement('span');
-    label.textContent = WEAPON_ELITE.displayName;
-    nameEl.appendChild(icon);
-    nameEl.appendChild(label);
+    nameEl.style.cssText = 'color:#ffffffcd;text-shadow:0 0 3px #0009;';
+    nameEl.textContent = WEAPON_ELITE.displayName;
     const row = document.createElement('div');
     row.style.cssText = 'display:flex;align-items:baseline;justify-content:flex-end;gap:7px;font-variant-numeric:tabular-nums;';
     const curEl = document.createElement('span');
-    curEl.style.cssText = 'font:700 clamp(26px,2.2vw,36px)/1.1 Consolas,monospace;letter-spacing:-.04em;';
+    curEl.style.cssText = 'font:600 clamp(26px,2vw,34px)/1.15 system-ui,sans-serif;letter-spacing:-.03em;';
     const maxEl = document.createElement('span');
-    maxEl.style.cssText = 'font:600 14px Consolas,monospace;color:#aec1ce;';
+    maxEl.style.cssText = 'font:500 14px system-ui,sans-serif;color:#ffffffbc;letter-spacing:.02em;';
     const barTrack = document.createElement('div');
-    barTrack.style.cssText =
-      'height:6px;margin-top:6px;background:#ffffff32;transform:skewX(-12deg);' +
-      `mask-image:repeating-linear-gradient(90deg,#000 0 calc(100% / ${WEAPON_ELITE.magazineSize} - 1px),transparent 0 calc(100% / ${WEAPON_ELITE.magazineSize}));`;
+    barTrack.style.cssText = 'width:78px;height:2px;margin:4px 0 0 auto;background:#ffffff40;';
     const barFill = document.createElement('div');
     barFill.style.cssText = 'height:100%;background:currentColor;transform-origin:left;transition:transform .06s linear;';
 
@@ -163,8 +151,8 @@ export class WeaponController implements WeaponControllerLike {
       this.wakeHud();
       const ratio = infinite ? 1 : magazine / capacity;
       const low = !reloading && ratio <= 0.2;
-      root.style.color = reloading ? '#84caff' : low ? (magazine ? '#ffbf64' : '#ff7474') : '#74efdb';
-      this.hudCurEl.style.color = low ? 'inherit' : '#f2f8ff';
+      root.style.color = reloading ? '#84caff' : low ? (magazine ? '#ffbf64' : '#ff7474') : '#ffffffcf';
+      this.hudCurEl.style.color = low ? 'inherit' : '#fff';
       this.hudCurEl.textContent = infinite ? '∞' : String(magazine);
       this.hudMaxEl.textContent = reloading ? '换弹中' : infinite ? '无限' : ` / ${capacity}`;
       this.hudBarFill.style.transform = `scaleX(${reloading ? 0 : ratio})`;

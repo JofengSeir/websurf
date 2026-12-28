@@ -480,15 +480,8 @@
     #flightStatusHud[data-tone="playing"] { border-left-color: var(--accent); color: var(--accent); }
     #flightStatusHud[data-tone="paused"] { border-left-color: var(--warn); color: var(--warn); }
     #flightStatusHud[data-tone="ready"] { border-left-color: #c084fc; color: #c084fc; }
-    #hints {
-      position: absolute; bottom: 8px; right: 8px;
-      background: var(--panel-trans);
-      color: var(--muted); padding: 4px 8px; border-radius: var(--r);
-      font-size: 11px;
-      pointer-events: none;
-      border: 1px solid var(--border);
-      line-height: 1.5;
-    }
+    #hints { margin: 4px 0; color: var(--muted); font-size: 11px; line-height: 1.6; }
+    #hints summary { cursor: pointer; }
 
     /* 可交互实体提示：瞄准 use 实体时显示名称 + F/G 作用；只读、不拦点击 */
     #interactHints {
@@ -1172,6 +1165,9 @@
       <div id="sidebar">
         <div id="status" class="status">正在加载 WASM 模块...</div>
         <div id="error" class="error" style="display:none;"></div>
+        <details id="hints"><summary>操作快捷键</summary>
+          点击画布锁定鼠标 / WASD 移动 / Space 跳跃 / Ctrl 蹲下 / F 使用 / R 换弹 / G 丢枪 / Z 重生<span class="diagnostic-only"> / H 关联</span> / Esc 退出
+        </details>
         <div class="sb-acc-bar">
           <button type="button" id="expandAllAccBtn" title="展开全部面板区段">全部展开</button>
           <button type="button" id="collapseAllAccBtn" title="收起全部面板区段">全部收起</button>
@@ -1627,9 +1623,6 @@
             <div class="hud-row"><span class="hud-k">计时</span><span class="hud-v hud-split"><span>待开始 · 00:00.000</span><span class="hud-sub">CP 0 · 死 0</span></span></div>
           </div>
           <div id="planeInfo" class="hud-sec hidden"></div>
-        </div>
-        <div id="hints">
-          点击画布锁定鼠标 / WASD 移动 / Space 跳跃 / Ctrl 蹲下 / F 使用 / R 换弹 / G 丢枪 / Z 重生<span class="diagnostic-only"> / H 关联</span> / Esc 退出
         </div>
 
         <!-- 可交互实体 UI：准星 F/G 提示 + G 关联浮层 + 完整信息抽屉 -->
