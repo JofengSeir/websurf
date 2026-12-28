@@ -136,7 +136,7 @@ mod css_trace_tests;
 #[cfg(test)]
 mod w2_invariants_tests;
 
-use player::{create_player, player_tick, PhysParams, Player};
+use player::{create_player, PhysParams, Player};
 use teleport::{check_death, TeleportManager};
 use world::{Brush, LadderVolume, TriMesh, World};
 
@@ -184,6 +184,7 @@ pub enum PhysEvent {
 /// 实例之间不共享可变状态；同一 wasm 模块里的多个实例各自持有自己的 `World` / `Player`。
 #[wasm_bindgen]
 pub struct PhysWorld {
+    rotation_ride: rotating_contact::RotationRide,
     world: World,
     player: Player,
     params: PhysParams,
@@ -332,6 +333,7 @@ impl PhysWorld {
     #[wasm_bindgen(constructor)]
     pub fn new() -> PhysWorld {
         PhysWorld {
+            rotation_ride: Default::default(),
             world: World::new(),
             player: create_player([0.0, 100.0, 0.0], &PhysParams::default()),
             params: PhysParams::default(),
@@ -577,6 +579,7 @@ impl PhysWorld {
         // 5. 出生点 + 玩家
         self.spawn = [spawn_x, spawn_y, spawn_z];
         self.player = create_player(self.spawn, &self.params);
+        self.rotation_ride = Default::default();
         // 出生点去嵌入：create_player 只落位不判嵌入，而出生盒一旦与几何相交，后续每个
         // tick 的 check_stuck 都走「全候选失败 → 清速 + 整帧跳过」，玩家永久悬空。
         // 这里按 check_stuck 同一套候选集（player::find_free_origin，方向/距离/顺序同源）
@@ -698,7 +701,9 @@ impl PhysWorld {
             // Source 的 `sv_maxvelocity` 在加速前与移动（含碰撞）后各钳一次；本实现对
             // x / y / z 三轴独立夹取到 [-cap, cap]（见 clamp_horizontal_speed）。
             self.clamp_horizontal_speed();
-            player_tick(&mut self.world, &mut self.player, &self.params, dt); self.maybe_restore_hull();
+            let ride = self.rotation_ride.next_step(dt);
+            player::player_tick_with_ride(&mut self.world, &mut self.player, &self.params, dt, ride);
+            self.maybe_restore_hull();
             self.clamp_horizontal_speed();
         }
     }
@@ -706,6 +711,7 @@ impl PhysWorld {
     /// 把玩家放回初始出生点 `spawn`，并复位传送冷却。
     /// 具体复位哪些状态（速度/着地/蹲伏等）由 `Player::respawn` 决定，本方法不加额外判断。
     pub fn respawn(&mut self) {
+        self.rotation_ride = Default::default();
         self.player.respawn(&self.spawn);
         self.teleport.on_teleported();
         self.teleport.reset_cooldown();
@@ -789,6 +795,7 @@ impl PhysWorld {
         if !all_finite(&[pos_x, pos_y, pos_z, yaw, pitch, vel_x, vel_y, vel_z]) {
             return;
         }
+        self.rotation_ride = Default::default();
         self.player.origin = [pos_x, pos_y, pos_z];
         self.player.yaw = yaw;
         self.player.pitch = pitch;
@@ -1365,6 +1372,9 @@ impl PhysWorld {
     /// 不参与碰撞，也不触发传送与死亡判定。
     /// 关闭后位置保留——不会回到开启前的位置。
     pub fn set_noclip(&mut self, enabled: bool) {
+        if self.noclip != enabled {
+            self.rotation_ride = Default::default();
+        }
         self.noclip = enabled;
     }
 
@@ -1786,6 +1796,7 @@ impl PhysWorld {
             // 身体高度（站立 72 / 蹲伏蹲箱高）——A 路径身体线段判定
             self.player.maxs()[1],
         ) {
+            self.rotation_ride = Default::default();
             if dest.preserve_vel_and_angles {
                 self.event = Some(PhysEvent::Teleport {
                     targetname: dest.targetname.clone(),
@@ -1814,6 +1825,7 @@ impl PhysWorld {
     /// 以保证"传送后字段集"始终一致。**不碰冷却**：是否清冷却由调用方决定
     /// （步内命中保留 `check` 置的 0.5 s，外部重定位显式清零）。
     fn apply_teleport(&mut self, origin: &[f64; 3], yaw: f64) {
+        self.rotation_ride = Default::default();
         self.player.origin = *origin;
         self.player.velocity = [0.0, 0.0, 0.0];
         self.player.on_ground = false;

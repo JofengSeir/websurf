@@ -2,6 +2,25 @@
 use super::{three_rotation_axes, world::trace_box_iter, PhysWorld};
 type Point = [f64; 3];
 
+/// 玩家先步进，实体随后更新。每步只接受一个支撑面，允许该实体分段扫掠。
+#[derive(Default)]
+pub(super) struct RotationRide {
+    support: Option<i32>,
+    travel: [f64; 2],
+    dt: f64,
+}
+
+impl RotationRide {
+    pub(super) fn next_step(&mut self, dt: f64) -> [f64; 2] {
+        let previous = std::mem::replace(self, Self { dt, ..Self::default() });
+        if previous.dt > 0. && previous.dt.is_finite() {
+            previous.travel.map(|d| d / previous.dt)
+        } else {
+            [0.; 2]
+        }
+    }
+}
+
 impl PhysWorld {
     pub(super) fn rotate_with_contact(&mut self, entity: i32, pivot: Point, angles: Point, target: Option<Point>) {
         let [rx, ry, rz] = angles;
@@ -39,7 +58,19 @@ impl PhysWorld {
             top[1] += 1.;
             bottom[1] -= 2.;
             let hit = sweep(self, &top, &bottom);
-            !hit.start_solid && hit.fraction < 1. && hit.normal.is_some_and(|n| n[1] >= 0.7)
+            let candidate = !hit.start_solid && hit.fraction < 1. && hit.normal.is_some_and(|n| n[1] >= 0.7);
+            if candidate {
+                // 模型与辅助碰撞刷可能同时落在探测范围内。只让最上面的实际支撑面载客。
+                let supported = match self.rotation_ride.support {
+                    Some(owner) => owner == entity,
+                    None => hit.fraction <= self.world.trace(&top, &bottom, &mins, &maxs).fraction + 1e-6,
+                };
+                if !supported {
+                    self.world.set_entity_pose(entity, pivot, axes, destination);
+                    return;
+                }
+            }
+            candidate
         };
         self.world.set_entity_pose(entity, pivot, axes, destination);
         // 把旧姿态的接触点逆变换回局部，再映射到新姿态。侧碰以盒中心近似。
@@ -66,6 +97,11 @@ impl PhysWorld {
         self.world.set_entity_solid(entity as usize, true);
         if !escape.start_solid {
             self.player.origin = escape.end_pos;
+            if standing {
+                self.rotation_ride.support = Some(entity);
+                self.rotation_ride.travel[0] += escape.end_pos[0] - pos[0];
+                self.rotation_ride.travel[1] += escape.end_pos[2] - pos[2];
+            }
         }
     }
 }

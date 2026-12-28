@@ -294,6 +294,35 @@ fn rotating_motion_carries_rider_and_respects_disabled_collision() {
 }
 
 #[test]
+fn rotating_support_carries_once_and_releases_momentum_on_jump() {
+    for (depth, reverse) in [(0.25, false), (0.25, true), (0., true)] {
+        let plate = brush_json([900., 0., -120.], [1100., 20., 120.], ENTITY, true);
+        let clip = brush_json([900., 0., -120.], [1100., 20. - depth, 120.], ENTITY + 1, true);
+        let pair = format!("[{},{}]", &plate[1..plate.len()-1], &clip[1..clip.len()-1]);
+        let mut w = build(&pair, [1000., 20.03125, 0.]);
+        w.player.on_ground = true;
+        let mut ids = [ENTITY, ENTITY + 1];
+        if reverse { ids.reverse(); }
+        let dt = 0.001;
+        for i in 1..=100 {
+            w.step_core(dt, 0, 0., 0.);
+            for id in ids {
+                w.move_brush_rotation(id, 0., 0., 0., 0., i as f64 * dt * 0.3, 0.);
+            }
+        }
+        assert!((w.player.origin[2] + 1000. * 0.03_f64.sin()).abs() < 1e-5);
+        assert!(w.player.on_ground);
+        assert_eq!(w.player.velocity[2], 0.);
+        w.step_core(dt, 0x10, 0., 0.);
+        assert!(!w.player.on_ground);
+        assert!((w.player.velocity[2] + 300. * 0.03_f64.cos()).abs() < 0.01);
+        let released = w.player.velocity[2];
+        w.step_core(dt, 0, 0., 0.);
+        assert!((w.player.velocity[2] - released).abs() < 1e-6);
+    }
+}
+
+#[test]
 fn rotating_motion_sweeps_a_thin_arm_past_player() {
     let arm = brush_json([20., 0., -2.], [160., 100., 2.], ENTITY, true);
     let mut w = build(&arm, [100., 1., -40.]);

@@ -329,6 +329,7 @@ impl PhysWorld {
                 ));
             }
         }
+        self.rotation_ride = Default::default();
         let p = &mut self.player;
         p.origin = s.origin;
         p.velocity = s.velocity;

@@ -1836,6 +1836,12 @@ pub fn create_player(origin: V3, params: &PhysParams) -> Player {
 /// 副作用：几乎整个 `Player` 都会被写（位置、速度、姿态、各计时器与计数器）；
 /// `World` 只被读取（`trace` / `is_position_free` / `ladder_at`）。
 pub fn player_tick(world: &mut World, p: &mut Player, params: &PhysParams, dt: f64) {
+    player_tick_with_ride(world, p, params, dt, [0.; 2]);
+}
+
+pub(super) fn player_tick_with_ride(
+    world: &mut World, p: &mut Player, params: &PhysParams, dt: f64, ride: [f64; 2],
+) {
     p.prev_origin = p.origin;
     p.prev_speed = p.speed_3d();
 
@@ -1856,15 +1862,26 @@ pub fn player_tick(world: &mut World, p: &mut Player, params: &PhysParams, dt: f
             ladder_move(world, p, params, dt, l);
         } else {
             p.on_ladder = None;
+            let grounded = p.on_ground;
             check_jump(p, params);
-            if p.on_ground {
+            let walking = p.on_ground;
+            if walking {
                 walk_move(world, p, params, dt);
                 p.ground_ticks_since_landing += 1;
             } else {
+                // 起跳限速只作用于自身速度，平台速度在空中移动前合入一次。
+                if grounded {
+                    p.velocity[0] += ride[0];
+                    p.velocity[2] += ride[1];
+                }
                 p.fall_velocity = -p.velocity[1];
                 air_move(world, p, params, dt);
             }
             categorize_position(world, p);
+            if walking && !p.on_ground {
+                p.velocity[0] += ride[0];
+                p.velocity[2] += ride[1];
+            }
             // "If we are on ground, no downward velocity"（起源 `CGameMovement::FullWalkMove`，
             // `gamemovement.cpp:2073`~`:2076`）。
             // **必须在这里清**：`categorize_position` 会按地面法线重写竖直分量，在 `walk_move`
