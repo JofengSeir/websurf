@@ -113,7 +113,7 @@ export class TemplateRegistry {
     this.summaryData = EMPTY_SUMMARY;
   }
 
-  /** 装载期扫描（在全部实体 Spawn + Activate 之后调用，才能拿到正确的出生状态）。 */
+  /** 全部 Spawn 后、Activate 前快照，保留地图中父子实体的初始相对位置。 */
   scan(entities: readonly Entity[]): void {
     this.reset();
     const names = buildNameIndex(entities);

@@ -459,11 +459,10 @@ export class EntitySystem implements EntityRuntime {
       for (let i = actions.length - 1; i >= 0; i--) out.addEventAction(actions[i]);
       entity.outputs.set(key, out);
     }
-    for (const entity of all) entity.activate();
-
-    // point_template 成员摘除与蓝图快照：必须在全部实体 Spawn + Activate 之后做。
+    // Activate 会吸附到轨道并发出 OnPass。先冻结模板的相对位置，母版不参与运行期联动。
     const registry = registryFor(this);
     registry.scan(all);
+    for (const entity of [...this.entList.entities]) entity.activate();
     // env_entity_maker 的 AUTOSPAWN：SDK 在 Activate 里生成第一份实例；被模板摘除的
     // maker 已不在 entList 中，只遍历仍在世界中的 maker。
     for (const entity of [...this.entList.entities]) {

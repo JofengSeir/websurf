@@ -13390,6 +13390,36 @@ test('func_tracktrain: 段中反向、负调速、分支、禁用和跨节点限
   } finally { sys.dispose(); }
 });
 
+test('point-template: 列车吸附轨道时粒子与伤害体一起升高，母版不触发 OnPass', () => {
+  const gp = new EntityGameplay({
+    getPlayerState: () => ({ posX: 900, posY: 900, posZ: 900 }),
+    getPhys: () => null,
+  });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      '{"classname" "point_template" "targetname" "tpl" "Template01" "fx" "Template02" "train" "Template03" "a" "Template04" "b" "Template05" "hurt"}',
+      '{"classname" "info_particle_system" "targetname" "fx" "parentname" "train" "origin" "0 0 0"}',
+      '{"classname" "func_tracktrain" "targetname" "train" "target" "a" "height" "4" "startspeed" "150" "spawnflags" "27" "origin" "0 0 0"}',
+      '{"classname" "path_track" "targetname" "a" "origin" "0 0 0" "target" "b" "OnPass" "counter,Add,1,0,-1"}',
+      '{"classname" "path_track" "targetname" "b" "origin" "100 0 0"}',
+      '{"classname" "trigger_multiple" "targetname" "hurt" "model" "*1" "parentname" "train" "origin" "0 0 0"}',
+      '{"classname" "math_counter" "targetname" "counter" "max" "10"}',
+    ].join('\n'), volumes: [{index: 5, model: '*1', origin: [0, 0, 0],
+      brushes: [{ mins: [-1, -1, -1], maxs: [1, 1, 1], planes: [] }] }] }));
+    gp.update(0.01);
+    const counter = gp.system.getEntity(6);
+    assert.equal(counter.output('OutValue').get(), 0);
+    gp.system.acceptInputOn('tpl', 'ForceSpawn');
+    const members = gp.system.entList.entities.filter(e => ['info_particle_system', 'func_tracktrain', 'trigger_multiple'].includes(e.classname));
+    assert.equal(members.length, 3);
+    for (const e of members) assert.deepEqual(e.origin, [0, 4, 0]);
+    gp.update(0.1);
+    assert.equal(counter.output('OutValue').get(), 1);
+    for (const e of members) assert.deepEqual(e.origin.map(Math.round), [0, 4, 15]);
+    assert.equal(members.find(e => e.classname === 'trigger_multiple').volumes[0].mins[1], 3);
+  } finally { gp.dispose(); }
+});
+
 test('func_tracktrain: 两批同名轨道汇入公共终点，倒车各回本批起点', () => {
   const gp = new EntityGameplay({
     getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }),
