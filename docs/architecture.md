@@ -26,7 +26,7 @@
 
 ## 4. 按问题找资料
 
-- [AGENTS：验证命令与工程规则](../AGENTS.md#21-验证命令在仓库根执行)
+- [AGENTS：检查选择与工程规则](../AGENTS.md#21-如何选检查)
 - [贡献指南：复现、构建与排查](../CONTRIBUTING.md)
 - [渲染归属与同机位对照](render-parity.md)
 - [三端功能与设置裁剪原始方案（历史设计）](archive/app-capability-plan.md)

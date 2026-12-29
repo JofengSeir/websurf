@@ -54,4 +54,4 @@ Windows 下，`dev.cmd` 重建、检查 API 并开浏览器（使用 dev 端口 
 
 ## 提交前
 
-回到仓库根，按 [验证命令表](AGENTS.md#21-验证命令在仓库根执行) 选择档位。`verify:gates` 覆盖入口和旧档逻辑，`verify:ts` 还检查独立构建的依赖边界。按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 说明涉及的工程、复现方法和验证结果。
+回到仓库根，按 [检查选择说明](AGENTS.md#21-如何选检查) 选择档位。`verify:gates` 覆盖入口和旧档逻辑，`verify:ts` 还检查独立构建的依赖边界。按 [PR 模板](.github/PULL_REQUEST_TEMPLATE.md) 说明涉及的工程、复现方法和验证结果。
