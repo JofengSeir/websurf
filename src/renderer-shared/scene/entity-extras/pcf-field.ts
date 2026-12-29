@@ -3,7 +3,7 @@
 import { sourceAnglesToWorldQuat, threeEulerToWorldQuat } from '../../../ts-shared/coords.js';
 import * as THREE from 'three';
 import { getSharedRefractionUniforms, registerRefractMesh, unregisterRefractMesh } from '../../shader/water/refract-underwater.js';
-import type { ParticleEntity, PcfEffectProfile, PcfLayerProfile } from '../particle-profiles.js';
+import type { ParticleEntity, PcfEffectProfile, PcfFade, PcfLayerProfile } from '../particle-profiles.js';
 
 interface RuntimeLayer {
   profile: PcfLayerProfile;
@@ -49,6 +49,15 @@ interface PcfParticle {
   fadeOut: number;
   gravityY: number;
   drag: number;
+}
+
+function fadeTime(fade: PcfFade, life: number, random: () => number): number {
+  const t = fade.min === fade.max ? fade.min : lerp(fade.min, fade.max, random() ** fade.exponent);
+  return fade.proportional ? t * life : t;
+}
+
+function smooth(t: number): number {
+  return t * t * (3 - 2 * t);
 }
 
 function lerp(min: number, max: number, t: number): number {
@@ -150,6 +159,7 @@ export class PcfEffectField {
   }
 
   private activeState = false;
+  private trailGain = 1;
   private disposed = false;
 
   constructor(
@@ -158,6 +168,7 @@ export class PcfEffectField {
     private readonly texture: THREE.Texture,
     fallback = false,
     random: () => number = Math.random,
+    autoStart = true,
   ) {
     this.entityIndex = entity.entityIndex ?? -1;
     this.fallback = fallback;
@@ -201,7 +212,7 @@ export class PcfEffectField {
     this.originX = entity.origin[0];
     this.originY = entity.origin[1];
     this.originZ = entity.origin[2];
-    if (entity.startActive !== false) this.activate();
+    if (autoStart && entity.startActive !== false) this.activate();
   }
 
   private readonly originX: number;
@@ -218,7 +229,7 @@ export class PcfEffectField {
       origin: [this.originX + delta[0], this.originY + delta[1], this.originZ + delta[2]],
     }, this.profile, this.texture, this.fallback);
     if (rotation) copy.setRotation(rotation);
-    if (this.entity.startActive) copy.activate();
+    if (this.entity.startActive !== false) copy.activate();
     return copy;
   }
 
@@ -237,6 +248,15 @@ export class PcfEffectField {
 
   get particleCount(): number {
     return this.particles.length;
+  }
+
+  /** 新一轮发射继承当前姿态，旧场留在原处走完寿命。 */
+  freshEmitter(): PcfEffectField {
+    const next = new PcfEffectField(this.entity, this.profile, this.texture, this.fallback, this.random, false);
+    next.mesh.layers.mask = this.mesh.layers.mask;
+    next.orientation.copy(this.orientation);
+    next.offset.copy(this.offset);
+    return next;
   }
 
   /** 激活即清掉上一轮残留并发射每层的初始 burst，保证 Start 的当帧就有可见结果。 */
@@ -261,6 +281,12 @@ export class PcfEffectField {
   /** Stop 只关发射器，已在飞行的粒子继续衰减。 */
   stopEmitting(): void {
     this.activeState = false;
+  }
+
+  detach(): void {
+    this.stopEmitting();
+    this.controlPoints = undefined;
+    this.previousOffset.copy(this.offset);
   }
 
   /** 回合复原和销毁直接清空。 */
@@ -336,7 +362,9 @@ export class PcfEffectField {
       this.mesh.visible = false;
       return;
     }
-    const trailGain = 1 / Math.sqrt(Math.max(1, concurrentTrails));
+    // 同批发射器停止时保持最后的密度补偿，避免残余光点突然变亮。
+    if (this.activeState) this.trailGain = 1 / Math.sqrt(Math.max(1, concurrentTrails));
+    const trailGain = this.trailGain;
     // 在混合阶段限制密集尾迹的覆盖率，避免仅降低 RGB 后仍被曝光放大。
     if (this.trailProfile && !Array.isArray(this.mesh.material)) {
       this.mesh.material.opacity = Math.min(1, 2 * trailGain);
@@ -347,13 +375,20 @@ export class PcfEffectField {
       const fadeIn = p.fadeIn > 0 ? Math.min(1, p.age / p.fadeIn) : 1;
       const fadeOut = p.fadeOut > 0 ? Math.min(1, Math.max(0, (p.life - p.age) / p.fadeOut)) : 1;
       const runtime = this.layers[p.layerIndex];
-      let alpha = p.alpha * fadeIn * fadeOut * runtime.gain;
+      let alpha = p.alpha * runtime.gain
+        * (runtime.profile.fadeInEnd ? smooth(fadeIn) : fadeIn)
+        * (runtime.profile.fadeOutStart ? smooth(fadeOut) : fadeOut);
       if (runtime.profile.alphaDecay) {
         const [start, end, target] = runtime.profile.alphaDecay;
         const age = p.age / p.life;
         // 倒置或零长度区间表示到达起点即切换到尾部透明度。
         const t = age < start ? 0 : end <= start ? 1 : Math.min(1, (age - start) / (end - start));
-        alpha *= lerp(1, target, t) * trailGain;
+        const rise = runtime.profile.alphaRise;
+        if (rise && age < start && age < rise[1]) {
+          const progress = age <= rise[0] ? 0 : (age - rise[0]) / (rise[1] - rise[0]);
+          alpha *= lerp(rise[2], 1, smooth(progress));
+        }
+        alpha *= lerp(1, target, smooth(t)) * trailGain;
       }
       this.position.set(p.x, p.y, p.z);
       let size = p.size;
@@ -421,6 +456,7 @@ export class PcfEffectField {
     this.disposed = true;
     this.deactivate();
     unregisterRefractMesh(this.mesh);
+    this.mesh.dispose();
     this.mesh.geometry.dispose();
     const material = this.mesh.material;
     if (Array.isArray(material)) for (const m of material) m.dispose();
@@ -483,6 +519,7 @@ export class PcfEffectField {
     const offY = (profile.spawnOffset?.[1] ?? 0) + (box ? lerp(box[0][1], box[1][1], rand()) : 0);
     const offZ = (profile.spawnOffset?.[2] ?? 0) + (box ? lerp(box[0][2], box[1][2], rand()) : 0);
     const back = !profile.lockToControlPoint && step > 0 ? Math.min(1, age / step) : 0;
+    const life = lerp(profile.lifeMin, profile.lifeMax, rand() ** (profile.lifetimeExponent ?? 1));
     const particle = {
       layerIndex,
       x: (point ? point.x - point.vx * age : this.originX + lerp(this.offset.x, this.previousOffset.x, back)) + offX + radial.x * spreadRadius,
@@ -492,15 +529,15 @@ export class PcfEffectField {
       vy: radial.y * speed + velocity.y,
       vz: radial.z * speed + velocity.z,
       age: 0,
-      life: lerp(profile.lifeMin, profile.lifeMax, rand() ** (profile.lifetimeExponent ?? 1)),
+      life,
       roll: profile.rotationDegrees ? lerp(...profile.rotationDegrees, rand()) * Math.PI / 180 : 0,
       size: lerp(profile.sizeMin, profile.sizeMax, rand()),
       r: this.color.r,
       g: this.color.g,
       b: this.color.b,
       alpha: profile.alphaRange ? lerp(...profile.alphaRange, rand()) : profile.alpha,
-      fadeIn: profile.fadeIn ?? 0,
-      fadeOut: profile.fadeOut ?? 0,
+      fadeIn: profile.fadeInEnd ? fadeTime(profile.fadeInEnd, life, rand) : profile.fadeIn ?? 0,
+      fadeOut: profile.fadeOutStart ? life - fadeTime(profile.fadeOutStart, life, rand) : profile.fadeOut ?? 0,
       gravityY: profile.gravityY,
       // PCF 的 drag 为每个参考步的阻尼，换算为按秒积分的指数系数。
       drag: (profile.drag ?? 0) * 30,

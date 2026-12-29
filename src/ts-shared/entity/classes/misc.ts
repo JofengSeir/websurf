@@ -179,7 +179,7 @@ const POINT_TARGETS = [
 
 /** 有 I/O 但宿主不做表现/AI 的实体：保留基类行为，保证连接链不断。 */
 const PLAIN_MISC = [
-  'env_shake', 'env_spark', 'env_smokestack', 'env_rockettrail',
+  'env_shake', 'env_spark', 'env_rockettrail',
   'env_message', 'env_hudhint', 'env_instructor_hint',
   'env_texturetoggle', 'env_projectedtexture', 'env_lightglow',
   'logic_choreographed_scene', 'logic_scene_list_manager',

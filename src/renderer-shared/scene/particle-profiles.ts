@@ -246,6 +246,18 @@ export const GLOW_PROFILES: Record<string, GlowProfile> = {
   },
 };
 
+export interface PcfFade {
+  min: number;
+  max: number;
+  exponent: number;
+  proportional: boolean;
+}
+
+function readFade(f?: PcfFade): PcfFade | undefined {
+  return f && Number.isFinite(f.min) && Number.isFinite(f.max) &&
+    Number.isFinite(f.exponent) && f.exponent >= 0 && typeof f.proportional === 'boolean' ? f : undefined;
+}
+
 /**
  * 地图 PCF 里 `render_animated_sprites` / `render_sprites` / `render_rope` 的近似层参数。
  * 坐标按引擎 Y-up；尺寸、初速、加速度分别用 HU、HU/s、HU/s²。
@@ -260,7 +272,8 @@ export interface PcfLayerProfile {
   /** VMT 折射强度（有符号）和模糊半径。 */
   refract?: [number, number];
   bitmap?: ImageBitmap;
-  /** 归一化淡出起止时间与末端透明度。 */
+  /** 归一化淡入、淡出区间以及对应的起始、末端透明度。 */
+  alphaRise?: [number, number, number];
   alphaDecay?: [number, number, number];
   colorFade?: [number, number, number];
   horizontal?: boolean;
@@ -302,6 +315,9 @@ export interface PcfLayerProfile {
   drag?: number;
   /** 基础不透明度（0..1），再加淡入淡出包络。 */
   alpha: number;
+  fadeInEnd?: PcfFade;
+  fadeOutStart?: PcfFade;
+  /** 内置配置和旧 GLB 的淡入、淡出持续秒数。 */
   fadeIn?: number;
   fadeOut?: number;
 }
@@ -427,6 +443,10 @@ export function collectMapPcfProfiles(gltf: unknown): Map<string, PcfEffectProfi
         spriteImage: typeof l.spriteImage === 'string' ? l.spriteImage : undefined,
         refract: Array.isArray(l.refract) && l.refract.length === 2 && l.refract.every(Number.isFinite)
           ? l.refract : undefined,
+        fadeInEnd: readFade(l.fadeInEnd),
+        fadeOutStart: readFade(l.fadeOutStart),
+        alphaRise: Array.isArray(l.alphaRise) && l.alphaRise.length === 3 && l.alphaRise.every(Number.isFinite)
+          ? l.alphaRise : undefined,
         alphaDecay: Array.isArray(l.alphaDecay) && l.alphaDecay.length === 3 && l.alphaDecay.every(Number.isFinite)
           ? l.alphaDecay : undefined,
         colorFade: Array.isArray(l.colorFade) && l.colorFade.length === 3 && l.colorFade.every(Number.isFinite)

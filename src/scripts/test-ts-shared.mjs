@@ -2163,6 +2163,112 @@ test('PCF: radius scale follows normalized lifetime without clipping large sprit
   }
 });
 
+test('PCF: 归一化淡出按单颗寿命采样，绝对时间与旧版持续秒数独立', async () => {
+  const { collectMapPcfProfiles } = await loadTsBundle('src/renderer-shared/scene/particle-profiles.ts', 'pcf-timing');
+  const { PcfEffectField } = await loadTsBundle('src/renderer-shared/scene/entity-extras/pcf-field.ts', 'pcf-window');
+  const base = {
+    colorMin: 0xffffff, colorMax: 0xffffff, rate: 0, capacity: 1, burst: 1, lifeMin: 1, lifeMax: 3,
+    spread: 0, sizeMin: 1, sizeMax: 1, speedMin: 0, speedMax: 0, gravityY: 0, alpha: 1,
+  };
+  const layers = [
+    { ...base, fadeOutStart: { min: 0.125, max: 0.625, exponent: 2, proportional: true } },
+    { ...base, fadeOutStart: { min: 0, max: 0, exponent: 1, proportional: false } },
+    { ...base, fadeOut: 0.5 }, { ...base, alphaRise: [0, 0.5, 0], alphaDecay: [0.5, 1, 0] },
+    base,
+  ];
+  const profiles = collectMapPcfProfiles({ asset: { extras: { vbsp_pcf_profiles: { probe: { layers } } } } });
+  const field = new PcfEffectField({origin: [0, 0, 0]}, profiles.get('probe'), null, false, () => 0.5);
+  try {
+    const camera = new THREE.PerspectiveCamera();
+    field.update(0.5, camera);
+    const colors = field.mesh.instanceColor.array;
+    assert.equal(colors[0], 1);
+    assert.equal(colors[3], 0.84375);
+    assert.equal(colors[9], 0.5);
+    field.stopEmitting();
+    field.update(0.75, camera);
+    assert.equal(colors[0], 0.5);
+    assert.equal(colors[6], 1);
+    assert.equal(colors[9], 0.84375);
+    assert.equal(colors[12], 1);
+    field.update(0.75, camera);
+    assert.equal(field.mesh.count, 0);
+  } finally {
+    field.dispose();
+  }
+});
+
+test('内置光带和拖尾停发后继续衰减，重开不带入上轮粒子', async () => {
+  const { ParticleSystems } = await loadTsBundle('src/renderer-shared/scene/particles.ts', 'legacy-tails');
+  const old = globalThis.document;
+  globalThis.document = effectCanvasDocument();
+  try {
+    const systems = new ParticleSystems(['tendies_endparticle01', 'tendies_alch01'].map((effect, entityIndex) =>
+      ({entityIndex, effect, startActive: false, origin: [0, 0, -50]})));
+    const camera = new THREE.PerspectiveCamera();
+    const rope = systems.ropes[0], field = systems.alchFields[0];
+    systems.update(0.1, camera);
+    assert.equal(rope.hasRibbon, false);
+    assert.equal(field.spriteParticles.length, 0);
+    for (const id of [0, 1]) systems.setEntityActive(id, true);
+    for (let i = 0; i < 12; i++) systems.update(0.05, camera);
+    for (const id of [0, 1]) systems.setEntityActive(id, false);
+    const head = field.spriteParticles[0], age = head.age;
+    systems.update(0.1, camera);
+    assert.ok(rope.hasRibbon && head.age > age);
+    for (let i = 0; i < 70; i++) systems.update(0.1, camera);
+    assert.equal(rope.hasRibbon, false);
+    assert.equal(field.spriteParticles.length + field.trailParticles.length, 0);
+    for (const id of [0, 1]) systems.setEntityActive(id, true);
+    systems.update(0.5, camera);
+    systems.resetRoundState();
+    assert.equal(rope.hasRibbon, false);
+    assert.equal(field.spriteParticles.length + field.trailParticles.length, 0);
+    systems.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+
+test('PCF: Stop 后立即重启、删除及复用索引不截断旧粒子，重开立即清场', async () => {
+  const { ParticleSystems } = await loadTsBundle('src/renderer-shared/scene/particles.ts', 'tail-particles');
+  const old = globalThis.document;
+  globalThis.document = effectCanvasDocument();
+  try {
+    const cam = new THREE.PerspectiveCamera();
+    const systems = new ParticleSystems([{entityIndex: 0, startActive: true, origin: [0, 0, -20], effect: 'probe'}],
+      new Map([['probe', {label: 'probe', layers: [{
+        colorMin: 0xffffff, colorMax: 0xffffff, rate: 0, capacity: 1, burst: 1, lifeMin: 1, lifeMax: 1,
+        spread: 0, sizeMin: 1, sizeMax: 1, speedMin: 0, speedMax: 0, gravityY: 0, alpha: 1, fadeOut: 1,
+      }]}]]));
+    systems.setEntityActive(0, false);
+    assert.ok(systems.cloneEntity(0, 1, [0, 0, 0]));
+    systems.update(0.1, cam);
+    const first = systems.pcfFields[1];
+    systems.setEntityActive(1, false);
+    systems.setEntityActive(1, true);
+    systems.update(0.1, cam);
+    const next = systems.pcfFields[1];
+    assert.notEqual(first, next);
+    assert.ok(first.mesh.parent === systems.root && first.particleCount === 1 && !first.active);
+    systems.removeEntity(1);
+    assert.equal(systems.isEntityActive(1), null);
+    assert.ok(next.mesh.parent === systems.root && !next.active);
+    assert.ok(systems.cloneEntity(0, 1, [200, 0, 0]));
+    for (let i = 0; i < 8; i++) systems.update(0.1, cam);
+    assert.equal(first.mesh.parent, null);
+    assert.ok(next.mesh.parent === systems.root);
+    systems.resetRoundState();
+    assert.equal(next.mesh.parent, null);
+    assert.equal(systems.pcfFields.length, 1);
+    systems.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+
 test('粒子回合复原按每个发射器的初值纠正 Start 和 Stop', async () => {
   const { ParticleSystems } = await loadTsBundle('src/renderer-shared/scene/particles.ts', 'round-particles');
   const prevDoc = globalThis.document;
@@ -2612,6 +2718,70 @@ test('天空烟雾在天空相机位置计算距离并响应 opacity，主世界
   }
 });
 
+test('烟雾实体 I/O 按初态切换，重复停发不重置寿命，Kill 关闭余下发射器', () => {
+  const events = [];
+  const gp = new EntityGameplay({
+    getPlayerState: () => ({ posX: 0, posY: 0, posZ: 0 }),
+    getPhys: () => null,
+    onSmokeActiveChange: (index, on) => events.push([index, on]),
+  });
+  try {
+    gp.load(JSON.stringify({ entities_text: [
+      '{"classname" "env_steam" "targetname" "jet" "InitialState" "0"}',
+      '{"classname" "env_smoketrail" "targetname" "trail"}',
+    ].join('\n'), volumes: [] }));
+    const jet = gp.system.entList.findFirstByName('jet').index;
+    const trail = gp.system.entList.findFirstByName('trail').index;
+    gp.system.acceptInputOn('jet', 'Toggle');
+    gp.system.acceptInputOn('trail', 'TurnOff');
+    gp.system.acceptInputOn('trail', 'TurnOff');
+    gp.update(0.02);
+    gp.system.acceptInputOn('jet', 'Kill');
+    gp.update(0.02);
+    assert.deepEqual(events, [[jet, true], [trail, false], [jet, false]]);
+  } finally {
+    gp.dispose();
+  }
+});
+
+test('烟尾停发期间只保留旧烟团，删除后索引立即释放，寿命到期回收槽位', () => {
+  const old = globalThis.document;
+  globalThis.document = effectCanvasDocument();
+  try {
+    const smoke = new smokeModule.VolumetricSmoke(smokeModule.collectVolumetricSmokeEmitters([{
+      classname: 'env_smoketrail', origin: '0 0 0', spawnrate: '10', lifetime: '1',
+    }]));
+    const camera = new THREE.PerspectiveCamera();
+    smoke.setEntityActive(0, false);
+    smoke.cloneEntity(0, 1, [0, 0, 0]);
+    const slot = smoke.byEntity.get(1).slotStart;
+    smoke.update(camera, null, 0.05);
+    smoke.setEntityActive(1, false);
+    smoke.update(camera, null, 0.1);
+    const { color } = smoke.root.children[0].geometry.attributes;
+    assert.equal(color.getW(slot * 4), 0);
+    assert.ok(color.getW((slot + 1) * 4) > 0);
+    smoke.setEntityActive(1, true);
+    smoke.update(camera, null, 0.1);
+    assert.ok(color.getW(slot * 4) > 0);
+    assert.equal(color.getW((slot + 1) * 4), 0);
+    assert.ok(color.getW((slot + 2) * 4) > 0);
+    smoke.removeEntity(1);
+    assert.equal(smoke.isEntityActive(1), null);
+    smoke.update(camera, null, 0.1);
+    assert.ok(color.getW((slot + 1) * 4) > 0);
+    assert.ok(smoke.cloneEntity(0, 1, [100, 0, 0]));
+    for (let i = 0; i < 11; i++) smoke.update(camera, null, 0.1);
+    assert.equal(smoke.byEntity.get(1).slotStart, slot);
+    smoke.resetRoundState();
+    assert.equal(smoke.isEntityActive(1), null);
+    smoke.dispose();
+  } finally {
+    if (old === undefined) delete globalThis.document;
+    else globalThis.document = old;
+  }
+});
+
 test('并发烟尾不挤掉后续实例，回收后仍能继续发射', () => {
   const old = globalThis.document;
   globalThis.document = { createElement: () => ({ getContext: () => null }) };
@@ -2620,9 +2790,14 @@ test('并发烟尾不挤掉后续实例，回收后仍能继续发射', () => {
       classname: 'env_smoketrail', origin: '0 0 0', spawnrate: '80', lifetime: '1',
     }]));
     for (let i = 1; i <= 32; i++) assert.ok(smoke.cloneEntity(0, i, [i, 0, 0]));
+    const camera = new THREE.PerspectiveCamera();
+    smoke.update(camera, null, 0.05);
     assert.ok(smoke.removeEntity(12));
     assert.ok(smoke.cloneEntity(0, 33, [33, 0, 0]));
-    smoke.update(new THREE.PerspectiveCamera(), null, 0.05);
+    smoke.update(camera, null, 0.05);
+    assert.equal(smoke.emitters.length, 34);
+    for (let i = 0; i < 11; i++) smoke.update(camera, null, 0.1);
+    assert.equal(smoke.emitters.length, 33);
     smoke.dispose();
   } finally {
     if (old === undefined) delete globalThis.document;

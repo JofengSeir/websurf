@@ -1,4 +1,5 @@
 /** 顶层运行期：把 SDK 的「地图加载 → Spawn → Activate → 服务器帧」串成一条链。 */
+import { isSmokeClass } from './smoke.js';
 import { Entity, TICK_NEVER_THINK, type CloneEntitySpec, type EntityRuntime } from './base-entity.js';
 import { EventQueue, DEFAULT_MAX_EVENTS_PER_SERVICE } from './event-queue.js';
 import { makeOutput, type EventAction } from './entity-io.js';
@@ -779,12 +780,8 @@ export class EntitySystem implements EntityRuntime {
           this.host.setBeamVisible?.(entity.index, false);
         } else if (cls === 'light_dynamic') {
           this.host.setDynamicLightActive?.(entity.index, false);
-        } else if (
-          cls === 'env_smoketrail' || cls === 'env_smokestack' || cls === 'env_steam'
-          || cls === 'func_smokevolume' || cls === 'func_dustcloud'
-        ) {
-          this.host.setSmokeActive?.(entity.index, false);
         }
+        if (isSmokeClass(cls)) this.host.setSmokeActive?.(entity.index, false);
       }
     }
     // 批量删链表：一次重建代替 D 次 `splice` 搬移；名字索引同步摘除。

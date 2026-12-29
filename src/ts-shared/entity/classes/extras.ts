@@ -1,4 +1,5 @@
 /** 装饰 / 特效实体：`env_sprite`、`prop_dynamic`、`info_particle_system`、`point_worldtext`。 */
+import { SMOKE_CLASSES, smokeStartsActive } from '../smoke.js';
 import type { Entity, EntityClass } from '../base-entity.js';
 import type { ColorCorrectionAction, WorldTextUpdate } from '../types.js';
 import { FIELD_COLOR32, FIELD_FLOAT, FIELD_STRING, FIELD_VOID } from '../variant.js';
@@ -515,6 +516,12 @@ export const LightEnvironmentClass: EntityClass = {
   base: 'light',
 };
 
+function setSmokeActive(entity: Entity, on: boolean): void {
+  if (entity.getBool('smokeactive', false) === on) return;
+  entity.set('smokeactive', on);
+  entity.runtime.host.setSmokeActive?.(entity.index, on);
+}
+
 /** 注册装饰/特效实体；由 `classes/index.ts` 在 Misc 之后调用（Misc 不注册同名类）。 */
 export function registerExtrasClasses(): void {
   registerClass(EnvSpriteClass);
@@ -526,6 +533,20 @@ export function registerExtrasClasses(): void {
   registerClass(PropPhysicsMultiplayerClass);
   registerClass(PropPhysicsOverrideClass);
   registerClass(InfoParticleSystemClass);
+  for (const name of SMOKE_CLASSES) {
+    const brush = name.startsWith('func_');
+    registerClass({
+      name, brush, base: brush ? 'base' : 'point',
+      spawn: e => e.set('smokeactive', smokeStartsActive(name, e.getRaw('initialstate'), e.getRaw('startdisabled'))),
+      inputs: [
+        input('TurnOn', FIELD_VOID, e => setSmokeActive(e, true)),
+        input('TurnOff', FIELD_VOID, e => setSmokeActive(e, false)),
+        input('Enable', FIELD_VOID, e => setSmokeActive(e, true)),
+        input('Disable', FIELD_VOID, e => setSmokeActive(e, false)),
+        input('Toggle', FIELD_VOID, e => setSmokeActive(e, !e.getBool('smokeactive', false))),
+      ],
+    });
+  }
   registerClass(PointWorldTextClass);
   registerClass(EnvExplosionClass);
   registerClass(EnvPhysExplosionClass);

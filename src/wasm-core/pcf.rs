@@ -14,6 +14,15 @@ const MAX_CHILDREN_DEPTH: usize = 4;
 const MAX_LAYERS_PER_EFFECT: usize = 8;
 const MAX_CAPACITY: u32 = 256;
 
+/// Fade-in end or fade-out start, in seconds or fractions of each particle's lifetime.
+#[derive(Debug, Clone, Serialize)]
+pub struct PcfFade {
+    pub min: f32,
+    pub max: f32,
+    pub exponent: f32,
+    pub proportional: bool,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PcfLayerExport {
@@ -74,9 +83,11 @@ pub struct PcfLayerExport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub alpha_decay: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fade_in: Option<f32>,
+    pub alpha_rise: Option<[f32; 3]>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub fade_out: Option<f32>,
+    pub fade_in_end: Option<PcfFade>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fade_out_start: Option<PcfFade>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -412,6 +423,31 @@ fn collect_referenced_effects(ent_raw: &str) -> BTreeSet<String> {
     set
 }
 
+impl DmxElement {
+    fn number(&self, key: &str, default: f32) -> f32 {
+        self.attrs.get(key).and_then(DmxValue::as_f32).filter(|v| v.is_finite()).unwrap_or(default)
+    }
+
+    fn alpha_fade(&self, direction: &str, random: bool) -> PcfFade {
+        if !random {
+            let time = self.number(&format!("proportional fade {direction} time"), 0.25);
+            return PcfFade { min: time, max: time, exponent: 1., proportional: true };
+        }
+        let key = format!("fade {direction} time");
+        let proportional = match self.attrs.get("proportional 0/1") {
+            Some(DmxValue::Bool(b)) => *b,
+            Some(v) => v.as_f32() != Some(0.),
+            None => true,
+        };
+        PcfFade {
+            min: self.number(&format!("{key} min"), 0.25),
+            max: self.number(&format!("{key} max"), 0.25),
+            exponent: self.number(&format!("{key} exponent"), 1.).max(0.),
+            proportional,
+        }
+    }
+}
+
 fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<PcfLayerExport> {
     let sys = elems.get(sys_idx)?;
     let base_color = sys
@@ -477,8 +513,9 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
     let mut gravity_y = 0.0f32;
     let mut has_primary_gravity = false;
     let mut drag: Option<f32> = None;
-    let mut fade_in: Option<f32> = None;
-    let mut fade_out: Option<f32> = None;
+    let mut alpha_rise = None;
+    let mut fade_in_end = None;
+    let mut fade_out_start = None;
 
     if let Some(emitters) = sys.attrs.get("emitters").and_then(|v| v.as_elem_array()) {
         for eid in emitters {
@@ -642,37 +679,26 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
                 }
                 radius_scales.push([start, end, rs, re, bias]);
             } else if fn_name == "alpha fade and decay" {
-                if let Some(start) = op.attrs.get("start_fade_out_time").and_then(DmxValue::as_f32) {
-                    let end = op.attrs.get("end_fade_out_time").and_then(DmxValue::as_f32).unwrap_or(1.);
-                    let target = op.attrs.get("end_alpha").and_then(DmxValue::as_f32).unwrap_or(0.);
-                    alpha_decay = Some([start, end, target.clamp(0., 1.)]);
-                }
+                alpha_rise = Some([
+                    op.number("start_fade_in_time", 0.),
+                    op.number("end_fade_in_time", 0.5),
+                    op.number("start_alpha", 1.).clamp(0., 1.),
+                ]);
+                alpha_decay = Some([
+                    op.number("start_fade_out_time", 0.5),
+                    op.number("end_fade_out_time", 1.),
+                    op.number("end_alpha", 0.).clamp(0., 1.),
+                ]);
             } else if fn_name == "color fade" {
                 if let Some(color) = op.attrs.get("color_fade").and_then(DmxValue::as_color) {
                     let start = op.attrs.get("fade_start_time").and_then(DmxValue::as_f32).unwrap_or(0.);
                     let end = op.attrs.get("fade_end_time").and_then(DmxValue::as_f32).unwrap_or(1.);
                     color_fade = Some((rgb_u32(color), start, end));
                 }
-            } else if fn_name.contains("alpha fade in") {
-                let fmin = op.attrs.get("fade in time min").and_then(|v| v.as_f32()).unwrap_or(0.0);
-                let fmax = op.attrs.get("fade in time max").and_then(|v| v.as_f32()).unwrap_or(fmin);
-                let v = (fmin + fmax) * 0.5;
-                if v > 0.01 {
-                    fade_in = Some(v.min(life_max));
-                }
-            } else if fn_name.contains("alpha fade out") {
-                let fmin = op.attrs.get("fade out time min").and_then(|v| v.as_f32()).unwrap_or(0.0);
-                let fmax = op.attrs.get("fade out time max").and_then(|v| v.as_f32()).unwrap_or(fmin);
-                let prop = op.attrs.get("proportional 0/1").and_then(|v| match v {
-                    DmxValue::Bool(b) => Some(*b),
-                    DmxValue::Int(i) => Some(*i != 0),
-                    _ => None,
-                }).unwrap_or(false);
-                let raw = (fmin + fmax) * 0.5;
-                let v = if prop { raw * ((life_min + life_max) * 0.5) } else { raw };
-                if v > 0.01 {
-                    fade_out = Some(v.min(life_max));
-                }
+            } else if matches!(fn_name.as_str(), "alpha fade in random" | "alpha fade in simple" | "alpha fade in") {
+                fade_in_end = Some(op.alpha_fade("in", fn_name.ends_with("random")));
+            } else if matches!(fn_name.as_str(), "alpha fade out random" | "alpha fade out simple" | "alpha fade out") {
+                fade_out_start = Some(op.alpha_fade("out", fn_name.ends_with("random")));
             }
         }
     }
@@ -720,8 +746,9 @@ fn extract_layer_from_system(elems: &[DmxElement], sys_idx: usize) -> Option<Pcf
         drag,
         alpha,
         alpha_decay,
-        fade_in,
-        fade_out,
+        alpha_rise,
+        fade_in_end,
+        fade_out_start,
     })
 }
 
@@ -978,6 +1005,19 @@ pub fn inject_pcf_profiles_json(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn omitted_fade_parameters_are_distinct_from_zero_and_seconds() {
+        let mut op = DmxElement { type_name: String::new(), name: String::new(), attrs: HashMap::new() };
+        let default = op.alpha_fade("out", true);
+        assert_eq!((default.min, default.max, default.exponent, default.proportional), (0.25, 0.25, 1., true));
+        op.attrs.insert("fade out time min".into(), DmxValue::Float(0.));
+        op.attrs.insert("fade out time max".into(), DmxValue::Float(0.8));
+        op.attrs.insert("fade out time exponent".into(), DmxValue::Float(2.));
+        op.attrs.insert("proportional 0/1".into(), DmxValue::Bool(false));
+        let fade = op.alpha_fade("out", true);
+        assert_eq!((fade.min, fade.max, fade.exponent, fade.proportional), (0., 0.8, 2., false));
+    }
 
     fn push_cstr(buf: &mut Vec<u8>, s: &str) {
         buf.extend_from_slice(s.as_bytes());

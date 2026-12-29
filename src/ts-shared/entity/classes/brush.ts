@@ -1102,10 +1102,10 @@ function updateBreakableHealth(
 /** 纯几何 / 无 I/O 的 brush 实体：仍注册为 brush 类，保证体积可查询。 */
 const PLAIN_BRUSH = [
   'func_wall', 'func_illusionary',
-  'func_areaportal', 'func_occluder', 'func_dustcloud',
+  'func_areaportal', 'func_occluder',
   'func_precipitation', 'func_lod', 'func_ladderendpoint', 'func_buyzone',
   'func_bomb_target', 'func_hostage_rescue', 'func_nobuild', 'func_nogrenades',
-  'func_smokevolume', 'func_soundscape', 'func_detail', 'func_viscluster',
+  'func_soundscape', 'func_detail', 'func_viscluster',
   'func_instance', 'func_vehicleclip', 'func_clip_vphysics', 'func_guntarget',
 ];
 

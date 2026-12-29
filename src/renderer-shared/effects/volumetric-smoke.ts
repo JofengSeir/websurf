@@ -1,5 +1,6 @@
 /** CS:S / CS:GO 大气烟雾、蒸汽与尘云实体统一渲染器：`env_smokestack` / `env_steam` / `func_smokevolume` / `func_dustcloud`（单 draw call 柔和云团合批）。 */
 
+import { isSmokeClass, smokeStartsActive } from '../../ts-shared/entity/smoke.js';
 import * as THREE from 'three';
 
 import { parseVec3, type EntityBlockRecords } from './entity-blocks.js';
@@ -10,7 +11,7 @@ import type { EntityExtrasPvs } from './visibility.js';
 import { makeSmokeCloudTexture } from './textures.js';
 import {
   sourceAnglesDeg, sourceAnglesToWorldQuat, sourceToWorld, threeEulerToWorldQuat, worldQuatRotate,
-  worldEulerRad, type WorldEulerRad,
+  worldEulerRad, worldToSource, type WorldEulerRad,
 } from '../../ts-shared/coords.js';
 
 const SMOKE_RENDER_ORDER = 11;
@@ -87,20 +88,12 @@ export function collectVolumetricSmokeEmitters(
   for (let entityIndex = 0; entityIndex < blocks.length; entityIndex++) {
     const block = blocks[entityIndex];
     const cls = (block['classname'] ?? '').toLowerCase();
-    if (
-      cls !== 'env_smokestack'
-      && cls !== 'env_steam'
-      && cls !== 'env_smoketrail'
-      && cls !== 'func_smokevolume'
-      && cls !== 'func_dustcloud'
-    ) {
-      continue;
-    }
+    if (!isSmokeClass(cls)) continue;
+    const active = smokeStartsActive(cls, kv(block, 'initialstate', 'InitialState'), kv(block, 'startdisabled', 'StartDisabled'));
 
     if (cls === 'env_smokestack' || cls === 'env_steam') {
       const src = parseVec3(kv(block, 'origin'), [0, 0, 0]);
       const origin = sourceToWorld(src);
-      const initialState = (kv(block, 'initialstate', 'InitialState') ?? '1').trim() !== '0';
       const speed = Math.max(8, numKv(block, 'speed', 'Speed', cls === 'env_steam' ? 120 : 30));
       const jetLength = Math.max(24, numKv(block, 'jetlength', 'JetLength', cls === 'env_steam' ? 80 : 180));
       const lifetime = Math.max(0.4, Math.min(12, jetLength / speed));
@@ -112,6 +105,7 @@ export function collectVolumetricSmokeEmitters(
       const windSpeed = numKv(block, 'windspeed', 'WindSpeed', 0);
       const windAngleDeg = numKv(block, 'windangle', 'WindAngle', 0);
       const windRad = (windAngleDeg * Math.PI) / 180;
+      const [windX, , windZ] = sourceToWorld([Math.cos(windRad) * windSpeed, Math.sin(windRad) * windSpeed, 0]);
       const twist = numKv(block, 'twist', 'Twist', 0);
       const dir = anglesToYupDir(kv(block, 'angles'), [0, 1, 0]);
       // env_smokestack 默认向上飘升（未设 angles 时为 0 0 0，在 Source 中烟囱仍竖直向上）。
@@ -126,7 +120,7 @@ export function collectVolumetricSmokeEmitters(
       out.push({
         entityIndex,
         kind: cls === 'env_steam' ? 'steam' : 'smokestack',
-        active: initialState,
+        active,
         origin,
         dir: finalDir,
         box: null,
@@ -137,8 +131,8 @@ export function collectVolumetricSmokeEmitters(
         endSize,
         lifetime,
         rate,
-        windX: Math.sin(windRad) * windSpeed,
-        windZ: Math.cos(windRad) * windSpeed,
+        windX,
+        windZ,
         twist,
         distMax: 3200,
         color1,
@@ -165,7 +159,7 @@ export function collectVolumetricSmokeEmitters(
       out.push({
         entityIndex,
         kind: 'smoketrail',
-        active: true,
+        active,
         origin,
         dir: [0, 1, 0],
         box: null,
@@ -187,7 +181,6 @@ export function collectVolumetricSmokeEmitters(
     } else if (cls === 'func_smokevolume') {
       const box = volumeBoxes?.get(entityIndex);
       if (!box) continue;
-      const active = (kv(block, 'startdisabled', 'StartDisabled') ?? '0').trim() !== '1';
       const cx = (box.mins[0] + box.maxs[0]) * 0.5;
       const cy = (box.mins[1] + box.maxs[1]) * 0.5;
       const cz = (box.mins[2] + box.maxs[2]) * 0.5;
@@ -203,7 +196,7 @@ export function collectVolumetricSmokeEmitters(
         kind: 'smokevolume',
         active,
         origin: [cx, cy, cz],
-        pivot: sourceToWorld(parseVec3(kv(block, 'origin'), [cz, cx, cy])),
+        pivot: sourceToWorld(parseVec3(kv(block, 'origin'), worldToSource([cx, cy, cz]))),
         dir: [0, 1, 0],
         box,
         baseSpread: 0,
@@ -224,7 +217,6 @@ export function collectVolumetricSmokeEmitters(
     } else if (cls === 'func_dustcloud') {
       const box = volumeBoxes?.get(entityIndex);
       if (!box) continue;
-      const active = (kv(block, 'startdisabled', 'StartDisabled') ?? '0').trim() !== '1';
       const cx = (box.mins[0] + box.maxs[0]) * 0.5;
       const cy = (box.mins[1] + box.maxs[1]) * 0.5;
       const cz = (box.mins[2] + box.maxs[2]) * 0.5;
@@ -243,7 +235,7 @@ export function collectVolumetricSmokeEmitters(
         kind: 'dustcloud',
         active,
         origin: [cx, cy, cz],
-        pivot: sourceToWorld(parseVec3(kv(block, 'origin'), [cz, cx, cy])),
+        pivot: sourceToWorld(parseVec3(kv(block, 'origin'), worldToSource([cx, cy, cz]))),
         dir: [0, 1, 0],
         box,
         baseSpread: 0,
@@ -291,11 +283,14 @@ interface CompiledSmokeEmitter {
   puffs: PuffSeed[];
   clonePuffs: PuffSeed[];
   /** 每个烟尾实例独占发射历史，模板只共享不可变的随机种子。 */
-  trail?: { origin: [number, number, number]; size: number;
+  trail?: { origin: [number, number, number]; size: number; alpha: number;
     dir: VolumetricSmokeEmitter['dir']; sideA: CompiledSmokeEmitter['sideA']; sideB: CompiledSmokeEmitter['sideB'] }[];
   lastUpdate?: number;
   lastOrigin?: [number, number, number];
   startedAt?: number;
+  stoppedAt?: number;
+  pauses?: [number, number][];
+  detached?: boolean;
   /** 正交基向量，用于点发射类垂直于 dir 的扩散。 */
   sideA: [number, number, number];
   sideB: [number, number, number];
@@ -325,7 +320,9 @@ export class VolumetricSmoke {
   private readonly emitters: CompiledSmokeEmitter[] = [];
   private readonly byEntity = new Map<number, CompiledSmokeEmitter>();
   private readonly texture: THREE.Texture;
-  private readonly batch: BillboardQuadBatch;
+  private batch: BillboardQuadBatch;
+  private detachedSlots = 0;
+  private hasTailReserve = false;
   private readonly basis: BillboardBasis = { rx: 1, ry: 0, rz: 0, ux: 0, uy: 1, uz: 0 };
   private readonly spin: BillboardBasis = { ...this.basis };
   private readonly trailTint = new THREE.Color();
@@ -403,6 +400,10 @@ export class VolumetricSmoke {
   }
 
   resetRoundState(): void {
+    for (let i = this.emitters.length - 1; i >= this.count; i--) {
+      this.byEntity.delete(this.emitters[i].emitter.entityIndex);
+      this.releaseAt(i);
+    }
     for (const item of this.emitters) {
       item.emitter.active = item.initialActive;
       item.emitter.alpha = item.initialAlpha;
@@ -410,6 +411,7 @@ export class VolumetricSmoke {
       this.setEntityOffset(item.emitter.entityIndex, [0, 0, 0]);
       this.setEntityRotation(item.emitter.entityIndex, worldEulerRad(0, 0, 0));
       item.trail = item.lastOrigin = item.lastUpdate = undefined;
+      item.stoppedAt = item.pauses = undefined;
       item.startedAt = this.elapsed;
     }
   }
@@ -427,6 +429,20 @@ export class VolumetricSmoke {
   setEntityActive(entityIndex: number, active: boolean): boolean {
     const item = this.byEntity.get(entityIndex);
     if (!item) return false;
+    if (item.emitter.active === active) return true;
+    if (!item.emitter.box) {
+      if (active) {
+        if (item.stoppedAt !== undefined && this.elapsed - item.stoppedAt < item.emitter.lifetime) {
+          if (this.elapsed > item.stoppedAt) (item.pauses ??= []).push([item.stoppedAt, this.elapsed]);
+        } else {
+          item.startedAt = this.elapsed;
+          item.trail = item.lastOrigin = item.lastUpdate = item.pauses = undefined;
+        }
+        item.stoppedAt = undefined;
+      } else if (item.lastUpdate !== undefined) {
+        item.stoppedAt = this.elapsed;
+      }
+    }
     item.emitter.active = active;
     return true;
   }
@@ -450,7 +466,21 @@ export class VolumetricSmoke {
     const last = this.emitters[this.emitters.length - 1];
     const slotStart = last.slotStart + last.puffs.length;
     const firstClone = this.emitters[this.count];
-    if (firstClone && slotStart + source.clonePuffs.length - firstClone.slotStart > DYNAMIC_PUFF_CAPACITY) return false;
+    if (firstClone) {
+      const required = slotStart + source.clonePuffs.length - firstClone.slotStart;
+      if (required - this.detachedSlots > DYNAMIC_PUFF_CAPACITY || required > 2 * DYNAMIC_PUFF_CAPACITY) return false;
+      // 只有收尾跨批重叠才增配一批槽位，常态仍用原预算。下一帧按槽位重绘全部可见烟团。
+      if (required > DYNAMIC_PUFF_CAPACITY && !this.hasTailReserve) {
+        const old = this.batch;
+        this.batch = new BillboardQuadBatch(this.texture, firstClone.slotStart + 2 * DYNAMIC_PUFF_CAPACITY, SMOKE_RENDER_ORDER, 'normal');
+        this.batch.mesh.name = old.mesh.name;
+        this.batch.mesh.layers.mask = old.mesh.layers.mask;
+        this.root.remove(old.mesh);
+        this.root.add(this.batch.mesh);
+        old.dispose();
+        this.hasTailReserve = true;
+      }
+    }
     const origin: [number, number, number] = [
       source.baseOrigin[0] + offset[0], source.baseOrigin[1] + offset[1], source.baseOrigin[2] + offset[2],
     ];
@@ -459,6 +489,7 @@ export class VolumetricSmoke {
       ? new THREE.Vector3(...source.baseOrigin).sub(new THREE.Vector3(...pivot)) : source.arm;
     const clone: CompiledSmokeEmitter = {
       ...source, emitter, puffs: source.clonePuffs, trail: undefined, lastUpdate: undefined, lastOrigin: undefined, startedAt: this.elapsed,
+      stoppedAt: undefined, pauses: undefined,
       baseOrigin: [...origin], arm, offset: new THREE.Vector3(), orientation: new THREE.Quaternion(),
       slotStart, cluster: null, wasVisible: true,
     };
@@ -473,7 +504,20 @@ export class VolumetricSmoke {
     if (!item) return false;
     const pos = this.emitters.indexOf(item, this.count);
     if (pos < 0) return false;
+    this.setEntityActive(index, false);
     this.byEntity.delete(index);
+    if (item.stoppedAt !== undefined && this.elapsed - item.stoppedAt < item.emitter.lifetime) {
+      item.detached = true;
+      this.detachedSlots += item.puffs.length;
+    } else {
+      this.releaseAt(pos);
+    }
+    return true;
+  }
+
+  private releaseAt(pos: number): void {
+    const item = this.emitters[pos];
+    if (item.detached) this.detachedSlots -= item.puffs.length;
     this.emitters.splice(pos, 1);
     let end = item.slotStart;
     for (let i = pos; i < this.emitters.length; i++) {
@@ -483,7 +527,6 @@ export class VolumetricSmoke {
       end += moved.puffs.length;
     }
     for (let i = 0; i < item.puffs.length; i++) this.batch.collapseAt(end + i);
-    return true;
   }
 
   setEntityOffset(entityIndex: number, offset: readonly [number, number, number]): void {
@@ -519,7 +562,7 @@ export class VolumetricSmoke {
 
   update(camera: THREE.Camera, pvs: EntityExtrasPvs | null = null, dt = 1 / 64): void {
     if (this.emitters.length === 0) return;
-    this.elapsed += Math.max(0, Math.min(0.1, dt));
+    if (Number.isFinite(dt) && dt > 0) this.elapsed += dt;
     const t = this.elapsed;
 
     billboardBasisOf(camera, this.basis);
@@ -533,7 +576,16 @@ export class VolumetricSmoke {
       const entry = this.emitters[i];
       const e = entry.emitter;
 
-      let visible = e.active;
+      const draining = entry.stoppedAt !== undefined && t - entry.stoppedAt < e.lifetime;
+      if (entry.detached && !draining) {
+        this.releaseAt(i--);
+        continue;
+      }
+      if (entry.pauses) {
+        while (entry.pauses.length && entry.pauses[0][1] <= t - e.lifetime) entry.pauses.shift();
+        if (!entry.pauses.length) entry.pauses = undefined;
+      }
+      let visible = e.active || draining;
       if (visible && pvs) {
         if (entry.cluster === null) {
           entry.cluster = pvs.getClusterAt({ x: e.origin[0], y: e.origin[1], z: e.origin[2] });
@@ -602,10 +654,15 @@ export class VolumetricSmoke {
       } else if (e.kind === 'smoketrail') {
         this.writeTrail(entry, distFade);
       } else {
+        entry.lastUpdate = t;
         for (let p = 0; p < entry.puffs.length; p++) {
           const pf = entry.puffs[p];
           const phase = (pf.phase0 + t / e.lifetime) % 1;
           const age = phase * e.lifetime;
+          if (!this.wasEmitting(entry, age)) {
+            this.batch.collapseAt(entry.slotStart + p);
+            continue;
+          }
           // 快速淡入 + 尾部柔和消散
           const fadeIn = Math.min(1, phase / 0.16);
           const fadeOut = Math.pow(Math.max(0, 1 - phase), 1.35);
@@ -642,9 +699,17 @@ export class VolumetricSmoke {
     this.batch.end(true);
   }
 
+  /** 相位循环只代表候选出生时刻。停发期间不能生成新烟团，重新开启也不补发。 */
+  private wasEmitting(entry: CompiledSmokeEmitter, age: number): boolean {
+    const birth = this.elapsed - age;
+    if (entry.startedAt !== undefined && birth < entry.startedAt - 1e-8) return false;
+    if (entry.stoppedAt !== undefined && birth > entry.stoppedAt + 1e-8) return false;
+    return !entry.pauses?.some(([start, end]) => birth > start + 1e-8 && birth < end);
+  }
+
   private writeTrail(entry: CompiledSmokeEmitter, distFade: number): void {
     const { emitter: e, puffs } = entry;
-    const trail = entry.trail ??= puffs.map(() => ({ origin: [...e.origin] as [number, number, number], size: e.startSize, dir: e.dir, sideA: entry.sideA, sideB: entry.sideB }));
+    const trail = entry.trail ??= puffs.map(() => ({ origin: [...e.origin] as [number, number, number], size: e.startSize, alpha: e.alpha, dir: e.dir, sideA: entry.sideA, sideB: entry.sideB }));
     const elapsed = this.elapsed - (entry.lastUpdate ?? this.elapsed);
     const previous = entry.lastOrigin ??= [...e.origin];
     entry.lastUpdate = this.elapsed;
@@ -659,7 +724,7 @@ export class VolumetricSmoke {
       const particle = trail[index];
       const phase = (p + cycle % 1) / puffs.length;
       const age = phase * e.lifetime;
-      if (p > cycle) {
+      if (p > cycle || !this.wasEmitting(entry, age)) {
         this.batch.collapseAt(entry.slotStart + p);
         continue;
       }
@@ -670,6 +735,7 @@ export class VolumetricSmoke {
           particle.origin[axis] = e.origin[axis] + (previous[axis] - e.origin[axis]) * t;
         }
         particle.size = e.startSize;
+        particle.alpha = e.alpha;
         particle.dir = e.dir;
         particle.sideA = entry.sideA;
         particle.sideB = entry.sideB;
@@ -696,7 +762,7 @@ export class VolumetricSmoke {
         particle.origin[2] + particle.dir[2] * travel + radial * (particle.sideA[2] * ca + particle.sideB[2] * sa),
         size, size, spin,
         tint.r, tint.g, tint.b,
-        e.alpha * Math.sin(Math.PI * phase) * distFade,
+        particle.alpha * Math.sin(Math.PI * phase) * distFade,
         TRAIL_UV,
       );
     }

@@ -1,4 +1,5 @@
 /** 场景扩展图元管理器：统一管理 `env_laser` 光束、PCF 粒子与地图资产实体（sprite/worldtext/rope/beam/dustmotes）的装配、运行期显隐、逐帧更新与释放。 */
+import { isSmokeClass } from '../../ts-shared/entity/smoke.js';
 import * as THREE from 'three';
 import type { PvsManager } from '../../ts-shared/world/pvs-manager.js';
 import { collectLaserBeams, LaserBeams } from './lasers.js';
@@ -273,12 +274,7 @@ export class SceneExtrasManager {
       if (input === 'HideSprite' || input === 'TurnOff') return this.entityExtras?.setLightGlowVisible(event.entityIndex, false) ?? false;
       return false;
     }
-    if (
-      event.classname === 'env_smokestack'
-      || event.classname === 'env_steam'
-      || event.classname === 'func_smokevolume'
-      || event.classname === 'func_dustcloud'
-    ) {
+    if (isSmokeClass(event.classname)) {
       if (input === 'TurnOn' || input === 'Enable') return this.entityExtras?.setSmokeActive(event.entityIndex, true) ?? false;
       if (input === 'TurnOff' || input === 'Disable') return this.entityExtras?.setSmokeActive(event.entityIndex, false) ?? false;
       if (input === 'Toggle') {

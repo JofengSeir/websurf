@@ -1,4 +1,5 @@
 /** point_template 蓝图快照、母版摘除与多实例动态克隆。 */
+import { isSmokeClass } from './smoke.js';
 import type { CloneEntitySpec, Entity, EntityRuntime } from './base-entity.js';
 import { namesMatch } from './entity-list.js';
 import type { KeyValuePair } from './map-data.js';
@@ -203,10 +204,7 @@ export class TemplateRegistry {
           this.runtime.host.setDynamicLightActive?.(entity.index, false);
         } else if (cls === 'info_particle_system') {
           this.runtime.host.setParticleActive?.(entity.index, false);
-        } else if (
-          cls === 'env_smoketrail' || cls === 'env_smokestack' || cls === 'env_steam'
-          || cls === 'func_smokevolume' || cls === 'func_dustcloud'
-        ) {
+        } else if (isSmokeClass(cls)) {
           this.runtime.host.setSmokeActive?.(entity.index, false);
         }
       }
@@ -435,8 +433,7 @@ function memberKind(entity: Entity): TemplateMemberKind {
     classname === 'env_sprite' || classname === 'env_sprite_clientside' ||
     classname === 'env_beam' || classname === 'env_laser' || classname === 'light_dynamic' ||
     classname === 'info_particle_system' || classname === 'point_spotlight' || classname === 'beam_spotlight' ||
-    classname === 'env_smoketrail' || classname === 'env_smokestack' || classname === 'env_steam' ||
-    classname === 'func_smokevolume' || classname === 'func_dustcloud'
+    isSmokeClass(classname)
   ) {
     return 'brush';
   }

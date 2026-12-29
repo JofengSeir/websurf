@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { parseVec3, resolveEntityBlocks, type EntityBlockRecords } from '../effects/entity-blocks.js';
 export { parseEntityBlocks, parseEntityIoBlocks, parseVec3, resolveEntityBlocks, type EntityBlockRecords } from '../effects/entity-blocks.js';
 import { particleStartsActive } from '../effects/entity-state.js';
+import { PcfEmitters } from './entity-extras/pcf-emitters.js';
 import { PcfEffectField } from './entity-extras/pcf-field.js';
 import {
   ALCH_PROFILES,
@@ -341,10 +342,20 @@ class RopeRibbon {
       this.meshes.push(mesh);
     }
 
-    // 预热：先跑满一个寿命周期，避免第一帧只有几个点
-    const steps = Math.ceil(profile.lifetime * 60);
-    for (let i = 0; i < steps; i++) this.step(1 / 60);
+    this.reset(entity.startActive !== false);
   }
+
+  reset(active: boolean): void {
+    this.pointPool.push(...this.points);
+    this.points.length = 0;
+    this.spawnAccum.value = 0;
+    this.scrollOffset.value = 0;
+    if (active) {
+      for (let i = 0; i < Math.ceil(this.profile.lifetime * 60); i++) this.step(1 / 60);
+    }
+  }
+
+  get hasRibbon(): boolean { return this.points.length >= 2; }
 
   private spawn(): void {
     const [ox, oy, oz] = this.profile.spawnOffset;
@@ -363,9 +374,9 @@ class RopeRibbon {
     }
   }
 
-  private step(dt: number): void {
+  private step(dt: number, emitting = true): void {
     const { rate, lifetime, gravity } = this.profile;
-    this.spawnAccum.value += dt * rate;
+    if (emitting) this.spawnAccum.value += dt * rate;
     while (this.spawnAccum.value >= 1) {
       this.spawnAccum.value -= 1;
       this.spawn();
@@ -396,8 +407,9 @@ class RopeRibbon {
     return a;
   }
 
-  update(dt: number, camera: THREE.Camera): void {
-    this.step(dt);
+  update(dt: number, camera: THREE.Camera, emitting: boolean): void {
+    if (!emitting && !this.points.length) return;
+    this.step(dt, emitting);
     const n = this.points.length;
     if (n < 2) {
       // 顶点全部清到原点（零面积），避免残留上一帧的几何。
@@ -675,9 +687,18 @@ class AlchParticleField {
       Math.max(profile.sprite.distanceMax, profile.trail.distanceMax) +
       profile.sprite.maxVelocity * profile.sprite.lifeMax +
       profile.trail.maxVelocity * profile.trail.lifeMax;
-    // 预热一个最大寿命周期，避免首次进入场景时只有零星粒子。
-    const warm = Math.max(profile.sprite.lifeMax, profile.trail.lifeMax);
-    for (let i = 0; i < Math.ceil(warm * 60); i++) this.step(1 / 60);
+    this.reset(entity.startActive !== false);
+  }
+
+  reset(active: boolean): void {
+    this.spritePool.push(...this.spriteParticles);
+    this.trailPool.push(...this.trailParticles);
+    this.spriteParticles.length = this.trailParticles.length = 0;
+    this.spriteAccum = this.trailAccum = 0;
+    if (active) {
+      const warm = Math.max(this.profile.sprite.lifeMax, this.profile.trail.lifeMax);
+      for (let i = 0; i < Math.ceil(warm * 60); i++) this.step(1 / 60);
+    }
   }
 
   private spawnSprite(): void {
@@ -734,9 +755,9 @@ class AlchParticleField {
     }
   }
 
-  private step(dt: number): void {
+  private step(dt: number, emitting = true): void {
     const sprite = this.profile.sprite;
-    this.spriteAccum += dt * sprite.rate;
+    if (emitting) this.spriteAccum += dt * sprite.rate;
     while (this.spriteAccum >= 1) {
       this.spriteAccum -= 1;
       if (this.spriteParticles.length < sprite.maxParticles) this.spawnSprite();
@@ -757,7 +778,7 @@ class AlchParticleField {
       p.pos.addScaledVector(p.vel, dt);
     }
     const trail = this.profile.trail;
-    this.trailAccum += dt * trail.rate;
+    if (emitting) this.trailAccum += dt * trail.rate;
     while (this.trailAccum >= 1) {
       this.trailAccum -= 1;
       if (this.trailParticles.length < trail.maxParticles) this.spawnTrail();
@@ -778,18 +799,17 @@ class AlchParticleField {
     }
   }
 
-  update(dt: number, camera: THREE.Camera, basis: BillboardBasis): void {
+  update(dt: number, camera: THREE.Camera, basis: BillboardBasis, emitting: boolean): void {
     const spriteLayer = this.profile.sprite;
     const trailLayer = this.profile.trail;
-    // 距离粗剔除：合批网格没有独立顶层对象可挂 visible，远场时在这里把整批槽位塌成零面积。
-    // 先判距离再推进模拟：远场整批塌掉时这一步的粒子推进纯属浪费。
     const far = camera.position.distanceTo(this.origin) - this.cullRadius > PARTICLE_CULL_DISTANCE;
-    if (far) {
-      for (let i = 0; i < spriteLayer.maxParticles; i++) this.spriteBatch.collapseAt(this.spriteSlot + i);
-      for (let i = 0; i < trailLayer.maxParticles; i++) this.trailBatch.collapseAt(this.trailSlot + i);
+    // 停发后即使离屏也要让旧粒子到期，避免回来时重放旧拖尾。
+    if (!emitting) this.step(dt, false);
+    if (far || (!emitting && !this.spriteParticles.length && !this.trailParticles.length)) {
+      this.collapse();
       return;
     }
-    this.step(dt);
+    if (emitting) this.step(dt);
     for (let i = 0; i < spriteLayer.maxParticles; i++) {
       const slot = this.spriteSlot + i;
       const particle = this.spriteParticles[i];
@@ -864,8 +884,7 @@ class AlchParticleField {
     for (let i = active; i < trailLayer.maxParticles; i++) this.trailBatch.collapseAt(this.trailSlot + i);
   }
 
-  /** 运行期 Stop / 初态 `start_active=0`：两层槽位全塌；模拟状态保留，`Start` 后接着跑。 */
-  collapse(): void {
+  private collapse(): void {
     for (let i = 0; i < this.profile.sprite.maxParticles; i++) {
       this.spriteBatch.collapseAt(this.spriteSlot + i);
     }
@@ -970,19 +989,8 @@ export class ParticleSystems {
   /** 地图 PCF 顶层效果的近似场；每个实体独占一个 InstancedMesh，未知 effect 走显式兜底。 */
   private readonly sheetTextures = new Map<string, THREE.DataTexture>();
   private readonly bitmapTextures = new Map<ImageBitmap, THREE.Texture>();
-  private readonly trailCounts = new Map<NonNullable<PcfEffectField['trailProfile']>, number>();
-  private readonly pcfFields: PcfEffectField[] = [];
-  private readonly fieldsByEntity = new Map<number, PcfEffectField[]>();
-
-  private addField(field: PcfEffectField): void {
-    this.pcfFields.push(field);
-    const fields = this.fieldsByEntity.get(field.entityIndex);
-    if (fields) {
-      field.bindControlPoints(fields);
-      fields.push(field);
-    }
-    else this.fieldsByEntity.set(field.entityIndex, [field]);
-  }
+  private readonly emitters = new PcfEmitters(this.root);
+  private readonly pcfFields = this.emitters.fields;
   /** 关闭发射的实体。PCF 仍推进已生成的粒子直到寿命结束。 */
   private readonly suppressed = new Set<number>();
   private readonly initiallySuppressed: ReadonlySet<number>;
@@ -1211,8 +1219,7 @@ export class ParticleSystems {
         }
         const field = new PcfEffectField(entity, { ...resolved.profile, layers: group }, texture, resolved.fallback);
         if (sky?.contains(entity.origin)) field.mesh.layers.set(SKY_LAYER);
-        this.addField(field);
-        this.root.add(field.mesh);
+        this.emitters.add(field);
         if (!startActive) {
           this.suppressed.add(entityIndex);
           field.deactivate();
@@ -1225,49 +1232,34 @@ export class ParticleSystems {
     // 构造时 rope/尾迹的顶点缓冲还是空的，算出来的包围球贴在原点，会把整片光效误剔除。
   }
 
-  private readonly clonedFields = new Set<number>();
-
   cloneEntity(src: number, dst: number, delta: readonly [number, number, number], rotation?: readonly [number, number, number]): boolean {
-    const sources = this.fieldsByEntity.get(src);
-    if (!sources || src === dst) return false;
-    this.removeEntity(dst);
-    this.clonedFields.add(dst);
-    for (const source of sources) {
-      const copy = source.cloneAt(dst, delta, rotation);
-      copy.mesh.layers.mask = source.mesh.layers.mask;
-      this.addField(copy);
-      this.root.add(copy.mesh);
-      if (!copy.active) this.suppressed.add(dst);
-    }
+    if (!this.emitters.clone(src, dst, delta, rotation)) return false;
+    if (this.emitters.byEntity.get(dst)?.some(field => field.active)) this.suppressed.delete(dst);
+    else this.suppressed.add(dst);
     return true;
   }
 
   removeEntity(index: number): boolean {
-    if (!this.clonedFields.delete(index)) return false;
-    this.fieldsByEntity.delete(index);
-    for (let i = this.pcfFields.length - 1; i >= 0; i--) {
-      const f = this.pcfFields[i];
-      if (f.entityIndex !== index) continue;
-      this.root.remove(f.mesh);
-      f.dispose();
-      this.pcfFields.splice(i, 1);
-    }
+    if (!this.emitters.remove(index)) return false;
     this.suppressed.delete(index);
     return true;
   }
 
   setEntityOffset(index: number, offset: readonly [number, number, number]): void {
-    this.fieldsByEntity.get(index)?.forEach(f => f.setOffset(offset));
+    this.emitters.byEntity.get(index)?.forEach(f => f.setOffset(offset));
   }
 
   setEntityRotation(index: number, angles: readonly [number, number, number]): void {
-    this.fieldsByEntity.get(index)?.forEach(f => f.setRotation(angles));
+    this.emitters.byEntity.get(index)?.forEach(f => f.setRotation(angles));
   }
 
   resetRoundState(): void {
-    for (const index of this.clonedFields) this.removeEntity(index);
+    this.emitters.reset();
     this.suppressed.clear();
     for (const index of this.initiallySuppressed) this.suppressed.add(index);
+    this.cullTagged = false;
+    for (const rope of this.ropes) rope.reset(!this.suppressed.has(rope.entityIndex));
+    for (const field of this.alchFields) field.reset(!this.suppressed.has(field.entityIndex));
     for (const field of this.pcfFields) {
       field.setOffset([0, 0, 0]);
       field.setRotation([0, 0, 0]);
@@ -1282,18 +1274,14 @@ export class ParticleSystems {
       this.ropes.some((r) => r.entityIndex === entityIndex) ||
       this.glowClusters.some((c) => c.ownerIndex === entityIndex) ||
       this.alchFields.some((f) => f.entityIndex === entityIndex) ||
-      this.pcfFields.some((f) => f.entityIndex === entityIndex);
+      this.emitters.byEntity.has(entityIndex);
     if (!owned) return false;
-    const wasSuppressed = this.suppressed.has(entityIndex);
+    const wasActive = !this.suppressed.has(entityIndex);
     if (active) this.suppressed.delete(entityIndex);
     else this.suppressed.add(entityIndex);
-    for (const f of this.pcfFields) {
-      if (f.entityIndex !== entityIndex) continue;
-      if (active) {
-        if (wasSuppressed) f.activate();
-      } else {
-        f.stopEmitting();
-      }
+    if (wasActive !== active) {
+      this.emitters.setActive(entityIndex, active);
+      if (active && this.ropes.some(rope => rope.entityIndex === entityIndex)) this.cullTagged = false;
     }
     return true;
   }
@@ -1304,7 +1292,7 @@ export class ParticleSystems {
     for (const r of this.ropes) if (r.entityIndex === entityIndex) owned = true;
     for (const c of this.glowClusters) if (c.ownerIndex === entityIndex) owned = true;
     for (const f of this.alchFields) if (f.entityIndex === entityIndex) owned = true;
-    for (const f of this.pcfFields) if (f.entityIndex === entityIndex) owned = true;
+    if (this.emitters.byEntity.has(entityIndex)) owned = true;
     return owned ? !this.suppressed.has(entityIndex) : null;
   }
 
@@ -1369,9 +1357,11 @@ export class ParticleSystems {
     // 不能放在首帧：此时 rope/点云顶点缓冲还是空的，算出的包围球贴在原点，必须跑完模拟再打标。
     if (this.cullTagged) this.cullByCamera(camera);
     for (const rope of this.ropes) {
-      if (this.suppressed.has(rope.entityIndex)) continue;
-      if (this.cullTagged && !rope.meshes.some((mesh) => mesh.visible)) continue;
-      rope.update(dt, camera);
+      const emitting = !this.suppressed.has(rope.entityIndex);
+      if (emitting && rope.hasRibbon && this.cullTagged && !rope.meshes.some(mesh => mesh.visible)) continue;
+      const hadRibbon = rope.hasRibbon;
+      rope.update(dt, camera, emitting);
+      if (!hadRibbon && rope.hasRibbon) this.cullTagged = false;
     }
     for (const motes of this.motes) {
       if (this.suppressed.has(motes.entityIndex)) continue;
@@ -1489,20 +1479,9 @@ export class ParticleSystems {
     }
     // alch 站点自己处理父层/子层槽位（内含弹道模拟与距离粗剔除）。
     for (const field of this.alchFields) {
-      if (this.suppressed.has(field.entityIndex)) field.collapse();
-      else field.update(dt, camera, this.basis);
+      field.update(dt, camera, this.basis, !this.suppressed.has(field.entityIndex));
     }
-    this.trailCounts.clear();
-    for (const field of this.pcfFields) {
-      const key = field.trailProfile;
-      if (key && field.active) this.trailCounts.set(key, (this.trailCounts.get(key) ?? 0) + 1);
-    }
-    for (const field of this.pcfFields) {
-      if (!field.active && !field.particleCount) continue;
-      const key = field.trailProfile;
-      field.update(dt, this.sky && field.mesh.layers.isEnabled(SKY_LAYER) ? this.sky.camera : camera,
-        key ? this.trailCounts.get(key) : 1);
-    }
+    this.emitters.update(dt, camera, this.sky?.camera);
     this.ballBatch.end();
     this.spriteBatch.end();
     this.trailBatch.end();
@@ -1510,11 +1489,10 @@ export class ParticleSystems {
 
   /** 初态 `start_active=0` / 运行期 `Stop` 的实体：顶层对象强制不可见（槽位在写批时塌掉）。 */
   private applyEntityGate(): void {
-    if (this.suppressed.size === 0) return;
     for (const rope of this.ropes) {
-      if (!this.suppressed.has(rope.entityIndex)) continue;
-      for (const mesh of rope.meshes) mesh.visible = false;
+      if (!rope.hasRibbon) for (const mesh of rope.meshes) mesh.visible = false;
     }
+    if (this.suppressed.size === 0) return;
     for (const motes of this.motes) {
       if (this.suppressed.has(motes.entityIndex)) motes.points.visible = false;
     }
@@ -1581,9 +1559,7 @@ export class ParticleSystems {
     this.ropes.length = 0;
     for (const field of this.alchFields) field.dispose();
     this.alchFields.length = 0;
-    for (const field of this.pcfFields) field.dispose();
-    this.pcfFields.length = 0;
-    this.fieldsByEntity.clear();
+    this.emitters.dispose();
     for (const texture of this.sheetTextures.values()) texture.dispose();
     this.sheetTextures.clear();
     for (const [bitmap, texture] of this.bitmapTextures) {
