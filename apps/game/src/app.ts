@@ -7,7 +7,7 @@ import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync } from '../pk
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
 import { loadKeymap, type BindableAction } from '../../../src/ts-shared/input/keymap.js';
-import { createDprWatcher, createMapReloadScheduler, installCloseGuard } from '../../../src/ts-shared/dom/browser-lifecycle.js';
+import { createDprWatcher, createMapLoader, installCloseGuard } from '../../../src/ts-shared/dom/browser-lifecycle.js';
 import { bindBuildRevCopy, optDom, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import {
   bindBspDropTarget,
@@ -38,7 +38,6 @@ import { RENDER_REV } from '../../../src/renderer-shared/scene/render-session.js
 import {
   createAppRuntime,
   type AppHooks,
-  type AppRuntime,
 } from '../../../src/ts-shared/app/app-runtime.js';
 import { createConfigSync, type ConfigSync } from '../../../src/ts-shared/app/config-sync.js';
 import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshness.js';
@@ -88,8 +87,6 @@ let renderer: RendererMain | null = null;
 let chatOverlay: ChatOverlay | null = null;
 /** 上一份回合阶段：只在进入 ended 的那一次输出结束提示。 */
 let lastRoundPhase: RoundPhase | null = null;
-/** 共享 bootstrap 实例：死亡阈值等「端侧决定时机」的下发必须经它。 */
-let appRuntime: AppRuntime<RuntimeConfig, RendererMain, InputBridge> | null = null;
 let panel: PanelController | null = null;
 let sceneReady = false;
 /** 本次页面只主动申请一次 Ctrl Blocker 网页模式；许可由扩展按次询问。 */
@@ -107,7 +104,7 @@ let wheelJumpPending = false;
 let currentMapName = '';
 let practice: ReturnType<typeof bindPractice>;
 
-/** game 薄入口：通道判定/renderMode/wasm 注入/桥接/渲染器与通用回调骨架/init·start/主线程 wasm 预热全部走共享 createAppRuntime（9 步固定序见 runtime 文件头）。 */
+/** game 薄入口：通道判定/renderMode/wasm 注入/桥接/渲染器与通用回调骨架/init·start/主线程 wasm 预热全部走共享 createAppRuntime。 */
 async function main(): Promise<void> {
   if (!dom.canvas) {
     console.error('[app] canvas#preview 未找到');
@@ -130,7 +127,6 @@ async function main(): Promise<void> {
     },
     createGameHooks(renderMode),
   );
-  appRuntime = runtime;
 
   // 3. 模块级引用直接指向 runtime 装配结果（面板/输入/载图与错误处理代码不改）
   chatOverlay = new ChatOverlay({ left: 12, bottom: 56 });
@@ -144,12 +140,6 @@ async function main(): Promise<void> {
     };
   }
   bridge = runtime.bridge;
-  if (!bridge) {
-    setError('InputBridge 装配未完成（bridgePhase=after-init 应在 init/start 后创建）');
-    return;
-  }
-
-  renderer.onMapPhysicsParam = (name, value) => bridge?.sendSetMapPhysicsParam(name, value);
 
   // 3.1 config 段同步实例：构造点=AppRuntime 就绪后；render 缺省（副作用全在 bridge.sendConfig 内）。
   // applyPatch 调端 applyConfigPatch（段缺失或非对象时静默返回）；send 直接走 bridge。
@@ -214,14 +204,13 @@ function resolveRenderMode(): 'main' | 'worker' {
 /** 读取构建注入的全局（内嵌 worker/wasm base64；dev 模式为 undefined）。 */
 const readEmbedded = readEmbeddedGlobal;
 
-/** game 端特有 hook：createAppRuntime 只负责通用 9 步骨架，端差异全部在这里声明。 */
+/** game 端特有 hook：声明本端的主线程装配差异。 */
 function createGameHooks(
   renderMode: 'main' | 'worker',
 ): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
   return {
     // 主线程 wasm 懒初始化（BspProcessor + PhysWorld 同模块；dist 内嵌 base64）
     ensureMainWasm,
-    deathThresholdPolicy: 'after-scene',
     createRenderer: () => new RendererMain(renderMode),
     createInputBridge: (ctx) => new InputBridge(ctx.renderer!, ctx.config),
     afterRendererStart: (ctx) => {
@@ -229,10 +218,6 @@ function createGameHooks(
       ctx.renderer?.installFrameProbe();
     },
     error: (message) => setError(message),
-    // 只记录；下发仍由 handleLoadBsp 在 buildPredictionWorld 之后经 bridge 发一次
-    onSceneLoaded: (deathY) => {
-      pendingDeathY = deathY;
-    },
   };
 }
 
@@ -329,25 +314,17 @@ function bindInput(): void {
     dom.fileInput?.click();
   });
 
-  const loadMapFile = async (file: File): Promise<void> => {
-    if (!renderer) return;
-    // 记住 File 引用（不复制字节、不额外占内存）：面板「重载类」项改完要重建这张图
-    lastMapFile = file;
-    await handleLoadBsp(file.name, await file.arrayBuffer());
-    // 解析失败由 handleLoadBsp 内部置错，sceneReady 保持 false。
-  };
-
   dom.fileInput?.addEventListener('change', async (e) => {
     const input = e.target as HTMLInputElement;
     const file = input.files?.[0];
     if (!file || !renderer) return;
     input.value = '';
-    await loadMapFile(file);
+    await mapLoader.open(file);
   });
 
   // 拖放 .bsp 载图。
   bindBspDropTarget((file) => {
-    void loadMapFile(file);
+    void mapLoader.open(file);
   });
 
   dom.respawnBtn?.addEventListener('click', () => bridge?.sendRespawn());
@@ -418,36 +395,44 @@ function startInputLoop(): void {
   bindRenderFrameLoop(renderer, sampleFrame);
 }
 
-/** 最近一次载入的地图文件引用（面板重载类项改完要重建它；File 引用不占内存）。 */
-let lastMapFile: File | null = null;
-/** loadScene 回调先记下场景包围盒最小 Y（death_y）；buildPredictionWorld 之后再下发——回调到达时 predPhys 还是 null，当场 setDeathY 是空跑。 */
-let pendingDeathY: number | null = null;
-/** 面板重载类项改完后自动重建已载入地图（250 ms 内多次写入只重建一次；未载图时提示载入后生效）。 */
-const mapReloader = createMapReloadScheduler({
-  getFile: () => lastMapFile,
-  onNoMap: () => setStatus('面板已改；当前未载入地图，载入后生效。', ''),
-  onReload: async (file) => handleLoadBsp(file.name, await file.arrayBuffer()),
-});
-function scheduleMapReload(): void {
-  mapReloader.schedule();
-}
-
-/** 主线程加载 BSP（物理与渲染均在主线程；BSP 解析优先短生命周期 Loader Worker，不可用回退主线程）。 */
-async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void> {
-  if (!renderer) {
-    setError('渲染器未就绪');
-    return;
-  }
-  // 换图清空上一张图的聊天提示。
-  chatOverlay?.clear();
-  lastRoundPhase = null;
-  // 存点按地图持久化：记录地图名并加载该地图存点列表（换地图清空/载入）
-  currentMapName = fileName.replace(/\.bsp$/i, '');
+function setCurrentMapName(name: string): void {
+  currentMapName = name;
   if (dom.panelMapName) {
     dom.panelMapName.textContent = currentMapName || '未载入';
     dom.panelMapName.title = currentMapName;
   }
-  renderPanelHandle?.sync(); // 顶部「未载入地图」状态行随之收起
+  renderPanelHandle?.sync();
+}
+
+const mapLoader = createMapLoader({
+  load: handleLoadBsp,
+  onNoMap: () => setStatus('面板已改；当前未载入地图，载入后生效。', ''),
+  onError: err => {
+    const msg = `BSP 解析失败: ${err instanceof Error ? err.message : String(err)}`;
+    sceneReady = false;
+    renderer?.disposeScene();
+    setCurrentMapName('');
+    setError(msg);
+    panel?.updateVisibility(false);
+    failLoading(msg);
+  },
+});
+function scheduleMapReload(): void {
+  mapLoader.scheduleReload();
+}
+
+async function handleLoadBsp(file: File): Promise<void> {
+  if (!renderer) throw new Error('渲染器未就绪');
+  const fileName = file.name;
+  // 换图清空上一张图的聊天提示。
+  chatOverlay?.clear();
+  lastRoundPhase = null;
+  // 存点按地图持久化：记录地图名并加载该地图存点列表（换地图清空/载入）
+  setCurrentMapName(fileName.replace(/\.bsp$/i, ''));
+  if (dom.spawnSelect) {
+    dom.spawnSelect.replaceChildren();
+    dom.spawnSelect.disabled = true;
+  }
   sceneReady = false;
   practice.loadMap(currentMapName);
   panel?.hide(true);
@@ -455,98 +440,79 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
   setStatus(`正在加载 ${fileName}（解析 BSP）...`, '');
   showLoading(fileName);
   await new Promise((r) => setTimeout(r, 0)); // 让 UI 先更新（解析耗时较长）
-  try {
-    await ensureMainWasm();
-    const { bundle, skyboxFaces, fogParams, skyCamera } = await runBspLoadPipeline({
-      worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
-      wasm: {
-        inlineB64: readEmbedded('__VBSP_WASM_B64__'),
-        mtzB64: readEmbedded('__VBSP_TEXTURES_MTZ_B64__'),
-        url: gameplayWasmUrl(),
-      },
-      bspBytes: bytes,
-      colliderEncoding: 'bin',
-      onProgress: (stage) => advanceLoading(stage),
-      createMainProcessor: (b) => new BspProcessor(b),
-      decodeVtfToPng: (v) => decode_vtf_to_png(v),
-      decompressMtz: decompress_mtz,
-    });
+  await ensureMainWasm();
+  const { bundle, skyboxFaces, fogParams, skyCamera } = await runBspLoadPipeline({
+    worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
+    wasm: {
+      inlineB64: readEmbedded('__VBSP_WASM_B64__'),
+      mtzB64: readEmbedded('__VBSP_TEXTURES_MTZ_B64__'),
+      url: gameplayWasmUrl(),
+    },
+    bspBytes: await file.arrayBuffer(),
+    colliderEncoding: 'bin',
+    onProgress: (stage) => advanceLoading(stage),
+    createMainProcessor: (b) => new BspProcessor(b),
+    decodeVtfToPng: (v) => decode_vtf_to_png(v),
+    decompressMtz: decompress_mtz,
+  });
 
-    // 渲染场景（GLB + PVS + spawn）
-    advanceLoading('构建渲染场景 (GLB)');
-    const useWorkerRender = resolveRenderMode() === 'worker';
-    const glbBytesLen = bundle.glbBytes.byteLength;
-    const skyboxTexture = useWorkerRender ? null : await buildSkyboxCubeTexture(skyboxFaces);
-    await renderer.loadScene({
-      type: 'scene-data',
-      glb: bundle.glbBytes,
-      spawnJson: bundle.spawnJson,
-      pvsJson: bundle.pvsJson,
-      mosaicManifest: bundle.mosaicManifest,
-      metadata: bundle.metadata,
-      spawn: bundle.spawn,
-      glbSizeKb: Math.round(bundle.glbBytes.byteLength / 1024),
-      numSpawnPoints: bundle.spawnList.length,
-      hasPvs: bundle.pvsJson.length > 2,
-      skyboxTexture,
-      skyboxFaces: useWorkerRender ? skyboxFaces : null,
-      fogParams,
-      skyCamera,
-      entityIoJson: bundle.entityIoJson,
-      colorCorrectionsJson: bundle.colorCorrectionsJson,
-      teleportJson: bundle.teleportJson,
-      mapName: currentMapName,
-    });
+  // 渲染场景（GLB + PVS + spawn）
+  advanceLoading('构建渲染场景 (GLB)');
+  const useWorkerRender = resolveRenderMode() === 'worker';
+  const glbBytesLen = bundle.glbBytes.byteLength;
+  const skyboxTexture = useWorkerRender ? null : await buildSkyboxCubeTexture(skyboxFaces);
+  await renderer.loadScene({
+    type: 'scene-data',
+    glb: bundle.glbBytes,
+    spawnJson: bundle.spawnJson,
+    pvsJson: bundle.pvsJson,
+    mosaicManifest: bundle.mosaicManifest,
+    metadata: bundle.metadata,
+    spawn: bundle.spawn,
+    glbSizeKb: Math.round(bundle.glbBytes.byteLength / 1024),
+    numSpawnPoints: bundle.spawnList.length,
+    hasPvs: bundle.pvsJson.length > 2,
+    skyboxTexture,
+    skyboxFaces: useWorkerRender ? skyboxFaces : null,
+    fogParams,
+    skyCamera,
+    entityIoJson: bundle.entityIoJson,
+    colorCorrectionsJson: bundle.colorCorrectionsJson,
+    teleportJson: bundle.teleportJson,
+    mapName: currentMapName,
+  });
 
-    // 主线程物理世界（唯一物理世界）
-    advanceLoading('构建物理世界');
-    // 二进制碰撞块直接交给主线程构建唯一物理世界。
-    renderer.buildPredictionWorld({
-      brushBin: bundle.brushBin,
-      triBin: bundle.triBin,
-      brushJson: bundle.brushJson,
-      triJson: bundle.triJson,
-      teleportJson: bundle.teleportJson,
-      spawn: bundle.spawn,
-    });
-    // 物理世界就绪后补设 death_y（loadScene 回调到达时 predPhys 尚未建立）。
-    if (pendingDeathY !== null) {
-      appRuntime?.sendDeathThreshold(pendingDeathY);
-      pendingDeathY = null;
-    }
-    // 单权威主线程物理：predPhys 即唯一世界，没有 Worker 权威实例，
-    // 也没有 world-bin 的跨线程 transfer / 权威帧同步。
-    // 出生点列表（spawn 下拉切换用）
-    renderer.setSpawnPoints(bundle.spawnList);
-    // 参数同步（主线程物理 + 面板/输入；含灵敏度，防操作分叉）
-    syncFullConfig();
-    renderer.setPredictionNoclip(config.physics.mode === 'noclip');
+  // 主线程物理世界（唯一物理世界）
+  advanceLoading('构建物理世界');
+  // 二进制碰撞块直接交给主线程构建唯一物理世界。
+  renderer.buildPredictionWorld(bundle);
+  // 单权威主线程物理：predPhys 即唯一世界，没有 Worker 权威实例，
+  // 也没有 world-bin 的跨线程 transfer / 权威帧同步。
+  // 出生点列表（spawn 下拉切换用）
+  renderer.setSpawnPoints(bundle.spawnList);
+  // 参数同步（主线程物理 + 面板/输入；含灵敏度，防操作分叉）
+  syncFullConfig();
+  renderer.setPredictionNoclip(config.physics.mode === 'noclip');
 
-    sceneReady = true;
-    if (!ctrlBlockerPrompted) {
-      ctrlBlockerPrompted = true;
-      requestCtrlBlockerGameMode();
-    }
-    setStatus(
-      `场景已加载（GLB ${Math.round(glbBytesLen / 1024)} KB，${bundle.metadata.numBrushes} brushes，` +
-        `${bundle.spawnList.length} 出生点）`,
-      'success',
-    );
-    // 出生点下拉
-    if (dom.spawnSelect) {
-      populateSpawnSelect(dom.spawnSelect, bundle.spawnJson);
-      dom.spawnSelect.disabled = false;
-    }
-    if (dom.respawnBtn) dom.respawnBtn.disabled = false;
-    // 加载完成：进度冲到 100 后隐藏（面板状态机：场景就绪 → 面板隐藏，等待锁定）
-    finishLoading();
-    panel?.updateVisibility(true);
-  } catch (err) {
-    const msg = `BSP 解析失败: ${err instanceof Error ? err.message : String(err)}`;
-    setError(msg);
-    renderer.disposeScene(); panel?.updateVisibility(sceneReady); // 加载失败：面板状态机复位（否则 M/ESC 一直被屏蔽）
-    failLoading(msg);
+  sceneReady = true;
+  if (!ctrlBlockerPrompted) {
+    ctrlBlockerPrompted = true;
+    requestCtrlBlockerGameMode();
   }
+  setStatus(
+    `场景已加载（GLB ${Math.round(glbBytesLen / 1024)} KB，${bundle.metadata.numBrushes} brushes，` +
+      `${bundle.spawnList.length} 出生点）`,
+    'success',
+  );
+  // 出生点下拉
+  if (dom.spawnSelect) {
+    populateSpawnSelect(dom.spawnSelect, bundle.spawnJson);
+    dom.spawnSelect.disabled = false;
+  }
+  if (dom.respawnBtn) dom.respawnBtn.disabled = false;
+  // 加载完成：进度冲到 100 后隐藏（面板状态机：场景就绪 → 面板隐藏，等待锁定）
+  finishLoading();
+  panel?.updateVisibility(true);
 }
 
 function syncFullConfig(): void {

@@ -165,7 +165,7 @@ export function buildPhysWorldData(phys: PhysWorldBuilder, world: RendererWorldD
 }
 
 /** debug/game `RendererMain` 的公共基座。 */
-export abstract class RendererMainBase {
+export abstract class RendererMainBase<P extends PredictionPhysApi & PhysWorldBuilder & { free(): void }> {
   /** 累计鼠标增量（`feedInput` 累加，每个物理步后清零）。 */
   protected pendingDx = 0;
   protected pendingDy = 0;
@@ -256,8 +256,34 @@ export abstract class RendererMainBase {
   /** 回合状态变化回调（端入口接聊天提示等）。 */
   onRoundStateChange: ((state: RoundState) => void) | null = null;
 
-  /** 子类返回当前渲染物理实例（未建世界时为 null）。 */
-  protected abstract getPredictionPhys(): PredictionPhysApi | null;
+  protected predPhys: P | null = null;
+  private deathY: number | null = null;
+
+  protected get predReady(): boolean { return this.predPhys !== null; }
+  protected getPredictionPhys(): P | null { return this.predPhys; }
+
+  /** 场景包围盒可能先于物理世界就绪。构建成功前不发布实例，失败时归还 WASM 内存。 */
+  protected bindPredictionWorld(phys: P, world: RendererWorldData): void {
+    try {
+      if (this.predPhys) throw new Error('切换物理世界前须先释放旧场景');
+      buildPhysWorldData(phys, world);
+      if (this.deathY !== null) phys.set_death_y(this.deathY);
+      this.predPhys = phys;
+    } catch (error) {
+      phys.free();
+      throw error;
+    }
+  }
+
+  protected releasePredictionWorld(): void {
+    const phys = this.predPhys;
+    this.predPhys = null;
+    this.deathY = null;
+    this.holdPoint = null;
+    this.snapCamera();
+    this.clearPendingInput();
+    phys?.free();
+  }
 
   /** 子类实现：按当前相机状态刷新渲染相机。 */
   protected abstract updateCamera(now: number): void;
@@ -550,6 +576,7 @@ export abstract class RendererMainBase {
 
   /** 设置掉落死亡 Y 阈值。 */
   setDeathY(y: number): void {
+    this.deathY = y;
     this.getPredictionPhys()?.set_death_y(y);
   }
 

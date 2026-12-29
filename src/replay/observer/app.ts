@@ -1,6 +1,6 @@
 /** WebSurf-viewer — BSP 地图预览 + Shavit `.replay` 记录回放 + Source `.dem` 录像回放。 */
 
-import { createDprWatcher, createMapReloadScheduler, installCloseGuard } from '../../ts-shared/dom/browser-lifecycle.js';
+import { createDprWatcher, createMapLoader, installCloseGuard } from '../../ts-shared/dom/browser-lifecycle.js';
 import { createLoadingOverlay } from '../../ts-shared/dom/loading-overlay.js';
 import { RENDER_REV } from '../../renderer-shared/scene/render-session.js';
 import { DEG2RAD, FLY_SPEED } from '../support/constants.js'; import { installPoseEntry, cameraPoseOf, feetFromCameraPose } from '../../renderer-shared/camera/pose-entry.js';
@@ -628,11 +628,6 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   /** 首访卡片上的两个选择按钮（`label.filebtn`，靠 `for` 转发到隐藏 input）；`guideBtns` 用于切换 busy 态。 */
   const guideBtns = Array.from(document.querySelectorAll<HTMLElement>('#guide .filebtn'));
 
-  let bspLoading = false;
-
-  /** 已装载的地图名。 */
-  let loadedMapName = '';
-
   /** 加载中：首访卡两个按钮 / 地图页「更换地图」都进 busy 态（`.busy` = 半透明 + 禁点）。 */
   function setLoadBusy(busy: boolean): void {
     for (const b of guideBtns) b.classList.toggle('busy', busy);
@@ -640,18 +635,28 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     if (bspFileInput) bspFileInput.disabled = busy;
   }
 
-  /** 最近一次载入的 BSP（面板重载类项改完要重建它）。 */
-  let lastBspFile: File | null = null;
-  /** 面板「重载类」项改完后的重建计时器（250 ms 内多次写入只重建一次）。 */
-
-  /** 重载类面板项改完后自动重建地图。 */
-  const mapReloader = createMapReloadScheduler({
-    getFile: () => lastBspFile,
+  let prevStatus = '';
+  const mapLoader = createMapLoader({
+    load: loadBsp,
     onNoMap: () => hud.flashStatus('面板已改；当前未载入地图，载入后生效', 5000),
-    onReload: (file) => loadBsp(file),
+    hasPreviousScene: () => scene.hasModel(),
+    onError: error => {
+      loadingOverlay.hide();
+      queueMicrotask(() => displayPanelHandle?.sync());
+      const [human, raw] = humanizeBspError(error);
+      console.error('[viewer] BSP 加载失败:', error);
+      if (!scene.hasModel()) {
+        hud.setStatus(`BSP 加载失败：${human}`);
+        hud.showGuide();
+        hud.showGuideError(human, raw);
+      } else {
+        hud.setStatus(prevStatus);
+        hud.flashStatus(`新地图加载失败：${human}`, 5000);
+      }
+    },
   });
   function scheduleMapReload(): void {
-    mapReloader.schedule();
+    mapLoader.scheduleReload();
   }
 
   const loadingOverlay = createLoadingOverlay(() => ({
@@ -663,16 +668,11 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   }));
 
   async function loadBsp(file: File): Promise<void> {
-    lastBspFile = file;
-    if (bspLoading) return;
-    bspLoading = true;
-    // 关闭确认（Ctrl+W）在这里就武装：与 game 的 `handleLoadBsp`、debug 的 `routeFile` 同口径（两边都在解析之前赋值）。
-    loadedMapName = file.name;
     displayPanelHandle?.sync(); // 顶部「未载入地图」状态行随之收起
     setLoadBusy(true);
     hud.hideGuide();
     loadingOverlay.show(file.name);
-    const prevStatus = hud.statusText(); // 换图失败后要还原的旧地图摘要
+    prevStatus = hud.statusText(); // 换图失败后要还原的旧地图摘要
     try {
       hud.setStatus(`正在解析 ${file.name}（主线程 BSP 解析）…`);
       const result: BspLoadResult = await loadBspFile(bindings, file, (stage) => {
@@ -697,7 +697,6 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
       // （都走 resolveInitialSpawn 这一个入口）。
       const init = resolveInitialSpawn(result.spawnPoints, result.primary, currentBox);
       mapPanel?.setMap(result, currentBox, init?.index);
-      loadedMapName = file.name; // 与换图入口同口径（守卫在交文件时就已武装，这里只是重复一次同名赋值）
       updateReplayMapStatus();
 
       const glbKb = Math.round(result.glbBytes.byteLength / 1024);
@@ -707,21 +706,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
           `${result.spawnPoints.length} 出生点，GLB ${glbKb} KB${initialPoseNote(init)}`,
       );
       loadingOverlay.finish();
-    } catch (e) {
-      loadingOverlay.hide();
-      const [human, raw] = humanizeBspError(e);
-      console.error('[viewer] BSP 加载失败:', e);
-      if (!scene.hasModel()) {
-        hud.setStatus(`BSP 加载失败：${human}`);
-        hud.showGuide();
-        hud.showGuideError(human, raw);
-      } else {
-        // 换图失败：临时提示 5s，然后还原旧地图的常驻摘要（不把「正在解析」卡在状态行）
-        hud.setStatus(prevStatus);
-        hud.flashStatus(`新地图加载失败：${human}`, 5000);
-      }
     } finally {
-      bspLoading = false;
       setLoadBusy(false);
     }
   }
@@ -752,7 +737,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     const file = bspFileInput.files?.[0];
     bspFileInput.value = '';
     if (file) {
-      void loadBsp(file);
+      void mapLoader.open(file);
     }
   });
   // 引导层第二条按钮走的输入：不预设类型，一律按内容分派
@@ -785,7 +770,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
   async function routeFile(file: File): Promise<void> {
     const kind = await sniffFileKind(file);
     if (kind === 'bsp') {
-      await loadBsp(file);
+      await mapLoader.open(file);
       return;
     }
     if (kind === 'replay' || kind === 'rec') {
@@ -978,7 +963,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
         const resp = await fetch(bspUrl);
         if (!resp.ok) throw new Error(`BSP → HTTP ${resp.status}（${bspUrl}）`);
         const file = new File([await resp.arrayBuffer()], nameOf(bspUrl));
-        await loadBsp(file);
+        if (!await mapLoader.open(file)) return;
       }
       if (replayUrl) {
         activateTab('replay');
@@ -1486,7 +1471,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
     const api = createRenderPanelApi({
       app: 'viewer',
       allowGlobalSwitches: inspect,
-      hasMap: () => loadedMapName !== '',
+      hasMap: () => mapLoader.file !== null,
       onPrefApplied(item, value) {
         const s = scene as ViewerScene | undefined;
         if (item.pref === 'culling.distance') s?.setCullDistance(Number(value));
@@ -1519,7 +1504,7 @@ export function startObserver(bindings: ObserverBindings, inspect = false, simul
 
   // 关闭确认兜底（Ctrl+W 防误关）浏览器不允许页面用 keydown preventDefault 拦截 Ctrl+W 这类浏览器快捷键，但 beforeunload 可以：标签页关闭 / 刷新 / 离开前弹原生确认框
   installCloseGuard(() => ({
-    hasMap: loadedMapName !== '',
+    hasMap: mapLoader.file !== null,
     hasSession: sessions.replay.ready || sessions.demo.ready || compareSession.ready,
   }));
 }

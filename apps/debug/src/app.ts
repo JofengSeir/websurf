@@ -1,7 +1,7 @@
 /** apps/debug 的主线程装配入口。 */
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
-import { createDprWatcher, createMapReloadScheduler, installCloseGuard } from '../../../src/ts-shared/dom/browser-lifecycle.js';
+import { createDprWatcher, createMapLoader, installCloseGuard } from '../../../src/ts-shared/dom/browser-lifecycle.js';
 import { applyCrosshairDom, bindBuildRevCopy, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
 import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
 import { loadKeymap, codeLabel } from '../../../src/ts-shared/input/keymap.js';
@@ -268,15 +268,11 @@ let ctrlBlockerPrompted = false;
 const game = new GameState();
 let zoneJumpTargets: ZoneJumpTarget[] = [];
 
-/** 场景死亡阈值 Y（rendererMain.onSceneLoaded 的回调入参）：写主线程物理； handleLoadBsp 在主线程物理重建后再写一次。 */
-let sceneDeathY: number | null = null;
-
 // 自定义传送点的 localStorage 分组键（当前地图名）
 let teleportMapName = '';
 let practice: ReturnType<typeof bindPractice>;
 let uiVhvLinear = false;
-/** 最近一次加载的 BSP 文件（__wsInput.reloadForTest 重建世界用；诊断入口）。 */
-let lastBspFile: File | null = null;
+
 /** 滚轮连跳脉冲：滚轮事件置位，下一次输入循环并进按键掩码后清零。 */
 let wheelJumpPending = false;
 
@@ -288,9 +284,9 @@ const inputReplay = createInputReplayHarness({
 	isPointerLocked: () => pointerLock.isLocked(),
 	resetKeyboard: () => keyboard.reset(),
 	reloadForTest: () => {
-		const file = lastBspFile;
+		const file = mapLoader.file;
 		if (!file) return Promise.resolve({ ok: false, reason: 'no-bsp-loaded' });
-		return handleBspFile(file).then(() => ({ ok: true }));
+		return mapLoader.open(file).then(ok => ({ ok }));
 	},
 });
 
@@ -405,8 +401,6 @@ async function main(): Promise<void> {
 		};
 	}
 
-	// 地图 servercommand 物理参数：写入面板参数表（来源记地图）并刷新快照。
-	rendererMain.onMapPhysicsParam = (name, value) => inputBridge?.sendSetMapPhysicsParam(name, value);
 	rendererMain.getRouteJumpParams = () => inputBridge?.getJumpSimulationParams() ?? null;
 	rendererMain.onZonesLoaded = (layout) => applyLoadedZones(layout);
 	rendererMain.onActiveZonesChange = (zones) => game.onActiveZonesChange(zones);
@@ -462,13 +456,11 @@ async function main(): Promise<void> {
 /** 读取构建注入的全局（内嵌 worker/wasm/纹理包 base64；dev 模式为 undefined）。 */
 const readEmbedded = readEmbeddedGlobal;
 
-/** debug 端特有 hook：createAppRuntime 只负责通用 9 步骨架，端差异全部在这里声明。 */
+/** debug 端特有 hook：声明本端的主线程装配差异。 */
 function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
 	return {
 		// 主线程 wasm 懒初始化：runtime 预热与解析 BSP 前 await 共用同一个幂等 Promise
 		ensureMainWasm,
-		// debug：onSceneLoaded 立即下发（handleLoadBsp 拿到场景后还会再发一次）
-		deathThresholdPolicy: 'immediate',
 		createRenderer: () => {
 			const renderer = new RendererMain();
 			renderer.onCullStats = updateCullStatsUI;
@@ -481,10 +473,6 @@ function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> 
 			applyRenderDebugSwitches(readRenderPrefs().debug);
 		},
 		error: (message) => setError(message),
-		onSceneLoaded: (deathY) => {
-			// 阈值由 runtime 按 policy 立即下发；这里只记录端侧副本
-			sceneDeathY = deathY;
-		},
 	};
 }
 
@@ -1287,12 +1275,12 @@ function bindUI(): void {
 		const input = e.target as HTMLInputElement;
 		const file = input.files?.[0];
 		if (!file) return;
-		await handleBspFile(file);
 		input.value = '';
+		await mapLoader.open(file);
 	});
 
 	bindBspDropTarget((file) => {
-		void handleBspFile(file);
+		void mapLoader.open(file);
 	});
 
 	// 碰撞来源（加载地图时生效；切换后需重新加载）
@@ -1661,51 +1649,47 @@ function buildPredictionParams(config: RuntimeConfig): Record<string, unknown> {
 	return buildDebugPredictionParams(config);
 }
 
-/** 面板「重载类」项改完后的防抖重建调度器（默认 250 ms 内多次写入只重建一次）；无已载入地图时提示载入后生效。 */
-const mapReloader = createMapReloadScheduler({
-	getFile: () => lastBspFile,
-	onNoMap: () => setStatus('面板已改；当前未载入地图，载入后生效。', ''),
-	onReload: async (file) => handleLoadBsp(file.name, await file.arrayBuffer()),
-});
-function scheduleMapReload(): void {
-	mapReloader.schedule();
+function disposeMap(): void {
+	sceneReady = false;
+	inputBridge?.attachWorld(null);
+	rendererMain?.disposeScene();
 }
 
-/** 文件入口：读字节 → 主线程解析（BspProcessor → 渲染 + 物理世界）。 */
-async function handleBspFile(file: File): Promise<void> {
-	lastBspFile = file; // 供 __wsInput.reloadForTest 重建世界（诊断用）
-	if (!inputBridge) {
-		setError('输入桥接未就绪');
-		return;
-	}
-	// 内存重置：先卸载旧地图的全部渲染资源（GPU geometry/material/纹理 +
-	// LOD/PVS/碰撞可视化 + 主线程物理实例），防止多次加载地图累积泄漏
-	rendererMain?.disposeScene();
-	sceneReady = false;
-	teleportMapName = file.name;
-	practice.loadMap(file.name);
-	renderPanelHandle?.sync(); // 顶部「未载入地图」状态行随之收起
-	// 换地图重置出生点传送去重（新地图选相同索引也应生效）
-	spawnPicker?.reset();
-	if (dom.spawnSelect) dom.spawnSelect.innerHTML = '';
-	setError(''); setStatus(`正在加载 ${file.name}（解析 BSP）...`, '');
-	// 让 UI 先更新（解析耗时较长）
-	await new Promise((r) => setTimeout(r, 0));
-	try {
-		await ensureMainWasm();
-		await handleLoadBsp(file.name, await file.arrayBuffer());
-		featurePanelsHandle?.sync();
-		debugRoundPanelHandle?.sync();
-		debugWeaponPanelHandle?.sync();
-	} catch (err) {
+const mapLoader = createMapLoader({
+	load: handleBspFile,
+	onNoMap: () => setStatus('面板已改；当前未载入地图，载入后生效。', ''),
+	onError: err => {
 		const msg = err instanceof Error ? err.message : String(err);
+		disposeMap();
+		teleportMapName = '';
+		renderPanelHandle?.sync();
 		setError(`BSP 解析失败: ${msg}`);
 		loadingOverlay.fail(msg);
-		rendererMain?.disposeScene();
-	}
+	},
+});
+function scheduleMapReload(): void {
+	mapLoader.scheduleReload();
 }
 
-/** 主线程解析 BSP（参照 game handleLoadBsp 顺序）： BspProcessor → metadata → 借用导出（brush/tri/spawn/teleport/pvs）→ mosaicManif */
+async function handleBspFile(file: File): Promise<void> {
+	if (!inputBridge || !rendererMain) throw new Error('渲染器或输入桥接未就绪');
+	disposeMap();
+	teleportMapName = file.name;
+	practice.loadMap(file.name);
+	renderPanelHandle?.sync();
+	spawnPicker?.reset();
+	if (dom.spawnSelect) dom.spawnSelect.innerHTML = '';
+	setError('');
+	setStatus(`正在加载 ${file.name}（解析 BSP）...`, '');
+	loadingOverlay.show(file.name);
+	await new Promise(resolve => setTimeout(resolve, 0));
+	await ensureMainWasm();
+	await handleLoadBsp(file.name, await file.arrayBuffer());
+	featurePanelsHandle?.sync();
+	debugRoundPanelHandle?.sync();
+	debugWeaponPanelHandle?.sync();
+}
+
 const loadingOverlay = createLoadingOverlay(() => ({
 	overlay: document.getElementById('loadingOverlay'),
 	sub: document.getElementById('loadingSub'),
@@ -1720,8 +1704,6 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	// 换图清空上一张图的聊天提示（倒计时/关卡台词不应跨图残留）。
 	chatOverlay?.clear();
 	lastRoundPhase = null;
-	loadingOverlay.show(fileName);
-	await new Promise((r) => setTimeout(r, 0));
 	const { bundle, skyboxFaces, fogParams, skyCamera } = await runBspLoadPipeline({
 		worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
 		wasm: {
@@ -1791,14 +1773,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	} as typeof sceneData)) ?? null;
 	// 主线程物理世界（唯一物理渲染线）
 	loadingOverlay.advance('构建物理世界');
-	rendererMain.buildPredictionWorld({
-		brushBin: bundle.brushBin,
-		triBin: bundle.triBin,
-		brushJson: bundle.brushJson,
-		triJson: bundle.triJson,
-		teleportJson: bundle.teleportJson,
-		spawn: bundle.spawn,
-	});
+	rendererMain.buildPredictionWorld(bundle);
 	// 出生点列表（spawn 下拉切换用）：主线程权威物理的 teleport_to_spawn 索引。
 	const spawnList = bundle.spawnList;
 	rendererMain.setSpawnPoints(spawnList);
@@ -1813,12 +1788,8 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 	// 绑定刚建好的物理实例：重放面板手动参数/碰撞箱（面板值优先于配置默认值）并刷新快照。
 	inputBridge?.attachWorld(rendererMain.getPhysWorld());
 	syncFullConfig();
-	// 死亡阈值重发：保险起见再写一次（runtime 的 onSceneLoaded 已按策略下发）
-	if (sceneDeathY !== null) {
-		inputBridge?.sendSetDeathThreshold(sceneDeathY);
-	}
 
-	// 计时挑战状态机重置（初始出生点；死亡阈值由 onSceneLoaded 设置）
+	// 计时挑战状态机重置（初始出生点）
 	game.reset();
 	game.setInitialSpawn(
 		{ x: bundle.spawn.x, y: bundle.spawn.y, z: bundle.spawn.z },

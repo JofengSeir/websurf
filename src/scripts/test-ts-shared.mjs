@@ -5385,7 +5385,45 @@ const {
   qeEquivalentDx,
   bindAdaptiveMouseDelta,
 } = await loadTsBundle('src/ts-shared/input/input-layer.ts', 'input-layer');
-const { shouldConfirmClose, DPR_CHECK_EVERY_DEFAULT, createDprWatcher } = await loadTsBundle('src/ts-shared/dom/browser-lifecycle.ts', 'browser-lifecycle');
+const { createMapLoader, shouldConfirmClose, DPR_CHECK_EVERY_DEFAULT, createDprWatcher } = await loadTsBundle('src/ts-shared/dom/browser-lifecycle.ts', 'browser-lifecycle');
+
+test('连续换图串行执行，只保留最后一次选择，失败后按场景状态重载', async () => {
+  const calls = [];
+  const errors = [];
+  let finish;
+  let retained = true;
+  const loader = createMapLoader({
+    load: async file => {
+      calls.push(file.name);
+      if (file.name === 'a') await new Promise(resolve => { finish = resolve; });
+      if (file.name === 'bad') throw new Error('bad');
+    },
+    onError: e => errors.push(e.message),
+    onNoMap: () => calls.push('empty'),
+    hasPreviousScene: () => retained,
+    delayMs: 0,
+  });
+  const first = loader.open({ name: 'a' });
+  const skipped = loader.open({ name: 'b' });
+  const last = loader.open({ name: 'c' });
+  assert.equal(await skipped, false);
+  assert.deepEqual(calls, ['a']);
+  finish();
+  assert.deepEqual(await Promise.all([first, last]), [true, true]);
+  loader.scheduleReload();
+  assert.equal(await loader.open({ name: 'bad' }), false);
+  assert.equal(loader.file.name, 'c');
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(calls, ['a', 'c', 'bad']);
+  loader.scheduleReload();
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(calls, ['a', 'c', 'bad', 'c']);
+  retained = false;
+  await loader.open({ name: 'bad' });
+  assert.equal(loader.file, null);
+  assert.deepEqual(errors, ['bad', 'bad']);
+});
+
 
 test('mouse-buffer: 未锁定不产出、锁定首事件丢弃、超限削平保留符号', () => {
   const buffer = new MouseBuffer();
@@ -10234,6 +10272,33 @@ test('prop: AddOutput 动态修改 targetname/classname 实时同步 EntityList 
 
 
 const { computeCameraPhaseAlpha, RendererMainBase } = await loadTsBundle('src/ts-shared/app/renderer-main-base.ts', 'renderer-main-base-prop');
+
+test('物理世界只在构建成功后发布，换图不继承死亡阈值或积压输入', () => {
+  const host = new RendererMainBase();
+  const calls = [];
+  const world = { spawn: { x: 0, y: 0, z: 0, yawDeg: 0 } };
+  const phys = { build_world() {}, set_death_y: y => calls.push(y), free: () => calls.push('free') };
+  host.setDeathY(-20);
+  assert.throws(() => host.bindPredictionWorld({
+    ...phys, build_world() { throw new Error('failed'); },
+  }, world), /failed/);
+  assert.equal(host.predReady, false);
+  host.bindPredictionWorld(phys, world);
+  assert.equal(host.getPredictionPhys(), phys);
+  assert.deepEqual(calls, ['free', -20]);
+  host.pendingKeys = 7;
+  host.physicsAccumulator = 0.5;
+  host.releasePredictionWorld();
+  host.releasePredictionWorld();
+  assert.equal(host.pendingKeys, 0);
+  assert.equal(host.physicsAccumulator, 0);
+  host.bindPredictionWorld({ ...phys }, world);
+  assert.deepEqual(calls, ['free', -20, 'free']);
+  host.setDeathY(-40);
+  assert.equal(calls.at(-1), -40);
+  host.releasePredictionWorld();
+});
+
 
 test('地图重力和移速倍率按面板基准计算，重开后复用的物理世界不保留倍率', () => {
   const renderer = new RendererMainBase();

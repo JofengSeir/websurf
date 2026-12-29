@@ -24,7 +24,6 @@ import {
 import { createSimClock, type SimClockStats } from '../../../../src/ts-shared/app/sim-clock.js';
 import {
   RendererMainBase,
-  buildPhysWorldData,
   type RendererWorldData,
 } from '../../../../src/ts-shared/app/renderer-main-base.js';
 import { M_YAW } from '../../../../src/ts-shared/input/input-layer.js';
@@ -36,7 +35,7 @@ import type { AttackResult, FrameOverlay, ViewRay } from '../../../../src/render
 const VIEW_PITCH_CLAMP = 89;
 
 /** 主线程渲染器（职责与数据流见文件头）；实例由 `apps/game/src/app.ts` 创建并驱动。 */
-export class RendererMain extends RendererMainBase {
+export class RendererMain extends RendererMainBase<PhysWorld> {
   /** 共享渲染会话的本地别名（`init` 建会话；物理/探针/回放既有读点；只读，不另建实例）。 */
   private renderer: THREE.WebGLRenderer | null = null;
   private scene: THREE.Scene | null = null;
@@ -53,10 +52,6 @@ export class RendererMain extends RendererMainBase {
   private running = false;
 
   // 主线程唯一物理线
-  /** 主线程物理实例（`buildPredictionWorld` 建、`disposeScene` 置空）：世界、碰撞、传送、死亡判定都在它内部，`tick` 每帧推进一次。 */
-  private predPhys: PhysWorld | null = null;
-  /** 主线程物理是否就绪（`tick` 的物理分支由它把关）。 */
-  private predReady = false;
   private readonly _inputScratch = { keys: 0, dx: 0, dy: 0 };
   private readonly _planRun = { run: true };
   private readonly _planSkip = { run: false };
@@ -188,8 +183,6 @@ export class RendererMain extends RendererMainBase {
   /** 渲染前钩子：由 app.ts 注入按键、Q/E 转向与滚轮跳采样，确保在同帧渲染前入队。 */
   onBeforeRender: ((now: number) => void) | null = null;
 
-  /** 场景装载完成回调（`loadScene` 用场景包围盒最小 Y 调用一次）；`apps/game/src/app.ts` 注册它并转成 `setDeathY`。 */
-  onSceneLoaded: ((deathThresholdY: number) => void) | null = null;
 
   /** 实体系统观测回调：I/O 输入、宿主副作用请求都会送到这里（缺省丢弃）。 */
   onEntityEvent: ((event: EntityEvent) => void) | null = null;
@@ -247,7 +240,7 @@ export class RendererMain extends RendererMainBase {
     installPacingDiag(this.pacer);
   }
 
-  /** 装载一张地图到渲染场景：GLB → 场景（摘灯 → lightmap → 分块合并 → 受光材质终扫 → 预编译）→ 相机 near/far → PVS/LOD 注册 → 剔除距离 → `onSceneLoaded` → 画质 manifest 与当前档位。 */
+  /** 装载一张地图到渲染场景：GLB → 场景（摘灯 → lightmap → 分块合并 → 受光材质终扫 → 预编译）→ 相机 near/far → PVS/LOD 注册 → 剔除距离 → 死亡阈值 → 画质 manifest 与当前档位。 */
   async loadScene(data: SceneDataMessage): Promise<void> {
     const mosaicManifest = data.mosaicManifest
       ? (JSON.parse(data.mosaicManifest) as Record<string, string>)
@@ -255,7 +248,7 @@ export class RendererMain extends RendererMainBase {
     if (this.workerClient) {
       const res = await this.workerClient.loadScene(data, mosaicManifest, this.config.texture.quality);
       this.pendingInjectReport = res.applied;
-      this.onSceneLoaded?.(res.deathThresholdY);
+      this.setDeathY(res.deathThresholdY);
       this.lastEntityIoJson = data.entityIoJson;
       this.setupGameplay(data.entityIoJson, data.teleportJson, data.mapName ?? data.metadata?.mapName);
       return;
@@ -274,8 +267,7 @@ export class RendererMain extends RendererMainBase {
       colorCorrectionsJson: data.colorCorrectionsJson ?? null,
     });
     this.pendingInjectReport = result.applied;
-    // 回传场景包围盒最小 Y（`onSceneLoaded` 的调用方把它当死亡阈值转给 setDeathY）
-    this.onSceneLoaded?.(result.bbox.min.y);
+    this.setDeathY(result.bbox.min.y);
     // brush 实体可见性索引必须在 `setupGameplay` 前建：实体装载期 logic_auto 等
     // 可能立刻触发 brush 开关，晚建会把首批事件判成「未定位」丢掉（debug 端同序）。
     this.brushVisibility?.dispose();
@@ -382,18 +374,9 @@ export class RendererMain extends RendererMainBase {
     this.workerClient?.disposeScene();
     // wasm 句柄显式释放。PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆，
     // 反复换图会持续增长 wasm 内存；free 后该实例不能再被使用（下方同步清空引用）。
-    this.predPhys?.free();
-    this.predPhys = null;
-    // 换图清掉按 C 冻结的位姿：holdPoint 是旧地图坐标，残留会让新图首帧被拉回旧图位置。
-    this.holdPoint = null;
-    this.predReady = false;
-    this.physicsAccumulator = 0;
-    this.snapCamera();
+    this.releasePredictionWorld();
     // 复位物理帧时基（共享呈现循环持有 lastTickMs）。
     this.presentation?.resetTimebase();
-    this.pendingDx = 0;
-    this.pendingDy = 0;
-    this.pendingKeys = 0;
     // 换图：注入生效性统计要对新场景重跑（否则第二张图不再报告注入状态）
     this.pendingInjectReport = false;
     this.injectReported = false;
@@ -459,8 +442,7 @@ export class RendererMain extends RendererMainBase {
   /** 建主线程物理世界（唯一物理线：世界 + 碰撞 + 输入 + 传送），并复位呈现循环时基。 */
   buildPredictionWorld(world: RendererWorldData): void {
     const phys = new PhysWorld();
-    buildPhysWorldData(phys, world);
-    this.predPhys = phys;
+    this.bindPredictionWorld(phys, world);
     // 物理世界就绪后用 `MASK_SOLID` 口径重新截断 env_laser（共享会话持有光束对象）：
     // 零体积线段扫掠只认实体 brush，触发体 / nodraw / 水面天然被忽略。
     this.session?.setLaserPhysicsTrace((s, e) => {
@@ -474,7 +456,6 @@ export class RendererMain extends RendererMainBase {
         this.workerClient.sendEntityCmd({ kind: 'laser-clips', fractions });
       }
     }
-    this.predReady = true;
     this.syncPoseToSab();
     // 新世界从整步开始，不继承上一张图的物理累加余量。
     this.physicsAccumulator = 0;
@@ -498,11 +479,6 @@ export class RendererMain extends RendererMainBase {
 
   /** 绑定后的 rAF 回调（`start` 与 `tick` 都把它交给 rAF，避免每次 bind 产生新函数）。 */
   private readonly boundTick = this.tick.bind(this);
-
-  /** 基座 `setSpawnPoints` / `getCurrentVel` 等物理同步方法读取的物理实例（基座只认结构接口）。 */
-  protected getPredictionPhys(): PhysWorld | null {
-    return this.predPhys;
-  }
 
   private setupGameplay(entityIoJson?: string, teleportJson?: string, mapName?: string): void {
     this.setupGameplayHost(entityIoJson, {

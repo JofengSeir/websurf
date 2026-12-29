@@ -32,7 +32,6 @@ import {
 import { createSimClock, type SimClockStats } from '../../../../src/ts-shared/app/sim-clock.js';
 import {
   RendererMainBase,
-  buildPhysWorldData,
   type CameraState,
   type RendererWorldData,
 } from '../../../../src/ts-shared/app/renderer-main-base.js';
@@ -114,7 +113,7 @@ function readLocalDebugFlag(key: string, fallback: boolean): boolean {
 }
 
 /** 主线程渲染器：持有 WebGL 渲染器、场景、相机与全部子管理器。物理按固定 tick 步进，相机在 `stepVisual` / `updateCamera` 里按前后两份物理状态插值，视角按计算步消费。 */
-export class RendererMain extends RendererMainBase {
+export class RendererMain extends RendererMainBase<PhysWorld> {
   /** 三端唯一渲染会话（`init` 建）：renderer/scene/camera 与所有共享渲染步骤都在里面。 */
   /** 合并几何上的实体级可见性（`func_brush`/门开关时隐藏/恢复区间；与 game 共用共享模块）。 */
   /** 可交互机关高亮与按钮连锁连线（载图建、换图释放；只读实体数据，不改状态）。 */
@@ -255,11 +254,6 @@ export class RendererMain extends RendererMainBase {
   onActiveZonesChange?: (activeZones: readonly MapZone[]) => void;
   private zoneBoxesVisible = false;
 
-  // 主线程物理线（渲染直读 state，无插值副本）
-  /** 渲染物理实例：`buildPredictionWorld` 里构造并 `build_world`，`disposeScene` 置空。 */
-  private predPhys: PhysWorld | null = null;
-  /** 物理就绪标记：`buildPredictionWorld` 置真；`tick` 据此决定是否推进物理、是否渲染。 */
-  private predReady = false;
   /** noclip 标记（`setPredictionNoclip` 写入并透传 Rust `set_noclip`）：为真时 `tick` 跳过近平面探测。 */
   private noclipActive = false;
   private readonly pacer = new FramePacer({ renderMode: 'main' });
@@ -335,13 +329,8 @@ export class RendererMain extends RendererMainBase {
   /** 单步闸门（诊断用，见 `setManualSteps`）：为真时 `tick` 每帧最多推进 `stepQuota` 个物理步，配额耗尽即跳过物理推进（渲染与统计照常），用于把物理步进次数与 rAF 次数解耦。 */
   private stepGated = false;
   private stepQuota = 0;
-  /** 死亡 Y 阈值：`loadScene` 末尾经 `onSceneLoaded` 回调上报，`setDeathY` 记录并透传物理实例。 */
-  private deathY: number | null = null;
-
   /** 剔除统计回调（app.ts 注册为 HUD 刷新；`emitCullStats` 最多每 100ms 触发一次）。 */
   onCullStats: ((stats: CullStatsLike) => void) | null = null;
-  /** 场景加载完成回调：`loadScene` 末尾传出场景包围盒最小 Y（死亡阈值的下界）。 */
-  onSceneLoaded: ((deathThresholdY: number) => void) | null = null;
   /** 实体系统观测回调：I/O 输入、宿主副作用请求都会送到这里（缺省丢弃）。 */
   onEntityEvent: ((event: EntityEvent) => void) | null = null;
   /** 地图聊天文本回调（`point_servercommand` / `point_clientcommand` 的 `say ...`）。 */
@@ -508,11 +497,6 @@ export class RendererMain extends RendererMainBase {
   /** 当前物理固定步长（Hz；呈现循环按此累积步进）。 */
   physicsTickHz(): number {
     return this.physicsTickRate;
-  }
-
-  /** 基座 `setSpawnPoints` / `getCurrentVel` 的物理实例入口（各端通过 PredictionPhysApi 提供）。 */
-  protected getPredictionPhys(): PhysWorld | null {
-    return this.predPhys;
   }
 
   /** 视觉/呈现线：每个计算步（默认 1000Hz）独立推进，与固定步长物理解耦。只消费 `feedInput` 入队的鼠标增量并摆相机；不写 PhysWorld、不推进实体 I/O。 */
@@ -841,26 +825,15 @@ export class RendererMain extends RendererMainBase {
 
     // 渲染物理线状态清零（待喂输入一并清掉）
     // wasm 句柄显式释放（PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆）。
-    this.predPhys?.free();
-    this.predPhys = null;
-    this.predReady = false;
-    // 换图残留的固定步累加器 / 单步闸门 / 位姿冻结：不清会让新图首帧继承旧图余量，
-    // 或继续按旧图姿态冻结相机。
-    this.physicsAccumulator = 0;
+    this.releasePredictionWorld();
     this.stepGated = false;
     this.stepQuota = 0;
     this.poseHold = null;
-    this.holdPoint = null;
-    this.pendingDx = 0;
-    this.pendingDy = 0;
-    this.pendingKeys = 0;
     this.noclipActive = false;
-    this.snapCamera();
     // 换图/重建物理后时基清零（共享呈现循环持有 lastTickMs，首帧重新取 1/64 秒）
     this.presentation?.resetTimebase();
     // 速度突降诊断的跨帧基准也清掉，避免换图后第一帧拿旧图的速度做比较
     this.dropDiagLast = null;
-    this.deathY = null;
     // 换图时停掉飞行复播（轨迹本身保留：同一张图重载后还能直接 seek）
     this.stopFlightPlayback();
     this.needsRender = true;
@@ -928,7 +901,7 @@ export class RendererMain extends RendererMainBase {
     this.config.lod.cullDistance = result.defaultCull;
 
     this.needsRender = true;
-    this.onSceneLoaded?.(result.bbox.min.y);
+    this.setDeathY(result.bbox.min.y);
     // 实体级可见性：必须在 `setupGameplay` 前建（实体装载期 logic_auto 等事件可能
     // 立刻触发 brush 开关），否则首批事件会被判「未定位」丢掉。
     this.brushVisibility?.dispose();
@@ -1640,11 +1613,7 @@ export class RendererMain extends RendererMainBase {
   /** 主线程构建 PhysWorld（唯一物理：世界+碰撞+输入+渲染）。 */
   buildPredictionWorld(world: RendererWorldData): void {
     const phys = new PhysWorld();
-    buildPhysWorldData(phys, world);
-    if (this.deathY !== null) {
-      phys.set_death_y(this.deathY);
-    }
-    this.predPhys = phys;
+    this.bindPredictionWorld(phys, world);
     // 物理世界就绪后用 `MASK_SOLID` 口径重新截断 env_laser：零体积线段扫掠只认实体 brush，
     // 触发体 / nodraw / 水面天然被忽略（改用渲染网格 Raycaster 会把梁误截，坡上应有的光线消失）。
     // 光束对象由共享会话持有（载图期装配），这里只把「物理线截断函数」注入给它。
@@ -1652,7 +1621,6 @@ export class RendererMain extends RendererMainBase {
       const r = phys.debug_line_trace(s.x, s.y, s.z, e.x, e.y, e.z);
       return r[0];
     });
-    this.predReady = true;
     this.noclipActive = false;
     this.pacer.resetTiming();
     this.presentation?.resetTimebase();
@@ -1807,12 +1775,6 @@ export class RendererMain extends RendererMainBase {
   /** 合并后的渲染场景根（核心呈现层遍历几何用；只读，不暴露 three 具体类型）。换图后 `session` 里的 root 会重建，消费方须重新取。 */
   getSceneRoot(): unknown {
     return this.scene;
-  }
-
-  /** 设置死亡 Y 阈值（loadScene 后由 onSceneLoaded 回调传入）。 */
-  override setDeathY(y: number): void {
-    this.deathY = y;
-    super.setDeathY(y);
   }
 
   /** 位置突变归零（显式重置允许覆盖：respawn/teleport/noclip 切换/检查点回退）：把状态写进主线程 PhysWorld 并让相机直接贴齐。 */

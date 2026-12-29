@@ -1,38 +1,74 @@
 /** 浏览器生命周期通用工具：地图重载防抖调度、关闭确认守卫与跨屏 DPR 轮询。 */
 
-/** 地图重载防抖调度器选项：把批量写入 `apply === 'rebuild'` 渲染项的多次触发合并为一次地图重建（默认 250ms）。 */
-export interface MapReloadSchedulerOptions<T> {
-  getFile: () => T | null;
-  onReload: (file: T) => void | Promise<void>;
-  onNoMap?: () => void;
-  delayMs?: number;
+interface MapLoadRequest {
+  file: File;
+  finish: (loaded: boolean) => void;
 }
 
-export function createMapReloadScheduler<T>(opts: MapReloadSchedulerOptions<T>): {
-  schedule: () => void;
-  cancel: () => void;
-} {
-  const delayMs = opts.delayMs ?? 250;
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  const cancel = (): void => {
-    if (timer !== null) {
-      clearTimeout(timer);
-      timer = null;
-    }
+/** 同一渲染会话串行换图。只排队最后一次选择，在轮到它时才读取文件字节。 */
+export function createMapLoader(opts: {
+  load: (file: File) => Promise<void>;
+  onError: (error: unknown) => void;
+  onNoMap: () => void;
+  /** 观察端解析失败时可能仍显示原场景，重载应继续指向原文件。 */
+  hasPreviousScene?: () => boolean;
+  delayMs?: number;
+}) {
+  let loaded: File | null = null;
+  let active: File | null = null;
+  let pending: MapLoadRequest | null = null;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const cancelTimer = (): void => {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
   };
-  const schedule = (): void => {
-    cancel();
-    timer = setTimeout(() => {
-      timer = null;
-      const file = opts.getFile();
-      if (!file) {
-        opts.onNoMap?.();
-        return;
+
+  async function run(request: MapLoadRequest): Promise<void> {
+    active = request.file;
+    let success = false;
+    try {
+      await opts.load(request.file);
+      loaded = request.file;
+      success = true;
+    } catch (error) {
+      if (!opts.hasPreviousScene?.()) loaded = null;
+      opts.onError(error);
+    } finally {
+      active = null;
+      request.finish(success);
+      if (pending) {
+        const next = pending;
+        pending = null;
+        void run(next);
       }
-      void opts.onReload(file);
-    }, delayMs);
-  };
-  return { schedule, cancel };
+    }
+  }
+
+  function open(file: File): Promise<boolean> {
+    cancelTimer();
+    return new Promise(resolve => {
+      const job = { file, finish: resolve };
+      if (!active) void run(job);
+      else {
+        pending?.finish(false);
+        pending = job;
+      }
+    });
+  }
+
+  function scheduleReload(): void {
+    cancelTimer();
+    // 待开始的请求本来就会读取最新配置，不必再排一次。
+    if (pending) return;
+    timer = setTimeout(() => {
+      timer = undefined;
+      const file = active ?? loaded;
+      if (file) void open(file);
+      else opts.onNoMap();
+    }, opts.delayMs ?? 250);
+  }
+
+  return { open, scheduleReload, get file() { return pending?.file ?? active ?? loaded; } };
 }
 
 /** 关闭确认（`beforeunload`）的唯一判据。 */
