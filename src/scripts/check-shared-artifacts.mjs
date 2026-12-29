@@ -198,6 +198,7 @@ const CORE_MODULES = [
  * 非实现分叉）。登记时必须写清原因；条目若已无差异 ⇒ FAIL（白名单过期）。
  */
 const KNOWN_CONTENT_DIFF_ALLOW = new Map([
+  ['src/ts-shared/materials/defaults.ts', 'debug 的练习包导出引用 compactMtz，game 不含该调用（esbuild 摇树裁剪差异）'],
   ['src/ts-shared/app/profile.ts', 'debug 引用 mode/observing/simulating，game 仅引用 preferences（esbuild 摇树裁剪差异）'],
   ['src/renderer-shared/camera/pose-entry.ts', 'debug 多 poseHold 注入点（回放/飞行相机）'],
   ['src/ts-shared/app/dom-helpers.ts', 'debug 经 replay 引用通用 DOM 构造器，game 引用 optDom（esbuild 摇树裁剪差异）'],
