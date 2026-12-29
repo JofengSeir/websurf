@@ -199,7 +199,6 @@ const CORE_MODULES = [
  */
 const KNOWN_CONTENT_DIFF_ALLOW = new Map([
   ['src/ts-shared/app/profile.ts', 'debug 引用 mode/observing/simulating，game 仅引用 preferences（esbuild 摇树裁剪差异）'],
-  ['src/ts-shared/wasm/loader.ts', 'debug 走内嵌 wasm（__VBSP_WASM_B64__）分支，产物级条件差异'],
   ['src/renderer-shared/camera/pose-entry.ts', 'debug 多 poseHold 注入点（回放/飞行相机）'],
   ['src/ts-shared/app/dom-helpers.ts', 'debug 经 replay 引用通用 DOM 构造器，game 引用 optDom（esbuild 摇树裁剪差异）'],
   ['src/ts-shared/app/play-session.ts', 'game 额外引用 createAttackFeedback / createKeyHudController / createSpeedHudController（esbuild 摇树裁剪差异）'],
@@ -253,7 +252,6 @@ const FORBIDDEN_IN_VIEWER = [
  * maxRatio 用于让「已知且可解释」的差异保持静默。
  */
 const LINE_COUNT_ALLOW = new Map([
-  ['src/ts-shared/wasm/loader.ts', { maxRatio: 1.4, reason: 'debug 内嵌 wasm 分支只在 debug 产物展开' }],
   ['src/ts-shared/app/play-session.ts', { maxRatio: 3.2, reason: 'game 额外引用 HUD/开火反馈控制器，debug 摇树裁剪后仅保留拖放/出生点/QE/帧循环' }],
   ['src/ts-shared/app/dom-helpers.ts', { maxRatio: 4.5, reason: 'debug/viewer 引用通用 DOM 构造器，game 摇树裁剪后仅保留 optDom/状态栏/准星辅助' }],
 ]);
