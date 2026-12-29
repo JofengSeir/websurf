@@ -83,6 +83,7 @@ export interface CloneEntitySpec {
 
 /** 宿主侧运行期能力；由 `EntitySystem` 实现，避免实体层反向依赖系统层。 */
 export interface EntityRuntime {
+  traceInput?: (target: Entity, ...args: Parameters<Entity['acceptInput']>) => void;
   readonly host: EntityHost;
   now(): number;
   removeEntity(entity: Entity): void;
@@ -142,6 +143,8 @@ function keyFieldValue(type: KeyFieldType, raw: string): unknown {
 
 /** 一个地图实体实例。 */
 export class Entity implements EntityLike {
+  /** 运行期模板副本对应的原图编号，实例编号仍用 index。 */
+  templateSource?: number;
   readonly index: number;
   readonly classChain: readonly EntityClass[];
   readonly runtime: EntityRuntime;
@@ -402,6 +405,7 @@ export class Entity implements EntityLike {
     outputID: number,
   ): boolean {
     if (this.markedForDeletion) return false;
+    this.runtime.traceInput?.(this, name, activator, caller, value, outputID);
     const lower = name.toLowerCase();
     for (const cls of this.classChain) {
       for (const def of cls.inputs ?? []) {

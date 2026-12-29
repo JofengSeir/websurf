@@ -43,6 +43,7 @@ function heapLess(a: HeapNode, b: HeapNode): boolean {
 }
 
 export class EventQueue {
+  trace?: (phase: 'queue' | 'cancel', event: QueuedEvent) => void;
   constructor(
     private readonly now: () => number = () => 0,
     private readonly list?: IEntityList<EntityLike>,
@@ -129,6 +130,7 @@ export class EventQueue {
   /** 入堆：O(log Q)。 */
   private insert(ev: QueuedEvent): void {
     const node: HeapNode = { fireTime: ev.fireTime, seq: this.nextSeq++, event: ev };
+    this.trace?.('queue', ev);
     this.heap.push(node);
     this.siftUp(this.heap.length - 1);
   }
@@ -270,15 +272,21 @@ export class EventQueue {
 
   /** `CancelEvents(pCaller)`：取消由该实体发出的全部待处理事件（logic_relay 用）。 */
   cancelEvents(caller: EntityLike | null): void {
-    this.heap = this.heap.filter((node) => node.event.caller !== caller);
+    this.heap = this.heap.filter(({ event }) => {
+      if (event.caller !== caller) return true;
+      this.trace?.('cancel', event);
+      return false;
+    });
     this.heapify();
   }
 
   cancelEventOn(target: EntityLike, inputName: string): void {
     const key = inputName.toLowerCase();
-    this.heap = this.heap.filter(
-      (node) => !(node.event.entTarget === target && node.event.targetInput.toLowerCase() === key),
-    );
+    this.heap = this.heap.filter(({ event }) => {
+      if (event.entTarget !== target || event.targetInput.toLowerCase() !== key) return true;
+      this.trace?.('cancel', event);
+      return false;
+    });
     this.heapify();
   }
 
@@ -290,6 +298,7 @@ export class EventQueue {
   }
 
   clear(): void {
+    if (this.trace) for (const event of this.snapshot()) this.trace('cancel', event);
     this.heap.length = 0;
   }
 }

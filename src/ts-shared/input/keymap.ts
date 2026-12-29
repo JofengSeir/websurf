@@ -1,7 +1,7 @@
 /** 可配置键位表：action → `KeyboardEvent.code[]`（每个动作可绑定多个 code）。 */
 
 import type { KeyState } from './keyboard.js';
-import { preferences } from '../app/profile.js';
+import { offlinePractice, preferences } from '../app/profile.js';
 
 /** 可绑定的动作（`KeyState` 的字段，wheelJump 除外——滚轮专用，不在此配置）。 */
 export type BindableAction = Exclude<keyof KeyState, 'wheelJump'> | 'noclip';
@@ -28,7 +28,8 @@ export const DEFAULT_KEYMAP: Record<BindableAction, string[]> = {
   left: ['KeyA', 'ArrowLeft'],
   right: ['KeyD', 'ArrowRight'],
   jump: ['Space'],
-  duck: ['ControlLeft', 'ControlRight'],
+  duck: offlinePractice
+    ? ['KeyB', 'ControlLeft', 'ControlRight'] : ['ControlLeft', 'ControlRight'],
   sprint: ['ShiftLeft', 'ShiftRight'],
   reset: ['KeyZ'],
   yawLeft: ['KeyQ'],
@@ -38,7 +39,8 @@ export const DEFAULT_KEYMAP: Record<BindableAction, string[]> = {
 
 /** localStorage 存储键。 */
 const STORAGE_KEY = (globalThis as { __VBSP_APP__?: string }).__VBSP_APP__ === 'debug'
-  ? 'websurf-debug.keymap.v1' : 'websurf-game.keymap.v1';
+  ? 'websurf-debug.keymap.v1' : offlinePractice
+    ? 'websurf-practice.keymap.v1' : 'websurf-game.keymap.v1';
 
 /** 读取持久化键位：缺省或无有效字段时返回默认表的深拷贝。逐动作合并——存储里有数组的动作照用（允许空数组，即用户把该动作的键全删了 = 禁用该动作），缺字段或字段不是数组的动作保留默认值。 */
 export function loadKeymap(): Record<BindableAction, string[]> {

@@ -1144,6 +1144,16 @@
     .kempty { font-size: 11px; color: var(--muted); }
     #keyRecHint:not(.show) { display: none; }
     #keyRecHint { position: sticky; top: 0; z-index: 4; margin: 4px 0; padding: 6px 8px; font-size: 11px; color: var(--accent); background: #1d1914; border: 1px solid rgba(217, 151, 63, 0.5); border-radius: var(--r); }
+
+#scenarioEditor .sc-row { display: flex; gap: 5px; margin: 6px 0; }
+#scenarioEditor .sc-row > :not([hidden]) { flex: 1 1 auto; min-width: 0; }
+#scenarioEditor :is(select, textarea, input:not([type=file])) {
+  width: 100%; box-sizing: border-box; font: 12px/1.5 monospace; padding: 5px;
+  background: #141310; color: #eee; border: 1px solid #49453d; margin: 2px 0;
+}
+#scenarioEditor p, #scenarioEditor output { font: 12px/1.5 system-ui; overflow-wrap: anywhere; }
+#scenarioEditor output { color: #f5bf72; }
+#scenarioEditor input[hidden] { display: none; }
 </style>
 </head>
 <body>
@@ -1192,6 +1202,7 @@
               <button id="zoneTeleportBtn" disabled title="传送到选中关卡/奖励关起点">传送</button>
             </div>
             <div class="hint diagnostic-only hidden" id="zoneSummary"></div>
+            <div class="diagnostic-only" id="scenarioEditor"></div>
             <div class="ctrl-checkbox-row ctrl-full" id="zeRouteEnableRow">
               <input type="checkbox" id="zeRouteEnable" />
               <label for="zeRouteEnable" title="仅 debug 按需启用：在 ze_* 地图上显示当前 T 传送落点到人类目标的进攻路线与 3D 箭头；取消勾选立即释放">ZE 僵尸进攻路线</label>

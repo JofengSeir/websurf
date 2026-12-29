@@ -328,6 +328,8 @@ export async function loadDefaultsForBsp(
     candidateGroups?: string[][];
   },
 ): Promise<string> {
+  const embedded = (globalThis as { __practiceTextures?: string }).__practiceTextures;
+  if (embedded) return embedded;
   const embeddedMtz =
     opts?.embeddedMtzB64 ??
     (globalThis as unknown as { __VBSP_TEXTURES_MTZ_B64__?: string }).__VBSP_TEXTURES_MTZ_B64__;
@@ -405,6 +407,25 @@ export async function loadDefaultsForBsp(
     return loadDefaultsJson(decompressMtz, opts);
   }
 
+  console.log(
+    `[load-bsp] 按需加载默认纹理包（MTZ7 Range）: 命中 ${keyToPid.size}/${opts.candidateGroups.length} 键, ` +
+      `请求 ${spans.length} 片, 下载 ${(downloadedBytes / 1024).toFixed(1)} KB (缓存复用 ${cacheHits})`,
+  );
+  return encodeSubset(index, keyToPid, ambigGuardStems, pid => blobCache.get(pid));
+}
+
+/** 导出练习包时，即使服务器不支持 Range 也只内嵌本图依赖的纹理。 */
+export function compactMtz(bytes: Uint8Array, parse: ParseMtzIndex, groups: string[][]): string {
+  const index = parseRawIndexJson(parse(bytes));
+  const { keyToPid, ambigGuardStems } = resolveFallbackCandidates(index, groups);
+  return encodeSubset(index, keyToPid, ambigGuardStems, pid => {
+    const [, , start, length] = index.payloads[pid];
+    return bytes.subarray(start, start + length);
+  });
+}
+
+function encodeSubset(index: Mtz7Index, keyToPid: Map<string, number>, ambigGuardStems: string[],
+  read: (pid: number) => Uint8Array | undefined): string {
   const out: Record<string, string> = {};
   const canonByPid = new Map<number, string>();
   for (const [k, pid] of keyToPid) {
@@ -413,7 +434,7 @@ export async function loadDefaultsForBsp(
       out[k] = `#ref ${canon}`;
       continue;
     }
-    const blob = blobCache.get(pid);
+    const blob = read(pid);
     const meta = index.payloads[pid];
     if (!blob || !meta) continue;
     canonByPid.set(pid, k);
@@ -423,9 +444,5 @@ export async function loadDefaultsForBsp(
     out[`materials/__ambig__/${stem}`] = '';
   }
 
-  console.log(
-    `[load-bsp] 按需加载默认纹理包（MTZ7 Range）: 命中 ${keyToPid.size}/${opts.candidateGroups.length} 键, ` +
-      `请求 ${spans.length} 片, 下载 ${(downloadedBytes / 1024).toFixed(1)} KB (缓存复用 ${cacheHits})`,
-  );
   return JSON.stringify(out);
 }

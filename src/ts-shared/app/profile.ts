@@ -5,6 +5,7 @@ function debugMode(): DebugMode {
   const value = new URLSearchParams(location.search).get('mode');
   return value === 'game' || value === 'viewer' ? value : 'debug';
 }
+export const offlinePractice = !!(globalThis as { __practice?: unknown }).__practice;
 export const mode = debugMode();
 export const simulating = mode === 'game' || mode === 'viewer';
 export const observing = mode === 'viewer';

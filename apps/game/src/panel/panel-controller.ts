@@ -19,7 +19,9 @@ import {
   productOptimize,
 } from '../../../../src/renderer-shared/config/optimize-flags.js';
 
-const PREFS = 'vbsp:gameControls:v1';
+import { offlinePractice } from '../../../../src/ts-shared/app/profile.js';
+
+const PREFS = offlinePractice ? 'vbsp:practiceControls:v1' : 'vbsp:gameControls:v1';
 
 /** 还原面板偏好（委托共享 `restoreControlPrefs`）。 */
 export function restoreControls(config: RuntimeConfig, raw: unknown): void {
@@ -47,7 +49,7 @@ export class PanelController {
   ) {
     try {
       const controls = localStorage.getItem(PREFS);
-      const raw = JSON.parse(controls ?? localStorage.getItem('vbsp:panelPrefs') ?? 'null');
+      const raw = JSON.parse(controls ?? (offlinePractice ? null : localStorage.getItem('vbsp:panelPrefs')) ?? 'null');
       if (controls || raw?.__version === 2) restoreControls(config, raw);
     } catch (err) { console.warn('[game] 读取设置失败', err); }
     const rp = readRenderPrefs();
@@ -174,7 +176,7 @@ export class PanelController {
     const optimizeReset = document.getElementById('optimizeReset');
     if (optimizeReset) {
       optimizeReset.onclick = () => {
-        this.config.optimize = productOptimize('game');
+        this.config.optimize = productOptimize(offlinePractice ? 'practice' : 'game');
         this.config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
         this.renderer.setOptimizeFlags(this.config.optimize);
         this.renderer.setComputeRateCap(COMPUTE_CAP_DEFAULT);
@@ -198,7 +200,7 @@ export class PanelController {
         this.config.hud.showFps = defHud.showFps;
         this.config.hud.speedMode = defHud.speedMode;
         this.config.hud.crosshair = defHud.crosshair;
-        this.config.optimize = productOptimize('game');
+        this.config.optimize = productOptimize(offlinePractice ? 'practice' : 'game');
         this.config.physics.computeRateCap = COMPUTE_CAP_DEFAULT;
         this.renderer.setOptimizeFlags(this.config.optimize);
         this.renderer.setComputeRateCap(COMPUTE_CAP_DEFAULT);

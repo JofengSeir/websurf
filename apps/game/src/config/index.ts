@@ -1,5 +1,6 @@
 /** game 端运行时配置：扩展共享配置基座，补齐 game 专属物理参数与地图参数映射。 */
 
+import { offlinePractice } from '../../../../src/ts-shared/app/profile.js';
 import { LIGHTING_PRESENTATION_DEFAULTS } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { buildPhysicsParams as sharedBuildPhysicsParams } from '../../../../src/ts-shared/phys/params.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../../src/ts-shared/phys/param-defaults.js';
@@ -60,6 +61,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
   lockTickRate: false,
   physics: {
     ...DEFAULT_BASE_PHYSICS,
+    bhopSpeedClamp: offlinePractice || DEFAULT_BASE_PHYSICS.bhopSpeedClamp,
     tickRate: LOCKED_TICK_RATE,
     pushOut: PHYSICS_PARAM_DEFAULTS.pushOut,
     pushOutOnlyWhenSolid: PHYSICS_PARAM_DEFAULTS.pushOutOnlyWhenSolid,
@@ -79,7 +81,7 @@ export const DEFAULT_CONFIG: RuntimeConfig = {
     ambientScale: 1,
     mode: 'baked',
   },
-  optimize: productOptimize('game'),
+  optimize: productOptimize(offlinePractice ? 'practice' : 'game'),
 };
 
 export function createConfig(): RuntimeConfig {

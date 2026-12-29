@@ -22,6 +22,7 @@ export interface ThrusterEventData extends EntityEventData {
 }
 
 export interface AttachEntityOptions {
+  beforeLoad?: (system: EntitySystem) => void;
   ownsTeleport?(entity: number, target: string): boolean;
   /** `buildWorldBundle.entityIoJson`；缺省 / 空串 ⇒ 不装配。 */
   entityIoJson?: string;
@@ -153,6 +154,7 @@ export function attachEntitySystem(options: AttachEntityOptions): EntitySystem |
       onEntitySpawnedPost: options.onEntitySpawnedPost,
       onEntityRemoved: options.onEntityRemoved,
     });
+    options.beforeLoad?.(system);
     system.load(options.entityIoJson);
     const stats = system.stats();
     console.info(

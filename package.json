@@ -3,6 +3,7 @@
   "private": true,
   "description": "WebSurf 仓库根：承载跨工程共享的 npm 依赖（src/renderer-shared 等共享层由此解析 three）与少量流程/门禁脚本。",
   "scripts": {
+    "build:scenario": "node src/scripts/build-scenario.mjs",
     "check:render-parity": "node src/scripts/check-render-parity.mjs",
     "check:shaders": "node src/scripts/check-shader-anchors.mjs",
     "check:visual-loop": "node src/scripts/check-visual-loop.mjs",

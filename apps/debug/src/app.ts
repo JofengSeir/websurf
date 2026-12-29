@@ -3,6 +3,8 @@ import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
 import { createDprWatcher, createMapLoader, installCloseGuard } from '../../../src/ts-shared/dom/browser-lifecycle.js';
 import { applyCrosshairDom, bindBuildRevCopy, readEmbeddedGlobal, setStatusBadge } from '../../../src/ts-shared/app/dom-helpers.js';
+import { mountEditor } from '../../../src/debug-tools/scenario/editor.js';
+import { bindScenarioPlayer } from '../../../src/ts-shared/scenario/player.js';
 import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
 import { loadKeymap, codeLabel } from '../../../src/ts-shared/input/keymap.js';
 import { mode, observing, preferences, simulating } from '../../../src/ts-shared/app/profile.js';
@@ -1652,7 +1654,10 @@ function buildPredictionParams(config: RuntimeConfig): Record<string, unknown> {
 	return buildDebugPredictionParams(config);
 }
 
+let disposeEditor: (() => void) | undefined;
 function disposeMap(): void {
+	disposeEditor?.();
+	disposeEditor = undefined;
 	scenarioSource = null;
 	sceneReady = false;
 	inputBridge?.attachWorld(null);
@@ -1689,6 +1694,12 @@ async function handleBspFile(file: File): Promise<void> {
 	await new Promise(resolve => setTimeout(resolve, 0));
 	await ensureMainWasm();
 	await handleLoadBsp(file.name, await file.arrayBuffer());
+	if (!simulating && scenarioSource) {
+		const host = rendererMain;
+		const player = bindScenarioPlayer(scene => { host.poseHold = null; host.startScenario(scene); });
+		disposeEditor = mountEditor(document.getElementById('scenarioEditor')!, host, file, scenarioSource,
+			player.launch, { BspProcessor, decompress_mtz, parse_mtz_index });
+	}
 	featurePanelsHandle?.sync();
 	debugRoundPanelHandle?.sync();
 	debugWeaponPanelHandle?.sync();

@@ -208,6 +208,7 @@ export const BASE_MOVE_SPEEDS: Record<'run_speed' | 'walk_speed' | 'crouch_speed
 };
 
 export interface EntityGameplayOptions {
+  beforeEntityLoad?: (system: EntitySystem) => void;
   /** 宿主持有的未乘地图倍率的面板值，随参数补丁更新。 */
   baseSpeeds?: Readonly<typeof BASE_MOVE_SPEEDS>;
   /** 当前玩家物理状态（每帧读；实体 touch / 区域判定都用它）。 */
@@ -785,9 +786,11 @@ export class EntityGameplay {
       // 同图重开保留实体系统实例；重新执行 spawn/activate，使 logic_auto 再次 OnMultiNewRound。
       attached = this.entitySystem;
       attached.setLoadOptions({ loadType, multiplayer, roundRestart: true });
+      this.options.beforeEntityLoad?.(attached);
       attached.load(entityIoJson);
     } else {
       attached = attachEntitySystem({
+        beforeLoad: this.options.beforeEntityLoad,
         ownsTeleport: (index, target) => this.options.getPhys()?.owns_teleport?.(index, target) ?? false,
         entityIoJson: entityIoJson ?? undefined,
         getPlayerState: () => {

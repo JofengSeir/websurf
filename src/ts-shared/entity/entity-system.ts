@@ -99,6 +99,7 @@ export class EntitySystem implements EntityRuntime {
   readonly allowDynamicOutputs: boolean;
   private worldTime = 0;
   readonly entList = new EntityList(() => this.playerEntity);
+  traceInput?: EntityRuntime['traceInput'];
   readonly eventQueue = new EventQueue(() => this.worldTime, this.entList);
   readonly events: EntityEvent[] = [];
 
@@ -224,6 +225,7 @@ export class EntitySystem implements EntityRuntime {
       const fixedProps = fixupEntityProps(spec.props, spec.suffix, spec.memberNames);
       const chain = resolveClassChain(spec.classname, (m) => this.log(m));
       const entity = new Entity(dstIndex, spec.classname, fixedProps, chain, this);
+      entity.templateSource = spec.srcIndex;
       entity.volumes = spec.rotation
         ? transformVolumes(spec.volumes, spec.origin, spec.delta, spec.rotation)
         : translateVolumes(spec.volumes, spec.delta);

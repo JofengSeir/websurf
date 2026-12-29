@@ -1,3 +1,4 @@
+import { advanceWait, enterScene, type Scene } from '../scenario/scene.js';
 /** debug ↔ game 共用的 renderer 主类基座：两端 `RendererMain` 的相机槽位池、视觉视角队列、待喂输入、出生点/速度查询、物理参数/传送/重生、实体 I/O 宿主装配与物理世界构建共用同一实现。 */
 
 import {
@@ -9,7 +10,7 @@ import type { PredictionPhysState } from './player-presentation.js';
 import type { SimClock } from './sim-clock.js';
 import { interpolateBrushEuler, worldVec3 } from '../coords.js';
 import { BASE_MOVE_SPEEDS, EntityGameplay, type VScriptRuntimeLike } from '../gameplay/entity-gameplay.js';
-import type { EntitySystemStats } from '../entity/entity-system.js';
+import type { EntitySystem, EntitySystemStats } from '../entity/entity-system.js';
 import type { RawPlayerState } from '../entity/host.js';
 import type { EntityEvent, ThrusterState, WorldTextUpdate } from '../entity/types.js';
 import type { MapLoadType } from '../entity/classes/logic.js';
@@ -636,6 +637,30 @@ export abstract class RendererMainBase<P extends PredictionPhysApi & PhysWorldBu
     return this.hostSession?.getLightingMode() ?? 'baked';
   }
 
+  onPlayerDeath?: () => void;
+  beforeEntityLoad?: (system: EntitySystem) => void;
+  get scenarioSystem() { return this.gameplay?.system ?? null; }
+
+  private seeking = false;
+  advanceScenario(seconds: number): void {
+    if (!this.gameplay || seconds <= 0 || seconds > 300) return;
+    this.seeking = true;
+    try { advanceWait(this.gameplay, seconds); } finally { this.seeking = false; }
+  }
+
+  startScenario(scene: Scene): void {
+    if (!this.gameplay || !this.getPredictionPhys()) throw new Error('请先加载玩法地图');
+    this.seeking = !!scene.leadIn;
+    try {
+      enterScene(this.gameplay, scene, () => {
+        this.setHoldPoint(null);
+        this.setPredictionNoclip(false);
+        const [x, y, z] = scene.spawn;
+        this.loadSavepoint({ x, y, z, yaw: scene.yaw, pitch: scene.pitch, vx: 0, vy: 0, vz: 0, onGround: false });
+      });
+    } finally { this.seeking = false; }
+  }
+
   /** 读完整物理状态（位置/朝向/速度/着地），存点采样用；物理未建时返回全零。 */
   getFullState(): PlayerFullState {
     const phys = this.getPredictionPhys();
@@ -773,6 +798,7 @@ export abstract class RendererMainBase<P extends PredictionPhysApi & PhysWorldBu
     this.brushOffsetTracks.clear();
     this.brushRotTracks.clear();
     this.gameplay = new EntityGameplay({
+      beforeEntityLoad: system => this.beforeEntityLoad?.(system),
       baseSpeeds: this.baseSpeeds,
       getPlayerState: () =>
         ((this.getPredictionPhys()?.state() as RawPlayerState | undefined) ?? { posX: 0, posY: 0, posZ: 0 }),
@@ -794,7 +820,7 @@ export abstract class RendererMainBase<P extends PredictionPhysApi & PhysWorldBu
         this.weapons?.onEntityEvent(event);
         opts.onEntityEvent?.(event);
       },
-      onChatMessage: opts.onChatMessage,
+      onChatMessage: text => { if (!this.seeking) opts.onChatMessage?.(text); },
       onMapPhysicsParam: opts.onMapPhysicsParam,
       onZonesLoaded: opts.onZonesLoaded,
       onActiveZonesChange: opts.onActiveZonesChange,
@@ -802,7 +828,10 @@ export abstract class RendererMainBase<P extends PredictionPhysApi & PhysWorldBu
       multiplayer: opts.multiplayer,
       roundRestart: opts.roundRestart,
       vscriptRuntime: opts.vscriptRuntime,
-      onPlayerHealthChange: opts.onPlayerHealthChange,
+      onPlayerHealthChange: (health, alive) => {
+        opts.onPlayerHealthChange?.(health, alive);
+        if (!alive) this.onPlayerDeath?.();
+      },
       onPlayerTeamChange: opts.onPlayerTeamChange,
       onRoundStateChange: (state) => {
         opts.onRoundStateChange?.(state);

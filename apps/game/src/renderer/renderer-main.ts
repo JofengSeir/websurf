@@ -98,6 +98,7 @@ export class RendererMain extends RendererMainBase<PhysWorld> {
         afterTick: () => this.applyPracticeHold(),
         onPhysEvent: (event) => {
           const ev = event as { kind?: string } | null;
+          if (ev?.kind === 'death') this.onPlayerDeath?.();
           if (ev && (ev.kind === 'teleport' || ev.kind === 'death')) {
             this.snapCamera();
           }

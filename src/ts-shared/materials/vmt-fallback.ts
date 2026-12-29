@@ -22,7 +22,8 @@ export async function installVmtFallback(
       console.info(`[vmt-fallback] 已装入 ${cached.count} 条（${url}，会话缓存）`);
       return cached.count;
     }
-    const res = await fetch(url);
+    const embedded = (globalThis as { __practiceVmt?: string }).__practiceVmt;
+    const res = embedded ? new Response(embedded) : await fetch(url);
     if (!res.ok) {
       console.warn(`[vmt-fallback] ${url} 不可用（HTTP ${res.status}）⇒ 缺 VMT 的材质按数据缺失处理`);
       return 0;

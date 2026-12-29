@@ -3,13 +3,7 @@ import { Variant } from '../ts-shared/entity/variant.js';
 import type { EntitySystem } from '../ts-shared/entity/entity-system.js';
 import type { EntityGameplay } from '../ts-shared/gameplay/entity-gameplay.js';
 
-const routes = {
-  a: { level: 6, stage: 'stage_a_relay', pos: [14463, 1836, 3740], yaw: 180, hint: 'A · 移动平台，躲避两侧挤压，沿平台移动方向撤离。' },
-  b: { level: 5, stage: 'stage_b_relay', pos: [-10012, -1268, 1240], yaw: 0, hint: 'B · 乘升降台进入竖井，抬头看下落柱阵。' },
-  c: { level: 3, stage: 'stage_c_relay', pos: [13649, -1852, 1723], yaw: 270, hint: 'C · 沿长廊迎面躲避方块，尽头等入口开启，落井后躲避上升方块。' },
-  d: { level: 7, stage: 'stage_d_relay', pos: [0, -1650, 8530], yaw: 90, hint: 'D · 普通逃生，过场后自动传送至起点。' },
-  dex: { level: 8, stage: 'stage_d_ex_relay', pos: [0, -1650, 8530], yaw: 90, hint: 'D EX · 极限逃生，过场后自动传送至起点。' },
-} satisfies Record<string, { level: number; stage: string; pos: [number, number, number]; yaw: number; hint: string }>;
+import { routes } from './scenario/presets.js';
 
 // 只裁剪当前练习回合的防守等待。保留升降台父子链、柱阵与终点推力的相对时序。
 function startLift(s: EntitySystem): void {

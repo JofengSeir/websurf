@@ -1,3 +1,6 @@
+import { offlinePractice } from '../../../src/ts-shared/app/profile.js';
+import { bindScenarioPlayer, type EmbeddedPractice } from '../../../src/ts-shared/scenario/player.js';
+import { parseCollection } from '../../../src/ts-shared/scenario/scene.js';
 /** WebSurf-game — 主线程入口（`main` 装配全流程，文件末 `void main` 触发）。 */
 
 import { createConfig, LOCKED_TICK_RATE, applyConfigPatch } from './config/index.js';
@@ -135,7 +138,7 @@ async function main(): Promise<void> {
   if (renderer) {
     renderer.onRoundStateChange = (state) => {
       const notice = roundEndNotice(lastRoundPhase, state);
-      if (notice) chatOverlay?.push(notice);
+      if (notice && !offlinePractice) chatOverlay?.push(notice);
       lastRoundPhase = state.phase;
     };
   }
@@ -610,7 +613,17 @@ function initPanelMeta(): void {
 
 setupRenderPanel();
 
-void main();
+void main().then(async () => {
+  const offline = (globalThis as { __practice?: EmbeddedPractice }).__practice;
+  if (!offline) return;
+  const file = new File([offline.bytes], parseCollection(offline.config).map);
+  if (!await mapLoader.open(file)) throw new Error('练习地图加载失败');
+  panel?.hide(true);
+  bindScenarioPlayer(scene => renderer!.startScenario(scene)).mount(offline.config, renderer!);
+}).catch(err => {
+  setStatus(String(err), 'error');
+  console.error(err);
+});
 
 // 关闭确认兜底（Ctrl+W 防误关）浏览器不允许页面用 keydown preventDefault 拦截 Ctrl+W 这类浏览器快捷键，但 beforeunload 可以：标签页关闭 / 刷新 / 离开前弹原生确认框
 installCloseGuard(() => ({ hasMap: currentMapName !== '' }));
