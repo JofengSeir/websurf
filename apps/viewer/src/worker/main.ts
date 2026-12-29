@@ -1,5 +1,5 @@
-import { handleReplayImport } from '../../../../src/replay/worker-handler.js';
+import { dispatchReplayImport } from '../../../../src/replay/worker-handler.js';
 
-self.onmessage = (event: MessageEvent) => {
-  if (event.data?.type === 'import') void handleReplayImport(event.data);
+self.onmessage = (event: MessageEvent<unknown>) => {
+  dispatchReplayImport(event.data);
 };

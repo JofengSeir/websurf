@@ -22,6 +22,12 @@ function post(msg: ParseResponse, transfer?: Transferable[]): void {
   if (transfer) ctx.postMessage(msg, transfer); else ctx.postMessage(msg);
 }
 
+export function dispatchReplayImport(data: unknown): boolean {
+  if (!data || typeof data !== 'object' || !('type' in data) || data.type !== 'import') return false;
+  void handleReplayImport(data as ParseRequest);
+  return true;
+}
+
 /** 单条请求的全流程：取文件（`req.file` 或缓存）→ 魔数嗅探 → 取字节并缓存 → 原生解析 →生成 `Clip` → 带 transfer 列表回 `'done'`；任一步抛错都收敛为 `'error'` 响应。 */
 export async function handleReplayImport(req: ParseRequest): Promise<void> {
   const { id } = req;

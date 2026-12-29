@@ -2,10 +2,9 @@
 
 export interface ObserverBindings {
   ready(): Promise<void>;
-  BspProcessor: new (bytes: Uint8Array) => {
+  BspProcessor: new (bytes: Uint8Array) => SkyboxProcessorLike & {
     metadata(): string;
     parse_spawn_points(): string;
-    parse_entities(): string;
     parse_pvs_data(): string;
     export_entity_io?(): string;
     export_glb_with_pakfile_models_with_defaults_and_lights(defaults: string): Uint8Array;
@@ -83,7 +82,12 @@ export async function loadBspFile(bindings: ObserverBindings, file: File, onProg
   const meta = JSON.parse(proc.metadata()) as BspMeta;
   await stage('解析出生点/传送点/PVS');
   // parse_spawn_points 是借用方法，必须先于取走 Bsp 实例的 GLB 导出调用
-  const spawnJson = proc.parse_spawn_points(); const skyboxFaces = collectSkyboxFaces(proc as typeof proc & SkyboxProcessorLike, (v) => decode_vtf_to_png(v)); const entitiesJson = proc.parse_entities(); const pvsJson = proc.parse_pvs_data(); const fogParams = fogParamsFromEntities(entitiesJson); const skyCamera = skyCameraFromEntities(entitiesJson);
+  const spawnJson = proc.parse_spawn_points();
+  const entitiesJson = proc.parse_entities();
+  const skyboxFaces = collectSkyboxFaces(proc, decode_vtf_to_png, entitiesJson);
+  const pvsJson = proc.parse_pvs_data();
+  const fogParams = fogParamsFromEntities(entitiesJson);
+  const skyCamera = skyCameraFromEntities(entitiesJson);
   // 实体 I/O 必须先于 `export_glb*` 取（那些导出会消费 BSP 实例）。
   // wasm 产物没有该方法时保持 undefined，viewer 降级为「不启用实体运行期」。
   let entityIoJson: string | undefined;

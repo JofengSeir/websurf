@@ -704,6 +704,45 @@ async function buildWith(overrides, encoding) {
   }
 }
 
+test('BSP Worker 只读取一次实体表，正常导出及解析失败均释放处理器', async () => {
+  const { handleBspLoadMessage } = await loadTsBundle('src/ts-shared/app/bsp-worker-handler.ts', 'bsp-worker');
+  const originalFetch = globalThis.fetch;
+  const calls = [];
+  const messages = [];
+  const entities = '[{"classname":"worldspawn","props":{"skyname":"probe"}}]';
+  const deps = {
+    initSync: ({module}) => calls.push('init:' + new Uint8Array(module)[0]),
+    BspProcessor: class {
+      constructor(bytes) {
+        return worldBuilderProc({
+          parse_entities: () => {
+            calls.push('entities');
+            if (!bytes.length) throw new Error('empty');
+            return entities;
+          },
+          read_pakfile_file: () => { calls.push('sky'); return new Uint8Array(); },
+          free: () => calls.push('free'),
+        });
+      }
+    },
+  };
+  try {
+    globalThis.fetch = async () => ({ ok: false, status: 404 });
+    for (const length of [1, 0]) {
+      await handleBspLoadMessage({
+        type: 'bsp-load', wasmB64: 'Kg==', bspBytes: new ArrayBuffer(length), colliderEncoding: 'bin',
+      }, deps, msg => { if (msg.type !== 'bsp-progress') messages.push(msg); });
+    }
+    assert.deepEqual(messages.map(m => m.type), ['bsp-done', 'bsp-error']);
+    assert.equal(messages[0].entitiesJson, entities);
+    assert.equal(messages[1].message, 'empty');
+    assert.ok(calls.includes('sky'));
+    assert.deepEqual(calls.filter(c => c !== 'sky'), ['init:42', 'entities', 'free', 'entities', 'free']);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
 test('world-builder: 两块二进制成功时只出二进制，JSON 保持占位', async () => {
   const bundle = await buildWith({}, 'bin');
   assert.ok(bundle.brushBin && bundle.triBin, '两块二进制都应存在');

@@ -1,17 +1,9 @@
 /** 专用 BSP 解析 Worker 的消息处理器（运行在独立的短生命周期 Worker 内，复用了现有 worker.js）。 */
 
 import { base64ToBytes, fetchWasmBytes } from '../wasm/loader.js';
-import {
-  buildWorldBundle,
-  type BspProcessorLike,
-  type ColliderSource,
-  type WorldBundle,
-} from '../phys/world-builder.js';
-import {
-  collectSkyboxFaces,
-  type SkyboxFacePng,
-  type SkyboxProcessorLike,
-} from '../world/skybox-extract.js';
+import type { ColliderSource, WorldBundle } from '../phys/world-builder.js';
+import type { SkyboxFacePng } from '../world/skybox-extract.js';
+import { consumeGameplayBsp, type GameplayBspProcessor } from './bsp-processor.js';
 
 export interface BspLoadWorkerRequest {
   type: 'bsp-load';
@@ -40,32 +32,23 @@ export type BspLoadWorkerResponse =
   | { type: 'bsp-error'; message: string };
 
 export interface BspWorkerHandlerDeps {
-  initSync: (module: ArrayBuffer) => void;
-  createProcessor: (bytes: Uint8Array) => BspProcessorLike & SkyboxProcessorLike & { parse_entities(): string };
-  decodeVtfToPng: (vtf: Uint8Array) => Uint8Array;
-  decompressMtz: (bytes: Uint8Array) => string;
-  parseMtzIndex?: (bytes: Uint8Array) => string;
+  initSync(options: { module: ArrayBuffer }): void;
+  BspProcessor: new (bytes: Uint8Array) => GameplayBspProcessor;
+  decode_vtf_to_png(vtf: Uint8Array): Uint8Array;
+  decompress_mtz(bytes: Uint8Array): string;
+  parse_mtz_index?(bytes: Uint8Array): string;
 }
 
 let wasmInitialized = false;
 
-async function ensureWorkerWasm(
-  req: BspLoadWorkerRequest,
-  initSync: (module: ArrayBuffer) => void,
-): Promise<void> {
+async function ensureWorkerWasm(req: BspLoadWorkerRequest, deps: BspWorkerHandlerDeps): Promise<void> {
   if (wasmInitialized) return;
-  if (req.wasmB64) {
-    initSync(base64ToBytes(req.wasmB64).buffer as ArrayBuffer);
-    wasmInitialized = true;
-    return;
-  }
-  if (req.wasmUrl) {
-    const bytes = await fetchWasmBytes(req.wasmUrl);
-    initSync(bytes.buffer as ArrayBuffer);
-    wasmInitialized = true;
-    return;
-  }
-  throw new Error('BSP Worker 缺少 wasmB64 / wasmUrl');
+  let bytes: Uint8Array;
+  if (req.wasmB64) bytes = base64ToBytes(req.wasmB64);
+  else if (req.wasmUrl) bytes = await fetchWasmBytes(req.wasmUrl);
+  else throw new Error('BSP Worker 缺少 wasmB64 / wasmUrl');
+  deps.initSync({ module: toStandaloneBuffer(bytes) });
+  wasmInitialized = true;
 }
 
 function toStandaloneBuffer(u8: Uint8Array): ArrayBuffer {
@@ -83,21 +66,22 @@ export async function handleBspLoadMessage(
   const t0 = performance.now();
   try {
     post({ type: 'bsp-progress', stage: 'WASM 解析中' });
-    await ensureWorkerWasm(req, deps.initSync);
-    const proc = deps.createProcessor(new Uint8Array(req.bspBytes));
-    const skyboxFaces = collectSkyboxFaces(proc, (v) => deps.decodeVtfToPng(v));
-    const entitiesJson = proc.parse_entities();
-    const bundle = await buildWorldBundle(proc, {
-      colliderEncoding: req.colliderEncoding,
-      colliderSource: req.colliderSource,
-      collectMissingTextures: req.collectMissingTextures,
-      decompressMtz: deps.decompressMtz,
-      parseMtzIndex: deps.parseMtzIndex,
-      mtzUrl: req.mtzUrl,
-      vmtsUrl: req.vmtsUrl,
-      embeddedMtzB64: req.embeddedMtzB64,
-      onProgress: (stage) => post({ type: 'bsp-progress', stage }),
-    });
+    await ensureWorkerWasm(req, deps);
+    const { bundle, entitiesJson, skyboxFaces } = await consumeGameplayBsp(
+      new deps.BspProcessor(new Uint8Array(req.bspBytes)),
+      deps.decode_vtf_to_png,
+      {
+        colliderEncoding: req.colliderEncoding,
+        colliderSource: req.colliderSource,
+        collectMissingTextures: req.collectMissingTextures,
+        decompressMtz: deps.decompress_mtz,
+        parseMtzIndex: deps.parse_mtz_index,
+        mtzUrl: req.mtzUrl,
+        vmtsUrl: req.vmtsUrl,
+        embeddedMtzB64: req.embeddedMtzB64,
+        onProgress: (stage) => post({ type: 'bsp-progress', stage }),
+      },
+    );
 
     const transfer: Transferable[] = [bundle.glbBytes];
     if (bundle.brushBin) transfer.push(bundle.brushBin);

@@ -47,7 +47,7 @@ export const ROPE_PROFILES: Record<string, RopeProfile> = {
   },
 };
 
-// 符文祭坛（alch）粒子层环的 brush 几何与旋转由 ALCH_SYMBOLS 实体（rot-buttons）负责，见 `.tmp/pcf/ALCH_PARAMS.md`。
+// 符文祭坛（alch）粒子层环的 brush 几何与旋转由 ALCH_SYMBOLS 实体（rot-buttons）负责。
 
 /** `render_animated_sprites` 父层：小光点（quad 半宽 = Radius Random，HU）。 */
 export interface AlchSpriteLayer {

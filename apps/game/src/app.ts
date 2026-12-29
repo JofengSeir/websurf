@@ -27,7 +27,7 @@ import { keysToMask, KEY_MASK } from '../../../src/ts-shared/input/key-mask.js';
 import { bindAdaptiveMouseDelta, layerMouseDelta } from '../../../src/ts-shared/input/input-layer.js';
 import { populateSpawnSelect, runBspLoadPipeline } from '../../../src/ts-shared/app/bsp-load-pipeline.js';
 import { createLowFpsMonitor } from '../../../src/ts-shared/app/perf-diag.js';
-import { buildSkyboxCubeTexture, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js';
+import { buildSkyboxCubeTexture } from '../../../src/renderer-shared/environment/skybox.js';
 import { RendererMain } from './renderer/renderer-main.js';
 import { PanelController } from './panel/panel-controller.js';
 import { bindPractice, speedReadout } from '../../../src/ts-shared/gameplay/practice.js';
@@ -473,7 +473,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
       bspBytes: bytes,
       colliderEncoding: 'bin',
       onProgress: (stage) => advanceLoading(stage),
-      createMainProcessor: (b) => new BspProcessor(b) as BspProcessor & SkyboxProcessorLike,
+      createMainProcessor: (b) => new BspProcessor(b),
       decodeVtfToPng: (v) => decode_vtf_to_png(v),
       decompressMtz: decompress_mtz,
     });

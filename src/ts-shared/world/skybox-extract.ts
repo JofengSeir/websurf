@@ -53,8 +53,9 @@ function vmtValue(text: string, key: string): string | null {
 export function collectSkyboxFaces(
   proc: SkyboxProcessorLike,
   decodeVtf: (vtf: Uint8Array) => Uint8Array | null,
+  entitiesJson = proc.parse_entities(),
 ): SkyboxFacePng[] | null {
-  const skyname = skynameFromEntities(proc.parse_entities());
+  const skyname = skynameFromEntities(entitiesJson);
   if (!skyname) return null;
   const read = (p: string): Uint8Array | null => {
     const b = proc.read_pakfile_file(p);

@@ -5,10 +5,4 @@
 import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync, parse_mtz_index } from '../../pkg/websurf_wasm.js';
 import { installBspWorker } from '../../../../src/ts-shared/app/bsp-worker-handler.js';
 
-installBspWorker({
-  initSync: (module) => initSync({ module } as unknown as ArrayBuffer),
-  createProcessor: (bytes) => new BspProcessor(bytes),
-  decodeVtfToPng: (vtf) => decode_vtf_to_png(vtf),
-  decompressMtz: (bytes) => decompress_mtz(bytes),
-  parseMtzIndex: (bytes) => parse_mtz_index(bytes),
-});
+installBspWorker({ BspProcessor, decode_vtf_to_png, decompress_mtz, initSync, parse_mtz_index });

@@ -44,7 +44,7 @@ import {
 
 import { bindAdaptiveMouseDelta, layerMouseDelta, qeEquivalentDx } from '../../../src/ts-shared/input/input-layer.js';
 import { populateSpawnSelect, runBspLoadPipeline } from '../../../src/ts-shared/app/bsp-load-pipeline.js';
-import { buildSkyboxCubeTexture, type SkyboxProcessorLike } from '../../../src/renderer-shared/environment/skybox.js';
+import { buildSkyboxCubeTexture } from '../../../src/renderer-shared/environment/skybox.js';
 import { readRenderPrefs, writeRenderPrefs, flushRenderPrefs, applyRenderPrefs, applyRenderDebugSwitches, defaultRenderPrefs } from '../../../src/renderer-shared/config/render-prefs.js';
 import { bindTwoStepReset, buildRenderPanel, createRenderPanelApi } from '../../../src/renderer-shared/config/render-panel-ui.js';
 // 「优化处理」运行时开关：面板勾选 → config.optimize → setOptimizeFlags（定义见共享模块头注释）
@@ -1741,7 +1741,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 			setStatus(s, '');
 			loadingOverlay.advance(s);
 		},
-		createMainProcessor: (b) => new BspProcessor(b) as BspProcessor & SkyboxProcessorLike,
+		createMainProcessor: (b) => new BspProcessor(b),
 		decodeVtfToPng: (v) => decode_vtf_to_png(v),
 		decompressMtz: decompress_mtz,
 	});
