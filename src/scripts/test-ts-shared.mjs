@@ -6724,6 +6724,35 @@ test('entity-variant: clone 深拷贝 vector/color，EHANDLE 仍共享引用', (
   assert.equal(ent.clone().entity(), ref, 'EHANDLE 是浅拷贝');
 });
 
+test('scenario: 原图直接入出边保留重复输出、同名候选、上下文和动态改写', async () => {
+  const { inspectScenario } = await loadTsBundle('src/debug-tools/scenario/inspect.ts', 'scenario-inspect');
+  const text = `{
+    "classname" "logic_relay"
+    "targetname" "gate"
+    "OnTrigger" "door*,Open,,2,1"
+    "OnTrigger#2" "door*,Open,,2,1"
+    "OnUser1" "!self\x1bAddOutput\x1bOnTrigger door:Close:a,b:0:1\x1b0\x1b-1"
+    "OnUser2" "!activator,FireUser1,,0,-1"
+    "OnUser3" "absent,Kill,,0,-1"
+    "OnUser4" "func_door,Close,,0,-1"
+  }
+  { "classname" "func_door" "targetname" "Door" }
+  { "classname" "func_door" "targetname" "door" }`;
+  const { outgoing, incoming } = inspectScenario(text, 0);
+  assert.equal(outgoing.length, 6);
+  assert.equal(incoming.length, 1);
+  assert.deepEqual(outgoing[0].candidates, [1, 2]);
+  assert.notEqual(outgoing[0].ordinal, outgoing[1].ordinal);
+  assert.equal(outgoing[1].delay, 2);
+  assert.equal(outgoing[1].timesToFire, 1);
+  assert.equal(incoming[0].dynamic, true);
+  assert.equal(incoming[0].parameter, 'OnTrigger door:Close:a,b:0:1');
+  assert.deepEqual(outgoing.slice(2).map(e => e.resolution), ['self', 'context', 'unresolved', 'classname']);
+  assert.equal(inspectScenario(text, 'DOOR').roots.length, 2);
+  assert.equal(inspectScenario(text, 1).incoming.length, 3);
+  assert.equal(inspectScenario(text, 3).roots.length, 0);
+});
+
 test('entity-io: EventAction 逗号/ESC 双分隔符、默认值与负延迟原样保留', () => {
   assert.equal(VMF_IOPARAM_STRING_DELIMITER, '\x1b');
   EventAction.resetIdStamp();

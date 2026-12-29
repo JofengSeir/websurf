@@ -261,6 +261,7 @@ let lastRoundPhase: RoundPhase | null = null;
 /** config 段同步实例：AppRuntime 就绪后构造；下发经 sendConfig，渲染器副作用经 applyConfigPatch。 */
 let configSync: ConfigSync<RuntimeConfig> | null = null;
 let sceneReady = false;
+let scenarioSource: string | null = null;
 /** 本次页面只主动申请一次 Ctrl Blocker 网页模式；许可由扩展按次询问。 */
 let ctrlBlockerPrompted = false;
 
@@ -291,6 +292,8 @@ const inputReplay = createInputReplayHarness({
 });
 
 installDebugConsoleApi({
+	getScenarioSource: () => scenarioSource,
+	getScenarioSelection: () => rendererMain?.lastChainRoot ?? null,
 	getMapName: () => teleportMapName,
 	getPlayerState: () => {
 		const st = rendererMain?.getCurrentState();
@@ -1650,6 +1653,7 @@ function buildPredictionParams(config: RuntimeConfig): Record<string, unknown> {
 }
 
 function disposeMap(): void {
+	scenarioSource = null;
 	sceneReady = false;
 	inputBridge?.attachWorld(null);
 	rendererMain?.disposeScene();
@@ -1796,6 +1800,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		(bundle.spawn.yawDeg * Math.PI) / 180,
 	);
 
+	scenarioSource = bundle.entityIoJson ?? null;
 	sceneReady = true;
 	if (!ctrlBlockerPrompted) {
 		ctrlBlockerPrompted = true;

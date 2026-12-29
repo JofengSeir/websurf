@@ -1,4 +1,5 @@
 /** 仅 debug 使用的浏览器 F12 控制台诊断接口（挂载到 `window.__wsDebug`，不下放 game/viewer）。 */
+import { inspectScenario } from './scenario/inspect.js';
 import type { RoundState } from '../ts-shared/gameplay/round-controller.js';
 import type { InventoryItem } from '../ts-shared/gameplay/weapons/weapon-state.js';
 import type { TDummySnapshot } from './t-dummy-manager.js';
@@ -35,6 +36,8 @@ export interface DebugTemplateRecord {
 }
 
 export interface DebugConsoleDeps {
+  getScenarioSelection: () => number | null;
+  getScenarioSource: () => string | null;
   getMapName: () => string;
   getPlayerState: () => { pos: { x: number; y: number; z: number }; yaw: number; pitch: number } | null;
   teleportTo: (x: number, y: number, z: number) => void;
@@ -99,6 +102,7 @@ export function installDebugConsoleApi(deps: DebugConsoleDeps): void {
         { cmd: '__wsDebug.doors(800)', desc: '列出玩家周围 func_door* / func_movelinear 实体及当前位移' },
         { cmd: '__wsDebug.bosses()', desc: '列出 phys_thruster / func_physbox / 带父实体的 prop_dynamic' },
         { cmd: '__wsDebug.find("关键词")', desc: '按 classname / targetname / model / parent 模糊检索实体' },
+        { cmd: '__wsDebug.scenario()', desc: '查询 G 最近选中的原图实体，也可传入编号或目标名' },
         { cmd: '__wsDebug.io("目标名")', desc: '追踪谁在触发指定实体（查 On* 输出链）' },
         { cmd: '__wsDebug.fire("目标名", "ForceSpawn")', desc: '手动触发实体输入（等价于 ent_fire）' },
         { cmd: '__wsDebug.round()', desc: '查看当前回合、关卡计数器、阵营与持有装备/道具' },
@@ -237,6 +241,19 @@ export function installDebugConsoleApi(deps: DebugConsoleDeps): void {
         .sort((a, b) => a.dist - b.dist);
       console.table(rows);
       return rows;
+    },
+
+    scenario(selector?: string | number) {
+      const source = deps.getScenarioSource();
+      if (!source) throw new Error('请先在 Debug 玩法中载入地图');
+      const root = selector ?? deps.getScenarioSelection();
+      if (root === null) throw new Error('请先用 G 选中实体，或传入原图编号或目标名');
+      const result = inspectScenario(JSON.parse(source).entities_text, root);
+      if (!result.roots.length) console.warn('原图未找到对应实体。运行时生成的克隆需追溯模板。');
+      console.table(result.roots);
+      if (result.incoming.length) console.table(result.incoming);
+      if (result.outgoing.length) console.table(result.outgoing);
+      return result;
     },
 
     io(keyword: string) {

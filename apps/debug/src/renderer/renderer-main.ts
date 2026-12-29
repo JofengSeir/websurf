@@ -825,6 +825,7 @@ export class RendererMain extends RendererMainBase<PhysWorld> {
 
     // 渲染物理线状态清零（待喂输入一并清掉）
     // wasm 句柄显式释放（PhysWorld 持有 WASM 线性内存，只把 JS 引用置空不会归还堆）。
+    this.lastChainRoot = null;
     this.releasePredictionWorld();
     this.stepGated = false;
     this.stepQuota = 0;
@@ -1311,6 +1312,9 @@ export class RendererMain extends RendererMainBase<PhysWorld> {
     });
   }
 
+  /** 最近一次打开 G 关联面板时的实体编号，关闭面板后仍可在控制台查询。 */
+  lastChainRoot: number | null = null;
+
   /** 玩家按 G（关联）：对视线命中的可交互实体展开右侧关联浮层（常驻、可折叠/删除条目），连锁连线同时常驻；对同一实体再按 G 关闭（连线一起收起）；视线内没有可交互物时，若浮层开着也按 G 收起（根实体失效后的冻结态也能关掉）。 */
   chainPressed(reach = 80): number {
     if (!this.camera || !this.gameplay) return 0;
@@ -1334,6 +1338,7 @@ export class RendererMain extends RendererMainBase<PhysWorld> {
     const chain = collectEntityChain(this.gameplay.system, picked);
     if (!chain) return 0;
     // 无输出的实体同样打开：浮层里解释「没有输出连接」，比静默无反应更好。
+    this.lastChainRoot = picked;
     this.interactUi?.openPanel(chain);
     this.interactVisualizer?.showChainPersistent(picked, this.gameplay.system);
     this.needsRender = true;

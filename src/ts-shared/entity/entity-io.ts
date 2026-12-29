@@ -21,6 +21,27 @@ export const EVENT_FIRE_ALWAYS = -1;
 /** ESC：Hammer 用它分隔 I/O 字段，让参数里可以带逗号（entitydefs.h:19）。 */
 export const VMF_IOPARAM_STRING_DELIMITER = '\x1b';
 
+type ActionFields = Pick<EventAction, 'target' | 'targetInput' | 'parameter' | 'delay' | 'timesToFire'>;
+
+/** 静态分析复用运行时字段语义，不分配运行期 outputID。 */
+export function parseActionFields(actionData: string, fields: ActionFields = {
+  target: null, targetInput: null, parameter: null, delay: 0, timesToFire: EVENT_FIRE_ALWAYS,
+}): ActionFields {
+  // cbase.cpp:133-138：串里出现 ESC 就用 ESC，否则退化为逗号。
+  const delim = actionData.includes(VMF_IOPARAM_STRING_DELIMITER)
+    ? VMF_IOPARAM_STRING_DELIMITER
+    : ',';
+  const tok = actionData.split(delim);
+  const at = (i: number): string => (i < tok.length ? tok[i] : '');
+
+  fields.target = at(0) || null;
+  fields.targetInput = at(1) || 'Use';
+  fields.parameter = at(2) || null;
+  fields.delay = at(3) ? atof(at(3)) : 0;
+  fields.timesToFire = (at(4) ? atoi(at(4)) : 0) || EVENT_FIRE_ALWAYS;
+  return fields;
+}
+
 /** 一条输出连接（`CEventAction`）。 */
 export class EventAction {
   /** `m_iTarget`，null = NULL_STRING。 */
@@ -42,27 +63,7 @@ export class EventAction {
     this.idStamp = ++EventAction.s_iNextIDStamp;
     if (actionData === null || actionData === undefined) return;
 
-    // cbase.cpp:133-138：串里出现 ESC 就用 ESC，否则退化为逗号。
-    const delim = actionData.includes(VMF_IOPARAM_STRING_DELIMITER)
-      ? VMF_IOPARAM_STRING_DELIMITER
-      : ',';
-    const tok = actionData.split(delim);
-    const at = (i: number): string => (i < tok.length ? tok[i] : '');
-
-    // 1. target
-    if (at(0) !== '') this.target = at(0);
-    // 2. input（空 ⇒ "Use"，cbase.cpp:156-159）
-    if (at(1) !== '') this.targetInput = at(1);
-    else this.targetInput = 'Use';
-    // 3. parameter（空 ⇒ NULL_STRING）
-    if (at(2) !== '') this.parameter = at(2);
-    // 4. delay（atof）
-    if (at(3) !== '') this.delay = atof(at(3));
-    // 5. times to fire（atoi；0 ⇒ EVENT_FIRE_ALWAYS）
-    if (at(4) !== '') {
-      const n = atoi(at(4));
-      this.timesToFire = n === 0 ? EVENT_FIRE_ALWAYS : n;
-    }
+    parseActionFields(actionData, this);
   }
 
   /** 测试用：复位静态 ID 计数器（SDK 的 s_iNextIDStamp 每个进程一份）。 */
