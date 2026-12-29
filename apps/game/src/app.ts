@@ -2,7 +2,8 @@
 
 import { createConfig, LOCKED_TICK_RATE, applyConfigPatch } from './config/index.js';
 import type { RuntimeConfig } from './config/index.js';
-import { BspProcessor, decode_vtf_to_png, decompress_mtz } from '../pkg/websurf_wasm.js';
+import { createMainWasmInitializer, gameplayWasmUrl } from '../../../src/ts-shared/wasm/loader.js';
+import { BspProcessor, decode_vtf_to_png, decompress_mtz, initSync } from '../pkg/websurf_wasm.js';
 import { InputBridge } from './input/input-bridge.js';
 import { KeyboardInput } from '../../../src/ts-shared/input/keyboard.js';
 import { loadKeymap, type BindableAction } from '../../../src/ts-shared/input/keymap.js';
@@ -46,6 +47,7 @@ import { installDeployFreshness } from '../../../src/ts-shared/app/deploy-freshn
 installDeployFreshness();
 
 export type { BindableAction };
+const ensureMainWasm = createMainWasmInitializer(initSync);
 startGame();
 
 function startGame(): void {
@@ -92,8 +94,6 @@ let panel: PanelController | null = null;
 let sceneReady = false;
 /** 本次页面只主动申请一次 Ctrl Blocker 网页模式；许可由扩展按次询问。 */
 let ctrlBlockerPrompted = false;
-/** 主线程 wasm 初始化 promise：handleLoadBsp 调 buildWorldBundle 前 await 它（decompress_mtz 依赖）。 */
-let mainWasmReady: Promise<void> = Promise.resolve();
 
 /** game 段同步清单（4 段：physics/input/player/hud；下发副作用全在 bridge.sendConfig 内）。 */
 const CONFIG_SYNC_SECTIONS: ReadonlyArray<keyof RuntimeConfig> = ['physics', 'input', 'player', 'hud'];
@@ -143,7 +143,6 @@ async function main(): Promise<void> {
       lastRoundPhase = state.phase;
     };
   }
-  mainWasmReady = runtime.wasmReady;
   bridge = runtime.bridge;
   if (!bridge) {
     setError('InputBridge 装配未完成（bridgePhase=after-init 应在 init/start 后创建）');
@@ -221,18 +220,14 @@ function createGameHooks(
 ): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
   return {
     // 主线程 wasm 懒初始化（BspProcessor + PhysWorld 同模块；dist 内嵌 base64）
-    ensureMainWasm: (ctx) =>
-      ctx.renderer!.initPrediction('./websurf_wasm_bg.wasm', readEmbedded('__VBSP_WASM_B64__')),
+    ensureMainWasm,
     deathThresholdPolicy: 'after-scene',
-    // createAppRuntime 负责通用装配骨架；BSP→SceneData 流程在 handleLoadBsp（onSceneBundle 留空占位）。
-    onSceneBundle: (_bundle, _message) => {},
     createRenderer: () => new RendererMain(renderMode),
     createInputBridge: (ctx) => new InputBridge(ctx.renderer!, ctx.config),
     afterRendererStart: (ctx) => {
       // 出帧探针（自动化验证仪器；只往 globalThis 挂对象，不改变渲染/物理行为）
       ctx.renderer?.installFrameProbe();
     },
-    status: (message, kind) => setStatus(message, kind ?? ''),
     error: (message) => setError(message),
     // 只记录；下发仍由 handleLoadBsp 在 buildPredictionWorld 之后经 bridge 发一次
     onSceneLoaded: (deathY) => {
@@ -456,19 +451,18 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
   sceneReady = false;
   practice.loadMap(currentMapName);
   panel?.hide(true);
-  // 主线程 wasm 就绪（BspProcessor / decompress_mtz 都来自该模块；失败即无法解析，报错并中止）
-  await mainWasmReady.catch((e) => { console.error('[app] 主线程 wasm 初始化失败，无法解析地图：', e); setStatus('主线程 wasm 初始化失败，无法加载地图（详见控制台）', 'error'); throw e; });
   renderer.disposeScene();
   setStatus(`正在加载 ${fileName}（解析 BSP）...`, '');
   showLoading(fileName);
   await new Promise((r) => setTimeout(r, 0)); // 让 UI 先更新（解析耗时较长）
   try {
+    await ensureMainWasm();
     const { bundle, skyboxFaces, fogParams, skyCamera } = await runBspLoadPipeline({
       worker: { inlineJs: readEmbedded('__VBSP_WORKER_JS__'), url: './worker.js' },
       wasm: {
         inlineB64: readEmbedded('__VBSP_WASM_B64__'),
         mtzB64: readEmbedded('__VBSP_TEXTURES_MTZ_B64__'),
-        url: './websurf_wasm_bg.wasm',
+        url: gameplayWasmUrl(),
       },
       bspBytes: bytes,
       colliderEncoding: 'bin',

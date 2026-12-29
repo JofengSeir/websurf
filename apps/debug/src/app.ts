@@ -24,7 +24,8 @@ import { createConfig, applyConfigPatch } from './config/index.js';
 import { PHYSICS_PARAM_DEFAULTS } from '../../../src/ts-shared/phys/param-defaults.js';
 import { loadDefaultTexturePack } from './default-pack.js';
 import { buildStemIndex } from '../../../src/ts-shared/materials/defaults.js';
-import { ensureMainWasm, mainWasmUrl, mosaic_decode } from './wasm/main-wasm.js';
+import { gameplayWasmUrl } from '../../../src/ts-shared/wasm/loader.js';
+import { ensureMainWasm, mosaic_decode } from './wasm/main-wasm.js';
 // 主线程侧的 WASM 入口：BSP 解析与 MTZ 解压（与 Worker 各自的 wasm 模块实例）
 import { BspProcessor, decode_vtf_to_png, decompress_mtz, parse_mtz_index } from '../pkg/websurf_wasm.js';
 import type { RuntimeConfig } from './config/index.js';
@@ -360,8 +361,6 @@ let localFps = 0;
 let fpsFrames = 0;
 let fpsTime = 0;
 
-/** 主线程 wasm 就绪 promise（默认已 resolved；渲染器初始化处改赋 ensureMainWasm 的结果）。 */
-let mainWasmReady: Promise<void> = Promise.resolve();
 
 // 初始化
 
@@ -405,7 +404,6 @@ async function main(): Promise<void> {
 			debugRoundPanelHandle?.sync();
 		};
 	}
-	mainWasmReady = runtime.wasmReady;
 
 	// 地图 servercommand 物理参数：写入面板参数表（来源记地图）并刷新快照。
 	rendererMain.onMapPhysicsParam = (name, value) => inputBridge?.sendSetMapPhysicsParam(name, value);
@@ -468,25 +466,25 @@ const readEmbedded = readEmbeddedGlobal;
 function createDebugHooks(): AppHooks<RuntimeConfig, RendererMain, InputBridge> {
 	return {
 		// 主线程 wasm 懒初始化：runtime 预热与解析 BSP 前 await 共用同一个幂等 Promise
-		ensureMainWasm: () => ensureMainWasm(),
+		ensureMainWasm,
 		// debug：onSceneLoaded 立即下发（handleLoadBsp 拿到场景后还会再发一次）
 		deathThresholdPolicy: 'immediate',
-		// debug 在 handleLoadBsp 中直接调用 rendererMain.loadScene，不经 runtime 的 scene-bundle 通知，故此处为空占位。
-		onSceneBundle: (_bundle, _message) => {},
-		createRenderer: () => new RendererMain(),
+		createRenderer: () => {
+			const renderer = new RendererMain();
+			renderer.onCullStats = updateCullStatsUI;
+			renderer.onPhysEvent = onRenderPhysEvent;
+			return renderer;
+		},
 		createInputBridge: (ctx) => new InputBridge(ctx.renderer!, config, renderPhysicsSnapshot),
 		// 材质编译期开关：必须在 renderer.init 前写（runtime 在 init 前调用此 hook）
 		beforeRendererInit: () => {
 			applyRenderDebugSwitches(readRenderPrefs().debug);
 		},
-		status: (message, kind) => setStatus(message, kind ?? ''),
 		error: (message) => setError(message),
-		onCullStats: (stats) => updateCullStatsUI(stats as CullStatsLike),
 		onSceneLoaded: (deathY) => {
 			// 阈值由 runtime 按 policy 立即下发；这里只记录端侧副本
 			sceneDeathY = deathY;
 		},
-		onPhysEvent: (event) => onRenderPhysEvent(event as RenderPhysEvent),
 	};
 }
 
@@ -1676,8 +1674,6 @@ function scheduleMapReload(): void {
 /** 文件入口：读字节 → 主线程解析（BspProcessor → 渲染 + 物理世界）。 */
 async function handleBspFile(file: File): Promise<void> {
 	lastBspFile = file; // 供 __wsInput.reloadForTest 重建世界（诊断用）
-	// 主线程 wasm 就绪（BspProcessor/decompress_mtz 依赖；失败则继续由下方 try 报错）
-	await mainWasmReady.catch(() => undefined);
 	if (!inputBridge) {
 		setError('输入桥接未就绪');
 		return;
@@ -1696,6 +1692,7 @@ async function handleBspFile(file: File): Promise<void> {
 	// 让 UI 先更新（解析耗时较长）
 	await new Promise((r) => setTimeout(r, 0));
 	try {
+		await ensureMainWasm();
 		await handleLoadBsp(file.name, await file.arrayBuffer());
 		featurePanelsHandle?.sync();
 		debugRoundPanelHandle?.sync();
@@ -1730,7 +1727,7 @@ async function handleLoadBsp(fileName: string, bytes: ArrayBuffer): Promise<void
 		wasm: {
 			inlineB64: readEmbedded('__VBSP_WASM_B64__'),
 			mtzB64: readEmbedded('__VBSP_TEXTURES_MTZ_B64__'),
-			url: mainWasmUrl(),
+			url: gameplayWasmUrl(),
 		},
 		bspBytes: bytes,
 		colliderSource: config.physics.colliderSource ?? 'auto',

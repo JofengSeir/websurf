@@ -1,9 +1,21 @@
 /** 主线程侧 BSP Loader Worker 客户端：在独立短生命周期 Worker 中执行 BSP 解析与 GLB 导出，完成后立即 `terminate` 释放临时 WASM 解析堆。 */
 
-import type { AppWasmSpec, AppWorkerSpec } from './app-runtime.js';
 import type { ColliderSource, WorldBundle } from '../phys/world-builder.js';
 import type { SkyboxFacePng } from '../world/skybox-extract.js';
 import type { BspLoadWorkerRequest, BspLoadWorkerResponse } from './bsp-worker-handler.js';
+
+/** Worker 创建参数：内嵌构建用 Blob URL（file:// 下 module worker 不可用），dev 用入口 URL。 */
+export interface AppWorkerSpec {
+	inlineJs?: string;
+	url: string;
+}
+
+/** BSP Worker 的 WASM 与材质包来源。 */
+export interface AppWasmSpec {
+	inlineB64?: string;
+	mtzB64?: string;
+	url: string;
+}
 
 export interface BspWorkerLoadResult {
   bundle: WorldBundle;

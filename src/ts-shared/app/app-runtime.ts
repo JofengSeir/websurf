@@ -1,4 +1,4 @@
-/** 三端 app 入口的通用 bootstrap 装配（单权威主线程，收口）。 */
+/** Debug 与 Game 的玩法主线程装配。 */
 
 function errorText(value: unknown, fallback = '未知错误'): string {
 	if (value === null || value === undefined) return fallback;
@@ -18,21 +18,10 @@ function errorText(value: unknown, fallback = '未知错误'): string {
 	return String(value);
 }
 
-/** Worker 创建参数：内嵌构建用 Blob URL（file:// 下 module worker 不可用），dev 用入口 URL。 */
-export interface AppWorkerSpec {
-	inlineJs?: string;
-	url: string;
-}
-
-/** 主线程 → Worker 的 `wasm-init` 载荷。 */
-export interface AppWasmSpec {
-	inlineB64?: string;
-	mtzB64?: string;
-	url: string;
-}
-
-/** 渲染器最小接口：bootstrap 只碰 init/start/setDeathY。 */
+/** 渲染器最小接口：装配生命周期与共享回调。 */
 export interface AppRendererLike {
+	onSceneLoaded: ((deathY: number) => void) | null;
+	onMapPhysicsParam: ((name: string, value: number | boolean) => void) | null;
 	init(canvas: HTMLCanvasElement, width: number, height: number, dpr: number, config: unknown): void;
 	start(): void;
 	setDeathY(deathY: number): void;
@@ -74,24 +63,19 @@ export interface AppHooks<
 	R extends AppRendererLike,
 	B extends AppBridgeLike,
 > {
-	/** 必选：主线程 wasm 预热（debug=`ensureMainWasm`；game=`renderer.initPrediction`）。 */
-	ensureMainWasm(ctx: AppBootstrapContext<C, R, B>): Promise<void>;
+	/** 主线程预热与实际读图共用可重试的初始化器。 */
+	ensureMainWasm(): Promise<void>;
 	/** 必选：死亡阈值下发时机（debug='immediate'；game='after-scene'）。 */
 	readonly deathThresholdPolicy: 'immediate' | 'after-scene';
-	/** 必选：端特有的 scene-bundle 后处理。 */
-	onSceneBundle(bundle: unknown, message: unknown): void;
 
 	createRenderer(): R;
 	createInputBridge(ctx: AppBootstrapContext<C, R, B>): B;
 	beforeRendererInit?(ctx: AppBootstrapContext<C, R, B>): void;
 	afterRendererStart?(ctx: AppBootstrapContext<C, R, B>): void;
 
-	status?(message: string, kind: 'success' | 'error' | ''): void;
 	error?(message: string): void;
 
-	onCullStats?(stats: unknown): void;
 	onSceneLoaded?(deathY: number): void;
-	onPhysEvent?(event: unknown): void;
 }
 
 /** createAppRuntime 的返回：装配好的主线程运行时。 */
@@ -108,18 +92,8 @@ export interface AppRuntime<
 	readonly dpr: number;
 	readonly renderer: R;
 	bridge: B | null;
-	readonly wasmReady: Promise<void>;
 	readonly deathThresholdY: number;
 	sendDeathThreshold(deathY: number): void;
-	notifySceneBundle(bundle: unknown, message: unknown): void;
-	dispose(): void;
-}
-
-interface RendererCallbackSink {
-	onCullStats?: ((stats: unknown) => void) | null;
-	onSceneLoaded?: ((deathY: number) => void) | null;
-	onMapPhysicsParam?: ((name: string, value: number | boolean) => void) | null;
-	onPhysEvent?: ((event: unknown) => void) | null;
 }
 
 export function createAppRuntime<
@@ -152,32 +126,22 @@ export function createAppRuntime<
 		ctx.renderer?.setDeathY(deathY);
 		ctx.bridge?.sendSetDeathThreshold?.(deathY);
 	};
-	const notifySceneBundle = (bundle: unknown, message: unknown): void => {
-		hooks.onSceneBundle(bundle, message);
-	};
-
 	const rendererRef = hooks.createRenderer();
 	ctx.renderer = rendererRef;
-	const sink = rendererRef as unknown as RendererCallbackSink;
-	sink.onCullStats = hooks.onCullStats ? (stats): void => hooks.onCullStats?.(stats) : null;
-	sink.onSceneLoaded = (deathY: number): void => {
+	rendererRef.onSceneLoaded = (deathY: number): void => {
 		hooks.onSceneLoaded?.(deathY);
 		if (hooks.deathThresholdPolicy === 'immediate') sendDeathThreshold(deathY);
 	};
-	sink.onMapPhysicsParam = (name: string, value: number | boolean): void => {
+	rendererRef.onMapPhysicsParam = (name: string, value: number | boolean): void => {
 		ctx.bridge?.sendSetMapPhysicsParam?.(name, value);
 	};
-	sink.onPhysEvent = (event: unknown): void => {
-		hooks.onPhysEvent?.(event);
-	};
-
 	hooks.beforeRendererInit?.(ctx);
 	rendererRef.init(canvas, width, height, dpr, config);
 	rendererRef.start();
 	ctx.bridge = hooks.createInputBridge(ctx);
 	hooks.afterRendererStart?.(ctx);
 
-	const wasmReady = hooks.ensureMainWasm(ctx).catch((err: unknown): void => {
+	void hooks.ensureMainWasm().catch((err: unknown): void => {
 		hooks.error?.(`主线程 WASM 初始化失败: ${errorText(err)}`);
 	});
 
@@ -194,14 +158,9 @@ export function createAppRuntime<
 		get bridge(): B | null {
 			return ctx.bridge;
 		},
-		wasmReady,
 		get deathThresholdY(): number {
 			return deathThresholdY;
 		},
 		sendDeathThreshold,
-		notifySceneBundle,
-		dispose(): void {
-			// 单权威主线程无常驻 Worker 需销毁
-		},
 	};
 }

@@ -1,11 +1,11 @@
 /** `apps/game` 主线程渲染器：主线程是唯一权威（物理、相机、场景与光照都在本线程）， Worker 只在 `renderMode === 'worker'` 时跑 OffscreenCanvas 渲染。 */
 
 import * as THREE from 'three';
-import { PhysWorld, mosaic_decode, initSync } from '../../pkg/websurf_wasm.js';
+import { PhysWorld, mosaic_decode } from '../../pkg/websurf_wasm.js';
 import { LOCKED_TICK_RATE, type RuntimeConfig } from '../config/index.js';
 import type { SceneDataMessage } from '../../../../src/ts-shared/world/scene-data.js';
 import { KEY_MASK } from '../../../../src/ts-shared/input/key-mask.js';
-import { base64ToBytes } from '../../../../src/ts-shared/wasm/loader.js';
+import { gameplayWasmUrl } from '../../../../src/ts-shared/wasm/loader.js';
 import { reportInjectStatsOnce } from '../../../../src/renderer-shared/scene/inject-stats.js';
 import type { LightingMode } from '../../../../src/renderer-shared/shader/lightmap-shader.js';
 import { applyLightingPresentation, type RenderLightingPrefs } from '../../../../src/renderer-shared/config/render-prefs.js';
@@ -220,7 +220,7 @@ export class RendererMain extends RendererMainBase {
         height,
         dpr,
         workerUrl: './render-worker.js',
-        wasmUrl: './websurf_wasm_bg.wasm',
+        wasmUrl: gameplayWasmUrl(),
         pacer: this.pacer,
       });
       this.camera = new THREE.PerspectiveCamera(readRenderPrefs().camera.fov, width / Math.max(height, 1), 7, 100000);
@@ -455,18 +455,6 @@ export class RendererMain extends RendererMainBase {
   }
 
   // 主线程唯一物理线
-
-  /** 初始化 wasm 模块（`PhysWorld` 与 `mosaic_decode` 同模块，全工程只初始化一次）。 */
-  async initPrediction(wasmUrl: string, wasmB64?: string): Promise<void> {
-    if (wasmB64) {
-      const bytes = base64ToBytes(wasmB64);
-      initSync({ module: bytes.buffer as ArrayBuffer });
-      return;
-    }
-    const resp = await fetch(wasmUrl);
-    const buf = await resp.arrayBuffer();
-    initSync({ module: buf });
-  }
 
   /** 建主线程物理世界（唯一物理线：世界 + 碰撞 + 输入 + 传送），并复位呈现循环时基。 */
   buildPredictionWorld(world: RendererWorldData): void {

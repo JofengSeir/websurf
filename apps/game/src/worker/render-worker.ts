@@ -5,7 +5,4 @@
 import { initSync, mosaic_decode } from '../../pkg/websurf_wasm.js';
 import { installRenderWorker } from '../../../../src/renderer-shared/worker/render-worker-core.js';
 
-installRenderWorker({
-  initSync: (bytes) => initSync({ module: bytes } as unknown as ArrayBuffer),
-  mosaicDecode: (code, scale) => mosaic_decode(code, scale),
-});
+installRenderWorker({ initSync, mosaicDecode: mosaic_decode });

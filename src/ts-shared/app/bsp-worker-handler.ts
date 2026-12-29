@@ -1,6 +1,6 @@
 /** 专用 BSP 解析 Worker 的消息处理器（运行在独立的短生命周期 Worker 内，复用了现有 worker.js）。 */
 
-import { base64ToBytes, fetchWasmBytes } from '../wasm/loader.js';
+import { initializeWasm, type WasmInitSync } from '../wasm/loader.js';
 import type { ColliderSource, WorldBundle } from '../phys/world-builder.js';
 import type { SkyboxFacePng } from '../world/skybox-extract.js';
 import { consumeGameplayBsp, type GameplayBspProcessor } from './bsp-processor.js';
@@ -32,7 +32,7 @@ export type BspLoadWorkerResponse =
   | { type: 'bsp-error'; message: string };
 
 export interface BspWorkerHandlerDeps {
-  initSync(options: { module: ArrayBuffer }): void;
+  initSync: WasmInitSync;
   BspProcessor: new (bytes: Uint8Array) => GameplayBspProcessor;
   decode_vtf_to_png(vtf: Uint8Array): Uint8Array;
   decompress_mtz(bytes: Uint8Array): string;
@@ -43,11 +43,7 @@ let wasmInitialized = false;
 
 async function ensureWorkerWasm(req: BspLoadWorkerRequest, deps: BspWorkerHandlerDeps): Promise<void> {
   if (wasmInitialized) return;
-  let bytes: Uint8Array;
-  if (req.wasmB64) bytes = base64ToBytes(req.wasmB64);
-  else if (req.wasmUrl) bytes = await fetchWasmBytes(req.wasmUrl);
-  else throw new Error('BSP Worker 缺少 wasmB64 / wasmUrl');
-  deps.initSync({ module: toStandaloneBuffer(bytes) });
+  await initializeWasm(deps.initSync, req.wasmUrl, req.wasmB64);
   wasmInitialized = true;
 }
 

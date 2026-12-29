@@ -704,6 +704,38 @@ async function buildWith(overrides, encoding) {
   }
 }
 
+test('WASM 启动共用预热结果，失败可重试，内嵌优先，备用脚本仅在外置失败后加载', async () => {
+  const { createMainWasmInitializer } = await loadTsBundle('src/ts-shared/wasm/loader.ts', 'wasm-init');
+  const saved = globalThis.__VBSP_WASM_B64__;
+  const fetchOriginal = globalThis.fetch;
+  const calls = [];
+  try {
+    delete globalThis.__VBSP_WASM_B64__;
+    const init = ({module}) => calls.push(new Uint8Array(module)[0]);
+    const ensure = createMainWasmInitializer(init);
+    let requests = 0;
+    globalThis.fetch = async () => {
+      if (++requests === 1) return { ok: false, status: 503 };
+      return { ok: true, arrayBuffer: async () => new Uint8Array([7]).buffer };
+    };
+    const warmup = ensure();
+    assert.equal(ensure(), warmup);
+    await assert.rejects(warmup, /503/);
+    await Promise.all([ensure(), ensure()]);
+    await ensure();
+    assert.equal(requests, 2);
+    globalThis.fetch = async () => { throw new Error('offline'); };
+    const fallback = async () => { globalThis.__VBSP_WASM_B64__ = 'Kg=='; };
+    await createMainWasmInitializer(init, () => 'viewer.wasm', fallback)();
+    await createMainWasmInitializer(init, () => assert.fail('内嵌命中不需要外置 URL'))();
+    assert.deepEqual(calls, [7, 42, 42]);
+  } finally {
+    globalThis.fetch = fetchOriginal;
+    if (saved === undefined) delete globalThis.__VBSP_WASM_B64__;
+    else globalThis.__VBSP_WASM_B64__ = saved;
+  }
+});
+
 test('BSP Worker 只读取一次实体表，正常导出及解析失败均释放处理器', async () => {
   const { handleBspLoadMessage } = await loadTsBundle('src/ts-shared/app/bsp-worker-handler.ts', 'bsp-worker');
   const originalFetch = globalThis.fetch;

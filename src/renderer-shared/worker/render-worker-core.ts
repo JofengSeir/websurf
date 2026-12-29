@@ -2,7 +2,7 @@
 
 /// <reference lib="webworker" />
 
-import { base64ToBytes, fetchWasmBytes } from '../../ts-shared/wasm/loader.js';
+import { initializeWasm, type WasmInitSync } from '../../ts-shared/wasm/loader.js';
 import { RenderSession } from '../scene/render-session.js';
 import { BrushEntityVisibility } from '../scene/brush-entity-visibility.js';
 import { buildSkyboxCubeTexture } from '../environment/skybox.js';
@@ -26,7 +26,7 @@ import {
 } from '../render/render-sab.js';
 
 export interface RenderWorkerWasmApi {
-  initSync(bytes: ArrayBuffer): void;
+  initSync: WasmInitSync;
   mosaicDecode(code: string, scale: number): Uint8Array;
 }
 
@@ -193,13 +193,7 @@ export function installRenderWorker(wasm: RenderWorkerWasmApi): void {
 
   async function ensureWasm(wasmUrl: string, wasmB64?: string): Promise<void> {
     if (wasmReady) return;
-    if (wasmB64) {
-      wasm.initSync(base64ToBytes(wasmB64).buffer as ArrayBuffer);
-      wasmReady = true;
-      return;
-    }
-    const bytes = await fetchWasmBytes(wasmUrl);
-    wasm.initSync(bytes.buffer as ArrayBuffer);
+    await initializeWasm(wasm.initSync, wasmUrl, wasmB64);
     wasmReady = true;
   }
 
