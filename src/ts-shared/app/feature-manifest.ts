@@ -19,7 +19,10 @@ export const FEATURE_REGISTRY = {
     entry: 'src/renderer-shared/config/render-panel-ui.ts',
     anchor: 'buildRenderPanel(',
   },
-  scenario: { entry: 'src/ts-shared/scenario/player.ts', anchor: 'bindScenarioPlayer(' },
+  scenario: {
+    entry: 'src/ts-shared/scenario/player.ts',
+    anchor: 'bindScenarioPlayer(',
+  },
   practice: {
     entry: 'src/ts-shared/gameplay/practice.ts',
     anchor: 'bindPractice(',
