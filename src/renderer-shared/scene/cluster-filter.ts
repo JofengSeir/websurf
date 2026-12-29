@@ -1,5 +1,6 @@
 /** 逐原子单元（BSP face / 位移面 / 合并子模型）PVS 过滤（不拆 mesh）。 */
 import * as THREE from 'three';
+import { LOD_FAR, LOD_PVS_HIDDEN } from './visibility-controller.js';
 import { MERGE_SOURCE_TABLE_KEY, type MergeSourceTable } from './scene-optimizer.js';
 
 /** 装载期求几何法线与长边采样的临时向量。 */
@@ -248,22 +249,33 @@ function buildIncremental(
   };
 }
 
-/** 增量：把三角形插到可见前缀末尾。 */
-function insertTri(
-  inc: IncrementalState,
-  outIndex: Uint32Array,
-  origIndex: Uint32Array,
-  t: number,
-  visTris: number,
-): number {
-  const pos = visTris;
-  const s = t * 3;
-  outIndex[pos * 3] = origIndex[s];
-  outIndex[pos * 3 + 1] = origIndex[s + 1];
-  outIndex[pos * 3 + 2] = origIndex[s + 2];
-  inc.posOfTri[t] = pos;
-  inc.slotTri[pos] = t;
-  return visTris + 1;
+/**
+ * 同一单元的三角形总是同时可见，且 CSR 按原三角形编号升序填充、无重复。
+ * 两端之差就能判定整段是否连续。大段直接复制索引，双向表仍保留逐面拾取与移除能力。
+ */
+function appendUnit(st: ClusterIndexState, inc: IncrementalState, start: number, end: number, pos: number): number {
+  const { origIndex, outIndex, unitTriIds } = st;
+  const { posOfTri, slotTri } = inc;
+  const count = end - start;
+  const first = unitTriIds[start];
+  if (count >= 32 && unitTriIds[end - 1] === first + count - 1) {
+    outIndex.set(origIndex.subarray(first * 3, (first + count) * 3), pos * 3);
+    for (let i = 0; i < count; i++) {
+      posOfTri[first + i] = pos + i;
+      slotTri[pos + i] = first + i;
+    }
+    return pos + count;
+  }
+  for (let i = start; i < end; i++) {
+    const t = unitTriIds[i];
+    const s = t * 3;
+    outIndex[pos * 3] = origIndex[s];
+    outIndex[pos * 3 + 1] = origIndex[s + 1];
+    outIndex[pos * 3 + 2] = origIndex[s + 2];
+    posOfTri[t] = pos;
+    slotTri[pos++] = t;
+  }
+  return pos;
 }
 
 /** 增量：把三角形从可见前缀里 swap-remove（O(1)，不整体压缩）。 */
@@ -298,24 +310,13 @@ function rebuildIncrementalFull(
 ): void {
   const inc = st.incremental;
   if (!inc) return;
-  const { origIndex, outIndex, unitCount, unitTriOffsets, unitTriIds } = st;
+  const { unitCount, unitTriOffsets } = st;
   inc.posOfTri.fill(-1);
   inc.slotTri.fill(-1);
   let n = 0;
   for (let u = 0; u < unitCount; u++) {
     if (!unitVisible(st, u, row, pvs)) continue;
-    const tStart = unitTriOffsets[u];
-    const tEnd = unitTriOffsets[u + 1];
-    for (let ti = tStart; ti < tEnd; ti++) {
-      const t = unitTriIds[ti];
-      const s = t * 3;
-      outIndex[n * 3] = origIndex[s];
-      outIndex[n * 3 + 1] = origIndex[s + 1];
-      outIndex[n * 3 + 2] = origIndex[s + 2];
-      inc.posOfTri[t] = n;
-      inc.slotTri[n] = t;
-      n++;
-    }
+    n = appendUnit(st, inc, unitTriOffsets[u], unitTriOffsets[u + 1], n);
   }
   st.visTris = n;
 }
@@ -337,7 +338,7 @@ function flipChangedClusters(
 ): FlipResult {
   const inc = st.incremental;
   if (!inc) return { dirty: false, minPos: 0, maxPos: -1, changedDrawRange: false };
-  const { origIndex, outIndex, unitTriOffsets, unitTriIds } = st;
+  const { outIndex, unitTriOffsets, unitTriIds } = st;
   const prevVisTris = st.visTris;
   let visTris = prevVisTris;
   let dirty = false;
@@ -354,25 +355,22 @@ function flipChangedClusters(
       const on = unitVisible(st, u, row, pvs);
       const tStart = unitTriOffsets[u];
       const tEnd = unitTriOffsets[u + 1];
+      if (tStart === tEnd || (inc.posOfTri[unitTriIds[tStart]] >= 0) === on) continue;
+      if (on) {
+        minPos = Math.min(minPos, visTris);
+        visTris = appendUnit(st, inc, tStart, tEnd, visTris);
+        maxPos = Math.max(maxPos, visTris - 1);
+        dirty = true;
+        continue;
+      }
       for (let ti = tStart; ti < tEnd; ti++) {
         const t = unitTriIds[ti];
         const pos = inc.posOfTri[t];
-        if (on) {
-          if (pos < 0) {
-            const writePos = visTris;
-            visTris = insertTri(inc, outIndex, origIndex, t, visTris);
-            dirty = true;
-            if (writePos < minPos) minPos = writePos;
-            if (writePos > maxPos) maxPos = writePos;
-          }
-        } else if (pos >= 0) {
-          const last = visTris - 1;
-          visTris = removeTri(inc, outIndex, t, visTris);
-          if (pos !== last) {
-            dirty = true;
-            if (pos < minPos) minPos = pos;
-            if (pos > maxPos) maxPos = pos;
-          }
+        visTris = removeTri(inc, outIndex, t, visTris);
+        if (pos !== visTris) {
+          dirty = true;
+          if (pos < minPos) minPos = pos;
+          if (pos > maxPos) maxPos = pos;
         }
       }
     }
@@ -812,7 +810,10 @@ export function applyClusterIndex(
   for (const item of items) {
     const st = (item.mesh.userData as { clusterIndex?: ClusterIndexState }).clusterIndex;
     if (!st) continue;
-    if (item.mesh.userData.lodLevel === 2) {
+    // 整块已隐藏时保留旧索引和行版本。回到可见区后由版本连续性决定增量或全量，
+    // 不能按 mesh.visible 跳过，因为上一帧可见三角为零的块也要能再次出现。
+    const level = item.mesh.userData.lodLevel;
+    if (level === LOD_FAR || level === LOD_PVS_HIDDEN) {
       skipped++;
       continue;
     }

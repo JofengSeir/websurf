@@ -93,7 +93,7 @@ export interface VisibilityItem {
   box?: THREE.Box3;
   /** 世界包围缓存键（geometry.uuid + 16 项 matrixWorld 快照），静态块零重算。 */
   boundsGeom?: string;
-  boundsMat?: Float64Array;
+  boundsMat?: number[];
   /** 上次 PVS 判定结果缓存（按 visibleRowVersion 失效，避免同房间每帧扫 clusterIds/triClusters）。 */
   pvsVisRowVer?: number;
   pvsVisPvsRef?: PvsQuery;
@@ -150,6 +150,14 @@ export function isBeyondCullDistanceBox(
   return dx * dx + dy * dy + dz * dz > cullDistance * cullDistance;
 }
 
+// 先检查平移，再核对完整矩阵。父级旋转、缩放与原地改写也必须使缓存失效。
+function sameWorldMatrix(a: readonly number[], b: readonly number[]): boolean {
+  return a[12] === b[12] && a[13] === b[13] && a[14] === b[14] && a[15] === b[15]
+    && a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3]
+    && a[4] === b[4] && a[5] === b[5] && a[6] === b[6] && a[7] === b[7]
+    && a[8] === b[8] && a[9] === b[9] && a[10] === b[10] && a[11] === b[11];
+}
+
 function anyClusterVisible(
   ids: readonly number[] | Uint16Array,
   visRow: Uint8Array | null,
@@ -185,6 +193,7 @@ export class VisibilityController {
   private readonly chunkBox = new THREE.Box3();
   /** cluster 集合是否已按顶点采样算好（开启 PVS 后懒算一次）。 */
   private clustersReady = false;
+  private retryClusters = true;
   /** 采样用的临时点（避免每顶点分配）。 */
   private readonly tmpPoint = new THREE.Vector3();
   /** 这张地图没有 PVS 数据（未编译 vvis）：不再采样，静默走距离档（见 `assignClusters`）。 */
@@ -212,6 +221,7 @@ export class VisibilityController {
   clear(): void {
     this.items.length = 0;
     this.clustersReady = false;
+    this.retryClusters = true;
     this.pvsDataMissing = false;
     this.pvsDataBroken = false;
     this.pvsNoDataLogged = false;
@@ -246,11 +256,7 @@ export class VisibilityController {
   }
 
   private collectItemsOnly(root: THREE.Object3D): void {
-    this.items.length = 0;
-    // 换图/重建：上一张图的数据级判定（无 visdata / 熔断）不继承。
-    this.pvsDataMissing = false;
-    this.pvsDataBroken = false;
-    this.pvsNoDataLogged = false;
+    this.clear();
     root.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (!mesh.isMesh) return;
@@ -299,8 +305,8 @@ export class VisibilityController {
     }
     const t0 = (typeof performance !== 'undefined' ? performance.now() : 0);
     let mapped = 0;
-    for (const item of this.items) {
-      if (only && item !== only) continue;
+    if (!only) this.retryClusters = true;
+    for (const item of only ? [only] : this.items) {
       // 按 cluster 拆出来的子块：不要重新采样。它们的几何与源块共享同一批顶点属性
       // （`position` 里是整个源块的顶点），再按顶点采样会把别的房间的 cluster 又收回来，
       // 拆分就白做了。这类块的归属在拆分时已按三角形定好，直接采用。
@@ -697,23 +703,28 @@ export class VisibilityController {
         this.clustersReady = true;
       }
       pvs.update(camPos);
-      // 装载期归属判定可能比最终几何更早（有的块先在占位几何/空 buffer 上采样，合并完成后再换 geometry）——这样的块会一直 `clusterIds = []` 被判成「不属于任何房间」而不画（surf_666 的 `s1_window1` 玻璃窗就是这样被剔掉的）。
-      let retried = 0;
-      for (const item of this.items) {
-        if (retried >= 8) break;
-        if (item.clusterIds.length > 0) continue;
-        if (item.clusterGeom === undefined) {
-          // 首次进 update 时补齐 uuid（assignClusters 已写过的不受影响）
-          item.clusterGeom = (item.mesh.geometry as THREE.BufferGeometry | undefined)?.uuid ?? '';
-          continue;
+      if (this.retryClusters) {
+        // 空块可能还在等合并结果。沿用每帧八块、每块四次的上限，完成后停止全表扫描。
+        this.retryClusters = false;
+        let retried = 0;
+        for (const item of this.items) {
+          if (retried >= 8) break;
+          if (item.clusterIds.length > 0) continue;
+          if (item.clusterGeom === undefined) {
+            this.retryClusters = true;
+            // 首次进 update 时补齐 uuid（assignClusters 已写过的不受影响）
+            item.clusterGeom = (item.mesh.geometry as THREE.BufferGeometry | undefined)?.uuid ?? '';
+            continue;
+          }
+          const tries = item.clusterTries ?? 0;
+          // 不比较 uuid：几何可能是同一个 buffer 被原地重写（合并/透明面重排都会改写顶点），
+          // 也有的块在 group 变换稳定前就被采样。用「次数上限」兜底即可。
+          if (tries >= 4) continue;
+          item.clusterTries = tries + 1;
+          retried++;
+          this.retryClusters = true;
+          this.assignClusters(pvs, item, true);
         }
-        const tries = item.clusterTries ?? 0;
-        // 不比较 uuid：几何可能是同一个 buffer 被原地重写（合并/透明面重排都会改写顶点），
-        // 也有的块在 group 变换稳定前就被采样。用「次数上限」兜底即可。
-        if (tries >= 4) continue;
-        item.clusterTries = tries + 1;
-        retried++;
-        this.assignClusters(pvs, item, true);
       }
     }
     // 相机当前所在 leaf 的 cluster。
@@ -742,8 +753,6 @@ export class VisibilityController {
       this.pvsUnlocated = false;
     }
     // 两层同时生效，距离场先判：球外的块直接不画、也不再查 PVS（省掉这部分的 `isVisible`）；球内的块交给 PVS 的可见集决定。
-    let nearTotal = 0;
-    let nearVisible = 0;
     const reasons = this.cullReasons;
     reasons.pvs = 0;
     reasons.distance = 0;
@@ -757,16 +766,8 @@ export class VisibilityController {
       const g = item.mesh.geometry as THREE.BufferGeometry | undefined;
       if (g) {
         const me = item.mesh.matrixWorld.elements;
-        let boundsValid = item.boundsGeom === g.uuid && item.boundsMat !== undefined && item.box !== undefined;
-        if (boundsValid) {
-          const bm = item.boundsMat!;
-          for (let i = 0; i < 16; i++) {
-            if (bm[i] !== me[i]) {
-              boundsValid = false;
-              break;
-            }
-          }
-        }
+        const boundsValid = item.boundsGeom === g.uuid && item.box && item.boundsMat
+          && sameWorldMatrix(item.boundsMat, me);
         if (!boundsValid) {
           if ((item.mesh as unknown as { isInstancedMesh?: boolean }).isInstancedMesh) {
             const inst = item.mesh as THREE.InstancedMesh;
@@ -794,12 +795,10 @@ export class VisibilityController {
             }
           }
           item.boundsGeom = g.uuid;
-          if (!item.boundsMat) item.boundsMat = new Float64Array(16);
-          for (let i = 0; i < 16; i++) item.boundsMat[i] = me[i];
+          if (!item.boundsMat) item.boundsMat = me.slice();
+          else for (let i = 0; i < 16; i++) item.boundsMat[i] = me[i];
         }
       }
-      const near = item.center.distanceToSquared(camPos) < 2000 * 2000;
-      if (near) nearTotal++;
       const beyond = item.box
         ? isBeyondCullDistanceBox(item.box, camPos, this.cullDistance)
         : isBeyondCullDistance(item.center, camPos, this.cullDistance, item.radius);
@@ -867,7 +866,6 @@ export class VisibilityController {
         culledByPvs++;
       } else {
         visible++;
-        if (near) nearVisible++;
         reasons.pvs++;
       }
       // 逐三角形过滤的块还要看「有没有可见三角形」：`cluster-filter.ts` 只裁 PVS 不可见的面，

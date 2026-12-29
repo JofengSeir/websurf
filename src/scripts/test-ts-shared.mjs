@@ -136,7 +136,7 @@ const { NearPlaneController } = await loadTsBundle('src/renderer-shared/camera/n
 // 渲染回归：BloomPostFx 复用帧跳过模糊 + VisibilityController 静态包围缓存 + 水面斜裁剪 + 透明排序。
 const { BloomPostFx, buildDepthProxy } = await loadTsBundle('src/renderer-shared/environment/post-fx.ts', 'post-fx');
 const { createRenderFrameContext, mirrorFrameContext } = await loadTsBundle('src/renderer-shared/scene/render-context.ts', 'render-context');
-const { VisibilityController } = await loadTsBundle('src/renderer-shared/scene/visibility-controller.ts', 'visibility-controller');
+const { VisibilityController, LOD_PVS_HIDDEN } = await loadTsBundle('src/renderer-shared/scene/visibility-controller.ts', 'visibility-controller');
 const { applyObliqueWaterClip } = await loadTsBundle('src/renderer-shared/shader/water/planar-reflect.ts', 'planar-reflect');
 const { TransparentSorter } = await loadTsBundle('src/renderer-shared/scene/transparent-sorter.ts', 'transparent-sorter');
 const { mergeIntoChunks, mergeOpaqueByMaterial, mergeOrderIndependentByMaterial, mergeRigidPivotByMaterial } = await loadTsBundle('src/renderer-shared/scene/scene-optimizer.ts', 'scene-optimizer');
@@ -1935,6 +1935,16 @@ test('VisibilityController 静态块缓存世界包围盒且动态位移后立�
   vis.update(cam, null);
   assert.equal(vis.items[0].center.x, 250, '动态块位移后必须刷新 center');
   assert.equal(vis.items[0].box.min.x, 245, '动态块位移后必须刷新 box');
+
+  root.rotation.z = Math.PI / 2;
+  root.scale.set(5, 1, 1);
+  root.updateMatrixWorld(true);
+  vis.update(cam, null);
+  assert.ok(Math.abs(vis.items[0].center.y - 1250) < 1e-6);
+  assert.equal(mesh.visible, false, '父节点缩放与旋转必须刷新子块距离剔除');
+  cam.position.y = 1250;
+  vis.update(cam, null);
+  assert.equal(mesh.visible, true, '相机移动到块附近必须恢复可见');
 });
 
 test('applyObliqueWaterClip 将镜像近平面精确对齐水面，剔除水下几何', () => {
@@ -2529,6 +2539,35 @@ test('Beams 按实体下标切换运行期可见性并驱动绘制与顶点刷�
   }
 });
 
+test('applyClusterIndex 批量追加连续面和离散面后，逐面拾取与原始索引始终一致', () => {
+  const geom = new THREE.BufferGeometry();
+  const units = Array.from({ length: 144 }, (_, t) => t < 64 ? 1 : 2 + t % 2);
+  const positions = units.flatMap((_, t) => [t, 0, 0, t + 1, 0, 0, t, 1, 0]);
+  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('_vbsp_face', new THREE.Int32BufferAttribute(units.flatMap(u => [u, u, u]), 1));
+  geom.setIndex(units.flatMap((_, t) => [t * 3, t * 3 + 2, t * 3 + 1]));
+  const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+  mesh.userData.lodLevel = 0;
+  const items = [{ mesh, clusterIds: [1, 2, 3] }];
+  const row = new Uint8Array(8);
+  const pvs = { getFaceCluster: f => f, isVisible: c => row[c] === 1, visibleRow: () => row };
+  assert.equal(prepareClusterIndex(items, pvs, 2).prepared, 1);
+  let cluster = 0;
+  for (const ids of [[2], [1, 2, 3], [1, 3], [3], [], [1], [2, 3]]) {
+    row.fill(0);
+    for (const id of ids) row[id] = 1;
+    applyClusterIndex(items, pvs, ++cluster);
+    const actual = new Set();
+    for (let slot = 0; slot < geom.drawRange.count / 3; slot++) {
+      const t = resolveOriginalFaceIndex(mesh, slot);
+      actual.add(t);
+      assert.deepEqual(Array.from(geom.index.array.subarray(slot * 3, slot * 3 + 3)), [t * 3, t * 3 + 2, t * 3 + 1]);
+    }
+    assert.equal(actual.size * 3, geom.drawRange.count);
+    assert.deepEqual(actual, new Set(units.flatMap((u, t) => ids.includes(u) ? [t] : [])));
+  }
+});
+
 test('applyClusterIndex 无翻位跳过 GPU 上传、局部切片上传且跳过 LOD_FAR 块', () => {
   // 2 个三角形分别在 cluster 10 与 cluster 20，同一单 group 合并块（增量路径）
   const geom = new THREE.BufferGeometry();
@@ -2582,6 +2621,22 @@ test('applyClusterIndex 无翻位跳过 GPU 上传、局部切片上传且跳过
   const verBeforeFar = attr.version;
   applyClusterIndex(items, pvs, 4);
   assert.equal(attr.version, verBeforeFar, 'LOD_FAR 块不应在场外重建或上传');
+
+  // 大范围翻位后再缩回单点翻位，验证可见前缀及原始面关联。
+  mesh.userData.lodLevel = 0;
+  row.fill(1);
+  row[20] = 0;
+  applyClusterIndex(items, pvs, 5);
+  assert.equal(geom.drawRange.count, 3);
+  assert.deepEqual(Array.from(attr.array.slice(0, 3)), [0, 1, 2]);
+  row.fill(0);
+  row[20] = 1;
+  applyClusterIndex(items, pvs, 6);
+  assert.equal(geom.drawRange.count, 3);
+  assert.deepEqual(Array.from(attr.array.slice(0, 3)), [3, 4, 5]);
+  row[20] = 0;
+  applyClusterIndex(items, pvs, 7);
+  assert.equal(geom.drawRange.count, 0);
 });
 
 test('applyClusterIndex 跨帧 LOD_FAR->LOD_NEAR 不丢差分且未上传 updateRanges 合并', () => {
@@ -2643,6 +2698,26 @@ test('applyClusterIndex 跨帧 LOD_FAR->LOD_NEAR 不丢差分且未上传 update
   assert.equal(attr.updateRanges.length, 1);
   assert.equal(attr.updateRanges[0].start, 0);
   assert.ok(attr.updateRanges[0].count >= 3, `未上传切片应保留并合并，实际 ${JSON.stringify(attr.updateRanges)}`);
+
+  // 整块被 PVS 隐藏时，跳过两次跨区更新。回到可见层时只有第二个面可见。
+  mesh.userData.lodLevel = LOD_PVS_HIDDEN;
+  mesh.visible = false;
+  const oldVersion = attr.version;
+  row.fill(0);
+  rowVer++;
+  applyClusterIndex(items, pvs, 5);
+  row[1] = 1;
+  rowVer++;
+  applyClusterIndex(items, pvs, 6);
+  assert.equal(attr.version, oldVersion);
+  assert.equal(geom.drawRange.count, 6, '隐藏时不修改原有索引');
+  mesh.userData.lodLevel = 0;
+  row[20] = 1;
+  rowVer++;
+  applyClusterIndex(items, pvs, 7);
+  assert.equal(mesh.visible, true);
+  assert.equal(geom.drawRange.count, 3);
+  assert.deepEqual(Array.from(attr.array.slice(0, 3)), [3, 4, 5]);
 });
 
 test('mergeOpaqueByMaterial 隔离 wireframe 与不同 userData extras 的 MeshBasicMaterial', () => {
